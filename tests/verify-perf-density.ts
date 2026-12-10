@@ -10,6 +10,9 @@ import {
   CREATURES, DENSITY_ALL, DENSITY_NEAR_COUNT, DENSITY_STEPS, DENSITY_GUID_BASE, DENSITY_COPY_LANDBLOCKS, densitySpawncheckRows, DENSITY_BASE_TOTAL, COMBAT_SETTLE_MS, DENSITY_COMBAT_STEPS, DENSITY_WAKE_RANGE_M, buildDensityCombatScenario, densityCombatName, densityCombatScenarioFile, DENSITY_EXTRA_NEAR_BAND_M, DENSITY_RELOAD_PREP, DENSITY_TOTAL, LAYOUT_DENSITY, X2_NAME, buildDensityScenario, countByWcid, densityName, densityOrder, densityPoints, densityRealm, densityRows,
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
+import {
+  DENSITY_DUP_COUNT, DENSITY_DUP_FIRST_REALM, DENSITY_DUP_GUID_BASE, DENSITY_DUP_N, buildDensityDupCombatScenario, densityDupCombatName, densityDupCombatScenarioFile, densityDupRealms, densityDupRows, densityDupSql,
+} from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { COMBAT_PREP, combatMaxMissing, judgeCombat } from '../tools/lib/combat-gate.ts';
 import { maxMissingPlanned, fixedSnapshotFor, resetFixedCrowdMemory, FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
@@ -528,5 +531,84 @@ describe('the tolerated shortfall of density creatures (owner ruling 2026-12-09:
     expect(bad.ok).toBe(false);
     expect(bad.reasons.join(' ')).toMatch(/116 member\(s\) at the start, the scenario expects 120 \(at most 3 missing/);
     expect(judgeCombat([rec(8)], { startCount: 121, endCount: 121, missing: [], maxMoveM: 5 }, 4, 120).ok).toBe(false); // more than planned is not a shortfall
+  });
+});
+
+describe('the duplicate density-100 realms (113-115, for rotating combat runs)', () => {
+  const dups = densityDupRows(points, player);
+  const orig = densityRows(points, player).filter((r) => r.realm === densityRealm(DENSITY_DUP_N));
+  const text = densityDupSql(points, player);
+  it('are realms 113, 114, 115, past every original density realm (100-112)', () => {
+    expect(DENSITY_DUP_COUNT).toBe(3);
+    expect(densityDupRealms()).toEqual([113, 114, 115]);
+    expect(DENSITY_DUP_FIRST_REALM).toBeGreaterThan(Math.max(...DENSITY_ALL.map(densityRealm)));
+    expect(densityRealm(DENSITY_DUP_N)).toBe(110); // the original density-100 realm they copy
+  });
+  it('hold the SAME 100 creatures as density 100 (wcid, cell, x, y, z, heading), in the same order, in every duplicate', () => {
+    expect(orig).toHaveLength(100);
+    const key = (r: { point: { wcid: number }; cell: number; x: number; y: number; z: number; heading: number }): unknown[] => [r.point.wcid, r.cell, r.x, r.y, r.z, r.heading];
+    for (const realm of densityDupRealms()) {
+      const mine = dups.filter((r) => r.realm === realm);
+      expect(mine, String(realm)).toHaveLength(100);
+      expect(mine.map(key), String(realm)).toEqual(orig.map(key));
+    }
+  });
+  it('have their own guids: 0x715B33C8-0x715B34F3 (creature j of duplicate i = 0x715B34F3 - (100 i + j)), 300 distinct, none inside the originals\' 0x715B34F4-0x715B37FF band', () => {
+    expect(DENSITY_DUP_GUID_BASE).toBe(0x715b34f3);
+    dups.forEach((r, n) => expect(r.guid, String(n)).toBe(0x715b34f3 - n));
+    expect(Math.min(...dups.map((r) => r.guid))).toBe(0x715b33c8);
+    expect(Math.max(...dups.map((r) => r.guid))).toBe(0x715b34f3);
+    expect(new Set(dups.map((r) => r.guid)).size).toBe(300);
+    const originals = new Set(densityRows(points, player).map((r) => r.guid));
+    expect(originals.size).toBe(780);
+    expect(dups.filter((r) => originals.has(r.guid))).toEqual([]);
+    expect(Math.min(...originals)).toBe(0x715b34f4);
+  });
+  it('the SQL rebuilds ONLY realms 113-115 (never 100-112), one transaction, 3 realm rows, 300 creature rows with the realm and guid of densityDupRows', () => {
+    expect(text).toContain('DELETE FROM `landblock_instance_realm` WHERE `realm_id` BETWEEN 113 AND 115;');
+    expect(text).toContain('DELETE FROM `realm` WHERE `id` BETWEEN 113 AND 115;');
+    expect(text).not.toMatch(/BETWEEN 1(00|0\d|1[0-2]) AND/);
+    expect(text.match(/^START TRANSACTION;$/gm)).toHaveLength(1);
+    expect(text.match(/^COMMIT;$/gm)).toHaveLength(1);
+    const realmRows = text.split('\n').filter((l) => /^ {2}[ ,] \(11[345], 1, 'Perf Density 100 copy 11[345]', NULL, b'1', b'1'\)$/.test(l));
+    expect(realmRows).toHaveLength(3);
+    const rows = text.split('\n').filter((l) => /^ {2}[ ,] \(11[345], 0x/.test(l));
+    expect(rows).toHaveLength(300);
+    rows.forEach((l, i) => expect(l.startsWith(`  ${i % 100 === 0 ? ' ' : ','} (${dups[i].realm}, 0x${dups[i].guid.toString(16).toUpperCase()}, ${dups[i].point.wcid}, `), l).toBe(true));
+    expect(text).toContain('FROM `landblock_instance_realm` l JOIN `realm` r ON r.`id` BETWEEN 113 AND 115');
+    expect(text).toContain(`WHERE l.\`realm_id\` = 1 AND l.\`landblock\` IN (${DENSITY_COPY_LANDBLOCKS.map((b) => '0x' + b.toString(16).toUpperCase()).join(',')});`);
+    expect(/^[\x09\x0a\x20-\x7e]*$/.test(text)).toBe(true);
+  });
+  it('refuses a guid band that leaves the 32-bit range', () => {
+    expect(() => densityDupSql(points, player, { guidBase: 0xfffffff0, guidDir: 'up' })).toThrow(/32-bit/);
+  });
+  it('combat scenario files are byte-identical to the generator, and are ml-density-100-combat with only name, realm and notes changed', () => {
+    const o = loadScenario(densityCombatName(DENSITY_DUP_N));
+    for (const realm of densityDupRealms()) {
+      expect(densityDupCombatName(realm)).toBe(`ml-density-100-combat-r${realm}`);
+      expect(readFileSync(join(SCENARIO_DIR, `${densityDupCombatName(realm)}.json`), 'utf8'), String(realm)).toBe(densityDupCombatScenarioFile(realm));
+      const d = loadScenario(densityDupCombatName(realm));
+      expect(d.name).toBe(densityDupCombatName(realm));
+      expect(d.realm).toBe(realm);
+      expect(d.notes).not.toBe(o.notes);
+      expect({ ...d, name: '', realm: 0, notes: '' }).toEqual({ ...o, name: '', realm: 0, notes: '' });
+      expect(d.prep).toEqual(['@god', '@reload-realms', '@attackable off']); // the reload is what teaches the server the duplicate realm
+      expect(d.population.combat).toBe(true);
+      expect(d.population.fixed).toEqual(o.population.fixed);
+      expect(d.notes).toContain(`realm ${realm}`);
+      expect(d.notes).toContain(`perf-crowd-restore --crowd ${densityDupCombatName(realm)} --restore`);
+      expect(d.notes).not.toContain('--crowd ml-density-100-combat --restore');
+    }
+    expect(() => buildDensityDupCombatScenario(110)).toThrow(/not a duplicate/);
+    expect(() => buildDensityDupCombatScenario(116)).toThrow(/not a duplicate/);
+  });
+  it('the set density-100-combat-rotation lists the three and no other set does', () => {
+    expect(loadSet('density-100-combat-rotation')).toEqual(densityDupRealms().map(densityDupCombatName));
+    for (const set of ['density', 'density-combat', 'nightly', 'captures', 'crowd', 'pinned', 'autoplay']) for (const r of densityDupRealms()) expect(loadSet(set)).not.toContain(densityDupCombatName(r));
+  });
+  it('the originals are untouched by the duplicate work: densitySql still deletes 100-112 and keeps its 780 guids', () => {
+    const t = densitySql(points, player);
+    expect(t).toContain('DELETE FROM `realm` WHERE `id` BETWEEN 100 AND 112;');
+    expect(densityRows(points, player)).toHaveLength(780);
   });
 });

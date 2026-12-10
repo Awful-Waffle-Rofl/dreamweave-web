@@ -65,6 +65,11 @@
       "ml-density-50-combat",
       "ml-density-100-combat",
       "ml-density-120-combat"
+    ],
+    "density-100-combat-rotation": [
+      "ml-density-100-combat-r113",
+      "ml-density-100-combat-r114",
+      "ml-density-100-combat-r115"
     ]
   }
 }
