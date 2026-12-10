@@ -1168,7 +1168,7 @@ describe('perf-ablate CLI', () => {
   function opts(over: Partial<AblateOptions> = {}): AblateOptions {
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-test-'));
     tmp.push(dir);
-    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, attended: false, ...over };
+    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, earlyStop: false, attended: false, ...over };
   }
 
   it('a preflight skip returns 10 and opens no session', async () => {
@@ -2566,7 +2566,7 @@ describe('floor support (F9)', () => {
     const w = createFakeWorld(FULL_WORLD);
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-notes-'));
     try {
-      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false, attended: false };
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false, earlyStop: false, attended: false };
       const logs: string[] = [];
       const d: PerfAblateDeps = {
         closeOwnPages: async () => {},

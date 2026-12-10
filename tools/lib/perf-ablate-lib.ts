@@ -45,19 +45,27 @@ export interface SliceStep {
   ablation?: string;
 }
 
+/**
+ * One cycle of the schedule over the ablations still being measured: B A B A ... B, the order rotated by `cycle` places (counterbalances position in the cycle).
+ * Every ablation slice has a base slice on both sides, so an arm never gets a run of consecutive slices however many rows have dropped out. Slice numbering starts at `firstIndex`.
+ */
+export function cycleSteps(active: readonly string[], cycle: number, firstIndex: number): SliceStep[] {
+  const out: SliceStep[] = [];
+  const push = (s: Omit<SliceStep, 'index'>): void => { out.push({ ...s, index: firstIndex + out.length }); };
+  const r = active.length === 0 ? 0 : cycle % active.length;
+  const order = [...active.slice(r), ...active.slice(0, r)];
+  for (const a of order) { push({ cycle, kind: 'base' }); push({ cycle, kind: 'ablation', ablation: a }); }
+  push({ cycle, kind: 'base' });
+  return out;
+}
+
 /** The slice schedule: `cycles` cycles of B A B A ... B, ablation order rotated one place per cycle (counterbalances position in the cycle). */
 export function buildSchedule(names: readonly string[], cycles: number): SliceStep[] {
   if (names.length === 0) throw new Error('buildSchedule: no ablations');
   if (new Set(names).size !== names.length) throw new Error('buildSchedule: duplicate ablation names');
   if (!Number.isInteger(cycles) || cycles < 1) throw new Error(`buildSchedule: cycles must be a positive integer, got ${cycles}`);
   const out: SliceStep[] = [];
-  const push = (s: Omit<SliceStep, 'index'>): void => { out.push({ ...s, index: out.length }); };
-  for (let c = 0; c < cycles; c++) {
-    const r = c % names.length;
-    const order = [...names.slice(r), ...names.slice(0, r)];
-    for (const a of order) { push({ cycle: c, kind: 'base' }); push({ cycle: c, kind: 'ablation', ablation: a }); }
-    push({ cycle: c, kind: 'base' });
-  }
+  for (let c = 0; c < cycles; c++) out.push(...cycleSteps(names, c, out.length));
   return out;
 }
 
@@ -105,7 +113,11 @@ export function metersFor(ablations: readonly Ablation[], extra: readonly PageMe
   return [...out.values()];
 }
 
-async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefined, ablations: readonly Ablation[], opts: RunOptions): Promise<SliceRecord> {
+/**
+ * `ablations` is every row of the session (the page meters stay installed for all of them, so a row dropping out does not change the conditions of the slices that follow);
+ * `observe` is the rows whose control a BASE slice reads (the rows still being measured).
+ */
+async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefined, ablations: readonly Ablation[], observe: readonly Ablation[], opts: RunOptions): Promise<SliceRecord> {
   let before: SceneFingerprint | null = null;
   let applyInfo: unknown;
   let appliedAgain: unknown;
@@ -135,7 +147,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
   const probe = opts.sliceProbe ? await opts.sliceProbe(page) : undefined;
   const observations: Record<string, number> = {};
-  for (const a of abl ? [abl] : ablations) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
+  for (const a of abl ? [abl] : observe) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
   let revertInfo: unknown;
   let restore: RestoreCheck = { touched: 0, mismatched: [] };
   let sceneDiff: string[] = [];
@@ -146,6 +158,24 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
   return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
+}
+
+/** One slice of a run: look up the row, run it, log it; a throw reverts the active ablation first and carries the slices so far. */
+async function runStep(
+  page: PerfPage, step: SliceStep, byName: ReadonlyMap<string, Ablation>, ablations: readonly Ablation[], observe: readonly Ablation[], opts: RunOptions,
+  out: SliceRecord[], total: string, log: (s: string) => void,
+): Promise<void> {
+  const abl = step.ablation ? byName.get(step.ablation) : undefined;
+  if (step.kind === 'ablation' && !abl) throw new Error(`schedule names an ablation that is not in the catalog run: ${step.ablation}`);
+  try {
+    out.push(await runSlice(page, step, abl, ablations, observe, opts));
+    const r = out[out.length - 1];
+    log(`slice ${step.index + 1}/${total} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
+  } catch (e) {
+    // Whatever threw, the active ablation must not be left in force on the page.
+    if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
+    throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
+  }
 }
 
 /**
@@ -159,23 +189,51 @@ export async function runSchedule(
   const out: SliceRecord[] = [];
   await page.evaluate(installFrameRecorderTask(opts.recorder));
   try {
-    for (const step of schedule) {
-      const abl = step.ablation ? byName.get(step.ablation) : undefined;
-      if (step.kind === 'ablation' && !abl) throw new Error(`schedule names an ablation that is not in the catalog run: ${step.ablation}`);
-      try {
-        out.push(await runSlice(page, step, abl, ablations, opts));
-        const r = out[out.length - 1];
-        log(`slice ${step.index + 1}/${schedule.length} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
-      } catch (e) {
-        // Whatever threw, the active ablation must not be left in force on the page.
-        if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
-        throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
+    for (const step of schedule) await runStep(page, step, byName, ablations, ablations, opts, out, String(schedule.length), log);
+  } finally {
+    try { await page.evaluate(uninstallFrameRecorderTask()); } catch { /* the page may be gone */ }
+  }
+  return out;
+}
+
+/** A row dropped from the remaining cycles because its refusal was already settled by the slices so far: the complete cycles it was measured for, and the reason it is refused with. */
+export interface RowStop { cycles: number; why: 'refused'; detail: string }
+
+export interface EarlyStopOptions {
+  /** The configured cycle count (the plan; a row that never stops gets exactly this many). */
+  cycles: number;
+  /** False = the fixed schedule of today: no row is ever dropped. */
+  earlyStop: boolean;
+}
+
+export interface AdaptiveRun { records: SliceRecord[]; stops: Record<string, RowStop>; plannedSlices: number }
+
+/**
+ * The same session as runSchedule, one cycle at a time: after each complete cycle `decideStops` may drop rows whose refusal is already settled from the remaining cycles. The rows still measured keep the B A B A ... B shape, so base and ablation arms stay interleaved. With `earlyStop` false it runs exactly buildSchedule's schedule.
+ */
+export async function runAdaptive(
+  page: PerfPage, ablations: readonly Ablation[], plan: EarlyStopOptions, opts: RunOptions, log: (s: string) => void = () => {},
+): Promise<AdaptiveRun> {
+  if (ablations.length === 0) throw new Error('runAdaptive: no ablations');
+  const byName = new Map(ablations.map((a) => [a.name, a]));
+  const out: SliceRecord[] = [];
+  const stops: Record<string, RowStop> = {};
+  const plannedSlices = plan.cycles * (2 * ablations.length + 1);
+  await page.evaluate(installFrameRecorderTask(opts.recorder));
+  try {
+    for (let c = 0; c < plan.cycles; c++) {
+      const active = ablations.filter((a) => !(a.name in stops));
+      if (active.length === 0) break;
+      for (const step of cycleSteps(active.map((a) => a.name), c, out.length)) await runStep(page, step, byName, ablations, active, opts, out, `${plannedSlices} planned`, log);
+      if (plan.earlyStop) {
+        const fresh = decideStops(out, ablations, active.map((a) => a.name), c + 1, plan);
+        for (const [n, st] of Object.entries(fresh)) { stops[n] = st; log(`[perf-ablate] ${n}: stops after cycle ${st.cycles} of ${plan.cycles} (${st.why}): ${st.detail}`); }
       }
     }
   } finally {
     try { await page.evaluate(uninstallFrameRecorderTask()); } catch { /* the page may be gone */ }
   }
-  return out;
+  return { records: out, stops, plannedSlices };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -281,6 +339,8 @@ export interface AblationRow {
   /** Whole-scene node differences before apply against after revert, across the ablation slices. INFORMATIONAL: never refuses. */
   sceneDiff: string[];
   slices: number;
+  /** Present when the row stopped being measured before the configured cycle count (perf-ablate's early stop): the complete cycles it was measured for. Its numbers are those cycles' alone. */
+  stoppedEarly?: { cycles: number };
   /** Primary metric (work), present unless refused. */
   work?: MetricRow;
   /** Every other metric: phases and the render split. */
@@ -356,37 +416,94 @@ function attributionOf(v: Verdict): Attribution {
   return v === 'improved' ? 'costly' : v === 'regressed' ? 'raises-cost' : 'below-floor';
 }
 
+export interface AnalyzeOptions {
+  /** The configured cycle count: the slices per arm of a row that ran the whole schedule. */
+  cycles: number;
+  seed: number;
+  /**
+   * Rows that stopped early (RowStop.cycles = the complete cycles they were measured for). Such a row is analysed on the first `cycles` cycles only: its base arm, its noise floor (arms of that many slices)
+   * and its control all come from those cycles, which is exactly what the stop decision saw. A row not listed here must have `cycles` ablation slices or it is refused.
+   */
+  stops?: Readonly<Record<string, { cycles: number }>>;
+}
+
+/** What the slices of one row say about it, before any statistics: the control judgement, the restore evidence and the refusal (if any) they settle. Monotone: more slices can only add to a refusal. */
+interface RowEvidence {
+  mine: SliceRecord[];
+  baseObs: number[];
+  ablObs: number[];
+  judged: ControlJudgement;
+  restore: RestoreCheck;
+  sceneDiff: string[];
+  mergedKeys: number;
+  replacedByGame: boolean;
+  /** The first of: keys merged back, a stub the game replaced, a revert that did not restore, a failed control (in that order, which is the order of the reasons). */
+  refusal: { reason: string; vacuous?: true } | null;
+}
+
+function rowEvidence(abl: Ablation, mine: SliceRecord[], baseRecords: readonly SliceRecord[]): RowEvidence {
+  const baseObs = baseRecords.map((r) => r.observations[abl.name]);
+  const ablObs = mine.map((r) => r.observations[abl.name]);
+  const judged = judgeControl(abl.control.expect, baseObs, ablObs);
+  const restore: RestoreCheck = { touched: Math.max(0, ...mine.map((r) => r.restore.touched)), mismatched: [...new Set(mine.flatMap((r) => r.restore.mismatched))] };
+  const sceneDiff = [...new Set(mine.flatMap((r) => r.sceneDiff))];
+  const mergedKeys = mine.reduce((n, r) => n + ((r.revertInfo as { mergedKeys?: number } | undefined)?.mergedKeys ?? 0), 0);
+  const replacedByGame = mine.some((r) => (r.revertInfo as { replacedByGame?: boolean } | undefined)?.replacedByGame === true);
+  let refusal: RowEvidence['refusal'] = null;
+  // A revert that left things changed is the root cause of a later base slice's odd control reading, so these are reported before the control.
+  if (mergedKeys > 0) refusal = { reason: `${mergedKeys} key(s) were added to the swapped maps during the real call and merged back: the ablated frames saw a different population, so the run is biased` };
+  else if (replacedByGame) refusal = { reason: 'the game replaced the stubbed property mid-slice: revert left the game\'s value, so base and ablation slices are not comparable' };
+  else if (restore.mismatched.length > 0) refusal = { reason: `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}` };
+  else if (!judged.ok) refusal = { reason: `control failed: ${judged.reason}`, ...(judged.vacuous ? { vacuous: true as const } : {}) };
+  return { mine, baseObs, ablObs, judged, restore, sceneDiff, mergedKeys, replacedByGame, refusal };
+}
+
 /**
  * Turn the recorded slices into one row per ablation. Throws when a slice recorded no frames (the page was not rendering: nothing to compare).
  * A failed control or an unrestored scene refuses the row: it carries the control and restore evidence but no deltas.
  */
-export function analyze(records: readonly SliceRecord[], ablations: readonly Ablation[], opts: { cycles: number; seed: number }): AblateAnalysis {
+export function analyze(records: readonly SliceRecord[], ablations: readonly Ablation[], opts: AnalyzeOptions): AblateAnalysis {
   if (opts.cycles < MIN_SESSIONS_PER_ARM) throw new Error(`need at least ${MIN_SESSIONS_PER_ARM} cycles (slices per arm), got ${opts.cycles}`);
   assertFloorSupport(opts.cycles, ablations.length);
   for (const r of records) if (r.frames.length === 0) throw new Error(`slice ${r.step.index} (${r.step.kind === 'base' ? 'base' : r.step.ablation}) recorded no frames`);
-  const baseRecords = records.filter((r) => r.step.kind === 'base');
+  return analyzeCore(records, ablations, opts);
+}
+
+function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablation[], opts: AnalyzeOptions): AblateAnalysis {
   const keys = METRIC_KEYS;
-  const noiseFloors: AblateAnalysis['noiseFloors'] = {};
-  const floors = new Map<string, NoiseFloor>();
-  keys.forEach((k, i) => {
-    const f = floorOf(baseRecords.map((r) => metricSeries(r.frames, k)), opts.cycles, opts.seed + i * 1009);
-    floors.set(k, f);
-    noiseFloors[k] = { value: f.value, pairs: f.pairs, sessionsPerArm: f.sessionsPerArm };
-  });
+  const allBase = records.filter((r) => r.step.kind === 'base');
+  // The floor of arms of `k` slices, from the base slices of the first k cycles (all of them for the configured count). Built once per k, only when a measured row needs it.
+  const floorCache = new Map<number, { floors: Map<string, NoiseFloor>; reported: AblateAnalysis['noiseFloors'] }>();
+  const floorsAt = (k: number, baseRecords: readonly SliceRecord[]): { floors: Map<string, NoiseFloor>; reported: AblateAnalysis['noiseFloors'] } => {
+    const hit = floorCache.get(k);
+    if (hit) return hit;
+    const floors = new Map<string, NoiseFloor>();
+    const reported: AblateAnalysis['noiseFloors'] = {};
+    for (const key of keys) {
+      const f = floorOf(baseRecords.map((r) => metricSeries(r.frames, key)), k, opts.seed + keys.indexOf(key) * 1009);
+      floors.set(key, f);
+      reported[key] = { value: f.value, pairs: f.pairs, sessionsPerArm: f.sessionsPerArm };
+    }
+    const made = { floors, reported };
+    floorCache.set(k, made);
+    return made;
+  };
+  // No early stop: the floor is built up front, as it always was (a run whose rows are all refused still reports it).
+  if (!opts.stops || Object.keys(opts.stops).length === 0) floorsAt(opts.cycles, allBase);
   const rows: Record<string, AblationRow> = {};
   for (const abl of ablations) {
-    const mine = records.filter((r) => r.step.ablation === abl.name);
-    const baseObs = baseRecords.map((r) => r.observations[abl.name]);
-    const ablObs = mine.map((r) => r.observations[abl.name]);
-    const judged = judgeControl(abl.control.expect, baseObs, ablObs);
-    const restore: RestoreCheck = { touched: Math.max(0, ...mine.map((r) => r.restore.touched)), mismatched: [...new Set(mine.flatMap((r) => r.restore.mismatched))] };
-    const sceneDiff = [...new Set(mine.flatMap((r) => r.sceneDiff))];
-    const mergedKeys = mine.reduce((n, r) => n + ((r.revertInfo as { mergedKeys?: number } | undefined)?.mergedKeys ?? 0), 0);
-    const replacedByGame = mine.some((r) => (r.revertInfo as { replacedByGame?: boolean } | undefined)?.replacedByGame === true);
-    const first = mine[0];
-    const pairedBase = mine.map((r) => records[r.step.index - 1]);
+    const stop = opts.stops?.[abl.name];
+    const k = stop ? stop.cycles : opts.cycles;
+    const recs = stop && k < opts.cycles ? records.filter((r) => r.step.cycle < k) : records;
+    const baseRecords = recs.filter((r) => r.step.kind === 'base');
+    const prev = new Map<SliceRecord, SliceRecord>();
+    for (let i = 1; i < recs.length; i++) prev.set(recs[i], recs[i - 1]);
+    const mine = recs.filter((r) => r.step.ablation === abl.name);
+    const ev = rowEvidence(abl, mine, baseRecords);
+    const pairedBase = mine.map((r) => prev.get(r) as SliceRecord);
     const baseFrames = pairedBase.flatMap((r) => r.frames);
     const ablFrames = mine.flatMap((r) => r.frames);
+    const first = mine[0];
     const context: Record<string, unknown> = {
       apply: first?.applyInfo ?? null,
       recorderContext: first?.context ?? {},
@@ -404,31 +521,75 @@ export function analyze(records: readonly SliceRecord[], ablations: readonly Abl
     };
     const row: AblationRow = {
       refused: false,
-      control: { ...judged, quantity: abl.control.quantity, base: baseObs, ablated: ablObs },
-      restore, replacedByGame, mergedKeys, sceneDiff, slices: mine.length, context,
+      control: { ...ev.judged, quantity: abl.control.quantity, base: ev.baseObs, ablated: ev.ablObs },
+      restore: ev.restore, replacedByGame: ev.replacedByGame, mergedKeys: ev.mergedKeys, sceneDiff: ev.sceneDiff, slices: mine.length, context,
       ...(abl.meter ? { meter: meterRowOf(abl.meter.name, pairedBase, mine) } : {}),
+      ...(stop ? { stoppedEarly: { cycles: k } } : {}),
     };
-    if (mine.length < opts.cycles) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${opts.cycles}`; }
-    // A revert that left things changed is the root cause of a later base slice's odd control reading, so these are reported before the control.
-    else if (mergedKeys > 0) { row.refused = true; row.reason = `${mergedKeys} key(s) were added to the swapped maps during the real call and merged back: the ablated frames saw a different population, so the run is biased`; }
-    else if (replacedByGame) { row.refused = true; row.reason = 'the game replaced the stubbed property mid-slice: revert left the game\'s value, so base and ablation slices are not comparable'; }
-    else if (restore.mismatched.length > 0) { row.refused = true; row.reason = `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}`; }
-    else if (!judged.ok) { row.refused = true; row.reason = `control failed: ${judged.reason}`; if (judged.vacuous) row.vacuous = true; }
+    if (mine.length < k) { row.refused = true; row.reason = `only ${mine.length} ablation slices recorded, expected ${k}`; }
+    else if (ev.refusal) { row.refused = true; row.reason = ev.refusal.reason; if (ev.refusal.vacuous) row.vacuous = true; }
     if (!row.refused) {
+      const { floors } = floorsAt(k, baseRecords);
       const phases: Record<string, MetricRow> = {};
-      keys.forEach((k, i) => {
-        const base = pairedBase.map((r) => metricSeries(r.frames, k));
-        const cand = mine.map((r) => metricSeries(r.frames, k));
-        const res = compareArms(base, cand, floors.get(k) as NoiseFloor, { seed: opts.seed + 7 + i });
-        if (k === PRIMARY_METRIC) row.work = rowOf(res); else phases[k] = rowOf(res);
-      });
+      for (const key of keys) {
+        const i = keys.indexOf(key);
+        const base = pairedBase.map((r) => metricSeries(r.frames, key));
+        const cand = mine.map((r) => metricSeries(r.frames, key));
+        const res = compareArms(base, cand, floors.get(key) as NoiseFloor, { seed: opts.seed + 7 + i });
+        if (key === PRIMARY_METRIC) row.work = rowOf(res); else phases[key] = rowOf(res);
+      }
       row.phases = phases;
       row.attribution = attributionOf((row.work as MetricRow).verdict);
     }
     rows[abl.name] = row;
   }
-  const baseWorkMs = median(sessionMedians(baseRecords.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
-  return { noiseFloors, ablations: rows, baseSlices: baseRecords.length, baseWorkMs };
+  const baseWorkMs = median(sessionMedians(allBase.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
+  // The floor of the longest arms any measured row used (the configured one unless every measured row stopped early); nothing when no row was measured.
+  const longest = [...floorCache.keys()].sort((a, b) => b - a)[0];
+  return { noiseFloors: longest === undefined ? {} : (floorCache.get(longest) as { reported: AblateAnalysis['noiseFloors'] }).reported, ablations: rows, baseSlices: allBase.length, baseWorkMs };
+}
+
+/**
+ * Which rows to drop after `done` complete cycles: those whose refusal the slices so far already settle (a base quantity of 0, a control that did not take effect, keys merged back, a stub the game replaced,
+ * a revert that did not restore). The test is `rowEvidence`, the one analyze refuses with. Each of those only gets truer as slices accrue (a base reading of 0 stays the minimum, an ablated reading above
+ * the limit stays the maximum), so the row is refused whatever the later cycles would hold, and its remaining slices could change nothing about it. The reason is the one the full run would give from these
+ * slices. Measured rows are never touched: no verdict is ever decided early. The rows that stay have at least 2*cycles base slices in the end (each cycle has a base slice on both sides of every ablation
+ * slice), so their configured noise floor stays buildable. Pure; returns just the new drops.
+ */
+export function decideStops(
+  records: readonly SliceRecord[], ablations: readonly Ablation[], active: readonly string[], done: number, plan: EarlyStopOptions,
+): Record<string, RowStop> {
+  const out: Record<string, RowStop> = {};
+  if (!plan.earlyStop || done >= plan.cycles) return out;
+  const byName = new Map(ablations.map((a) => [a.name, a]));
+  const baseRecords = records.filter((r) => r.step.kind === 'base');
+  for (const name of active) {
+    const ev = rowEvidence(byName.get(name) as Ablation, records.filter((r) => r.step.ablation === name), baseRecords);
+    if (ev.refusal) out[name] = { cycles: done, why: 'refused', detail: ev.refusal.reason };
+  }
+  return out;
+}
+
+/**
+ * What an early-stopping run WOULD have recorded, from the slices of a stored full run: replays the cycles in order, drops a stopped row's slice and the base slice after it from every later cycle
+ * (B A1 B A2 B with A2 gone reads B A1 B), renumbers, and asks `decideStops` after each cycle, exactly as `runAdaptive` does live. The kept slices are real measurements, but a live run would have
+ * measured fresh ones, so the remaining rows' verdicts here are an estimate of theirs (their floors come from fewer base slices). Pure.
+ */
+export function simulateEarlyStop(stored: readonly SliceRecord[], ablations: readonly Ablation[], plan: EarlyStopOptions): { records: SliceRecord[]; stops: Record<string, RowStop> } {
+  const out: SliceRecord[] = [];
+  const stops: Record<string, RowStop> = {};
+  for (let c = 0; c < plan.cycles; c++) {
+    const active = ablations.filter((a) => !(a.name in stops)).map((a) => a.name);
+    if (active.length === 0) break;
+    let skipBase = false;
+    for (const r of stored.filter((x) => x.step.cycle === c)) {
+      if (r.step.kind === 'ablation' && r.step.ablation && !active.includes(r.step.ablation)) { skipBase = true; continue; }
+      if (r.step.kind === 'base' && skipBase) { skipBase = false; continue; }
+      out.push({ ...r, step: { ...r.step, index: out.length } });
+    }
+    for (const [n, st] of Object.entries(decideStops(out, ablations, active, c + 1, plan))) stops[n] = st;
+  }
+  return { records: out, stops };
 }
 
 /** One class's per-pass numbers in a shadow tally: draws, instances, triangles, alpha-tested draws, and depth-material / geometry changes between consecutive draws. */

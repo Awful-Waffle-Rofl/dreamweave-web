@@ -2,7 +2,7 @@
  * perf-ablate - cost attribution by object kind (plan: docs/superpowers/specs/2026-12-03-perf-lab-plan.md section 3 and PR4).
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
- *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json]
+ *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json] [--no-early-stop]
  *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *
@@ -12,6 +12,11 @@
  * phase and the render split, each as `deltaMs` (ablated minus base: negative means the ablated work cost that much) with a bootstrap CI over slices
  * and the within-session base/base noise floor, all from tools/lib/perf-stats.ts. A row whose control did not observe the effect, or whose revert did
  * not restore the scene, is REFUSED: it carries the evidence and no deltas.
+ *
+ * Early stop (default on, `--no-early-stop` runs the fixed schedule of `--slices` cycles): after each complete cycle a row whose REFUSAL is already settled (a base quantity of 0, a control that did not take
+ * effect, a revert that did not restore: each only gets truer with more slices) is dropped from the remaining cycles and refused with the reason the full run gives, so a vacuous row no longer burns every slice
+ * it would be refused after. A row that is still measured always runs every cycle: no verdict is decided early and the measurement quantity is not reduced. The rows left keep the B A B A ... B interleave.
+ * ablate.json `earlyStop` says which rows were dropped, after which cycle and why, and how many slices ran. Replay stored runs offline with tools/perf-ablate-replay.ts.
  *
  * Writes <runs-dir>/<label>/ablate.json (default runs dir ~/perf-lab/runs).
  *
@@ -33,8 +38,8 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ABLATIONS, ABLATION_NAMES, ablationBaseParams, ablationByName, type Ablation } from './lib/ablations.ts';
 import {
-  ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, buildSchedule, runSchedule,
-  type AblateAnalysis, type AblationRow,
+  ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, runAdaptive,
+  type AblateAnalysis, type AblationRow, type RowStop,
 } from './lib/perf-ablate-lib.ts';
 import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
@@ -64,6 +69,8 @@ export interface AblateOptions {
   json: boolean;
   /** Run perf-world-reset's settle and expectation gate after the teleport and before the first slice (the population lib's settleAndGate). */
   settlePopulation: boolean;
+  /** Drop a row from the remaining cycles once its refusal is certain (vacuous or dead control and the like): default on, `--no-early-stop` runs the fixed schedule. A measured row always runs every cycle. */
+  earlyStop: boolean;
   /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
   attended: boolean;
   /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
@@ -159,7 +166,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population', 'attended', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended', 'no-early-stop', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -200,6 +207,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
+    earlyStop: flags.get('no-early-stop') !== true,
     ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
     ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
@@ -211,7 +219,7 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; earlyStop: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
   /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
@@ -229,6 +237,8 @@ export interface AblateResult {
   pinsHeldAtEnd: boolean;
   /** The pins that no longer held at the end of the run (empty when pinsHeldAtEnd). */
   endPinFailures: PinCheck[];
+  /** Which rows were dropped before `options.slices` cycles (refused already, so nothing more to measure), after which cycle and with which reason, and how many slices ran. Rows not listed ran every cycle. */
+  earlyStop: { enabled: boolean; plannedSlices: number; runSlices: number; rows: Record<string, RowStop> };
   noiseFloors: AblateAnalysis['noiseFloors'];
   baseSlices: number;
   /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
@@ -340,11 +350,12 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
     meters: [CHAT_METER],
     sliceProbe: async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz }),
   } : {};
-  const schedule = buildSchedule(opts.ablate, opts.slices);
-  deps.log(`[perf-ablate] ${schedule.length} slices of ${opts.sliceMs} ms (about ${Math.round((schedule.length * (opts.sliceMs + opts.settleMs)) / 1000)} s), ablations ${opts.ablate.join(', ')}`);
+  const plannedSlices = opts.slices * (2 * opts.ablate.length + 1);
+  deps.log(`[perf-ablate] up to ${plannedSlices} slices of ${opts.sliceMs} ms (about ${Math.round((plannedSlices * (opts.sliceMs + opts.settleMs)) / 1000)} s${opts.earlyStop ? ', fewer when rows stop early' : ', early stop off'}), ablations ${opts.ablate.join(', ')}`);
   let records;
+  let stops: Record<string, RowStop>;
   try {
-    records = await runSchedule(session.page, schedule, ablations, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log);
+    ({ records, stops } = await runAdaptive(session.page, ablations, { cycles: opts.slices, earlyStop: opts.earlyStop }, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log));
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -363,13 +374,14 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
   const expectedCrowd = scenario.population?.expect ? Object.values(scenario.population.expect.byWcid).reduce((a, b) => a + b, 0) : undefined;
   const combat = combatRun ? judgeCombat(records, crowd, COMBAT_ENGAGE_M, expectedCrowd) : null;
-  const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed });
+  const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed, stops });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, earlyStop: opts.earlyStop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
     attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
+    earlyStop: { enabled: opts.earlyStop, plannedSlices, runSlices: records.length, rows: stops },
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
@@ -464,7 +476,7 @@ export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): str
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
   const lines = [
-    `perf-ablate ${r.scenario} (${r.label})${r.attended ? ' ATTENDED (the owner was at the machine; preflight idle minimum 0)' : ''}: ${r.options.slices} slices per arm, primary metric ${r.primaryMetric}, within-session floor ${f ? f.value.toFixed(3) : '?'} ms`,
+    `perf-ablate ${r.scenario} (${r.label})${r.attended ? ' ATTENDED (the owner was at the machine; preflight idle minimum 0)' : ''}: ${r.options.slices} slices per arm${Object.keys(r.earlyStop?.rows ?? {}).length ? ` (${r.earlyStop.runSlices} of ${r.earlyStop.plannedSlices} planned slices run, rows dropped once refused: ${Object.entries(r.earlyStop.rows).map(([n, st]) => `${n} after cycle ${st.cycles}`).join(', ')})` : ''}, primary metric ${r.primaryMetric}, within-session floor ${f ? f.value.toFixed(3) : '?'} ms`,
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
   ];
@@ -550,7 +562,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] | --list'); return EXIT_USAGE; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] [--no-early-stop] | --list'); return EXIT_USAGE; }
   if (!opts.attended) { const bad = idleOverrideProblem(); if (bad) { log(`[perf-ablate] ${bad}`); return EXIT_USAGE; } } // --attended sets its own minimum, so the variable is never read
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
   if (result) {
