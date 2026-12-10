@@ -3525,16 +3525,17 @@ export class ServerObjectManager {
     const justDied = mm.isDead && !r.deathSeen;
     r.deathSeen = mm.isDead;
     sig.motionsPending = mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || justDied;
-    // A style other than NonCombat and the table's own default (peace stance: a creature's table may default to another style).
-    sig.combatStance = style !== 0 && style !== MotionStance.NonCombat && style !== (table?.defaultStyle ?? MotionStance.NonCombat);
-    // Owner ruling 2026-12-10: a creature that begins acting thaws: its motion state is not idle, or a server position update is
-    // translating or turning it (a held creature would slide on frozen legs). An attack or a cast on ANYONE reaches us as the
-    // creature's own action motion (motionsPending above), whoever the target is.
-    // Beyond the 96 m activity gate nothing of it is stepped, so neither a move nor a displacement shows: they do not thaw it (the anchor
-    // still follows the body, so a creature that crosses back in has no stale displacement to report).
+    // Beyond the 96 m activity gate nothing of the creature is stepped, so nothing that needs stepping shows there: a combat stance, a
+    // locomotion state and a displacement do not thaw it. (Motions pending, the selected target, a player and a death still do: they are
+    // events, not poses.) The anchor still follows the body, so a creature that crosses back in has no stale displacement to report.
     const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
     const distSq = dx * dx + dy * dy + dz * dz;
     const stepped = !this.activityGate || physicsActive(distSq);
+    // A style other than NonCombat and the table's own default (peace stance: a creature's table may default to another style).
+    sig.combatStance = stepped && style !== 0 && style !== MotionStance.NonCombat && style !== (table?.defaultStyle ?? MotionStance.NonCombat);
+    // Owner ruling 2026-12-10: a creature that begins acting thaws: its motion state is locomotion (a walk, a run, a sidestep, a turn;
+    // held postures do not count), or a server position update is translating or turning it (a held creature would slide on frozen
+    // legs). An attack or a cast on ANYONE reaches us as the creature's own action motion (motionsPending above), whoever the target is.
     const displaced = animLodDisplaced(r.anchor, body.pos, body.orient);
     sig.moving = stepped && animLodMoving(obj.motionState);
     sig.displaced = stepped && displaced;

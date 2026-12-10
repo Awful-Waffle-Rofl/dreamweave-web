@@ -14,16 +14,28 @@
  *     the scene's per-frame walk (three's, or the creature walk's) only recurses and multiplies when the root moves. The root keeps
  *     `matrixAutoUpdate`, so its position and heading go on updating;
  *   - a creature still gets its position: the MoveTo step and the physics step (RemotePhysics.update with no sequence offset, so the server's
- *     position nodes still interpolate the body) and the mesh sync run as for any object. What it loses is root motion from the walk cycle, so a
- *     walker far away glides between server positions with its pose held.
+ *     position nodes still interpolate the body) and the mesh sync run as for any object. Only a standing creature is ever held, though: one
+ *     that walks, or is moved by a server position, is engaged (below), so a held body never glides on frozen legs.
  * Unfreezing (inside `lever - hysteresis`, or the creature becomes engaged) re-enables the compose and takes one ordinary step in the same
  * frame: nothing catches up and nothing pops, the sequence simply continues from where it stopped (the same rule as the 96 m gate, whose
  * reactivation retail does not catch up either).
  *
- * Who is NEVER frozen: the local player, any player (ObjectDescriptionFlag.Player), the player's selected target, an object with motions
- * pending (an action, a link, a death fall, a style change: `MotionManager.motionsPending`), an object in a combat stance (a style other than
- * the table's default and NonCombat), and any object engaged within the last ENGAGED_HOLD_S seconds. A server motion for a frozen creature
- * reaches its MotionManager at once (applyParsedMotion), so the next frame sees `motionsPending` and wakes it.
+ * Who is NEVER frozen (an engaged signal; see EngagedSignals and animLodEngaged):
+ *   - the local player, any player (ObjectDescriptionFlag.Player), and the player's selected or current target;
+ *   - an object with motions pending (an action: a swing or a cast on ANYONE arrives as the creature's own action motion; also a link, a death
+ *     fall, a style change: `MotionManager.motionsPending`), a streamed animation that missed and awaits its retry, or one that is holding for
+ *     an animation;
+ *   - the moment a creature dies (`justDied`: one engaged moment, then the 3 s tail; it may freeze again once the death has played and
+ *     refreezes holding the Dead pose; a revive re-arms it);
+ *   - an object in a combat stance (a style other than the table's default and NonCombat);
+ *   - a creature that is MOVING (locomotion only: a walk or run, forward or backward, a sidestep or a turn; held postures such as Sitting,
+ *     Sleeping and Crouch are standing and freeze) or DISPLACED (its body translated more than 5 cm or turned more than ~0.04 rad from where
+ *     it was last seen standing, whatever the grounded flag says, so fliers thaw too) - owner ruling 2026-12-10;
+ *   - and any object engaged within the last ENGAGED_HOLD_S seconds.
+ * Of these, combat stance, moving and displaced count only inside the retail 96 m activity gate (the `stepped` test in
+ * ServerObjectManager.animLodUpdate; activityGate.ts): beyond it nothing of the creature is stepped, so there is nothing to thaw. The
+ * displacement anchor still follows the body there, so a creature that crosses back in has no stale displacement. A server motion for a
+ * frozen creature reaches its MotionManager at once (applyParsedMotion), so the next frame sees `motionsPending` and wakes it.
  *
  * Hysteresis: freeze beyond the lever, unfreeze inside `lever - HYSTERESIS_M`.
  *

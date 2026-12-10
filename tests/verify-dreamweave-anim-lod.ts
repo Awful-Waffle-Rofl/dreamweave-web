@@ -341,6 +341,21 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     expect(p.calls.length).toBe(0);
   });
 
+  it('exempt: a combat stance keeps it animating inside the 96 m activity gate but not beyond it; crossing back in thaws it', () => {
+    const far = rig({ gate: true }); far.st.d = 200; far.mm.currentStyleId = COMBAT_STYLE;
+    far.run(10);
+    expect(far.obj.animLod?.frozen).toBe(true);
+    expect(far.calls.length).toBe(0);
+    far.st.d = 90; // inside the gate, past the 80 m lever
+    far.run(1);
+    expect(far.obj.animLod?.frozen).toBe(false);
+    expect(far.calls.length).toBe(1);
+    const near = rig({ gate: true }); near.st.d = 90; near.mm.currentStyleId = COMBAT_STYLE;
+    near.run(10);
+    expect(near.obj.animLod?.frozen).toBe(false);
+    expect(near.calls.length).toBe(10);
+  });
+
   it('a server motion for a frozen creature wakes it on the next frame, and the engaged hold keeps it awake after the motion ends', () => {
     const r = rig(); r.st.d = 150; r.run(5);
     expect(r.obj.animLod?.frozen).toBe(true);
