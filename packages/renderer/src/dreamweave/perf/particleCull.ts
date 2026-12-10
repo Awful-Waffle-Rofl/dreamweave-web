@@ -29,10 +29,13 @@
  *    creating a bounded emitter's particles, so turning around within the effect's lifespan still shows it (the owner's rule: no visible
  *    change). Bounded effects are short-lived and the draw-time cull already skips their draws. The distance half is unchanged.
  *
- *    Differences from retail, each on the side of drawing MORE (so never a visible change): retail clips the cell prism (the
+ *    Differences from retail, each on the side of drawing MORE: retail clips the cell prism (the
  *    landblock's own height range) against the portal views the frame is built from; this tests the camera frustum alone, which
  *    includes everything a portal view could show, and a bounded emitter is never frozen for the view. The slack covers the one frame between the check and the draw (retail also
  *    reads the previous frame's in_view).
+ *
+ *    A persistent emitter is frozen on its parent's cell alone, as in retail: when that cell is out of view it freezes even if its trail or a
+ *    tall plume is still on screen. This matches retail; it is not a guarantee of no visible change.
  */
 import * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
