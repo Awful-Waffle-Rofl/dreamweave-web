@@ -394,7 +394,18 @@ describe('runSteps: outputs, failures, the budget', () => {
   it('a step that throws is an error with exit 1 and the run goes on', async () => {
     const r = await run([{ scenario: hub, throws: true }, { scenario: hub }]);
     expect(r.summary.steps.map((s) => [s.status, s.exitCode])).toEqual([['error', 1], ['ok', 0]]);
-    expect(r.summary.steps[0]!.note).toMatch(/tool exploded/);
+    expect(r.summary.steps[0]!.note).toMatch(/^threw: tool exploded/);
+    // a tool that threw after its prep leaves a usable page: the next step reuses it instead of logging in again
+    expect(r.host.sessions).toBe(1);
+    expect(r.summary.steps.map((x) => x.prep.kind)).toEqual(['fresh', 'reuse']);
+  });
+
+  it('a tool that fails before its prep finished: whatever it spawned is removed and the next step starts from a fresh prep', async () => {
+    const r = await run([{ scenario: crowdA, skipPrep: true, code: 3 }, { scenario: crowdA }]);
+    expect(r.summary.steps.map((x) => [x.status, x.exitCode])).toEqual([['failed', 3], ['ok', 0]]);
+    expect(r.log.indexOf('removeCrowd crowd-a')).toBeGreaterThan(r.log.indexOf('run s1 own-prep'));
+    expect(r.log.indexOf('removeCrowd crowd-a')).toBeLessThan(r.log.indexOf('run s2 own-prep'));
+    expect(r.summary.steps[1]!.prep.kind).toBe('fresh');
   });
 
   it('a host failure inside a step is that step\'s error, the session is dropped and the next step logs in again', async () => {
