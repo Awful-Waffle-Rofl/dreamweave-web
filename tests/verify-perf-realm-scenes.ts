@@ -449,7 +449,7 @@ describe('credentials and the local-only guard', () => {
   it('the generated SQL is never written under ACE\'s Content/{sql,realms,placements,outdoor,dungeons}', () => {
     for (const d of ['sql', 'realms', 'placements', 'outdoor', 'dungeons']) expect(sqlOutProblem(`/x/ACE/Content/${d}/perf.sql`)).toMatch(/ships to prod/);
     expect(sqlOutProblem('/x/ACE/Content/preview/perf.sql')).toBeNull();
-    expect(sqlOutProblem('/home/u/perf-lab/realm-scenes/realm-scenes.sql')).toBeNull();
+    expect(sqlOutProblem('/work/perf-lab/realm-scenes/realm-scenes.sql')).toBeNull();
     const dir = mkdtempSync(join(tmpdir(), 'rs-test-'));
     try { writeFileSync(join(dir, 'a'), 'x'); expect(sqlOutProblem(join(dir, 'a.sql'))).toBeNull(); } finally { rmSync(dir, { recursive: true, force: true }); }
   });
