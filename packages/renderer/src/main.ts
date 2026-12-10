@@ -529,7 +529,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY, fadedMaterialVariant, isServerObjectNode, warmCellVariantFor } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -555,7 +555,7 @@ import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
-import { cellDelayedVariantForWarmup, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2900,11 +2900,6 @@ async function main() {
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
-  /** A node under a server object (a creature, the player, an item): the objects that change cell state at run time, so the ones with variants to warm. */
-  const isServerObjectNode = (node: THREE.Object3D): boolean => {
-    for (let o: THREE.Object3D | null = node; o; o = o.parent) if (o.userData[PHYSICS_STATE_KEY] !== undefined) return true;
-    return false;
-  };
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {
@@ -2923,7 +2918,7 @@ async function main() {
       },
       // perf/indoor-shadow-skip — a server object's transparent or clip-map part draws an in-cell material of its own when it walks into a building (the sun-shadow
       // receiver is left out of its program at the High preset): compiled under the cover too, so the first in-cell frame links nothing. Null where the program is the same.
-      cellVariantFor: (object, material) => (isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null),
+      cellVariantFor: warmCellVariantFor,
       // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
       coverBatches: isDreamWeave() && warmSliceOn(),
     });

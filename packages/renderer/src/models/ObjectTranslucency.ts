@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
-import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
+import { AUTHORED_KEY, cellDelayedVariantForWarmup, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
 
 /**
@@ -53,6 +53,21 @@ const PART_SCRIPT_MATERIAL_KEY = 'acScriptPartMaterial';
  * kept current by ServerObjectManager. Only the Cloaked bit is read here.
  */
 export const PHYSICS_STATE_KEY = 'acPhysicsState';
+
+/** A node at or under a server object (a creature, the player, an item): the objects whose materials change at run time, so the ones with variants to warm. */
+export function isServerObjectNode(node: THREE.Object3D): boolean {
+  for (let o: THREE.Object3D | null = node; o; o = o.parent) if (o.userData[PHYSICS_STATE_KEY] !== undefined) return true;
+  return false;
+}
+
+/**
+ * RendererWarmupOptions.cellVariantFor as main.ts wires it: the in-cell material a server object's transparent or clip-map part draws once it walks into a building (the sun-shadow receiver
+ * is left out of its program at the High preset), so the cover warm compiles it and the first in-cell frame links nothing. Null for static content (built with its in-cell material already
+ * in the scene, so the scene compile covers it) and wherever the in-cell program is the one already warmed.
+ */
+export function warmCellVariantFor(object: THREE.Object3D, material: THREE.Material): THREE.Material | null {
+  return isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null;
+}
 /** PhysicsState.Cloaked. */
 const STATE_CLOAKED = 0x100000;
 

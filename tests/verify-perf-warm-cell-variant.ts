@@ -15,7 +15,7 @@ import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { applyRetailLighting, cellDelayedVariantForWarmup, cellObjectVariantOf, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { fadedMaterialVariant, PHYSICS_STATE_KEY } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { fadedMaterialVariant, isServerObjectNode, PHYSICS_STATE_KEY, warmCellVariantFor } from '../packages/renderer/src/models/ObjectTranslucency.js';
 
 const FRAME_MS = 16;
 const settle = () => new Promise<void>((res) => setImmediate(res));
@@ -68,7 +68,6 @@ function build(n: number): Built {
   return { scene, camera, players, glass, foliage, opaque };
 }
 
-const isServer = (o: THREE.Object3D): boolean => { for (let q: THREE.Object3D | null = o; q; q = q.parent) if (q.userData[PHYSICS_STATE_KEY] !== undefined) return true; return false; };
 
 /** Warm under the cover with the main.ts hooks, lift it, draw once, then walk every creature into a cell and draw: what the walk-in frame creates. */
 async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number }) {
@@ -82,13 +81,13 @@ async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high'
     isCovered: () => env.covered, contentVersion: () => 1, clock: () => clock.ms,
     ...(opts.fadedHook ? {
       variantFor: (o: THREE.Object3D, m: THREE.Material) => {
-        if (!isServer(o) || !(m instanceof THREE.MeshLambertMaterial)) return null;
+        if (!isServerObjectNode(o) || !(m instanceof THREE.MeshLambertMaterial)) return null;
         let v = faded.get(m);
         if (!v) { v = fadedMaterialVariant(m, (o as THREE.Mesh).geometry); faded.set(m, v); }
         return v;
       },
     } : {}),
-    ...(opts.cellHook ? { cellVariantFor: (o: THREE.Object3D, m: THREE.Material) => (isServer(o) ? cellDelayedVariantForWarmup(m) : null) } : {}),
+    ...(opts.cellHook ? { cellVariantFor: warmCellVariantFor } : {}),
     coverBatches: opts.khr,
   });
   for (let i = 0; i < 800; i++) {
@@ -148,6 +147,20 @@ for (const khr of [false, true]) {
     });
   });
 }
+
+describe('warmCellVariantFor (the hook main.ts hands the warm)', () => {
+  it('only a server object has an in-cell variant to warm; static content (built with its in-cell material already) has none', () => {
+    install('high');
+    const w = build(1);
+    const part = w.players[0].children[0].children[0] as THREE.Mesh; // the glass part of a creature
+    expect(isServerObjectNode(part)).toBe(true);
+    expect(warmCellVariantFor(part, w.glass)).not.toBeNull();
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), w.glass);
+    w.scene.add(prop);
+    expect(isServerObjectNode(prop)).toBe(false);
+    expect(warmCellVariantFor(prop, w.glass)).toBeNull();
+  });
+});
 
 describe('cellDelayedVariantForWarmup', () => {
   it('answers the instance setCellLighting swaps in, only for a delayed-list object material at a preset that skips cells', () => {
