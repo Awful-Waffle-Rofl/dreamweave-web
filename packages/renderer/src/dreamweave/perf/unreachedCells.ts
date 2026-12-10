@@ -84,6 +84,8 @@ export interface UnreachedDeps {
   visibleCells: (cellId: number) => readonly number[] | null;
   /** A cell's collision / portal data (EnvCellRenderer.getCellCollisionData); null while it is not loaded. */
   cellData: (cellId: number) => CellPortalData | null;
+  /** Whether the flood runs at all this frame; default `unreachedObjectsOn` (the objects switch). The page passes "objects or dungeon cells on": two consumers share one flood. */
+  enabled?: () => boolean;
 }
 
 export class UnreachedFlood {
@@ -112,7 +114,7 @@ export class UnreachedFlood {
 
   /** The cells (low 16 bits) the flood from the camera's cell reaches, or null (see the file header). */
   reachedCells(camera: THREE.Camera): ReadonlySet<number> | null {
-    if (!unreachedObjectsOn()) return null;
+    if (!(this.deps.enabled ?? unreachedObjectsOn)()) return null;
     this.frame++;
     const cell = this.deps.cameraCell(camera) >>> 0;
     if ((cell & 0xffff) < 0x100) {
