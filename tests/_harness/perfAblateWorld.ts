@@ -74,7 +74,7 @@ export interface WorldSpec {
   pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
   /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
   pageBackdropClip?: boolean;
-  /** perf/draw-merge: the page's ?overlayarray= and ?opaquesort= state (a perf-ablate row opens them with 0, `pageFlagsFor`). The fake's default is OFF, as the shipped one is, so the terrain and program counts of every other test stay as they were. */
+  /** perf/draw-merge: the page's ?overlayarray= and ?opaquesort= state (a perf-ablate row opens them with 0, `pageFlagsFor`). The fake's default is OFF (the shipped overlayarray default is ON, opaquesort OFF), so the terrain and program counts of every other test stay as they were. */
   pageOverlayArray?: boolean; pageOpaqueSort?: boolean;
   /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**

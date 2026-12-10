@@ -87,7 +87,7 @@ export interface CensusWorldOptions {
   nullPhysics?: boolean;
   /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
   terrainCull?: boolean;
-  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, off (not pixel-identical, dreamweave/perf/overlayArray.ts). */
+  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, on (dreamweave/perf/overlayArray.ts). */
   overlayArray?: boolean;
 }
 

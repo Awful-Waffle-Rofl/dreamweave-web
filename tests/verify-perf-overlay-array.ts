@@ -269,7 +269,7 @@ describe('overlay texture-array merge: lifecycle', () => {
       ['b', bucket({ rank: 0, map: tex(8, 3), alpha, x0: 100 })],
     ]));
     pool.flush();
-    expect(pool.meshes.length).toBe(2); // default off: one mesh per bucket, as before
+    expect(pool.meshes.length).toBe(2); // a pool's own default is off: one mesh per bucket, as before
     pool.setArrayMerge(true); pool.flush();
     expect(pool.meshes.length).toBe(1);
     expect(scene.children.length).toBe(1);
@@ -391,14 +391,15 @@ describe('overlay texture-array merge: the GLSL', () => {
 });
 
 describe('the ?overlayarray= switch', () => {
-  it('is off by default on every edition (the pixel A/B is not identical), and the URL turns it on only where overrides are honoured', () => {
-    expect(OVERLAY_ARRAY_DREAMWEAVE_DEFAULT).toBe(false);
+  it('is ON by default in the DreamWeave edition (owner accepted the pixel residual, 2026-12-10), off upstream, and ?overlayarray=0 turns it off everywhere', () => {
+    expect(OVERLAY_ARRAY_DREAMWEAVE_DEFAULT).toBe(true);
     expect(overlayArrayOn('', false)).toBe(false); // no edition set: upstream
     setEdition({ edition: 'dreamweave', features: {} as never });
-    expect(overlayArrayOn('', false)).toBe(false);
+    expect(overlayArrayOn('', false)).toBe(true);
+    expect(overlayArrayOn('', true)).toBe(true);
     expect(overlayArrayOn('?overlayarray=1', true)).toBe(true);
-    expect(overlayArrayOn('?overlayarray=1', false)).toBe(false);
     expect(overlayArrayOn('?overlayarray=0', true)).toBe(false);
+    expect(overlayArrayOn('?overlayarray=0', false)).toBe(false); // the kill switch works without URL overrides
     expect(overlayArrayOn('?overlayarray=off', false)).toBe(false);
     resetEdition();
     expect(overlayArrayOn('?overlayarray=1', false)).toBe(false);

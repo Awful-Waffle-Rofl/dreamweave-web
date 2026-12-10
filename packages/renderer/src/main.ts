@@ -2788,7 +2788,7 @@ async function main() {
   // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
-  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; OFF by default (not pixel-identical, see the file); `?overlayarray=1` turns it on where URL overrides are honoured (dreamweave/perf/overlayArray.ts).
+  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
   {
     // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh.
     const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
@@ -18312,7 +18312,7 @@ async function main() {
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
       },
       /**
-       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. OFF by default (`?overlayarray=1` turns it on);
+       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. ON by default in DreamWeave (`?overlayarray=0` turns it off);
        * a value regroups the pool at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only: `groups` is the merged meshes in the scene, `arrays`/`layers` the texture arrays built.
        */
       setOverlayArray: (on?: boolean | null) => {

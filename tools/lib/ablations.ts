@@ -960,7 +960,7 @@ const terrainCull: Ablation = {
 
 /**
  * terrain.overlayarray (perf/draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's blend and road buckets folded into one texture-array draw per rank and texture class.
- * OFF by default (it is not pixel-identical, so it waits for the owner's call); the row still opens the page with ?overlayarray=0 (baseParams: the base arm draws one mesh per bucket whatever the default becomes) and apply turns it ON through acDebug.setOverlayArray, which
+ * ON by default in DreamWeave (the owner accepted the residual pixel differences); the row opens the page with ?overlayarray=0 (baseParams: the base arm draws one mesh per bucket) and apply turns it ON through acDebug.setOverlayArray, which
  * regroups the pool at once. Revert hands the switch back to the page (null), so the row ends where it began. The control counts the terrain pool's draws per frame, which fall by about two thirds.
  */
 const TERRAIN_OVERLAYARRAY_NAME = 'terrain.overlayarray';

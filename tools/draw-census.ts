@@ -26,8 +26,8 @@
  *                      `--doorway-flood` is the default and is accepted so old command lines keep working. The two occlusion rules (doorclose, doorwayquery) are not modeled here:
  *                      rule 2 needs a GPU occlusion query and rule 1 the live door state (ServerObjectManager.collectDoors), so the census baseline is the default as far as Node can run it.
  *                      With --calibrate the flood defaults OFF (the committed live recording predates the default); pass --doorway-flood to compare a recording of a flood-on page.
- *   --overlay-array    run with the terrain overlay texture-array merge ON (dreamweave/perf/overlayArray.ts: off by default, so the census runs without it unless told otherwise;
- *                      `--no-overlay-array` is the same as the default). Counts differ from the baseline by design:
+ *   --no-overlay-array  run with the terrain overlay texture-array merge OFF (dreamweave/perf/overlayArray.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
+ *                      with --calibrate it defaults off, the committed recording predating the default; `--overlay-array` turns it on there). Counts differ from the baseline by design:
  *                      it excludes --check and --update-baseline (exit 2)
  *   --no-terrain-cull  run with the terrain pools' frustum culling OFF (dreamweave/perf/terrainCull.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
  *                      with --calibrate it defaults off, the committed recording predating the default; `--terrain-cull` turns it on there). Counts differ from the baseline by design:
@@ -137,7 +137,7 @@ export function parseArgs(argv: string[]): Args {
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
   if (a.terrainCull === false && (a.check || a.updateBaseline)) usage('--no-terrain-cull changes the counts by design: it cannot be combined with --check or --update-baseline');
-  if (a.overlayArray === true && (a.check || a.updateBaseline)) usage('--overlay-array changes the counts by design: it cannot be combined with --check or --update-baseline');
+  if (a.overlayArray === false && (a.check || a.updateBaseline)) usage('--no-overlay-array changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.doorwayPlanes === false && (a.check || a.updateBaseline)) usage('--no-doorway-planes changes the counts by design: it cannot be combined with --check or --update-baseline');
   return a;
 }
@@ -314,8 +314,8 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
   // The terrain pools cull against the frustum by default (dreamweave/perf/terrainCull.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusTerrainCull = args.terrainCull ?? !args.calibrate;
-  // The overlay pool folds its buckets into texture-array draws only when asked (dreamweave/perf/overlayArray.ts: off by default, so the baselines are unchanged).
-  censusOverlayArray = args.overlayArray ?? false;
+  // The overlay pool folds its buckets into texture-array draws by default (dreamweave/perf/overlayArray.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
+  censusOverlayArray = args.overlayArray ?? !args.calibrate;
   // The doorway planes stage runs by default (dreamweave/world/portalViews.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusDoorwayPlanes = args.doorwayPlanes ?? !args.calibrate;
   const t0 = realNow();
