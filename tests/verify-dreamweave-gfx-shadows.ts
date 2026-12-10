@@ -1775,8 +1775,10 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
   it('P4: the record is copied across the swap, never shared between the two materials', () => {
     const { root, part, mesh } = realPart(sharedTransparent());
     setCellLighting(root, true);
+    setPartTranslucency(part, 0.5); // owns the part's materials first: the in-cell material is read after it
     const inCell = matOf(mesh);
-    setPartTranslucency(part, 0.5);
+    expect(isCellDelayedVariant(inCell)).toBe(true);
+    expect(inCell.userData.acAuthoredAlpha).toBeDefined();
     setCellLighting(root, false);
     const out = matOf(mesh);
     expect(out).not.toBe(inCell);
