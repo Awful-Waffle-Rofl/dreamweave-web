@@ -19,6 +19,7 @@ import type { LandblockObjectStreamer } from '../../world/LandblockObjectStreame
 import type { ServerObjectManager } from '../../world/ServerObjectManager.js';
 import type { SkyboxRenderer } from '../../effects/SkyboxRenderer.js';
 import type { MovementSync, PlayerPosition } from '../../network/MovementSync.js';
+import { FAR_LOD_SCHEMES, farLodSchemeFromSetting } from '../../terrain/farLod.js';
 
 /** The census radius, as the scenario's `population.expect.radiusM` (the objsend view radius, ObjsendReporter OBJSEND_VIEW_M). */
 export const CAPTURE_CENSUS_RADIUS_M = 60;
@@ -49,6 +50,8 @@ export interface CaptureState {
   degrade: { degradeDistance: number; adaptiveDegrade: boolean; adaptiveDegradeBias: number };
   /** landblockObjects.loadRadius. */
   landscapeDrawDistance: number;
+  /** The far-terrain detail row (0 Retail, 1 Medium, 2 High; main.ts farTerrainSetting). Absent in a state captured by an older page. */
+  farTerrainDetail?: number;
   /** skybox.currentTimeOfDay. */
   timeOfDay: number;
   /** skybox.dayGroupIndex (-1 without a SkyDesc). */
@@ -132,6 +135,7 @@ export function buildScenario(s: CaptureState): Record<string, unknown> {
       degradeDistance: r2(clamp(s.degrade.degradeDistance, 0, 1000)),
       adaptiveDegrade: s.degrade.adaptiveDegrade,
       adaptiveDegradeBias: r2(clamp(s.degrade.adaptiveDegradeBias, -1, 1)),
+      ...(typeof s.farTerrainDetail === 'number' ? { farTerrainDetail: clamp(Math.round(s.farTerrainDetail), 0, 2) } : {}),
     },
     pins: {
       degmul: degmul === null ? 1 : clamp(degmul, -1, 1),
@@ -242,6 +246,8 @@ export interface CaptureReadDeps {
   gfx: { get(): { chosen: string; active: string } } | null;
   degradeLod: Pick<DegradeLod, 'prefs'>;
   landblockObjects: Pick<LandblockObjectStreamer, 'loadRadius'>;
+  /** The far-terrain detail row's stored value (main.ts farTerrainSetting): any stored value, read as an index. */
+  farTerrainDetail?: () => unknown;
   skybox: Pick<SkyboxRenderer, 'currentTimeOfDay' | 'dayGroupIndex'>;
   serverObjects: Pick<ServerObjectManager, 'getAllObjects'> | null;
   viewer: () => { x: number; z: number; guid: number };
@@ -259,6 +265,7 @@ export function readCaptureState(d: CaptureReadDeps): Omit<CaptureState, 'name' 
     camera: { firstPerson: d.camera.isFirstPerson, lookingDown: d.camera.isLookingDown, yawOffset: d.camera.cameraYawOffset },
     preset: g?.chosen ?? 'high', activePreset: g?.active ?? g?.chosen ?? 'high',
     degrade: { ...d.degradeLod.prefs }, landscapeDrawDistance: d.landblockObjects.loadRadius,
+    ...(d.farTerrainDetail ? { farTerrainDetail: FAR_LOD_SCHEMES.indexOf(farLodSchemeFromSetting(d.farTerrainDetail())) } : {}),
     timeOfDay: d.skybox.currentTimeOfDay, dayGroupIndex: d.skybox.dayGroupIndex,
     search: d.location.search, host: d.location.hostname, buildId: d.buildId,
     objects: d.serverObjects.getAllObjects().values(), viewer: d.viewer(),

@@ -162,8 +162,9 @@ import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
-import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
+import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
@@ -185,6 +186,9 @@ import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSl
 import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
+import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
+import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
+import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, makeAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
@@ -1810,15 +1814,17 @@ async function main() {
     // Best-effort: building the arguments is guarded too, so nothing here can abort main().
     try {
       const detectionStorage = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
-      runFirstVisitDetection({
+      const detectionDeps = {
         storage: detectionStorage,
         probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
         now: Date.now(),
         visibleRows: visibleTierRows(eraClientRules(activeEra).world),
         untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
         readBlob: () => readDetectionBlob(detectionStorage),
-        persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
-      });
+        persistRows: (patch: Record<string, number | boolean>) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
+      };
+      // First-visit detection, then (for an existing Medium or High player whose saved options predate the far-terrain row) its one-time upgrade.
+      runFirstVisitStartup(detectionDeps);
     } catch { /* detection is optional; the game boots on the saved or default options */ }
   }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).
@@ -2375,6 +2381,9 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
+  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; OFF by default (not pixel-identical, see the file); `?opaquesort=1` turns it on where URL overrides are honoured (dreamweave/perf/opaqueProgramSort.ts).
+  let opaqueSortOverride: boolean | null = null;
+  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -2783,6 +2792,16 @@ async function main() {
   // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
+  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
+  // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh. Read only when the merge
+  // is going to run (with ?overlayarray=0 nothing of the merge runs), and again when acDebug turns it on.
+  const readOverlayArrayLimit = (): void => {
+    const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
+    if (arrayGl?.MAX_ARRAY_TEXTURE_LAYERS !== undefined) setOverlayArrayMaxLayers(arrayGl.getParameter(arrayGl.MAX_ARRAY_TEXTURE_LAYERS) as number);
+  };
+  if (overlayArrayOn()) readOverlayArrayLimit();
+  applyOverlayArray(terrainRenderer);
+  let overlayArrayOverride: boolean | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
@@ -3442,6 +3461,17 @@ async function main() {
     const dyn = sceneManager.dynamicResolution;
     dyn?.setMaxDistanceSteps(adaptiveDrawDistanceSteps(playerDrawDistance));
     return applyLandscapeDrawDistance(adaptedDrawDistance(playerDrawDistance, dyn?.distanceSteps ?? 0));
+  }
+
+  // DreamWeave Enhanced Graphics far-terrain detail (dreamweave/gfx/farTerrain.ts): the row's stored value, and the
+  // driver that applies it (created with the gfx controller; absent in the retail edition, which stays on retail bands).
+  let farTerrainSetting: unknown = GameUI.readPersistedOptionsSettings().farTerrainDetail;
+  let farTerrainDriver: ReturnType<typeof createFarTerrainDriver> | null = null;
+  function setFarTerrainDetail(setting: unknown): boolean {
+    farTerrainSetting = setting;
+    if (!farTerrainDriver) return false;
+    farTerrainDriver.apply();
+    return true;
   }
 
   function applyLandscapeDrawDistance(blocks: number): boolean {
@@ -16840,7 +16870,7 @@ async function main() {
         isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
         diagnosticsOn,
         read: () => readCaptureState({
-          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, skybox,
+          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, farTerrainDetail: () => farTerrainSetting, skybox,
           serverObjects: serverObjectManager, viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
           location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
         }),
@@ -18302,6 +18332,38 @@ async function main() {
           applyDoorwayRectCull();
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
+      },
+      /**
+       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. ON by default in DreamWeave (`?overlayarray=0` turns it off);
+       * a value regroups the pool at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only: `groups` is the merged meshes in the scene, `arrays`/`layers` the texture arrays built.
+       */
+      setOverlayArray: (on?: boolean | null) => {
+        if (on !== undefined) {
+          overlayArrayOverride = on === null ? null : !!on;
+          const mergeOn = overlayArrayOverride ?? overlayArrayOn();
+          if (mergeOn) readOverlayArrayLimit();
+          terrainRenderer.setOverlayArrayMerge(mergeOn);
+        }
+        const pool = terrainRenderer.overlayMergePool;
+        return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };
+      },
+      /** A/B diagnostic (the pixel probe's PO_OFF=1): the overlay pool's polygon offset off (`false`) or back to what each material had (`true`). */
+      setOverlayPolygonOffset: (on: boolean) => { terrainRenderer.setOverlayPolygonOffset(on); },
+      /** The overlay merge's landblock cluster size (an A/B handle: the probe). A number regroups at once; no argument reports. */
+      setOverlayArrayCluster: (size?: number) => {
+        if (size !== undefined) terrainRenderer.setOverlayArrayCluster(size);
+        return { cluster: terrainRenderer.overlayMergePool.groupCluster };
+      },
+      /**
+       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);
+       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
+       */
+      setOpaqueProgramSort: (on?: boolean | null) => {
+        if (on !== undefined) {
+          opaqueSortOverride = on === null ? null : !!on;
+          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
+        }
+        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
       },
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
@@ -23916,6 +23978,7 @@ async function main() {
     landscapeDetailAvailable: () => detailTexturing.landscapeAvailable,
     setTexturePrefs,
     setLandscapeDrawDistance,
+    setFarTerrainDetail,
     // PERF.paperdoll-equip-relink - the paperdoll's offscreen draw keeps its programs (UIHost.retainPrograms).
     retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
@@ -23990,6 +24053,10 @@ async function main() {
      *  Config menu calls the setter; probes read the live radius). */
     setLandscapeDrawDistance,
     get landscapeDrawDistance() { return landblockObjects.loadRadius; },
+    /** DreamWeave far-terrain detail (dreamweave/gfx/farTerrain.ts): the stored row value, its setter (tools pin a tier's row), and the scheme drawn now. */
+    setFarTerrainDetail,
+    get farTerrainDetail() { return farTerrainSetting; },
+    get farLodScheme() { return terrainRenderer.farLodSchemeInForce; },
     /** DEBT.main-ts-extractions — the landblock object streamer (probes). */
     landblockObjects,
     /** CORE.17.h.g.c — Render.TextureFiltering / *TextureDetail (GameUI's
@@ -24048,6 +24115,9 @@ async function main() {
     // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
     wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    // Far-terrain detail: the stored row value through the Classic rule (retail bands whenever the Classic preset is active).
+    farTerrainDriver = createFarTerrainDriver(gfx, () => farTerrainSetting, () => terrainRenderer);
+    farTerrainDriver.apply();
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
       readBlock: (id) => terrainManager.readBlock(id),

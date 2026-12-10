@@ -5,7 +5,9 @@
  * Lifecycle: the first acquire() fetches `<base>/worldmap/v1/pointer.json`, validates it against DAT_PINS and
  * loads the 1020 px overview. The 4080 px full picture loads only while some view says it needs it
  * (setNeedsFull), and its bitmap is closed after FULL_IDLE_MS with no view needing it. The last release()
- * closes everything and returns the store to 'idle'. Every failure (404, bad JSON, pin mismatch, decode error)
+ * starts a KEEP_ALIVE_MS timer; when it fires with no view back, everything is closed and the store returns to
+ * 'idle' (a reopen inside that window reuses the decoded pictures with no fetch or decode). dispose() closes
+ * everything at once. Every failure (404, bad JSON, pin mismatch, decode error)
  * ends in 'unavailable' with the reason kept in `reason`; nothing here throws to a caller.
  */
 import { DAT_PINS } from '../files/pins.ts';
@@ -17,6 +19,8 @@ export type WorldMapLevel = 'overview' | 'full';
 
 /** The full bitmap is closed this long after the last view stopped needing it. */
 export const FULL_IDLE_MS = 60_000;
+/** After the last release() the pointer and overview stay decoded this long, so reopening the map is instant. */
+export const KEEP_ALIVE_MS = 300_000;
 /** retry() restarts an unavailable store at most this often. */
 export const RETRY_MIN_MS = 30_000;
 
@@ -66,6 +70,7 @@ export class WorldMapImageStore {
   private lastRetryAt = -Infinity;
   private needFull = new Set<object>();
   private idleTimer: unknown = null;
+  private keepAliveTimer: unknown = null;
   private listeners = new Set<() => void>();
 
   constructor(deps: Partial<WorldMapImageDeps> = {}) {
@@ -91,13 +96,36 @@ export class WorldMapImageStore {
 
   acquire(): void {
     this.refs++;
-    if (this.refs === 1) this.start();
+    this.clearKeepAlive();
+    // 'ready' / 'loading' (kept warm): reuse what is there. 'idle' always loads (also after dispose()); a first
+    // view reopening an 'unavailable' store retries it.
+    if (this.st === 'idle' || (this.st === 'unavailable' && this.refs === 1)) this.start();
   }
 
   release(): void {
     if (this.refs === 0) return;
     this.refs--;
-    if (this.refs === 0) this.stop();
+    if (this.refs !== 0) return;
+    // A failed store holds nothing worth keeping: drop it so the next open retries as before.
+    if (this.st === 'unavailable') this.dispose(); else if (this.st !== 'idle') this.startKeepAlive();
+  }
+
+  /** Close everything now and return to 'idle', whatever the keep-alive says (tests). */
+  dispose(): void {
+    this.clearKeepAlive();
+    this.stop();
+  }
+
+  private startKeepAlive(): void {
+    this.clearKeepAlive();
+    this.keepAliveTimer = this.deps.setTimer(() => {
+      this.keepAliveTimer = null;
+      if (this.refs === 0) this.stop();
+    }, KEEP_ALIVE_MS);
+  }
+
+  private clearKeepAlive(): void {
+    if (this.keepAliveTimer !== null) { this.deps.clearTimer(this.keepAliveTimer); this.keepAliveTimer = null; }
   }
 
   /**
@@ -140,6 +168,7 @@ export class WorldMapImageStore {
     this.deps.log(`unavailable: ${reason}`);
     this.closeBitmaps();
     this.emit();
+    if (this.refs === 0) this.dispose(); // failed while kept warm with no view: nothing to keep
   }
 
   private closeBitmaps(): void {

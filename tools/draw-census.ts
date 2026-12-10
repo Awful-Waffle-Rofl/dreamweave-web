@@ -8,7 +8,7 @@
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--object-batch] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
+ *       [--no-server-objects] [--object-batch] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -26,12 +26,17 @@
  *                      `--doorway-flood` is the default and is accepted so old command lines keep working. The two occlusion rules (doorclose, doorwayquery) are not modeled here:
  *                      rule 2 needs a GPU occlusion query and rule 1 the live door state (ServerObjectManager.collectDoors), so the census baseline is the default as far as Node can run it.
  *                      With --calibrate the flood defaults OFF (the committed live recording predates the default); pass --doorway-flood to compare a recording of a flood-on page.
+ *   --no-overlay-array  run with the terrain overlay texture-array merge OFF (dreamweave/perf/overlayArray.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
+ *                      with --calibrate it defaults off, the committed recording predating the default; `--overlay-array` turns it on there). Counts differ from the baseline by design:
+ *                      it excludes --check and --update-baseline (exit 2)
  *   --no-terrain-cull  run with the terrain pools' frustum culling OFF (dreamweave/perf/terrainCull.ts: on by default in the DreamWeave edition, so the census runs it unless told otherwise;
  *                      with --calibrate it defaults off, the committed recording predating the default; `--terrain-cull` turns it on there). Counts differ from the baseline by design:
  *                      it excludes --check and --update-baseline (exit 2)
  *   --no-doorway-planes  run with the doorway planes stage OFF (dreamweave/world/portalViews.ts, mirrored in tools/lib/draw-census/frame.ts: on by default in the DreamWeave edition since PR #312, so the
  *                      census runs it unless told otherwise; with --calibrate it defaults off, the committed recording predating the default; `--doorway-planes` turns it on there).
  *                      Counts differ from the baseline by design: it excludes --check and --update-baseline (exit 2)
+ *   --far-lod          apply each tier's far-terrain LOD scheme (TIER_ROWS farTerrainDetail: Medium and High draw more terrain pools than Retail's bands; Classic and Low stay retail).
+ *                      Off by default so the committed baselines stay the retail-bands counts; it changes the counts by design: it excludes --check and --update-baseline (exit 2)
  *   --object-batch     install the object batch (dreamweave/perf/objectBatch, on by default in the DreamWeave edition) on the replayed server objects,
  *                      to count the draws it would save. Counts differ from the baseline by design: it excludes --check,
  *                      --update-baseline and --calibrate (exit 2)
@@ -86,13 +91,16 @@ let censusObjectBatch = false;
 /** The flood's state for the rows (the default is on; `--no-doorway-flood` and a plain `--calibrate` turn it off): set by run() before the rows. */
 let censusDoorwayFlood = true;
 let censusTerrainCull = true;
+let censusOverlayArray = false;
+/** `--far-lod`: set by run() before the rows. */
+let censusFarLod = false;
 let censusDoorwayPlanes = true;
 
 export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null;
 }
 
 function usage(msg: string): never {
@@ -102,7 +110,7 @@ function usage(msg: string): never {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -113,10 +121,13 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--ldd') { a.ldd = Number(val()); if (!Number.isInteger(a.ldd) || a.ldd < 1 || a.ldd > 25) usage('--ldd must be 1..25'); }
     else if (k === '--no-server-objects') a.serverObjects = false;
     else if (k === '--object-batch') a.objectBatch = true;
+    else if (k === '--far-lod') a.farLod = true;
     else if (k === '--doorway-flood') a.doorwayFlood = true;
     else if (k === '--no-doorway-flood') a.doorwayFlood = false;
     else if (k === '--terrain-cull') a.terrainCull = true;
     else if (k === '--no-terrain-cull') a.terrainCull = false;
+    else if (k === '--overlay-array') a.overlayArray = true;
+    else if (k === '--no-overlay-array') a.overlayArray = false;
     else if (k === '--doorway-planes') a.doorwayPlanes = true;
     else if (k === '--no-doorway-planes') a.doorwayPlanes = false;
     else if (k === '--check') a.check = true;
@@ -130,7 +141,9 @@ export function parseArgs(argv: string[]): Args {
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
+  if (a.farLod && (a.check || a.updateBaseline)) usage('--far-lod changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.terrainCull === false && (a.check || a.updateBaseline)) usage('--no-terrain-cull changes the counts by design: it cannot be combined with --check or --update-baseline');
+  if (a.overlayArray === false && (a.check || a.updateBaseline)) usage('--no-overlay-array changes the counts by design: it cannot be combined with --check or --update-baseline');
   if (a.doorwayPlanes === false && (a.check || a.updateBaseline)) usage('--no-doorway-planes changes the counts by design: it cannot be combined with --check or --update-baseline');
   return a;
 }
@@ -227,8 +240,13 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     const world = assembleCensusWorld(datsCache, {
       blockX: spot.bx, blockY: spot.by, ldd: spec.ldd, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
       degrade: { degradeDistance: config.degradeDistance, adaptiveDegradeBias: config.adaptiveDegradeBias, adaptiveDegrade: config.adaptiveDegrade },
-      buildingDetailTextures: config.buildingDetailTextures, terrainCull: censusTerrainCull,
+      buildingDetailTextures: config.buildingDetailTextures, terrainCull: censusTerrainCull, overlayArray: censusOverlayArray,
     });
+    // `--far-lod`: the tier's far-terrain LOD scheme, as main.ts applies it (the Classic preset stays on retail's bands); before the first stream.
+    if (censusFarLod) {
+      const { effectiveFarLodScheme } = await import('../packages/renderer/src/terrain/farLod.js');
+      world.terrainRenderer.setFarLodScheme(effectiveFarLodScheme(spec.preset !== 'classic', TIER_ROWS[spec.preset].farTerrainDetail));
+    }
     streamSettled(world, spot.x, spot.z, 0);
     const feetY = terrainHeightAt(world, spot.x, spot.z);
     let som: InstanceType<typeof import('../packages/renderer/src/world/ServerObjectManager.js').ServerObjectManager> | null = null;
@@ -303,10 +321,13 @@ async function main(): Promise<number> {
 
 async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
   censusObjectBatch = args.objectBatch;
+  censusFarLod = args.farLod;
   // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.
   censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
   // The terrain pools cull against the frustum by default (dreamweave/perf/terrainCull.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusTerrainCull = args.terrainCull ?? !args.calibrate;
+  // The overlay pool folds its buckets into texture-array draws by default (dreamweave/perf/overlayArray.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
+  censusOverlayArray = args.overlayArray ?? !args.calibrate;
   // The doorway planes stage runs by default (dreamweave/world/portalViews.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
   censusDoorwayPlanes = args.doorwayPlanes ?? !args.calibrate;
   const t0 = realNow();
@@ -360,7 +381,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     commit, dats: { portal: datIdentity(join(REPO, 'dat', 'client_portal.dat')), cell: datIdentity(join(REPO, 'dat', 'client_cell_1.dat')) },
     spot: { landblock: spotName(args.spot), x: pos.x, z: pos.z, feetY: Math.round(feetY * 1000) / 1000 },
     viewport: { width: 1568, height: 775 }, degMul: DEG_MUL, timeOfDay: TIME_OF_DAY, dayGroup: DAY_GROUP,
-    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', terrainCull: censusTerrainCull ? 'on' : 'off', doorwayPlanes: censusDoorwayPlanes ? 'on' : 'off', serverObjects,
+    headingCount: live ? live.headings.length : args.headings, framesOverride: args.frames, poses: live ? 'recorded' : 'rig', doorwayFlood: censusDoorwayFlood ? 'on' : 'off', terrainCull: censusTerrainCull ? 'on' : 'off', overlayArray: censusOverlayArray ? 'on' : 'off', doorwayPlanes: censusDoorwayPlanes ? 'on' : 'off', serverObjects,
     notModeled: notModeled(serverObjects, whyNoObjects, gaps), calibration: calibrationInfo(args.spot), rows,
   };
   mkdirSync(OUT_DIR, { recursive: true });

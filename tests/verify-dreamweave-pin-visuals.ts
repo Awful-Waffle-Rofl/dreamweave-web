@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  PIN_BEAM_FADE_M, PIN_BEAM_HEIGHT, PIN_BEAM_LIFT_M, pinBeamBaseAlpha, pinBeamGeometry, pinPoolGeometry,
+  PIN_BEAM_FADE_M, PIN_BEAM_HEIGHT, PIN_BEAM_LIFT_M, pinBeamBaseAlpha, pinBeamGeometry, pinPoolGeometry, pinPoolFalloff, POOL_RINGS,
 } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { appendPinRadarDots, appendQuestPinRadarDot } from '../packages/renderer/src/dreamweave/pins/pinRadar.js';
 import { RadarBlipShape, blipPixels, pinOutlinePixels, type RadarDot } from '../packages/renderer/src/ui/RadarBlips.js';
@@ -55,7 +55,7 @@ describe('pin beam base alpha', () => {
 });
 
 describe('pin ground pool geometry', () => {
-  it('vertex colours are 1 at the centre, 0.45 at 0.55 of the radius and 0 at the edge', () => {
+  it('vertex colours follow pinPoolFalloff on POOL_RINGS even rings: 1 at the centre, 0 at the edge, never rising outward', () => {
     const g = pinPoolGeometry();
     const pos = g.getAttribute('position'), col = g.getAttribute('color');
     const byRadius = new Map<number, Set<number>>();
@@ -66,10 +66,26 @@ describe('pin ground pool geometry', () => {
       set.add(Math.round(col.getX(i) * 1e4) / 1e4);
       byRadius.set(r, set);
     }
-    expect([...byRadius.keys()].sort((a, b) => a - b)).toEqual([0, 0.55, 1]);
+    const radii = [...byRadius.keys()].sort((a, b) => a - b);
+    expect(radii).toEqual(Array.from({ length: POOL_RINGS + 1 }, (_, i) => Math.round((i / POOL_RINGS) * 1e4) / 1e4));
+    let prev = Infinity;
+    for (const r of radii) {
+      const ks = [...byRadius.get(r)!];
+      expect(ks).toHaveLength(1);
+      expect(ks[0]).toBeCloseTo(pinPoolFalloff(r), 3);
+      expect(ks[0]).toBeLessThan(prev);
+      prev = ks[0];
+    }
     expect([...byRadius.get(0)!]).toEqual([1]);
-    expect([...byRadius.get(0.55)!]).toEqual([0.45]);
     expect([...byRadius.get(1)!]).toEqual([0]);
+  });
+
+  it('the falloff fades out with a near-flat tail (no hard rim): under 1% of the centre past 0.9 of the radius', () => {
+    expect(pinPoolFalloff(0)).toBe(1);
+    expect(pinPoolFalloff(1)).toBe(0);
+    expect(pinPoolFalloff(0.9)).toBeLessThan(0.01);
+    // The old linear ramp was still at 0.1 here (0.45 at r 0.55 down to 0 at the edge); now the last step is tiny.
+    expect(pinPoolFalloff(0.9) - pinPoolFalloff(1)).toBeLessThan(0.01);
   });
 });
 

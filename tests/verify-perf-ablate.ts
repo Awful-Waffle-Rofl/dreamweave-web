@@ -6,7 +6,8 @@
  * Every assertion about size is against the fake world's KNOWN cost model (FAKE_COSTS), so a test run on trivial data fails: with no animated objects
  * the objects.anim row cannot reach its expected -3.3 ms, and a control that would pass with zero draws everywhere is refused by judgeControl.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -22,7 +23,7 @@ import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, g
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
-import { COMBAT_MIN_ENGAGED, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
+import { COMBAT_CHAT_EXEMPT_ARM, COMBAT_MIN_ENGAGED, COMBAT_TAIL_MIN_BASE, COMBAT_MIN_MEDIAN_LINES, combatMaxSilent, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -44,7 +45,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
       'lod.fast.off', 'anim.lod.off', 'cutout.batch.off',
     ]));
@@ -1179,6 +1180,24 @@ describe('perf-ablate CLI', () => {
     expect(seen).toEqual([true, true]);
     expect(existsSync(lo.vitestLockDir)).toBe(false);
   });
+  it('LOCK ORDER: perf-ablate never waits for the vitest lock while holding the live-stack lock - with the vitest lock held by a live process, the stack lock is free at every step of the wait, no session opens, and the run ends as a skip (10)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-order-'));
+    tmp.push(lockDir);
+    const live = join(lockDir, 'live.lock'); const vdir = join(lockDir, 'vitest.lock');
+    mkdirSync(vdir);
+    writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: process.pid, cwd: '/other/session' })); // a live owner: held
+    let t = 1_000_000; const freeAt: boolean[] = [];
+    const lo = { flockFile: live, vitestLockDir: vdir, waitSecs: 5, log: () => undefined, now: () => t, sleep: async (ms: number) => { freeAt.push(spawnSync('flock', ['-n', live, 'true']).status === 0); t += ms; } };
+    const quiet = console.error; console.error = () => {};
+    try {
+      const run = deps(w, { runLive: liveRunner(lo) });
+      expect((await runAblate(opts(), run.d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      expect(run.opened).toEqual([]);
+    } finally { console.error = quiet; }
+    expect(freeAt.length).toBeGreaterThan(3);
+    expect(freeAt.every(Boolean)).toBe(true);
+  });
   it('the real runLive (perf-preflight) over temp locks: a skip returns 10 and an error 2, neither opens a session, and the lock is free after', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-reallock-'));
@@ -1368,10 +1387,10 @@ describe('perf-ablate CLI', () => {
       expect(res.combat!.baseLinesMin!).toBeGreaterThan(0);
       expect(res.combat!.movedM!).toBeGreaterThan(5.9);
       expect(logs.join('\n')).toMatch(/COMBAT scenario: the stationarity refusal is off, the combat gate is armed/);
-      expect(logs.join('\n')).toMatch(/combat gate: a fight happened in every slice/);
+      expect(logs.join('\n')).toMatch(/combat gate: the fight kept going/);
       expect(logs.join('\n')).not.toMatch(/NOT stationary, the run is untrusted/);
       const sum = formatSummary(res).join('\n');
-      expect(sum).toMatch(/COMBAT scenario \(not comparable with a standing crowd\): a fight happened in every slice/);
+      expect(sum).toMatch(/COMBAT scenario \(not comparable with a standing crowd\): the fight kept going/);
       expect(sum).not.toMatch(/crowd NOT STATIONARY/);
       expect(res.notes.join('\n')).toMatch(/COMBAT scenario \(population\.combat\) is a moving crowd by design/);
     });
@@ -1441,6 +1460,124 @@ describe('perf-ablate CLI', () => {
       expect(v.ok).toBe(false);
       expect(v.reasons.join('\n')).toMatch(/1 slice\(s\) read fewer than the 10 members/);
       expect(judgeCombat([rec(10), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] }).ok).toBe(true);
+    });
+    it('CHAT is judged over the run, not per slice: the recorded density runs (a 4 s lull in a live fight, 3 of 24 base slices at worst) pass, an idle pack and a pack that stops fighting still refuse', () => {
+      const standing = { maxMoveM: 3, startCount: 98, endCount: 98, missing: [] as number[] };
+      // Per-slice chat lines of two recorded density-100 combat runs, schedule order base,abl,base,base,abl,... (36 slices, 24 base). Both used to refuse on "no base slice may read 0".
+      const kinds = Array.from({ length: 36 }, (_, i) => (i % 3 === 1 ? 'abl' : 'base') as 'base' | 'abl');
+      const mk = (lines: number[]) => lines.map((n, i) => ({ step: { kind: kinds[i], ablation: kinds[i] === 'abl' ? 'x' : null }, probe: { members: 98, engaged: 9, nearestM: 1.4 }, meters: { 'chat-append': { lines: n } } }) as unknown as SliceRecord);
+      const dmc3 = [11, 9, 2, 0, 11, 0, 0, 11, 3, 19, 6, 14, 10, 16, 11, 11, 15, 18, 12, 8, 11, 12, 15, 12, 14, 14, 11, 6, 4, 10, 17, 9, 9, 12, 6, 12]; // 3 silent base slices
+      const al80g = [11, 15, 15, 0, 7, 0, 14, 7, 1, 2, 4, 10, 6, 10, 11, 17, 12, 14, 13, 12, 11, 17, 14, 11, 9, 11, 6, 6, 1, 6, 6, 1, 8, 7, 7, 12]; // 2 silent base slices
+      for (const lines of [dmc3, al80g]) {
+        const v = judgeCombat(mk(lines), standing, 4, 100);
+        expect(v.reasons).toEqual([]);
+        expect(v.ok).toBe(true);
+        expect(v.baseLinesMin).toBe(0);
+        expect(v.baseSilentSlices).toBeGreaterThan(0);
+        expect(v.baseSilentAllowed).toBe(6); // floor(24 * 0.25)
+        expect(v.baseLinesMedian!).toBeGreaterThanOrEqual(COMBAT_MIN_MEDIAN_LINES);
+      }
+      // An idle pack: every slice reads 0. Refused on the median and on the silent count.
+      const idle = judgeCombat(mk(Array.from({ length: 36 }, () => 0)), standing, 4, 100);
+      expect(idle.ok).toBe(false);
+      expect(idle.reasons.join('\n')).toMatch(/median base slice appended 0 chat line/);
+      expect(idle.reasons.join('\n')).toMatch(/24 of 24 base slice\(s\) appended no chat line \(at most 6 tolerated/);
+      // A pack that fights for 12 slices and then stops: the median alone is fine, the silent fraction refuses.
+      const stopped = judgeCombat(mk(dmc3.map((n, i) => (i < 12 ? n : 0))), standing, 4, 100);
+      expect(stopped.ok).toBe(false);
+      expect(stopped.reasons.join('\n')).toMatch(/base slice\(s\) appended no chat line \(at most 6 tolerated/);
+      // A trickle (every base slice 1-2 lines, none silent) is below the median floor.
+      const trickle = judgeCombat(mk(Array.from({ length: 36 }, (_, i) => 1 + (i % 2))), standing, 4, 100);
+      expect(trickle.ok).toBe(false);
+      expect(trickle.reasons.join('\n')).toMatch(/median base slice appended 1.5 chat line/);
+      // Short runs tolerate no silent base slice (floor(n * 0.25) = 0 for n < 4), as before.
+      expect(combatMaxSilent(3)).toBe(0);
+      expect(combatMaxSilent(4)).toBe(1);
+      expect(judgeCombat(mk(dmc3).slice(0, 3), standing, 4, 100).ok).toBe(true);
+      expect(judgeCombat(mk([9, 9, 0]), standing, 4, 100).ok).toBe(false); // base, abl, base: one of 2 base slices silent, none tolerated
+    });
+    describe('chat gate on recorded runs (tests/fixtures/combat-gate-runs.json: per-slice inputs of 20 live combat runs, no paths or names)', () => {
+      type FxRun = { id: string; kind: string; startCount: number | null; endCount: number | null; planned: number | null; oldGateOk: boolean; slices: Array<['b' | 'a', string, number | null, number, number]> };
+      const fixture = JSON.parse(readFileSync(new URL('./fixtures/combat-gate-runs.json', import.meta.url), 'utf8')) as { runs: FxRun[] };
+      const recordsOf = (slices: FxRun['slices']): SliceRecord[] => slices.map(([k, arm, lines, engaged, members], i) => ({
+        step: { index: i, cycle: 0, kind: k === 'b' ? 'base' : 'ablation', ...(k === 'a' ? { ablation: arm } : {}) }, probe: { members, engaged, nearestM: 1.4 }, meters: { 'chat-append': lines === null ? null : { lines } },
+      }) as unknown as SliceRecord);
+      const judge = (run: FxRun, slices: FxRun['slices'] = run.slices) => judgeCombat(recordsOf(slices), { maxMoveM: 3, startCount: run.startCount ?? 0, endCount: run.endCount ?? 0, missing: [] }, 4, run.planned ?? undefined);
+      /** A copy of the slices with the n-th (0-based) base slices listed in `baseIdx` set to 0 lines. */
+      const silence = (slices: FxRun['slices'], baseIdx: number[]): FxRun['slices'] => {
+        let b = -1; return slices.map((x) => { if (x[0] === 'b') b++; return x[0] === 'b' && baseIdx.includes(b) ? [x[0], x[1], 0, x[3], x[4]] : x; });
+      };
+      const healthy = fixture.runs.find((r) => r.kind === 'density' && r.oldGateOk && r.slices.filter((x) => x[0] === 'b').length === 24)!;
+      const lowBase = (slices: FxRun['slices']): number[] => slices.filter((x) => x[0] === 'b').map((x) => x[2] as number);
+
+      it('every recorded run passes (20 runs, 9 of which the per-slice rule refused for one silent base slice); the fixture itself is complete', () => {
+        expect(fixture.runs.length).toBe(20);
+        expect(fixture.runs.filter((r) => !r.oldGateOk).length).toBe(9);
+        for (const run of fixture.runs) {
+          const v = judge(run);
+          expect({ id: run.id, reasons: v.reasons }).toEqual({ id: run.id, reasons: [] });
+          expect(v.baseTailMedian === null || v.baseTailMedian >= COMBAT_MIN_MEDIAN_LINES).toBe(true);
+          expect(v.baseSilentRunMax).toBeLessThanOrEqual(3); // the worst recorded run
+        }
+      });
+      it('F1 boundary: 6 TRAILING silent base slices of 24 (25 percent, the tail of the run) refuse on the last-third median; 3 SCATTERED silent base slices pass', () => {
+        expect(lowBase(healthy.slices).length).toBe(24);
+        const trailing = judge(healthy, silence(healthy.slices, [18, 19, 20, 21, 22, 23]));
+        expect(trailing.ok).toBe(false);
+        expect(trailing.baseSilentSlices).toBe(6); // within the 25 percent allowance: only the run-end rules catch it
+        expect(trailing.reasons.join('\n')).toMatch(/last third of the base slices has a median of 0/);
+        expect(judge(healthy, silence(healthy.slices, [2, 10, 18])).ok).toBe(true);
+        expect(judge(healthy, silence(healthy.slices, [2, 10, 18, 5, 14, 20])).reasons).toEqual([]); // 6 scattered: at the allowance, no run, a live tail
+        expect(judge(healthy, silence(healthy.slices, [2, 10, 18, 5, 14, 20, 7])).reasons.join('\n')).toMatch(/7 of 24 base slice\(s\) appended no chat line \(at most 6/);
+      });
+      it('the tail rule starts at 10 base slices: 9 base slices ending in two quiet ones pass (no tail reading), 10 ending in four refuse', () => {
+        expect(COMBAT_TAIL_MIN_BASE).toBe(10);
+        const mk = (lines: number[]): FxRun['slices'] => lines.map((n) => ['b', '', n, 9, 98] as FxRun['slices'][number]);
+        const run = { ...healthy, startCount: 98, endCount: 98, planned: 100 };
+        const nine = judge(run, mk([10, 10, 10, 10, 10, 10, 10, 2, 2]));
+        expect(nine.baseTailMedian).toBeNull();
+        expect(nine.reasons).toEqual([]);
+        const ten = judge(run, mk([10, 10, 10, 10, 10, 10, 2, 2, 2, 2]));
+        expect(ten.baseTailMedian).toBe(2);
+        expect(ten.reasons.join('\n')).toMatch(/last third of the base slices has a median of 2/);
+      });
+      it('F1 contiguity: 4 silent base slices in a row mid-run pass, 5 in a row refuse (observed worst: 3)', () => {
+        expect(judge(healthy, silence(healthy.slices, [8, 9, 10, 11])).reasons).toEqual([]);
+        const five = judge(healthy, silence(healthy.slices, [8, 9, 10, 11, 12]));
+        expect(five.ok).toBe(false);
+        expect(five.baseSilentRunMax).toBe(5);
+        expect(five.reasons.join('\n')).toMatch(/5 base slices in a row appended no chat line/);
+      });
+      it('a pack that stops fighting at 1/4, 1/2 and 3/4 of the run, an idle pack and a trickle all refuse', () => {
+        const base = lowBase(healthy.slices).length;
+        for (const frac of [0.25, 0.5, 0.75]) {
+          const from = Math.floor(base * frac);
+          const stopped = silence(healthy.slices, Array.from({ length: base - from }, (_, i) => from + i));
+          expect({ frac, ok: judge(healthy, stopped).ok }).toEqual({ frac, ok: false });
+        }
+        const idle = healthy.slices.map((x) => [x[0], x[1], 0, x[3], x[4]] as FxRun['slices'][number]);
+        expect(judge(healthy, idle).ok).toBe(false);
+        const trickle = healthy.slices.map((x, i) => [x[0], x[1], 1 + (i % 2), x[3], x[4]] as FxRun['slices'][number]);
+        expect(judge(healthy, trickle).reasons.join('\n')).toMatch(/median base slice appended 1.5 chat line/);
+      });
+      it('F2: an ABLATION arm that reads 0 lines throughout refuses (base healthy); chat.append.off at 0 passes by design; a scattered silent slice in an arm does not refuse', () => {
+        const arms = [...new Set(healthy.slices.filter((x) => x[0] === 'a').map((x) => x[1]))];
+        expect(arms.length).toBeGreaterThan(0);
+        const zeroArm = (arm: string) => healthy.slices.map((x) => (x[0] === 'a' && x[1] === arm ? [x[0], x[1], 0, x[3], x[4]] as FxRun['slices'][number] : x));
+        const bad = judge(healthy, zeroArm(arms[0]));
+        expect(bad.ok).toBe(false);
+        expect(bad.reasons.join('\n')).toContain(`ablation arm ${arms[0]}: the median slice appended 0 chat line(s)`);
+        expect(bad.baseSilentSlices).toBe(0); // the base is untouched: only the arm rule can refuse this
+        const exempt = healthy.slices.map((x) => (x[0] === 'a' ? [x[0], 'chat.append.off', 0, x[3], x[4]] as FxRun['slices'][number] : x));
+        expect(judge(healthy, exempt).reasons).toEqual([]);
+        let seen = false; const oneSilent = healthy.slices.map((x) => { if (!seen && x[0] === 'a') { seen = true; return [x[0], x[1], 0, x[3], x[4]] as FxRun['slices'][number]; } return x; });
+        expect(judge(healthy, oneSilent).reasons).toEqual([]);
+      });
+      it('the exempt arm name is the catalog\'s chat row, whose meter is chat-append (a rename must fail here, not silently un-exempt it)', () => {
+        const row = ABLATIONS.find((a) => a.name === COMBAT_CHAT_EXEMPT_ARM);
+        expect(row).toBeDefined();
+        expect(row!.meter?.name).toBe('chat-append');
+      });
     });
     it('an EMPTY crowd at the start refuses (nothing to fight); a start count short of the expected crowd size by more than max(1, floor(3 percent)) refuses, and the owner\'s general ~2 percent tolerance (2026-12-09, spawn crowds included) lets 1 missing of 7 pass', async () => {
       const w = createFakeWorld(FIGHTING);
