@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  CAMERA_DEFAULT_ADJUSTMENT_SPEED, CAMERA_DEFAULT_STIFFNESS, CAMERA_FAR_LIMIT, CAMERA_IN_HEAD_Y,
+  CAMERA_DEFAULT_ADJUSTMENT_SPEED, CAMERA_DEFAULT_STIFFNESS, CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, CAMERA_IN_HEAD_Y,
   CAMERA_MAP_DISTANCE, CAMERA_MIN_CHAR_DIST, CAMERA_ROTATE_RADIANS, CAMERA_STIFF_BELOW_Z, CAMERA_TURN_INCREMENT,
   DEFAULT_VIEWER_DISTANCE, DEFAULT_VIEWER_ELEVATION, F_EPSILON, FrameRateMeter, LOOK_DOWN_OFFSET, LOOK_DOWN_PITCH,
   MOUSE_LOOK_SCALE, MOUSE_TURNING_RAISE_SCALE, OUT_OF_HEAD_OFFSET,
@@ -1832,7 +1832,7 @@ export class CameraController {
       return;
     }
     const prevElevation = this.lastElevation;
-    const maxElevation = Math.PI / 2 - 0.1;
+    const maxElevation = CAMERA_MAX_ELEVATION;
     const minElevation = Math.max(minOrbitElevation(this.currentCameraDistance), -maxElevation);
     const e = Math.max(minElevation, Math.min(maxElevation, this.orbitElevation));
     this.pitch = DEFAULT_VIEWER_ELEVATION - e;
