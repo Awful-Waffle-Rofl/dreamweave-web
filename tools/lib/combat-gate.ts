@@ -4,7 +4,7 @@
  * Why it needs its own gate. perf-ablate refuses a run whose crowd moved (crowd-spawn's judgeStationarity), which is right for a standing crowd and wrong for a fighting pack: a
  * pack that attacks moves by design. A combat scenario therefore opts out of THAT refusal (and only that one: the pins, the restore check, the control and the vacuous rules stay)
  * and is held to this gate instead, which asks the opposite question: did a fight really happen in every slice, or did the pack fail to aggro and the run measure a standing crowd under a
- * combat label? A slice with too few creatures in melee range, or a base slice that appended no chat line, refuses the run (exit 3), so a combat number is never a standing number.
+ * combat label? A slice with too few creatures in melee range, or a pack whose base slices say (almost) nothing, refuses the run (exit 3), so a combat number is never a standing number.
  * It also keeps the SIZE half of the stationarity gate, which a moving pack must not lose: an empty crowd at the start, a start count that is not the scenario's expected count, a member gone
  * by the end, or a slice that read fewer members than the run started with, refuses the run too (a 9-creature fight must not be reported as the 49-creature one).
  *
@@ -47,6 +47,20 @@ export const COMBAT_ENGAGE_M = 4;
  */
 export const COMBAT_MIN_ENGAGED = 5;
 
+/**
+ * The chat check is a statement about the RUN, not about every 4 s slice. A real fight appends its lines in bursts: across the 705 slices of 19 recorded density combat runs (every slice with at
+ * least 6 creatures within 4 m and 194-241 frames, so the page was running) 23 slices (3.3 percent; 11 of 441 base slices, 2.5 percent) appended no line at all, in base and ablation slices
+ * alike, scattered rather than a fight that ended. With 24 base slices a "no base slice may read 0" rule therefore refuses about 46 percent of healthy runs (1 - 0.975^24); 8 of those 19 runs
+ * failed on exactly that reason alone (observed 42 percent). [obs ablate.json + records.json of the 19 runs under the perf-lab runs directory, meter chat-append, frames per slice]
+ * The run-level form: the median base slice must carry at least COMBAT_MIN_MEDIAN_LINES lines (the lowest median of those runs was 9; an idle pack reads 0 everywhere), and at most
+ * COMBAT_MAX_SILENT_FRACTION of the base slices may read 0 (worst recorded run: 3 of 24, 12.5 percent; a pack that stopped fighting reads 0 for the rest of the run and exceeds it).
+ * [?] both thresholds come from those 19 runs; a retuning reads baseLinesMedian and baseSilentSlices in ablate.json.
+ */
+export const COMBAT_MIN_MEDIAN_LINES = 3;
+export const COMBAT_MAX_SILENT_FRACTION = 0.25;
+/** Pure: how many base slices may read 0 lines (floor, so 1 to 3 base slices tolerate none). */
+export const combatMaxSilent = (baseSlices: number): number => Math.floor(baseSlices * COMBAT_MAX_SILENT_FRACTION);
+
 /** What one slice's end read saw. */
 export interface CombatProbe { members: number; engaged: number; nearestM: number | null }
 
@@ -78,6 +92,10 @@ export interface CombatVerdict {
   membersMin: number | null;
   /** Fewest chat lines in any BASE slice (an ablation slice of chat.append.off reads 0 by design). Null when no base slice answered. */
   baseLinesMin: number | null;
+  /** Median chat lines over the answering base slices, how many of them read 0, and how many may (combatMaxSilent). Null / 0 when no base slice answered. */
+  baseLinesMedian: number | null;
+  baseSilentSlices: number;
+  baseSilentAllowed: number;
   /** The standing-crowd gate's own reading, recorded and NOT enforced: how far the pack moved over the run (a fight moves it). */
   movedM: number | null;
   /** Found at the start / planned (the scenario's expected count), so a tolerated shortfall is on record. */
@@ -115,12 +133,21 @@ export function judgeCombat(records: readonly SliceRecord[], standing: CombatSta
   if (idle) reasons.push(`${idle} of ${records.length} slice(s) ended with fewer than ${COMBAT_MIN_ENGAGED} creatures within ${rangeM} m of the character (fewest ${Math.min(...engaged)}; the standing layouts hold at most 2 there, x1 2 and x2 1): the pack is not fighting (did it aggro? is @attackable on?)`);
   const baseLines = records.flatMap((r, i) => (r.step.kind === 'base' ? [lines[i]] : []));
   const baseAnswered = baseLines.filter((n): n is number => n !== null);
+  let median: number | null = null; let allowed = 0;
   if (baseAnswered.length === 0) reasons.push('no base slice answered the chat-append meter, so combat chat could not be seen');
-  else if (baseAnswered.some((n) => n === 0)) reasons.push(`${baseAnswered.filter((n) => n === 0).length} base slice(s) appended no chat line: a fight that says nothing is not the fight being measured`);
+  else {
+    const silent = baseAnswered.filter((n) => n === 0).length;
+    const sorted = [...baseAnswered].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    allowed = combatMaxSilent(baseAnswered.length);
+    if (median < COMBAT_MIN_MEDIAN_LINES) reasons.push(`the median base slice appended ${median} chat line(s), fewer than ${COMBAT_MIN_MEDIAN_LINES}: a fight that says (almost) nothing is not the fight being measured`);
+    if (silent > allowed) reasons.push(`${silent} of ${baseAnswered.length} base slice(s) appended no chat line (at most ${allowed} tolerated: a fight has quiet 4 s gaps between bursts, a pack that stopped fighting does not recover): the fight did not keep going`);
+  }
   return {
     mode: 'combat', ok: reasons.length === 0, rangeM, slices: records.length, engaged, lines,
     engagedMin: engaged.length ? Math.min(...engaged) : 0, startCount: start, endCount: standing ? standing.endCount : null, membersMin,
-    baseLinesMin: baseAnswered.length ? Math.min(...baseAnswered) : null,
+    baseLinesMin: baseAnswered.length ? Math.min(...baseAnswered) : null, baseLinesMedian: median, baseSilentSlices: baseAnswered.filter((n) => n === 0).length, baseSilentAllowed: allowed,
     movedM: standing ? standing.maxMoveM : null, found: start, planned: expected ?? null, reasons,
   };
 }

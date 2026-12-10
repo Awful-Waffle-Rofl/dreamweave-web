@@ -388,7 +388,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // A combat scenario is judged by the fight gate instead of the stationarity refusal: the pack moving is the point.
   const crowdMoved = crowd !== null && !crowd.stationary && !combatRun;
   if (combat) deps.log(combat.ok
-    ? `[perf-ablate] combat gate: a fight happened in every slice (creatures engaged at least ${combat.engagedMin}, fewest base-slice chat lines ${combat.baseLinesMin}; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
+    ? `[perf-ablate] combat gate: a fight happened in every slice (creatures engaged at least ${combat.engagedMin}, base-slice chat lines median ${combat.baseLinesMedian} fewest ${combat.baseLinesMin}, ${combat.baseSilentSlices} silent of ${combat.baseSilentAllowed} tolerated; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
     : `[perf-ablate] combat gate FAILED, the run is untrusted: ${combat.reasons.join('; ')}`);
   else if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
   return { result, exitCode: refused || allVacuous || drift || crowdMoved || (combat !== null && !combat.ok) ? EXIT_REFUSED : 0 };
@@ -471,7 +471,7 @@ export function formatSummary(r: AblateResult): string[] {
   if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   const splitOff = gpuSplitUnavailableLine(r);
   if (splitOff) lines.push(splitOff);
-  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, fewest base-slice chat lines ${r.combat.baseLinesMin})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
+  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, base-slice chat lines median ${r.combat.baseLinesMedian} fewest ${r.combat.baseLinesMin}, ${r.combat.baseSilentSlices} silent of ${r.combat.baseSilentAllowed} tolerated)` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
   else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }

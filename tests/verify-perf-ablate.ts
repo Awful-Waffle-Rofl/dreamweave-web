@@ -22,7 +22,7 @@ import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, g
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
-import { COMBAT_MIN_ENGAGED, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
+import { COMBAT_MIN_ENGAGED, COMBAT_MIN_MEDIAN_LINES, combatMaxSilent, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -1422,6 +1422,41 @@ describe('perf-ablate CLI', () => {
       expect(v.ok).toBe(false);
       expect(v.reasons.join('\n')).toMatch(/1 slice\(s\) read fewer than the 10 members/);
       expect(judgeCombat([rec(10), rec(10)], { maxMoveM: 3, startCount: 10, endCount: 10, missing: [] }).ok).toBe(true);
+    });
+    it('CHAT is judged over the run, not per slice: the recorded density runs (a 4 s lull in a live fight, 3 of 24 base slices at worst) pass, an idle pack and a pack that stops fighting still refuse', () => {
+      const standing = { maxMoveM: 3, startCount: 98, endCount: 98, missing: [] as number[] };
+      // Per-slice chat lines of two recorded density-100 combat runs, schedule order base,abl,base,base,abl,... (36 slices, 24 base). Both used to refuse on "no base slice may read 0".
+      const kinds = Array.from({ length: 36 }, (_, i) => (i % 3 === 1 ? 'abl' : 'base') as 'base' | 'abl');
+      const mk = (lines: number[]) => lines.map((n, i) => ({ step: { kind: kinds[i], ablation: kinds[i] === 'abl' ? 'x' : null }, probe: { members: 98, engaged: 9, nearestM: 1.4 }, meters: { 'chat-append': { lines: n } } }) as unknown as SliceRecord);
+      const dmc3 = [11, 9, 2, 0, 11, 0, 0, 11, 3, 19, 6, 14, 10, 16, 11, 11, 15, 18, 12, 8, 11, 12, 15, 12, 14, 14, 11, 6, 4, 10, 17, 9, 9, 12, 6, 12]; // 3 silent base slices
+      const al80g = [11, 15, 15, 0, 7, 0, 14, 7, 1, 2, 4, 10, 6, 10, 11, 17, 12, 14, 13, 12, 11, 17, 14, 11, 9, 11, 6, 6, 1, 6, 6, 1, 8, 7, 7, 12]; // 2 silent base slices
+      for (const lines of [dmc3, al80g]) {
+        const v = judgeCombat(mk(lines), standing, 4, 100);
+        expect(v.reasons).toEqual([]);
+        expect(v.ok).toBe(true);
+        expect(v.baseLinesMin).toBe(0);
+        expect(v.baseSilentSlices).toBeGreaterThan(0);
+        expect(v.baseSilentAllowed).toBe(6); // floor(24 * 0.25)
+        expect(v.baseLinesMedian!).toBeGreaterThanOrEqual(COMBAT_MIN_MEDIAN_LINES);
+      }
+      // An idle pack: every slice reads 0. Refused on the median and on the silent count.
+      const idle = judgeCombat(mk(Array.from({ length: 36 }, () => 0)), standing, 4, 100);
+      expect(idle.ok).toBe(false);
+      expect(idle.reasons.join('\n')).toMatch(/median base slice appended 0 chat line/);
+      expect(idle.reasons.join('\n')).toMatch(/24 of 24 base slice\(s\) appended no chat line \(at most 6 tolerated/);
+      // A pack that fights for 12 slices and then stops: the median alone is fine, the silent fraction refuses.
+      const stopped = judgeCombat(mk(dmc3.map((n, i) => (i < 12 ? n : 0))), standing, 4, 100);
+      expect(stopped.ok).toBe(false);
+      expect(stopped.reasons.join('\n')).toMatch(/base slice\(s\) appended no chat line \(at most 6 tolerated/);
+      // A trickle (every base slice 1-2 lines, none silent) is below the median floor.
+      const trickle = judgeCombat(mk(Array.from({ length: 36 }, (_, i) => 1 + (i % 2))), standing, 4, 100);
+      expect(trickle.ok).toBe(false);
+      expect(trickle.reasons.join('\n')).toMatch(/median base slice appended 1.5 chat line/);
+      // Short runs tolerate no silent base slice (floor(n * 0.25) = 0 for n < 4), as before.
+      expect(combatMaxSilent(3)).toBe(0);
+      expect(combatMaxSilent(4)).toBe(1);
+      expect(judgeCombat(mk(dmc3).slice(0, 3), standing, 4, 100).ok).toBe(true);
+      expect(judgeCombat(mk([9, 9, 0]), standing, 4, 100).ok).toBe(false); // base, abl, base: one of 2 base slices silent, none tolerated
     });
     it('an EMPTY crowd at the start refuses (nothing to fight); a start count short of the expected crowd size by more than max(1, floor(3 percent)) refuses, and the owner\'s general ~2 percent tolerance (2026-12-09, spawn crowds included) lets 1 missing of 7 pass', async () => {
       const w = createFakeWorld(FIGHTING);
