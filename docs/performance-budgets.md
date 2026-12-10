@@ -742,7 +742,7 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
 - Switch: `?farinterior=0` (default on in the DreamWeave edition), `acDebug.setFarInterior(on|null)` (returns the rule's stats). Ablation
   row `interiors.far` (`tools/perf-ablate.ts --ablate interiors.far`) prices it; `--no-far-interior` turns it off in the draw census.
 - Draw census at the A9B4 park pose, mean draws per heading before -> after: classic@ldd5 287.7 -> 257.8 (-10.4%), low@ldd8 305.2 -> 277.4, medium@ldd11
-  342.3 -> 313.0, high@ldd15 522.6 -> 511.8 (-2.1%). The census holds the camera at the park spot, so it sees the buildings 50 to 100 m away; the
+  342.3 -> 313.0, high@ldd15 522.6 -> 507.8 (-2.8%), classic@ldd8 290.2 -> 260.3 (counts at the final head, with the exterior on the part-distance pick). The census holds the camera at the park spot, so it sees the buildings 50 to 100 m away; the
   gain grows with the number of far buildings in view.
 - One level for shell and doorway: the building exterior pool (`SceneryInstancePool`, `partDistanceOnly`, set for `buildingsPool` only) now measures part 0's own
   sort-centre distance, as retail's `DrawBuilding` does (it was the land-cell centre past 50 m and the object origin past `object_distance_2dsq`, up to about 17 m
@@ -750,4 +750,7 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
   shell (tests/verify-landblock-object-streamer.ts, tests/verify-far-building-interior.ts sweep both, to the millimetre around the switch).
 - No hysteresis, on purpose: part degrades have none (retail neither), and a dead band on the interior alone would reopen the gap between shell and doorway. If one is
   ever wanted it belongs in the shared level pick, for exterior and interior together.
+- Screenshots: `tools/probe-far-interior-shots.ts` (`MODE=ab`: gate off vs on at the scenario pose; `MODE=switch`: three standoffs from a Holtburg doorway, rendered gate-off,
+  new, and gate-on with the building shell on the old land-cell pick via `acDebug.setBuildingPartDistance(false)`, so the old and new exterior switch distances can be compared
+  in one frame set). Both switches update in the frame loop, so the probe lets real frames run after each toggle before it reads the framebuffer.
 - Streamed DATs: a building whose lower-level GfxObj was not resident when its landblock built gets its record when the file lands (`onDatMissResolved`), not at the next load.
