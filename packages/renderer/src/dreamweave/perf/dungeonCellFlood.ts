@@ -10,6 +10,11 @@
  * `restore()` puts back what it changed right after the world draw (DungeonRenderer.applyPortalVisibility also rewrites every flag at the top of each frame, so a
  * missed restore heals itself). A cell the flood reached but the PVS had hidden is shown for the frame, so the camera's neighbour cells draw.
  *
+ * Lights: a cell's DAT point lights are children of its stab objects, and three.js collects only the lights under visible ancestors. The light pool
+ * (DatLightBudget) is retail's `visible_cell_table` list, which this rule does not change, and a lamp in a cell the camera cannot see still lights the
+ * surfaces that are drawn (measured at the Drift hub: hiding such a cell's whole group dimmed the walls beside it by up to 100 of 255). So a cell that
+ * carries a light is not hidden as a group: its group stays visible and only its drawables (meshes, lines, points, sprites) are hidden, the lights stay.
+ *
  * Safe by construction: it changes nothing without a dungeon, with the switch off, without a flood answer (any missing input: the camera cell unknown for longer
  * than its hold, a cell's data not loaded), with an empty answer, or when applying it would leave no streamed cell drawn (a black frame is never the outcome).
  * Server objects keep their own rule (offscreenObjects + the same flood); `lastReached` lets them follow a cell this module showed (one frame late).
@@ -38,6 +43,10 @@ export interface DungeonCellFloodDeps {
   playerCell: () => number;
 }
 
+/** The drawables of a cell group and whether it carries a light, cached per group while its direct child count is unchanged. */
+interface CellParts { n: number; hasLight: boolean; drawables: THREE.Object3D[] }
+type Flagged = THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean };
+
 export class DungeonCellFlood {
   /** Counters since the page loaded (acDebug.setDungeonCellFlood). `hiddenLast` / `shownLast`: the last applied frame. */
   applied = 0;
@@ -47,11 +56,29 @@ export class DungeonCellFlood {
   shownLast = 0;
   /** Frames the rule would have left no cell drawn and stood down. */
   blackGuard = 0;
+  /** Hidden cells that kept their group visible because they carry a light (only their drawables were hidden): the last applied frame, and since the page loaded. */
+  litKeptLast = 0;
+  litKeptTotal = 0;
+  private readonly parts = new WeakMap<THREE.Object3D, CellParts>();
   private readonly touched: { g: THREE.Object3D; was: boolean }[] = [];
   private lastReachedSet: ReadonlySet<number> | null = null;
   private lastReachedValid = false;
 
   constructor(private readonly d: DungeonCellFloodDeps) {}
+
+  /** The group's drawables and whether it holds a light, recomputed when its direct child count changed (a furniture pool adds and removes batches there). */
+  private partsOf(g: THREE.Object3D): CellParts {
+    let p = this.parts.get(g);
+    if (p && p.n === g.children.length) return p;
+    p = { n: g.children.length, hasLight: false, drawables: [] };
+    g.traverse((o) => {
+      const f = o as Flagged;
+      if (f.isLight) p!.hasLight = true;
+      else if (f.isMesh || f.isLine || f.isPoints || f.isSprite) p!.drawables.push(o);
+    });
+    this.parts.set(g, p);
+    return p;
+  }
 
   /** Whether `cell` (low 16 bits) was drawn by the last applied frame's flood (false when none applied): server objects follow it for cells the PVS hid. */
   lastReached(cell: number): boolean { return this.lastReachedValid && !!this.lastReachedSet && this.lastReachedSet.has(cell & 0xffff); }
@@ -69,20 +96,32 @@ export class DungeonCellFlood {
     let wanted = 0;
     for (const id of cells.keys()) { const idx = id & 0xffff; if (reached.has(idx) || idx === keep) wanted++; }
     if (wanted === 0) { this.blackGuard++; return; }
-    let hidden = 0, shown = 0;
+    let hidden = 0, shown = 0, lit = 0;
     for (const [id, g] of cells) {
       const idx = id & 0xffff;
       const want = reached.has(idx) || idx === keep;
-      if (g.visible === want) continue;
-      this.touched.push({ g, was: g.visible });
-      g.visible = want;
-      if (want) shown++; else hidden++;
+      if (want) {
+        if (!g.visible) { this.touched.push({ g, was: false }); g.visible = true; shown++; }
+        continue;
+      }
+      if (!g.visible) continue;
+      const parts = this.partsOf(g);
+      if (parts.hasLight) {
+        // The lamps keep lighting what is drawn: only the drawables go.
+        for (const d of parts.drawables) if (d.visible) { this.touched.push({ g: d, was: true }); d.visible = false; }
+        lit++;
+      } else {
+        this.touched.push({ g, was: true });
+        g.visible = false;
+      }
+      hidden++;
     }
     this.lastReachedSet = reached;
     this.lastReachedValid = true;
     this.applied++;
     this.hiddenTotal += hidden; this.shownTotal += shown;
     this.hiddenLast = hidden; this.shownLast = shown;
+    this.litKeptLast = lit; this.litKeptTotal += lit;
   }
 
   /** Puts back every flag `apply` changed (also what a draw that threw left). */

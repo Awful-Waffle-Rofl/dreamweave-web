@@ -18533,7 +18533,7 @@ async function main() {
       setDungeonCellFlood: (on?: boolean | null) => {
         if (on !== undefined) setDungeonCellFloodOverride(on === null ? null : !!on);
         const f = dungeonCellFlood;
-        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard };
+        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard, litKeptLast: f.litKeptLast, litKeptTotal: f.litKeptTotal };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;

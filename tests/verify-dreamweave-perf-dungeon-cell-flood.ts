@@ -178,6 +178,87 @@ describe('DungeonCellFlood: what the world draw sees', () => {
   });
 });
 
+/** What three.js would collect from a root: the drawables and the lights under visible ancestors (Object3D.traverseVisible). */
+function collect(root: THREE.Object3D): { meshes: THREE.Object3D[]; lights: THREE.Object3D[] } {
+  const meshes: THREE.Object3D[] = [], lights: THREE.Object3D[] = [];
+  root.traverseVisible((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o); else if ((o as THREE.Light).isLight) lights.push(o); });
+  return { meshes, lights };
+}
+/** A stab object: a mesh and, for a lamp, a point light, as EnvCellRenderer builds them. */
+function stab(g: THREE.Object3D, name: string, lamp: boolean): { obj: THREE.Group; mesh: THREE.Mesh; light: THREE.PointLight | null } {
+  const obj = new THREE.Group(); obj.name = name;
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); mesh.name = `${name}-mesh`; obj.add(mesh);
+  let light: THREE.PointLight | null = null;
+  if (lamp) { light = new THREE.PointLight(0xffffff, 1, 10); light.userData.datLight = true; obj.add(light); }
+  g.add(obj);
+  return { obj, mesh, light };
+}
+
+describe('DungeonCellFlood: lights in hidden cells', () => {
+  it('a hidden cell that carries a lamp keeps its lights and loses its drawables; a hidden cell without lights is hidden as a group; both come back', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);        // D: not reached from A facing away, has a lamp
+    const plain = stab(r.cells.get(LB | C)!, 'crate', false);     // C: not reached facing away, no light
+    const here = stab(r.cells.get(LB | A)!, 'hall', true);        // A: the camera cell, drawn
+    // what the draw receives, per cell root
+    r.rule.apply(cameraIn('away'));
+    const dDraw = collect(r.cells.get(LB | D)!), cDraw = collect(r.cells.get(LB | C)!), aDraw = collect(r.cells.get(LB | A)!);
+    expect(dDraw.lights).toEqual([lamp.light]);   // the lamp still lights what is drawn
+    expect(dDraw.meshes).toEqual([]);              // its furniture is not drawn
+    expect(r.cells.get(LB | C)!.visible).toBe(false);
+    expect(cDraw.meshes).toEqual([]);
+    expect(aDraw.meshes).toEqual([here.mesh]);
+    expect(aDraw.lights).toEqual([here.light]);
+    expect(r.rule.litKeptLast).toBe(1);
+    expect(r.rule.hiddenLast).toBe(3); // B (empty), C and D
+    r.rule.restore();
+    expect(lamp.mesh.visible && plain.mesh.visible && r.cells.get(LB | C)!.visible && r.cells.get(LB | D)!.visible).toBe(true);
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
+  });
+
+  it('a lamp cell the PVS already hid stays hidden whole (nothing of it is drawn or lit) and restore leaves it so', () => {
+    const r = rig({ pvsHidden: [D] });
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    r.rule.apply(cameraIn('away'));
+    expect(r.cells.get(LB | D)!.visible).toBe(false);
+    expect(collect(r.cells.get(LB | D)!)).toEqual({ meshes: [], lights: [] });
+    r.rule.restore();
+    expect(r.cells.get(LB | D)!.visible).toBe(false);
+    expect(lamp.mesh.visible).toBe(true);
+  });
+
+  it('a lamp cell the flood reaches draws everything (mesh and light)', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | B)!, 'lamp', true);
+    r.rule.apply(cameraIn('toward'));
+    const d = collect(r.cells.get(LB | B)!);
+    expect([d.meshes, d.lights]).toEqual([[lamp.mesh], [lamp.light]]);
+    r.rule.restore();
+  });
+
+  it('a drawable added to a lamp cell after the first frame (a furniture batch) is hidden from the next frame, not drawn', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    frame(r, cameraIn('away'));
+    const batch = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)); batch.name = 'batch';
+    r.cells.get(LB | D)!.add(batch);
+    r.rule.apply(cameraIn('away'));
+    expect(collect(r.cells.get(LB | D)!).meshes).toEqual([]);
+    expect(collect(r.cells.get(LB | D)!).lights).toEqual([lamp.light]);
+    r.rule.restore();
+    expect(batch.visible && lamp.mesh.visible).toBe(true);
+  });
+
+  it('restores the drawables of a lamp cell when the draw throws, and a drawable the page had hidden stays hidden', () => {
+    const r = rig();
+    const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
+    const other = stab(r.cells.get(LB | D)!, 'ghost', false); other.mesh.visible = false; // hidden by something else (a doorway cull tag)
+    expect(() => frame(r, cameraIn('away'), () => { throw new Error('draw'); })).toThrow('draw');
+    expect(lamp.mesh.visible).toBe(true);
+    expect(other.mesh.visible).toBe(false);
+  });
+});
+
 describe('the shared flood input', () => {
   it('UnreachedFlood answers with the objects switch off when the page says the flood is enabled (the dungeon cells consume it)', () => {
     setUnreachedObjectsOverride(false);
