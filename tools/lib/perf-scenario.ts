@@ -92,7 +92,7 @@ export interface ScenarioPopulation {
   expect?: { radiusM: number; byWcid: Record<string, number>; tolerancePct: number };
   /**
    * The spawned crowd FIGHTS the character for the whole measurement (perf-ablate's `ml-fight-replay-combat`): the stationarity gate does not apply (a fighting pack moves by design),
-   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged and chat lines appended in every slice). Needs `spawn` or `fixed` (a density realm's static creatures: goto sends the fight start after the arrival). The
+   * and perf-ablate holds the run to a combat gate instead (tools/lib/combat-gate.ts: creatures engaged in every slice and a fight that keeps talking over the run: COMBAT_CHAT_RULE_TEXT). Needs `spawn` or `fixed` (a density realm's static creatures: goto sends the fight start after the arrival). The
    * scenario's prep must make the character attackable and survivable, and the restore tool undoes it (COMBAT_PREP / COMBAT_RESTORE in the same file).
    */
   combat?: true;

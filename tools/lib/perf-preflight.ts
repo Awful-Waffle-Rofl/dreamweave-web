@@ -63,6 +63,13 @@ export function idleMinSecsFrom(env: NodeJS.ProcessEnv = process.env): number {
 }
 export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
+/**
+ * Hand-off for a wrapper script that ALREADY holds LIVE_STACK_LOCK for its whole run (server and browser start, the tool, the restore): it points the tool at a private flock file
+ * through this variable, so the tool's own withLiveLock takes an uncontended file instead of waiting behind its parent (which would deadlock) and the real lock is never released in
+ * between (a release lets another session take it while this one's server and browser already hold the shared ports). Setting it WITHOUT holding the real lock bypasses the mutual
+ * exclusion; withLiveLock logs the override so a run that used it says so.
+ */
+export const LIVE_LOCK_FILE_ENV = 'DW_LIVE_LOCK_FILE';
 export const VITEST_LOCK_DIR = '/tmp/acjs-vitest.lock';
 export const ACCOUNT_WAIT_SECS = 600;
 
@@ -556,8 +563,10 @@ function takeFlock(file: string, waitSecs: number, log: (s: string) => void, pro
 export async function withLiveLock<T>(fn: () => Promise<T>, opts: LockOpts = {}): Promise<T> {
   const waitSecs = opts.waitSecs ?? ACCOUNT_WAIT_SECS;
   const vdir = opts.vitestLockDir ?? VITEST_LOCK_DIR;
-  const flockFile = opts.flockFile ?? LIVE_STACK_LOCK;
+  const envLock = process.env[LIVE_LOCK_FILE_ENV];
+  const flockFile = opts.flockFile ?? (envLock ? envLock : LIVE_STACK_LOCK);
   const log = opts.log ?? defaultLog;
+  if (envLock && opts.flockFile === undefined) log(`live-lock: ${LIVE_LOCK_FILE_ENV} is set, taking ${envLock} instead of ${LIVE_STACK_LOCK} (the caller holds the real lock)`);
   const progressMs = opts.progressMs ?? LOCK_PROGRESS_MS;
   const now = opts.now ?? Date.now;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));

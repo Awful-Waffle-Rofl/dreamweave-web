@@ -113,7 +113,7 @@ npx tsx tools/perf-ablate.ts --scenario ml-fight-replay-combat --ablate lights.w
 npx tsx tools/perf-crowd-restore.ts --crowd ml-fight-replay-combat --restore       # afterwards: @ungod, @attackable on, realm 0
 ```
 
-Expect in the log: `COMBAT scenario: the stationarity refusal is off, the combat gate is armed` and `combat gate: a fight happened in every slice`. Never compare a combat run's numbers with the standing replay's.
+Expect in the log: `COMBAT scenario: the stationarity refusal is off, the combat gate is armed` and `combat gate: the fight kept going`. Never compare a combat run's numbers with the standing replay's.
 
 Control windows and caveats of the rows (review of PR #332):
 - `remote.transition.off` and `particles.update.off` observe over one second of frames (`TIMED_CONTROL_MS`), not 3 frames, because a pack standing in melee moves in bursts and its hit effects are short-lived; the chat control keeps its 2 s window. A base slice that reads 0 anywhere still refuses the row as vacuous.

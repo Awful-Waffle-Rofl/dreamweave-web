@@ -41,7 +41,7 @@ import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { formatRenderer, readRenderer, rendererChanges, type RendererRecord } from './lib/perf-renderer.ts';
 import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, describeEmptySpots, maxMissingPlanned, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
-import { COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
+import { COMBAT_CHAT_RULE_TEXT, COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
@@ -252,7 +252,7 @@ const NOTES = [
   'objects.hidden replaces ServerObjectManager.applyVisibility while applied: the frame loop re-derives every object\'s mesh.visible each frame (updateInteriorVisibility), which showed the hidden meshes again in the first live run. For a remote object the replacement hides the mesh and skips the real call (the real call would set visible true and the hidden-subtree matrix skip would then walk the stale subtree in the stream phase), so the row sheds draw submission, the matrix walk and applyVisibility\'s per-object cost, plus every per-frame consumer that gates on mesh.visible (nametags, quest markers, picking, weapon lights). The other hidden kinds rely on the game not rewriting `visible`; their control refuses the row when it does.',
   'renderer is the WebGL renderer string (UNMASKED_RENDERER_WEBGL), canvas size and DPR the run measured on; a software rasteriser is refused. baseWorkMs is the base work ms per frame, the scale the deltas sit against. attended: true means the owner was at the machine (idle minimum 0).',
   'a row with a `meter` (chat.append.off) pays a cost OUTSIDE the frame loop, which the per-frame work metric cannot see: its row carries the meter\'s readings for the base arm beside the ablated arm (lines per second, ms inside the real call, long-animation-frame and long-task totals) and the rAF and frame-interval p50/p95 of both arms; read those, not `work`, for such a row.',
-  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (at least 5 creatures in melee range and chat lines appended in every slice, and the crowd at its planned size throughout), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
+  'a COMBAT scenario (population.combat) is a moving crowd by design: the stationarity refusal is replaced by a combat gate (at least 5 creatures in melee range in every slice, ' + COMBAT_CHAT_RULE_TEXT + ', and the crowd at its planned size throughout), `combat` in ablate.json records it, and `crowd` keeps the standing-crowd reading as information only. A combat number is never comparable with a standing one.',
   'sceneDiff is every scene node that differed between before-apply and after-revert (informational: a live scene changes by itself); restore is the check that refuses.',
 ];
 
@@ -388,7 +388,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   // A combat scenario is judged by the fight gate instead of the stationarity refusal: the pack moving is the point.
   const crowdMoved = crowd !== null && !crowd.stationary && !combatRun;
   if (combat) deps.log(combat.ok
-    ? `[perf-ablate] combat gate: a fight happened in every slice (creatures engaged at least ${combat.engagedMin}, base-slice chat lines median ${combat.baseLinesMedian} fewest ${combat.baseLinesMin}, ${combat.baseSilentSlices} silent of ${combat.baseSilentAllowed} tolerated; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
+    ? `[perf-ablate] combat gate: the fight kept going (creatures engaged at least ${combat.engagedMin} in every slice, base-slice chat lines median ${combat.baseLinesMedian} fewest ${combat.baseLinesMin}, ${combat.baseSilentSlices} silent of ${combat.baseSilentAllowed} tolerated, longest silent run ${combat.baseSilentRunMax}, last-third median ${combat.baseTailMedian}; the pack moved up to ${combat.movedM === null ? '?' : combat.movedM.toFixed(1)} m, recorded not enforced)`
     : `[perf-ablate] combat gate FAILED, the run is untrusted: ${combat.reasons.join('; ')}`);
   else if (crowd) deps.log(`[perf-ablate] crowd stationarity: ${crowd.stationary ? `stationary (${crowd.endCount} member(s), largest move ${crowd.maxMoveM.toFixed(2)} m, hash ${crowd.hashesEqual ? 'equal' : `${crowd.startHash} -> ${crowd.endHash}`})` : `NOT stationary, the run is untrusted: ${crowd.reasons.join('; ')}`}`);
   return { result, exitCode: refused || allVacuous || drift || crowdMoved || (combat !== null && !combat.ok) ? EXIT_REFUSED : 0 };
@@ -471,7 +471,7 @@ export function formatSummary(r: AblateResult): string[] {
   if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   const splitOff = gpuSplitUnavailableLine(r);
   if (splitOff) lines.push(splitOff);
-  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `a fight happened in every slice (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m, base-slice chat lines median ${r.combat.baseLinesMedian} fewest ${r.combat.baseLinesMin}, ${r.combat.baseSilentSlices} silent of ${r.combat.baseSilentAllowed} tolerated)` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
+  if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `the fight kept going (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m in every slice, base-slice chat lines median ${r.combat.baseLinesMedian} fewest ${r.combat.baseLinesMin}, ${r.combat.baseSilentSlices} silent of ${r.combat.baseSilentAllowed} tolerated, longest silent run ${r.combat.baseSilentRunMax}, last-third median ${r.combat.baseTailMedian})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
   else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
     if (row.refused || !row.work) { lines.push(`  ${name.padEnd(18)} REFUSED${row.vacuous ? ' (vacuous: data, not an error)' : ''}: ${row.reason}`); continue; }
