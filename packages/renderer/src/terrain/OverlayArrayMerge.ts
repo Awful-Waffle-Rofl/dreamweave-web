@@ -112,6 +112,9 @@ class ClassArray {
   private readonly h: number;
   private readonly layerBytes: number;
   private capacity: number;
+
+  /** Layers allocated (members plus spare). */
+  get layerCapacity(): number { return this.capacity; }
   private data!: Uint8Array;
   private uploaded = false;
 
@@ -255,6 +258,9 @@ export class OverlayArrayStore {
 
   /** Total layers over every array (tests / diagnostics). */
   get layerCount(): number { let n = 0; for (const a of this.arrays.values()) n += a.size; return n; }
+
+  /** Total layers allocated over every array, the spare ones included (what the GPU storage and the CPU copies are sized by). */
+  get capacityLayers(): number { let n = 0; for (const a of this.arrays.values()) n += a.layerCapacity; return n; }
 
   /** Drop every array (a preference change moved textures between classes, or the pool is cleared). */
   clear(): void {

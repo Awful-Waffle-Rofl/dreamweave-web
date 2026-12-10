@@ -1262,8 +1262,8 @@ export class TerrainRenderer {
 
   /** Cut the merged overlay groups into clusters of `size` x `size` landblocks (0: one group per rank and class); see OverlayMergePool.setGroupCluster. */
   setOverlayArrayCluster(size: number): void {
-    this.overlayPool.setGroupCluster(size);
-    this.overlayPool.flush();
+    // Nothing to regroup when the size is unchanged or the merge is off (switching it on regroups everything anyway).
+    if (this.overlayPool.setGroupCluster(size) && this.overlayPool.arrayMergeOn) this.overlayPool.flush();
   }
 
   /**

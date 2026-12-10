@@ -2789,11 +2789,13 @@ async function main() {
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
   // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
-  {
-    // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh.
+  // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh. Read only when the merge
+  // is going to run (with ?overlayarray=0 nothing of the merge runs), and again when acDebug turns it on.
+  const readOverlayArrayLimit = (): void => {
     const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
     if (arrayGl?.MAX_ARRAY_TEXTURE_LAYERS !== undefined) setOverlayArrayMaxLayers(arrayGl.getParameter(arrayGl.MAX_ARRAY_TEXTURE_LAYERS) as number);
-  }
+  };
+  if (overlayArrayOn()) readOverlayArrayLimit();
   applyOverlayArray(terrainRenderer);
   let overlayArrayOverride: boolean | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
@@ -18318,7 +18320,9 @@ async function main() {
       setOverlayArray: (on?: boolean | null) => {
         if (on !== undefined) {
           overlayArrayOverride = on === null ? null : !!on;
-          terrainRenderer.setOverlayArrayMerge(overlayArrayOverride ?? overlayArrayOn());
+          const mergeOn = overlayArrayOverride ?? overlayArrayOn();
+          if (mergeOn) readOverlayArrayLimit();
+          terrainRenderer.setOverlayArrayMerge(mergeOn);
         }
         const pool = terrainRenderer.overlayMergePool;
         return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };

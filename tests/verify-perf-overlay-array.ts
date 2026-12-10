@@ -332,7 +332,7 @@ describe('overlay texture-array merge: lifecycle', () => {
     pool.clear();
     expect(pool.meshes.length).toBe(0);
     expect(scene.children.length).toBe(0);
-    expect(pool.arrayStats()).toEqual({ arrays: 0, layers: 0 });
+    expect(pool.arrayStats()).toEqual({ arrays: 0, layers: 0, capacity: 0 });
   });
 });
 
@@ -511,7 +511,7 @@ describe('overlay texture-array merge: review round (F1, F2, F3, F4, F7)', () =>
     expect(pool.arrayStats().arrays).toBeGreaterThan(0);
     pool.setArrayMerge(false);
     pool.flush();
-    expect(pool.arrayStats()).toEqual({ arrays: 0, layers: 0 });
+    expect(pool.arrayStats()).toEqual({ arrays: 0, layers: 0, capacity: 0 });
     expect(materialDisposed).toBe(true);
     expect(arrayDisposed).toBe(true);
     expect(pool.meshes.length).toBe(1); // the bucket draws as its own mesh again
@@ -645,5 +645,95 @@ describe('overlay texture-array merge: review round (F1, F2, F3, F4, F7)', () =>
     } finally {
       setOverlayArrayMaxLayers(saved);
     }
+  });
+});
+
+describe('overlay texture-array merge: re-review round (N1, N2, N3)', () => {
+  /** A bucket whose quads are tilted differently per block, so every vertex normal differs from the next block's. */
+  function tilted(map: THREE.DataTexture, alpha: THREE.DataTexture, x0: number, slope: number): PooledOverlayBucket {
+    const b = bucket({ rank: 0, map, alpha, x0, quads: 3 });
+    for (let i = 1; i < b.verts.length; i += 3) b.verts[i] = (i * slope) % 7;
+    return b;
+  }
+
+  it('N2: a group built from cached per-bucket normals has exactly the normals three computes over the whole concatenation', () => {
+    const alpha = tex(8, 1, { alpha: true }), map = tex(8, 2);
+    const blocks = [tilted(map, alpha, 0, 1.3), tilted(map, alpha, 100, 2.9), tilted(map, alpha, 200, 0.4)];
+    const plain = OverlayMergePool.buildMergedGeometry(blocks).getAttribute('normal').array;
+    const cached = OverlayMergePool.buildMergedGeometry(blocks, true).getAttribute('normal').array;
+    expect(cached.length).toBe(plain.length);
+    expect([...cached]).toEqual([...plain]);
+    // a tilted quad's normal is not the flat one, so the comparison above discriminates a wrong cache
+    expect(new Set([...plain]).size).toBeGreaterThan(3);
+    // and the pool's group mesh carries them
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    blocks.forEach((b, i) => pool.addBlock(i + 1, new Map([['k', b]])));
+    pool.flush();
+    const mesh = pool.meshes[0];
+    expect([...mesh.geometry.getAttribute('normal').array]).toEqual([...plain]);
+  });
+
+  it('N2: replacing one landblock of a group keeps the other blocks\' normals and takes the new block\'s own', () => {
+    const alpha = tex(8, 1, { alpha: true }), map = tex(8, 2);
+    const a = tilted(map, alpha, 0, 1.3), b = tilted(map, alpha, 100, 2.9), b2 = tilted(map, alpha, 100, 5.1);
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    pool.addBlock(1, new Map([['k', a]]));
+    pool.addBlock(2, new Map([['k', b]]));
+    pool.flush();
+    pool.addBlock(2, new Map([['k', b2]]));
+    pool.flush();
+    const want = OverlayMergePool.buildMergedGeometry([a, b2]).getAttribute('normal').array;
+    expect([...pool.meshes[0].geometry.getAttribute('normal').array]).toEqual([...want]);
+  });
+
+  it('N1: with the merge OFF a landblock load or unload keeps no cluster bookkeeping, and switching ON later builds the same groups as an always-ON pool', () => {
+    const alpha = tex(8, 1, { alpha: true }), map = tex(8, 2);
+    const mk = (x: number): Map<string, PooledOverlayBucket> => new Map([['k', bucket({ rank: 0, map, alpha, x0: x * 24 })]]);
+    const off = new OverlayMergePool(new THREE.Scene());
+    for (let x = 0; x < 4; x++) { off.addBlock(lbId(x, 0), mk(x)); off.flush(); }
+    off.removeBlock(lbId(0, 0));
+    off.flush();
+    const entries = (off as unknown as { entries: Map<string, { dirtyCells: Set<string> | null }> }).entries;
+    expect([...entries.values()].every((e) => e.dirtyCells === null)).toBe(true);
+    expect(off.meshes.length).toBe(1);
+    expect(off.groupMembership()).toEqual({});
+    off.setArrayMerge(true);
+    off.flush();
+    const on = new OverlayMergePool(new THREE.Scene());
+    on.setArrayMerge(true);
+    for (let x = 1; x < 4; x++) on.addBlock(lbId(x, 0), mk(x));
+    on.flush();
+    expect(off.meshes.length).toBe(on.meshes.length);
+    expect(off.groupMembership()).toEqual(on.groupMembership());
+    expect([...off.meshes[0].geometry.getAttribute('position').array]).toEqual([...on.meshes[0].geometry.getAttribute('position').array]);
+  });
+
+  it('N1: an unchanged cluster size, or the merge being off, regroups nothing', () => {
+    const pool = new OverlayMergePool(new THREE.Scene());
+    expect(pool.setGroupCluster(0)).toBe(false);
+    expect(pool.setGroupCluster(3)).toBe(true);
+    expect(pool.setGroupCluster(3)).toBe(false);
+    expect(pool.setGroupCluster(-4)).toBe(true); // clamps to 0, which is a change from 3
+    expect(pool.groupCluster).toBe(0);
+  });
+
+  it('N3: arrayStats reports the layers allocated (spare ones included) next to the members', () => {
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    const alpha = tex(8, 1, { alpha: true });
+    const maps = [tex(8, 2), tex(8, 3), tex(8, 4)];
+    pool.addBlock(1, new Map(maps.map((m, i) => [`k${i}`, bucket({ rank: 0, map: m, alpha, x0: i * 24 })] as [string, PooledOverlayBucket])));
+    pool.flush();
+    const first = pool.arrayStats();
+    expect(first.capacity).toBeGreaterThanOrEqual(first.layers);
+    // a fourth map outgrows the exact-fit first allocation: capacity grows ahead of the members
+    pool.addBlock(2, new Map([['k3', bucket({ rank: 0, map: tex(8, 5), alpha, x0: 500 })]]));
+    pool.flush();
+    const grown = pool.arrayStats();
+    expect(grown.layers).toBe(first.layers + 1);
+    expect(grown.capacity).toBeGreaterThan(grown.layers);
+    expect(grown.capacity).toBeGreaterThan(first.capacity);
   });
 });

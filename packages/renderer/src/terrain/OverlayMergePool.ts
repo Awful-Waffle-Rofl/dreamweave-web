@@ -10,6 +10,26 @@ import {
 } from './OverlayArrayMerge.js';
 
 /** The landblock grid cell of a landblock file id (0xXXYYFFFF), cut into square clusters of `size` landblocks. */
+/** One bucket's data in typed arrays, made once for the bucket's life: a group rebuild then copies memory instead of converting number[]s. */
+interface BucketTyped { verts: Float32Array; uvs: Float32Array; indices: Uint32Array; normals: Float32Array }
+const typedCache = new WeakMap<PooledOverlayBucket, BucketTyped>();
+
+/** The bucket's typed data, its normals being what three's computeVertexNormals gives for the bucket's own geometry. */
+function bucketTyped(b: PooledOverlayBucket): BucketTyped {
+  let t = typedCache.get(b);
+  if (t) return t;
+  const verts = new Float32Array(b.verts);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  g.setIndex(new THREE.BufferAttribute(verts.length / 3 > 65535 ? new Uint32Array(b.indices) : new Uint16Array(b.indices), 1));
+  g.computeVertexNormals();
+  const normals = (g.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
+  g.dispose();
+  t = { verts, uvs: new Float32Array(b.uvs), indices: new Uint32Array(b.indices), normals };
+  typedCache.set(b, t);
+  return t;
+}
+
 function clusterCell(fileId: number, size: number): string {
   if (size <= 0) return '';
   return `${Math.floor((fileId >>> 24) / size)},${Math.floor(((fileId >>> 16) & 255) / size)}`;
@@ -103,7 +123,7 @@ interface PoolEntry {
   /** With the merge on: whether the entry draws in a group (true) or, its texture arrays being full, as its own mesh (false). Undecided until placed. */
   grouped?: boolean;
   /** Cluster cells with a landblock added, replaced or removed since the groups were last built (grouped entries only). */
-  dirtyCells: Set<string>;
+  dirtyCells: Set<string> | null;
   /** Per-landblock quad data, keyed by landblock file ID. */
   blocks: Map<number, PooledOverlayBucket>;
   mesh: THREE.Mesh | null;
@@ -158,11 +178,12 @@ export class OverlayMergePool {
    * whole loaded world is almost never outside the frustum, so three's culling could not prune it; a cluster mesh has the bounds of its
    * own landblocks. More clusters, more draws; fewer triangles submitted. Takes effect at the next flush().
    */
-  setGroupCluster(size: number): void {
+  setGroupCluster(size: number): boolean {
     const n = Math.max(0, Math.floor(size));
-    if (n === this.cluster) return;
+    if (n === this.cluster) return false;
     this.cluster = n;
     this.regroupAll = true;
+    return true;
   }
 
   get arrayMergeOn(): boolean { return this.arrayMerge; }
@@ -194,8 +215,8 @@ export class OverlayMergePool {
     return out;
   }
 
-  /** Arrays and layers built so far (tests / diagnostics). */
-  arrayStats(): { arrays: number; layers: number } { return { arrays: this.store.arrayCount, layers: this.store.layerCount }; }
+  /** Arrays built so far, the layers holding a texture, and the layers allocated (`capacity`, the spare ones included: the GPU storage and the CPU copy are sized by it). Tests / diagnostics. */
+  arrayStats(): { arrays: number; layers: number; capacity: number } { return { arrays: this.store.arrayCount, layers: this.store.layerCount, capacity: this.store.capacityLayers }; }
 
   /** Contribute one landblock's overlay buckets. Call flush() afterwards. */
   addBlock(fileId: number, buckets: Map<string, PooledOverlayBucket>): void {
@@ -208,7 +229,7 @@ export class OverlayMergePool {
           name: bucket.name,
           material: bucket.material,
           array: bucket.array,
-          dirtyCells: new Set(),
+          dirtyCells: null,
           blocks: new Map(),
           mesh: null,
           dirty: true,
@@ -217,7 +238,7 @@ export class OverlayMergePool {
       }
       entry.blocks.set(fileId, bucket);
       entry.dirty = true;
-      if (entry.grouped !== false) entry.dirtyCells.add(clusterCell(fileId, this.cluster));
+      if (this.arrayMerge && entry.grouped !== false) (entry.dirtyCells ??= new Set()).add(clusterCell(fileId, this.cluster));
     }
   }
 
@@ -226,7 +247,7 @@ export class OverlayMergePool {
     for (const entry of this.entries.values()) {
       if (entry.blocks.delete(fileId)) {
         entry.dirty = true;
-        if (entry.grouped !== false) entry.dirtyCells.add(clusterCell(fileId, this.cluster));
+        if (this.arrayMerge && entry.grouped !== false) (entry.dirtyCells ??= new Set()).add(clusterCell(fileId, this.cluster));
       }
     }
   }
@@ -243,7 +264,7 @@ export class OverlayMergePool {
       this.regroupAll = false;
       this.retireGroups(null);
       this.releaseArrays();
-      for (const entry of this.entries.values()) { entry.grouped = undefined; entry.dirtyCells.clear(); }
+      for (const entry of this.entries.values()) { entry.grouped = undefined; entry.dirtyCells = null; }
     }
     // Drop keys with no remaining blocks.
     for (const [key, entry] of this.entries) {
@@ -332,8 +353,10 @@ export class OverlayMergePool {
         if (!m) { m = { base, first: entry, parts: [] }; members.set(gk, m); }
         m.parts.push({ key, ids });
       }
-      for (const cell of entry.dirtyCells) dirtyGroups.add(this.cluster > 0 ? `${base}@${cell}` : base);
-      entry.dirtyCells.clear();
+      if (entry.dirtyCells) {
+        for (const cell of entry.dirtyCells) dirtyGroups.add(this.cluster > 0 ? `${base}@${cell}` : base);
+        entry.dirtyCells = null;
+      }
       entry.dirty = false;
     }
     this.retireGroups(new Set(members.keys()));
@@ -410,7 +433,7 @@ export class OverlayMergePool {
       const a = this.store.place(src.alpha).layer;
       for (const id of part.ids) { blocks.push(e.blocks.get(id)!); layerOfBlock.push([m, a]); }
     }
-    const geom = OverlayMergePool.buildMergedGeometry(blocks);
+    const geom = OverlayMergePool.buildMergedGeometry(blocks, true);
     const verts = geom.getAttribute('position').count;
     const layers = new Float32Array(verts * 2);
     let v = 0;
@@ -470,8 +493,13 @@ export class OverlayMergePool {
    * Concatenate per-landblock quad arrays into one geometry. Quads never
    * share vertices, so computeVertexNormals reproduces the per-quad normals
    * bit-for-bit — the merged output equals the per-landblock meshes exactly.
+   *
+   * `cachedNormals` (the texture-array groups): take each block's typed arrays and normals from a per-bucket cache, made once (the normals
+   * with three's own computeVertexNormals on that bucket alone), instead of converting the number[]s and recomputing the normals over the
+   * whole concatenation at every rebuild. A vertex's normal depends only on its own quad's triangles, so the result is identical bit for bit
+   * (a test pins it).
    */
-  static buildMergedGeometry(blocks: Iterable<PooledOverlayBucket>): THREE.BufferGeometry {
+  static buildMergedGeometry(blocks: Iterable<PooledOverlayBucket>, cachedNormals = false): THREE.BufferGeometry {
     let vertCount = 0;
     let indexCount = 0;
     const list = [...blocks];
@@ -482,14 +510,23 @@ export class OverlayMergePool {
     const positions = new Float32Array(vertCount * 3);
     const uvs = new Float32Array(vertCount * 2);
     const indices = vertCount > 65535 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
+    const normals = cachedNormals ? new Float32Array(vertCount * 3) : null;
     let vBase = 0;
     let vWrite = 0;
     let uvWrite = 0;
     let iWrite = 0;
     for (const b of list) {
-      positions.set(b.verts, vWrite);
-      uvs.set(b.uvs, uvWrite);
-      for (let i = 0; i < b.indices.length; i++) indices[iWrite++] = b.indices[i] + vBase;
+      if (normals) {
+        const t = bucketTyped(b);
+        positions.set(t.verts, vWrite);
+        uvs.set(t.uvs, uvWrite);
+        normals.set(t.normals, vWrite);
+        for (let i = 0; i < t.indices.length; i++) indices[iWrite++] = t.indices[i] + vBase;
+      } else {
+        positions.set(b.verts, vWrite);
+        uvs.set(b.uvs, uvWrite);
+        for (let i = 0; i < b.indices.length; i++) indices[iWrite++] = b.indices[i] + vBase;
+      }
       vWrite += b.verts.length;
       uvWrite += b.uvs.length;
       vBase += b.verts.length / 3;
@@ -504,7 +541,8 @@ export class OverlayMergePool {
     for (let v = 0; v < vertCount; v += 4) uv1.set(UNROTATED_QUAD_UVS, v * 2);
     geom.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
     geom.setIndex(new THREE.BufferAttribute(indices, 1));
-    geom.computeVertexNormals();
+    if (normals) geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    else geom.computeVertexNormals();
     return geom;
   }
 
