@@ -6,12 +6,14 @@
  * Listeners are told after every change that altered what the store holds; they are called synchronously.
  */
 
-import type { LogEntry, QuestStarted, QuestTrackerLog, QuestTrackerTracker, QuestTrackerUpdate, QuestWireVersion, StampsState, TrackerPin, TrackerQuest, TrackerStep } from './questTracker.js';
+import type { LogEntry, QuestStarted, QuestTrackerLog, QuestTrackerTracker, QuestTrackerUpdate, QuestWireVersion, StampsState, TrackerPin, TrackerQuest, TrackerStep, TrackerSubSteps } from './questTracker.js';
 
 export interface TrackerState {
   quest: TrackerQuest;
   steps: TrackerStep[];
   pin: TrackerPin | null;
+  /** v6: the inner steps of the current wrapped step; null or absent when there are none. */
+  subSteps?: TrackerSubSteps | null;
   serverNowUnix: number;
   /** serverNowUnix - local time at receive, in seconds; add to the local clock to estimate the server clock. */
   skewSec: number;
@@ -138,5 +140,5 @@ export class QuestTrackerStore {
   }
 }
 
-const trackerOf = (m: QuestTrackerTracker, skewSec: number): TrackerState => ({ quest: m.quest, steps: m.steps, pin: m.pin, serverNowUnix: m.serverNowUnix, skewSec });
+const trackerOf = (m: QuestTrackerTracker, skewSec: number): TrackerState => ({ quest: m.quest, steps: m.steps, pin: m.pin, subSteps: m.subSteps, serverNowUnix: m.serverNowUnix, skewSec });
 const logOf = (m: QuestTrackerLog, skewSec: number): LogState => ({ page: m.page, pages: m.pages, entries: m.entries, serverNowUnix: m.serverNowUnix, skewSec });

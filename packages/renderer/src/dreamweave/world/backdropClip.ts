@@ -35,6 +35,14 @@ import { PortalViews } from './portalViews.js';
 export const BACKDROP_CLIP_DREAMWEAVE_DEFAULT = true;
 const backdropClipPage = pagePerfSwitch('backdropclip', BACKDROP_CLIP_DREAMWEAVE_DEFAULT);
 /**
+ * perf/indoor-backdrop-skip: the two refinements of the clip, each its own switch (DreamWeave default on; `?backdropskipempty=0`, `?backdropbackportals=0` off) and only read while the
+ * clip itself is on. acDebug.setBackdropSkips overrides either for a live A/B.
+ */
+export const BACKDROP_SKIP_EMPTY_DREAMWEAVE_DEFAULT = true;
+export const BACKDROP_BACK_PORTALS_DREAMWEAVE_DEFAULT = true;
+export const backdropSkipEmptyOn: () => boolean = pagePerfSwitch('backdropskipempty', BACKDROP_SKIP_EMPTY_DREAMWEAVE_DEFAULT);
+export const backdropBackPortalsOn: () => boolean = pagePerfSwitch('backdropbackportals', BACKDROP_BACK_PORTALS_DREAMWEAVE_DEFAULT);
+/**
  * Whether the backdrop clip is on. Resolution, in order (terrainCull's and the doorway planes' shape):
  *   - the master `?doorwaycull=0` / config.json `"doorwayCull": false` stands the whole doorway cull down, this clip with it;
  *   - config.json `"backdropClip": false` (DreamWeave edition only; handed over by setEdition) is this clip's own deployment kill switch: off for everyone, whatever the URL says;
@@ -68,12 +76,14 @@ export interface BackdropClipStats {
   unbounded: number;
   /** Top-level backdrop draws left alone because they are PVS cells the flood did not reach, or stand in one (latest bounded frame). */
   pvsKept: number;
+  /** Bounded frames with no opening at all, whose landscape meshes were all hidden (or tagged): the empty-backdrop skip (`skipEmpty`). */
+  framesEmpty: number;
   /** Indoor frames with a backdrop pass, whatever the switch says (a perf-ablate control reads it to know a frame was drawn). */
   seen: number;
 }
 
 export function zeroStats(): BackdropClipStats {
-  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, pvsKept: 0, seen: 0 };
+  return { frames: 0, framesBounded: 0, openings: 0, evaluated: 0, culled: 0, evaluatedTotal: 0, culledTotal: 0, culledByBox: 0, castersListed: 0, unbounded: 0, pvsKept: 0, framesEmpty: 0, seen: 0 };
 }
 
 /** A mesh's world bounding sphere into `out` (x, y, z, r); false when it has no usable bound. Mirrors three's Frustum.intersectsObject. */
@@ -131,6 +141,9 @@ export function cullableMesh(o: THREE.Object3D): o is THREE.Mesh {
 export class BackdropClip implements BackdropClipHook {
   /** null follows the page switch, a boolean overrides it (acDebug.setBackdropClip). */
   clipDebug: boolean | null = null;
+  /** The same for the two refinements (acDebug.setBackdropSkips). */
+  skipEmptyDebug: boolean | null = null;
+  backPortalsDebug: boolean | null = null;
   clipDry = false;
   stats: BackdropClipStats = zeroStats();
 
@@ -151,7 +164,9 @@ export class BackdropClip implements BackdropClipHook {
   mode(): BackdropClipMode {
     this.stats.seen++;
     const on = this.clipDebug ?? backdropClipOn();
-    return MODES[resolve(on, this.clipDry || backdropClipDryOn())];
+    const clip = resolve(on, this.clipDry || backdropClipDryOn());
+    if (clip === 0) return MODES[0];
+    return MODES[modeIndex(clip, this.skipEmptyDebug ?? backdropSkipEmptyOn(), this.backPortalsDebug ?? backdropBackPortalsOn())];
   }
 
   begin(frame: BackdropClipFrame): { end(): void } {
@@ -159,8 +174,9 @@ export class BackdropClip implements BackdropClipHook {
     st.frames++;
     this.release();
     this.expire();
-    // No openings means none are KNOWN, not that none exist: keep everything. (PortalViews skips every bound against an empty set, so this must be decided here.)
-    if (frame.openings.length === 0) return this.handle;
+    // No openings means none are KNOWN, not that none exist: keep everything, unless the caller says they ARE known (renderIndoorView calls begin with an empty list only for a bounded
+    // frame, and only while `skipEmpty` is on). (PortalViews skips every bound against an empty set, so this must be decided here.)
+    if (frame.openings.length === 0 && !frame.mode.skipEmpty) return this.handle;
     try {
       this.clipFrame(frame);
     } catch (e) {
@@ -182,6 +198,8 @@ export class BackdropClip implements BackdropClipHook {
     for (const r of frame.openings) ids.push(views.addRect(e, r, BACKDROP_CLIP_PAD));
     st.framesBounded++;
     st.openings = frame.openings.length;
+    const none = frame.openings.length === 0;
+    if (none) st.framesEmpty++;
     let evaluated = 0, culled = 0, unbounded = 0, pvsKept = 0;
     const stack = this.stack;
     const layers = frame.camera.layers;
@@ -208,7 +226,8 @@ export class BackdropClip implements BackdropClipHook {
         if (!meshWorldSphere(m, sphere)) { unbounded++; continue; }
         evaluated++;
         let byBox = false;
-        let out = views.sphereOutsideAll(ids, ids.length, sphere[0], sphere[1], sphere[2], sphere[3]);
+        // No opening at all (a known-empty frame): wholly outside every one of them, trivially.
+        let out = none || views.sphereOutsideAll(ids, ids.length, sphere[0], sphere[1], sphere[2], sphere[3]);
         if (!out && meshWorldCorners(m, corners) && views.cornersOutsideAll(ids, ids.length, corners, 8)) { out = true; byBox = true; }
         if (!out) continue;
         culled++;
@@ -293,7 +312,13 @@ export class BackdropClip implements BackdropClipHook {
 }
 
 /** One shared, never-mutated mode object per switch value, so `mode()` allocates nothing per frame (the default is off, and off must cost nothing). */
-const MODES: readonly Readonly<BackdropClipMode>[] = Object.freeze([Object.freeze({ clip: 0 as const }), Object.freeze({ clip: 1 as const }), Object.freeze({ clip: 2 as const })]);
+const MODES: readonly Readonly<BackdropClipMode>[] = Object.freeze([
+  Object.freeze({ clip: 0 as const, skipEmpty: false, backPortals: false }),
+  ...[1, 2].flatMap((clip) => [0, 1, 2, 3].map((k) => Object.freeze({ clip: clip as 1 | 2, skipEmpty: (k & 2) !== 0, backPortals: (k & 1) !== 0 }))),
+]);
+
+/** MODES' index for a live (1) or dry (2) clip with the two refinements: 0 is the off mode, then four per clip value. */
+export function modeIndex(clip: 1 | 2, skipEmpty: boolean, backPortals: boolean): number { return 1 + (clip - 1) * 4 + (skipEmpty ? 2 : 0) + (backPortals ? 1 : 0); }
 
 /** Off is off: the dry twin is a way of running the clip without acting, so it follows the switches that turn the clip off (`?backdropclip=0`, the config kill switch, the master cull). */
 function resolve(on: boolean, dry: boolean): BackdropClipSwitch {

@@ -71,11 +71,22 @@ import {
   staffSetupProblem, staffUnknownLine, targetOfHost,
   type AccountClaim, type AccountRole,
 } from './account-lock.ts';
+import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueLoginRefusal, queueStaffRefusal } from './queue-context.ts';
 export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
 
-/** Mask `password=` values (a game URL carries the account password) before a URL or an error text is printed. */
-export function redactSecrets(text: string): string {
-  return text.replace(/(password=)[^&\s"')]*/gi, '$1***');
+/**
+ * Mask a password before a URL, a console line or an error text is printed: `password=` in any form (query string, form encoded `password%3D`, `password: x`, `"password":"x"`),
+ * and every literal occurrence of the AC_PASSWORD this process was handed (the queue gives each job its account password in the environment), plain and URL-encoded.
+ */
+export function redactSecrets(text: string, env: NodeJS.ProcessEnv = process.env): string {
+  let t = text
+    .replace(/(["']?password["']?\s*[:=]\s*)"[^"]*"/gi, '$1"***"')
+    .replace(/(["']?password["']?\s*[:=]\s*)'[^']*'/gi, "$1'***'")
+    .replace(/(password%3D)[^&\s"')]*/gi, '$1***')
+    .replace(/(password\s*[:=]\s*)[^&\s"',;)}\]]+/gi, '$1***');
+  const pw = (env.AC_PASSWORD ?? '').trim();
+  if (pw.length >= 4) for (const v of new Set([pw, encodeURIComponent(pw)])) t = t.split(v).join('***');
+  return t;
 }
 
 /** Repo root (tools/lib/ → ../..). */
@@ -195,8 +206,10 @@ export async function readStaff(page: Page): Promise<boolean | null> {
  */
 export async function assertStaffAccount(page: Page, account: string, browser?: Browser): Promise<void> {
   const staff = await readStaff(page);
-  if (staff === null) { console.error(staffUnknownLine(account)); return; }
-  const problem = staffSetupProblem(account, staff);
+  const q = staff === true ? null : queueContext();
+  // Inside a queue job an unreadable flag is a refusal too: the run (and its restore) would otherwise end 0 on an account whose admin commands may all be ignored.
+  if (staff === null && !q) { console.error(staffUnknownLine(account)); return; }
+  const problem = q ? queueStaffRefusal(account, q, staff === null ? 'staff-unreadable' : 'not-staff') : staffSetupProblem(account, staff);
   if (!problem) return;
   console.error(problem);
   await browser?.close().catch(() => {});
@@ -312,6 +325,14 @@ export function sessionArgs(argv: string[] = process.argv.slice(2), env: NodeJS.
     ? (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222')
     : env.AC_ATTACH || undefined;
   return { gpu, attach };
+}
+
+/**
+ * `sessionArgs` for a tool that launches its OWN browser (the ones that call refuseAttach): the same flags with `attach` always dropped, so a scheduler's AC_ATTACH that
+ * refuseAttach let through is never used to connect to the scheduler's long-lived browser. An explicit `--attach` flag never gets here (refuseAttach exits first).
+ */
+export function launchOnlySessionArgs(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): Pick<SessionOptions, 'gpu' | 'attach'> {
+  return { ...sessionArgs(argv, env), attach: undefined };
 }
 
 /** Launch Chromium (SwiftShader by default, the real GPU with gpu: true). */
@@ -923,6 +944,41 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
   }
 }
 
+/**
+ * The character a perf login creates when the account has none: the caller's explicit choice wins; else the perf account gets PERF_CHARACTER; else, inside a scheduler job
+ * (a valid grant), any account gets a name derived from it (queueCharacterName), because the scheduler picks the account and seeds no character on it. Undefined = create nothing.
+ */
+export function characterToCreate(role: AccountRole | undefined, explicit: string | undefined, account: string | null, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (explicit !== undefined) return explicit;
+  if (role !== 'perf' || !account) return undefined;
+  if (account === PERF_ACCOUNT) return PERF_CHARACTER;
+  const q = queueContext(env);
+  // Only an account the grant names: a tool run with an explicit AC_URL for some other account inside a job must not create a character on it.
+  return q && q.accounts.includes(account.toLowerCase()) ? queueCharacterName(account) : undefined;
+}
+
+/** What a stuck login looks like from the page: the GameUI screen, whether the connecting screen is up, the character-select mode, and a collision-state summary. Page-side source string (no tsx helpers). */
+export const LOGIN_SNAPSHOT_JS = "(() => { const ui = window.__ac && window.__ac.gameUI; const i = document.getElementById('charsel-inner');"
+  + " const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState();"
+  + " return { screen: ui && ui.uiManager ? ui.uiManager.currentScreen : null, connecting: ui ? ui.connectingScreenShown : null, charsel: i ? i.dataset.mode : null, chargen: !!document.getElementById('chargen-root'),"
+  + " collision: c ? { x: c.x, loginComplete: c.loginComplete } : null, hasAc: !!window.__ac }; })()";
+
+/** Console lines worth keeping when a login stalls: errors, refusals, drops and auth words (the last few only). */
+const LOGIN_NOISE_RE = /error|fail|refus|denied|reject|auth|login|connect|disconnect|closed|timeout|account|password|bridge|character/i;
+
+/** Format the stall diagnostic appended to "never entered world": the snapshot and the last console lines, secrets redacted, one line. */
+export function loginStallDiagnostic(snapshot: unknown, lines: readonly string[]): string {
+  const snap = snapshot === null || snapshot === undefined ? 'no page snapshot' : JSON.stringify(snapshot);
+  const tail = lines.slice(-8).map((l) => l.replace(/\s+/g, ' ').slice(0, 160));
+  return redactSecrets(`; page: ${snap}${tail.length ? `; last console: ${tail.join(' | ')}` : '; no console lines of note'}`);
+}
+
+/** What a refused login says: inside a queue job the account-setup refusal (exit 78, `reason=login-refused`), elsewhere a plain error text. Secrets redacted. */
+export function loginRefusal(line: string, account: string, q: ReturnType<typeof queueContext>, passwordSet = true): { text: string; queue: boolean } {
+  const why = redactSecrets(line);
+  return q ? { text: queueLoginRefusal(account, q, why, passwordSet), queue: true } : { text: `login refused by the game server for '${account}': ${why.replace(/\s+/g, ' ').slice(0, 200)}`, queue: false };
+}
+
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number; profileMode: ProfileMode }> {
   const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role });
@@ -930,7 +986,15 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const claim = await claimAccountOrExit(opts.launcher ? { account: opts.launcher.account, target: targetOfHost(opts.launcher.bridge) } : { url });
   const { browser, page, profileMode } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  if (opts.role === 'perf' && opts.createCharacter === undefined && accountOf(url) === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
+  const stallLines: string[] = [];
+  let refusedLine: string | null = null;
+  page.on('console', (m) => {
+    const t = m.text();
+    if (LOGIN_NOISE_RE.test(t)) { stallLines.push(t); if (stallLines.length > 40) stallLines.shift(); }
+    if (refusedLine === null && LOGIN_REFUSED_RE.test(t)) refusedLine = t;
+  });
+  const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
+  if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
@@ -946,13 +1010,25 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
       entered = await isTrue(p, PRESS_CHARSEL_ENTER_JS);
     };
   }
+  const inner = onPoll;
+  // A login the server refused before the world (a wrong password) never recovers: end the wait now instead of after the full timeout, and inside a queue job say it is the account's setup (78).
+  onPoll = async (p) => {
+    if (refusedLine !== null) {
+      const refusal = loginRefusal(refusedLine, opts.launcher?.account ?? accountOf(url) ?? '', queueContext(), !!process.env.AC_PASSWORD);
+      await browser.close().catch(() => {});
+      if (refusal.queue) { console.error(refusal.text); process.exit(ACCOUNT_SETUP_EXIT); }
+      throw new Error(refusal.text);
+    }
+    if (inner) await inner(p);
+  };
   const ok = await waitForWorld(page, {
     ...opts, url, onPoll,
     ...(opts.launcher ? { reloadEveryMs: 0 } : {}),
   });
   if (!ok) {
+    const snap = await page.evaluate(LOGIN_SNAPSHOT_JS).catch(() => null);
     await browser.close().catch(() => {});
-    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${redactSecrets(url)})`);
+    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${redactSecrets(url)})${loginStallDiagnostic(snap, stallLines)}`);
   }
   const ms = Date.now() - t0;
   if (opts.needsStaff) await assertStaffAccount(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);

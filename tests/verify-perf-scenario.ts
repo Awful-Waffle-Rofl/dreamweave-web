@@ -19,7 +19,7 @@ import {
 import { crowdScenarioFiles } from '../tools/gen-crowd-scenarios.ts';
 import { COMBAT_NAME, COMBAT_SETTLE_MS, CREATURES, FAR_BAND_M, FRONT_M, LAYOUT_X2, NEAR_BAND_M, NEAR_COUNT, REPLAY_NAME, X2_COMBAT_NAME, X2_CROWD_ID, X2_NAME, mlFightReplayCombatFile, mlFightReplayFile, placeAll } from '../tools/gen-ml-fight-replay.ts';
 import { COMBAT_ENGAGE_M, COMBAT_MIN_ENGAGED, COMBAT_PREP, COMBAT_RESTORE, COMBAT_START } from '../tools/lib/combat-gate.ts';
-import { parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
+import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorable, restoreGameUrl, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { perfLoginUrl } from '../tools/lib/perf-login-url.ts';
 import { cmdCheck, cmdImport, cmdList } from '../tools/perf-scenario.ts';
 import { CrowdTargetError, SPAWN_FRONT_M, assertLocalCrowdTarget, godOwedPath, planSpawns, restoreOwedPath, scenarioOrigin, worldToCell } from '../tools/lib/crowd-spawn.ts';
@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -62,6 +62,10 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('crowd-npcs');
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
+    // the Drift hub pair (indoor hidden-object investigation 2026-12-10): wall = facing the NPC niches, east = facing the empty wall; in no nightly set (realm 1 on the local server, restored after)
+    expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east']);
+    // the four tent headings the indoor backdrop work prices (2026-12-10): same cell and position as tent-a1a4, run by name, in no nightly set
+    expect(loadSet('tent-poses')).toEqual(['tent-a1a4-h96', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'inn-a9b4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
     expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
@@ -77,7 +81,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('particle-sweep')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('particle-sweep')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -267,8 +271,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // twelve sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, particle-sweep
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(12);
+    // fourteen sets: smoke, town, crowd, pinned, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, particle-sweep
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(14);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
@@ -962,6 +966,35 @@ describe('restoreRealmTask and perf-crowd-restore (the EXIT trap of the crowd ma
     const r = realmWorld({ start: 0 });
     await restoreRealmTask(r.page);
     expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on']);
+  });
+  it('a scenario that changed nothing (no realm, spawn, fixed population or prep) is always dropped, one with a prep or a realm is kept, and the login is skipped only when nothing is left (--skip-unrestorable is the same thing, spelled out)', () => {
+    expect(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore', '--skip-unrestorable']).skipUnrestorable).toBe(true);
+    expect(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore']).skipUnrestorable).toBeUndefined();
+    const tent = loadScenario('holtburg-town-view'); // outdoors: an indoor plain scenario is kept for its teleport home (verify-perf-queue-ready.ts)
+    expect(restorable(tent)).toBe(false);
+    expect(nothingToRestore(tent)).toBe(true);
+    // a plain scenario with a prep is kept: its `@attackable off` would stay behind
+    const withPrep = { ...tent, prep: ['@attackable off'] } as PerfScenario;
+    expect(nothingToRestore(withPrep)).toBe(false);
+    // a scenario with a realm (a density scenario) is restorable and kept
+    const drift = loadScenario('drift-hub-wall');
+    expect(nothingToRestore(drift)).toBe(false);
+    const load = (n: string): PerfScenario => (n === 'holtburg-town-view' ? tent : n === 'prepped' ? withPrep : loadScenario(n));
+    for (const flag of [['--skip-unrestorable'], []]) {
+      const none = dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore', ...flag]), load);
+      expect(none.skipped).toEqual(['holtburg-town-view']);
+      expect(none.options.crowds).toEqual([]);
+      expect(none.skipLogin).toBe(true);
+      const mixed = dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--crowd', 'drift-hub-wall', '--restore', ...flag]), load);
+      expect(mixed.skipped).toEqual(['holtburg-town-view']);
+      expect(mixed.options.crowds).toEqual(['drift-hub-wall']);
+      expect(mixed.skipLogin).toBe(false);
+      const prepped = dropUnrestorable(parseRestoreArgs(['--crowd', 'prepped', '--restore', ...flag]), load);
+      expect(prepped.skipped).toEqual([]);
+      expect(prepped.skipLogin).toBe(false);
+    }
+    // a GOD-OWED marker keeps the login: only a login can @ungod the character
+    expect(dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore']), load, true).skipLogin).toBe(false);
   });
   it('parseRestoreArgs: needs something to do, takes several --crowd names, refuses unknown flags and a repeated crowd', () => {
     expect(parseRestoreArgs(['--crowd', 'crowd-ml-n40-day', '--crowd', 'crowd-exc-n40', '--restore'])).toEqual({ crowds: ['crowd-ml-n40-day', 'crowd-exc-n40'], sweep: false, restore: true, home: 'town-noon' });

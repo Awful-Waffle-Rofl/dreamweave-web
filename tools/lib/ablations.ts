@@ -1114,6 +1114,58 @@ const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdro
   'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
 
+/**
+ * indoor.backdrop.skipempty.off / indoor.backdrop.backportals.off: the A/Bs for perf/indoor-backdrop-skip (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor).
+ * Both refinements of the backdrop clip are ON by default in DreamWeave, so each row ADDS work: apply turns ONE of them off through `acDebug.setBackdropSkips`
+ * and the delta is that refinement's saving; the clip itself stays on in both arms (these rows are meaningful only where the page's own default has it on, the
+ * DreamWeave edition without ?backdropclip=0). skipempty: a bounded indoor frame with no opening at all draws no landscape (the tent at compass 189-195). backportals: a
+ * neighbouring cell's closed-side portal into the cell the flood came through is not an opening (the tent at compass 96). Apply remembers each override it found and revert puts it
+ * back. The control counts, per frame, the frames the empty skip acted on (`framesEmpty`) or the portals the second rule dropped (`backPortalsSkipped`): above 0 on, 0 off. A pose
+ * where the rule never fires reads 0 in base and the row is refused as vacuous.
+ */
+function backdropSkipRow(name: string, key: 'skipEmpty' | 'backPortals', stat: 'framesEmpty' | 'backPortalsSkipped', describe: string, quantity: string): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    addsWork: true,
+    describe,
+    apply: `(() => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error(${N} + ': acDebug.setBackdropSkips is missing (renamed, or the page predates the candidate)');
+      const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
+      const cur = d.setBackdropSkips();
+      if (!cur.clipOn) throw new Error(${N} + ': the backdrop clip itself is off on this page (?backdropclip=0), so the refinement is not live and the row would measure nothing');
+      S[${N}] = { was: cur.${key}Override };
+      const r = d.setBackdropSkips({ ${key}: false });
+      return { was: cur.${key}Override, wasOn: cur.${key}, on: r.${key}, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const d = (${AC_DEBUG}); const r = d && typeof d.setBackdropSkips === 'function' ? d.setBackdropSkips({ ${key}: rec.was }) : null;
+      delete S[${N}];
+      return { restored: !!r && r.${key}Override === rec.was, replacedByGame: false, gameOwned: [] };
+    })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+        ${FRAMES_JS}
+        const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error('observe: acDebug.setBackdropSkips is missing');
+        const a = d.setBackdropSkips().${stat};
+        const start = f0();
+        await frames(${CONTROL_FRAMES});
+        return (d.setBackdropSkips().${stat} - a) / ran(start);
+      })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+}
+
+const backdropSkipEmptyOff = backdropSkipRow('indoor.backdrop.skipempty.off', 'skipEmpty', 'framesEmpty',
+  'draws the whole landscape backdrop again in an indoor frame whose openings are known to be none (acDebug.setBackdropSkips({ skipEmpty: false }); the clip stays on), in place of hiding every landscape mesh it can bound',
+  'indoor frames per frame whose empty backdrop was skipped (acDebug.setBackdropSkips().framesEmpty delta)');
+const backdropBackPortalsOff = backdropSkipRow('indoor.backdrop.backportals.off', 'backPortals', 'backPortalsSkipped',
+  'counts a neighbouring cell\'s closed-side portal into the flooded cell as a backdrop opening again (acDebug.setBackdropSkips({ backPortals: false }); the clip stays on), so the landscape behind the doorway draws as before',
+  'back portals dropped per frame as openings (acDebug.setBackdropSkips().backPortalsSkipped delta)');
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
 // move, attack, chat and cast.
@@ -1373,6 +1425,49 @@ const creatureOffscreenOff: Ablation = {
       const start = f0();
       await frames(${CONTROL_FRAMES});
       return d.setOffscreenObjects().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * objects.unreached.cull.off: the A/B for perf/indoor-unreached-hide (dreamweave/perf/unreachedCells.ts, `?unreachedobjects=`). It ADDS work: with the
+ * switch on (the DreamWeave default) a dungeon server object standing in an env cell the portal flood from the camera's cell does not reach is hidden for
+ * the world draw even though it is inside the frustum (the PVS-only dungeon draw keeps it), so its draw calls and the descent into it are skipped. The row
+ * turns that off through `acDebug.setUnreachedObjects(false)`; its delta is the fix's saving. What is drawn does not change (the object is behind a wall), so
+ * the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts, per frame, the roots suppressed only because
+ * their cell is unreached (`acDebug.setOffscreenObjects().unreached`, reset by each read): above 0 on, 0 off. A pose that sees no unreached object, or a
+ * page outside a dungeon, reads 0 in base and the row is refused as vacuous.
+ */
+const UNREACHED_CULL_NAME = 'objects.unreached.cull.off';
+
+const unreachedCullOff: Ablation = {
+  name: UNREACHED_CULL_NAME,
+  addsWork: true,
+  describe: 'draws every dungeon server object of the PVS again (acDebug.setUnreachedObjects(false)) in place of hiding the ones in env cells the portal flood from the camera cell does not reach (dreamweave/perf/unreachedCells.ts), so the rooms behind a wall are submitted to the GPU as before',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setUnreachedObjects !== 'function') throw new Error(${JSON.stringify(UNREACHED_CULL_NAME)} + ': acDebug.setUnreachedObjects is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(UNREACHED_CULL_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setUnreachedObjects();
+    S[${JSON.stringify(UNREACHED_CULL_NAME)}] = { was: cur.override };
+    const r = d.setUnreachedObjects(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(UNREACHED_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setUnreachedObjects === 'function' ? d.setUnreachedObjects(rec.was) : null;
+    delete S[${JSON.stringify(UNREACHED_CULL_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'server objects suppressed only because their env cell is unreached, per frame (acDebug.setOffscreenObjects().unreached)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
+      d.setOffscreenObjects();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenObjects().unreached / ran(start);
     })()`,
     expect: { kind: 'zero' },
   },
@@ -1893,6 +1988,161 @@ const SHADOW_ROWS: readonly Ablation[] = [
 /** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */
 export const SHADOW_ROW_NAMES: readonly string[] = SHADOW_ROWS.map((a) => a.name);
 
+// ---------------------------------------------------------------------------------------------------------------------
+// perf/indoor-waste: what an indoor frame spends on server objects and emitters the viewer cannot see
+//
+// The game draws a dungeon by the viewer's PVS alone (DungeonRenderer.applyPortalVisibility -> ServerObjectManager.updateInteriorVisibility): an object is
+// culled only when its cell is outside the PVS. `__ac.cellVisibility()` (main.ts, probe) answers the retail portal flood from the camera's cell instead
+// (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
+// set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
+// stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
+// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides these objects and emitters for the draw, so
+// `objects.unreached.hidden` and `particles.unreached.hidden` read about 0 on it: they measure a base WITHOUT the fix. To price the fix itself, run the base with
+// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The anim and update rows are not covered by the fix and stay meaningful.
+
+/** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
+const UNREACHED_PRELUDE = `
+    const ac = window.__ac, cam = ac.sceneManager.camera, som = ac.serverObjectManager;
+    const cv = ac.cellVisibility ? ac.cellVisibility() : null;
+    if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
+    const flood = new Set(cv.flood); const low = (c) => (c >>> 0) & 0xffff;
+    const objCell = (o) => low((o.physics && o.physics.inCell ? o.physics.cell : o.objCellId) || 0);
+    cam.updateMatrixWorld();
+    const vp = cam.projectionMatrix.clone().multiply(cam.matrixWorldInverse).elements;
+    const rowOf = (i) => [vp[i], vp[i + 4], vp[i + 8], vp[i + 12]]; const r3 = rowOf(3); const planes = [];
+    for (const i of [0, 1, 2]) { const r = rowOf(i); planes.push(r3.map((v, k) => v + r[k]), r3.map((v, k) => v - r[k])); }
+    const inFrustum = (x, y, z, rad) => { for (const p of planes) { const l = Math.hypot(p[0], p[1], p[2]); if ((p[0] * x + p[1] * y + p[2] * z + p[3]) / l < -rad) return false; } return true; };
+    // Remote server objects standing in an env cell the flood does not reach; with inView, only those whose root sphere (1 m up, 2 m radius) is inside the camera frustum.
+    const unreachedObjects = (inView) => {
+      const out = []; const me = som.localPlayerGuid;
+      for (const o of som.getAllObjects().values()) {
+        if (!o || !o.mesh || o.guid === me || o.wielderId || o.outOfWorld) continue;
+        const c = objCell(o); if (c < 0x100 || flood.has(c)) continue;
+        const p = o.mesh.position; if (inView && !inFrustum(p.x, p.y + 0.9, p.z, 2.0)) continue;
+        out.push(o);
+      }
+      return out;
+    };
+    // Live particle systems whose emitter stands in an env cell the flood does not reach.
+    const unreachedEmitters = () => {
+      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = cam.position.constructor;
+      for (const ps of ac.spellEffects.activeParticleSystems) {
+        const n = ps.parent; const anchor = n.userData && n.userData.indoorAnchor; const w = (anchor && anchor(new V())) || n.getWorldPosition(new V());
+        const c = low(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)); if (c < 0x100 || flood.has(c)) continue;
+        out.push(ps);
+      }
+      return out;
+    };`;
+
+/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids). */
+const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
+    rec.guids = new Set((${listJs}).map((o) => o.guid));
+    const som2 = ${SOM};
+    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && ob.mesh && rec.guids.has(ob.guid)) rec.objs.add(ob);
+    if (som2 && !rec.stub) {
+      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      rec.own = Object.prototype.hasOwnProperty.call(som2, 'applyVisibility'); rec.fn = som2.applyVisibility;
+      rec.stub = function (ob) {
+        if (ob && ob.mesh && rec.guids.has(ob.guid)) {
+          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
+          rec.objs.add(ob); ob.mesh.visible = false;
+          return;
+        }
+        return rec.fn.apply(this, arguments);
+      };
+      som2.applyVisibility = rec.stub;
+    } }`;
+
+const UNREACHED_OBJECT_MESHES_IN_VIEW_JS = `() => { ${UNREACHED_PRELUDE}
+    return unreachedObjects(true).map((o) => o.mesh); }`;
+const UNREACHED_EMITTER_NODES_JS = `() => { ${UNREACHED_PRELUDE}
+    return unreachedEmitters().map((ps) => ps.parent); }`;
+
+const objectsUnreachedHidden: Ablation = hiddenKind('objects.unreached.hidden',
+    'hides the remote server objects that stand in an env cell the camera\'s portal flood does not reach AND whose root sphere is inside the camera frustum (the objects behind a wall that the game still draws, because their cell is in the PVS); the game\'s per-frame visibility pass is replaced for those objects only, so the row sheds their draw submission, matrix walk and per-object visibility cost; animation still runs; outside-frustum objects are not in the set (the offscreen-objects rule already hides them for the draw); revert has the game re-derive each object\'s visibility',
+    UNREACHED_OBJECT_MESHES_IN_VIEW_JS,
+    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT });
+
+const UNREACHED_ANIM_NAME = 'objects.unreached.anim.off';
+const UNREACHED_ANIM_STUB = `function () {
+    const rec = window.__perfAbl[${JSON.stringify(UNREACHED_ANIM_NAME)}]; const s = this;
+    const k = { objects: s.objects, animatedObjects: s.animatedObjects, defaultAnims: s.defaultAnims };
+    const keep = (m) => { const out = new Map(); for (const [g, v] of m) if (!rec.skip.has(g)) out.set(g, v); return out; };
+    const t = { objects: keep(k.objects), animatedObjects: keep(k.animatedObjects), defaultAnims: keep(k.defaultAnims) };
+    const had = { objects: new Set(t.objects.keys()), animatedObjects: new Set(t.animatedObjects.keys()), defaultAnims: new Set(t.defaultAnims.keys()) };
+    s.objects = t.objects; s.animatedObjects = t.animatedObjects; s.defaultAnims = t.defaultAnims;
+    try { return rec.fn.apply(s, arguments); }
+    finally {
+      s.objects = k.objects; s.animatedObjects = k.animatedObjects; s.defaultAnims = k.defaultAnims;
+      for (const f of ['objects', 'animatedObjects', 'defaultAnims']) for (const [key, v] of t[f]) if (!had[f].has(key) && !k[f].has(key)) { k[f].set(key, v); rec.merged = (rec.merged || 0) + 1; }
+      rec.swallowed++;
+    }
+  }`;
+const objectsUnreachedAnimOff: Ablation = {
+  name: UNREACHED_ANIM_NAME,
+  describe: 'runs ServerObjectManager.updateAnimations without the remote objects that stand in an env cell the camera\'s portal flood does not reach (whether or not they are in the frustum): their sequence, hooks, remote physics and default animation are skipped, everything else (the other objects, the local player, projectiles) runs; the objects still draw as the game decides; the set is taken at apply (the ablated frame also builds three small maps, a few microseconds); a skipped object\'s animation resumes where it stopped',
+  apply: stubApply(UNREACHED_ANIM_NAME, SOM, 'updateAnimations', UNREACHED_ANIM_STUB,
+    `{ ${UNREACHED_PRELUDE}
+    rec.skip = new Set(unreachedObjects(false).map((o) => o.guid)); info.skipped = rec.skip.size; info.skippedAnimated = [...rec.skip].filter((g) => holder.animatedObjects.has(g)).length; }`,
+    `for (const f of ['objects', 'animatedObjects', 'defaultAnims']) if (!holder[f] || typeof holder[f].get !== 'function') throw new Error(${JSON.stringify(UNREACHED_ANIM_NAME)} + ': serverObjectManager.' + f + ' is not a Map');`),
+  revert: stubRevert(UNREACHED_ANIM_NAME, SOM, 'updateAnimations'),
+  control: {
+    quantity: 'update calls per frame of the animated entities the row skips',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      ${UNREACHED_PRELUDE}
+      const skip = new Set(unreachedObjects(false).map((o) => o.guid)); const ents = [];
+      for (const [g, a] of som.animatedObjects) if (skip.has(g) && a) ents.push({ a, own: Object.prototype.hasOwnProperty.call(a, 'update'), fn: a.update });
+      let n = 0;
+      for (const e of ents) { const orig = e.fn; e.a.update = function () { n++; return orig.apply(this, arguments); }; }
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.a.update = e.fn; else delete e.a.update; } }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+const UNREACHED_PARTICLE_DRAW_NAME = 'particles.unreached.hidden';
+const particlesUnreachedHidden: Ablation = hiddenKind(UNREACHED_PARTICLE_DRAW_NAME,
+  'hides the draw nodes of the live particle emitters whose emitter stands in an env cell the camera\'s portal flood does not reach, in view or not: the instanced particle meshes are never frustum-culled (ParticleSystem frustumCulled false), so every emitter within its degrade distance submits its draws wherever it stands; only the draw submission is shed (the emitters still update)',
+  UNREACHED_EMITTER_NODES_JS);
+
+const UNREACHED_PARTICLE_UPDATE_NAME = 'particles.unreached.update.off';
+const particlesUnreachedUpdateOff: Ablation = {
+  name: UNREACHED_PARTICLE_UPDATE_NAME,
+  describe: 'runs SpellEffects.update without the live particle emitters whose emitter stands in an env cell the camera\'s portal flood does not reach: their kill / spawn / buffer rewrite is skipped (they freeze, and keep drawing their last buffer); every other emitter updates and is reaped as the game does; the set is taken at apply; read it beside particles.unreached.hidden',
+  apply: stubApply(UNREACHED_PARTICLE_UPDATE_NAME, SPELL_EFFECTS, 'update', `function (dt) {
+      const rec = window.__perfAbl[${JSON.stringify(UNREACHED_PARTICLE_UPDATE_NAME)}]; const list = this.activeParticleSystems;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const ps = list[i];
+        if (rec.skip.has(ps.system)) continue;
+        ps.system.update(dt);
+        if (ps.system.isDone) { ps.parent.removeFromParent(); ps.system.dispose(); list.splice(i, 1); }
+      }
+      rec.swallowed++;
+    }`,
+    `{ ${UNREACHED_PRELUDE}
+    rec.skip = new Set(unreachedEmitters().map((ps) => ps.system)); info.skipped = rec.skip.size; info.systems = holder.activeParticleSystems.length; }`,
+    `if (typeof Object.getPrototypeOf(holder).update !== 'function') throw new Error(${JSON.stringify(UNREACHED_PARTICLE_UPDATE_NAME)} + ': SpellEffects.update is not a prototype method (renamed?)');`),
+  revert: stubRevert(UNREACHED_PARTICLE_UPDATE_NAME, SPELL_EFFECTS, 'update'),
+  control: {
+    quantity: 'ParticleSystem.update calls per frame of the emitters the row skips',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      ${UNREACHED_PRELUDE}
+      const sk = unreachedEmitters(); const ents = [];
+      for (const ps of sk) ents.push({ s: ps.system, own: Object.prototype.hasOwnProperty.call(ps.system, 'update'), fn: ps.system.update });
+      let n = 0;
+      for (const e of ents) { const orig = e.fn; e.s.update = function () { n++; return orig.apply(this, arguments); }; }
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.s.update = e.fn; else delete e.s.update; } }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -1928,9 +2178,16 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUpdateOff,
   creatureWalkOff,
   creatureOffscreenOff,
+  unreachedCullOff,
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
+  backdropSkipEmptyOff,
+  backdropBackPortalsOff,
+  objectsUnreachedHidden,
+  objectsUnreachedAnimOff,
+  particlesUnreachedHidden,
+  particlesUnreachedUpdateOff,
   particlesCullOff,
   particlesFreezeOff,
   ...SHADOW_ROWS,
@@ -1972,12 +2229,14 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.backdropSkips': dbg && typeof dbg.setBackdropSkips === 'function' ? String(dbg.setBackdropSkips().skipEmptyOverride) + '/' + String(dbg.setBackdropSkips().backPortalsOverride) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
+      'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
