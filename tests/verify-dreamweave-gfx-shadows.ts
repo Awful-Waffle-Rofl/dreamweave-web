@@ -1681,7 +1681,7 @@ describe('perf/indoor-shadow-skip: a delayed-list object inside a cell never rec
 describe('re-review R1: a fade or flash written to a delayed-list part survives entering and leaving a cell', () => {
   const sharedTransparent = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, opacity: 1 }), 'object'); markSharedMaterial(m); return m; };
   const sharedClip = (): THREE.MeshLambertMaterial => {
-    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.5, map: new THREE.DataTexture(new Uint8Array(4), 1, 1) }), 'object');
+    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: false, alphaTest: 0.5, map: new THREE.DataTexture(new Uint8Array(4), 1, 1) }), 'object');
     m.userData.acClipList = true; markSharedMaterial(m);
     return m;
   };
@@ -1710,9 +1710,14 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
     setCellLighting(root, true);
     ownMeshMaterials(mesh);
     const inCell = matOf(mesh);
-    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
+    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.transparent = true; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
+    const target = cellObjectBaseOf(inCell) as THREE.MeshLambertMaterial;
+    const versionBefore = target.version;
     setCellLighting(root, false);
     const out = matOf(mesh);
+    expect(out).toBe(target);
+    // transparent and alphaTest shape the program key: the target is marked for a fresh program lookup
+    expect(out.version).toBeGreaterThan(versionBefore);
     expect([out.alphaTest, out.opacity, out.transparent, out.emissiveIntensity]).toEqual([0, 0.4, true, 2]);
     expect(out.emissive.r).toBeCloseTo(0.5, 6);
     // the other direction: a hit flash written outside lands on the variant on entry
