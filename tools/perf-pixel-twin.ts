@@ -3,7 +3,7 @@
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
- *                                    [--time-of-day 0.5] [--settle-ms 8000] [--label L] [--runs-dir D] [--attended] [--param k=v]
+ *                                    [--time-of-day 0.5] [--settle-ms 8000] [--retries 2] [--label L] [--runs-dir D] [--attended] [--param k=v]
  *
  * One login, the scenario (perf-ablate's session: same URL, account, goto, pins and crowd cleanup, under the same live lock and
  * preflight, tools/lib/perf-preflight.ts runLive), then `--frames` samples spread over `--span-ms` while the character's yaw turns
@@ -29,6 +29,8 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, type Pr
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError, CrowdTargetError } from './lib/crowd-spawn.ts';
 import { gotoFailureText, type PerfScenario } from './lib/perf-scenario.ts';
+import type { PreparedScenario } from './lib/perf-step-prep.ts';
+import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries, type AttemptRecord } from './lib/perf-pixel-retry.ts';
 import {
   ARMS, COMPARISONS, EXIT_UNTRUSTED, INJ_MIN_PIXELS, FINISH_INSTALL_JS, INSTALL_TWIN_JS, SWITCH_COMPARISONS, UNINSTALL_TWIN_JS,
   armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask, type Arm, type SampleResult,
@@ -51,6 +53,8 @@ export const SWEEP_STEP_MS = 50;
 export interface TwinOptions {
   scenario: string; frames: number; spanMs: number; sweepDeg: number; warm: number; timeOfDay: number | null; settleMs: number; holdMs: number;
   label: string; runsDir: string; attended: boolean;
+  /** Extra attempts for a sample whose positive control could not hide its target (perf-pixel-retry.ts). */
+  retries: number;
 }
 
 export function parseArgs(argv: string[], now: () => Date = () => new Date()): TwinOptions {
@@ -60,7 +64,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (key === 'attended') { flags.set(key, true); continue; }
-    if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'retries', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
@@ -96,6 +100,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
     settleMs: int('settle-ms', DEFAULT_SETTLE_MS, 0), holdMs: int('hold-ms', DEFAULT_HOLD_MS, 0), label,
     runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
     attended: flags.get('attended') === true,
+    retries: parseRetries(typeof flags.get('retries') === 'string' ? (flags.get('retries') as string) : undefined),
   };
 }
 
@@ -121,7 +126,7 @@ interface SavedPng { frame: number; file: string }
 export interface TwinResult {
   schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number;
   options: Omit<TwinOptions, 'runsDir' | 'label'>; attended: boolean; preflight: PreflightResult;
-  renderer: unknown; samples: Array<SampleResult & { i: number; yawDeg: number; atMs: number; verdict: string; reasons: string[] }>;
+  renderer: unknown; samples: Array<SampleResult & { i: number; yawDeg: number; atMs: number; verdict: string; reasons: string[]; attempts: number; earlierUntrusted: AttemptRecord[] }>;
   pngs: SavedPng[]; exitCode: number; summary: string;
 }
 
@@ -134,7 +139,7 @@ export async function runTwin(opts: TwinOptions, deps: PerfAblateDeps): Promise<
     let session: Awaited<ReturnType<PerfAblateDeps['openSession']>> | null = null;
     try {
       session = await deps.openSession(scenario);
-      return await sessionBody(opts, deps, scenario, pre, session.page);
+      return await twinOnSession(opts, deps, scenario, pre, session.page);
     } catch (e) {
       if (e instanceof CrowdTargetError) { deps.log(`[pixel-twin] ${scenario.name}: refused: ${e.message}`); return EXIT_UNTRUSTED; }
       throw e;
@@ -150,19 +155,40 @@ export async function runTwin(opts: TwinOptions, deps: PerfAblateDeps): Promise<
   });
 }
 
-async function sessionBody(opts: TwinOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, page: Awaited<ReturnType<PerfAblateDeps['openSession']>>['page']): Promise<number> {
-  const log = deps.log;
-  const r0 = await readRenderer(page);
-  log(`[pixel-twin] renderer ${formatRenderer(r0)}`);
-  if (r0.software) { log('[pixel-twin] software rasteriser: refused (attach a hardware-GPU browser)'); return EXIT_UNTRUSTED; }
-  let went;
-  try { went = await deps.goto(page, scenario); } catch (e) {
-    if (e instanceof CrowdSpawnError) { log(`[pixel-twin] ${scenario.name}: the spawn step failed: ${e.message}`); return EXIT_UNTRUSTED; }
-    throw e;
+/**
+ * The sampling on a session already in the world (runTwin's, and tools/perf-steps.ts's for a step). `prepared`: see ablateOnSession in perf-ablate.ts (the scenario is
+ * already in place, no goto). The twin hooks and the sweep this installs are taken off again on every way out, so the next step finds a clean page.
+ */
+export async function twinOnSession(
+  opts: TwinOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, page: Awaited<ReturnType<PerfAblateDeps['openSession']>>['page'],
+  prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>,
+): Promise<number> {
+  try { return await twinBody(opts, deps, scenario, pre, page, prepared, onPrepared); } finally {
+    await page.evaluate(STOP_SWEEP_JS).catch(() => undefined);
+    await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
   }
-  if (!went.arrived || !went.report) { log(`[pixel-twin] ${scenario.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
-  for (const c of went.report.checks.filter((x) => !x.ok)) log(`[pixel-twin] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
-  if (!went.report.held) { log(`[pixel-twin] ${scenario.name}: a pin did not hold`); return EXIT_UNTRUSTED; }
+}
+
+async function twinBody(
+  opts: TwinOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, page: Awaited<ReturnType<PerfAblateDeps['openSession']>>['page'],
+  prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>,
+): Promise<number> {
+  const log = deps.log;
+  if (prepared) log(`[pixel-twin] ${scenario.name}: already prepared by the step runner (pins re-applied and held); no login read, no goto`);
+  else {
+    const r0 = await readRenderer(page);
+    log(`[pixel-twin] renderer ${formatRenderer(r0)}`);
+    if (r0.software) { log('[pixel-twin] software rasteriser: refused (attach a hardware-GPU browser)'); return EXIT_UNTRUSTED; }
+    let went;
+    try { went = await deps.goto(page, scenario); } catch (e) {
+      if (e instanceof CrowdSpawnError) { log(`[pixel-twin] ${scenario.name}: the spawn step failed: ${e.message}`); return EXIT_UNTRUSTED; }
+      throw e;
+    }
+    if (!went.arrived || !went.report) { log(`[pixel-twin] ${scenario.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
+    for (const c of went.report.checks.filter((x) => !x.ok)) log(`[pixel-twin] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+    if (!went.report.held) { log(`[pixel-twin] ${scenario.name}: a pin did not hold`); return EXIT_UNTRUSTED; }
+    if (onPrepared) await onPrepared({ rendererAtLogin: r0, report: went.report });
+  }
   const renderer = await readRenderer(page);
   log(`[pixel-twin] time of day ${scenario.pins.timeOfDay}${opts.timeOfDay !== null ? ' (override)' : ' (scenario pin)'}; settling ${opts.settleMs} ms`);
   await page.waitForTimeout(opts.settleMs);
@@ -205,10 +231,18 @@ async function sessionBody(opts: TwinOptions, deps: PerfAblateDeps, scenario: Pe
       await page.evaluate(`window.acDebug.setPlayerYaw(${yawRad})`);
     }
     await page.waitForTimeout(opts.holdMs);
-    const s = await page.evaluate(task) as SampleResult;
+    // A sample whose positive control could not hide its target is asked again (up to opts.retries more times) before it is reported untrusted: the scene at that moment may simply have had nothing for the control to hide.
+    const tried = await withProbeRetries(
+      async () => await page.evaluate(task) as SampleResult,
+      (r) => { const v = judgeSample(r); return v.verdict === 'untrusted' ? v.reasons : []; },
+      opts.retries, () => page.waitForTimeout(RETRY_WAIT_MS),
+    );
+    const s = tried.value;
     const yawDeg = (((yawRad ?? 0) * 180) / Math.PI) % 360;
     const j = judgeSample(s);
-    samples.push({ ...s, i, yawDeg, atMs: Date.now() - t0, verdict: j.verdict, reasons: j.reasons });
+    samples.push({ ...s, i, yawDeg, atMs: Date.now() - t0, verdict: j.verdict, reasons: j.reasons, attempts: tried.attempts, earlierUntrusted: tried.earlier });
+    for (const e of tried.earlier) log(`[pixel-twin] sample ${i}: attempt ${e.attempt} untrusted (${e.reasons.join('; ')}); retrying`);
+    if (tried.attempts > 1) log(`[pixel-twin] sample ${i}: ${tried.reasons.length ? 'still untrusted' : 'trusted'} after ${tried.attempts} attempts`);
     log(formatSampleRow(i, yawDeg, s));
     if (s.drift && ((s.drift.repeat?.pixels ?? 0) > 0 || (s.drift.consecutive?.pixels ?? 0) > 0)) for (const [k, d] of Object.entries(s.drift)) log(`      drift ${k}: ${JSON.stringify(d)}`);
     const switchDiff = SWITCH_COMPARISONS.some((k) => (s.cmp[k]?.n ?? 0) > 0);
@@ -237,6 +271,7 @@ async function sessionBody(opts: TwinOptions, deps: PerfAblateDeps, scenario: Pe
   };
   writeFileSync(join(dir, 'pixel-twin.json'), JSON.stringify(result, null, 2) + '\n');
   log(`[pixel-twin] ${run.summary}; exit ${exitCode}`);
+  log(`[pixel-twin] ${retrySummary(samples.map((x) => ({ attempts: x.attempts, untrusted: x.verdict === 'untrusted' })))}`);
   for (const p of pngs) log(`[pixel-twin] png ${p.file}`);
   log(`[pixel-twin] wrote ${join(dir, 'pixel-twin.json')}`);
   return exitCode;

@@ -2,7 +2,7 @@
  * probe-indoor-shots - the pixel proof for an indoor perf switch: at each heading of a scenario, the frame with the switch ON and with it OFF, byte for byte.
  *
  *   npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)"
- *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--out <dir>] [--label L] [--attended]
+ *       [--headings 0,45,90,...] [--warm 4] [--settle-ms 2500] [--retries 2] [--out <dir>] [--label L] [--attended]
  *
  * One login (perf account, under runLive), the scenario's own goto, then for each heading (compass degrees; default every 15 deg) ONE synchronous page task, built on
  * the pixel twin's still frame (tools/lib/pixel-twin-lib.ts: clocks stopped, one seeded Math.random stream replayed before every frame, the game loop's own frame run
@@ -11,7 +11,10 @@
  * INJ_MIN_PIXELS, or the capture cannot see what a wrong hide would change). `--on` / `--off` are page expressions that put the switch in that state (run before the
  * arm's warm frames). The state before the run is not restored by this tool: put the page back with your own `--off`/`--on` pair or reload.
  *
- * Writes <out>/<label>/pixel-shots.json (per heading: differing pixels, max channel delta, box, the controls), `h<NNN>-on.png` and `h<NNN>-off.png` for every heading,
+ * A heading whose positive control could not hide its target is asked again, up to `--retries` more times (default 2, 0 = off; tools/lib/perf-pixel-retry.ts), before it is
+ * reported untrusted; the row records the attempts and why each earlier one was untrusted. Any other untrusted reason (a repeat control that differs, a frame that rendered twice) is never retried.
+ *
+ * Writes <out>/<label>/pixel-shots.json (per heading: differing pixels, max channel delta, box, the controls, attempts), `h<NNN>-on.png` and `h<NNN>-off.png` for every heading,
  * and, for each heading that differs, `h<NNN>-diffmap.png` and the worst regions' crops (A | B | |A-B| x20, 12x) as `h<NNN>-region-<n>-crop-12x.png`.
  *
  * Exit codes: 0 every heading identical and trusted; 4 a trusted heading differs; 3 untrusted (a repeat control differed, a positive control was not observed, a frame
@@ -20,7 +23,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { loadScenario, gotoFailureText, gotoScenarioTask, needsLocalOnly, yawForCompass } from './lib/perf-scenario.ts';
+import { loadScenario, gotoFailureText, gotoScenarioTask, needsLocalOnly, yawForCompass, type GotoResult, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 import { assertLocalCrowdTarget, CrowdTargetError } from './lib/crowd-spawn.ts';
 import { idleOverrideProblem, runLive } from './lib/perf-preflight.ts';
 import { perfLoginUrl } from './lib/perf-login-url.ts';
@@ -28,9 +31,13 @@ import { resetLiveOpts } from './perf-world-reset.ts';
 import { COMPARE_JS, FINISH_INSTALL_JS, INJ_COUNT, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
 import { PNG } from 'pngjs';
+import type { PreparedScenario } from './lib/perf-step-prep.ts';
+import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries } from './lib/perf-pixel-retry.ts';
 
 export const EXIT_DIFFERS = 4;
 export const EXIT_UNTRUSTED = 3;
+/** The window this tool opens (and the step runner sets before a shots step). */
+export const SHOTS_VIEWPORT = { width: 1280, height: 800 };
 
 export interface ShotResult {
   ok: boolean; why?: string; w: number; h: number;
@@ -164,57 +171,89 @@ export function writeHeading(dir: string, tag: string, s: ShotResult): { diff: n
 const argv = process.argv.slice(2);
 const arg = (k: string): string | undefined => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
 
-async function run(name: string, headings: number[], onJs: string, offJs: string, warm: number, settleMs: number, dir: string): Promise<number> {
-  const s = loadScenario(name);
-  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
-  const url = await perfLoginUrl('probe-indoor-shots');
-  if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
-  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'probe-indoor-shots', needsStaff: true, viewport: { width: 1280, height: 800 }, ...sessionArgs() });
-  closeOwnPageWithBrowser(browser, page);
+export interface ShotsOptions { headings: number[]; onJs: string; offJs: string; warm: number; settleMs: number; retries: number }
+/** What the shots tool needs from outside the page: the scenario entry (the real one is gotoScenarioTask without the crowd spawn) and a log. */
+export interface ShotsDeps { goto: (page: PerfPage, s: PerfScenario) => Promise<GotoResult>; log: (s: string) => void }
+
+/**
+ * The heading loop on a session already in the world (run's, and tools/perf-steps.ts's for a step). `prepared`: the scenario is already in place (the step runner
+ * re-applied and asserted its pins), so the goto is skipped; otherwise the tool does its own goto and reports what it established to `onPrepared`. The twin hooks this
+ * installs come off again on every way out. Returns the exit code; the files go to `dir`.
+ */
+export async function shotsOnSession(
+  page: PerfPage, s: PerfScenario, o: ShotsOptions, dir: string, deps: ShotsDeps,
+  prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>, rendererAtLogin?: PreparedScenario['rendererAtLogin'],
+): Promise<number> {
   mkdirSync(dir, { recursive: true });
   const rows: unknown[] = [];
+  const attemptRows: Array<{ attempts: number; untrusted: boolean }> = [];
   let differs = 0, untrusted = 0;
   try {
-    const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
-    const went = await gotoScenarioTask(pp, s, { spawn: false });
-    if (!went.arrived || !went.report) { console.error(`[probe-indoor-shots] ${s.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
-    await page.waitForTimeout(settleMs);
+    if (prepared) deps.log(`[probe-indoor-shots] ${s.name}: already prepared by the step runner (pins re-applied and held); no goto`);
+    else {
+      const went = await deps.goto(page, s);
+      if (!went.arrived || !went.report) { console.error(`[probe-indoor-shots] ${s.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
+      if (onPrepared && rendererAtLogin) await onPrepared({ rendererAtLogin, report: went.report });
+    }
+    await page.waitForTimeout(o.settleMs);
     const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
     if (!inst.ok) { console.error(`[probe-indoor-shots] ${inst.why}`); return EXIT_UNTRUSTED; }
     await page.waitForTimeout(1500);
     const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean; seen: number };
     if (!fin.found) { console.error(`[probe-indoor-shots] the game loop callback was not found (${fin.seen} world renders seen)`); return EXIT_UNTRUSTED; }
     console.log('  heading  differing px  max delta  box                       controls');
-    for (const h of headings) {
+    for (const h of o.headings) {
       await page.evaluate(`window.acDebug.setPlayerYaw(${JSON.stringify(yawForCompass(h))})`);
-      await page.waitForTimeout(settleMs);
-      const r = await page.evaluate(shotTask(onJs, offJs, warm)) as ShotResult;
-      const why = untrustedReasons(r);
+      await page.waitForTimeout(o.settleMs);
+      const tried = await withProbeRetries(
+        async () => await page.evaluate(shotTask(o.onJs, o.offJs, o.warm)) as ShotResult,
+        untrustedReasons, o.retries, () => page.waitForTimeout(RETRY_WAIT_MS),
+      );
+      const r = tried.value, why = tried.reasons;
+      for (const e of tried.earlier) console.log(`  ${String(h).padStart(5)}  attempt ${e.attempt} untrusted: ${e.reasons.join('; ')}; retrying`);
       const tag = `h${String(h).padStart(3, '0')}`;
       const w = r.ok ? writeHeading(dir, tag, r) : { diff: -1, regions: 0 };
       if (why.length) untrusted++; else if (w.diff > 0) differs++;
-      console.log(`  ${String(h).padStart(5)}  ${String(r.on.n).padStart(12)}  ${String(r.on.maxD).padStart(9)}  ${JSON.stringify(r.on.bbox).padEnd(24)}  repeat ${r.repeat.n} inj ${r.inj.n} (${r.inj.what})${why.length ? '  UNTRUSTED: ' + why.join('; ') : ''}`);
-      rows.push({ heading: h, diffPixels: r.on.n, maxDelta: r.on.maxD, box: r.on.bbox, repeatPixels: r.repeat.n, injPixels: r.inj.n, injWhat: r.inj.what, untrusted: why, renders: r.renders });
+      attemptRows.push({ attempts: tried.attempts, untrusted: why.length > 0 });
+      console.log(`  ${String(h).padStart(5)}  ${String(r.on.n).padStart(12)}  ${String(r.on.maxD).padStart(9)}  ${JSON.stringify(r.on.bbox).padEnd(24)}  repeat ${r.repeat.n} inj ${r.inj.n} (${r.inj.what})${tried.attempts > 1 ? `  attempts ${tried.attempts}` : ''}${why.length ? '  UNTRUSTED: ' + why.join('; ') : ''}`);
+      rows.push({ heading: h, diffPixels: r.on.n, maxDelta: r.on.maxD, box: r.on.bbox, repeatPixels: r.repeat.n, injPixels: r.inj.n, injWhat: r.inj.what, untrusted: why, renders: r.renders, attempts: tried.attempts, earlierUntrusted: tried.earlier });
     }
   } finally {
     await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
+  }
+  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: s.name, on: o.onJs, off: o.offJs, warm: o.warm, retries: o.retries, rows }, null, 1));
+  console.log(`[probe-indoor-shots] ${o.headings.length} headings: ${o.headings.length - differs - untrusted} identical, ${differs} differ, ${untrusted} untrusted; ${retrySummary(attemptRows)}; wrote ${dir}`);
+  return differs > 0 ? EXIT_DIFFERS : untrusted > 0 ? EXIT_UNTRUSTED : 0;
+}
+
+async function run(name: string, o: ShotsOptions, dir: string): Promise<number> {
+  const s = loadScenario(name);
+  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
+  const url = await perfLoginUrl('probe-indoor-shots');
+  if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
+  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'probe-indoor-shots', needsStaff: true, viewport: SHOTS_VIEWPORT, ...sessionArgs() });
+  closeOwnPageWithBrowser(browser, page);
+  try {
+    const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
+    return await shotsOnSession(pp, s, o, dir, { goto: (p, sc) => gotoScenarioTask(p, sc, { spawn: false }), log: (m) => console.error(m) });
+  } finally {
     await browser.close().catch(() => undefined);
   }
-  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: name, on: onJs, off: offJs, warm, rows }, null, 1));
-  console.log(`[probe-indoor-shots] ${headings.length} headings: ${headings.length - differs - untrusted} identical, ${differs} differ, ${untrusted} untrusted; wrote ${dir}`);
-  return differs > 0 ? EXIT_DIFFERS : untrusted > 0 ? EXIT_UNTRUSTED : 0;
 }
 
 async function main(): Promise<number> {
   const attended = argv.includes('--attended');
   if (!attended) { const bad = idleOverrideProblem(); if (bad) { console.error(`probe-indoor-shots: ${bad}`); return 2; } }
   const name = arg('--scenario'), onJs = arg('--on'), offJs = arg('--off');
-  if (!name || !onJs || !offJs) { console.error('usage: probe-indoor-shots --scenario <name> --on "<page expr>" --off "<page expr>" [--headings 0,15,...] [--warm N] [--settle-ms N] [--out dir] [--label L] [--attended]'); return 2; }
+  if (!name || !onJs || !offJs) { console.error('usage: probe-indoor-shots --scenario <name> --on "<page expr>" --off "<page expr>" [--headings 0,15,...] [--warm N] [--settle-ms N] [--retries N] [--out dir] [--label L] [--attended]'); return 2; }
   const headings = (arg('--headings') ?? Array.from({ length: 24 }, (_, i) => i * 15).join(',')).split(',').map(Number);
   if (headings.some((h) => !Number.isFinite(h) || h < 0 || h >= 360)) { console.error('--headings: compass degrees in [0, 360)'); return 2; }
   loadScenario(name);
   const dir = resolve(arg('--out') ?? join(homedir(), 'perf-lab', 'probes', 'indoor-shots'), arg('--label') ?? `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-  try { return await runLive(() => run(name, headings, onJs, offJs, Number(arg('--warm') ?? 4), Number(arg('--settle-ms') ?? 2500), dir), { ...resetLiveOpts(), ...(attended ? { idleMinSecs: 0 } : {}) }); }
+  let retries: number;
+  try { retries = parseRetries(arg('--retries')); } catch (e) { console.error(`probe-indoor-shots: ${(e as Error).message}`); return 2; }
+  const o: ShotsOptions = { headings, onJs, offJs, warm: Number(arg('--warm') ?? 4), settleMs: Number(arg('--settle-ms') ?? 2500), retries };
+  try { return await runLive(() => run(name, o, dir), { ...resetLiveOpts(), ...(attended ? { idleMinSecs: 0 } : {}) }); }
   catch (e) { if (e instanceof CrowdTargetError) { console.error(`probe-indoor-shots: refused: ${e.message}`); return 2; } throw e; }
 }
 

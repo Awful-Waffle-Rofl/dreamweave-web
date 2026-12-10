@@ -808,6 +808,50 @@ async function repairOwedAccount(page: PerfPage, opts: { realm?: { switchTimeout
   return null;
 }
 
+/**
+ * The tail of a goto, on its own: apply the pins, poll the tier settle, wait `measure.settleMs` (unless `settle: false`), re-apply the sky pin, let frames pass, re-zoom a short boom,
+ * and judge a PURE read; `tierSettled` is one of the report's checks. goto calls it right after the arrival (and the spawn); the step runner (tools/perf-steps.ts) calls it with
+ * `settle: false` to put a scenario's pins back between two steps on the same scenario, without a teleport. `held` covers every check so far; goto adds the realm check after it.
+ */
+export async function applyPinsAndSettle(
+  page: PerfPage, s: PerfScenario,
+  opts: { settleTimeoutMs?: number; settle?: boolean; boomRetry?: { attempts: number; intervalMs: number } } = {},
+): Promise<PinReport> {
+  const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
+  const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);
+  let tierSettled = false;
+  for (;;) {
+    if ((await page.evaluate(textureTierSettledJs(s.preset))) === true) { tierSettled = true; break; }
+    if (Date.now() >= tierDeadline) break;
+    await page.waitForTimeout(1000);
+  }
+  if (opts.settle !== false) await page.waitForTimeout(s.measure.settleMs);
+  const skyErr = (await page.evaluate(skyPinJs(s))) as string | null;
+  await page.waitForTimeout(GOTO_FRAMES_MS);
+  let read = (await page.evaluate(readPinsJs())) as PinState;
+  read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
+  // A boom that reads short (9.34 or 8.86 for 9.36, seen under load) is re-zoomed and re-read every BOOM_RETRY_INTERVAL_MS until it holds, for up to BOOM_RETRY_ATTEMPTS tries. A boom past
+  // retail's far limit is not retried (it can never hold), and the tolerance is never loosened.
+  const retry = opts.boomRetry ?? { attempts: BOOM_RETRY_ATTEMPTS, intervalMs: BOOM_RETRY_INTERVAL_MS };
+  let rezooms = 0;
+  while (boomShort(s, read) && rezooms < retry.attempts) {
+    await page.waitForTimeout(retry.intervalMs);
+    await page.evaluate(rezoomJs(s));
+    rezooms++;
+    const again = (await page.evaluate(readPinsJs())) as PinState;
+    again.errors = read.errors;
+    read = again;
+  }
+  const report = judgePins(s, read);
+  if (rezooms > 0 && boomShort(s, read)) {
+    const c = report.checks.find((x) => x.pin === 'cameraDistance');
+    if (c && !c.ok && c.reason === undefined) c.reason = boomShortReason(s.cameraDistance, read.boom as number, rezooms, retry.intervalMs, read.fps);
+  }
+  report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
+  report.held = report.checks.every((c) => c.ok);
+  return report;
+}
+
 async function gotoScenarioInner(
   page: PerfPage, s: PerfScenario,
   opts: {
@@ -877,37 +921,7 @@ async function gotoScenarioInner(
     if (missing > 0) (opts.log ?? ((m: string) => console.log(`[perf-scenario] ${m}`)))(`pre-fight crowd read: ${seeded.members.length} of the ${seeded.planned} planned creatures found, ${missing} missing (tolerated, at most ${tol}); proceeding with the ${seeded.members.length} found. Empty spots: ${cs.describeEmptySpots(seeded.emptySpots ?? [])}`);
     await runPrepTask(page, (await import('./combat-gate.ts')).COMBAT_START);
   }
-  const applied = (await page.evaluate(applyPinsJs(s))) as PinState;
-  const tierDeadline = Date.now() + (opts.settleTimeoutMs ?? GOTO_TIER_SETTLE_TIMEOUT_MS);
-  let tierSettled = false;
-  for (;;) {
-    if ((await page.evaluate(textureTierSettledJs(s.preset))) === true) { tierSettled = true; break; }
-    if (Date.now() >= tierDeadline) break;
-    await page.waitForTimeout(1000);
-  }
-  if (opts.settle !== false) await page.waitForTimeout(s.measure.settleMs);
-  const skyErr = (await page.evaluate(skyPinJs(s))) as string | null;
-  await page.waitForTimeout(GOTO_FRAMES_MS);
-  let read = (await page.evaluate(readPinsJs())) as PinState;
-  read.errors = [...applied.errors, ...(skyErr ? [`skyEmitters: ${skyErr}`] : [])];
-  // A boom that reads short (9.34 or 8.86 for 9.36, seen under load) is re-zoomed and re-read every BOOM_RETRY_INTERVAL_MS until it holds, for up to BOOM_RETRY_ATTEMPTS tries. A boom past
-  // retail's far limit is not retried (it can never hold), and the tolerance is never loosened.
-  const retry = opts.boomRetry ?? { attempts: BOOM_RETRY_ATTEMPTS, intervalMs: BOOM_RETRY_INTERVAL_MS };
-  let rezooms = 0;
-  while (boomShort(s, read) && rezooms < retry.attempts) {
-    await page.waitForTimeout(retry.intervalMs);
-    await page.evaluate(rezoomJs(s));
-    rezooms++;
-    const again = (await page.evaluate(readPinsJs())) as PinState;
-    again.errors = read.errors;
-    read = again;
-  }
-  const report = judgePins(s, read);
-  if (rezooms > 0 && boomShort(s, read)) {
-    const c = report.checks.find((x) => x.pin === 'cameraDistance');
-    if (c && !c.ok && c.reason === undefined) c.reason = boomShortReason(s.cameraDistance, read.boom as number, rezooms, retry.intervalMs, read.fps);
-  }
-  report.checks.push({ pin: 'tierSettled', want: true, got: tierSettled, ok: tierSettled });
+  const report = await applyPinsAndSettle(page, s, opts);
   // The realm is read back from the server again AFTER the arrival and the spawn: the teleport must not have left it.
   if (s.realm !== undefined) {
     const r = await readRealmTask(page);
