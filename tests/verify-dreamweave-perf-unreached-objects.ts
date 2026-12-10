@@ -105,7 +105,10 @@ describe('UnreachedFlood', () => {
     loaded = true;
     expect(f.reachedCells(cam)).not.toBeNull(); // loaded now: answers
     expect(flood({ cell: 0 }).reachedCells(cam)).toBeNull(); // the camera is in no cell
-    expect(flood({ cell: 0x3f }).reachedCells(cam)).toBeNull(); // an outdoor land cell
+    // an outdoor land cell (index < 0x100): even with portal data on hand for every id it is never flooded from
+    const everyId = new UnreachedFlood({ cameraCell: () => 0x3f, visibleCells: () => [B, C], cellData: (id) => cellData()((id & 0xffff0000) | A) });
+    expect(everyId.reachedCells(cam)).toBeNull();
+    expect(everyId.graphBuilds).toBe(0);
     setUnreachedObjectsOverride(false);
     expect(unreachedObjectsOn()).toBe(false);
     expect(f.reachedCells(cam)).toBeNull(); // the switch
