@@ -125,6 +125,17 @@ describe('the real page switch and the config.json kill switch (a fresh module p
     expect(m.shadowIndoorSkipOn()).toBe(true);
   });
 
+  it('setEdition honours the key only in the DreamWeave edition: a webac config with the key leaves the kill switch off', async () => {
+    vi.resetModules();
+    const ed = await import('../packages/renderer/src/dreamweave/edition.js');
+    ed.setEdition({ edition: 'webac', features: { automation: true }, shadowIndoorSkip: false });
+    expect(ed.shadowIndoorSkipConfigOff()).toBe(false);
+    ed.setEdition({ edition: 'dreamweave', features: { automation: false }, shadowIndoorSkip: false });
+    expect(ed.shadowIndoorSkipConfigOff()).toBe(true);
+    ed.resetEdition();
+    expect(ed.shadowIndoorSkipConfigOff()).toBe(false);
+  });
+
   it('the shadow pass follows it: ShadowFrame with the real page switch skips an indoor frame by default and draws it under the config kill switch', async () => {
     vi.resetModules(); vi.stubEnv('VITE_ACJS_EDITION', 'dreamweave'); vi.stubEnv('DEV', false); vi.stubEnv('VITE_ACJS_URL_OVERRIDES', ''); vi.stubGlobal('location', { search: '' });
     const pass = await import('../packages/renderer/src/dreamweave/gfx/shadows/pass.js');

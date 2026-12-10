@@ -351,6 +351,9 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       .replace(RETAIL_LIGHT_LINE, () => fragmentLight(mine, direct));
   };
 
+  /** RetailShaderExtension.skipsCellDelayed: a compiled step that applies to `object` and opts out of a cell's delayed-list parts. */
+  extension.skipsCellDelayed = () => compiled().some((s) => s.skipsCellDelayed === true && s.kinds.includes('object'));
+
   const reg: RetailShaderRegistry = {
     add(step) {
       if (!GFX_ID_PATTERN.test(step.id)) throw new Error(`shaderRegistry: bad step id '${step.id}'`);

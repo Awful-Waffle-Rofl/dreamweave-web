@@ -40,7 +40,8 @@ import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '..
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, CULL_NONE_DEFINE, isCellDelayedVariant, retailLightingKindOf, setCellLighting, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
-import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { materialClassVerdict } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialState, surfaceMeshHooks, TRANSLUCENT_SURFACE_KEY } from '../packages/renderer/src/models/MaterialFactory.js';
 import { SH_MIN_TRANSLUCENT_CASTER_OPACITY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
@@ -1672,5 +1673,160 @@ describe('perf/indoor-shadow-skip: a delayed-list object inside a cell never rec
     setRetailShaderExtension(reg.extension(), reg.cacheKey());
     const s = programOf(cellObjectVariantOf(transparent()));
     expect(['dwKeepMe' in s.uniforms, 'dwShOn' in s.uniforms]).toEqual([true, false]);
+  });
+});
+
+// ---------------------------------------------------------------- re-review R1: per-object material state follows a delayed-list part across the cell swap
+
+describe('re-review R1: a fade or flash written to a delayed-list part survives entering and leaving a cell', () => {
+  const sharedTransparent = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, opacity: 1 }), 'object'); markSharedMaterial(m); return m; };
+  const sharedClip = (): THREE.MeshLambertMaterial => {
+    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.5, map: new THREE.DataTexture(new Uint8Array(4), 1, 1) }), 'object');
+    m.userData.acClipList = true; markSharedMaterial(m);
+    return m;
+  };
+  const partOf = (m: THREE.Material): { root: THREE.Group; mesh: THREE.Mesh } => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
+    const root = new THREE.Group(); root.add(mesh);
+    return { root, mesh };
+  };
+  const matOf = (mesh: THREE.Mesh): THREE.MeshLambertMaterial => mesh.material as THREE.MeshLambertMaterial;
+
+  it('P1: enter a cell, fade the part\'s own material, leave: the fade is still there', () => {
+    const { root, mesh } = partOf(sharedTransparent());
+    setCellLighting(root, true);
+    ownMeshMaterials(mesh); // what ObjectTranslucency.applyFadeToMeshes does first: the part's own copy
+    const inCell = matOf(mesh);
+    expect(isCellDelayedVariant(inCell)).toBe(true);
+    inCell.opacity = 0.3;
+    setCellLighting(root, false);
+    expect(isCellDelayedVariant(matOf(mesh))).toBe(false);
+    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
+    expect(matOf(mesh).transparent).toBe(true);
+  });
+
+  it('P1 (clip-map): a fade that drops the alpha test and goes transparent crosses the swap, and the target is marked for a program lookup', () => {
+    const { root, mesh } = partOf(sharedClip());
+    setCellLighting(root, true);
+    ownMeshMaterials(mesh);
+    const inCell = matOf(mesh);
+    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
+    setCellLighting(root, false);
+    const out = matOf(mesh);
+    expect([out.alphaTest, out.opacity, out.transparent, out.emissiveIntensity]).toEqual([0, 0.4, true, 2]);
+    expect(out.emissive.r).toBeCloseTo(0.5, 6);
+    // the other direction: a hit flash written outside lands on the variant on entry
+    out.emissive.setScalar(0.9);
+    setCellLighting(root, true);
+    expect(matOf(mesh).emissive.r).toBeCloseTo(0.9, 6);
+  });
+
+  it('P2: the cached variant of an owned base is refreshed on every entry, not reused stale', () => {
+    const { root, mesh } = partOf(sharedTransparent());
+    ownMeshMaterials(mesh); // faded outside first
+    const own = matOf(mesh);
+    own.opacity = 0.6;
+    setCellLighting(root, true);
+    const variant = matOf(mesh);
+    expect(isCellDelayedVariant(variant)).toBe(true);
+    expect(variant.opacity).toBeCloseTo(0.6, 6);
+    setCellLighting(root, false);
+    expect(mesh.material).toBe(own);
+    own.opacity = 0.2;
+    setCellLighting(root, true);
+    expect(mesh.material).toBe(variant); // the cached variant
+    expect(variant.opacity).toBeCloseTo(0.2, 6);
+  });
+
+  it('a shared material is never written by the sync: a stale shared variant does not overwrite the shared base on leaving', () => {
+    const base = sharedTransparent();
+    base.opacity = 0.9;
+    const { root, mesh } = partOf(base);
+    setCellLighting(root, true);
+    const variant = matOf(mesh);
+    variant.opacity = 0.1; // simulate a stale or foreign write on the shared variant
+    setCellLighting(root, false);
+    expect(mesh.material).toBe(base);
+    expect(base.opacity).toBeCloseTo(0.9, 6);
+  });
+
+  it('a mesh with an array of materials syncs each slot', () => {
+    const a = sharedTransparent(), b = sharedTransparent();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), [a, b]);
+    const root = new THREE.Group(); root.add(mesh);
+    setCellLighting(root, true);
+    ownMeshMaterials(mesh);
+    const slots = mesh.material as THREE.MeshLambertMaterial[];
+    slots[0].opacity = 0.25; slots[1].opacity = 0.75;
+    setCellLighting(root, false);
+    expect((mesh.material as THREE.MeshLambertMaterial[]).map((m) => m.opacity)).toEqual([0.25, 0.75]);
+  });
+});
+
+// ---------------------------------------------------------------- re-review R2: the variant gets its own program only while a compiled step would skip it
+
+describe('re-review R2: the in-cell variant shares the base program unless a compiled step skips it', () => {
+  const base = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true }), 'object'); markSharedMaterial(m); return m; };
+  const withPreset = (preset: 'medium' | 'high'): void => {
+    const reg = createRetailShaderRegistry();
+    reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+    reg.setCompiled(presetEffects(preset));
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+  };
+
+  it('no extension (Classic, the upstream edition): the same program key as the base', () => {
+    setRetailShaderExtension(null);
+    const b = base();
+    expect(cellObjectVariantOf(b).customProgramCacheKey()).toBe(b.customProgramCacheKey());
+  });
+
+  it('Medium (shadows not compiled): the same key; High (the receiver compiled): its own key, and a preset change moves it without remaking the variant', () => {
+    withPreset('medium');
+    const b = base();
+    const v = cellObjectVariantOf(b);
+    expect(v.customProgramCacheKey()).toBe(b.customProgramCacheKey());
+    withPreset('high');
+    expect(v.customProgramCacheKey()).not.toBe(b.customProgramCacheKey());
+    expect(v.customProgramCacheKey()).toContain('|celldelayed');
+    withPreset('medium');
+    expect(v.customProgramCacheKey()).toBe(b.customProgramCacheKey());
+  });
+
+  it('the registry reports skipsCellDelayed only for a compiled step that applies to object and opts out', () => {
+    const reg = createRetailShaderRegistry();
+    reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+    reg.setCompiled(presetEffects('medium'));
+    expect(reg.extension().skipsCellDelayed?.()).toBe(false);
+    reg.setCompiled(presetEffects('high'));
+    expect(reg.extension().skipsCellDelayed?.()).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------- F2 remainder: the real SceneManager hands its render counter to the indoor view
+
+describe('F2: SceneManager.render counts frames and gives the counter to renderIndoorView', () => {
+  it('two real render() calls: the counter goes 1, 2; a memo left for frame 1 is read in frame 1 and not in frame 2', () => {
+    const sm = new SceneManager();
+    let passes = 0;
+    (sm as unknown as { renderer: unknown }).renderer = {
+      domElement: { style: { visibility: 'visible' } }, autoClear: true, render: () => { passes++; }, clearDepth: () => {}, info: { programs: null },
+    };
+    const room = new THREE.Group(); room.name = 'envcell_7d640105';
+    sm.scene.add(new THREE.Mesh(), room);
+    sm.camera.updateMatrixWorld(true);
+    const behind: PortalPolygon = [new THREE.Vector3(-1, -1, 4), new THREE.Vector3(1, -1, 4), new THREE.Vector3(1, 2, 4), new THREE.Vector3(-1, 2, 4)];
+    const view: IndoorViewContext = { blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: 0x7d640105, cellAt: () => 0x7d640105, outsidePortals: [behind] };
+    sm.indoorView = view;
+    expect(sm.renderSerial).toBe(0);
+    sm.render(); // control: nothing seeded, the real answer (a doorway behind) is no backdrop: the cells only
+    expect([sm.renderSerial, passes]).toEqual([1, 1]);
+    // a memo for the next frame (serial 2) saying the backdrop draws: read in frame 2, so frame 2 draws the backdrop pass too
+    view.backdropMemo = { serial: 2, value: true, matrix: Array.from(sm.camera.matrixWorld.elements) };
+    passes = 0;
+    sm.render();
+    expect([sm.renderSerial, passes]).toEqual([2, 2]);
+    passes = 0;
+    sm.render(); // serial 3: the serial-2 memo is stale, the real answer again
+    expect([sm.renderSerial, passes]).toEqual([3, 1]);
   });
 });
