@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INJ_MIN_PIXELS } from '../tools/lib/pixel-twin-lib.ts';
-import { shotTask, untrustedReasons, writeHeading, type ShotResult } from '../tools/probe-indoor-shots.ts';
+import { floodCostBetween, shotTask, untrustedReasons, writeHeading, type ShotResult } from '../tools/probe-indoor-shots.ts';
 
 const W = 64, H = 48;
 
@@ -59,5 +59,14 @@ describe('probe-indoor-shots', () => {
     const js = shotTask('SWITCH_ON()', 'SWITCH_OFF()', 3);
     expect(js).toContain("(name === 'OFF' || name === 'INJ') { SWITCH_OFF(); } else { SWITCH_ON(); }");
     expect(js).toContain('i < 3; i++) frame(null)');
+  });
+});
+
+describe('floodCostBetween', () => {
+  const c = (o: Partial<Parameters<typeof floodCostBetween>[0]> = {}) => ({ applied: 0, hideFrames: 0, hideMsTotal: 0, hideMsMax: 0, hideMsLast: 0, litKeptLast: 0, hiddenLast: 0, ...o });
+  it('the mean is over the frames that ran phase 2 in the window, the max is the page\'s worst, no frames means no mean', () => {
+    expect(floodCostBetween(c({ hideFrames: 100, hideMsTotal: 40 }), c({ hideFrames: 340, hideMsTotal: 100, hideMsMax: 1.5, litKeptLast: 3, hiddenLast: 7 })))
+      .toEqual({ frames: 240, meanMs: 0.25, maxMs: 1.5, litKeptLast: 3, hiddenLast: 7 });
+    expect(floodCostBetween(c({ hideFrames: 5, hideMsTotal: 2 }), c({ hideFrames: 5, hideMsTotal: 2 })).meanMs).toBeNull();
   });
 });

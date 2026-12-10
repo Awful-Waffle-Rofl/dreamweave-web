@@ -29,8 +29,19 @@ import { COMPARE_JS, FINISH_INSTALL_JS, INJ_COUNT, INJ_MIN_PIXELS, INSTALL_TWIN_
 import { diffMap, diffPixels, regionsOf, topDown, triptych, type Frame } from './probe-doorway-rule1-shots.ts';
 import { PNG } from 'pngjs';
 
+const LIVE_WINDOW_MS = 4000;
 export const EXIT_DIFFERS = 4;
 export const EXIT_UNTRUSTED = 3;
+
+/** The flood rule's phase-2 counters (acDebug.setDungeonCellFlood()) at one instant. */
+export interface FloodCounters { applied: number; hideFrames: number; hideMsTotal: number; hideMsMax: number; hideMsLast: number; litKeptLast: number; hiddenLast: number }
+export interface FloodCost { frames: number; meanMs: number | null; maxMs: number; litKeptLast: number; hiddenLast: number }
+/** What phase 2 cost over a live window: the frames it ran in (frames with lit hidden cells), its mean per such frame, and the worst frame seen so far on the page. */
+export function floodCostBetween(a: FloodCounters, b: FloodCounters): FloodCost {
+  const frames = b.hideFrames - a.hideFrames;
+  return { frames, meanMs: frames > 0 ? (b.hideMsTotal - a.hideMsTotal) / frames : null, maxMs: b.hideMsMax, litKeptLast: b.litKeptLast, hiddenLast: b.hiddenLast };
+}
+const READ_FLOOD_JS = `(() => { const f = window.acDebug && typeof window.acDebug.setDungeonCellFlood === 'function' ? window.acDebug.setDungeonCellFlood() : null; return f ? { applied: f.applied, hideFrames: f.hideFrames || 0, hideMsTotal: f.hideMsTotal || 0, hideMsMax: f.hideMsMax || 0, hideMsLast: f.hideMsLast || 0, litKeptLast: f.litKeptLast || 0, hiddenLast: f.hiddenLast || 0 } : null; })()`;
 
 export interface ShotResult {
   ok: boolean; why?: string; w: number; h: number;
@@ -174,11 +185,20 @@ async function run(name: string, headings: number[], onJs: string, offJs: string
   mkdirSync(dir, { recursive: true });
   const rows: unknown[] = [];
   let differs = 0, untrusted = 0;
+  let floodCost: FloodCost | null = null;
   try {
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
     const went = await gotoScenarioTask(pp, s, { spawn: false });
     if (!went.arrived || !went.report) { console.error(`[probe-indoor-shots] ${s.name}: ${gotoFailureText(went)}`); return EXIT_UNTRUSTED; }
     await page.waitForTimeout(settleMs);
+    // The page's normal frames, switch as the page has it: what the second phase of the flood rule costs at this pose (read before the twin takes over the loop).
+    const flood0 = await page.evaluate(READ_FLOOD_JS) as FloodCounters | null;
+    await page.waitForTimeout(LIVE_WINDOW_MS);
+    const flood1 = await page.evaluate(READ_FLOOD_JS) as FloodCounters | null;
+    if (flood0 && flood1) {
+      floodCost = floodCostBetween(flood0, flood1);
+      console.log(`  flood phase 2 over ${LIVE_WINDOW_MS} ms of live frames: ${floodCost.frames} frames with lit hidden cells, mean ${floodCost.meanMs === null ? 'n/a' : floodCost.meanMs.toFixed(4) + ' ms'}, worst ${floodCost.maxMs.toFixed(4)} ms, ${floodCost.litKeptLast} lit cells kept, ${floodCost.hiddenLast} cell groups hidden`);
+    }
     const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
     if (!inst.ok) { console.error(`[probe-indoor-shots] ${inst.why}`); return EXIT_UNTRUSTED; }
     await page.waitForTimeout(1500);
@@ -200,7 +220,7 @@ async function run(name: string, headings: number[], onJs: string, offJs: string
     await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
     await browser.close().catch(() => undefined);
   }
-  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: name, on: onJs, off: offJs, warm, rows }, null, 1));
+  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: name, on: onJs, off: offJs, warm, floodCost, rows }, null, 1));
   console.log(`[probe-indoor-shots] ${headings.length} headings: ${headings.length - differs - untrusted} identical, ${differs} differ, ${untrusted} untrusted; wrote ${dir}`);
   return differs > 0 ? EXIT_DIFFERS : untrusted > 0 ? EXIT_UNTRUSTED : 0;
 }
