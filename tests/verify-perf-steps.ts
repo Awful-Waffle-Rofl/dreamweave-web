@@ -716,6 +716,22 @@ describe('the untrusted-heading retry', () => {
     expect((JSON.parse(readFileSync(join(alone, 'pixel-shots.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toBeUndefined();
   });
 
+  it('a perf-ablate STEP (the adapter, not ablateOnSession directly) hands its marker to the tool', async () => {
+    const world = createFakeWorld(FULL_WORLD);
+    const held: PinReport = { held: true, checks: [], state: {} as never };
+    const scn = { name: 'fake-view', population: {} } as PerfScenario;
+    const deps = { runLive: async () => 0, closeOwnPages: async () => undefined, settle: async () => ({ ok: true, settled: true, reads: 1, reasons: [], fingerprint: null }), openSession: async () => ({ page: world.page, close: async () => undefined }), loadScenario: () => scn, goto: async () => ({ arrived: true, report: held }), readPins: async () => held, now: () => new Date(0), log: () => undefined } as unknown as PerfAblateDeps;
+    const dir = tmp();
+    const tools = stepTools({ deps, env: {}, load: () => scn });
+    const ps = tools.get('ablate')!.parse({ tool: 'ablate', scenario: 'fake-view', args: ['--ablate', 'objects.anim', '--slices', '6', '--slice-ms', '500', '--settle-ms', '100'] }, { label: 'ad', runDir: dir, attended: false });
+    const ctx: StepRunContext = {
+      session: { page: world.page as unknown as PerfPage, setViewport: async () => undefined, close: async () => undefined }, pre: NOT_MEASURED,
+      prepared: { rendererAtLogin: { gpu: 'GPU', canvas: { width: 1, height: 1 }, dpr: 1, pixelRatio: 1, software: false }, report: held }, onPrepared: async () => undefined, marker, log: () => undefined,
+    };
+    await ps.run(ctx);
+    expect((JSON.parse(readFileSync(join(dir, 'ad', 'ablate.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toEqual(marker);
+  });
+
   it('perf-ablate writes the marker into ablate.json only when it ran as a step', async () => {
     const world = createFakeWorld(FULL_WORLD);
     const held: PinReport = { held: true, checks: [], state: {} as never };
