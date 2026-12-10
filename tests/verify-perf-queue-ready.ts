@@ -20,7 +20,7 @@ import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/a
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
-import { EXIT_RESTORE_FAILED, NOTHING_RAN_CODES, commandDeadlineMs, parseWithRestoreArgs, restoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
+import { EXIT_RESTORE_FAILED, NOTHING_RAN_CODES, RETRYABLE_RESTORE_CODES, commandDeadlineMs, parseWithRestoreArgs, restoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
 import { loadScenario, sceneFlagFor, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { cmdScene } from '../tools/perf-scenario.ts';
 
@@ -377,13 +377,38 @@ describe('perf-with-restore', () => {
       expect(x.logs.join('\n')).toMatch(/nothing to restore/);
     }
   });
-  it('a restore that is refused as not-staff (78) AFTER the command ran is a restore failure, retried, ending in the restore-failed code with a RESTORE-FAILED line (F5)', async () => {
+  it('a restore that is refused as not-staff (78) AFTER the command ran is a restore failure: the restore-failed code with a RESTORE-FAILED line, whatever the command\'s own code was (F5)', async () => {
     for (const cmd of [0, 3]) {
       const x = deps(cmd, [78]);
       expect(await withRestore(opts({ tries: 2 }), x.d)).toBe(EXIT_RESTORE_FAILED);
-      expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(2);
       expect(x.logs.join('\n')).toMatch(new RegExp(`RESTORE-FAILED: .*last 78.*the command's code was ${cmd}`));
     }
+  });
+  it('only transient restore codes are retried: a deterministic failure (2 usage/unknown scenario, 78, 64, 1) ends the loop at once, with no sleep', async () => {
+    expect([...RETRYABLE_RESTORE_CODES]).toEqual([3, 10, 75]);
+    for (const code of [2, 78, 64, 1, 127]) {
+      const x = deps(0, [code]);
+      expect(await withRestore(opts({ tries: 5 }), x.d)).toBe(EXIT_RESTORE_FAILED);
+      expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(1);
+      expect(x.sleeps).toEqual([]);
+      expect(x.logs.join('\n')).toMatch(new RegExp(`exit ${code} is not transient.*not retrying`));
+      expect(x.logs.join('\n')).toMatch(/RESTORE-FAILED/);
+    }
+  });
+  it('a transient restore code (3, 10, 75) is retried up to --tries, sleeping the gap between attempts, and a late success wins', async () => {
+    for (const code of [3, 10, 75]) {
+      const stuck = deps(0, [code]);
+      expect(await withRestore(opts({ tries: 3, gapS: 4 }), stuck.d)).toBe(EXIT_RESTORE_FAILED);
+      expect(stuck.order.filter((o) => o.startsWith('restore'))).toHaveLength(3);
+      expect(stuck.sleeps).toEqual([4000, 4000]);
+      const late = deps(0, [code, code, 0]);
+      expect(await withRestore(opts({ tries: 3 }), late.d)).toBe(0);
+    }
+  });
+  it('a transient code followed by a deterministic one stops at the deterministic one', async () => {
+    const x = deps(0, [3, 2, 0]);
+    expect(await withRestore(opts({ tries: 5 }), x.d)).toBe(EXIT_RESTORE_FAILED);
+    expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(2);
   });
   it('the restore-failed code is 79, a code no wrapped tool uses (F2)', () => {
     expect(EXIT_RESTORE_FAILED).toBe(79);
@@ -433,7 +458,7 @@ describe('perf-with-restore', () => {
     expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(3);
     expect(x.sleeps).toEqual([7000, 7000]);
   });
-  it('a restore that never reaches 0 wins with exit 4 and a RESTORE-FAILED line naming the command\'s code, even over a command code of 0', async () => {
+  it('a restore that never reaches 0 wins with the restore-failed code and a RESTORE-FAILED line naming the command\'s code, even over a command code of 0', async () => {
     for (const cmd of [0, 3]) {
       const x = deps(cmd, [3]);
       expect(await withRestore(opts({ tries: 2 }), x.d)).toBe(EXIT_RESTORE_FAILED);

@@ -9,7 +9,7 @@
  * (a gate refusal, a budget cut) cannot skip it. On the main PC with a hand-made wrapper the same shape is `cmd; rc=$?; restore; exit $rc`: this is that, with the exit-code rule below.
  *
  * Order: run <command> (stdout and stderr pass through, the environment is inherited untouched), then `perf-crowd-restore --crowd <each> --restore --home <h>`, retried `--tries` times
- * `--gap-s` seconds apart until it exits 0. A scenario that changed nothing (no spawn, realm or prep) is skipped by perf-crowd-restore itself, so any scenario name is safe here.
+ * `--gap-s` seconds apart until it exits 0, but only while it exits a transient code (RETRYABLE_RESTORE_CODES: 3, 10, 75); any other code ends the loop at once. A scenario that changed nothing (no spawn, realm or prep) is skipped by perf-crowd-restore itself, so any scenario name is safe here.
  * SIGTERM / SIGINT are forwarded to the command, which is waited for, and the restore still runs (it cannot if the scheduler follows the signal with a kill before the command ends).
  *
  * The queue ends a job with `timeout -k 30 <budget>`: at the budget everything gets SIGTERM and 30 s later SIGKILL, so a restore that only starts then is killed before it can log in.
@@ -39,6 +39,13 @@ export const KILL_GRACE_S = 20;
  * Exit codes of a command that ended BEFORE it began a scenario, so nothing needs restoring and a restore login would only meet the same refusal: 10 (the tool's own preflight
  * skipped the run: retry later), 64 (bad arguments), 75 (the account is held by another tool) and 78 (the account is not staff, or the server refused its login). 2 is not here: it is also a mid-run error.
  */
+/**
+ * The restore exit codes worth another attempt: 3 (the restore ran but a removal, the realm read-back or the teleport home did not land: the server may simply be slow), 10 (the tool's
+ * own preflight skipped it: a busy bridge or port clears) and 75 (the account is held by another tool for now). Everything else is deterministic and a retry only repeats it, so it
+ * ends the loop at once: 2 (usage, an unknown scenario or flag, a config error, an uncaught error), 64, 78 (not staff, or the login was refused), 1 and the like. Six runs on 2026-12-10
+ * each retried an unknown-argument exit 2 eight times (about 25 minutes of machine time).
+ */
+export const RETRYABLE_RESTORE_CODES: readonly number[] = [3, 10, 75];
 export const NOTHING_RAN_CODES: readonly number[] = [10, 64, 75, 78];
 
 export interface WithRestoreOptions { crowds: string[]; home: string | null; tries: number; gapS: number; budgetS: number | null; reserveS: number; command: string[] }
@@ -108,6 +115,7 @@ export async function withRestore(o: WithRestoreOptions, d: WithRestoreDeps): Pr
     restoreCode = await d.runRestore(restoreArgs(o));
     if (restoreCode === 0) { d.log(`[perf-with-restore] restored (attempt ${attempt})`); return cmdCode; }
     d.log(`[perf-with-restore] restore attempt ${attempt} of ${o.tries} exited ${restoreCode}`);
+    if (!RETRYABLE_RESTORE_CODES.includes(restoreCode)) { d.log(`[perf-with-restore] exit ${restoreCode} is not transient (usage, config, an unknown scenario or a refused login): not retrying`); break; }
     if (attempt < o.tries) await d.sleep(o.gapS * 1000);
   }
   d.log(`[perf-with-restore] RESTORE-FAILED: perf-crowd-restore never reached 0 (last ${restoreCode}); the command's code was ${cmdCode}. The character may still be a god, unattackable or in a density realm: run perf-crowd-restore ${restoreArgs(o).join(' ')} by hand.`);
