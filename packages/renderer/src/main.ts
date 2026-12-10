@@ -162,7 +162,7 @@ import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
-import { migrateFarTerrainDetail, readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
@@ -1819,9 +1819,8 @@ async function main() {
         readBlob: () => readDetectionBlob(detectionStorage),
         persistRows: (patch: Record<string, number | boolean>) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
       };
-      runFirstVisitDetection(detectionDeps);
-      // An existing Medium or High player's saved options predate the far-terrain row: give it the tier's value once.
-      migrateFarTerrainDetail(detectionDeps);
+      // First-visit detection, then (for an existing Medium or High player whose saved options predate the far-terrain row) its one-time upgrade.
+      runFirstVisitStartup(detectionDeps);
     } catch { /* detection is optional; the game boots on the saved or default options */ }
   }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).

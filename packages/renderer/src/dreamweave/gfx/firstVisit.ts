@@ -96,3 +96,15 @@ export function migrateFarTerrainDetail(deps: Pick<FirstVisitDeps, 'storage' | '
     return false;
   }
 }
+
+/**
+ * The graphics-tier boot step main.ts runs before the options are first read: first-visit detection, then the
+ * far-terrain row upgrade over the same deps (order matters: a first visit's detection already writes the row, so the
+ * upgrade then finds the key and adds nothing; an existing player is not eligible for detection and gets the upgrade).
+ * Each part is best-effort and never throws.
+ */
+export function runFirstVisitStartup(deps: FirstVisitDeps): { tier: GfxPreset | null; migrated: boolean } {
+  const tier = runFirstVisitDetection(deps);
+  const migrated = migrateFarTerrainDetail(deps);
+  return { tier, migrated };
+}
