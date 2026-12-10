@@ -164,13 +164,26 @@ export function restorePreflightOpts(args: string[] = argv, env: NodeJS.ProcessE
   return { ...resetLiveOpts(args, env), idleMinSecs: 0, gpuBusyMaxPct: 100 };
 }
 
+/**
+ * Exit code of a bad invocation (EX_USAGE): an unknown flag, a bad argument, an unknown scenario name, a bad idle override, a target that is not local. Deterministic, so a wrapper
+ * (perf-with-restore) never retries it. Exit 2 is kept for what is NOT deterministic: a preflight that could not run and an uncaught error such as a login that never reached the world.
+ */
+export const EXIT_USAGE = 64;
+
+/** The exit code for a target that is not local (CrowdTargetError): the refusal on stderr and EXIT_USAGE; null for any other error. */
+export function refusalExit(e: unknown, err: (m: string) => void = (m) => console.error(m)): number | null {
+  if (!(e instanceof CrowdTargetError)) return null;
+  err(`perf-crowd-restore: refused: ${e.message}`);
+  return EXIT_USAGE;
+}
+
 async function main(): Promise<number> {
   const idleBad = idleOverrideProblem();
-  if (idleBad) { console.error(`perf-crowd-restore: ${idleBad}`); return 2; }
+  if (idleBad) { console.error(`perf-crowd-restore: ${idleBad}`); return EXIT_USAGE; }
   let o: RestoreOptions;
-  try { o = parseRestoreArgs(argv); } catch (e) { console.error(`perf-crowd-restore: ${(e as Error).message}`); return 2; }
+  try { o = parseRestoreArgs(argv); } catch (e) { console.error(`perf-crowd-restore: ${(e as Error).message}`); return EXIT_USAGE; }
   try {
-    for (const n of [...o.crowds, ...(o.restore ? [o.home] : [])]) loadScenario(n); // a bad name fails before the preflight and the lock
+    try { for (const n of [...o.crowds, ...(o.restore ? [o.home] : [])]) loadScenario(n); } catch (e) { console.error(`perf-crowd-restore: ${(e as Error).message}`); return EXIT_USAGE; } // a bad name fails before the preflight and the lock
     const { options, skipped, skipLogin } = dropUnrestorable(o, loadScenario, existsSync(godOwedPath()));
     for (const n of skipped) console.log(`[perf-crowd-restore] ${n}: nothing to restore (no population.spawn, no population.fixed, no realm, no prep); skipped`);
     if (skipLogin) return 0;
@@ -178,7 +191,8 @@ async function main(): Promise<number> {
     // block it, or a run long enough for the owner to sit down leaves the character unrestored. The bridge, port and account checks stay.
     return await runLive(() => run(options), restorePreflightOpts());
   } catch (e) {
-    if (e instanceof CrowdTargetError) { console.error(`perf-crowd-restore: refused: ${e.message}`); return 2; }
+    const refused = refusalExit(e);
+    if (refused !== null) return refused;
     throw e;
   }
 }

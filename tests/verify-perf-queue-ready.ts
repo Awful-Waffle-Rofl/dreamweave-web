@@ -10,19 +10,22 @@
  *  - perf-with-restore (tools/perf-with-restore.ts): restore always runs, exit-code rule, retries.
  * Every grant is a real file in a temp directory naming this process as the scheduler (alive), with a far-future expiry; the preflight commands are stubs.
  */
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueStaffRefusal, refuseLocalOnly } from '../tools/lib/queue-context.ts';
 import { assertStaffAccount, characterToCreate, launchOnlySessionArgs, loginRefusal, loginStallDiagnostic, redactSecrets, sessionArgs } from '../tools/lib/game-session.ts';
 import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/account-lock.ts';
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
-import { dropUnrestorable, nothingToRestore, parseRestoreArgs, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
+import { EXIT_USAGE as EXIT_USAGE_RESTORE, dropUnrestorable, nothingToRestore, parseRestoreArgs, refusalExit, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
 import { EXIT_RESTORE_FAILED, NOTHING_RAN_CODES, RETRYABLE_RESTORE_CODES, commandDeadlineMs, parseWithRestoreArgs, restoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
 import { loadScenario, sceneFlagFor, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { cmdScene } from '../tools/perf-scenario.ts';
+import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'queue-ready-')); tmps.push(d); return d; };
@@ -384,9 +387,9 @@ describe('perf-with-restore', () => {
       expect(x.logs.join('\n')).toMatch(new RegExp(`RESTORE-FAILED: .*last 78.*the command's code was ${cmd}`));
     }
   });
-  it('only transient restore codes are retried: a deterministic failure (2 usage/unknown scenario, 78, 64, 1) ends the loop at once, with no sleep', async () => {
-    expect([...RETRYABLE_RESTORE_CODES]).toEqual([3, 10, 75]);
-    for (const code of [2, 78, 64, 1, 127]) {
+  it('only transient restore codes are retried: a deterministic failure (64 usage/unknown scenario, 78, 1) ends the loop at once, with no sleep', async () => {
+    expect([...RETRYABLE_RESTORE_CODES]).toEqual([2, 3, 10, 75]);
+    for (const code of [78, 64, 1, 127]) {
       const x = deps(0, [code]);
       expect(await withRestore(opts({ tries: 5 }), x.d)).toBe(EXIT_RESTORE_FAILED);
       expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(1);
@@ -395,8 +398,8 @@ describe('perf-with-restore', () => {
       expect(x.logs.join('\n')).toMatch(/RESTORE-FAILED/);
     }
   });
-  it('a transient restore code (3, 10, 75) is retried up to --tries, sleeping the gap between attempts, and a late success wins', async () => {
-    for (const code of [3, 10, 75]) {
+  it('a transient restore code (2 login/preflight, 3, 10, 75) is retried up to --tries, sleeping the gap between attempts, and a late success wins', async () => {
+    for (const code of [2, 3, 10, 75]) {
       const stuck = deps(0, [code]);
       expect(await withRestore(opts({ tries: 3, gapS: 4 }), stuck.d)).toBe(EXIT_RESTORE_FAILED);
       expect(stuck.order.filter((o) => o.startsWith('restore'))).toHaveLength(3);
@@ -405,8 +408,8 @@ describe('perf-with-restore', () => {
       expect(await withRestore(opts({ tries: 3 }), late.d)).toBe(0);
     }
   });
-  it('a transient code followed by a deterministic one stops at the deterministic one', async () => {
-    const x = deps(0, [3, 2, 0]);
+  it('a transient code (3) followed by a deterministic one (64) stops at the deterministic one', async () => {
+    const x = deps(0, [3, 64, 0]);
     expect(await withRestore(opts({ tries: 5 }), x.d)).toBe(EXIT_RESTORE_FAILED);
     expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(2);
   });
@@ -639,5 +642,38 @@ describe('a scenario that leaves the character indoors still gets the restore te
     expect(r.options.crowds).toEqual(['dungeon-1']);
     expect(r.skipped).toEqual(['holtburg-town-view']);
     expect(r.skipLogin).toBe(false);
+  });
+});
+
+// -- perf-crowd-restore: a bad invocation is exit 64, never the retried exit 2 ----------------------------------------------------------------------------
+
+describe('perf-crowd-restore exits 64 for a bad invocation (R1)', () => {
+  const run = (args: string[], env: Record<string, string> = {}): { status: number | null; err: string } => {
+    const r = spawnSync('npx', ['tsx', fileURLToPath(new URL('../tools/perf-crowd-restore.ts', import.meta.url)), ...args], { encoding: 'utf8', env: { ...process.env, SIM_GRANT: '', SIM_GRANT_FILE: '', ...env }, timeout: 60_000 });
+    return { status: r.status, err: r.stderr };
+  };
+  it('an unknown flag, no work at all, an unknown scenario and a bad idle override each exit 64 (before any login), and 64 is not retried by the wrapper', () => {
+    expect(EXIT_USAGE_RESTORE).toBe(64);
+    expect(RETRYABLE_RESTORE_CODES).not.toContain(64);
+    for (const [args, env, why] of [
+      [['--bogus'], {}, /unknown argument/],
+      [[], {}, /nothing to do/],
+      [['--crowd', 'no-such-scenario-qr', '--restore'], {}, /no-such-scenario-qr/],
+      [['--restore'], { PERF_IDLE_MIN_SECS: 'soon' }, /idle minimum/],
+    ] as Array<[string[], Record<string, string>, RegExp]>) {
+      const r = run(args, env);
+      expect(r.status, `${args.join(' ')} -> ${r.err.slice(0, 200)}`).toBe(64);
+      expect(r.err).toMatch(why);
+    }
+  }, 120_000);
+  it('a target that is not local (CrowdTargetError) is refused with 64 and a message; any other error is not mapped (it stays the transient exit 2 path)', () => {
+    const lines: string[] = [];
+    expect(refusalExit(new CrowdTargetError('not a local bridge'), (m) => lines.push(m))).toBe(64);
+    expect(lines.join('\n')).toMatch(/perf-crowd-restore: refused: not a local bridge/);
+    expect(refusalExit(new Error('never entered world'), (m) => lines.push(m))).toBeNull();
+    expect(lines).toHaveLength(1);
+  });
+  it('exit 2 is retried by the wrapper: a login that never reached the world or a preflight that could not run is transient', () => {
+    expect(RETRYABLE_RESTORE_CODES).toContain(2);
   });
 });
