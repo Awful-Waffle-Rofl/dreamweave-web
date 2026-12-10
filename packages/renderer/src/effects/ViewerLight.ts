@@ -74,6 +74,24 @@ export function viewerLightActive(viewerCellId: number): boolean {
 }
 
 /**
+ * Whether the viewer light is on this frame. SmartBox::set_viewer @ 00452c40
+ * registers it with `Render::add_dynamic_light(&viewer_light,
+ * player->m_position.objcell_id, ...)`: it belongs to the PLAYER's cell. It
+ * is therefore on whenever the player stands in an env cell, even if the
+ * viewer (camera) is outdoors: that frame draws the landscape under
+ * `useSunlightSet(1)` (no pool lights) but the player's cells, seen through
+ * the doorway (PView::DrawPortal -> DrawCells @ 005a4840), under
+ * `useSunlightSet(0)` + `restore_all_lighting`, the pool lights included.
+ * Keying it on the camera's cell alone made the interior go dark the moment
+ * the boom passed the doorway (BUG.camera-door-threshold). It is also on when
+ * only the viewer is in a cell (a camera back in a doorway as the player
+ * steps out). `playerInDungeon`: a dungeon is all env cells.
+ */
+export function viewerLightOn(playerInDungeon: boolean, playerCellId: number, viewerCellId: number): boolean {
+  return playerInDungeon || viewerLightActive(playerCellId) || viewerLightActive(viewerCellId);
+}
+
+/**
  * Per frame: park the light at the player's origin + 2 m up (three.js Y =
  * AC Z), or on the bare viewer with no offset when there is no player yet.
  */

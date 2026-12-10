@@ -58,31 +58,66 @@ export function surfaceViewerDistance(
 
 /**
  * The viewer's cell for SmartBox::RenderNormalMode @ 00453aa0 (outdoors:
- * useSunlightSet(1), no pool lights; else the cell's lights): the camera's
- * position, not the player's. From an env cell, the env cell holding the
- * clipped camera, else outdoors for a SeenOutside cell (the boom left by its
- * doorway) or the player's own cell (a sealed cell holds its viewer;
- * AdjustPosition, ACE PhysicsObj.cs:232-262). 0 = outdoors.
+ * useSunlightSet(1), LScape::draw; else DrawInside from the cell): where the
+ * viewer sphere ended, not the player's cell. 0 = outdoors.
  *
- * BUG.doorway-pvs-over-terrain — an outdoor player's viewer is not always
- * outdoors: SmartBox::update_viewer @ 00453ce0 moves the viewer sphere from
- * the player's cell to the sought camera position with a CTransition and
- * takes `sphere_path.curr_cell`, and a transition from a land cell enters a
- * building's cells through its portals. So a camera trailing back through a
- * doorway (or into a counter window) as the player steps out is in that
- * SeenOutside cell, and the frame is drawn from it (PView::DrawInside). The
- * boom is clipped by the shells, so a camera inside one got there through
- * an opening: containment stands in for the transition.
+ * SmartBox::update_viewer @ 00453ce0 moves the 0.3 m viewer sphere from the
+ * player's cell to the sought position with a CTransition and takes
+ * `sphere_path.curr_cell`: the cell changes only through a portal
+ * (CEnvCell::find_transit_cells @ 0052c820), so the viewer is outdoors only
+ * once the path left an env cell through an OUTSIDE portal. A camera that
+ * merely stopped inside a wall or past a corner is still in the cell it
+ * last occupied (the cell's own BSP held the sphere), and a transition that
+ * fails outright falls back to the player's position and cell
+ * (set_viewer(player->m_position, 1)). Before BUG.camera-door-threshold the
+ * rule here was "uncontained camera + SeenOutside player cell = outdoors",
+ * and every cell of a SeenOutside building (all 123 cells of Holtburg's A9B4
+ * are) flipped the frame outdoors - viewer light off, single ordinary pass -
+ * the moment the boom ended in a wall's thickness.
+ *
+ * Here the pivot-to-camera segment stands in for the transition: walk it in
+ * viewer-radius steps tracking the env cell (findCellContaining from the
+ * last one); when the next point is in no cell, the viewer has left through
+ * an outside portal iff the sphere at the last contained point reaches the
+ * land cells (viewerReachesLand: within a radius of the cell's outside
+ * portal plane, the find_transit_cells test), else the cell holds it.
+ *
+ * BUG.doorway-pvs-over-terrain - an outdoor player's viewer is not always
+ * outdoors: the transition from a land cell enters a building's cells through
+ * its portals, so a camera trailing back through a doorway (or into a counter
+ * window) as the player steps out is in that SeenOutside cell, and the frame
+ * is drawn from it (PView::DrawInside). The boom is clipped by the shells, so
+ * a camera inside one got there through an opening: containment stands in
+ * for the transition.
+ *
+ * `pivot` is the boom's start (THREE world: the point 1.5 m over the player's
+ * feet), the camera the clipped viewer position.
  */
 export function surfaceViewerCell(
-  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining'> },
-  playerCellId: number, camera: THREE.Vector3,
+  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLand'> },
+  playerCellId: number, camera: THREE.Vector3, pivot: THREE.Vector3,
 ): number {
   if ((playerCellId & 0xffff) < 0x100) {
     const cell = world.collision.findCellContaining(camera.x, camera.z, camera.y);
     return cell !== 0 && world.seenOutside(cell) ? cell : playerCellId;
   }
-  const cell = world.collision.findCellContaining(camera.x, camera.z, camera.y, playerCellId);
-  if (cell !== 0) return cell;
-  return world.seenOutside(playerCellId) ? 0 : playerCellId;
+  const direct = world.collision.findCellContaining(camera.x, camera.z, camera.y, playerCellId);
+  if (direct !== 0) return direct;
+  const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
+  const dx = camera.x - pivot.x, dy = camera.y - pivot.y, dz = camera.z - pivot.z;
+  const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  const steps = Math.max(1, Math.ceil(len / r));
+  let held = 0;
+  let lx = pivot.x, ly = pivot.y, lz = pivot.z;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = pivot.x + dx * t, y = pivot.y + dy * t, z = pivot.z + dz * t;
+    // AC global (x, y, z up) = THREE (x, z, y).
+    const c = world.collision.findCellContaining(x, z, y, held || playerCellId);
+    if (c !== 0) { held = c; lx = x; ly = y; lz = z; continue; }
+    if (held === 0) continue; // before the segment's first cell: nothing has been left yet
+    return world.collision.viewerReachesLand(lx, lz, ly, r) ? 0 : held;
+  }
+  // The path never left a cell it was in, or never was in one: retail's failed transition keeps the player's cell.
+  return held !== 0 ? held : playerCellId;
 }

@@ -548,7 +548,7 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive } from './effects/ViewerLight.js';
+import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightOn } from './effects/ViewerLight.js';
 import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -3141,6 +3141,8 @@ async function main() {
     for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
   }
   const surfaceCamPos = new THREE.Vector3();
+  /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold). */
+  const surfaceViewerPivot = new THREE.Vector3();
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
     // BUG.doorway-pvs-over-terrain — the camera alone (scene/IndoorView.ts cameraGateView).
@@ -3243,7 +3245,7 @@ async function main() {
       const cam = sceneManager.camera;
       cam.updateMatrixWorld();
       cam.getWorldPosition(surfaceCamPos);
-      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos);
+      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
     if (camCell !== indoorViewCellId) {
@@ -23341,6 +23343,7 @@ async function main() {
       let cameraScale = 1;
       if (followDist > 0.01 && soughtDist > 0.01) {
         const pPos = collisionProbePos.set(playerDrawX, pivotY, playerDrawZ);
+        surfaceViewerPivot.copy(pPos);
         // BUG.bunker-camera-in-head — from a surface env cell the land cells
         // (terrain, shells, scenery) clip the boom only out through the
         // cell's outside portals (scene/ViewerBoom.ts).
@@ -23360,6 +23363,7 @@ async function main() {
         agentCameraBoom.max = Math.max(agentCameraBoom.max, cameraDist);
       } else {
         camPos.copy(sought);
+        surfaceViewerPivot.copy(sought);
       }
       cameraRig.commit(camPos);
       sceneManager.camera.quaternion.copy(cameraRig.soughtQuaternion);
@@ -23409,8 +23413,12 @@ async function main() {
       // BUG.bunker-camera-in-head — it is the VIEWER's (camera's) cell that
       // RenderNormalMode reads: a camera out through the doorway of the
       // player's cell draws outdoors (scene/ViewerBoom.ts surfaceViewerCell).
-      viewerLight.visible = viewerLightOverride ?? (playerInDungeon
-        || viewerLightActive(surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, camPos)));
+      // BUG.camera-door-threshold - and the light is registered in the PLAYER's cell (SmartBox::set_viewer
+      // @ 00452c40: Render::add_dynamic_light(&viewer_light, player->m_position.objcell_id, ...)), which
+      // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
+      // outdoors looking in through a doorway (PView::DrawPortal). viewerLightOn: effects/ViewerLight.ts.
+      viewerLight.visible = viewerLightOverride ?? viewerLightOn(playerInDungeon, currentSurfaceCellId,
+        surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, camPos, surfaceViewerPivot));
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.

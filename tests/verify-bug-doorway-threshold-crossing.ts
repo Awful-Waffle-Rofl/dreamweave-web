@@ -160,8 +160,9 @@ function frame(w: World, gate: BuildingGate, feet: THREE.Vector3, camPos: THREE.
   cam.lookAt(target);
   cam.updateMatrixWorld();
   const pc = w.collision.findCellContaining(feet.x, feet.z, feet.y + 0.5);
+  const head = feet.clone().setY(feet.y + 1.6);
   const world = { collision: w.collision, seenOutside: (id: number) => w.seenOutside.has(id >>> 0) };
-  const vc = surfaceViewerCell(world, pc || land, camPos);
+  const vc = surfaceViewerCell(world, pc || land, camPos, head);
   const inCell = (vc & 0xffff) >= 0x100;
   const camCell = w.collision.findCellContaining(camPos.x, camPos.z, camPos.y);
   return {

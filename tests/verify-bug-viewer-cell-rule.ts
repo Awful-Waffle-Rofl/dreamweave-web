@@ -34,6 +34,8 @@ import { TerrainCollision, viewerTerrainStepCollides } from '../packages/shared/
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { viewerBeginsIndoors, viewerLandFrom } from '../packages/renderer/src/scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
+import { viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
+import { outsidePortalPolygons } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const R = DungeonCollision.VIEWER_SPHERE_RADIUS;
@@ -143,10 +145,11 @@ function flatTerrain(z: number): TerrainCollision {
   return t;
 }
 
+/** `sealed`: the room has no outside portal (and its cell no SeenOutside flag). */
 function surfaceWorld(terrainZ: number, opts: { meshes?: THREE.Object3D[]; sealed?: boolean } = {}): SurfaceViewerWorld & { dc: DungeonCollision } {
   const dc = new DungeonCollision();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  dc.addCell(CELL, room(), { origin: { x: RX, y: RY, z: 0 }, orientation: IDQ } as any, [1]);
+  dc.addCell(CELL, room(), { origin: { x: RX, y: RY, z: 0 }, orientation: IDQ } as any, opts.sealed ? [] : [1]);
   dc.setMeshes(opts.meshes ?? []);
   return { dc, collision: dc, terrain: flatTerrain(terrainZ), seenOutside: () => !opts.sealed };
 }
@@ -217,15 +220,58 @@ describe('the boom from a cell under the ground (surfaceViewerDistance)', () => 
 
   it('the viewer\'s cell is the camera\'s: in the cell, outdoors once out by the doorway (a sealed cell holds it)', () => {
     const w = surfaceWorld(-10);
-    expect(surfaceViewerCell(w, CELL, new THREE.Vector3(18, 2, RY))).toBe(CELL);
-    expect(surfaceViewerCell(w, CELL, new THREE.Vector3(13, 2, RY))).toBe(0);
-    expect(surfaceViewerCell(surfaceWorld(-10, { sealed: true }), CELL, new THREE.Vector3(13, 2, RY))).toBe(CELL);
-    // BUG.doorway-pvs-over-terrain — an outdoor player's camera back through the doorway is in the cell
+    expect(surfaceViewerCell(w, CELL, new THREE.Vector3(18, 2, RY), pivotAt(21))).toBe(CELL);
+    expect(surfaceViewerCell(w, CELL, new THREE.Vector3(13, 2, RY), pivotAt(21))).toBe(0);
+    expect(surfaceViewerCell(surfaceWorld(-10, { sealed: true }), CELL, new THREE.Vector3(13, 2, RY), pivotAt(21))).toBe(CELL);
+    // BUG.doorway-pvs-over-terrain - an outdoor player's camera back through the doorway is in the cell
     // (SmartBox::update_viewer @ 00453ce0: the viewer sphere's transition from the player's cell enters it);
     // a camera outdoors stays outdoors, and a sealed cell is never a viewer reached from outside.
-    expect(surfaceViewerCell(w, 0x00000001, new THREE.Vector3(18, 2, RY))).toBe(CELL);
-    expect(surfaceViewerCell(w, 0x00000001, new THREE.Vector3(13, 2, RY))).toBe(0x00000001);
-    expect(surfaceViewerCell(surfaceWorld(-10, { sealed: true }), 0x00000001, new THREE.Vector3(18, 2, RY))).toBe(0x00000001);
+    expect(surfaceViewerCell(w, 0x00000001, new THREE.Vector3(18, 2, RY), pivotAt(13))).toBe(CELL);
+    expect(surfaceViewerCell(w, 0x00000001, new THREE.Vector3(13, 2, RY), pivotAt(12))).toBe(0x00000001);
+    expect(surfaceViewerCell(surfaceWorld(-10, { sealed: true }), 0x00000001, new THREE.Vector3(18, 2, RY), pivotAt(13))).toBe(0x00000001);
+  });
+
+  // BUG.camera-door-threshold - the viewer leaves a cell only through an OUTSIDE portal (find_transit_cells), never
+  // because the camera point stopped in a wall: SmartBox::update_viewer @ 00453ce0 takes sphere_path.curr_cell.
+  describe('a camera in no cell keeps the cell it last occupied unless it left by an outside portal', () => {
+    // The room's east wall (x 25) has no portal; the west end (x 15) is its outside portal. SeenOutside is true throughout.
+    const w = () => surfaceWorld(-10);
+    it('past the portal-less east wall (a wall pocket): still the room, not outdoors', () => {
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(26, 2, RY), pivotAt(22))).toBe(CELL);
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(30, 2, RY), pivotAt(22))).toBe(CELL);
+      // ...also from the player standing at the wall, the boom clipped to its 0.5 m floor
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(25.4, 1.9, RY), pivotAt(24.9))).toBe(CELL);
+    });
+    it('past the sides of the room (north / south walls) likewise', () => {
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(20, 2, RY + 3), pivotAt(20))).toBe(CELL);
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(20, 2, RY - 3), pivotAt(20))).toBe(CELL);
+    });
+    it('out the west end (the outside portal): outdoors, wherever along the boom the camera ended', () => {
+      for (const x of [14.5, 13, 10]) expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(x, 2, RY), pivotAt(18)), `x ${x}`).toBe(0);
+    });
+    it('the decision follows the path: a camera that is outdoors by the west portal is outdoors from every pivot inside', () => {
+      for (const px of [16, 19, 24]) expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(12, 2, RY), pivotAt(px)), `pivot ${px}`).toBe(0);
+    });
+    it('a path that never was in a cell (pivot and camera both far outside) keeps the player\'s cell: retail\'s failed transition', () => {
+      expect(surfaceViewerCell(w(), CELL, new THREE.Vector3(40, 2, RY), pivotAt(35))).toBe(CELL);
+    });
+  });
+});
+
+describe('viewerLightOn (SmartBox::set_viewer @ 00452c40 registers the light in the player\'s cell)', () => {
+  it('on whenever the player is in an env cell, whatever the viewer is', () => {
+    expect(viewerLightOn(false, 0xa9b40163, 0xa9b40163)).toBe(true);
+    // BUG.camera-door-threshold - the boom out the doorway (viewer outdoors) must not darken the room the player is in.
+    expect(viewerLightOn(false, 0xa9b40163, 0)).toBe(true);
+    expect(viewerLightOn(false, 0xa9b40163, 0xa9b40001)).toBe(true);
+  });
+  it('on with only the viewer in a cell (a camera back in the doorway as the player steps out), and always in a dungeon', () => {
+    expect(viewerLightOn(false, 0xa9b40031, 0xa9b40165)).toBe(true);
+    expect(viewerLightOn(true, 0, 0)).toBe(true);
+  });
+  it('off with both outdoors', () => {
+    expect(viewerLightOn(false, 0xa9b40031, 0xa9b40031)).toBe(false);
+    expect(viewerLightOn(false, 0, 0)).toBe(false);
   });
 });
 
@@ -269,7 +315,7 @@ async function cameraWorld(BX: number, BY: number, dats: { portal: string; cell:
     collision: dc, terrain: base.terrain as TerrainCollision,
     seenOutside: (id) => ((env.loadEnvCell(id)?.flags ?? 0) & 1) !== 0,
   };
-  return { dc, world, terrain: base.terrain as TerrainCollision };
+  return { dc, world, env, terrain: base.terrain as TerrainCollision };
 }
 
 const CLASSIC = {
@@ -327,5 +373,93 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
     const cellsOnly = c.dc.getCameraDistance(pivot, bx, bz, len, UP, Infinity);
     expect(shellAndCells).toBeLessThan(cellsOnly - 1);
     expect(surfaceViewerDistance(c.world, cell, pivot, bx, UP, bz, len)).toBeCloseTo(shellAndCells, 6);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('BUG.camera-door-threshold - the Holtburg inn (end-of-retail A9B4, building cells 0x151-0x169)', () => {
+  const OX = 0xa9 * 192, OY = 0xb4 * 192;
+  let c: Awaited<ReturnType<typeof cameraWorld>>;
+  let portals: { c: THREE.Vector3; r: number }[] = [];
+  beforeAll(async () => {
+    c = await cameraWorld(0xa9, 0xb4, { portal: DAT_PATHS.portal, cell: DAT_PATHS.cell });
+    const ids: number[] = [];
+    for (let i = 0x151; i <= 0x169; i++) ids.push(((0xa9b4 << 16) | i) >>> 0);
+    const polys = outsidePortalPolygons(ids, (id) => c.env.getCellCollisionData(id))!;
+    portals = polys.map((p) => {
+      const ctr = p.reduce((a, v) => a.add(v.clone()), new THREE.Vector3()).multiplyScalar(1 / p.length);
+      return { c: ctr, r: Math.max(...p.map((v) => v.distanceTo(ctr))) };
+    });
+  }, 120_000);
+
+  const segDist = (a: THREE.Vector3, b: THREE.Vector3, p: THREE.Vector3) => {
+    const ab = b.clone().sub(a);
+    const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / ab.lengthSq()));
+    return a.clone().addScaledVector(ab, t).distanceTo(p);
+  };
+
+  /** A 2.9 m boom (0.3 and 0.6 up per metre) at 24 headings from a 1 m x 0.5 m grid of standing spots 0.6 m clear of the walls (about 20 000 booms). */
+  function sweep(viewerOf: (cell: number, cam: THREE.Vector3, pivot: THREE.Vector3) => number) {
+    let samples = 0, outdoors = 0, stray = 0;
+    for (const dist of [2.9]) for (const elev of [0.3, 0.6]) {
+      for (let x = 98.5; x <= 118; x += 1) for (let y = 26; y <= 46; y += 0.5) {
+        const z = 94.0;
+        const pc = c.dc.findCellContaining(OX + x, OY + y, z + 0.4);
+        if (!pc || (pc & 0xffff) < 0x100) continue;
+        let clear = true;
+        for (let k = 0; k < 8 && clear; k++) {
+          const a = k * Math.PI / 4;
+          if (!c.dc.findCellContaining(OX + x + Math.cos(a) * 0.6, OY + y + Math.sin(a) * 0.6, z + 0.4)) clear = false;
+        }
+        if (!clear) continue;
+        for (let yaw = 0; yaw < 360; yaw += 15) {
+          const a = yaw * Math.PI / 180;
+          const bx = Math.cos(a) * dist, bz = Math.sin(a) * dist, by = dist * elev;
+          const pivot = new THREE.Vector3(OX + x, z + 1.5, OY + y);
+          const d = Math.hypot(bx, by, bz);
+          const cd = surfaceViewerDistance(c.world, pc, pivot, bx, by, bz, d);
+          const cam = pivot.clone().add(new THREE.Vector3(bx, by, bz).multiplyScalar(cd / d));
+          samples++;
+          const vc = viewerOf(pc, cam, pivot);
+          if ((vc & 0xffff) < 0x100) {
+            outdoors++;
+            if (!portals.some((p) => segDist(pivot, cam, p.c) <= p.r + 0.6)) stray++;
+          }
+        }
+      }
+    }
+    return { samples, outdoors, stray };
+  }
+
+  it('the viewer is outdoors only when the boom passes an outside portal: never from a wall pocket', { timeout: 90_000 }, () => {
+    expect(portals.length).toBe(3); // the west door, the east door, the balcony doorway
+    const r = sweep((pc, cam, pivot) => surfaceViewerCell(c.world, pc, cam, pivot));
+    expect(r.samples).toBeGreaterThan(5000);
+    expect(r.stray).toBe(0);
+    // the doors still work: booms out the west / east door put the viewer outdoors
+    expect(r.outdoors).toBeGreaterThan(10);
+  });
+
+  it('before: the SeenOutside rule put the viewer outdoors for camera points in a wall (the sweep sees them)', { timeout: 90_000 }, () => {
+    const r = sweep((pc, cam) => {
+      const cell = c.dc.findCellContaining(cam.x, cam.z, cam.y, pc);
+      return cell !== 0 ? cell : (c.world.seenOutside(pc) ? 0 : pc);
+    });
+    if (process.env.ACJS_SWEEP_PRINT === '1') process.stderr.write(`[door-threshold] old rule: ${r.outdoors} outdoors of ${r.samples}, ${r.stray} not by a portal\n`);
+    expect(r.stray).toBeGreaterThan(10);
+  });
+
+  it('standing at the south wall of the side room (0x154), booming south into the wall: the viewer stays in the room', () => {
+    const x = 108, y = 27.9, z = 94.0;
+    const pc = c.dc.findCellContaining(OX + x, OY + y, z + 0.4);
+    expect(pc & 0xffff).toBe(0x154);
+    const pivot = new THREE.Vector3(OX + x, z + 1.5, OY + y);
+    const d = Math.hypot(0, 0.9, 2.9);
+    const cd = surfaceViewerDistance(c.world, pc, pivot, 0, 0.9, -2.9, d);
+    const cam = pivot.clone().add(new THREE.Vector3(0, 0.9, -2.9).multiplyScalar(cd / d));
+    // The precondition (the live pose measured the same: camera in the wall, in no cell): the boom's 0.5 m floor puts it past the room.
+    expect(c.dc.findCellContaining(cam.x, cam.z, cam.y, pc)).toBe(0);
+    // The old rule (an uncontained camera and a SeenOutside player cell = outdoors) drew this frame outdoors.
+    expect(c.world.seenOutside(pc)).toBe(true);
+    expect(surfaceViewerCell(c.world, pc, cam, pivot) & 0xffff).toBe(0x154);
   });
 });
