@@ -15,7 +15,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { loadScenario, type PerfPage, type PerfScenario, type PinReport } from '../tools/lib/perf-scenario.ts';
+import { loadScenario, sceneFlagFor, type PerfPage, type PerfScenario, type PinReport } from '../tools/lib/perf-scenario.ts';
 import {
   OVERRIDE_SETTERS, handleLeaks, handleResetJs, needsAccountReset, planTransition, sceneKey, type SessionState,
 } from '../tools/lib/perf-step-prep.ts';
@@ -96,7 +96,8 @@ describe('step parsing', () => {
     const f = planFlags([hub, tent, hub]);
     expect(f.crowd).toEqual(['drift-hub-wall', 'tent-a1a4-h96']);
     expect(f.scene).toHaveLength(2);
-    expect(f.scene[0]).toMatch(/^--scene 0:0x[0-9A-F]{4}$/);
+    expect(f.scene).toEqual([sceneFlagFor(hub), sceneFlagFor(tent)]);
+    expect(f.scene[0]).toBe('--scene 1:0x0007'); // the hub's realm 1 and landblock 0x0007
   });
   it('urlKey ignores the tool tag and the parameter order, never the rest', () => {
     expect(urlKey('http://h/?a=1&cb=perf-ablate&b=2')).toBe(urlKey('http://h/?b=2&a=1&cb=other'));
