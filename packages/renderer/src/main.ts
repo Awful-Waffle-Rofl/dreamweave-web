@@ -198,7 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
-import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
+import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
@@ -3575,7 +3575,7 @@ async function main() {
     hooks: { setVisibleQuiet, refreshSubtree },
     floodCells: (cam) => (unreachedObjectsOn() ? floodOncePerFrame(cam) : null),
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
-    cellOf: envCellOf,
+    cellOf: (root) => objectFloodCell(envCellOf(root), playerInDungeon ? dungeonLandblockId : 0), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,

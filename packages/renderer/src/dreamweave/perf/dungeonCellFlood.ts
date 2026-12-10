@@ -67,6 +67,15 @@ export function trackDungeonCell(found: number, current: number): number {
   return found !== 0 && found !== current ? found : current;
 }
 
+/**
+ * The env cell the flood judges a server object by: the player's own cell is never judged (0 = "judged by the frustum alone"), so an object standing in the player's
+ * cell draws even when the camera's flood does not reach that cell (the boom behind a wall). Retail draws the viewer's cell; the cell group itself already always draws.
+ * `playerCell` is the full cell id or its low 16 bits, 0 when not in a dungeon (then only a cell with no index, which the flood does not judge either, maps to 0).
+ */
+export function objectFloodCell(cell: number, playerCell: number): number {
+  return (cell & 0xffff) === (playerCell & 0xffff) ? 0 : cell;
+}
+
 /** A value computed at most once per tick: the flood answer is shared by two consumers within a frame, and its retry / hold counters count frames, not calls. */
 export class OncePerFrame<T> {
   private tickNo = 0;
