@@ -885,6 +885,61 @@ const shadowsLightsOff: Ablation = {
 };
 
 /**
+ * interiors.far: the far-interior rule (dreamweave/world/farBuildingInterior.ts, retail gap 7): a building's interior (rooms, furniture, doorway punch) draws from outside only while the
+ * building part's CURRENT degrade level has doorway polygons (RenderDeviceD3D::DrawBuilding @ 0059f2a0 draws part 0 portals-only through that level's drawing BSP), so past level 0's range
+ * plus the Degrade Distance most buildings' interiors stop drawing. The rule is ON by default in DreamWeave, so the row opens the page with ?farinterior=0 (baseParams: off in the base arm) and this
+ * entry turns it ON (`acDebug.setFarInterior(true)`). A removes-work entry. Apply refuses when the rule is already on in the base arm and when it closes no doorway gate at this spot
+ * (`closedGates` 0 after two frames: no building with a doorway in view is past its level-0 range), because the row would then measure the toggle. Revert puts the override back.
+ *
+ * The control reads the surface-cell pass's own counts: doorway gates open by side and frustum minus those the rule closed, per frame; with the rule on that count must drop by FAR_INTERIOR_CONTROL_DROP.
+ * The scene fingerprint carries the switch as one scalar handle (`acDebug.farInterior`), so a revert that leaves the override behind fails the restore check.
+ */
+const FAR_INTERIOR_NAME = 'interiors.far';
+const FAR_INTERIOR_CONTROL_DROP = 0.05;
+
+const interiorsFar: Ablation = {
+  name: FAR_INTERIOR_NAME,
+  baseParams: [['farinterior', '0']],
+  describe: 'turns the far-interior rule ON (acDebug.setFarInterior(true); the page is opened with ?farinterior=0, the rule being on by default): a building whose current degrade level has no doorway polygon draws no interior from outside (its rooms, furniture and doorway punch), as retail draws a building only through the polygons of the level it is at; it refuses when the rule is already on in the base arm or closes no doorway gate at this spot, and the control needs a doorway gate open by side and frustum',
+  apply: `(async () => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setFarInterior !== 'function') throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': acDebug.setFarInterior is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(FAR_INTERIOR_NAME)}]) { const r0 = d.setFarInterior(true); return { already: true, closedGates: r0.closedGates | 0, touched: [] }; }
+    const was = d.setFarInterior();
+    if (was.on) throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': the far-interior rule is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?farinterior=0 (perf-ablate adds it unless --param farinterior= says otherwise)');
+    const wasOverride = was.override === undefined ? null : was.override;
+    d.setFarInterior(true);
+    for (let i = 0; i < 2; i++) await new Promise((res) => requestAnimationFrame(() => res()));
+    const r = d.setFarInterior();
+    if (!((r.closedGates | 0) > 0)) { d.setFarInterior(wasOverride); throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': the rule closed no doorway gate at this spot (gates ' + (r.gates | 0) + '): no building with a doorway in view is past its level-0 range, so the row would measure nothing'); }
+    S[${JSON.stringify(FAR_INTERIOR_NAME)}] = { override: wasOverride };
+    return { was: wasOverride, on: r.on, gates: r.gates | 0, closedGates: r.closedGates | 0, closedCells: r.closedCells | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(FAR_INTERIOR_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setFarInterior === 'function' ? d.setFarInterior() : null;
+    const farStats = before ? { gates: before.gates | 0, closedGates: before.closedGates | 0, closedCells: before.closedCells | 0 } : null;
+    const r = d && typeof d.setFarInterior === 'function' ? d.setFarInterior(rec.override) : null;
+    delete S[${JSON.stringify(FAR_INTERIOR_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], farStats };
+  })()`,
+  control: {
+    quantity: 'doorway gates open by side and frustum that the far-interior rule did not close, per frame',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setFarInterior !== 'function') throw new Error('observe: acDebug.setFarInterior is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setFarInterior();
+        sum += (s.gates | 0) - (s.closedGates | 0); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: FAR_INTERIOR_CONTROL_DROP },
+  },
+};
+
+/**
  * interiors.hidden: the interior cell groups (envcell_*, with their batched furniture and stabs) are hidden for the duration of every renderer.render call.
  * Writing `visible = false` once is NOT enough: the frame loop rewrites each cell mesh's `visible` every frame (main.ts updateSurfaceCellVisibility ->
  * applySurfaceCellVisibility, buildingCells.ts:368 and :373), the same trap objects.hidden documents. So the stub wraps `renderer.render`: it hides the groups
@@ -1838,6 +1893,7 @@ export const ABLATIONS: readonly Ablation[] = [
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
+  interiorsFar,
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
@@ -1895,6 +1951,7 @@ export function fingerprintTask(): string {
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
+      'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.

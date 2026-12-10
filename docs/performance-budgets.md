@@ -55,6 +55,9 @@ cheapest tier that can see its cost, and live runs are the exception, not the cl
   modeled, and the baselines name the flood state in their header, so a swapped file fails as a setup
   mismatch. The committed calibration predates the default: queue a live flood-on recalibration
   (`draw-census-live.ts`, then `--calibrate <recording> --doorway-flood`).
+  The far-interior rule (`?farinterior=`, below) is ON by default too and is stamped in the baselines
+  (`farInterior`: absent reads as off); `--no-far-interior` runs the old unlimited-distance walk and is
+  never checked against a baseline.
 - `matrixWalk` visits are a count of nodes visited, not CPU time: a fall in them is not a measured saving. Cost a
   walk or picking change with a same-process interleaved timing (`process.hrtime`) before building it.
 - What `--check` covers is what its JSON says it covers: read the run's `notModeled` list and calibration
@@ -721,3 +724,25 @@ origin, renderer, viewport, devicePixelRatio, options, pinnedPixelRatio, scenes:
 { maxDiff, meanAbsDiff, pctOver, tol, pixels, pass, reason } }, cost: { <preset>: { frames, gpuTimer, frameMs, renderCpuMs, gpuMs } } }],
 verdict: { expectIdentical, pass, failures } }`, each of the three cost fields being `{ n, median, p95, mean }` or `null`. Pure logic is
 in `tools/lib/gfx-ab-lib.ts`, checked by `npx tsx tools/gfx-ab-lib.selftest.ts`. Like every perf number here, never compare across renderers.
+
+## Far building interiors (`?farinterior=`, retail gap 7, 2026-12-10)
+
+Retail draws a building's rooms and furniture from outdoors only through the doorway polygons of its building part's CURRENT degrade
+level (`RenderDeviceD3D::DrawBuilding` @ 0059f2a0 draws part 0 at `gfxobj[deg_level]`, portals only; `PView::DrawPortal` @ 005a5ab0 is the
+only place a building portal adds stab cells). 4978 of 5464 portal-bearing buildings have no portal node below level 0, so their interiors vanish
+past level 0's range plus the Degrade Distance preference (about 98 m at the default 50 with bias 1; 46 m at Classic, 148 m at High for
+the Holtburg building 0x01000827). The renderer had no distance limit and kept drawing every open doorway's rooms: about 18% of the
+frame's draws at the Holtburg park pose. `get_degrade` (@ 0051e4b0) was re-read in the disassembly: it SUBTRACTS the Degrade Distance
+from the viewer distance (floored at 0) before the per-level range test, so the rule uses `DegradeLod.levelFor` unchanged.
+
+- Where: `dreamweave/world/farBuildingInterior.ts` builds one record per building (part 0's degrade chain, its sort centre, which levels hold a
+  portal node, read from the drawing BSP); `world/buildingCells.ts` `interiorLodShown` closes every doorway gate of the building (and with it the
+  punch, the cells and the furniture, which all read gate openness) while the picked level has no portal node. Same preferences and bias as every
+  part degrade, so no hysteresis of its own (a stationary camera cannot flip; deg_mul's history damps the bias).
+- Switch: `?farinterior=0` (default on in the DreamWeave edition), `acDebug.setFarInterior(on|null)` (returns the rule's stats). Ablation
+  row `interiors.far` (`tools/perf-ablate.ts --ablate interiors.far`) prices it; `--no-far-interior` turns it off in the draw census.
+- Draw census at the A9B4 park pose, mean draws per heading before -> after: classic@ldd5 287.7 -> 257.8 (-10.4%), low@ldd8 305.2 -> 277.4, medium@ldd11
+  342.3 -> 313.0, high@ldd15 522.6 -> 511.8 (-2.1%). The census holds the camera at the park spot, so it sees the buildings 50 to 100 m away; the
+  gain grows with the number of far buildings in view.
+- Known divergence: the pooled exterior's own degrade uses the land-cell distance rule past 50 m, retail's DrawBuilding reads part 0's distance directly;
+  the rule here uses the direct distance, so an exterior can step a level up to about 17 m before or after its interior does.

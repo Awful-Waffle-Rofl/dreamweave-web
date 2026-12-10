@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "a9b4-census-classic",
+  "teleport": "@teleloc 0xA9B40019 [84 7 94] 0 0 0 -1",
+  "heading": 180,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "classic",
+  "tier": {
+    "landscapeDrawDistance": 5,
+    "degradeDistance": 25,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": -0.5
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "a9b4-census's pose (the draw-census park spot at the census idle yaw 0, compass 180) at the Classic tier row (qualityTiers.ts TIER_ROWS.classic: draw distance 5, Degrade Distance 25, adaptive degrade with bias -0.5; the degmul pin 1 still drives the adaptive bias). Added for the far-interior A/B (interiors.far): Classic's short degrade ranges close the most doorways, and at this pose the draw census sees them close (tests/fixtures/draw-census)."
+}

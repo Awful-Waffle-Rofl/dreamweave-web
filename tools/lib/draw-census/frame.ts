@@ -12,6 +12,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, DEFAULT_VIEWER_BACK, DEFAULT_
 import { cameraGateView } from '../../../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility, objectCellDrawn, type SurfaceCellClip, type SurfaceView } from '../../../packages/renderer/src/world/buildingCells.js';
 import { setCellStencilClip } from '../../../packages/renderer/src/world/PortalPunch.js';
+import { FAR_INTERIOR_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import { DOORWAY_FLOOD_DREAMWEAVE_DEFAULT, DOORWAY_PLANES_DREAMWEAVE_DEFAULT, DoorwayRectCull, doorwayCullConditions, doorwayCullEnabled, doorwayFloodMode, type DoorwayFloodMode } from '../../../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
 import { syncFurnitureClip } from '../../../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { syncObjectClip, type ObjectClipObject } from '../../../packages/renderer/src/dreamweave/world/objectClip.js';
@@ -47,6 +48,11 @@ export interface FrameState {
    * world half-spaces. Absent = the DreamWeave edition's default (on).
    */
   doorwayPlanes?: DoorwayFloodMode;
+  /**
+   * The far-interior rule (dreamweave/world/farBuildingInterior.ts, main.ts updateSurfaceCellVisibility's interiorLevel): a building's doorway gates open only while its current
+   * degrade level has doorway polygons. Absent = the DreamWeave edition's default (on).
+   */
+  farInterior?: boolean;
   /** The DreamWeave furniture clip (main.ts applyDoorwayRectCull's syncFurnitureClip); default on. */
   furnitureClip?: boolean;
   /** The DreamWeave server-object clip (main.ts applyDoorwayRectCull's safeSyncObjectClip); default on. */
@@ -172,6 +178,8 @@ export function frameStep(world: CensusWorld, st: FrameState, dt = 1 / 60): void
       lbo.retireSurfaceCells(((Math.floor(st.playerX / 192) & 0xff) << 8) | (Math.floor(st.playerZ / 192) & 0xff));
     }
     cameraGateView(cam, surfaceView);
+    // main.ts updateSurfaceCellVisibility: the far-interior rule's level pick is every part's (DegradeLod.levelFor).
+    surfaceView.interiorLevel = (st.farInterior ?? FAR_INTERIOR_DREAMWEAVE_DEFAULT) ? (chain, distance) => world.degradeLod.levelFor(chain, distance) : undefined;
     surfaceCellClip.enabled = true;
     applySurfaceCellVisibility(lbo.surfaceCellRegistry, -1, emptyPvs, surfaceView, surfaceCellClip);
   }

@@ -18,6 +18,8 @@
  * which the renderer applies per-frame elsewhere.
  */
 
+import type { DegradeChain } from '../models/DegradeLod.js';
+
 /** Minimal shape of a building as parsed from LandblockInfo (BuildInfo). */
 export interface BuildingPortalRef {
   portals: {
@@ -151,6 +153,36 @@ export interface BuildingGate {
    * (retailPortalPunchDrawn): the cells reached through it draw unclipped.
    */
   punchComplete?: boolean;
+  /**
+   * The building's far-interior record (see BuildingInteriorLod): shared by every gate of one building. Absent
+   * (null / undefined) leaves the gate to the side + frustum test alone.
+   */
+  interiorLod?: BuildingInteriorLod | null;
+}
+
+/**
+ * Retail draws a building's interior from outside only through the doorway polygons of the building part's
+ * CURRENT degrade level: RenderDeviceD3D::DrawBuilding @ 0059f2a0 refreshes part 0's level
+ * (CPhysicsPart::UpdateViewerDistance @ 0050e030: the viewer's 3-D distance to part 0's sort centre, over
+ * gfxobj_scale.z, through GfxObjDegradeInfo::get_degrade @ 0051e4b0), then CPhysicsPart::Draw(part 0, portals
+ * only) walks THAT level's drawing BSP (RenderDeviceD3D::DrawMeshInternal @ 0059f360 ->
+ * BSPTREE::build_draw_portals_only -> BSPPORTAL::portal_draw_portals_only @ 0053d870 -> PView::DrawPortal
+ * @ 005a5ab0, the only place a building portal adds its stab cells). A level whose BSP has no portal node
+ * (most lower levels: 91% of the world's portal buildings) draws no doorway, so no interior cell, furniture or
+ * punch; a null level draws no building at all. Data-driven per building: a building whose lower levels keep
+ * their portal nodes keeps its interior at those distances.
+ */
+export interface BuildingInteriorLod {
+  /** Part 0's level-0 sort centre in AC world coordinates (x east, y north, z up). */
+  cx: number;
+  cy: number;
+  cz: number;
+  /** 1 / part 0's gfxobj_scale.z: get_degrade sees the distance divided by it. */
+  invScale: number;
+  /** Per degrade level: does gfxobj[level]'s drawing BSP hold a portal node (INVALID levels: false). */
+  levelHasPortals: readonly boolean[];
+  /** Part 0's degrade chain, handed back to SurfaceView.interiorLevel. */
+  chain: DegradeChain;
 }
 
 /** Camera view for gating, in AC world coordinates. */
@@ -167,6 +199,29 @@ export interface SurfaceView {
   viewpoints: Vec3[];
   /** frustum planes, inward normals: n·p + d >= 0 inside */
   frustum: GatePlane[];
+  /**
+   * The far-interior rule (BuildingInteriorLod): the degrade level a part's chain takes at a viewer distance
+   * (DegradeLod.levelFor: same prefs, bias, force level and disable switch as every part's degrade). Absent
+   * leaves the rule off: a doorway's cells draw at any distance.
+   */
+  interiorLevel?: (chain: DegradeChain, distance: number) => number;
+}
+
+/** The last applySurfaceCellVisibility's doorway gates: `gates` open by side and frustum, of which `closedGates` (and their `closedCells`) the far-interior rule closed (always 0 with the rule off). Debug / ablation control. */
+export const interiorLodStats = { gates: 0, closedGates: 0, closedCells: 0 };
+
+/**
+ * Whether a building's current degrade level keeps its doorway polygons (true when the rule is off, the gate
+ * carries no record, or the view has no viewpoint). The viewpoint is the camera, as retail's viewer_pos.
+ */
+export function interiorLodShown(lod: BuildingInteriorLod | null | undefined, view: SurfaceView): boolean {
+  const pick = view.interiorLevel;
+  if (!lod || !pick) return true;
+  const vp = view.viewpoints[0];
+  if (!vp) return true;
+  const dx = lod.cx - vp.x, dy = lod.cy - vp.y, dz = lod.cz - vp.z;
+  const level = pick(lod.chain, Math.sqrt(dx * dx + dy * dy + dz * dz) * lod.invScale);
+  return lod.levelHasPortals[level] === true;
 }
 
 /** Client F_EPSILON — in-plane viewers PASS (conservative superset). */
@@ -348,6 +403,7 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   const openCells = scratchOpenCells;
   const clippable = scratchClippable;
   const unclippable = scratchUnclippable;
+  interiorLodStats.gates = 0; interiorLodStats.closedGates = 0; interiorLodStats.closedCells = 0;
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
     if (view && block.gates) {
@@ -355,7 +411,15 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
       clippable.clear();
       unclippable.clear();
       for (const gate of block.gates) {
-        const open = gateOpen(gate, view);
+        let open = gateOpen(gate, view);
+        if (open) {
+          interiorLodStats.gates++;
+          if (!interiorLodShown(gate.interiorLod, view)) {
+            open = false;
+            interiorLodStats.closedGates++;
+            interiorLodStats.closedCells += gate.cells.length;
+          }
+        }
         if (open) {
           for (const c of gate.cells) {
             openCells.add(c);

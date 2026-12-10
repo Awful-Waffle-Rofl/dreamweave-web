@@ -55,6 +55,7 @@ import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { recordAnchorParts } from '../models/SetupModelRenderer.js';
 import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
+import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import type { InstanceEntry } from '../terrain/SceneryInstancer.js';
@@ -130,7 +131,8 @@ export interface LandblockObjectStreamerDeps {
     createMesh(gfxObjId: number, textureOverrides?: Map<number, number>, paletteColors?: number[], buildingPass?: boolean): THREE.Group | null;
     loadGfxObj(gfxObjId: number): GfxObj | null;
   };
-  degradeLod: Pick<DegradeLod, 'attachPart'>;
+  /** `chainFor` feeds the far-interior record (dreamweave/world/farBuildingInterior.ts); a deps object without it leaves the rule off. */
+  degradeLod: Pick<DegradeLod, 'attachPart'> & Partial<Pick<DegradeLod, 'chainFor'>>;
   /** The outdoor collision world (main.ts outdoorCollision). */
   collision: DungeonCollision;
   /** Scenery/static physics models, per object id (null = unresolvable; main.ts caches). */
@@ -1103,9 +1105,17 @@ export class LandblockObjectStreamer {
       // (even ones whose exterior mesh later fails to load) so no portal's
       // stab cells are orphaned. Union of gate cells === stabSet.
       const blockGates: BuildingGate[] = [];
+      const lodChainFor = d.degradeLod.chainFor;
+      const farDeps = lodChainFor
+        ? { setupModels: d.setupModels, models: d.models, chainFor: (id: number) => lodChainFor.call(d.degradeLod, id) }
+        : null;
       for (const building of info.buildings) {
         const resolved = this.resolveBuildingGatePolys(building, worldOffsetX, worldOffsetZ);
-        blockGates.push(...buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => {
+        // DreamWeave perf (retail gap 7): the far-interior record, shared by this building's gates (null leaves them unlimited).
+        const interiorLod = farDeps && !resolved.allIncomplete
+          ? resolveBuildingInteriorLod(building, worldOffsetX, worldOffsetZ, farDeps)
+          : null;
+        const doorGates = buildingDoorGates(building, resolved, info.numCells, (_portalIndex, polys) => {
           // VISUAL.landblock-statics-missing-vs-retail — the portal punch
           // that keeps terrain off the doorway / pit opening (PortalPunch.ts).
           const mesh = polys ? createPortalPunch(polys) : null;
@@ -1114,7 +1124,9 @@ export class LandblockObjectStreamer {
             block.objects.push(mesh);
           }
           return mesh;
-        }));
+        });
+        if (interiorLod) for (const gate of doorGates) gate.interiorLod = interiorLod;
+        blockGates.push(...doorGates);
       }
       block.cells = { meshes: new Map(), stabSet, gates: blockGates };
 

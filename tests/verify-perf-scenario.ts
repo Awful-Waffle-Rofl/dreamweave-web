@@ -30,7 +30,7 @@ import { judgeCombat } from '../tools/lib/combat-gate.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 
-const SEEDS = ['a9b4-census', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'autoplay-fight', 'crowd-npcs', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -59,6 +59,9 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('crowd-npcs');
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
+    // a9b4-census-classic is the far-interior A/B's Classic-tier twin of a9b4-census (the Holtburg park pose): run by name, in no nightly set
+    expect(loadSet('classic')).toEqual(['a9b4-census-classic']);
+    expect(loadSet('nightly')).not.toContain('a9b4-census-classic');
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
     expect(loadSet('crowd-matrix')).toEqual(CROWD_MATRIX);
     // ml-fight (the owner's stage capture of a 49-creature fight at Marae Lassel) is in `captures` only: the pack was a passing fight on stage that no local server holds, so it is run by name where that pack stands
@@ -74,7 +77,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -133,10 +136,12 @@ describe('seeds', () => {
     const lb = parseInt(m[1], 16);
     expect([(lb >> 8) * 192 + Number(m[3]), (lb & 0xff) * 192 + Number(m[4])]).toEqual([32532, 34567]);
   });
-  it('the tier rows of each seed are the high tier\'s', () => {
+  it('the tier rows of each seed are the high tier\'s, except a9b4-census-classic, which carries the classic tier\'s', () => {
+    const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
-      expect(s.tier).toEqual({ landscapeDrawDistance: TIER_ROWS.high.landscapeDrawDistance, degradeDistance: TIER_ROWS.high.degradeDistance, adaptiveDegrade: TIER_ROWS.high.adaptiveDegrade, adaptiveDegradeBias: TIER_ROWS.high.adaptiveDegradeBias });
+      if (n === 'a9b4-census-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
     }
   });
 });
@@ -265,7 +270,7 @@ describe('import and canonical form', () => {
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
     // eleven sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(11);
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(12);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

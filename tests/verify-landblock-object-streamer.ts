@@ -42,7 +42,7 @@ import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDr
 import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
-import { collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
+import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
 import { gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 
 const POOLED_STATIC = 0x01000001;   // the instancer resolves it → staticsPool
@@ -1097,5 +1097,76 @@ describe('ringContentReadings: what window.__ac.contentSize publishes for the ri
     const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length, b = h.streamer.blockCollisionKeys(key(0x21, 0x30))!.length;
     expect(ringContentReadings(new Set([key(0x20, 0x30), key(0x21, 0x30)]), h.streamer)).toEqual({ ringCollisionKeys: a + b, ringBlocksLoaded: 2 });
     expect(ringContentReadings(new Set([key(0x20, 0x30), key(0x7f, 0x7f)]), h.streamer)).toEqual({ ringCollisionKeys: a, ringBlocksLoaded: 1 });
+  });
+});
+
+describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the doorway gates the streamer builds', () => {
+  const BK = (0x20 << 8) | 0x30;
+  const BUILDING_ID = 0x01000010;
+  const L0 = BUILDING_ID, L1 = 0x01000011;
+  // The building's doorway polygon (portal 0): a 2 x 2 square in its part-local x/z plane, in the level-0 drawing BSP only.
+  const gfxOf = (hasPortal: boolean) => ({
+    drawingBSP: { rootNode: { inPortals: hasPortal ? [{ portalIndex: 0, polygonId: 7 }] : [] } },
+    polygonMap: new Map([[7, { vertexIndices: [0, 1, 2, 3] }]]),
+    vertexArray: { vertices: new Map([[0, { origin: { x: 0, y: 0, z: 0 } }], [1, { origin: { x: 2, y: 0, z: 0 } }], [2, { origin: { x: 2, y: 0, z: 2 } }], [3, { origin: { x: 0, y: 0, z: 2 } }]]) },
+  });
+  const chain = {
+    infoId: 0x11000001, levelIds: [L0, L1, 0],
+    degrades: [{ gfxObjId: L0, minDist: 18, idealDist: 24, maxDist: 48 }, { gfxObjId: L1, minDist: 24, idealDist: 48, maxDist: 64 }, { gfxObjId: 0, minDist: 192, idealDist: 390, maxDist: 390 }],
+    sortCenter: new THREE.Vector3(1, 2, 3), // three part-local (x, y up, z)
+  };
+  const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+  const withLod = (chainFor: (id: number) => unknown) => ({
+    models: {
+      createMesh: () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1))); return g; },
+      loadGfxObj: (id: number) => (id === L0 ? gfxOf(true) : id === L1 ? gfxOf(false) : null) as never,
+    },
+    degradeLod: { attachPart: () => {}, chainFor } as unknown as LandblockObjectStreamerDeps['degradeLod'],
+  });
+
+  it('every gate of the building carries one record: its levels with a doorway node, the sort centre in AC coordinates, 1 / scale', () => {
+    const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? chain : null)) });
+    h.streamer.loadNow(0x20, 0x30);
+    const gates = h.streamer.surfaceCellRegistry.get(BK)!.gates!;
+    expect(gates.length).toBe(1);
+    const lod = gates[0].interiorLod!;
+    expect(lod.levelHasPortals).toEqual([true, false, false]);
+    expect(lod.chain).toBe(chain);
+    expect(lod.invScale).toBe(1);
+    // The building sits at block origin + (100, 100, 0) (landblockInfoBytes), identity orientation: three (X, Y, Z) = (ox + 100 + 1, 0 + 2, oz + 100 + 3) for the part-local sort centre (1, 2, 3); AC (x, y, z) = (X, Z, Y).
+    const ox = 0x20 * 192, oy = 0x30 * 192;
+    expect([lod.cx, lod.cy, lod.cz]).toEqual([ox + 101, oy + 103, 2]);
+  });
+
+  it('the rule closes the doorway at the distance the chain gives and the registry shows it: cells hidden past level 0, shown inside it', () => {
+    const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? chain : null)) });
+    h.streamer.loadNow(0x20, 0x30);
+    const ox = 0x20 * 192, oy = 0x30 * 192;
+    // Doorway unresolved against the fake (a vertical square at the building origin), so no side test: gates with polys test their plane. Stand 3 m out along the square's normal (-y/+y by its winding).
+    const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+    const s = gate.polys[0].requirePositive ? 1 : -1;
+    const n = gate.polys[0].plane;
+    const pick = (_c: unknown, d: number) => (d < 98 ? 0 : d < 114 ? 1 : 2); // the retail default ranges of the chain above (50 + 48, 50 + 48 + 16)
+    const at = (t: number) => ({ x: gate.polys[0].center.x + s * n.nx * t, y: gate.polys[0].center.y + s * n.ny * t, z: gate.polys[0].center.z + s * n.nz * t });
+    for (const [t, drawn] of [[10, true], [90, true], [150, false]] as const) {
+      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), { viewpoints: [at(t)], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })), interiorLevel: pick as never });
+      expect([...cellsOf(h, BK)!.values()].map((m) => m.visible), `t=${t} from ${ox},${oy}`).toEqual([drawn, drawn]);
+    }
+  });
+
+  it('no chainFor in the deps (a test double, an upstream wiring) leaves the gates unrecorded, never throws', () => {
+    const h = makeStreamer({ numCells: 6, portals });
+    h.streamer.loadNow(0x20, 0x30);
+    expect(h.streamer.surfaceCellRegistry.get(BK)!.gates!.every((g) => g.interiorLod === undefined)).toBe(true);
+  });
+
+  it('a building whose level 0 has no doorway node, or that has no chain, gets no record (the rule leaves it unlimited)', () => {
+    // a fresh chain object: levelsWithPortals caches per chain, and the shared one already holds the portal answer
+    const noPortal0 = makeStreamer({ numCells: 6, portals, extra: { ...withLod((id) => (id === BUILDING_ID ? { ...chain } : null)), models: { createMesh: () => new THREE.Group(), loadGfxObj: () => gfxOf(false) as never } } });
+    noPortal0.streamer.loadNow(0x20, 0x30);
+    expect(noPortal0.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
+    const noChain = makeStreamer({ numCells: 6, portals, extra: withLod(() => null) });
+    noChain.streamer.loadNow(0x20, 0x30);
+    expect(noChain.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
   });
 });
