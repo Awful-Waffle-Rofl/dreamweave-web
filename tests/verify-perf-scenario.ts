@@ -36,7 +36,8 @@ const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day'
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
 const DENSITY = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].map((n) => `ml-density-${n}`);
 const DENSITY_COMBAT = [50, 100, 120].map((n) => `ml-density-${n}-combat`);
-const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT].sort();
+const DENSITY_DUP_COMBAT = [113, 114, 115].map((r) => `ml-density-100-combat-r${r}`);
+const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -73,7 +74,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -263,8 +264,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // eight sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(10);
+    // eleven sets: smoke, town, crowd, pinned, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(11);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
