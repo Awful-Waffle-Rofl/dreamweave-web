@@ -1195,6 +1195,12 @@ export function setCellLighting(root: THREE.Object3D, inCell: boolean, force = f
   });
 }
 
+/**
+ * Material userData key of the fade's bookkeeping record (ObjectTranslucency authoredOf: the authored opacity, transparent, depthWrite, alphaTest and blending a restore puts back).
+ * Lives here, a leaf of the import graph, because syncDelayedState carries it across a cell swap and ObjectTranslucency imports MaterialOwnership which imports this module.
+ */
+export const AUTHORED_KEY = 'acAuthoredAlpha';
+
 /** The per-object state a fade, a hit flash or a script writes to a delayed-list part's material (ObjectTranslucency, PartMaterialState). */
 const DELAYED_STATE_NUMBERS = ['opacity', 'emissiveIntensity', 'alphaTest', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha'] as const;
 const DELAYED_STATE_FLAGS = ['transparent', 'depthWrite', 'alphaToCoverage', 'premultipliedAlpha'] as const;
@@ -1216,6 +1222,10 @@ function syncDelayedState(from: THREE.Material, to: THREE.Material | undefined):
   if (b.blending !== a.blending) { b.blending = a.blending; program = true; }
   if (a.color && b.color && !b.color.equals(a.color)) b.color.copy(a.color);
   if (a.emissive && b.emissive && !b.emissive.equals(a.emissive)) b.emissive.copy(a.emissive);
+  // The fade's restore record travels with the fade: a part that leaves (or enters) a cell mid-fade must still find what to restore. Copied, never shared, so the two materials cannot alias one record.
+  const rec = from.userData?.[AUTHORED_KEY] as object | undefined;
+  if (rec) to.userData[AUTHORED_KEY] = { ...rec };
+  else if (to.userData && AUTHORED_KEY in to.userData) delete to.userData[AUTHORED_KEY];
   if (program) to.needsUpdate = true;
 }
 

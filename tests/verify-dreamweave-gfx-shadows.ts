@@ -41,6 +41,7 @@ import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettin
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, CULL_NONE_DEFINE, isCellDelayedVariant, retailLightingKindOf, setCellLighting, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial, ownMeshMaterials } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { copyLitMaterial } from '../packages/renderer/src/world/SelectionLighting.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { materialClassVerdict } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialState, surfaceMeshHooks, TRANSLUCENT_SURFACE_KEY } from '../packages/renderer/src/models/MaterialFactory.js';
@@ -1658,6 +1659,18 @@ describe('perf/indoor-shadow-skip: a delayed-list object inside a cell never rec
     expect(receives(mesh.material as THREE.Material)).toBe(true);
   });
 
+  it('P7: the selection copy of an in-cell variant keeps the variant program (no sun shadow on a selected object in a building)', () => {
+    highRegistry();
+    const base = transparent();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), base);
+    const root = new THREE.Group(); root.add(mesh);
+    setCellLighting(root, true);
+    const variant = mesh.material as THREE.Material;
+    expect(receives(copyLitMaterial(variant))).toBe(false);
+    // control: the base material's own selection copy still receives
+    expect(receives(copyLitMaterial(base))).toBe(true);
+  });
+
   it('the object batch never re-batches the in-cell variant into a program that carries the receiver (positive control: the base clip material is admitted)', () => {
     const base = clipList();
     expect(materialClassVerdict(base).reason).toBeNull();
@@ -1710,7 +1723,7 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
     setCellLighting(root, true);
     ownMeshMaterials(mesh);
     const inCell = matOf(mesh);
-    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.transparent = true; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
+    inCell.alphaTest = 0; inCell.opacity = 0.4; inCell.transparent = true; inCell.depthWrite = false; inCell.emissive.setScalar(0.5); inCell.emissiveIntensity = 2;
     const target = cellObjectBaseOf(inCell) as THREE.MeshLambertMaterial;
     const versionBefore = target.version;
     setCellLighting(root, false);
@@ -1718,12 +1731,57 @@ describe('re-review R1: a fade or flash written to a delayed-list part survives 
     expect(out).toBe(target);
     // transparent and alphaTest shape the program key: the target is marked for a fresh program lookup
     expect(out.version).toBeGreaterThan(versionBefore);
-    expect([out.alphaTest, out.opacity, out.transparent, out.emissiveIntensity]).toEqual([0, 0.4, true, 2]);
+    expect([out.alphaTest, out.opacity, out.transparent, out.emissiveIntensity, out.depthWrite]).toEqual([0, 0.4, true, 2, false]);
     expect(out.emissive.r).toBeCloseTo(0.5, 6);
     // the other direction: a hit flash written outside lands on the variant on entry
     out.emissive.setScalar(0.9);
     setCellLighting(root, true);
     expect(matOf(mesh).emissive.r).toBeCloseTo(0.9, 6);
+  });
+
+  // A real part under a root, as the fade's own entry points see it (the mesh sits under a node named part_0).
+  const realPart = (m: THREE.Material): { root: THREE.Group; part: THREE.Group; mesh: THREE.Mesh } => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
+    const part = new THREE.Group(); part.name = 'part_0'; part.add(mesh);
+    const root = new THREE.Group(); root.add(part);
+    return { root, part, mesh };
+  };
+
+  it('P4: a part that leaves a cell mid-fade restores to its authored look when the fade ends (the restore record crosses the swap)', () => {
+    const { root, part, mesh } = realPart(sharedTransparent());
+    setCellLighting(root, true);
+    setPartTranslucency(part, 0.7); // the fade starts inside the cell: opacity 0.3, the record is written on the in-cell material
+    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
+    setCellLighting(root, false);
+    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
+    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
+    setPartTranslucency(part, 0); // the fade ends outside
+    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
+    expect(matOf(mesh).transparent).toBe(true);
+  });
+
+  it('P4 (reverse): a fade started outside, after the in-cell variant already exists, still restores inside the cell', () => {
+    const { root, part, mesh } = realPart(sharedTransparent());
+    setCellLighting(root, true);
+    setCellLighting(root, false); // the cached variant now exists
+    setPartTranslucency(part, 0.7); // faded outside: the record is on the part's own base only
+    setCellLighting(root, true);
+    expect(matOf(mesh).opacity).toBeCloseTo(0.3, 6);
+    expect(matOf(mesh).userData.acAuthoredAlpha).toBeDefined();
+    setPartTranslucency(part, 0);
+    expect(matOf(mesh).opacity).toBeCloseTo(1, 6);
+  });
+
+  it('P4: the record is copied across the swap, never shared between the two materials', () => {
+    const { root, part, mesh } = realPart(sharedTransparent());
+    setCellLighting(root, true);
+    const inCell = matOf(mesh);
+    setPartTranslucency(part, 0.5);
+    setCellLighting(root, false);
+    const out = matOf(mesh);
+    expect(out).not.toBe(inCell);
+    expect(out.userData.acAuthoredAlpha).toEqual(inCell.userData.acAuthoredAlpha);
+    expect(out.userData.acAuthoredAlpha).not.toBe(inCell.userData.acAuthoredAlpha);
   });
 
   it('P2: the cached variant of an owned base is refreshed on every entry, not reused stale', () => {

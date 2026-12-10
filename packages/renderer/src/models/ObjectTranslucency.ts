@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
-import { inheritRetailLighting } from './RetailLighting.js';
+import { AUTHORED_KEY, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
 
 /**
@@ -73,7 +73,6 @@ interface AuthoredAlpha {
   alphaTest: number;
   blending: THREE.Blending;
 }
-const AUTHORED_KEY = 'acAuthoredAlpha';
 
 /**
  * The object's CPhysicsPart nodes: its setup group's DIRECT `part_N`
