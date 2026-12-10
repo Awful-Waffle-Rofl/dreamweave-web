@@ -24,6 +24,18 @@ animation work": the object looks and behaves as it does in the retail client. A
 the decomp shows it; a distance of our own choosing (the withdrawn 20 m idle freeze, perf-lab #221) is a
 tradeoff and is Jake's call.
 
+The animation LOD (`dreamweave/perf/animLod.ts`, `?animlod=<metres>`, default 80, `0` / `off` turns it off) is
+such a tradeoff, and the owner approved it with the lever as his to tune: a creature that is standing still, is not
+engaged and is past the lever holds its pose, and so does a looping DAT static. A creature that acts thaws (owner
+ruling 2026-12-10): engaged means any of the player's selected or current target, another player, motions pending
+(an attack or a cast on anyone arrives as the creature's own action motion), the moment it dies (a moment plus the
+3 s tail, then it may refreeze), a combat stance, locomotion (a walk, run, sidestep or turn; postures such as sitting
+freeze), or a body moved or turned by a server position, or any of these within the last 3 s. Combat stance,
+locomotion and displacement count only inside the 96 m activity gate, since beyond it nothing is stepped. A held
+creature therefore never glides on frozen legs. Hysteresis is 5 m. `acDebug.setAnimLod(m)` sets the lever live;
+`acDebug.animLodCensus()` lists every creature and looping static with its distance; the perf-lab row is
+`anim.lod.off`. Retail has no such rule for statics (`animate_static_object` has no distance gate).
+
 ## Perf testing standard: which check a change runs (2026-12-03)
 
 Live GPU runs cost a game server, a browser, an account lock and often 30+ minutes each, and they
