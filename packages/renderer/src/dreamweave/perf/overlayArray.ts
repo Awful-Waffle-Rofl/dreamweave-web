@@ -31,11 +31,13 @@ export function overlayArrayOn(
 }
 
 /**
- * Landblocks per side of the cluster cells the merged groups are cut into (0: one group over the whole loaded world). One group per
- * rank and texture class spanning every loaded landblock is almost never outside the frustum, so terrainCull could not prune it; a
- * cluster mesh has its own landblocks' bounds. Measured trade: tools/probe-overlay-array-streaming.ts and the PR description.
+ * Landblocks per side of the cluster cells the merged groups are cut into (0: one group per rank and texture class over the whole
+ * loaded world). A whole-world group is almost never outside the frustum, so terrainCull cannot prune it; a cluster mesh has its own
+ * landblocks' bounds. Measured live (2026-12-09, pool draws and triangles per frame, 16 valid poses, 4 scenes): per-bucket meshes
+ * 121 draws / 6510 triangles, one group 40 draws / 6730 triangles (+3 percent triangles), clusters of 3 landblocks 94 draws / 5235
+ * triangles. Pruning saves about 1,300 triangles and costs 54 draws, so the default is 0; the cluster size stays as a switch.
  */
-export const OVERLAY_ARRAY_CLUSTER_DEFAULT = 3;
+export const OVERLAY_ARRAY_CLUSTER_DEFAULT = 0;
 
 /** `?overlayarraycluster=N`, honoured only where URL overrides are (the A/B tools use it). */
 export const OVERLAY_ARRAY_CLUSTER_PARAM = 'overlayarraycluster';

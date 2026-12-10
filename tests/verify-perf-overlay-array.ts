@@ -417,6 +417,7 @@ describe('the ?overlayarray= switch', () => {
   });
 
   it('the cluster size comes from ?overlayarraycluster= only where URL overrides are honoured; garbage falls back to the default', () => {
+    expect(OVERLAY_ARRAY_CLUSTER_DEFAULT).toBe(0); // measured: clusters buy back few triangles for many draws (overlayArray.ts)
     expect(overlayArrayCluster('', true)).toBe(OVERLAY_ARRAY_CLUSTER_DEFAULT);
     expect(overlayArrayCluster('?overlayarraycluster=0', true)).toBe(0);
     expect(overlayArrayCluster('?overlayarraycluster=4', true)).toBe(4);
