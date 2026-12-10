@@ -924,7 +924,8 @@ export function applyRetailLighting<T extends THREE.Material>(
       shader.vertexShader = patchLandscapeDetailVertex(shader.vertexShader);
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
-    retailShaderExtension?.(shader, kind, cellDelayed ? CELL_DELAYED_FLAGS : undefined);
+    // Two arguments for every ordinary material: a delayed-list cell variant is the only caller of the flags.
+    if (cellDelayed) retailShaderExtension?.(shader, kind, CELL_DELAYED_FLAGS); else retailShaderExtension?.(shader, kind);
     if (extensionTracking) carryCompiledUniforms(material, shader.uniforms);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
@@ -1082,7 +1083,7 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
   if (Array.isArray(material)) return material.map(m => cellObjectVariantOf(m, geometry)) as T;
   const mat = material as THREE.Material;
   if (!(mat instanceof THREE.MeshLambertMaterial)) return material;
-  if (drawsFromDelayedList(mat)) return cellDelayedVariantOf(mat);
+  if (drawsFromDelayedList(mat)) return cellDelayedVariantOf(mat) as T;
   const kind = patched.get(mat);
   if (kind !== undefined && isCellLightingKind(kind)) return material;
   const sphere = geometry?.userData?.[DRAWING_SPHERE_KEY] as readonly number[] | undefined;

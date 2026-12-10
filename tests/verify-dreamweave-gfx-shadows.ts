@@ -1545,7 +1545,7 @@ describe('perf/indoor-shadow-skip: backdropVisible is asked once a frame, shared
     expect(k.n).toBe(first); // the second ask is free
     expect(backdropVisibleMemo(c, view, 2)).toBe(false);
     expect(k.n).toBe(first * 2); // a new frame recomputes
-    c.position.set(0, 0, 3); c.updateMatrixWorld();
+    c.position.set(0.3, 0, 0); c.updateMatrixWorld(); // sideways, so the doorway (4 m behind) stays out of every side plane
     expect(backdropVisibleMemo(c, view, 2)).toBe(false);
     expect(k.n).toBe(first * 3); // the same frame, but the camera moved between the asks: recomputed
   });
