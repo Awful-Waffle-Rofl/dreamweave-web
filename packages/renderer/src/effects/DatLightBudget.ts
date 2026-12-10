@@ -48,7 +48,10 @@ import { ObjectLightCarrier, objectLightCarrierOf } from './ObjectLights.js';
  * nearest `maxDynamicLights` dynamic DAT lights to the player are enabled,
  * the rest stay disabled. The per-object 8-slot re-pick is not modelled (an
  * object reached by more than 8 pool lights is lit by all of them here; retail
- * dropped the ones farthest from the player). Lights under a hidden cell
+ * dropped the ones farthest from the player). Measured upper bound of any such cap (perf-lab row `lights.total8`, 2026-12-10, perf-lab/backlog.json
+ * `light-cap-8`): GPU -1.55 ms at the tent interior (62 of the 78 lights are zero-intensity fillers there), nothing at the Drift hub wall, CPU work neutral
+ * at both. Cell geometry is NOT capped in retail (`SetStaticLightingVertexColors` burns every pooled static light, re-burning only when the static count
+ * changes); the 8 applies to objects only. Lights under a hidden cell
  * group (PVS / portal visibility) are not pooled — retail's lists come from
  * `CEnvCell::visible_cell_table`.
  *
