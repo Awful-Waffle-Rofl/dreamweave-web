@@ -164,6 +164,7 @@ import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
+import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
@@ -3438,6 +3439,17 @@ async function main() {
     const dyn = sceneManager.dynamicResolution;
     dyn?.setMaxDistanceSteps(adaptiveDrawDistanceSteps(playerDrawDistance));
     return applyLandscapeDrawDistance(adaptedDrawDistance(playerDrawDistance, dyn?.distanceSteps ?? 0));
+  }
+
+  // DreamWeave Enhanced Graphics far-terrain detail (dreamweave/gfx/farTerrain.ts): the row's stored value, and the
+  // driver that applies it (created with the gfx controller; absent in the retail edition, which stays on retail bands).
+  let farTerrainSetting: unknown = GameUI.readPersistedOptionsSettings().farTerrainDetail;
+  let farTerrainDriver: ReturnType<typeof createFarTerrainDriver> | null = null;
+  function setFarTerrainDetail(setting: unknown): boolean {
+    farTerrainSetting = setting;
+    if (!farTerrainDriver) return false;
+    farTerrainDriver.apply();
+    return true;
   }
 
   function applyLandscapeDrawDistance(blocks: number): boolean {
@@ -23890,6 +23902,7 @@ async function main() {
     landscapeDetailAvailable: () => detailTexturing.landscapeAvailable,
     setTexturePrefs,
     setLandscapeDrawDistance,
+    setFarTerrainDetail,
     // PERF.paperdoll-equip-relink - the paperdoll's offscreen draw keeps its programs (UIHost.retainPrograms).
     retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
@@ -23964,6 +23977,10 @@ async function main() {
      *  Config menu calls the setter; probes read the live radius). */
     setLandscapeDrawDistance,
     get landscapeDrawDistance() { return landblockObjects.loadRadius; },
+    /** DreamWeave far-terrain detail (dreamweave/gfx/farTerrain.ts): the stored row value, its setter (tools pin a tier's row), and the scheme drawn now. */
+    setFarTerrainDetail,
+    get farTerrainDetail() { return farTerrainSetting; },
+    get farLodScheme() { return terrainRenderer.farLodSchemeInForce; },
     /** DEBT.main-ts-extractions — the landblock object streamer (probes). */
     landblockObjects,
     /** CORE.17.h.g.c — Render.TextureFiltering / *TextureDetail (GameUI's
@@ -24022,6 +24039,9 @@ async function main() {
     // A preset change re-keys the render path (targets, MSAA, effects): every doorway answer is about the old one (doorwayQuery.ts, F8).
     wireQueryResets((fn) => gfx.subscribe(fn), () => doorwayQueries);
     (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    // Far-terrain detail: the stored row value through the Classic rule (retail bands whenever the Classic preset is active).
+    farTerrainDriver = createFarTerrainDriver(gfx, () => farTerrainSetting, () => terrainRenderer);
+    farTerrainDriver.apply();
     // The horizon ring reads landblocks without loading them, coloured by each terrain type's base texture.
     const horizonLand = createLandHeights({
       readBlock: (id) => terrainManager.readBlock(id),

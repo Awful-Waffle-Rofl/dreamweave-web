@@ -122,9 +122,13 @@ export class LandblockMesh {
    */
   readonly source: LandblockData;
 
-  constructor(landblock: LandblockData) {
+  /**
+   * `stitch` (far-terrain LOD, Enhanced Graphics only): this full-resolution block's edges pulled onto a coarser
+   * neighbour's line (stitchEdges). Absent for every block the retail scheme draws, so retail geometry is unchanged.
+   */
+  constructor(landblock: LandblockData, stitch?: EdgeStitch) {
     this.source = landblock;
-    this.geometry = LandblockMesh.buildGeometry(landblock);
+    this.geometry = LandblockMesh.buildGeometry(landblock, stitch);
     this.terrain = landblock.terrain ?? [];
     this.cellTerrainTypes = LandblockMesh.extractCellTerrainTypes(landblock.terrain);
     this.cellRoadMasks = LandblockMesh.extractCellRoadMasks(landblock.terrain);
@@ -133,8 +137,8 @@ export class LandblockMesh {
     this.cellCornerRoadBits = corners.roadBits;
   }
 
-  static create(landblock: LandblockData): LandblockMesh {
-    return new LandblockMesh(landblock);
+  static create(landblock: LandblockData, stitch?: EdgeStitch): LandblockMesh {
+    return new LandblockMesh(landblock, stitch);
   }
 
   /**
@@ -233,7 +237,7 @@ export class LandblockMesh {
     return computeCellSplitDir(landblockX(landblockId), landblockY(landblockId), cellX, cellY);
   }
 
-  private static buildGeometry(landblock: LandblockData): LandblockGeometry {
+  private static buildGeometry(landblock: LandblockData, stitch?: EdgeStitch): LandblockGeometry {
     const GRID = 9;
     const CELL_SIZE = 24; // 192m / 8 = 24m per cell
     const vertexCount = GRID * GRID; // 81
@@ -273,6 +277,9 @@ export class LandblockMesh {
         uvs[ui + 1] = 1 - row / (GRID - 1);
       }
     }
+
+    // Far-terrain LOD (Enhanced Graphics): pull an edge onto a coarser neighbour's line before the normals are summed.
+    if (stitch) stitchEdges(positions, GRID - 1, stitch);
 
     const hasLandblockId = landblock.landblockId !== undefined;
 
@@ -384,12 +391,55 @@ export const BlockDirection = {
 } as const;
 export type BlockDirection = typeof BlockDirection[keyof typeof BlockDirection];
 
-/** A block's retail level of detail: cells per side and seam direction. */
+/**
+ * Far-terrain LOD seam plan (Enhanced Graphics schemes only; the Retail scheme never sets it): per side of the
+ * block, how many times COARSER the neighbour across that side is (1 = same or finer: no work). A side with a
+ * ratio r > 1 has every edge vertex that is not a multiple of r moved onto the straight line between the
+ * multiples, which is exactly the neighbour's edge (stitchEdges). North is +y (row `side`), east is +x
+ * (column `side`), as in transAdjust.
+ */
+export interface EdgeStitch { n: number; s: number; e: number; w: number }
+
+/** A block's level of detail: cells per side and seam. */
 export interface BlockLod {
   /** `CLandBlockStruct::side_cell_count` = 8 / lod: 8, 4, 2 or 1. */
   sideCells: 8 | 4 | 2 | 1;
-  /** `trans_dir`. */
+  /** `trans_dir`: the retail seam direction (retailBlockLod). IN_VIEWER_BLOCK when `stitch` is used. */
   dir: BlockDirection;
+  /** The generalised seam plan of the Medium and High far-terrain schemes (farLod.ts). Absent: retail seams by `dir`. */
+  stitch?: EdgeStitch;
+}
+
+/** Whether two seam plans move the same vertices (an absent plan is all ones). */
+export function sameStitch(a: EdgeStitch | undefined, b: EdgeStitch | undefined): boolean {
+  const x = a ?? NO_STITCH, y = b ?? NO_STITCH;
+  return x.n === y.n && x.s === y.s && x.e === y.e && x.w === y.w;
+}
+const NO_STITCH: EdgeStitch = { n: 1, s: 1, e: 1, w: 1 };
+
+/**
+ * Pull a block's edges onto its coarser neighbours' lines. `positions` is the block's (side+1)^2 grid, x-major
+ * (vertex (x, y) at (x*(side+1) + y) * 3, height at +1). On a side whose neighbour is r times coarser, edge
+ * vertex i with i % r != 0 takes the linear interpolation between the edge vertices i0 = i - i % r and i0 + r.
+ * Those multiples are grid samples the neighbour shares, so the two edges become the same polyline. Corners are
+ * multiples of every r and never move, so the corner a diagonal neighbour also owns stays a raw sample.
+ */
+export function stitchEdges(positions: Float32Array, side: number, st: EdgeStitch): void {
+  const svc = side + 1;
+  const at = (x: number, y: number): number => (x * svc + y) * 3 + 1;
+  const run = (r: number, pos: (i: number) => number): void => {
+    if (!(r > 1)) return;
+    for (let i = 1; i < side; i++) {
+      const k = i % r;
+      if (k === 0) continue;
+      const a = positions[pos(i - k)], b = positions[pos(i - k + r)];
+      positions[pos(i)] = a + (b - a) * (k / r);
+    }
+  };
+  run(st.n, (i) => at(i, side));
+  run(st.s, (i) => at(i, 0));
+  run(st.e, (i) => at(side, i));
+  run(st.w, (i) => at(0, i));
 }
 
 /**
@@ -489,7 +539,9 @@ export function buildLandblockLod(
   // transAdjust moves only some edge vertices; snapshot the heights so those
   // (and only those) keep their coarse normal below.
   const heightsBefore = fullNormals ? positions.filter((_, i) => i % 3 === 1) : null;
-  if (lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8) {
+  if (lod.stitch) {
+    stitchEdges(positions, side, lod.stitch);
+  } else if (lod.dir !== BlockDirection.IN_VIEWER_BLOCK && side > 1 && side < 8) {
     transAdjust(positions, side, lod.dir, heightAt);
   }
 

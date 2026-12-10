@@ -67,6 +67,8 @@ export interface UIHost {
   setTexturePrefs?(prefs: Record<string, unknown>): boolean;
   /** Render.LandscapeDrawDistance in landblocks (CORE.17.h.g.a). */
   setLandscapeDrawDistance?(blocks: number): boolean;
+  /** DreamWeave Enhanced Graphics: the far-terrain detail row's stored value (0 Retail / 1 Medium / 2 High). main.ts keeps Classic on retail. */
+  setFarTerrainDetail?(setting: unknown): boolean;
   /**
    * PERF.paperdoll-equip-relink - hold, for the session, every program in the renderer's live list
    * (renderer.info.programs) not yet retained (SceneManager.programRetention.retainNew, scene/ProgramRetention.ts).

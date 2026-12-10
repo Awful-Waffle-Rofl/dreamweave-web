@@ -8,18 +8,25 @@ import { landscapeDetailTexturesOption, landscapeDrawDistanceOption, textureFilt
 
 export type TierRowKey =
   | 'landscapeTextureDetail' | 'environmentTextureDetail' | 'textureFiltering' | 'landscapeDrawDistance'
-  | 'buildingDetailTextures' | 'landscapeDetailTextures' | 'adaptiveDegrade' | 'adaptiveDegradeBias' | 'degradeDistance';
+  | 'buildingDetailTextures' | 'landscapeDetailTextures' | 'adaptiveDegrade' | 'adaptiveDegradeBias' | 'degradeDistance'
+  | 'farTerrainDetail';
 
 export const TIER_ROW_KEYS: readonly TierRowKey[] = [
   'landscapeTextureDetail', 'environmentTextureDetail', 'textureFiltering', 'landscapeDrawDistance',
   'buildingDetailTextures', 'landscapeDetailTextures', 'adaptiveDegrade', 'adaptiveDegradeBias', 'degradeDistance',
+  'farTerrainDetail',
 ];
 
+/**
+ * `farTerrainDetail`: the far-terrain LOD scheme (terrain/farLod.ts), stored as its index: 0 Retail, 1 Medium, 2 High.
+ * Classic and Low draw retail's bands, Medium and High draw the finer ones. Classic stays retail whatever the row holds
+ * (main.ts applies it through effectiveFarLodScheme), as it does for every Enhanced effect.
+ */
 export const TIER_ROWS: Readonly<Record<GfxPreset, Readonly<Record<TierRowKey, number | boolean>>>> = {
-  classic: { landscapeTextureDetail: 3, environmentTextureDetail: 2, textureFiltering: 0, landscapeDrawDistance: 5, buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: -0.5, degradeDistance: 25 },
-  low: { landscapeTextureDetail: 2, environmentTextureDetail: 1, textureFiltering: 1, landscapeDrawDistance: 8, buildingDetailTextures: true, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: 0, degradeDistance: 50 },
-  medium: { landscapeTextureDetail: 1, environmentTextureDetail: 1, textureFiltering: 3, landscapeDrawDistance: 11, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 0.5, degradeDistance: 75 },
-  high: { landscapeTextureDetail: 0, environmentTextureDetail: 0, textureFiltering: 3, landscapeDrawDistance: 15, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 1, degradeDistance: 100 },
+  classic: { landscapeTextureDetail: 3, environmentTextureDetail: 2, textureFiltering: 0, landscapeDrawDistance: 5, buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: -0.5, degradeDistance: 25, farTerrainDetail: 0 },
+  low: { landscapeTextureDetail: 2, environmentTextureDetail: 1, textureFiltering: 1, landscapeDrawDistance: 8, buildingDetailTextures: true, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: 0, degradeDistance: 50, farTerrainDetail: 0 },
+  medium: { landscapeTextureDetail: 1, environmentTextureDetail: 1, textureFiltering: 3, landscapeDrawDistance: 11, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 0.5, degradeDistance: 75, farTerrainDetail: 1 },
+  high: { landscapeTextureDetail: 0, environmentTextureDetail: 0, textureFiltering: 3, landscapeDrawDistance: 15, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 1, degradeDistance: 100, farTerrainDetail: 2 },
 };
 
 /** The tier's values for the rows the player can currently see. */
