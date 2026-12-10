@@ -48,11 +48,13 @@ export interface DungeonCellFloodDeps {
   active: () => boolean;
   /** The player's own cell (full id or low 16 bits; 0 = unknown): it always draws, even when the camera's flood does not reach it. */
   playerCell: () => number;
-  /** Frames after which a group's cached drawable list is rebuilt even when its direct child count is unchanged; default DEFAULT_REFRESH_FRAMES. */
+  /** Frames after which a group's cached "carries a light" answer is rebuilt even when its direct child count is unchanged; default DEFAULT_REFRESH_FRAMES. */
   refreshFrames?: number;
+  /** Milliseconds clock for the phase-2 cost counters; default performance.now. */
+  now?: () => number;
 }
 
-/** Default for `refreshFrames` (about 2 s at 60 fps): the safety net of the drawable-list cache. Rebuilds are staggered by cell index so they do not land on one frame. */
+/** Default for `refreshFrames` (about 2 s at 60 fps): the safety net of the light-answer cache. Rebuilds are staggered by cell index so they do not land on one frame. */
 export const DEFAULT_REFRESH_FRAMES = 120;
 
 /**
@@ -112,6 +114,11 @@ export class DungeonCellFlood {
   /** Hidden cells that kept their group visible because they carry a light (only their drawables were hidden): the last applied frame, and since the page loaded. */
   litKeptLast = 0;
   litKeptTotal = 0;
+  /** What phase 2 (the fresh subtree walk of the lit hidden cells) cost: the last frame that had lit hidden cells (0 when none), the worst such frame, the sum and the frame count (performance.now, ms). */
+  hideMsLast = 0;
+  hideMsMax = 0;
+  hideMsTotal = 0;
+  hideFrames = 0;
   private readonly parts = new WeakMap<THREE.Object3D, CellParts>();
   /** What `apply` changed, as parallel arrays reused across frames (no per-frame allocation): the object, the value it had, and `count` entries in use (a change always flips the value). */
   private readonly objs: (THREE.Object3D | null)[] = [];
@@ -215,7 +222,13 @@ export class DungeonCellFlood {
    * root is not entered (nothing below it draws).
    */
   hideLitDrawables(): void {
+    if (this.litCount === 0) { this.hideMsLast = 0; return; }
+    const now = this.d.now ?? performance.now.bind(performance);
+    const t0 = now();
     for (let i = 0; i < this.litCount; i++) this.hideUnder(this.litGroups[i]!);
+    const ms = now() - t0;
+    this.hideMsLast = ms; this.hideMsTotal += ms; this.hideFrames++;
+    if (ms > this.hideMsMax) this.hideMsMax = ms;
   }
 
   private hideUnder(o: THREE.Object3D): void {

@@ -225,6 +225,24 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
     expect(collect(r.cells.get(LB | D)!).meshes).toEqual([lamp.mesh]);
   });
 
+  it('phase 2 reports what it cost: hideFrames and hideMs* count only frames with lit hidden cells, hideMsLast is 0 on a frame without any', () => {
+    const cells = cellGroups();
+    stab(cells.get(LB | D)!, 'lamp', true);
+    const ticks: number[] = [];
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, now: () => ticks.shift()! });
+    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsTotal, rule.hideMsMax]).toEqual([0, 0, 0, 0]);
+    ticks.push(10, 12.5);                                    // phase 2 of frame 1 takes 2.5 ms
+    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
+    ticks.push(20, 21);                                      // frame 2: 1 ms
+    rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
+    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsMax, rule.hideMsTotal]).toEqual([2, 1, 2.5, 3.5]);
+    rule.apply(cameraIn('away')); rule.restore(); rule.hideLitDrawables();   // restore emptied the list: no walk, no clock read, last = 0
+    expect([rule.hideFrames, rule.hideMsLast, rule.hideMsTotal]).toEqual([2, 0, 3.5]);
+    const calm = rig();                                      // no lamp cells: nothing to walk, nothing counted (default clock)
+    bothPhases(calm, cameraIn('away')); calm.rule.restore();
+    expect([calm.rule.hideFrames, calm.rule.hideMsLast]).toEqual([0, 0]);
+  });
+
   it('apply alone leaves a lamp cell\'s drawables alone (the LODs run before phase 2); hideLitDrawables hides them; without apply it does nothing', () => {
     const r = rig();
     const lamp = stab(r.cells.get(LB | D)!, 'lamp', true);
