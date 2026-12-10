@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "far-interior-hill-classic",
+  "teleport": "@teleloc 0xA9B50022 [109.41 36.56 31.81] 0.1305 0 0 -0.9914",
+  "heading": 165,
+  "pitch": 30,
+  "cameraDistance": 0,
+  "preset": "classic",
+  "tier": {
+    "landscapeDrawDistance": 5,
+    "degradeDistance": 25,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": -0.5
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "Added for the far-interior A/B (interiors.far): a spot on the slope north-west of Holtburg's hill, 75-90 m from the buildings on its top, at the Classic tier row (qualityTiers.ts TIER_ROWS.classic: draw distance 5, Degrade Distance 25, adaptive degrade with bias -0.5; the degmul pin 1 still drives the adaptive bias). At Classic the level-0 range of a building is 73 m, so every doorway in view here is past it and the rule closes them (15 of 15 gates live, 2026-12-10). The a9b4-census park pose, 130-150 m from the same buildings, loads no doorway gates live (gates 0), which is why this pose exists."
+}

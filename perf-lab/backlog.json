@@ -174,6 +174,21 @@
       "fidelity": "tradeoff",
       "scenarios": ["ml-fight"],
       "status": "shelved"
+    },
+    {
+      "id": "light-cap-8",
+      "statement": "Retail caps the lights an OBJECT takes at 8 (Render::minimize_object_lighting @ 0054d480: dynamic lights first, then static point lights whose falloff + object radius sphere reaches it, nearest the player first) and burns every pooled static light into cell geometry once (D3DPolyRender::SetStaticLightingVertexColors @ 0059cfe0, re-burned only when the static light count changes, called only from DrawEnvCell); dw-web loops all of the fixed 78 point lights (60 static + 10 dynamic + 8 reserve) per lit cell vertex. Upper bound measured 2026-12-10 with lights.total8 (forces the total to 8, a bound for ANY per-object scheme, not a faithful selection): GPU time -1.55 ms at tent-a1a4 (12 of 12 slices lower, paired against the neighbouring base slices; only 15 of the 78 lights real, 62 are zero-intensity fillers), +0.14 ms (nothing) at the drift hub wall (33.7k triangles against the tent's 115k); CPU work neutral at both (tent -0.40 ms, ci95 [-2.68, 1.50], floor 1.61; hub +0.33 ms, ci95 [-1.20, 1.38], floor 1.15). RTX 4080 SUPER, frame time is CPU-bound there, so the GPU gain does not show as frame time; a weaker GPU would show more. Not built: a faithful 8-pick is a per-draw light index list (three.js lights are global and arrive in scene order, not nearest-first) and cell baking needs a rebake rule; the cheapest candidate, skipping the zero-intensity filler iterations in the vertex loop (output identical: fillers and pass pads carry distance 0 and the light term rejects distance <= 0 first, the light count and so the program count unchanged), is built behind gfxDebug fillerSkip (default on); measured live 2026-12-10 at tent-a1a4 (RTX 4060, 62 of 78 lights are fillers): GPU time -0.68 ms median paired over 12 of 12 slices (range 0.40 to 1.69 ms; lights.filler.skip.off puts the loop back, 7.04 -> 7.63 ms), CPU work neutral (0.00 ms, ci95 [-0.375, 0.275], floor 0.076); pixel twin FILL arm 0 px in fillVsOff, allVsOff and the repeat over 40 samples (FILL skipped 69 fillers, positive control observed in 32).",
+      "evidence": [
+        "~/perf-lab/runs/lc2-tent-a1a4/ablate.json lights.total8: gpu median 14.69 -> 13.29 ms, paired slice delta -1.55 ms median (12/12 negative); work -0.40 ms ci95 [-2.68, 1.50] floor 1.61 (neutral); control census total 78 -> 8, programs 137 after the first ablated slice",
+        "~/perf-lab/runs/lc1-drift-hub-wall/ablate.json lights.total8: gpu median 9.14 -> 9.33 ms, work +0.33 ms ci95 [-1.20, 1.38] floor 1.15 (neutral); programs 100 -> 110 at the first ablated slice, 33695 triangles per frame",
+        "tools/lib/ablations.ts lights.total8 (datLightBudget.totalOverride); lights.setup.off on the same runs: tent gpu +0.07 ms, hub gpu -0.02 ms (it keeps the loop)",
+        "~/perf-lab/runs/fs-ablate-tent/ablate.json lights.filler.skip.off: gpu median 7.04 (skip) vs 7.63 ms (off), paired delta +0.68 ms median 12/12 positive; work 0.00 ms ci95 [-0.375, 0.275] floor 0.076 (neutral); control skipped fillers 62 -> 0 in every slice",
+        "~/perf-lab/runs/fs-twin-tent/pixel-twin.json: 40 samples, fillVsOff 0 px, allVsOff 0, repeat 0 in every sample, FILL skipped 69 fillers; every sample untrusted only by the CUT-arm rule (the tent has no cut-out batch parts), exit 3"
+      ],
+      "fidelity": "tradeoff",
+      "scenarios": ["tent-a1a4"],
+      "screen": "lights.total8",
+      "status": "idea"
     }
   ]
 }

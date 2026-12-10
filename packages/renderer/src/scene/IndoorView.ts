@@ -45,6 +45,7 @@ import * as THREE from 'three';
 import { makeGatePortalPoly, type GatePlane, type SurfaceView } from '../world/buildingCells.js';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../world/PortalPunch.js';
 import { AUTO_ALPHA_REF_KEY } from '../models/MaterialFactory.js';
+import { fillerLightDistance } from '../effects/DatLightBudget.js';
 
 /** Which pass a top-level scene child draws in: the landscape backdrop, the viewer's cells, or both (lights). */
 export type IndoorPass = 'outside' | 'inside' | 'both';
@@ -871,7 +872,7 @@ function padLights(scene: THREE.Scene, want: number): THREE.PointLight[] {
   if (!pool) { pool = []; padPools.set(scene, pool); }
   while (pool.length < want) {
     // Zero intensity adds exactly 0 to every lit sum (DatLightBudget's fillers rely on the same).
-    const pad = new THREE.PointLight(0x000000, 0, 1, 1);
+    const pad = new THREE.PointLight(0x000000, 0, fillerLightDistance(), 1);
     pad.name = 'indoor-view-pad';
     // datLight + datLightFiller: DatLightBudget neither pools it nor counts it as an external light.
     pad.userData.datLight = true;
@@ -1004,7 +1005,8 @@ export function renderIndoorView(
   for (let g = 0; g < groups.length; g++) padsWanted = Math.max(padsWanted, total - lightsIn[g]);
   // New pads append after the snapshot (index >= n), hidden; showPads alone drives them.
   const pads = padLights(scene, padsWanted);
-  const showPads = (count: number) => { for (let i = 0; i < pads.length; i++) pads[i].visible = i < count; };
+  const padDistance = fillerLightDistance();
+  const showPads = (count: number) => { for (let i = 0; i < pads.length; i++) { pads[i].visible = i < count; if (pads[i].distance !== padDistance) pads[i].distance = padDistance; } };
   const autoClear = renderer.autoClear;
   const background = scene.background;
   const info = renderer.info;
