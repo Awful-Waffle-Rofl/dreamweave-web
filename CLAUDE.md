@@ -272,6 +272,8 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
      through the page's renderer, with the canvas size and DPR), logs `[perf-ablate] renderer ANGLE (...) (hardware), canvas WxH,
      dpr N` right after login, records it as `renderer` in `ablate.json` and prints it in the summary; a software rasteriser
      (SwiftShader, llvmpipe, Microsoft Basic Render Driver) is refused with exit 3 before the teleport.
+     gfx-ab refuses to start (exit 2, before any browser or account) without `--attach` or `AC_ATTACH`, because a self-launched
+     browser renders in software on an in-memory profile; `--own-browser` overrides that on purpose.
      The first run on a fresh profile imports the game files first (about 23 s).
      Point `AC_DW_FILES_DIR` at a Windows copy of the game files and set `AC_DW_FILES_DIR_BROWSER` to the same folder
      in Windows spelling (`C:\...`). A WSL folder such as `~/ace-dats` reaches the attached Edge as a

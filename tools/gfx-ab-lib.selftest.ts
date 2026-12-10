@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
+import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, exitAfterClosingOwnPages, openOwnAttachedPage, redactSecrets, sessionArgs, reapOrphanPages, startOwnerHeartbeat, chooseReusablePage, clearOwnerTag, REAP_BUDGET_MS, REAP_RECHECK_MS, REAP_PEEK_MS, OWNER_HEARTBEAT_MS, warnIfOtherLivePages, toolNameOf, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { FARSHADING_MIN_PCT, HORIZON_PROBE_MIN_PCT, MEDIUM_VS_LOW_MIN_PCT } from './lib/gfx-ab-expect/far.ts';
 import { WATER_ROWS, WATER_TABLE } from './lib/gfx-ab-expect/water.ts';
@@ -14,7 +14,7 @@ import type { GfxCapture, GfxExpectTable } from './lib/gfx-ab-expect/types.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, CAPTURE_ONE_JS, COST_DELTAS, COST_HARNESS_DEBUG, DEBUG_DEFAULTS, HARNESS_DEBUG, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, END_OF_RUN_JS, WARM_RESET_JS, applyTextureTierJs, textureTierSettledJs, pinSceneTier, tierRows, SCENES, MIRROR_INFO_JS, MIRROR_KEY_EXEMPT, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, warmPendingJs, WATER_MIRROR_LEVER_SWITCHES, captureTasks, costDeltaRows, mirrorKey, warmOrder, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, requireAttachEndpoint, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   newSceneReport, renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -504,6 +504,20 @@ eq('label default has no colon or dot', /^gfx-ab-[0-9TZ-]+$/.test(d.label), true
 const o = parseArgs(['--presets', 'high,low', '--frames', '90', '--throttle', '4', '--scale', '0.5', '--expect-identical', '--viewport', '800x600', '--scenes', 'dungeon', '--attach', '--no-gpu']);
 eq('parsed flags', [o.presets, o.frames, o.throttle, o.scale, o.expect, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 90, 4, 0.5, 'identical', { width: 800, height: 600 }, ['dungeon'], false]);
 throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
+// --- requireAttachEndpoint (gfx-ab refuses a self-launched software browser) ---
+{
+  const noAttach = (argv: string[], env: NodeJS.ProcessEnv = {}) => requireAttachEndpoint(parseArgs(argv), sessionArgs(argv, env).attach);
+  throws('no attach, no AC_ATTACH: refused', () => noAttach([]), UsageError);
+  try { noAttach([]); } catch (e) { eq('refusal names --attach, AC_ATTACH, the runbook and software rendering', ['--attach http://127.0.0.1:<port>', 'AC_ATTACH', 'Live gfx-ab against a local stack', 'SOFTWARE', '--own-browser'].every((t) => (e as Error).message.includes(t)), true); }
+  throws('--skip-ab alone does not exempt it (still needs a browser)', () => noAttach(['--skip-ab']), UsageError);
+  throws('--skip-cost alone does not exempt it', () => noAttach(['--skip-cost']), UsageError);
+  eq('--attach endpoint: allowed', (() => { noAttach(['--attach', 'http://127.0.0.1:9345']); return 'ok'; })(), 'ok');
+  eq('bare --attach (default endpoint): allowed', (() => { noAttach(['--attach']); return 'ok'; })(), 'ok');
+  eq('AC_ATTACH env: allowed', (() => { noAttach([], { AC_ATTACH: 'http://127.0.0.1:9345' }); return 'ok'; })(), 'ok');
+  eq('--own-browser: allowed', (() => { noAttach(['--own-browser']); return 'ok'; })(), 'ok');
+  eq('--own-browser parses; default off', [parseArgs(['--own-browser']).ownBrowser, parseArgs([]).ownBrowser], [true, false]);
+  eq('--help never reaches the check (main returns first); parses without attach', parseArgs(['--help']).help, true);
+}
 throws('unknown preset', () => parseArgs(['--presets', 'ultra']), UsageError);
 throws('flag without value', () => parseArgs(['--frames']), UsageError);
 throws('non-integer frames', () => parseArgs(['--frames', '12.5']), UsageError);
