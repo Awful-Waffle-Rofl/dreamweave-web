@@ -10249,13 +10249,13 @@ async function main() {
     tracker: buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()),
     pins: pinsSession ? pinsPanelBuild() : { rows: [], enabled: false },
   });
-  // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled, untracked or another realm). DreamWeave only.
+  // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled or untracked; an other-realm target is only its current route leg while Directions are on). DreamWeave only.
   // The watch reads the saved hide choice only while a tracker exists (so never before the character's scope is set), and its version moves only on a pin change.
   const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections });
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
-    // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; the server only routes within the player's realm).
+    // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; a route may cross realms, so a step can be in another realm than the player).
     navMapPinsNow = isDreamWeave() && navSession
       ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null, !isQuestRoute(navSession.store.state))
       : [];

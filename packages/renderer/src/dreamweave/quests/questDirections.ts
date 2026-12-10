@@ -200,19 +200,24 @@ export class QuestDirections {
   }
 
   /**
-   * The quest pin the world, radar, map and direction marker should show: `base` (the step's pin, or null when hidden, disabled or in another
-   * realm), or while Directions are on and a route is held the current leg's waypoint. A leg with no waypoint (a recall) keeps the step
-   * target; an unreachable or absent base is never replaced. The result is the SAME object while the leg does not change.
+   * The quest pin the world, radar, map and direction marker should show: `base` (the step's pin, or null when hidden or disabled; a base
+   * flagged otherRealm counts as null unless a route leg replaces it), or while Directions are on and a route is held the current leg's
+   * waypoint. A leg with no waypoint (a recall) keeps the step target; an absent base, or an unreachable one that is not in another realm, is never replaced. The result is the
+   * SAME object while the leg does not change.
    */
   pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null {
     this.sync(questId, stepIndex);
-    if (!this.req || !base || base.mode === 'unreachable') return base;
+    if (!base) return base;
+    // A target in another realm has no pin of its own (the server sends it as mode 'unreachable' + otherRealm); only a route leg can show it.
+    const shown = base.otherRealm ? null : base;
+    // Any other unreachable pin (no route, "use a portal gem or recall") is never replaced.
+    if (!this.req || (base.mode === 'unreachable' && !base.otherRealm)) return shown;
     const nav = this.deps.nav();
     // The server re-plans with a Pending (a teleport off the route): keep the gold pin on the last known leg until the new route lands.
     if (nav.kind === 'pending' && nav.indicator === QUEST_NAV_INDICATOR && this.lastPin) return this.lastPin;
-    if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return base;
+    if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return shown;
     const w = nextWaypoint(nav);
-    if (!w) { this.lastPin = null; return base; }
+    if (!w) { this.lastPin = null; return shown; }
     const next = legPin(w);
     if (this.lastPin && samePin(this.lastPin, next)) return this.lastPin;
     this.lastPin = next;

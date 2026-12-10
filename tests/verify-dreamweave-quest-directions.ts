@@ -583,6 +583,76 @@ describe('QuestPinWatch with directions', () => {
   });
 });
 
+describe('QuestDirections: the quest target is in another realm', () => {
+  // The server's shape for a target in another realm (QuestPinResolver: Unreachable + OtherRealm).
+  const OTHER: TrackerPin = { ...BASE, mode: 'unreachable', otherRealm: true, label: 'In another realm', realmId: 1 };
+  it('a pin in another realm with Directions on and a live route shows the current leg, advancing leg by leg', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(OTHER, 'Q', 1)!.label).toBe('Take Portal to Holtburg');
+    setNav(route(0, 2));
+    const p = d.pinFor(OTHER, 'Q', 1)!;
+    expect(p.label).toBe('Walk to Pin 2');
+    expect(p.otherRealm).toBe(false);
+  });
+  it('the route clearing ends it: the pin is null again', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull();
+    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
+    expect(d.pinFor(OTHER, 'Q', 1)).toBeNull();
+  });
+  it('a plain unreachable pin (not other-realm) is still never replaced by a leg', () => {
+    const { d, setNav } = rig();
+    const U: TrackerPin = { ...BASE, mode: 'unreachable', label: 'Use a portal gem or recall' };
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(U, 'Q', 1)).toBe(U);
+  });
+  it('a hidden pin does not return a retained leg while the route re-plans (Pending)', () => {
+    const { d, setNav } = rig();
+    d.toggle('Q', 1);
+    setNav(route(0, 1));
+    expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull(); // lastPin is now retained
+    setNav({ kind: 'pending', indicator: 0 });
+    expect(d.pinFor(OTHER, 'Q', 1)).not.toBeNull(); // shown: Pending keeps the leg
+    expect(d.pinFor(null, 'Q', 1)).toBeNull(); // hidden or disabled: base is null, no leg
+  });
+  it('Directions off, no route yet or a changed step: null, as before', () => {
+    const off = rig();
+    off.setNav(route(2, 1)); // not ours, Directions never asked for
+    expect(off.d.pinFor(OTHER, 'Q', 1)).toBeNull();
+    const wait = rig();
+    wait.d.toggle('Q', 1);
+    expect(wait.d.pinFor(OTHER, 'Q', 1)).toBeNull(); // asked, no route yet
+    const moved = rig();
+    moved.d.toggle('Q', 1);
+    moved.setNav(route(0, 1));
+    expect(moved.d.pinFor(OTHER, 'Q', 2)).toBeNull(); // the step moved on
+  });
+  it('through the watch: the leg shows, then null with Directions off; hidden or disabled never shows a leg', () => {
+    const tr = tstate({}, [step({ state: 'current' })], OTHER);
+    const r = rig();
+    const watch = new QuestPinWatch({ isDreamWeave: () => true, store: { tracker: tr, disabled: false }, panel: { pinHidden: false }, directions: r.d });
+    expect(watch.get()).toBeNull();
+    r.d.toggle('Mite_Maze', 0);
+    r.setNav(route(0, 1));
+    expect(watch.get()!.label).toBe('Take Portal to Holtburg');
+    r.d.toggle('Mite_Maze', 0);
+    expect(watch.get()).toBeNull();
+    const h = rig();
+    const hw = new QuestPinWatch({ isDreamWeave: () => true, store: { tracker: tr, disabled: false }, panel: { pinHidden: true }, directions: h.d });
+    h.d.toggle('Mite_Maze', 0); h.setNav(route(0, 1));
+    expect(hw.get()).toBeNull();
+    const dis = rig();
+    const dw = new QuestPinWatch({ isDreamWeave: () => true, store: { tracker: tr, disabled: true }, panel: { pinHidden: false }, directions: dis.d });
+    dis.d.toggle('Mite_Maze', 0); dis.setNav(route(0, 1));
+    expect(dw.get()).toBeNull();
+  });
+});
+
 describe('the gray Nav-to marker is not fed a quest route', () => {
   it('grayWaypoint: null for indicator 0, the waypoint for 1-5 and for a missing indicator', () => {
     expect(QUEST_NAV_INDICATOR).toBe(0);
