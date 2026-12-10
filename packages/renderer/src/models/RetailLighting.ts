@@ -70,7 +70,7 @@ import {
 } from './TextureSamplerPrefs.js';
 import {
   detailTexturing, markDetail, patchDetailFragment, patchDetailVertex, RETAIL_OUTGOING_LINE,
-  DETAIL_MAP_UNIFORM, DETAIL_TILING_UNIFORM, DETAIL_ON_UNIFORM, DETAIL_CACHE_KEY, type DetailKind,
+  DETAIL_MAP_UNIFORM, DETAIL_TILING_UNIFORM, DETAIL_ON_UNIFORM, DETAIL_CACHE_KEY, detailKindOf, type DetailKind,
   patchLandscapeDetailFragment, patchLandscapeDetailVertex, LAND_DETAIL_CACHE_KEY,
   LAND_DETAIL_MAP_UNIFORM, LAND_DETAIL_ON_UNIFORM, LAND_DETAIL_SCALE_UNIFORM, LAND_DETAIL_ORIGIN_UNIFORM,
   LAND_DETAIL_FADE_UNIFORM,
@@ -817,7 +817,12 @@ export function patchLambertFragment(fragmentShader: string, kind: RetailLightin
  * cache key exactly as without the hook. Setting or clearing it suffixes every retail material's
  * cache key with `cacheKey` and marks each one for a program lookup, so the two never share a program.
  */
-export type RetailShaderExtension = (shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind) => void;
+export type RetailShaderExtension = (shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind, flags?: RetailMaterialFlags) => void;
+/**
+ * What a material tells the extension beyond its kind. `cellDelayed`: a delayed-list (transparent or clip-map) material drawn inside a cell (cellObjectVariantOf). It keeps the
+ * `object` kind's light set (sun and ambient, no pool lights) but no step marked `skipsCellDelayed` (the sun-shadow receiver) is compiled into it.
+ */
+export interface RetailMaterialFlags { readonly cellDelayed?: boolean }
 let retailShaderExtension: RetailShaderExtension | null = null;
 let retailShaderExtensionKey = '';
 /**
@@ -866,10 +871,12 @@ export function setRetailShaderExtension(fn: RetailShaderExtension | null, cache
   }
 }
 
+const CELL_DELAYED_FLAGS: RetailMaterialFlags = Object.freeze({ cellDelayed: true });
+
 export function applyRetailLighting<T extends THREE.Material>(
   material: T, kind: RetailLightingKind, detail?: DetailKind,
   // DreamWeave horizon ring: `landscapeDetail: false` leaves the webac#23 landscape pass out of a far-only landscape material.
-  opts?: { landscapeDetail?: boolean },
+  opts?: { landscapeDetail?: boolean; cellDelayed?: boolean },
 ): T {
   // PERF (2026-09-30): three draws a transparent DoubleSide material in two
   // passes (back faces, then front), setting needsUpdate before each, which
@@ -891,6 +898,7 @@ export function applyRetailLighting<T extends THREE.Material>(
     ? detailTexturing.landscapeUniformsFor() : null;
   const skyDiffuse = kind === 'sky' ? skyDiffuseUniform(material) : null;
   const partSphere = kind === 'cellobject' ? installPartSphere(material) : null;
+  const cellDelayed = opts?.cellDelayed === true;
   // The era's point-light rule (set at boot, before the first material) is fixed per material.
   const points = pointLightRule.value;
   material.onBeforeCompile = (shader) => {
@@ -916,12 +924,13 @@ export function applyRetailLighting<T extends THREE.Material>(
       shader.vertexShader = patchLandscapeDetailVertex(shader.vertexShader);
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
-    retailShaderExtension?.(shader, kind);
+    retailShaderExtension?.(shader, kind, cellDelayed ? CELL_DELAYED_FLAGS : undefined);
     if (extensionTracking) carryCompiledUniforms(material, shader.uniforms);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
     + (detail ? `|${DETAIL_CACHE_KEY}:${detail}` : '')
-    + (landDetail ? `|${LAND_DETAIL_CACHE_KEY}` : '');
+    + (landDetail ? `|${LAND_DETAIL_CACHE_KEY}` : '')
+    + (cellDelayed ? '|celldelayed' : '');
   material.customProgramCacheKey = () => cacheKey + retailShaderExtensionKey;
   material.needsUpdate = true;
   patched.set(material, kind);
@@ -1073,7 +1082,7 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
   if (Array.isArray(material)) return material.map(m => cellObjectVariantOf(m, geometry)) as T;
   const mat = material as THREE.Material;
   if (!(mat instanceof THREE.MeshLambertMaterial)) return material;
-  if (drawsFromDelayedList(mat)) return material;
+  if (drawsFromDelayedList(mat)) return cellDelayedVariantOf(mat);
   const kind = patched.get(mat);
   if (kind !== undefined && isCellLightingKind(kind)) return material;
   const sphere = geometry?.userData?.[DRAWING_SPHERE_KEY] as readonly number[] | undefined;
@@ -1091,6 +1100,35 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
     cellObjectBases.set(variant, mat);
   }
   return variant as T;
+}
+
+/** base delayed-list material -> its in-cell variant (`object` kind, no sun-shadow receiver). */
+const cellDelayedVariants = new WeakMap<THREE.Material, THREE.Material>();
+/** The in-cell variants themselves (isCellDelayedVariant). */
+const cellDelayedMade = new WeakSet<THREE.Material>();
+
+/** True for a material cellObjectVariantOf made for a delayed-list batch inside a cell. */
+export function isCellDelayedVariant(material: THREE.Material): boolean {
+  return cellDelayedMade.has(material);
+}
+
+/**
+ * The in-cell variant of a delayed-list Lambert material. Retail draws these after DrawCells restored the sun (drawsFromDelayedList), so they keep the `object` kind's light set
+ * (sun and ambient, no pool lights). The variant is the same program but for the sun-shadow receiver: a clone patched with `cellDelayed`, which compiles out every step marked
+ * `skipsCellDelayed`. Sun shadows are a DreamWeave extra (retail has no shadow maps) and a cell's shadow is the outdoor casters' (the building shell, a tree), so an object inside a cell
+ * never takes one: it is unshadowed sun in every frame, whether the sun pass runs or is skipped (perf/indoor-shadow-skip, dreamweave/gfx/shadows/indoorSkip.ts). A material not patched
+ * as `object` (unlit, already a cell kind, landscape) comes back unchanged.
+ */
+function cellDelayedVariantOf(mat: THREE.MeshLambertMaterial): THREE.Material {
+  if (patched.get(mat) !== 'object') return mat;
+  let variant = cellDelayedVariants.get(mat);
+  if (!variant) {
+    variant = applyRetailLighting(mat.clone(), 'object', detailKindOf(mat) ?? undefined, { cellDelayed: true });
+    cellDelayedVariants.set(mat, variant);
+    cellDelayedMade.add(variant);
+    cellObjectBases.set(variant, mat);
+  }
+  return variant;
 }
 
 /** userData key on a material: its batch is in retail's clip list (MaterialFactory tags it, prepareSurfaceMesh orders it). */

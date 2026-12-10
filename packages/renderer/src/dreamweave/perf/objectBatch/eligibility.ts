@@ -14,7 +14,7 @@
  */
 import * as THREE from 'three';
 import {
-  CLIP_LIST_KEY, CULL_NONE_DEFINE, SCRIPT_MATERIAL_KEY, SURFACE_LUMINOSITY_KEY, drawsFromDelayedList, retailLightingKindOf,
+  CLIP_LIST_KEY, CULL_NONE_DEFINE, SCRIPT_MATERIAL_KEY, SURFACE_LUMINOSITY_KEY, drawsFromDelayedList, isCellDelayedVariant, retailLightingKindOf,
 } from '../../../models/RetailLighting.js';
 import { CLIP_LIST_RENDER_ORDER } from '../../../models/MaterialFactory.js';
 import { maxLayersFor } from './textureArrayGroup.js';
@@ -235,6 +235,8 @@ function computeMaterialClassVerdict(m: THREE.Material): MaterialClassVerdict {
   const kind: MaterialClassKind = clip ? 'clip' : 'plain';
   if (!mm.isMeshLambertMaterial) return M_REFUSED('material-type', kind);
   if (!isSharedMaterial(m)) return M_REFUSED('unshared-material', kind);
+  // A delayed-list material inside a cell (cellObjectVariantOf's no-sun-shadow variant) keeps the `object` kind but must not be re-batched into a program that carries the sun-shadow receiver.
+  if (isCellDelayedVariant(m)) return M_REFUSED('cell-lighting', kind);
   if (retailLightingKindOf(m) !== 'object') return M_REFUSED(retailLightingKindOf(m) === 'cellobject' ? 'cell-lighting' : 'lighting-kind', kind);
   if (m.userData?.[SCRIPT_MATERIAL_KEY]) return M_REFUSED('script-material', kind);
   if (!m.depthWrite || !m.depthTest || !m.colorWrite || !m.visible) return M_REFUSED('depth-state', kind);

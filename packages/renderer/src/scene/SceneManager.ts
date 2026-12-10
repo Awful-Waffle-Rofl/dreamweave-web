@@ -367,6 +367,9 @@ export class SceneManager {
    */
   indoorView: IndoorViewContext | null = null;
 
+  /** Counts drawn frames (render() past its hidden check): the key under which the indoor view's backdrop test is shared between the sun-shadow gate and renderIndoorView (backdropVisibleMemo). */
+  renderSerial = 0;
+
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
@@ -376,7 +379,7 @@ export class SceneManager {
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   private readonly drawWorld = (): void => {
-    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView);
+    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial);
     else this.renderer?.render(this.scene, this.camera);
   };
 
@@ -393,6 +396,7 @@ export class SceneManager {
       this.skipDraw();
       return;
     }
+    this.renderSerial++;
     // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
     if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);

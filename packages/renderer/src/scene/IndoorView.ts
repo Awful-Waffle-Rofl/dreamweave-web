@@ -50,6 +50,11 @@ import { AUTO_ALPHA_REF_KEY } from '../models/MaterialFactory.js';
 export type IndoorPass = 'outside' | 'inside' | 'both';
 
 export interface IndoorViewContext {
+  /**
+   * perf/indoor-shadow-skip: this frame's backdropVisible answer, kept so the sun-shadow gate (which asks before the world draw) and renderIndoorView (which asks again) pay for
+   * one test between them. Written and read only by `backdropVisibleMemo`; absent until a caller with a frame serial asks.
+   */
+  backdropMemo?: BackdropMemo;
   /** The viewer's cell's landblock (full cell id >>> 16). */
   blockKey: number;
   /** The viewer's cell index and its VisibleCells (low 16 bits, all >= 0x100). */
@@ -492,6 +497,28 @@ export function backdropVisible(camera: THREE.Camera, ctx: IndoorViewContext): b
   return outsideViewVisible(ctx.outsidePortals, camera) || !nearPlaneInsideCell(camera, ctx);
 }
 
+/** One frame's backdropVisible answer and the camera pose it was computed for (backdropVisibleMemo). */
+export interface BackdropMemo { serial: number; value: boolean; readonly matrix: number[] }
+
+/**
+ * `backdropVisible`, asked at most once per render() call. `serial` is the scene manager's render counter: two asks with the same serial and the same camera pose (matrixWorld, compared
+ * element by element) share one answer; a new frame, or a camera that moved between the asks, recomputes. The inputs the test reads besides the camera (the outside portals, the viewer's
+ * cell) are set before render() starts and do not change inside it. The sun-shadow gate asks first (before the world draw), renderIndoorView second.
+ */
+export function backdropVisibleMemo(camera: THREE.Camera, ctx: IndoorViewContext, serial: number): boolean {
+  const e = camera.matrixWorld.elements;
+  const m = ctx.backdropMemo;
+  if (m !== undefined && m.serial === serial) {
+    let same = true;
+    for (let i = 0; i < 16; i++) if (m.matrix[i] !== e[i]) { same = false; break; }
+    if (same) return m.value;
+  }
+  const value = backdropVisible(camera, ctx);
+  if (m === undefined) ctx.backdropMemo = { serial, value, matrix: Array.from(e) };
+  else { m.serial = serial; m.value = value; for (let i = 0; i < 16; i++) m.matrix[i] = e[i]; }
+  return value;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // The backdrop's openings (DreamWeave perf, backdropClip)
 
@@ -906,6 +933,8 @@ function countPointLights(obj: THREE.Object3D, layers: THREE.Layers): number {
  */
 export function renderIndoorView(
   renderer: IndoorViewRenderer, scene: THREE.Scene, camera: THREE.Camera, viewCtx: IndoorViewContext,
+  /** The scene manager's render counter: lets the backdrop test reuse the answer the sun-shadow gate already computed this frame (backdropVisibleMemo). Absent: always computed here. */
+  frameSerial?: number,
 ): void {
   // One world-matrix update for the frame (three's render() would run it per pass); the flood reads the camera's.
   const matrixAuto = scene.matrixWorldAutoUpdate;
@@ -969,7 +998,7 @@ export function renderIndoorView(
   for (let g = 0; g < groups.length; g++) insideLights += lightsIn[g];
   // Every pass shows pads for what it hides, so each sees the ordinary frame's point-light count.
   const total = insideLights + outsideLights;
-  const backdrop = backdropVisible(camera, ctx);
+  const backdrop = frameSerial === undefined ? backdropVisible(camera, ctx) : backdropVisibleMemo(camera, ctx, frameSerial);
   let padsWanted = 0;
   if (backdrop) padsWanted = insideLights;
   for (let g = 0; g < groups.length; g++) padsWanted = Math.max(padsWanted, total - lightsIn[g]);

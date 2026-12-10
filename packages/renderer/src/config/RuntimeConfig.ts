@@ -114,6 +114,11 @@ export interface RuntimeConfig {
    */
   backdropClip?: false;
   /**
+   * DreamWeave fork: the indoor sun-shadow skip's deployment kill switch (dreamweave/gfx/shadows/indoorSkip.ts, handed over by setEdition). The skip is on by default; config.json
+   * `"shadowIndoorSkip": false` turns it off for every player (the same as `?shadowindoorskip=0`, and not overridable by `?shadowindoorskip=1`). Present only when false.
+   */
+  shadowIndoorSkip?: false;
+  /**
    * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
    * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
    * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
@@ -233,6 +238,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (dreamweave && (file as Record<string, unknown>).terrainCull === false) cfg.terrainCull = false;
     if (dreamweave && (file as Record<string, unknown>).doorwayPlanes === false) cfg.doorwayPlanes = false;
     if (dreamweave && (file as Record<string, unknown>).backdropClip === false) cfg.backdropClip = false;
+    if (dreamweave && (file as Record<string, unknown>).shadowIndoorSkip === false) cfg.shadowIndoorSkip = false;
     const setUrl = (file as Record<string, unknown>).chargenSetUrl;
     if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
     const mapUrl = (file as Record<string, unknown>).worldMapUrl;

@@ -8,6 +8,8 @@ import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import type { FogExtension } from '../../effects/SkyboxRenderer.js';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
+import type { IndoorViewContext } from '../../scene/IndoorView.js';
+import { indoorBackdropOf } from './shadows/indoorSkip.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -193,8 +195,6 @@ export interface GfxWorldEnvSources {
   equipment: () => { getAll(): ReadonlyArray<{ id: number; uiEffects?: number }> } | null | undefined;
   /** SceneManager (its indoorView field). Absent: never indoors. */
   indoorView?: () => unknown;
-  /** Whether this frame's indoor view draws the landscape backdrop (backdropVisible), or null with no indoor view. Absent: never indoors. */
-  indoorBackdrop?: () => boolean | null;
   /** TerrainManager. Absent: no blocks. */
   terrain?: () => {
     getLoadedMeshes(): ReadonlyMap<number, GfxTerrainBlock>; getLoadRadius(): number;
@@ -206,7 +206,9 @@ export interface GfxWorldEnvSources {
   reflectables?: () => GfxReflectables;
   /** The scene manager's camera, fog and map-view state (structural: env.ts never imports SceneManager). */
   sceneManager?: { readonly camera: THREE.PerspectiveCamera | null | undefined; readonly scene: { readonly fog: unknown; readonly background?: unknown };
-    readonly isFogSystemDisabled: boolean };
+    readonly isFogSystemDisabled: boolean;
+    /** The indoor view and the render counter: `outdoorSurfacesInView` reads them (shadows/indoorSkip.ts indoorBackdropOf). Absent: never indoors. */
+    readonly indoorView?: IndoorViewContext | null; readonly renderSerial?: number };
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
@@ -255,7 +257,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     worldFogActive: () => src.skybox.worldFogActive ?? true,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
     indoorView: () => src.indoorView?.() != null,
-    outdoorSurfacesInView: () => src.indoorBackdrop?.() !== false,
+    outdoorSurfacesInView: () => indoorBackdropOf(src.sceneManager) !== false,
     ambient: () => src.skybox.ambient ?? null,
     skyColors: () => (src.skybox.horizonColor && src.skybox.skyColor
       ? { horizon: src.skybox.horizonColor, zenith: src.skybox.skyColor } : null),

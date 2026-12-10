@@ -73,6 +73,11 @@ export interface RetailShaderStep {
   readonly order: number;
   readonly kinds: readonly GfxStepKind[];
   /**
+   * True: the step is left out of the program of a delayed-list material drawn inside a cell (RetailLighting cellObjectVariantOf, `flags.cellDelayed`), which otherwise shares the `object`
+   * kind's program. The sun-shadow receiver sets it: an object in a cell never takes a sun shadow (retail has none; a cell's shadow is the outdoor casters').
+   */
+  readonly skipsCellDelayed?: boolean;
+  /**
    * 'always' (Wave B): compiled into every Enhanced program, toggled by uniforms only. `{ effect }` (Wave C):
    * compiled only while the chosen preset (plus overrides) has that effect (RetailShaderRegistry.setCompiled).
    */
@@ -317,7 +322,7 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
   let compiledCache: readonly RetailShaderStep[] | null = null;
   const compiled = (): readonly RetailShaderStep[] => (compiledCache ??= steps.filter(isCompiled));
 
-  const extension: RetailShaderExtension = (shader, kind) => {
+  const extension: RetailShaderExtension = (shader, kind, flags) => {
     if (kind === 'sky') return;
     const vs = shader.vertexShader, fs = shader.fragmentShader;
     const missing = missingAnchor(vs, fs);
@@ -328,7 +333,8 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       }
       return;
     }
-    const mine = compiled().filter((s) => s.kinds.includes(kind));
+    const cellDelayed = flags?.cellDelayed === true;
+    const mine = compiled().filter((s) => s.kinds.includes(kind) && !(cellDelayed && s.skipsCellDelayed === true));
     const direct = reg.debugForceDirect || mine.some((s) => s.usesDirect === true);
     shader.uniforms.dwRawLight = scaffold.dwRawLight;
     shader.uniforms.dwCeiling = scaffold.dwCeiling;

@@ -1,7 +1,7 @@
 /**
  * Enhanced Graphics Phase 4: the receiver step `shadows` (gfx-wave-c-plan.md 3.1, "Receiver").
  *
- * - Kinds `landscape` and `object` only: retail sums the sun only there, and the sun never reaches cells.
+ * - Kinds `landscape` and `object` only: retail sums the sun only there, and the sun never reaches cells. A delayed-list object inside a cell keeps the `object` light set but compiles this step out (`skipsCellDelayed`: RetailLighting cellObjectVariantOf), so nothing in a cell ever samples a map.
  * - `compile: { effect: 'shadows' }`: compiled only while the chosen preset has shadows (High), so Low and Medium
  *   programs stay Wave B's. `usesDirect`: the program carries the direct share, and this step only multiplies
  *   `dwShadow` (the scaffold then replaces the sun share with `dwDirL * dwShadow`). It touches nothing else.
@@ -71,6 +71,7 @@ export function createShadowsStep(uniforms: ShadowUniforms, active: (ctx: GfxFra
     id: 'shadows',
     order: STEP_ORDER.shadows,
     kinds: ['landscape', 'object'],
+    skipsCellDelayed: true,
     compile: { effect: 'shadows' },
     usesDirect: true,
     uniforms: uniforms as unknown as RetailShaderStep['uniforms'],

@@ -16,8 +16,8 @@ import { ShadowFrame, type ShadowUniforms } from '../packages/renderer/src/dream
 import { createShadowsStep, receiverShadow, SHADOWS_FRAGMENT_LIGHT, SHADOWS_FRAGMENT_PARS, type ShadowTap } from '../packages/renderer/src/dreamweave/gfx/shadows/receiver.js';
 import { createShadowsPhase, installShadows, installSunAim, SHADOW_CASTER_HOOK } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import { shadowPassGate, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
-import { indoorBackdropSource, indoorShadowSkip, SHADOW_INDOOR_SKIP_DEBUG_SWITCH } from '../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js';
-import type { IndoorViewContext, PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
+import { indoorBackdropOf, indoorShadowSkip, SHADOW_INDOOR_SKIP_DEBUG_SWITCH } from '../packages/renderer/src/dreamweave/gfx/shadows/indoorSkip.js';
+import { backdropVisibleMemo, renderIndoorView, type IndoorViewContext, type PortalPolygon } from '../packages/renderer/src/scene/IndoorView.js';
 import {
   aimSunDirection, addSunAimHook, blendAim, discDirection, findSunDisc, SUN_AIM_DEBUG_SWITCH, SUN_AIM_END_RAMP, SUN_AIM_FLOOR_DEG, SUN_AIM_HOOK_ID, sunAimWeight,
 } from '../packages/renderer/src/dreamweave/gfx/shadows/sunAim.js';
@@ -39,7 +39,9 @@ import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { applyRetailLighting, CULL_NONE_DEFINE, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
+import { applyRetailLighting, cellObjectBaseOf, cellObjectVariantOf, CULL_NONE_DEFINE, isCellDelayedVariant, retailLightingKindOf, setCellLighting, setRetailShaderExtension, type RetailLightingKind } from '../packages/renderer/src/models/RetailLighting.js';
+import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
+import { materialClassVerdict } from '../packages/renderer/src/dreamweave/perf/objectBatch/eligibility.js';
 import { applySurfaceMaterialState, prepareSurfaceMesh, surfaceMaterialState, surfaceMeshHooks, TRANSLUCENT_SURFACE_KEY } from '../packages/renderer/src/models/MaterialFactory.js';
 import { SH_MIN_TRANSLUCENT_CASTER_OPACITY } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
@@ -1469,24 +1471,25 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape draws no su
     const SHOP = 0x7d640105;
     const doorway = (z: number): PortalPolygon => [new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z)];
     const view = (over: Partial<IndoorViewContext> = {}): IndoorViewContext => ({ blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: SHOP, cellAt: () => SHOP, outsidePortals: [doorway(-4)], ...over });
-    const sm = (indoorView: IndoorViewContext | null, camera: THREE.Camera | null): { indoorView: IndoorViewContext | null; camera: THREE.Camera | null } => ({ indoorView, camera });
+    const sm = (indoorView: IndoorViewContext | null, camera: THREE.Camera | null, renderSerial?: number): { indoorView: IndoorViewContext | null; camera: THREE.Camera | null; renderSerial?: number } => ({ indoorView, camera, renderSerial });
     const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
     const sourceEnv = (m: ReturnType<typeof sm>): GfxWorldEnv => ({
       ...env(), ...createGfxWorldEnv({
         skybox: { directionalLight: sun(0.8), isSealedInterior: false }, setupModels: { loadSetupModel: () => null }, serverObjects: () => null, playerRoot: () => null, equipment: () => null,
-        indoorBackdrop: indoorBackdropSource(m),
+        // the one source main.ts hands the env (its scene manager): the backdrop question is read off it, with no separate wiring
+        sceneManager: { camera: m.camera as THREE.PerspectiveCamera | null, scene: { fog: null }, isFogSystemDisabled: false, indoorView: m.indoorView, renderSerial: m.renderSerial },
       }),
     });
 
     it('the source answers backdropVisible on the scene manager\'s own context and camera: a doorway ahead draws it, one behind does not, the near plane leaving the cell does, no portal data always does, no indoor view is null', () => {
       const c = cam();
-      expect(indoorBackdropSource(sm(view(), c))()).toBe(true); // a doorway ahead of the camera
-      expect(indoorBackdropSource(sm(view({ outsidePortals: [doorway(4)] }), c))()).toBe(false); // behind it
+      expect(indoorBackdropOf(sm(view(), c))).toBe(true); // a doorway ahead of the camera
+      expect(indoorBackdropOf(sm(view({ outsidePortals: [doorway(4)] }), c))).toBe(false); // behind it
       let n = 0;
-      expect(indoorBackdropSource(sm(view({ outsidePortals: [doorway(4)], cellAt: () => (n++ === 0 ? SHOP : SHOP + 1) }), c))()).toBe(true); // the near plane cuts the wall
-      expect(indoorBackdropSource(sm(view({ outsidePortals: undefined }), c))()).toBe(true); // no portal data yet
-      expect(indoorBackdropSource(sm(null, c))()).toBeNull();
-      expect(indoorBackdropSource(sm(view(), null))()).toBeNull();
+      expect(indoorBackdropOf(sm(view({ outsidePortals: [doorway(4)], cellAt: () => (n++ === 0 ? SHOP : SHOP + 1) }), c))).toBe(true); // the near plane cuts the wall
+      expect(indoorBackdropOf(sm(view({ outsidePortals: undefined }), c))).toBe(true); // no portal data yet
+      expect(indoorBackdropOf(sm(null, c))).toBeNull();
+      expect(indoorBackdropOf(sm(view(), null))).toBeNull();
     });
 
     it('createGfxWorldEnv.outdoorSurfacesInView is false only for a frame whose indoor view draws no backdrop; NULL_ENV and an env with no source are always true', () => {
@@ -1517,5 +1520,157 @@ describe('perf/indoor-shadow-skip: an indoor frame with no landscape draws no su
       runFrame(phase, r, ctxFor(r, 3, { env: e, scene, camera: c }));
       expect(r.shadowCalls.flatMap((x) => x.lights)).toEqual(['dwShadow.near', 'dwShadow.far']); // back to the doorway: drawn at once
     });
+  });
+});
+
+// ---------------------------------------------------------------- perf/indoor-shadow-skip: the backdrop test runs once a frame
+
+describe('perf/indoor-shadow-skip: backdropVisible is asked once a frame, shared by the sun-shadow gate and renderIndoorView', () => {
+  const SHOP = 0x7d640105;
+  const doorway = (z: number): PortalPolygon => [new THREE.Vector3(-1, -1, z), new THREE.Vector3(1, -1, z), new THREE.Vector3(1, 2, z), new THREE.Vector3(-1, 2, z)];
+  const cam = (): THREE.PerspectiveCamera => { const c = new THREE.PerspectiveCamera(60, 1, 0.1, 1000); c.updateMatrixWorld(); return c; };
+  /** A doorway BEHIND the camera: no portal in view, so the near-plane test runs (ten cell lookups) and the answer is false. */
+  const behind = (counter: { n: number }): IndoorViewContext => ({
+    blockKey: 0x7d64, cells: new Set([0x105]), playerCellId: SHOP, cellAt: () => { counter.n++; return SHOP; }, outsidePortals: [doorway(4)],
+  });
+
+  it('the same render serial and camera pose share one answer; a new serial, or a camera that moved between the asks, recomputes', () => {
+    const k = { n: 0 };
+    const c = cam();
+    const view = behind(k);
+    expect(backdropVisibleMemo(c, view, 1)).toBe(false);
+    const first = k.n;
+    expect(first).toBeGreaterThan(0); // the test really ran (the near-plane lookups are its cost)
+    expect(backdropVisibleMemo(c, view, 1)).toBe(false);
+    expect(k.n).toBe(first); // the second ask is free
+    expect(backdropVisibleMemo(c, view, 2)).toBe(false);
+    expect(k.n).toBe(first * 2); // a new frame recomputes
+    c.position.set(0, 0, 3); c.updateMatrixWorld();
+    expect(backdropVisibleMemo(c, view, 2)).toBe(false);
+    expect(k.n).toBe(first * 3); // the same frame, but the camera moved between the asks: recomputed
+  });
+
+  it('indoorBackdropOf shares through the scene manager\'s render counter, and without one always computes', () => {
+    const k = { n: 0 };
+    const c = cam();
+    const view = behind(k);
+    indoorBackdropOf({ indoorView: view, camera: c, renderSerial: 7 });
+    const one = k.n;
+    indoorBackdropOf({ indoorView: view, camera: c, renderSerial: 7 });
+    expect(k.n).toBe(one);
+    indoorBackdropOf({ indoorView: view, camera: c });
+    indoorBackdropOf({ indoorView: view, camera: c });
+    expect(k.n).toBe(one * 3); // no serial: no sharing
+  });
+
+  it('renderIndoorView takes the answer the gate left for this frame instead of asking again, and recomputes on any other frame', () => {
+    const scene = new THREE.Scene();
+    const terrain = new THREE.Mesh(); // a landscape (outside-pass) child
+    const room = new THREE.Group(); room.name = 'envcell_7d640105';
+    scene.add(terrain, room);
+    const c = cam();
+    const passes = (serial: number | undefined, memoValue: boolean | null): number => {
+      const k = { n: 0 };
+      const view = behind(k); // the REAL answer is false: no backdrop
+      if (memoValue !== null) view.backdropMemo = { serial: 5, value: memoValue, matrix: Array.from(c.matrixWorld.elements) };
+      let renders = 0;
+      renderIndoorView({ autoClear: true, render: () => { renders++; }, clearDepth: () => {} }, scene, c, view, serial);
+      return renders;
+    };
+    expect(passes(5, null)).toBe(1); // no memo, real answer false: the cells only
+    expect(passes(5, true)).toBe(2); // the memo for this frame says the backdrop draws: it is used (a second pass proves the memo was read)
+    expect(passes(6, true)).toBe(1); // another frame's memo is ignored
+    expect(passes(undefined, true)).toBe(1); // a caller with no serial never reads one
+  });
+});
+
+// ---------------------------------------------------------------- perf/indoor-shadow-skip: nothing in a cell takes a sun shadow
+
+describe('perf/indoor-shadow-skip: a delayed-list object inside a cell never receives the sun shadow, in any frame', () => {
+  const highRegistry = (): void => {
+    const reg = createRetailShaderRegistry();
+    reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+    reg.setCompiled(presetEffects('high'));
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+  };
+  const programOf = (m: THREE.Material) => {
+    const shader = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: THREE.ShaderLib.lambert.fragmentShader };
+    (m as THREE.MeshLambertMaterial).onBeforeCompile(shader as never, null as never);
+    return shader;
+  };
+  const receives = (m: THREE.Material): boolean => { const s = programOf(m); return 'dwShOn' in s.uniforms && s.fragmentShader.includes('dwShadow *='); };
+  const transparent = (): THREE.MeshLambertMaterial => { const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.6 }), 'object'); markSharedMaterial(m); return m; };
+  const clipList = (): THREE.MeshLambertMaterial => {
+    const m = applyRetailLighting(new THREE.MeshLambertMaterial({ transparent: true, alphaTest: 0.5, map: new THREE.DataTexture(new Uint8Array(4), 1, 1) }), 'object');
+    m.userData.acClipList = true;
+    m.blending = THREE.CustomBlending; m.blendSrc = THREE.OneFactor; m.blendEquation = THREE.AddEquation;
+    markSharedMaterial(m);
+    return m;
+  };
+
+  it('control: the same materials OUTSIDE a cell (the base) compile the receiver', () => {
+    highRegistry();
+    expect([receives(transparent()), receives(clipList())]).toEqual([true, true]);
+  });
+
+  it('inside a cell the transparent and the clip-list material resolve to a variant that does not compile the receiver; an opaque one is a plain cellobject', () => {
+    highRegistry();
+    for (const base of [transparent(), clipList()]) {
+      const v = cellObjectVariantOf(base) as THREE.MeshLambertMaterial;
+      expect(v).not.toBe(base);
+      expect(isCellDelayedVariant(v)).toBe(true);
+      expect(retailLightingKindOf(v)).toBe('object'); // still the sun and ambient light set: retail draws these after DrawCells restored the sun
+      expect(receives(v)).toBe(false);
+      expect(cellObjectVariantOf(base)).toBe(v); // cached
+      expect(cellObjectBaseOf(v)).toBe(base); // and leaving the cell restores the base
+      expect(v.customProgramCacheKey()).not.toBe(base.customProgramCacheKey());
+    }
+    const opaque = applyRetailLighting(new THREE.MeshLambertMaterial(), 'object');
+    const cv = cellObjectVariantOf(opaque);
+    expect([retailLightingKindOf(cv), isCellDelayedVariant(cv)]).toEqual(['cellobject', false]);
+  });
+
+  it('the variant is the object program with the receiver left out and nothing else changed (same sun term, same ambient, same fog)', () => {
+    highRegistry();
+    const v = programOf(cellObjectVariantOf(transparent()));
+    // The reference: the same base compiled while the shadows preset is not chosen (no receiver step compiled anywhere).
+    const reg = createRetailShaderRegistry();
+    reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+    reg.setCompiled(presetEffects('medium'));
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    const ref = programOf(transparent());
+    expect(v.vertexShader).toBe(ref.vertexShader);
+    expect(v.fragmentShader).toBe(ref.fragmentShader);
+    expect(Object.keys(v.uniforms).sort()).toEqual(Object.keys(ref.uniforms).sort());
+  });
+
+  it('setCellLighting swaps a delayed-list mesh to the no-receiver variant in a cell and back to the receiving base outside', () => {
+    highRegistry();
+    const base = transparent();
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), base);
+    const root = new THREE.Group(); root.add(mesh);
+    setCellLighting(root, true);
+    expect(isCellDelayedVariant(mesh.material as THREE.Material)).toBe(true);
+    expect(receives(mesh.material as THREE.Material)).toBe(false);
+    setCellLighting(root, false);
+    expect(mesh.material).toBe(base);
+    expect(receives(mesh.material as THREE.Material)).toBe(true);
+  });
+
+  it('the object batch never re-batches the in-cell variant into a program that carries the receiver (positive control: the base clip material is admitted)', () => {
+    const base = clipList();
+    expect(materialClassVerdict(base).reason).toBeNull();
+    expect(materialClassVerdict(cellObjectVariantOf(base)).reason).toBe('cell-lighting');
+  });
+
+  it('a step opts out only by its own flag: a step without skipsCellDelayed is still compiled into the variant', () => {
+    const reg = createRetailShaderRegistry();
+    const keep = { id: 'keepme', order: 1, kinds: ['object'] as const, compile: 'always' as const, uniforms: { dwKeepMe: { value: 1 } }, fragmentPars: 'uniform float dwKeepMe;\n' };
+    reg.add(keep as never);
+    reg.add(createShadowsStep(new ShadowFrame().uniforms, () => true));
+    reg.setCompiled(presetEffects('high'));
+    setRetailShaderExtension(reg.extension(), reg.cacheKey());
+    const s = programOf(cellObjectVariantOf(transparent()));
+    expect(['dwKeepMe' in s.uniforms, 'dwShOn' in s.uniforms]).toEqual([true, false]);
   });
 });

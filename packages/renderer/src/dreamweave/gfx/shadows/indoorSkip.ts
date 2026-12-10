@@ -12,19 +12,26 @@
  * line), and the far cascade is flagged to redraw at once, so the first frame back draws BOTH cascades fresh from that frame's camera (no stale map is ever
  * read, so there is no flicker on the way back; a doorway sweeping into view costs one frame with the far cascade drawn off its every-4th cadence).
  *
- * The one residue: a cell-pass object whose material is in retail's delayed clip / alpha list stays on the `object` kind (RetailLighting drawsFromDelayedList:
- * it draws after DrawCells restored the sun), so it is a receiver inside a cell. Its sun term is then lit by the sun with no shadow instead of the shadow of an
- * outdoor caster (the building shell, a tree). That is the only case where the skip can change a pixel (docs in the PR; the pixel A/B pins the tent and the inn).
+ * The one case a map WAS read in such a frame: a cell-pass object whose material is in retail's delayed clip / alpha list stays on the `object` kind (RetailLighting
+ * drawsFromDelayedList: it draws after DrawCells restored the sun), so it was a receiver inside a cell and its sun term flipped between shadowed (a doorway in view, pass on)
+ * and unshadowed (pass skipped) as a doorway entered or left the frame. Those materials now take a cell variant that never carries the `shadows` step (RetailLighting
+ * cellObjectVariantOf, the step's `skipsCellDelayed`), so they are unshadowed sun in every frame and the skip cannot change a pixel. Retail has no shadow maps.
  *
- * The switch is the DreamWeave edition's default ON (`?shadowindoorskip=0` off; `gfxDebug.set('shadowIndoorSkip', false)` for a live A/B). The upstream edition keeps
- * the pass as it was.
+ * The switch is the DreamWeave edition's default ON (`?shadowindoorskip=0` off; `gfxDebug.set('shadowIndoorSkip', false)` for a live A/B; config.json
+ * `"shadowIndoorSkip": false` turns it off for a whole deployment, like the sibling indoor stages). The upstream edition keeps the pass as it was.
  */
 import type * as THREE from 'three';
-import { backdropVisible, type IndoorViewContext } from '../../../scene/IndoorView.js';
+import { backdropVisible, backdropVisibleMemo, type IndoorViewContext } from '../../../scene/IndoorView.js';
+import { shadowIndoorSkipConfigOff } from '../../edition.js';
 import { pagePerfSwitch } from '../../perf/perfSwitch.js';
 
 export const SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT = true;
-export const shadowIndoorSkipOn: () => boolean = pagePerfSwitch('shadowindoorskip', SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT);
+const shadowIndoorSkipPage = pagePerfSwitch('shadowindoorskip', SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT);
+/**
+ * The page switch under the deployment kill switch: config.json `"shadowIndoorSkip": false` (DreamWeave edition only, handed over by setEdition) turns the skip off for every player,
+ * whatever the URL says; `?shadowindoorskip=0` turns it off on every build; `=1` is honoured only where URL overrides are (perfSwitch.ts).
+ */
+export const shadowIndoorSkipOn: () => boolean = () => !shadowIndoorSkipConfigOff() && shadowIndoorSkipPage();
 
 /** The gfxDebug switch name (gfxDebug.set(name, on)); the report is `info().shadows.indoorSkip`. */
 export const SHADOW_INDOOR_SKIP_DEBUG_SWITCH = 'shadowIndoorSkip';
@@ -38,13 +45,16 @@ export function indoorShadowSkip(enabled: boolean, outdoorSurfacesInView: () => 
 }
 
 /**
- * The env's `indoorBackdrop` source (env.ts GfxWorldEnvSources): whether the indoor view the scene manager holds draws the landscape backdrop this frame, by the very test
- * renderIndoorView applies (scene/IndoorView.ts backdropVisible, on the same context and camera), or null with no indoor view. The camera's matrices must be current when it
- * is called (the shadow gate updates them first).
+ * Whether the indoor view the scene manager holds draws the landscape backdrop this frame, by the very test renderIndoorView applies (scene/IndoorView.ts backdropVisible, on the same
+ * context and camera), or null with no indoor view. The env's `outdoorSurfacesInView` reads it off the `sceneManager` source main.ts already hands `createGfxWorldEnv`, so there is no
+ * separate wiring line to lose. With the scene manager's render counter the answer is shared with renderIndoorView's own ask (backdropVisibleMemo), so the test runs once a frame. The
+ * camera's matrices must be current when it is called (the shadow gate updates them first).
  */
-export function indoorBackdropSource(sm: { readonly indoorView: IndoorViewContext | null; readonly camera: THREE.Camera | null | undefined }): () => boolean | null {
-  return () => {
-    const view = sm.indoorView, cam = sm.camera;
-    return view && cam ? backdropVisible(cam, view) : null;
-  };
+export function indoorBackdropOf(
+  sm: { readonly indoorView?: IndoorViewContext | null; readonly camera?: THREE.Camera | null; readonly renderSerial?: number } | null | undefined,
+): boolean | null {
+  if (!sm) return null;
+  const view = sm.indoorView, cam = sm.camera;
+  if (!view || !cam) return null;
+  return sm.renderSerial === undefined ? backdropVisible(cam, view) : backdropVisibleMemo(cam, view, sm.renderSerial);
 }
