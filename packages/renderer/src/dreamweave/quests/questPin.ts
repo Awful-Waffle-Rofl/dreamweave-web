@@ -24,10 +24,17 @@ export function parsePinHidden(raw: string | null | undefined): boolean {
  * the player hid the pin, or the pin's position is in another realm.
  */
 export function effectiveQuestPin(state: TrackerState | null, disabled: boolean, hidden: boolean): TrackerPin | null {
+  const p = questPinIncludingOtherRealm(state, disabled, hidden);
+  return p && !p.otherRealm ? p : null;
+}
+
+/**
+ * Like effectiveQuestPin, but a pin in another realm is returned too (flagged otherRealm). Only Directions use it: a route can cross
+ * realms, so while one is live the gold pin follows its current leg even though the step's target is in another realm.
+ */
+export function questPinIncludingOtherRealm(state: TrackerState | null, disabled: boolean, hidden: boolean): TrackerPin | null {
   if (disabled || hidden || !state || !state.quest.hasQuest) return null;
-  const p = state.pin;
-  if (!p || p.otherRealm) return null;
-  return p;
+  return state.pin ?? null;
 }
 
 /** The tracker overlay's pin line: the unreachable text, the pin's label, or null with no pin. Independent of the hide choice. */
@@ -127,7 +134,11 @@ export class QuestPinWatch {
 
   get(): TrackerPin | null {
     const t = this.deps.store.tracker;
-    const base = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    const dw = this.deps.isDreamWeave() && !!t;
+    // With Directions wired the other-realm pin is passed through (flagged), and pinFor returns null for it unless a route leg replaces it.
+    const base = !dw ? null
+      : this.deps.directions ? questPinIncludingOtherRealm(t, this.deps.store.disabled, this.deps.panel.pinHidden)
+      : effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden);
     // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
     const dir = this.deps.directions;
     const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
