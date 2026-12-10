@@ -21,7 +21,8 @@ import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { dropUnrestorable, parseRestoreArgs, restoreSession } from '../tools/perf-crowd-restore.ts';
 import { EXIT_RESTORE_FAILED, parseWithRestoreArgs, restoreArgs, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
-import type { PerfScenario } from '../tools/lib/perf-scenario.ts';
+import { loadScenario, sceneFlagFor, type PerfScenario } from '../tools/lib/perf-scenario.ts';
+import { cmdScene } from '../tools/perf-scenario.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'queue-ready-')); tmps.push(d); return d; };
@@ -354,4 +355,21 @@ describe('perf-with-restore', () => {
     [['--tries', '0', '--', 'x'], /1 to 10/],
     [['--tries', 'two', '--', 'x'], /whole number/],
   ])('parse refuses %j', (argv, why) => { expect(() => parseWithRestoreArgs(argv as string[])).toThrow(why); });
+});
+
+// -- the scene flag a queue job needs ----------------------------------------------------------------------------------------------------------------
+
+describe('scene flags for a scheduler job', () => {
+  // Expected values written from the scenario files' own teleport cells and realms (first four hex digits of the cell, the realm field or 0), not from the function.
+  it.each([
+    ['holtburg-town-view', '--scene 0:0xA8B5'],
+    ['tent-a1a4', '--scene 0:0xA1A4'],
+    ['drift-hub-wall', '--scene 1:0x0007'],
+    ['ml-fight-replay', '--scene 1:0x15B3'],
+    ['ml-density-100-combat-r113', '--scene 113:0x15B3'],
+  ])('%s -> %s', (name, flag) => { expect(sceneFlagFor(loadScenario(name))).toBe(flag); });
+  it('cmdScene joins the distinct flags in first-seen order and refuses an unknown scenario', () => {
+    expect(cmdScene(['holtburg-town-view', 'drift-hub-wall', 'holtburg-town-view'])).toBe('--scene 0:0xA8B5 --scene 1:0x0007');
+    expect(() => cmdScene(['no-such-scenario'])).toThrow();
+  });
 });

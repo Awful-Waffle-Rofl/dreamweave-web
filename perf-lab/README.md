@@ -28,6 +28,52 @@ npx tsx tools/perf-scenario.ts goto <name>            # LIVE, claims the perf ac
 
 The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 32.6E) through `goCoordsToCell` (`packages/shared/src/goarrow/coordinates.ts`), with z from the terrain height there; its notes say how. Its pitch and boom are placeholders until a captured view replaces them.
 
+## Running through the sim queue (any of the live PCs)
+
+The live perf tools run as `sim` jobs, so several people measure at once: the queue picks a free live PC, serves the page, starts a muted Edge and the bridge, and hands the tool an account. The tools attach to that browser through `AC_ATTACH` (`sessionArgs()`); nothing here starts a server or picks a port. Never pass `--machine`, never wrap a tool in `flock`, never set `AC_*` or `SIM_*` yourself. The old local-wrapper path is unchanged: the same tools with no grant behave exactly as before.
+
+Rules that follow from "the queue picks the machine":
+- **Both arms of a comparison run on one machine** (GPUs differ): give every job of the A/B the same `--group <id>`, or run them as one job.
+- **Restore in the same job.** A scenario's prep (`@attackable off`, realm, god) and its crowd ledger live with the account and machine the job got, so `tools/perf-with-restore.ts` runs the restore after the command, whatever the command's exit code was. A restore in a later job restores some other account.
+- Exclusive jobs need the scenario's place: `npx tsx tools/perf-scenario.ts scene <scenario>` prints the `--scene <realm>:0x<LLLL>` flag (several scenarios: one flag each, repeated).
+- Results come home with `--pull <dir>` (a path in the tree the command ran in); point the tool's output there (`--runs-dir`, `--out`). The command runs at the tree's root on the other PC and the working tree is whatever `--source` names: `commit:<sha>` for an exclusive run you will keep editing beside.
+- Outer wrapper: `timeout -k 30 <max-wait + budget + 2m>`. Exit 21 from `sim run` means "never got a machine" (run later), not a failed tool.
+
+```
+SCN=holtburg-town-view; SHA=$(git rev-parse HEAD)
+
+# Ablation rows (exclusive: the machine is yours for the run)
+timeout -k 30 2400 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web \
+  --budget 20m --max-wait 15m --label ablate-$SCN --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --crowd $SCN -- \
+  npx tsx tools/perf-ablate.ts --scenario $SCN --ablate objects.anim,objects.hidden,terrain.hidden --slices 8 --runs-dir runs-out --label ablate-$SCN
+
+# Pixel twin (same shape: the pixel tools write their PNGs and JSON under --runs-dir / --out)
+timeout -k 30 2400 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web \
+  --budget 20m --max-wait 15m --label twin-$SCN --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --crowd $SCN -- \
+  npx tsx tools/perf-pixel-twin.ts --scenario $SCN --runs-dir runs-out --label twin-$SCN
+
+# Indoor pixel shots (probe-indoor-shots: ON vs OFF per heading)
+timeout -k 30 2400 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene drift-hub-wall) --source commit:$SHA --repo dreamweave-web \
+  --budget 20m --max-wait 15m --label shots-hub --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --crowd drift-hub-wall -- \
+  npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)" --out runs-out --label shots-hub
+
+# Restore alone (normally unnecessary: perf-with-restore did it). The ledger of a crowd lives on the machine that spawned it,
+# so this only helps when the queue happens to give you the same machine; a spawned object expires after its 3600 s lifespan anyway.
+timeout -k 30 1500 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web --budget 10m --max-wait 15m --label restore-$SCN -- \
+  npx tsx tools/perf-crowd-restore.ts --crowd $SCN --restore
+```
+
+`perf-with-restore` takes `--crowd <scenario>` once per scenario the command touched (a scenario that changed nothing is skipped, so naming it is always safe), `--home <scenario>` for the retail spot to teleport to afterwards, and `--tries`/`--gap-s` for the restore retries. Its exit code is the command's, except 4: the restore never reached 0 and the character may still be god, unattackable or in a density realm.
+
+Exit codes you will see in the job result: 0 ok; 2 preflight could not run, or an error; 3 a gate refused the run (pin, population, software renderer, a refused row); 4 the restore failed (above); 10 the tool's own preflight skipped (a reading found a problem, retry); 64 bad arguments; 75 the account is held; **78 the account the queue gave the job is not Developer or Admin** (the output starts `queue-account-refused: reason=not-staff account=... machine=... job=...`; it is the account's setup on the game server, not a tool bug, and nothing ran); 21 from `sim run` itself: never got a machine.
+
+What differs on a queue run, so a number is read correctly:
+- The tool's own preflight is replaced by the queue's quiet gate for the checks only the main PC's Windows session can make (console session, `tasklist.exe`, `Get-NetTCPConnection`): on another PC they cannot run, and the run logs `UNAVAILABLE on this host` for each instead of failing. A reading that does run (idle input, bridge sessions on the JOB's own bridge, `ss` ports, acclient.exe when it can be listed) still skips the run.
+- The character comes from the account the queue gave the job, and the tool creates one named from the account when it has none. Crowd scenarios (`population.spawn`) still refuse unless the page's bridge is loopback, as everywhere.
+
 ## Spawned crowds (population.spawn)
 
 A scenario can ask the session to create server objects (NPCs) around its position: `population.spawn` is a list of `{ wcid, count, ring: { radiusM, jitterM?, arcDeg? } }` or `{ wcid, offsets: [{ eastM, northM }] }`, with `population.mode` `live`. A ring puts `count` objects `radiusM` +- `jitterM` from the player, spread over `arcDeg` degrees (default 360) centred on the scenario `heading`; the spots are a pure function of the scenario (an index-and-hash jitter, no random draw, never closer than 2 m to each other). `population.expect.byWcid` counts the spawned objects too. The schema version stays 1 (the field is optional).
