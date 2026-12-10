@@ -4,10 +4,14 @@
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   QUEST_TRACKER_WIRE_VERSION, buildSubscribe, parseQuestTrackerUpdate, subStepPage, type QuestTrackerTracker, type QuestTrackerUpdate,
+  QUEST_TRACKER_UPDATE,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
+import { createMemoryCatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const readGolden = (file: string): Record<string, Uint8Array> => {
@@ -76,6 +80,7 @@ describe('quest tracker wire v6', () => {
   it('a corrupt sub-block keeps the quest, steps and pin and costs only the sub-steps', () => {
     const base = tracker(V6.trackerWithSubs);
     const cases: Array<[string, (b: Uint8Array, at: number) => void]> = [
+      ['parentStep at the header step count', (b, at) => { b[at] = 1; }],
       ['subCount 0', (b, at) => { b[at + 2] = 0; }],
       ['subCount 33', (b, at) => { b[at + 2] = 33; }],
       ['currentSub out of range', (b, at) => { b[at + 1] = 9; }],
@@ -108,5 +113,22 @@ describe('quest tracker wire v6', () => {
     expect(subStepPage(0, 0)).toBe(0x0100);
     // The doc's MarkStep golden carries exactly that page.
     expect(V6.markStepSub[6] | (V6.markStepSub[7] << 8)).toBe(subStepPage(2, 1));
+  });
+
+  it('a v6 session lists through the catalog (op 9/10 path), never the paged log', () => {
+    const sent: Uint8Array[] = [];
+    const store = new QuestTrackerStore(() => 1_000_000);
+    const feed = new QuestTrackerFeed({
+      store, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => 1_000_000, catalogCache: createMemoryCatalogCache(),
+      schedule: () => () => {},
+    });
+    feed.subscribeOnce();
+    feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload: V6.trackerWithSubs } });
+    expect(store.wireVersion).toBe(6);
+    sent.length = 0;
+    const open = vi.spyOn(feed.catalog, 'open').mockResolvedValue(undefined as never);
+    expect(feed.requestList()).toBe(true);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(sent.some((m) => m[8] === 4 || m[8] === 8)).toBe(false); // no OP_LOG / OP_LIST
   });
 });
