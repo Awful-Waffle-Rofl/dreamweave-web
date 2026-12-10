@@ -1912,6 +1912,161 @@ const SHADOW_ROWS: readonly Ablation[] = [
 /** The rows above by name, in catalog order (the live run's `--ablate` list is `shadows.off` plus these). */
 export const SHADOW_ROW_NAMES: readonly string[] = SHADOW_ROWS.map((a) => a.name);
 
+// ---------------------------------------------------------------------------------------------------------------------
+// perf/indoor-waste: what an indoor frame spends on server objects and emitters the viewer cannot see
+//
+// The game draws a dungeon by the viewer's PVS alone (DungeonRenderer.applyPortalVisibility -> ServerObjectManager.updateInteriorVisibility): an object is
+// culled only when its cell is outside the PVS. `__ac.cellVisibility()` (main.ts, probe) answers the retail portal flood from the camera's cell instead
+// (scene/IndoorView.ts floodIndoorView: portals on screen, clipped to the view so far). The "unreached" rows act on what the flood does not reach, which is the
+// set a retail-style cull would drop; they refuse (throw at apply) outside a dungeon or before portal data is loaded. The set is taken at apply and
+// stays for the slice (the camera stands still in these scenarios). They are measurements of a saving, never shipping code.
+// NOTE: once the default-on `unreachedobjects` fix (perf/indoor-unreached-hide) is in the base, the game already hides these objects and emitters for the draw, so
+// `objects.unreached.hidden` and `particles.unreached.hidden` read about 0 on it: they measure a base WITHOUT the fix. To price the fix itself, run the base with
+// `?unreachedobjects=0` (or use that PR's `unreachedobjects` row, which turns it off). The anim and update rows are not covered by the fix and stay meaningful.
+
+/** Page prelude shared by the unreached rows: `flood`, `low`, `objCell`, `inFrustum` and the helpers that list the unreached objects and emitters. */
+const UNREACHED_PRELUDE = `
+    const ac = window.__ac, cam = ac.sceneManager.camera, som = ac.serverObjectManager;
+    const cv = ac.cellVisibility ? ac.cellVisibility() : null;
+    if (!cv || !cv.flood) throw new Error('unreached rows: __ac.cellVisibility() answered no flood (not in a dungeon, or its portal data is not loaded)');
+    const flood = new Set(cv.flood); const low = (c) => (c >>> 0) & 0xffff;
+    const objCell = (o) => low((o.physics && o.physics.inCell ? o.physics.cell : o.objCellId) || 0);
+    cam.updateMatrixWorld();
+    const vp = cam.projectionMatrix.clone().multiply(cam.matrixWorldInverse).elements;
+    const rowOf = (i) => [vp[i], vp[i + 4], vp[i + 8], vp[i + 12]]; const r3 = rowOf(3); const planes = [];
+    for (const i of [0, 1, 2]) { const r = rowOf(i); planes.push(r3.map((v, k) => v + r[k]), r3.map((v, k) => v - r[k])); }
+    const inFrustum = (x, y, z, rad) => { for (const p of planes) { const l = Math.hypot(p[0], p[1], p[2]); if ((p[0] * x + p[1] * y + p[2] * z + p[3]) / l < -rad) return false; } return true; };
+    // Remote server objects standing in an env cell the flood does not reach; with inView, only those whose root sphere (1 m up, 2 m radius) is inside the camera frustum.
+    const unreachedObjects = (inView) => {
+      const out = []; const me = som.localPlayerGuid;
+      for (const o of som.getAllObjects().values()) {
+        if (!o || !o.mesh || o.guid === me || o.wielderId || o.outOfWorld) continue;
+        const c = objCell(o); if (c < 0x100 || flood.has(c)) continue;
+        const p = o.mesh.position; if (inView && !inFrustum(p.x, p.y + 0.9, p.z, 2.0)) continue;
+        out.push(o);
+      }
+      return out;
+    };
+    // Live particle systems whose emitter stands in an env cell the flood does not reach.
+    const unreachedEmitters = () => {
+      const out = []; const dc = ac.dungeonCollision; const lb = cv.camCell >>> 0; const V = cam.position.constructor;
+      for (const ps of ac.spellEffects.activeParticleSystems) {
+        const n = ps.parent; const anchor = n.userData && n.userData.indoorAnchor; const w = (anchor && anchor(new V())) || n.getWorldPosition(new V());
+        const c = low(dc.findCellContaining(w.x, w.z, w.y + 0.5, lb)); if (c < 0x100 || flood.has(c)) continue;
+        out.push(ps);
+      }
+      return out;
+    };`;
+
+/** hideRootsApply's `extra` for an object subset (objects.hidden's applyVisibility replacement, restricted to the guids in rec.guids). */
+const objectsSubsetApply = (listJs: string): string => `{ ${UNREACHED_PRELUDE}
+    rec.guids = new Set((${listJs}).map((o) => o.guid));
+    const som2 = ${SOM};
+    if (som2) for (const ob of som2.getAllObjects().values()) if (ob && ob.mesh && rec.guids.has(ob.guid)) rec.objs.add(ob);
+    if (som2 && !rec.stub) {
+      if (typeof som2.applyVisibility !== 'function') throw new Error('applyVisibility is missing (renamed?), so the game would show the objects again each frame');
+      rec.own = Object.prototype.hasOwnProperty.call(som2, 'applyVisibility'); rec.fn = som2.applyVisibility;
+      rec.stub = function (ob) {
+        if (ob && ob.mesh && rec.guids.has(ob.guid)) {
+          if (!rec.prev.has(ob.mesh)) rec.prev.set(ob.mesh, ob.mesh.visible);
+          rec.objs.add(ob); ob.mesh.visible = false;
+          return;
+        }
+        return rec.fn.apply(this, arguments);
+      };
+      som2.applyVisibility = rec.stub;
+    } }`;
+
+const UNREACHED_OBJECT_MESHES_IN_VIEW_JS = `() => { ${UNREACHED_PRELUDE}
+    return unreachedObjects(true).map((o) => o.mesh); }`;
+const UNREACHED_EMITTER_NODES_JS = `() => { ${UNREACHED_PRELUDE}
+    return unreachedEmitters().map((ps) => ps.parent); }`;
+
+const objectsUnreachedHidden: Ablation = hiddenKind('objects.unreached.hidden',
+    'hides the remote server objects that stand in an env cell the camera\'s portal flood does not reach AND whose root sphere is inside the camera frustum (the objects behind a wall that the game still draws, because their cell is in the PVS); the game\'s per-frame visibility pass is replaced for those objects only, so the row sheds their draw submission, matrix walk and per-object visibility cost; animation still runs; outside-frustum objects are not in the set (the offscreen-objects rule already hides them for the draw); revert has the game re-derive each object\'s visibility',
+    UNREACHED_OBJECT_MESHES_IN_VIEW_JS,
+    { apply: objectsSubsetApply(`unreachedObjects(true)`), revert: OBJECTS_HIDDEN_REVERT });
+
+const UNREACHED_ANIM_NAME = 'objects.unreached.anim.off';
+const UNREACHED_ANIM_STUB = `function () {
+    const rec = window.__perfAbl[${JSON.stringify(UNREACHED_ANIM_NAME)}]; const s = this;
+    const k = { objects: s.objects, animatedObjects: s.animatedObjects, defaultAnims: s.defaultAnims };
+    const keep = (m) => { const out = new Map(); for (const [g, v] of m) if (!rec.skip.has(g)) out.set(g, v); return out; };
+    const t = { objects: keep(k.objects), animatedObjects: keep(k.animatedObjects), defaultAnims: keep(k.defaultAnims) };
+    const had = { objects: new Set(t.objects.keys()), animatedObjects: new Set(t.animatedObjects.keys()), defaultAnims: new Set(t.defaultAnims.keys()) };
+    s.objects = t.objects; s.animatedObjects = t.animatedObjects; s.defaultAnims = t.defaultAnims;
+    try { return rec.fn.apply(s, arguments); }
+    finally {
+      s.objects = k.objects; s.animatedObjects = k.animatedObjects; s.defaultAnims = k.defaultAnims;
+      for (const f of ['objects', 'animatedObjects', 'defaultAnims']) for (const [key, v] of t[f]) if (!had[f].has(key) && !k[f].has(key)) { k[f].set(key, v); rec.merged = (rec.merged || 0) + 1; }
+      rec.swallowed++;
+    }
+  }`;
+const objectsUnreachedAnimOff: Ablation = {
+  name: UNREACHED_ANIM_NAME,
+  describe: 'runs ServerObjectManager.updateAnimations without the remote objects that stand in an env cell the camera\'s portal flood does not reach (whether or not they are in the frustum): their sequence, hooks, remote physics and default animation are skipped, everything else (the other objects, the local player, projectiles) runs; the objects still draw as the game decides; the set is taken at apply (the ablated frame also builds three small maps, a few microseconds); a skipped object\'s animation resumes where it stopped',
+  apply: stubApply(UNREACHED_ANIM_NAME, SOM, 'updateAnimations', UNREACHED_ANIM_STUB,
+    `{ ${UNREACHED_PRELUDE}
+    rec.skip = new Set(unreachedObjects(false).map((o) => o.guid)); info.skipped = rec.skip.size; info.skippedAnimated = [...rec.skip].filter((g) => holder.animatedObjects.has(g)).length; }`,
+    `for (const f of ['objects', 'animatedObjects', 'defaultAnims']) if (!holder[f] || typeof holder[f].get !== 'function') throw new Error(${JSON.stringify(UNREACHED_ANIM_NAME)} + ': serverObjectManager.' + f + ' is not a Map');`),
+  revert: stubRevert(UNREACHED_ANIM_NAME, SOM, 'updateAnimations'),
+  control: {
+    quantity: 'update calls per frame of the animated entities the row skips',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      ${UNREACHED_PRELUDE}
+      const skip = new Set(unreachedObjects(false).map((o) => o.guid)); const ents = [];
+      for (const [g, a] of som.animatedObjects) if (skip.has(g) && a) ents.push({ a, own: Object.prototype.hasOwnProperty.call(a, 'update'), fn: a.update });
+      let n = 0;
+      for (const e of ents) { const orig = e.fn; e.a.update = function () { n++; return orig.apply(this, arguments); }; }
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.a.update = e.fn; else delete e.a.update; } }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+const UNREACHED_PARTICLE_DRAW_NAME = 'particles.unreached.hidden';
+const particlesUnreachedHidden: Ablation = hiddenKind(UNREACHED_PARTICLE_DRAW_NAME,
+  'hides the draw nodes of the live particle emitters whose emitter stands in an env cell the camera\'s portal flood does not reach, in view or not: the instanced particle meshes are never frustum-culled (ParticleSystem frustumCulled false), so every emitter within its degrade distance submits its draws wherever it stands; only the draw submission is shed (the emitters still update)',
+  UNREACHED_EMITTER_NODES_JS);
+
+const UNREACHED_PARTICLE_UPDATE_NAME = 'particles.unreached.update.off';
+const particlesUnreachedUpdateOff: Ablation = {
+  name: UNREACHED_PARTICLE_UPDATE_NAME,
+  describe: 'runs SpellEffects.update without the live particle emitters whose emitter stands in an env cell the camera\'s portal flood does not reach: their kill / spawn / buffer rewrite is skipped (they freeze, and keep drawing their last buffer); every other emitter updates and is reaped as the game does; the set is taken at apply; read it beside particles.unreached.hidden',
+  apply: stubApply(UNREACHED_PARTICLE_UPDATE_NAME, SPELL_EFFECTS, 'update', `function (dt) {
+      const rec = window.__perfAbl[${JSON.stringify(UNREACHED_PARTICLE_UPDATE_NAME)}]; const list = this.activeParticleSystems;
+      for (let i = list.length - 1; i >= 0; i--) {
+        const ps = list[i];
+        if (rec.skip.has(ps.system)) continue;
+        ps.system.update(dt);
+        if (ps.system.isDone) { ps.parent.removeFromParent(); ps.system.dispose(); list.splice(i, 1); }
+      }
+      rec.swallowed++;
+    }`,
+    `{ ${UNREACHED_PRELUDE}
+    rec.skip = new Set(unreachedEmitters().map((ps) => ps.system)); info.skipped = rec.skip.size; info.systems = holder.activeParticleSystems.length; }`,
+    `if (typeof Object.getPrototypeOf(holder).update !== 'function') throw new Error(${JSON.stringify(UNREACHED_PARTICLE_UPDATE_NAME)} + ': SpellEffects.update is not a prototype method (renamed?)');`),
+  revert: stubRevert(UNREACHED_PARTICLE_UPDATE_NAME, SPELL_EFFECTS, 'update'),
+  control: {
+    quantity: 'ParticleSystem.update calls per frame of the emitters the row skips',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      ${UNREACHED_PRELUDE}
+      const sk = unreachedEmitters(); const ents = [];
+      for (const ps of sk) ents.push({ s: ps.system, own: Object.prototype.hasOwnProperty.call(ps.system, 'update'), fn: ps.system.update });
+      let n = 0;
+      for (const e of ents) { const orig = e.fn; e.s.update = function () { n++; return orig.apply(this, arguments); }; }
+      const start = f0();
+      try { await frames(${CONTROL_FRAMES}); } finally { for (const e of ents) { if (e.own) e.s.update = e.fn; else delete e.s.update; } }
+      return n / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -1953,6 +2108,10 @@ export const ABLATIONS: readonly Ablation[] = [
   cutoutBatchOff,
   backdropSkipEmptyOff,
   backdropBackPortalsOff,
+  objectsUnreachedHidden,
+  objectsUnreachedAnimOff,
+  particlesUnreachedHidden,
+  particlesUnreachedUpdateOff,
   ...SHADOW_ROWS,
 ];
 
