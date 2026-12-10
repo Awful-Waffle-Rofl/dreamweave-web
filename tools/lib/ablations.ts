@@ -879,6 +879,77 @@ const lightsAllOff: Ablation = {
   control: { quantity: 'weapon lights held plus Setup lights enabled', observe: lightsInfoJs('l.weapons + l.setup', 'weapons + setup'), expect: { kind: 'zero' } },
 };
 
+/**
+ * lights.total8: a COST UPPER BOUND for retail's per-object light cap (Render::minimize_object_lighting @ 0054d480 picks at most 8 lights per object, dynamic
+ * first; `curLightUsage[8]`). dw-web instead pads the scene's point-light total to one constant (caps 60 + 10 plus a reserve of 8) and every lit vertex of a
+ * cell (envcell / cellobject kinds, models/RetailLighting.ts GLSL_POINT_GUARD) loops over all of them. The row forces the total three.js sees to 8
+ * (`datLightBudget.totalOverride`, effects/DatLightBudget.ts): the nearest 8 DAT lights minus the viewer light, dynamic first, padded with fillers to 8, so the
+ * per-vertex loop runs 8 iterations instead of 78. It REMOVES work, and it changes the picture on purpose (far lights go dark), so its delta is the most any
+ * 8-light scheme could save, not what retail-faithful selection would save. `lights.setup.off` does NOT measure this: it keeps the loop (fillers hold the total).
+ * The first ablated slice also pays the one-off recompile of every lit program at the new light count; the report's per-slice medians absorb it.
+ */
+const LIGHTS_TOTAL8_NAME = 'lights.total8';
+const LIGHTS_TOTAL8 = 8;
+const LIGHT_BUDGET = `(window.__ac && window.__ac.datLightBudget)`;
+
+const lightsTotal8: Ablation = {
+  name: LIGHTS_TOTAL8_NAME,
+  describe: `forces the scene's point-light total to ${LIGHTS_TOTAL8} (datLightBudget.totalOverride): the nearest ${LIGHTS_TOTAL8} DAT lights minus the viewer light, dynamic first, padded with fillers to ${LIGHTS_TOTAL8}, so every lit cell vertex loops over ${LIGHTS_TOTAL8} point lights instead of the fixed total (about 78); a cost UPPER BOUND for retail's per-object 8-light pick (minimize_object_lighting), not a faithful selection (far lights go dark); lights.setup.off keeps the loop and does not measure this; the first ablated slice recompiles the lit programs`,
+  apply: `(() => {
+    const b = ${LIGHT_BUDGET}; if (!b || !('totalOverride' in b) || typeof b.census !== 'function') throw new Error(${JSON.stringify(LIGHTS_TOTAL8_NAME)} + ': __ac.datLightBudget.totalOverride is missing (renamed, or the page predates the hook)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]) return { already: true, touched: [] };
+    const before = b.census();
+    S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}] = { was: b.totalOverride };
+    b.totalOverride = ${LIGHTS_TOTAL8};
+    return { was: S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}].was, totalBefore: before.total, enabledBefore: before.staticActive + before.dynamicActive, fillersBefore: before.fillers, caps: before.caps, forced: ${LIGHTS_TOTAL8}, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const b = ${LIGHT_BUDGET}; if (b) b.totalOverride = rec.was;
+    delete S[${JSON.stringify(LIGHTS_TOTAL8_NAME)}];
+    return { restored: !!b && b.totalOverride === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'point lights the budget hands three.js (datLightBudget.census().total: enabled DAT lights + fillers + external lights)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const b = ${LIGHT_BUDGET}; if (!b || typeof b.census !== 'function') throw new Error('observe: __ac.datLightBudget.census is missing');
+      await frames(${CONTROL_FRAMES});
+      return b.census().total;
+    })()`,
+    expect: { kind: 'dropBy', frac: 0.5 },
+  },
+};
+
+/**
+ * lights.filler.skip.off: puts the PRE-skip light loop back. DatLightBudget's zero-intensity filler lights (and the indoor view's pass pads) now carry
+ * `distance 0`, which the retail light term rejects on its first line (models/RetailLighting.ts `acPointLight`, `acPartLit`; smooth `dwPxPool`), so the ~60
+ * fillers of the fixed 78-light total cost one uniform compare each instead of a full evaluation. The output is identical (a filler is black and out of range
+ * either way) and the light COUNT is untouched, so three.js keeps one program. The row flips the gfxDebug switch `fillerSkip` off: the fillers go back to
+ * `distance 1` and every vertex evaluates all of them again. It ADDS work, so the delta is the skip's SAVING. The control reads how many visible fillers are skipped
+ * (datLightBudget.fillerSkippedCount): the row is vacuous (refused) where the base has no fillers to skip.
+ */
+const FILLER_SKIP_NAME = 'lights.filler.skip.off';
+const FILLER_SW = [['fillerSkip', 'fillerSkipEnabled']] as const;
+
+const lightsFillerSkipOff: Ablation = {
+  name: FILLER_SKIP_NAME,
+  addsWork: true,
+  describe: 'puts the pre-skip light loop back (gfxDebug fillerSkip off: the zero-intensity filler lights carry distance 1 again, so every lit vertex evaluates all ~78 point lights, not just the enabled ones); the light count and the output are the same either way; the delta is the filler skip\'s saving',
+  apply: lightSwitchApply(FILLER_SKIP_NAME, FILLER_SW),
+  revert: lightSwitchRevert(FILLER_SKIP_NAME, FILLER_SW),
+  control: {
+    quantity: 'visible filler lights the light term skips (datLightBudget.fillerSkippedCount)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const b = ${LIGHT_BUDGET}; if (!b || !('fillerSkippedCount' in b)) throw new Error('observe: __ac.datLightBudget.fillerSkippedCount is missing');
+      await frames(${CONTROL_FRAMES});
+      return b.fillerSkippedCount;
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
 const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
     ${FRAMES_JS}
@@ -904,6 +975,61 @@ const shadowsLightsOff: Ablation = {
     return { restored: a.restored && b.restored, replacedByGame: a.replacedByGame || b.replacedByGame, swallowed: a.swallowed || 0, mergedKeys: 0, gameOwned: [] };
   })()`,
   control: { quantity: 'shadow caster draws per frame plus weapon and Setup lights', observe: OBSERVE_SHADOWS_AND_LIGHTS_JS, expect: { kind: 'zero' } },
+};
+
+/**
+ * interiors.far: the far-interior rule (dreamweave/world/farBuildingInterior.ts, retail gap 7): a building's interior (rooms, furniture, doorway punch) draws from outside only while the
+ * building part's CURRENT degrade level has doorway polygons (RenderDeviceD3D::DrawBuilding @ 0059f2a0 draws part 0 portals-only through that level's drawing BSP), so past level 0's range
+ * plus the Degrade Distance most buildings' interiors stop drawing. The rule is ON by default in DreamWeave, so the row opens the page with ?farinterior=0 (baseParams: off in the base arm) and this
+ * entry turns it ON (`acDebug.setFarInterior(true)`). A removes-work entry. Apply refuses when the rule is already on in the base arm and when it closes no doorway gate at this spot
+ * (`closedGates` 0 after two frames: no building with a doorway in view is past its level-0 range), because the row would then measure the toggle. Revert puts the override back.
+ *
+ * The control reads the surface-cell pass's own counts: doorway gates open by side and frustum minus those the rule closed, per frame; with the rule on that count must drop by FAR_INTERIOR_CONTROL_DROP.
+ * The scene fingerprint carries the switch as one scalar handle (`acDebug.farInterior`), so a revert that leaves the override behind fails the restore check.
+ */
+const FAR_INTERIOR_NAME = 'interiors.far';
+const FAR_INTERIOR_CONTROL_DROP = 0.05;
+
+const interiorsFar: Ablation = {
+  name: FAR_INTERIOR_NAME,
+  baseParams: [['farinterior', '0']],
+  describe: 'turns the far-interior rule ON (acDebug.setFarInterior(true); the page is opened with ?farinterior=0, the rule being on by default): a building whose current degrade level has no doorway polygon draws no interior from outside (its rooms, furniture and doorway punch), as retail draws a building only through the polygons of the level it is at; it refuses when the rule is already on in the base arm or closes no doorway gate at this spot, and the control needs a doorway gate open by side and frustum',
+  apply: `(async () => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setFarInterior !== 'function') throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': acDebug.setFarInterior is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(FAR_INTERIOR_NAME)}]) { const r0 = d.setFarInterior(true); return { already: true, closedGates: r0.closedGates | 0, touched: [] }; }
+    const was = d.setFarInterior();
+    if (was.on) throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': the far-interior rule is already on in the base arm (it is on by default), so the row would measure nothing: open the page with ?farinterior=0 (perf-ablate adds it unless --param farinterior= says otherwise)');
+    const wasOverride = was.override === undefined ? null : was.override;
+    d.setFarInterior(true);
+    for (let i = 0; i < 2; i++) await new Promise((res) => requestAnimationFrame(() => res()));
+    const r = d.setFarInterior();
+    if (!((r.closedGates | 0) > 0)) { d.setFarInterior(wasOverride); throw new Error(${JSON.stringify(FAR_INTERIOR_NAME)} + ': the rule closed no doorway gate at this spot (gates ' + (r.gates | 0) + '): no building with a doorway in view is past its level-0 range, so the row would measure nothing'); }
+    S[${JSON.stringify(FAR_INTERIOR_NAME)}] = { override: wasOverride };
+    return { was: wasOverride, on: r.on, gates: r.gates | 0, closedGates: r.closedGates | 0, closedCells: r.closedCells | 0, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(FAR_INTERIOR_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG});
+    const before = d && typeof d.setFarInterior === 'function' ? d.setFarInterior() : null;
+    const farStats = before ? { gates: before.gates | 0, closedGates: before.closedGates | 0, closedCells: before.closedCells | 0 } : null;
+    const r = d && typeof d.setFarInterior === 'function' ? d.setFarInterior(rec.override) : null;
+    delete S[${JSON.stringify(FAR_INTERIOR_NAME)}];
+    return { restored: !!r && r.override === rec.override, replacedByGame: false, gameOwned: [], farStats };
+  })()`,
+  control: {
+    quantity: 'doorway gates open by side and frustum that the far-interior rule did not close, per frame',
+    observe: `(async () => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setFarInterior !== 'function') throw new Error('observe: acDebug.setFarInterior is missing');
+      let sum = 0, n = 0;
+      for (let i = 0; i < ${CONTROL_FRAMES}; i++) {
+        await new Promise((res) => requestAnimationFrame(() => res()));
+        const s = d.setFarInterior();
+        sum += (s.gates | 0) - (s.closedGates | 0); n++;
+      }
+      return n ? sum / n : 0;
+    })()`,
+    expect: { kind: 'dropBy', frac: FAR_INTERIOR_CONTROL_DROP },
+  },
 };
 
 /**
@@ -2160,10 +2286,13 @@ export const ABLATIONS: readonly Ablation[] = [
   lightsWeaponsOff,
   lightsSetupOff,
   lightsAllOff,
+  lightsTotal8,
+  lightsFillerSkipOff,
   shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
   interiorsHidden,
+  interiorsFar,
   doorwayFlood,
   doorwayQuery,
   doorwayDoorclose,
@@ -2231,6 +2360,7 @@ export function fingerprintTask(): string {
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropSkips': dbg && typeof dbg.setBackdropSkips === 'function' ? String(dbg.setBackdropSkips().skipEmptyOverride) + '/' + String(dbg.setBackdropSkips().backPortalsOverride) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
+      'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
@@ -2256,6 +2386,9 @@ export function fingerprintTask(): string {
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
       'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
+      'gfxDebug.fillerSkip': lightsRep ? String(lightsRep.fillerSkipEnabled) : 'none',
+      // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
+      'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
       // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).
       'shadowReceiver.dwShOn': (() => { const u = (${SHADOW_RECEIVER_FIND_JS})(sm.scene, sm.renderer); if (!u) return 'none'; const d = Object.getOwnPropertyDescriptor(u, 'value'); return d && typeof d.get === 'function' ? 'accessor' : 'data'; })(),
     };

@@ -127,6 +127,8 @@ const RANGE_1999 = 1 / RETAIL_LIGHT_RANGE_ADJUST;
  * position, `n` the unit shading normal, `r99` the 1999 rule (> 0.5). Its TS reference is `pxPoolLight`.
  */
 export const SMOOTH_POOL_FN = `	vec3 dwPxPool( const in PointLight light, const in vec3 p, const in vec3 n, const in float r99 ) {
+		// A filler (DatLightBudget) carries distance 0; the range cutoffs below would reject it for every d, so reject it before reading anything else.
+		if ( light.distance <= 0.0 ) return vec3( 0.0 );
 		vec3 lv = light.position - p;
 		float d = max( length( lv ), 1e-4 );
 		float nl = dot( n, lv ) / d;
@@ -180,6 +182,7 @@ export interface PxPoolLight {
 
 /** TS reference of SMOOTH_POOL_FN, line for line (Math.fround is not applied: the tests compare shapes, not bits). */
 export function pxPoolLight(light: PxPoolLight, p: readonly [number, number, number], n: readonly [number, number, number], rule1999 = false): [number, number, number] {
+  if (light.distance <= 0) return [0, 0, 0]; // a DatLightBudget filler (distance 0): rejected before anything is read, the GLSL's first line
   const lv = [light.position[0] - p[0], light.position[1] - p[1], light.position[2] - p[2]];
   const d = Math.max(Math.hypot(lv[0], lv[1], lv[2]), 1e-4);
   const dotNL = n[0] * lv[0] + n[1] * lv[1] + n[2] * lv[2];

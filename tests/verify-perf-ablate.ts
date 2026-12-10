@@ -27,6 +27,7 @@ import { COMBAT_CHAT_EXEMPT_ARM, COMBAT_MIN_ENGAGED, COMBAT_TAIL_MIN_BASE, COMBA
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
+import { setFillerSkipEnabled } from '../packages/renderer/src/effects/DatLightBudget.ts';
 import { DOORWAY_CULLED_KEY } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.ts';
 import { SOFTWARE_RENDERER_RE, formatRenderer, isSoftwareRenderer, readRenderer } from '../tools/lib/perf-renderer.ts';
 
@@ -45,8 +46,8 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
-      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip', 'interiors.far',
+      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'lights.total8', 'lights.filler.skip.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off',
       'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off', 'particles.cull.off', 'particles.freeze.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
@@ -618,6 +619,49 @@ describe('controls', () => {
     await expect(none.page.evaluate(ablationByName('doorway.planes').apply)).rejects.toThrow(/culled nothing at this spot/);
     expect(none.page.win.acDebug.setDoorwayPlanes().override).toBe(null);
     expect(none.page.win.__perfAbl?.['doorway.planes']).toBeUndefined();
+  });
+  it('interiors.far: the rule is on by default, so the base arm opens with ?farinterior=0; the control (doorway gates open and not closed by the rule) drops once it is on, and apply, a second apply and revert keep the override record', async () => {
+    const a = ablationByName('interiors.far');
+    expect(a.baseParams).toEqual([['farinterior', '0']]);
+    expect(a.addsWork).toBeUndefined();
+    const w = rowWorld('interiors.far');
+    const dbg = w.page.win.acDebug;
+    dbg.setFarInterior(false);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const info = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean; closedGates: number };
+    expect([info.was, info.on]).toEqual([false, true]);
+    expect(info.closedGates).toBeGreaterThan(0);
+    await w.page.evaluate(a.apply);
+    const abl = (await w.page.evaluate(a.control.observe)) as number;
+    expect(judgeControl(a.control.expect, [base], [abl]).ok).toBe(true);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean; farStats: { closedGates: number } };
+    expect(rev.restored).toBe(true);
+    expect(rev.farStats.closedGates).toBeGreaterThan(0); // read BEFORE the switch-off
+    expect(dbg.setFarInterior().override).toBe(false);
+    expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
+  });
+  it('interiors.far: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check', async () => {
+    const a = ablationByName('interiors.far');
+    const w = rowWorld('interiors.far');
+    const before = await fp(w);
+    expect(before.handles['acDebug.farInterior']).toBe('null');
+    const info = await w.page.evaluate(a.apply);
+    const during = await fp(w);
+    expect(during.handles['acDebug.farInterior']).toBe('true');
+    expect(restoreCheck(before, during, info, null).mismatched).toEqual(['handle acDebug.farInterior: null -> true']);
+    await w.page.evaluate(a.revert);
+    expect(restoreCheck(before, await fp(w), info, null).mismatched).toEqual([]);
+  });
+  it('interiors.far: a page with the rule already on (no ?farinterior=0) refuses at apply, and a spot where it closes no gate refuses too; both leave the override as found', async () => {
+    const on = createFakeWorld(FULL_WORLD); // a page opened without ?farinterior=0
+    await expect(on.page.evaluate(ablationByName('interiors.far').apply)).rejects.toThrow(/already on in the base arm/);
+    expect(on.page.win.__perfAbl?.['interiors.far']).toBeUndefined();
+    expect(on.page.win.acDebug.setFarInterior().override).toBe(null);
+    const none = rowWorld('interiors.far', { ...FULL_WORLD, farInteriorCloses: false });
+    await expect(none.page.evaluate(ablationByName('interiors.far').apply)).rejects.toThrow(/closed no doorway gate at this spot/);
+    expect(none.page.win.acDebug.setFarInterior().override).toBe(null);
+    expect(none.page.win.__perfAbl?.['interiors.far']).toBeUndefined();
   });
   for (const [name, setter, flag] of [['indoor.backdropclip', 'setBackdropClip', 'pageBackdropClip']] as const) {
     it(`${name}: the switch is on by default, so the base arm opens with ?backdropclip=0; apply turns it on, a second apply keeps the first record, revert puts back the override and dry flag it found`, async () => {
@@ -1194,7 +1238,7 @@ describe('perf-ablate CLI', () => {
   function opts(over: Partial<AblateOptions> = {}): AblateOptions {
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-test-'));
     tmp.push(dir);
-    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, attended: false, ...over };
+    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, refusalDrop: false, attended: false, ...over };
   }
 
   it('a preflight skip returns 10 and opens no session', async () => {
@@ -2592,7 +2636,7 @@ describe('floor support (F9)', () => {
     const w = createFakeWorld(FULL_WORLD);
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-notes-'));
     try {
-      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false, attended: false };
+      const o: AblateOptions = { scenario: 'fake-view', ablate: ['hud.hidden'], slices: 6, sliceMs: 500, settleMs: 100, seed: 1, label: 'notes', runsDir: dir, json: false, settlePopulation: false, refusalDrop: false, attended: false };
       const logs: string[] = [];
       const d: PerfAblateDeps = {
         closeOwnPages: async () => {},
@@ -3633,5 +3677,89 @@ describe('gpuSplitLine: where the GPU timeline of a frame went, printed beside t
     expect(gpuSplitUnavailableLine(rows({ gpuSplitTimer: true, gpuSplitWhy: 'ok' }))).toBeNull();
     expect(gpuSplitUnavailableLine(rows(undefined))).toBeNull();
     expect(gpuSplitUnavailableLine({ ablations: {} })).toBeNull();
+  });
+});
+
+describe('lights.total8 (the cost upper bound for retail\'s per-object 8-light pick)', () => {
+  const a = ablationByName('lights.total8');
+  const pool = { statics: 70, dynamics: 4, loopMsPerLight: 0.05 };
+  const observe = async (w: ReturnType<typeof createFakeWorld>): Promise<number> => (await w.page.evaluate(a.control.observe)) as number;
+  it('removes work (it is not an addsWork row) and its control is a drop, not a zero', () => {
+    expect(a.addsWork).toBeUndefined();
+    expect(a.control.expect).toEqual({ kind: 'dropBy', frac: 0.5 });
+  });
+  it('the control reads the real budget\'s total (78) in base and 8 applied, judges ok, and revert puts the override and the reading back', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool });
+    const base = await observe(w);
+    expect(base).toBe(78);
+    const info = (await w.page.evaluate(a.apply)) as { was: number | null; totalBefore: number; forced: number };
+    expect(info).toMatchObject({ was: null, totalBefore: 78, forced: 8 });
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBe(8);
+    const forced = await observe(w);
+    expect(forced).toBe(8);
+    expect(judgeControl(a.control.expect, [base], [forced]).ok).toBe(true);
+    const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(rev.restored).toBe(true);
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBeNull();
+    expect(await observe(w)).toBe(78);
+  });
+  it('apply is idempotent and revert hands back an override the page already held', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool });
+    w.page.win.__ac.datLightBudget.totalOverride = 20;
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.apply);
+    await w.page.evaluate(a.revert);
+    expect(w.page.win.__ac.datLightBudget.totalOverride).toBe(20);
+  });
+  it('a page whose budget has no totalOverride refuses at apply, naming the missing hook', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.__ac.datLightBudget.totalOverride;
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/datLightBudget\.totalOverride is missing/);
+  });
+  it('end to end: the row measures the loop it removes (57 evaluated lights at loopMsPerLight, in the render phase: 64 enabled + the viewer light before, 8 after; the fillers are skipped)', async () => {
+    const { records, ablations } = await record({ ...FULL_WORLD, lightPool: pool }, ['lights.total8'], CYCLES);
+    const an = analyze(records, ablations, { cycles: CYCLES, seed: 7 });
+    const row = an.ablations['lights.total8'];
+    expect(row.refused).toBe(false);
+    expect(row.work!.deltaMs).toBeCloseTo(-pool.loopMsPerLight * (65 - 8), 1);
+    expect(row.work!.ci95[1]).toBeLessThan(0);
+    expect(row.phases!.render.deltaMs).toBeCloseTo(-pool.loopMsPerLight * 57, 1);
+    expect(row.phases!.anim.verdict).toBe('neutral');
+  });
+});
+
+describe('lights.filler.skip.off (the saving of skipping the zero-intensity filler lights in the light loop)', () => {
+  const a = ablationByName('lights.filler.skip.off');
+  const pool = { statics: 70, dynamics: 4, loopMsPerLight: 0.05 };
+  const observe = async (w: ReturnType<typeof createFakeWorld>): Promise<number> => (await w.page.evaluate(a.control.observe)) as number;
+  it('adds work (it puts the pre-skip loop back), so its delta is the saving, and its control is a zero', () => {
+    expect(a.addsWork).toBe(true);
+    expect(a.control.expect).toEqual({ kind: 'zero' });
+  });
+  it('the control reads the 13 skipped fillers in base and 0 applied, judges ok, and revert puts the switch and the reading back', async () => {
+    const w = createFakeWorld({ ...FULL_WORLD, lightPool: pool, lights: { weapons: 2, setup: 3 } });
+    try {
+      const base = await observe(w);
+      expect(base).toBe(78 - 65);
+      const info = (await w.page.evaluate(a.apply)) as { switched: string[] };
+      expect(info.switched).toEqual(['fillerSkip']);
+      const off = await observe(w);
+      expect(off).toBe(0);
+      expect(judgeControl(a.control.expect, [base], [off]).ok).toBe(true);
+      expect(w.page.win.__ac.datLightBudget.census().total).toBe(78); // the count three.js keys programs on is untouched
+      const rev = (await w.page.evaluate(a.revert)) as { restored: boolean };
+      expect(rev.restored).toBe(true);
+      expect(await observe(w)).toBe(base);
+    } finally { setFillerSkipEnabled(true); }
+  });
+  it('end to end: the row measures the saving (13 skipped fillers at loopMsPerLight, in the render phase)', async () => {
+    try {
+      const { records, ablations } = await record({ ...FULL_WORLD, lightPool: pool, lights: { weapons: 2, setup: 3 } }, ['lights.filler.skip.off'], CYCLES);
+      const an = analyze(records, ablations, { cycles: CYCLES, seed: 7 });
+      const row = an.ablations['lights.filler.skip.off'];
+      expect(row.refused).toBe(false);
+      expect(row.phases!.render.deltaMs).toBeCloseTo(pool.loopMsPerLight * 13, 1);
+      expect(row.work!.ci95[0]).toBeGreaterThan(0);
+    } finally { setFillerSkipEnabled(true); }
   });
 });

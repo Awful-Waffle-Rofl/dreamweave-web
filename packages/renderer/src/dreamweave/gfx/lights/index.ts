@@ -19,7 +19,7 @@ import type { GfxFeatureInstaller } from '../runtime.js';
 import { createLightsStep, daylightGain, DW_L_MAX, LightPicker, writeLightUniforms } from './lightSet.js';
 import { staticLightIndex, type StaticLightIndex, type WorldLight } from './staticLights.js';
 import { WeaponLightTracker } from './weaponLights.js';
-import { setSetupLightsEnabled, setupLightsActive, setupLightsEnabled } from '../../../effects/DatLightBudget.js';
+import { fillerSkipEnabled, setFillerSkipEnabled, setSetupLightsEnabled, setupLightsActive, setupLightsEnabled } from '../../../effects/DatLightBudget.js';
 
 /**
  * Debug switch (gfx-ab `fx:lights-static`, through `__ac.gfxDebug.weaponLights`): with weapon lights off,
@@ -96,9 +96,11 @@ export const installLights: GfxFeatureInstaller = (rt) => {
   rt.shader.add(createLightsStep((ctx) => frame.prepare(ctx)));
   // The perf lab's lights ablations: the retail Setup (DAT) lights have their own switch, and one report says what each light source holds now.
   rt.debugSwitch('setupLights', (on) => setSetupLightsEnabled(on));
+  // The perf lab's lights.filler.skip.off row: off puts the fillers' distance back to 1, so the light loop evaluates every filler in full again (same output).
+  rt.debugSwitch('fillerSkip', (on) => setFillerSkipEnabled(on));
   rt.debugInfo('lights', () => ({
     live: frame.lastLive, weapons: frame.weapons.count, setup: setupLightsActive(),
-    weaponsEnabled: weaponLightsEnabled(), setupEnabled: setupLightsEnabled(),
+    weaponsEnabled: weaponLightsEnabled(), setupEnabled: setupLightsEnabled(), fillerSkipEnabled: fillerSkipEnabled(),
   }));
   rt.pipeline.addFrameHook({ id: 'lights', before: (ctx) => { frame.prepare(ctx); }, after: () => frame.endFrame() });
   rt.onEffects((e: Readonly<GfxEffects>, _env: GfxWorldEnv) => {

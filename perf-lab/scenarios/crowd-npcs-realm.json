@@ -1,0 +1,247 @@
+{
+  "schema": 1,
+  "name": "crowd-npcs-realm",
+  "teleport": "@teleloc 0xA9B30012 [48 30 94] -0.6088 0 0 -0.7934",
+  "realm": 130,
+  "heading": 255,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.9533,
+    "dayGroup": 15,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "fixed": [
+      {
+        "wcid": 31959,
+        "offsets": [
+          {
+            "eastM": -3.184,
+            "northM": -7.645
+          },
+          {
+            "eastM": -8.631,
+            "northM": -7.471
+          },
+          {
+            "eastM": -11.946,
+            "northM": -8.967
+          },
+          {
+            "eastM": -10.138,
+            "northM": -2.864
+          },
+          {
+            "eastM": -11.604,
+            "northM": -0.371
+          },
+          {
+            "eastM": -9.92,
+            "northM": 2.529
+          },
+          {
+            "eastM": -10.869,
+            "northM": 6.547
+          }
+        ]
+      },
+      {
+        "wcid": 31960,
+        "offsets": [
+          {
+            "eastM": -7.036,
+            "northM": -10.867
+          },
+          {
+            "eastM": -6.654,
+            "northM": -5.926
+          },
+          {
+            "eastM": -11.063,
+            "northM": -7.171
+          },
+          {
+            "eastM": -12.109,
+            "northM": -2.452
+          },
+          {
+            "eastM": -15.42,
+            "northM": -1.1
+          },
+          {
+            "eastM": -15.223,
+            "northM": 3.208
+          },
+          {
+            "eastM": -9.18,
+            "northM": 5.175
+          }
+        ]
+      },
+      {
+        "wcid": 31839,
+        "offsets": [
+          {
+            "eastM": -8.415,
+            "northM": -13.036
+          },
+          {
+            "eastM": -9.288,
+            "northM": -10.408
+          },
+          {
+            "eastM": -14.078,
+            "northM": -5.268
+          },
+          {
+            "eastM": -7.769,
+            "northM": -1.936
+          },
+          {
+            "eastM": -13.142,
+            "northM": 1.086
+          },
+          {
+            "eastM": -14.893,
+            "northM": 5.862
+          },
+          {
+            "eastM": -12.998,
+            "northM": 9.433
+          }
+        ]
+      },
+      {
+        "wcid": 31959,
+        "offsets": [
+          {
+            "eastM": -27.592,
+            "northM": -40.011
+          },
+          {
+            "eastM": -36.073,
+            "northM": -36.715
+          },
+          {
+            "eastM": -34.975,
+            "northM": -28.739
+          },
+          {
+            "eastM": -36.455,
+            "northM": -16.872
+          },
+          {
+            "eastM": -28.881,
+            "northM": 0.03
+          },
+          {
+            "eastM": -32.16,
+            "northM": 4.295
+          },
+          {
+            "eastM": -39.212,
+            "northM": 17.656
+          }
+        ]
+      },
+      {
+        "wcid": 31960,
+        "offsets": [
+          {
+            "eastM": -21,
+            "northM": -24.214
+          },
+          {
+            "eastM": -27.579,
+            "northM": -33.658
+          },
+          {
+            "eastM": -26.705,
+            "northM": -19.197
+          },
+          {
+            "eastM": -30.205,
+            "northM": -14.044
+          },
+          {
+            "eastM": -25.314,
+            "northM": -1.349
+          },
+          {
+            "eastM": -26.808,
+            "northM": 1.827
+          },
+          {
+            "eastM": -29.533,
+            "northM": 22.339
+          }
+        ]
+      },
+      {
+        "wcid": 31839,
+        "offsets": [
+          {
+            "eastM": -24.649,
+            "northM": -25.302
+          },
+          {
+            "eastM": -36.894,
+            "northM": -23.261
+          },
+          {
+            "eastM": -23.829,
+            "northM": -10.925
+          },
+          {
+            "eastM": -32.494,
+            "northM": -11.079
+          },
+          {
+            "eastM": -47.371,
+            "northM": -1.423
+          },
+          {
+            "eastM": -31.728,
+            "northM": 10.734
+          },
+          {
+            "eastM": -32.115,
+            "northM": 14.42
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "31839": 14,
+        "31959": 14,
+        "31960": 14
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "hand-authored",
+    "at": "2026-12-04T23:30:00.000Z"
+  },
+  "notes": "REALM-BAKED twin of crowd-npcs (realm 130, landblocks 0xA9B2, 0xA9B3): the same teleport, heading, camera, preset, tier, pins, prep, measure and population.expect as crowd-npcs, but its 42 object(s) are world content of realm 130 in the LOCAL ace_world (landblock_instance_realm rows, guids 0x7A9B2C00-0x7A9B3C26), so the run spawns, ledgers and deletes nothing: setup is a teleport into the realm, and the restore is perf-crowd-restore --restore (@telerealm 0, @attackable on). Its sim scene is 130:0xA9B3 (perf-scenario scene prints the flag), so it does not queue behind a job in another realm on the same landblock. Generated by tools/gen-realm-scenes.ts (do not edit by hand). Needs the realm rows in the local ace_world (tools/gen-realm-scenes.ts --apply) and one @reload-realms afterwards (perf-scenario goto realm-reload). The realm also holds the retail rows of its landblocks (not the stateful weenie types), which expect does not count where they share a wcid. LOCAL server only."
+}
