@@ -20,8 +20,9 @@
  *    emitter stops drawing (SetNoDraw) and freezes, which ParticleSystem.updateDegradedOut already ports for the distance half.
  *    An attached emitter gets its cell from its parent: CPhysicsObj::set_parent @ 00515b50 calls change_cell(this, parent->cell),
  *    and the parent's later moves carry the child along (UpdateChild + recalc_cross_cells), so the emitter's cell IS its parent's.
- *    This port tests the parent's 24 m land cell (a box from CELL_BELOW_M under to CELL_ABOVE_M over the parent, sized from the
- *    DAT's tallest block, MAX_BLOCK_Z_RANGE_M) against the camera frustum, grown by IN_VIEW_SLACK_M, each frame in ParticleSystem.freezeReason.
+ *    This port tests the parent's 24 m land cell against the camera frustum, grown by IN_VIEW_SLACK_M, each frame in ParticleSystem.freezeReason.
+ *    The cell's box spans the parent's own BLOCK z range (BlockZRanges, from the terrain heights: median block 14 m, tallest 416 m, as retail
+ *    clips it); a block that has not loaded yet gets the loose fallback box (CELL_BELOW_M / CELL_ABOVE_M, sized from the DAT's tallest block).
  *
  *    ONLY PERSISTENT emitters freeze for the view (no total-seconds or total-particles bound). Retail freezes every emitter whose cell is
  *    out of view and, for a bounded one (a spell hit, a quest sparkle), counts the emission without making the particle; this port keeps
@@ -68,9 +69,14 @@ export const LAND_CELL_M = 24;
  * this port does not read block heights, so its box must cover the tallest block.
  */
 export const MAX_BLOCK_Z_RANGE_M = 416;
+/** LandDefs lblock_length: one landblock's edge (m). A three.js world (x, z) sits in block (floor(x / 192), floor(z / 192)) (LandblockMesh builds block (bx, by) at (bx * 192, 0, by * 192)). */
+export const BLOCK_M = 192;
 /**
- * The cell box reaches this far under and over the parent's origin (m). A parent stands inside its block's z range, so a box MAX_BLOCK_Z_RANGE_M
- * (plus 4 m of margin) either way holds the retail prism for any block (the old 40 / 60 m did not: half the DAT's blocks are taller than 40 m).
+ * The FALLBACK cell box: it reaches this far under and over the parent's origin (m) while the parent's block z range is not known (the block has
+ * not loaded). A parent stands inside its block's z range, so a box MAX_BLOCK_Z_RANGE_M (plus 4 m of margin) either way holds the retail prism for
+ * any block (the old 40 / 60 m did not: half the DAT's blocks are taller than 40 m). It is deliberately loose: a camera pitched down 15 degrees
+ * reaches 420 x sin(15 deg), about 109 m, past the near plane through a 420 m tall box, so used everywhere it froze nothing. A loaded block
+ * uses its own range instead (ParticleView.blockZRange, BlockZRanges).
  */
 export const CELL_BELOW_M = MAX_BLOCK_Z_RANGE_M + 4;
 export const CELL_ABOVE_M = CELL_BELOW_M;
@@ -115,9 +121,62 @@ export function boxOutsideFrustum(frustum: THREE.Frustum, minX: number, minY: nu
  * to CELL_ABOVE_M over the parent's height) is not wholly outside the camera frustum grown by IN_VIEW_SLACK_M. CLandCell::IsInView is non-zero
  * for PARTIALLY_INSIDE and ENTIRELY_INSIDE, so any overlap counts.
  */
-export function landCellInView(frustum: THREE.Frustum, x: number, y: number, z: number): boolean {
+export function landCellInView(frustum: THREE.Frustum, x: number, y: number, z: number, blockZ: BlockZRange | null = null): boolean {
   const cx = Math.floor(x / LAND_CELL_M) * LAND_CELL_M, cz = Math.floor(z / LAND_CELL_M) * LAND_CELL_M;
-  return !boxOutsideFrustum(frustum, cx, y - CELL_BELOW_M, cz, cx + LAND_CELL_M, y + CELL_ABOVE_M, cz + LAND_CELL_M, IN_VIEW_SLACK_M);
+  // Retail clips the cell prism over its block's own [min_zval, max_zval] (LScape::landcell_check @ 005050a0). The parent's own height is kept
+  // inside the box (an emitter on a roof or a bridge above the block's terrain): the box only ever grows, so it still only draws MORE.
+  const lo = blockZ ? Math.min(blockZ.min, y) : y - CELL_BELOW_M;
+  const hi = blockZ ? Math.max(blockZ.max, y) : y + CELL_ABOVE_M;
+  return !boxOutsideFrustum(frustum, cx, lo, cz, cx + LAND_CELL_M, hi, cz + LAND_CELL_M, IN_VIEW_SLACK_M);
+}
+
+/** One landblock's terrain z range (m), the min and max over its 9 x 9 height grid. */
+export interface BlockZRange { min: number; max: number }
+
+/** What BlockZRanges reads: one block's raw heights (TerrainManager.readBlock) and the land height table (undefined: raw * 2). */
+export interface BlockZDeps {
+  readBlock(blockX: number, blockY: number): { kind: 'data'; heights: ArrayLike<number> } | { kind: 'pending' } | { kind: 'absent' };
+  heightTable(): ArrayLike<number> | undefined;
+}
+
+/**
+ * The block z ranges the in-view freeze clips its cell prisms over. A block's range is read once from its heights and cached; a block that has
+ * not loaded (`pending`, a streamed DAT that has not delivered it) answers null and is asked again after PENDING_RETRY_FRAMES frames, a block
+ * that does not exist (`absent`) answers null for good. Null means "unknown": the caller uses the loose fallback box. The cache is bounded.
+ */
+export const PENDING_RETRY_FRAMES = 60;
+export const BLOCK_Z_CACHE_MAX = 4096;
+export class BlockZRanges {
+  private known = new Map<number, BlockZRange | null>();
+  private retryAt = new Map<number, number>();
+  private frame = 0;
+  constructor(private readonly deps: BlockZDeps) {}
+  /** Once per frame (the retry clock for pending blocks). */
+  beginFrame(): void { this.frame++; }
+  lookup(blockX: number, blockY: number): BlockZRange | null {
+    if (blockX < 0 || blockX > 255 || blockY < 0 || blockY > 255) return null; // outside the 256 x 256 landscape: no block to read
+    const key = (blockX + 1024) * 4096 + (blockY + 1024);
+    const hit = this.known.get(key);
+    if (hit !== undefined) return hit;
+    const retry = this.retryAt.get(key);
+    if (retry !== undefined && this.frame < retry) return null;
+    const r = this.deps.readBlock(blockX, blockY);
+    if (r.kind === 'pending') { this.retryAt.set(key, this.frame + PENDING_RETRY_FRAMES); return null; }
+    this.retryAt.delete(key);
+    if (this.known.size >= BLOCK_Z_CACHE_MAX) this.known.clear();
+    if (r.kind === 'absent' || r.heights.length === 0) { this.known.set(key, null); return null; }
+    const table = this.deps.heightTable();
+    let min = Infinity, max = -Infinity;
+    for (let i = 0; i < r.heights.length; i++) {
+      const raw = r.heights[i];
+      const z = table ? table[raw] : raw * 2;
+      if (z < min) min = z;
+      if (z > max) max = z;
+    }
+    const range: BlockZRange = { min, max };
+    this.known.set(key, range);
+    return range;
+  }
 }
 
 /**

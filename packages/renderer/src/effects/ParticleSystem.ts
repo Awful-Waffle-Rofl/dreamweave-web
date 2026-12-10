@@ -19,7 +19,7 @@ import { applyRetailLighting, CULL_NONE_DEFINE, type RetailLightingKind } from '
 import { applySurfaceMaterialState, surfaceMaterialState } from '../models/MaterialFactory.js';
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import {
-  BoundsAccumulator, geometryReach, landCellInView, particleCullStats, particleDrawCullOn, particleViewFreezeOn,
+  BLOCK_M, BoundsAccumulator, geometryReach, landCellInView, particleCullStats, particleDrawCullOn, particleViewFreezeOn,
 } from '../dreamweave/perf/particleCull.js';
 
 interface Particle {
@@ -93,6 +93,12 @@ export interface ParticleView {
    * of ShouldDrawParticles (dreamweave/perf/particleCull.ts); absent, every emitter counts as in view.
    */
   frustum?: THREE.Frustum;
+  /**
+   * One landblock's terrain z range (m), or null while that block is not known (not loaded): the cell box the in-view test clips over
+   * (retail clips the cell prism over its block's [min_zval, max_zval]). Absent, every cell gets the loose fallback box. Block (bx, by) is
+   * three.js world (floor(x / 192), floor(z / 192)).
+   */
+  blockZRange?(blockX: number, blockY: number): { min: number; max: number } | null;
 }
 
 /**
@@ -1134,7 +1140,8 @@ export class ParticleSystem {
     if (!frustum || !this.frameValid || !particleViewFreezeOn()) return true;
     const o = this.frameOrigin, c = this.frameCell;
     // AC axes (x, y, z up) -> three.js world (x, up, z).
-    return landCellInView(frustum, o.x + c.x, o.z + c.z, o.y + c.y);
+    const x = o.x + c.x, y = o.z + c.z, z = o.y + c.y;
+    return landCellInView(frustum, x, y, z, this.view?.blockZRange?.(Math.floor(x / BLOCK_M), Math.floor(z / BLOCK_M)) ?? null);
   }
 
   /** What froze this emitter on its last update (the scene census reads it: PARTICLE_CENSUS_JS). */

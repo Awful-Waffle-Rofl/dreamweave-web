@@ -195,7 +195,7 @@ import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './d
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
-  particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
+  BlockZRanges, particleCullStats, particleDrawCullOn, particleDrawCullOverride, particleViewFreezeOn, particleViewFreezeOverride, setParticleDrawCullOverride, setParticleViewFreezeOverride, updateViewFrustum,
 } from './dreamweave/perf/particleCull.js';
 import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOverride, takeCutoutBatchStats } from './dreamweave/perf/cutoutBatch.js';
 import {
@@ -3025,6 +3025,15 @@ async function main() {
   spellEffects.setParticleView(particleView);
   /** DreamWeave perf (dreamweave/perf/particleCull.ts): the world camera's frustum, refreshed each frame for the in-view half of ShouldDrawParticles. */
   const particleViewFrustum = new THREE.Frustum();
+  // DreamWeave perf (particle freeze): each landblock's own terrain z range for the in-view cell box (TerrainManager.readBlock reads without loading or caching a block).
+  const particleBlockZ = new BlockZRanges({
+    readBlock: (bx, by) => {
+      const r = terrainManager.readBlock(TerrainManager.blockToFileId(bx, by));
+      return r.kind === 'data' ? { kind: 'data', heights: r.data.heights } : { kind: r.kind };
+    },
+    heightTable: () => terrainManager.getLandHeightTable(),
+  });
+  particleView.blockZRange = (bx, by) => particleBlockZ.lookup(bx, by);
 
   // SWEEP1006B — DAT statics (cell stabs, landblock objects, scenery) loop
   // their Setup DefaultAnimation (CPartArray::InitDefaults →
@@ -23572,6 +23581,7 @@ async function main() {
       particleView.disabled = degradeLod.disabled;
       // DreamWeave perf (particle cull, `?particlefreeze=0` off): an outdoor emitter whose parent's land cell is outside this frustum takes retail's frozen path.
       particleView.frustum = particleViewFreezeOn() ? updateViewFrustum(particleViewFrustum, sceneManager.camera) : undefined;
+      particleBlockZ.beginFrame();
       // ...and no CPhysics::UseTime (physics scripts, particle systems) either.
       if (!cellsBlocking) {
         spellEffects.update(dt);

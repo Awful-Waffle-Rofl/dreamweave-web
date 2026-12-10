@@ -16,6 +16,7 @@ import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import {
   BoundsAccumulator, boxOutsideFrustum, geometryReach, landCellInView, particleCullStats, setParticleDrawCullOverride, setParticleViewFreezeOverride,
   updateViewFrustum, LAND_CELL_M, IN_VIEW_SLACK_M, CELL_BELOW_M, CELL_ABOVE_M, MAX_BLOCK_Z_RANGE_M,
+  BlockZRanges, PENDING_RETRY_FRAMES, BLOCK_M,
 } from '../packages/renderer/src/dreamweave/perf/particleCull.js';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -43,7 +44,7 @@ function camera(): THREE.PerspectiveCamera {
 function frustumOf(c: THREE.Camera): THREE.Frustum { return updateViewFrustum(new THREE.Frustum(), c as THREE.PerspectiveCamera); }
 
 /** One outdoor (land-cell tagged) or indoor emitter at a three.js world position, with a view whose frustum is the camera's. */
-function rig(at: THREE.Vector3, opts: { outdoor?: boolean; info?: Partial<ParticleEmitterInfo>; frustum?: boolean; hook?: { x: number; y: number; z: number } } = {}) {
+function rig(at: THREE.Vector3, opts: { outdoor?: boolean; info?: Partial<ParticleEmitterInfo>; frustum?: boolean; hook?: { x: number; y: number; z: number }; blockZ?: ParticleView['blockZRange'] } = {}) {
   const scene = new THREE.Scene();
   const parent = new THREE.Object3D();
   if (opts.outdoor !== false) parent.userData[DegradeLod.LAND_CELL_KEY] = true;
@@ -53,6 +54,7 @@ function rig(at: THREE.Vector3, opts: { outdoor?: boolean; info?: Partial<Partic
   const cam = camera();
   const view: ParticleView = { viewer: new THREE.Vector3(0, 0, 0) };
   if (opts.frustum !== false) view.frustum = frustumOf(cam);
+  if (opts.blockZ) view.blockZRange = opts.blockZ;
   const sys = new ParticleSystem(emitterInfo(opts.info), 0xffffff, sprite(), makeEmitterFrameSource(parent, opts.hook ?? { x: 0, y: 0, z: 0 }));
   sys.setView(view);
   const drawRoot = sys.object3D.children[0] as THREE.Object3D;
@@ -125,6 +127,23 @@ describe('boxOutsideFrustum / landCellInView', () => {
     const high = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
     high.position.set(12, 600, -200); high.lookAt(12, 600, 0); high.updateMatrixWorld(true);
     expect(landCellInView(frustumOf(high), 12, 0, 12)).toBe(false);
+  });
+  it('a loaded block\'s own z range gives a tight box, an unknown one the loose 420 m fallback: a camera 400 m above a 14 m block, looking level, does not have the cell', () => {
+    const above = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
+    above.position.set(12, 400, -200); above.lookAt(12, 400, 0); above.updateMatrixWorld(true);
+    const f = frustumOf(above);
+    expect(landCellInView(f, 12, 3, 12, { min: -5, max: 9 })).toBe(false); // the cell is a 14 m column near the ground; the camera looks at heights 285..515 m
+    expect(landCellInView(f, 12, 3, 12, null)).toBe(true); // block not loaded: the fallback box spans +-420 m and holds the view
+    expect(landCellInView(f, 12, 3, 12)).toBe(true); // no range argument: the same fallback
+    // The same short block with the camera at its own height still has it.
+    const level = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
+    level.position.set(12, 3, -200); level.lookAt(12, 3, 0); level.updateMatrixWorld(true);
+    expect(landCellInView(frustumOf(level), 12, 3, 12, { min: -5, max: 9 })).toBe(true);
+  });
+  it('the parent\'s own height stays inside the cell box even outside its block\'s terrain range (an emitter on a roof): the box only grows', () => {
+    const roof = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
+    roof.position.set(12, 80, -200); roof.lookAt(12, 80, 0); roof.updateMatrixWorld(true);
+    expect(landCellInView(frustumOf(roof), 12, 80, 12, { min: -5, max: 9 })).toBe(true);
   });
   it('a mirrored world camera (CORE.18 mirrorCameraX) gives the same answers as the plain one for boxes and cells in all directions', () => {
     const plain = new THREE.PerspectiveCamera(60, 16 / 9, 0.5, 2000);
@@ -363,6 +382,22 @@ describe('retail in-view freeze', () => {
     expect(r.sys.object3D.userData.frozenBy).toBeUndefined();
     expect(r.drawRoot.visible).toBe(true);
   });
+  it('the freeze uses the parent\'s own block z range: a loaded SHORT block freezes the emitter the loose box would have kept, a block still loading does not, a loaded tall one keeps it', () => {
+    const parent = new THREE.Vector3(0, -90, -30); // the camera at the origin sees about +-17 m of height at 30 m: not the parent, not its short block
+    const bx = Math.floor(parent.x / BLOCK_M), by = Math.floor(parent.z / BLOCK_M);
+    const answers = (range: { min: number; max: number } | null) => (x: number, y: number) => (x === bx && y === by ? range : null);
+    const short = rig(parent, { blockZ: answers({ min: -95, max: -80 }) });
+    short.sys.update(0.1);
+    expect(short.sys.object3D.userData.frozenBy).toBe('view');
+    expect(short.drawRoot.visible).toBe(false);
+    const loading = rig(parent, { blockZ: answers(null) });
+    loading.sys.update(0.1);
+    expect(loading.sys.object3D.userData.frozenBy, 'a block that has not loaded gets the loose fallback box').toBeUndefined();
+    const tall = rig(parent, { blockZ: answers({ min: -300, max: 300 }) });
+    tall.sys.update(0.1);
+    expect(tall.sys.object3D.userData.frozenBy, 'a loaded tall block keeps its hillside in view').toBeUndefined();
+    expect(particleCullStats.frozenView).toBe(1);
+  });
   it('no burst and no time jump after a long freeze: 100 s out of view, then one update brings at most one new particle and the old ones are where they were', () => {
     const info = { particleType: 2, a: { x: 0, y: 1, z: 0 }, minA: 1, maxA: 1, initialParticles: 4, birthrate: 0.1, lifespan: 5, maxParticles: 50 };
     const r = rig(AHEAD, { info });
@@ -394,5 +429,45 @@ describe('retail in-view freeze', () => {
     const near = rig(new THREE.Vector3(edge + 1, 0, -40));
     near.sys.update(0.1);
     expect(near.drawRoot.visible).toBe(true);
+  });
+});
+
+describe('BlockZRanges (the block z ranges the freeze reads)', () => {
+  const heights = [0, 10, 5, 7]; // raw height bytes
+  it('a loaded block: its range is the min and max of its heights through the land height table, read once', () => {
+    let reads = 0;
+    const table = new Float32Array(256); table[0] = 100; table[10] = 130; table[5] = 90; table[7] = 120;
+    const z = new BlockZRanges({ readBlock: () => { reads++; return { kind: 'data', heights }; }, heightTable: () => table });
+    expect(z.lookup(3, 4)).toEqual({ min: 90, max: 130 });
+    expect(z.lookup(3, 4)).toEqual({ min: 90, max: 130 });
+    expect(reads).toBe(1);
+  });
+  it('without a land height table the height is raw * 2', () => {
+    const z = new BlockZRanges({ readBlock: () => ({ kind: 'data', heights }), heightTable: () => undefined });
+    expect(z.lookup(1, 1)).toEqual({ min: 0, max: 20 });
+  });
+  it('a block that is still loading answers null, is not cached, and is asked again after PENDING_RETRY_FRAMES frames', () => {
+    let reads = 0; let loaded = false;
+    const z = new BlockZRanges({ readBlock: () => { reads++; return loaded ? { kind: 'data', heights } : { kind: 'pending' }; }, heightTable: () => undefined });
+    expect(z.lookup(7, 7)).toBeNull();
+    expect(z.lookup(7, 7)).toBeNull();
+    expect(reads, 'not asked again within the retry window').toBe(1);
+    loaded = true;
+    for (let i = 0; i < PENDING_RETRY_FRAMES - 1; i++) z.beginFrame();
+    expect(z.lookup(7, 7)).toBeNull();
+    expect(reads).toBe(1);
+    z.beginFrame();
+    expect(z.lookup(7, 7)).toEqual({ min: 0, max: 20 }); // asked again, now resident
+    expect(reads).toBe(2);
+  });
+  it('an absent block answers null for good, and a block outside the 256 x 256 landscape is never read', () => {
+    let reads = 0;
+    const z = new BlockZRanges({ readBlock: () => { reads++; return { kind: 'absent' }; }, heightTable: () => undefined });
+    expect(z.lookup(5, 5)).toBeNull();
+    for (let i = 0; i < 200; i++) z.beginFrame();
+    expect(z.lookup(5, 5)).toBeNull();
+    expect(reads).toBe(1);
+    for (const [x, y] of [[-1, 0], [0, -1], [256, 0], [0, 256]]) expect(z.lookup(x, y)).toBeNull();
+    expect(reads).toBe(1);
   });
 });
