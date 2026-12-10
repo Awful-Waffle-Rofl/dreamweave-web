@@ -899,6 +899,35 @@ const lightsTotal8: Ablation = {
   },
 };
 
+/**
+ * lights.filler.skip.off: puts the PRE-skip light loop back. DatLightBudget's zero-intensity filler lights (and the indoor view's pass pads) now carry
+ * `distance 0`, which the retail light term rejects on its first line (models/RetailLighting.ts `acPointLight`, `acPartLit`; smooth `dwPxPool`), so the ~60
+ * fillers of the fixed 78-light total cost one uniform compare each instead of a full evaluation. The output is identical (a filler is black and out of range
+ * either way) and the light COUNT is untouched, so three.js keeps one program. The row flips the gfxDebug switch `fillerSkip` off: the fillers go back to
+ * `distance 1` and every vertex evaluates all of them again. It ADDS work, so the delta is the skip's SAVING. The control reads how many visible fillers are skipped
+ * (datLightBudget.fillerSkippedCount): the row is vacuous (refused) where the base has no fillers to skip.
+ */
+const FILLER_SKIP_NAME = 'lights.filler.skip.off';
+const FILLER_SW = [['fillerSkip', 'fillerSkipEnabled']] as const;
+
+const lightsFillerSkipOff: Ablation = {
+  name: FILLER_SKIP_NAME,
+  addsWork: true,
+  describe: 'puts the pre-skip light loop back (gfxDebug fillerSkip off: the zero-intensity filler lights carry distance 1 again, so every lit vertex evaluates all ~78 point lights, not just the enabled ones); the light count and the output are the same either way; the delta is the filler skip\'s saving',
+  apply: lightSwitchApply(FILLER_SKIP_NAME, FILLER_SW),
+  revert: lightSwitchRevert(FILLER_SKIP_NAME, FILLER_SW),
+  control: {
+    quantity: 'visible filler lights the light term skips (datLightBudget.fillerSkippedCount)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const b = ${LIGHT_BUDGET}; if (!b || !('fillerSkippedCount' in b)) throw new Error('observe: __ac.datLightBudget.fillerSkippedCount is missing');
+      await frames(${CONTROL_FRAMES});
+      return b.fillerSkippedCount;
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
 /** Shadow caster draws per frame plus the two light sources, read once per frame: a composite that is 0 only when the sun pass AND both light sources are off. Base reads 0 (vacuous: refused) when either half is 0 on its own. */
 const OBSERVE_SHADOWS_AND_LIGHTS_JS = `(async () => {
     ${FRAMES_JS}
@@ -1877,6 +1906,7 @@ export const ABLATIONS: readonly Ablation[] = [
   lightsSetupOff,
   lightsAllOff,
   lightsTotal8,
+  lightsFillerSkipOff,
   shadowsLightsOff,
   renderNull,
   objectsCullCastersOff,
@@ -1960,6 +1990,7 @@ export function fingerprintTask(): string {
       // The two light switches (gfxDebug weaponLights / setupLights) are module state, not scene state: the report is the only place they can be read.
       'gfxDebug.weaponLights': lightsRep ? String(lightsRep.weaponsEnabled) : 'none',
       'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
+      'gfxDebug.fillerSkip': lightsRep ? String(lightsRep.fillerSkipEnabled) : 'none',
       // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
       'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',
       // shadow-rows: how the receiver's shared dwShOn uniform holds its value (shadows.receive.off swaps the data property for an accessor).

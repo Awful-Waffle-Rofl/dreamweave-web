@@ -32,7 +32,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 import { DOOR_CLOSE_AFTER_FRAMES } from '../../packages/renderer/src/dreamweave/world/doorwayDoors.ts';
-import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS } from '../../packages/renderer/src/effects/DatLightBudget.ts';
+import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, fillerSkipEnabled, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -537,13 +537,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const sceneManager = new FakeSceneManager();
 
+  setFillerSkipEnabled(true); // module state: every world starts on the shipped default
   const lightSw = { weaponLights: true, setupLights: true };
   const gfxDebug = spec.lights ? {
-    set: (name: string, on: boolean | number): boolean => { if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
+    set: (name: string, on: boolean | number): boolean => { if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; } if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
     info: () => ({
       lights: {
         live: 3 + (lightSw.weaponLights ? spec.lights!.weapons : 0), weapons: lightSw.weaponLights ? spec.lights!.weapons : 0, setup: lightSw.setupLights ? spec.lights!.setup : 0,
-        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights,
+        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
       },
     }),
   } : undefined;
@@ -690,7 +691,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
     datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
-    if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * datLightBudget.totalLights); // the per-vertex light loop, in the render phase
+    if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * (datLightBudget.totalLights - datLightBudget.fillerSkippedCount)); // the per-vertex light loop, in the render phase (a skipped filler is one compare: free here)
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;

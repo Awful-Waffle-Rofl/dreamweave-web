@@ -136,6 +136,20 @@ export function setSetupLightsEnabled(on: boolean): void { setupLightsOn = on; }
 export function setupLightsEnabled(): boolean { return setupLightsOn; }
 export function setupLightsActive(): number { return setupActiveLast; }
 
+/**
+ * Perf switch (the `lights.filler.skip.off` perf-lab row, `__ac.gfxDebug`-free: module state read by update()): with it on (the default) the zero-intensity
+ * filler lights carry `distance = 0`, and the retail light term rejects a light whose `distance <= 0` before it reads anything else (RetailLighting.ts
+ * `acPointLight` / `acPartLit`), so the per-vertex loop pays one uniform compare for each of the ~60 fillers instead of a full evaluation. The output is
+ * identical: the term already returned 0 for `d >= light.distance`, which is every `d` once the distance is 0, and a filler's colour is black anyway. The
+ * light COUNT is untouched (it is what keeps three.js on one program variant), and `distance` is a uniform value, so flipping it recompiles nothing.
+ * Off restores the pre-skip distance of 1 (the old code path: every filler evaluated in full).
+ */
+let fillerSkipOn = true;
+export function setFillerSkipEnabled(on: boolean): void { fillerSkipOn = on; }
+export function fillerSkipEnabled(): boolean { return fillerSkipOn; }
+/** The `distance` a filler / pad light carries right now (0 = skipped by the light term; 1 = the pre-skip value). */
+export function fillerLightDistance(): number { return fillerSkipOn ? 0 : 1; }
+
 /** Whether the era's pool ranks a light by its owner's origin: every client does (0054d1b0 / 0x43f7b0). */
 export function lightPoolRanksFromOwner(rule: LightPoolRule): boolean {
   return rule === 'eor' || rule === 'ac1999';
@@ -346,6 +360,13 @@ export class DatLightBudget {
     return this._external;
   }
 
+  /** Visible filler lights the retail light term skips outright (distance 0): what the `lights.filler.skip.off` row's control reads. */
+  get fillerSkippedCount(): number {
+    let n = 0;
+    for (const f of this.fillers) if (f.visible && f.distance <= 0) n++;
+    return n;
+  }
+
   /** Number of live zero-intensity filler lights. */
   get fillerCount(): number {
     return this.fillers.reduce((n, f) => n + (f.visible ? 1 : 0), 0);
@@ -527,7 +548,7 @@ export class DatLightBudget {
 
   private setFillers(want: number): void {
     while (this.fillers.length < want) {
-      const f = new THREE.PointLight(0x000000, 0, 1, 1);
+      const f = new THREE.PointLight(0x000000, 0, fillerLightDistance(), 1);
       f.name = 'dat-light-filler';
       f.userData.datLight = true;
       f.userData.datLightFiller = true;
@@ -535,7 +556,12 @@ export class DatLightBudget {
       this.root.add(f);
       this.fillers.push(f);
     }
-    for (let i = 0; i < this.fillers.length; i++) this.fillers[i].visible = i < want;
+    const distance = fillerLightDistance();
+    for (let i = 0; i < this.fillers.length; i++) {
+      const f = this.fillers[i];
+      f.visible = i < want;
+      if (f.distance !== distance) f.distance = distance;
+    }
   }
 }
 
