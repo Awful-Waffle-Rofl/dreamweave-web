@@ -873,10 +873,10 @@ describe('the budget guard (F4)', () => {
     const original = b[0]!.parsed.run;
     b[0]!.parsed.run = async (ctx) => { clock.t += 300_000; return original(ctx); };
     const steps = b.map((x) => x.spec);
-    // 300 s used by step 1; step 2 (est 300 s from step 1) ends at 600 s of 1000 s, step 3 would end at 900 s > 1000 - 30
+    // 300 s used by step 1; step 2 (est 300 s from step 1) fits (600 s <= 800 - 30) and ends at 600 s; step 3 would end at 900 s > 770
     const o2 = b[1]!.parsed.run;
     b[1]!.parsed.run = async (ctx) => { clock.t += 300_000; return o2(ctx); };
-    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'b2', outRoot: tmp(), attended: false, deadlineMs: 1_000_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'b2', outRoot: tmp(), attended: false, deadlineMs: 800_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
     expect(s.steps.map((x) => x.status)).toEqual(['ok', 'ok', 'skipped']);
   });
 
