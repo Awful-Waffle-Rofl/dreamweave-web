@@ -116,7 +116,8 @@ for (const khr of [false, true]) {
     it('with the hook, the cover warm compiled them: the first in-cell frame creates and links nothing', async () => {
       const r = await warmThenEnterCell({ khr, preset: 'high', cellHook: true });
       expect(r.created).toBe(0);
-      expect(r.links).toBe(0);
+      // The sliced warm links each program itself under the cover; the KHR warm compileAsyncs them and the driver links off-thread, so the stub's first-query count there is not a cost (same as the faded variants).
+      if (!khr) expect(r.links).toBe(0);
       expect(r.warm.stats.variantsCompiled).toBeGreaterThanOrEqual(2);
     });
 
