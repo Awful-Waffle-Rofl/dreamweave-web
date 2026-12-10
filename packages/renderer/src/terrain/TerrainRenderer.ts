@@ -40,13 +40,13 @@ export const terrainMaterialHooks: { created: ((material: THREE.Material, info: 
  * Water terrain types 0x10-0x14 (the same rule as dreamweave/gfx/water/contract.ts isWaterType). The Enhanced water patch rewrites the
  * map sample of a water overlay, so those overlays never fold into a texture-array group (OverlayArrayMerge.ts).
  */
-const isWaterTerrainType = (t: number): boolean => t >= 0x10 && t <= 0x14;
+export const isWaterTerrainType = (t: number): boolean => t >= 0x10 && t <= 0x14;
 
 /**
  * The texture-array source of an overlay bucket's material, or undefined when the bucket must stay its own mesh: not a plain
  * map + alphaMap material, or a water-type overlay. `hook` is what terrainMaterialHooks was told about the material (null: a road).
  */
-function overlayArraySource(material: THREE.Material, hook: OverlayArraySource['hook']): OverlayArraySource | undefined {
+export function overlayArraySource(material: THREE.Material, hook: OverlayArraySource['hook']): OverlayArraySource | undefined {
   if (hook && isWaterTerrainType(hook.terrainType)) return undefined;
   const m = material as THREE.MeshLambertMaterial;
   if (!m.isMeshLambertMaterial || !m.map || !m.alphaMap) return undefined;

@@ -127,6 +127,19 @@ describe('opaque program sort', () => {
     renderer.dispose();
   });
 
+  it('on: inside one program the material id decides before depth (the old order), whichever mesh is nearer', () => {
+    const { renderer, camera, scene } = setup();
+    const farLow = mesh(basic(), 'farLow', -20); // created first: the lower material id, and the farther draw
+    const nearHigh = mesh(basic(), 'nearHigh', -3);
+    scene.add(nearHigh, farLow);
+    drawOrder(renderer, scene, camera);
+    setOpaqueProgramSort({ renderer } as never, true);
+    expect(drawOrder(renderer, scene, camera)).toEqual(['farLow', 'nearHigh']);
+    setOpaqueProgramSort({ renderer } as never, false);
+    expect(drawOrder(renderer, scene, camera)).toEqual(['farLow', 'nearHigh']);
+    renderer.dispose();
+  });
+
   it('the transparent list keeps three.js\'s order (far to near within a renderOrder) with the sort on', () => {
     const { renderer, camera, scene } = setup();
     const t0 = mesh(basic({ transparent: true }), 'tFar', -20);

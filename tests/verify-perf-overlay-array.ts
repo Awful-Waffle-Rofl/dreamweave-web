@@ -16,6 +16,7 @@ import { overlayArrayOn, applyOverlayArray, OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } f
 import { textureSamplerPrefs } from '@ac/renderer/models/TextureSamplerPrefs.js';
 import { applyRetailLighting } from '@ac/renderer/models/RetailLighting.js';
 import { setEdition, resetEdition } from '@ac/renderer/dreamweave/edition.js';
+import { isWaterTerrainType, overlayArraySource } from '@ac/renderer/terrain/TerrainRenderer.js';
 import { createStubRenderer } from './_harness/stubGl.js';
 
 /** A size x size RGBA DataTexture whose bytes are `fill` + position, so a layer copy is checkable byte by byte. */
@@ -406,5 +407,37 @@ describe('the ?overlayarray= switch', () => {
     expect(applyOverlayArray(target, '?overlayarray=1', true)).toBe(true);
     expect(applyOverlayArray(target, '?overlayarray=1', false)).toBe(false);
     expect(calls).toEqual([true, false]);
+  });
+});
+
+describe('overlay texture-array merge: the renderer warm-up', () => {
+  it('exposes both arrays as enumerable texture-valued material properties, so the warm-up uploads them before the first draw', () => {
+    const scene = new THREE.Scene();
+    const pool = new OverlayMergePool(scene);
+    pool.setArrayMerge(true);
+    pool.addBlock(1, new Map([['a', bucket({ rank: 0, map: tex(8, 2), alpha: tex(8, 1, { alpha: true }) })]]));
+    pool.flush();
+    const mat = pool.meshes[0].material as unknown as Record<string, unknown>;
+    const textures = Object.keys(mat).map((k) => mat[k]).filter((v) => (v as THREE.Texture | null)?.isTexture);
+    const arrays = textures.filter((t) => (t as THREE.DataArrayTexture).isDataArrayTexture);
+    expect(arrays.length).toBe(2);
+    expect(new Set(arrays).size).toBe(2);
+  });
+});
+
+describe('overlay texture-array merge: which buckets are eligible', () => {
+  const lambert = (map: THREE.Texture | null, alpha: THREE.Texture | null): THREE.Material => new THREE.MeshLambertMaterial({ map, alphaMap: alpha });
+  it('water terrain types 0x10-0x14 stay their own meshes (the Enhanced water patch rewrites their map sample); the neighbours merge', () => {
+    for (const t of [0x0f, 0x15, 0x01]) expect(isWaterTerrainType(t), String(t)).toBe(false);
+    for (const t of [0x10, 0x12, 0x14]) expect(isWaterTerrainType(t), String(t)).toBe(true);
+    const mat = lambert(tex(8, 2), tex(8, 1, { alpha: true }));
+    for (const t of [0x10, 0x11, 0x12, 0x13, 0x14]) expect(overlayArraySource(mat, { terrainType: t, role: 'blend', coarse: false }), String(t)).toBeUndefined();
+    expect(overlayArraySource(mat, { terrainType: 0x06, role: 'blend', coarse: false })).toBeDefined();
+    expect(overlayArraySource(mat, null)).toBeDefined(); // an alpha road
+  });
+  it('a material that is not a plain map + alphaMap Lambert is not eligible', () => {
+    expect(overlayArraySource(lambert(null, tex(8, 1, { alpha: true })), null)).toBeUndefined();
+    expect(overlayArraySource(lambert(tex(8, 2), null), null)).toBeUndefined();
+    expect(overlayArraySource(new THREE.MeshBasicMaterial({ map: tex(8, 2), alphaMap: tex(8, 1) }), null)).toBeUndefined();
   });
 });
