@@ -155,6 +155,8 @@ describe('the quest pin beam pool entry', () => {
     const beam = overlay.beamOf(6)!.material as THREE.MeshBasicMaterial;
     const pool = overlay.poolOf(6)!;
     expect(pool.visible).toBe(true);
+    // The quest pin has no world label even within PIN_LABEL_RANGE.
+    expect(overlay.labelOf(6)!.visible).toBe(false);
     expect(beam.color.r).toBeCloseTo(gold.r * 0.35, 5);
     expect(beam.color.g).toBeCloseTo(gold.g * 0.35, 5);
     expect((pool.material as THREE.MeshBasicMaterial).color.g).toBeCloseTo(gold.g * QUEST_POOL_INTENSITY, 5);
@@ -171,7 +173,7 @@ describe('the quest pin beam pool entry', () => {
     expect(pp).not.toBe(overlay.beamOf(1)!.material);
   });
 
-  it('the indoor marker hides the beam (no column) and draws the pool at radius 1.6, half intensity', () => {
+  it('the indoor marker hides the beam (no column) and draws the pool at PIN_POOL_RADIUS, half intensity', () => {
     const { overlay, camera } = setup();
     const p = qpin({ mode: 'indoor', cellId: INDOOR });
     const w = pinWorld(p);
@@ -191,7 +193,7 @@ describe('the quest pin beam pool entry', () => {
     expect(pool.scale.x).toBe(PIN_POOL_RADIUS);
   });
 
-  it('indoors the tall beam never draws; an IndoorMarker is a pool and a label with no beam', () => {
+  it('indoors the tall beam never draws; an IndoorMarker is a pool with no beam and no label', () => {
     const { overlay, camera } = setup();
     const beam = qpin();
     overlay.updateQuest(beam, far(beam), true, INDOOR, camera);
@@ -201,10 +203,8 @@ describe('the quest pin beam pool entry', () => {
     expect(overlay.beamOf(6)!.visible).toBe(false);
     expect(overlay.visibleCount).toBe(0);
     expect(overlay.poolOf(6)!.visible).toBe(true);
-    expect(overlay.labelOf(6)!.visible).toBe(true);
-    // The label keeps its old on-screen height: 3 m (the old column top) above the pin.
-    const w = pinWorld(ind);
-    expect(overlay.labelOf(6)!.position.y).toBeCloseTo(w.y + 3, 6);
+    // No world label: the direction marker carries the distance and the tracker the step text.
+    expect(overlay.labelOf(6)!.visible).toBe(false);
     // Another landblock, or outdoors: nothing.
     overlay.updateQuest(ind, far(ind), true, 0x12340105, camera);
     expect(overlay.beamOf(6)!.visible).toBe(false);
@@ -556,14 +556,14 @@ describe('pinWorldGate and the marker gate', () => {
   });
 });
 
-describe('quest pin per-frame allocations and the indoor label', () => {
+describe('quest pin per-frame allocations and no world label', () => {
   it('questPinDecision returns shared objects for the same answer', () => {
     const p = qpin();
     expect(questPinDecision(p, false, OUTDOOR)).toBe(questPinDecision(qpin({ x: 3 }), false, OUTDOOR));
     expect(questPinDecision(null, false, 0)).toBe(questPinDecision(null, true, 5));
     expect(Object.isFrozen(questPinDecision(p, false, OUTDOOR))).toBe(true);
   });
-  it('the indoor label reads whole metres under 10 m and tens beyond', () => {
+  it('the quest pin builds no label texture, indoors or outdoors, near or far', () => {
     const drawn: string[] = [];
     const overlay = new PinBeamOverlay(new THREE.Scene(), (text) => { drawn.push(text); return { texture: new THREE.Texture(), width: 100, height: 50 }; });
     const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 4000);
@@ -571,6 +571,13 @@ describe('quest pin per-frame allocations and the indoor label', () => {
     const w = pinWorld(ind);
     overlay.updateQuest(ind, { x: w.x - 5, y: w.y, z: w.z }, true, INDOOR, camera);
     overlay.updateQuest(ind, { x: w.x - 34, y: w.y, z: w.z }, true, INDOOR, camera);
-    expect(drawn).toEqual(['Academy Greeter 5 m', 'Academy Greeter 30 m']);
+    const out = qpin();
+    const wo = pinWorld(out);
+    camera.position.set(wo.x - 10, wo.y, wo.z);
+    overlay.updateQuest(out, { x: wo.x - 10, y: wo.y, z: wo.z }, false, OUTDOOR, camera);
+    expect(overlay.poolOf(6)!.visible).toBe(true);
+    expect(drawn).toEqual([]);
+    expect(overlay.textureDraws).toBe(0);
+    expect(overlay.labelOf(6)!.visible).toBe(false);
   });
 });
