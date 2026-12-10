@@ -953,9 +953,9 @@ export function loginStallDiagnostic(snapshot: unknown, lines: readonly string[]
 }
 
 /** What a refused login says: inside a queue job the account-setup refusal (exit 78, `reason=login-refused`), elsewhere a plain error text. Secrets redacted. */
-export function loginRefusal(line: string, account: string, q: ReturnType<typeof queueContext>): { text: string; queue: boolean } {
+export function loginRefusal(line: string, account: string, q: ReturnType<typeof queueContext>, passwordSet = true): { text: string; queue: boolean } {
   const why = redactSecrets(line);
-  return q ? { text: queueLoginRefusal(account, q, why), queue: true } : { text: `login refused by the game server for '${account}': ${why.replace(/\s+/g, ' ').slice(0, 200)}`, queue: false };
+  return q ? { text: queueLoginRefusal(account, q, why, passwordSet), queue: true } : { text: `login refused by the game server for '${account}': ${why.replace(/\s+/g, ' ').slice(0, 200)}`, queue: false };
 }
 
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
@@ -993,7 +993,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   // A login the server refused before the world (a wrong password) never recovers: end the wait now instead of after the full timeout, and inside a queue job say it is the account's setup (78).
   onPoll = async (p) => {
     if (refusedLine !== null) {
-      const refusal = loginRefusal(refusedLine, opts.launcher?.account ?? accountOf(url) ?? '', queueContext());
+      const refusal = loginRefusal(refusedLine, opts.launcher?.account ?? accountOf(url) ?? '', queueContext(), !!process.env.AC_PASSWORD);
       await browser.close().catch(() => {});
       if (refusal.queue) { console.error(refusal.text); process.exit(ACCOUNT_SETUP_EXIT); }
       throw new Error(refusal.text);

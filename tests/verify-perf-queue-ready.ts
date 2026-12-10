@@ -442,6 +442,11 @@ describe('login refused before the world', () => {
     expect(r.text).toMatch(/password entered for this account was not correct/);
     expect(r.text).toMatch(/Exit 78/);
   });
+  it('inside a queue job with no AC_PASSWORD: says the tool fell back to the account name', () => {
+    const r = loginRefusal(boot, 'acct-q', queueContext(grantEnv(tmp()))!, false);
+    expect(r.text).toMatch(/NO AC_PASSWORD/);
+    expect(loginRefusal(boot, 'acct-q', queueContext(grantEnv(tmp()))!, true).text).not.toMatch(/NO AC_PASSWORD/);
+  });
   it('outside a queue job: a plain error (queue: false), password never printed', () => {
     const r = loginRefusal('connect url=ws://h/?password=hunter2 ' + boot, 'acct-q', null);
     expect(r.queue).toBe(false);
