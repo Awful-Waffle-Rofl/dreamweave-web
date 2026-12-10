@@ -14,8 +14,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { queueCharacterName, queueContext, queueStaffRefusal } from '../tools/lib/queue-context.ts';
-import { assertStaffAccount, characterToCreate, loginStallDiagnostic } from '../tools/lib/game-session.ts';
+import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueStaffRefusal } from '../tools/lib/queue-context.ts';
+import { assertStaffAccount, characterToCreate, loginRefusal, loginStallDiagnostic } from '../tools/lib/game-session.ts';
 import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/account-lock.ts';
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
@@ -422,5 +422,30 @@ describe('login stall diagnostic', () => {
     expect(d).not.toContain('line-3 ');
     expect(d).not.toContain('line-3|');
     expect(loginStallDiagnostic({}, [])).toContain('no console lines of note');
+  });
+});
+
+// -- a login the server refused ---------------------------------------------------------------------------------------------------------------------
+
+describe('login refused before the world', () => {
+  // The two console lines a wrong password produced on a queue run (client AccountBoot dialog; the client's own diagnostic outcome).
+  const boot = "[AC] AccountBoot: You have been booted from Asheron's Call because the password entered for this account was not correct.";
+  const diag = '[dw-diag] client-preworld {"outcome":"login_refused","era":"eor"}';
+  it.each([[boot, true], [diag, true], ['[AC] ACE: Handshake complete', false], ['[AC] ACE: Disconnected (everOpened=true, deliberate=true)', false], ['[AC] character list loaded', false]])('%s -> %s', (line, hit) => {
+    expect(LOGIN_REFUSED_RE.test(line)).toBe(hit);
+  });
+  it('inside a queue job: the account-setup text with the login-refused marker, job and machine named, and exit-78 routing (queue: true)', () => {
+    const q = queueContext(grantEnv(tmp()))!;
+    const r = loginRefusal(boot, 'acct-q', q);
+    expect(r.queue).toBe(true);
+    expect(r.text.split('\n')[0]).toBe('queue-account-refused: reason=login-refused account=acct-q machine=box-x job=job-q1');
+    expect(r.text).toMatch(/password entered for this account was not correct/);
+    expect(r.text).toMatch(/Exit 78/);
+  });
+  it('outside a queue job: a plain error (queue: false), password never printed', () => {
+    const r = loginRefusal('connect url=ws://h/?password=hunter2 ' + boot, 'acct-q', null);
+    expect(r.queue).toBe(false);
+    expect(r.text).toMatch(/^login refused by the game server for 'acct-q'/);
+    expect(r.text).not.toContain('hunter2');
   });
 });

@@ -45,6 +45,19 @@ export function queueStaffRefusal(account: string, q: QueueContext): string {
     + `once in the ACE server console (set-accountaccess ${account} 4; an account that does not exist yet: accountcreate ${account} <password> 4). Exit 78 means exactly this.`;
 }
 
+/**
+ * The refusal for a login the game server rejected before the world (a wrong password for the account the queue gave the job), inside a queue job: the same exit code as
+ * a non-staff account (ACCOUNT_SETUP_EXIT, 78: the account's setup, not the tool) with its own `reason=login-refused` marker. `why` is the server's text, cut and one line.
+ */
+export function queueLoginRefusal(account: string, q: QueueContext, why: string): string {
+  return `queue-account-refused: reason=login-refused account=${account} machine=${q.machine ?? 'unknown'} job=${q.job}\n`
+    + `account-setup: the ${describeQueue(q)} could not log in as '${account}': the game server refused it before the world (${why.replace(/\s+/g, ' ').slice(0, 200)}). Nothing ran. `
+    + `The password the queue holds for this account does not match the server's, or the account does not exist: an account-setup fix on the queue's side, not the tool's. Exit 78 means exactly this.`;
+}
+
+/** The console texts that mean the server refused the login before the world (the client's own AccountBoot dialog, and its diagnostic outcome). */
+export const LOGIN_REFUSED_RE = /booted from Asheron's Call because the password|outcome":"login_refused/;
+
 const DIGIT_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
 
 /**

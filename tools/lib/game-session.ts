@@ -71,7 +71,7 @@ import {
   staffSetupProblem, staffUnknownLine, targetOfHost,
   type AccountClaim, type AccountRole,
 } from './account-lock.ts';
-import { queueCharacterName, queueContext, queueStaffRefusal } from './queue-context.ts';
+import { LOGIN_REFUSED_RE, queueCharacterName, queueContext, queueLoginRefusal, queueStaffRefusal } from './queue-context.ts';
 export { PERF_ACCOUNT, PERF_CHARACTER, type AccountRole } from './account-lock.ts';
 
 /** Mask `password=` values (a game URL carries the account password) before a URL or an error text is printed. */
@@ -952,6 +952,12 @@ export function loginStallDiagnostic(snapshot: unknown, lines: readonly string[]
   return redactSecrets(`; page: ${snap}${tail.length ? `; last console: ${tail.join(' | ')}` : '; no console lines of note'}`);
 }
 
+/** What a refused login says: inside a queue job the account-setup refusal (exit 78, `reason=login-refused`), elsewhere a plain error text. Secrets redacted. */
+export function loginRefusal(line: string, account: string, q: ReturnType<typeof queueContext>): { text: string; queue: boolean } {
+  const why = redactSecrets(line);
+  return q ? { text: queueLoginRefusal(account, q, why), queue: true } : { text: `login refused by the game server for '${account}': ${why.replace(/\s+/g, ' ').slice(0, 200)}`, queue: false };
+}
+
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number; profileMode: ProfileMode }> {
   const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role });
@@ -960,7 +966,12 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const { browser, page, profileMode } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
   const stallLines: string[] = [];
-  page.on('console', (m) => { const t = m.text(); if (LOGIN_NOISE_RE.test(t)) { stallLines.push(t); if (stallLines.length > 40) stallLines.shift(); } });
+  let refusedLine: string | null = null;
+  page.on('console', (m) => {
+    const t = m.text();
+    if (LOGIN_NOISE_RE.test(t)) { stallLines.push(t); if (stallLines.length > 40) stallLines.shift(); }
+    if (refusedLine === null && LOGIN_REFUSED_RE.test(t)) refusedLine = t;
+  });
   const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
   if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -978,6 +989,17 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
       entered = await isTrue(p, PRESS_CHARSEL_ENTER_JS);
     };
   }
+  const inner = onPoll;
+  // A login the server refused before the world (a wrong password) never recovers: end the wait now instead of after the full timeout, and inside a queue job say it is the account's setup (78).
+  onPoll = async (p) => {
+    if (refusedLine !== null) {
+      const refusal = loginRefusal(refusedLine, opts.launcher?.account ?? accountOf(url) ?? '', queueContext());
+      await browser.close().catch(() => {});
+      if (refusal.queue) { console.error(refusal.text); process.exit(ACCOUNT_SETUP_EXIT); }
+      throw new Error(refusal.text);
+    }
+    if (inner) await inner(p);
+  };
   const ok = await waitForWorld(page, {
     ...opts, url, onPoll,
     ...(opts.launcher ? { reloadEveryMs: 0 } : {}),
