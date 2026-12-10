@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -24044,6 +24044,27 @@ async function main() {
     /** Own character GUID (ACE mode) — lets live probes self-appraise for
      *  last-appraised admin commands (@modifyattr etc.). */
     get charGuid() { return aceCharGuid; },
+    /**
+     * PERF probe (perf/indoor-waste): the retail portal flood from the CAMERA's dungeon cell (scene/IndoorView.ts floodIndoorView, the same walk the surface indoor view runs),
+     * as the cells it reaches and the viewer's PVS. The game itself draws a dungeon by the PVS alone (DungeonRenderer.applyPortalVisibility); this says what a flood would keep.
+     * Null outside a dungeon or before the cell's data is loaded. Read on demand, never per frame.
+     */
+    cellVisibility: () => {
+      if (!gameStarted || !playerInDungeon || !dungeonCollision) return null;
+      const cam = sceneManager.camera; cam.updateMatrixWorld();
+      const p = cam.getWorldPosition(new THREE.Vector3());
+      const camCell = dungeonCollision.findCellContaining(p.x, p.z, p.y, dungeonLandblockId) >>> 0;
+      if (!camCell) return { camCell: 0, pvs: [], flood: [], graphCells: 0 };
+      const env = envCellRenderer.loadEnvCell(camCell);
+      if (!env) return null;
+      const prefix = camCell & 0xffff0000;
+      const pvs = [camCell & 0xffff, ...env.visibleCells.filter((c: number) => c !== (camCell & 0xffff))];
+      const graph = cellPortalGraph(pvs.map((c) => (prefix | c) >>> 0), (id) => envCellRenderer.getCellCollisionData(id));
+      if (!graph) return { camCell, pvs, flood: null, graphCells: 0 };
+      const out = new Map<number, { x0: number; y0: number; x1: number; y1: number }>();
+      floodIndoorView(camCell & 0xffff, graph, cam, out);
+      return { camCell, pvs, flood: [...out.keys()], graphCells: graph.size };
+    },
     teleportPlayer: (x: number, z: number) => { playerWorldX = x; playerWorldZ = z; },
     /** CORE.18.b.a.a.a — the floor-normal sources and the server-correction path, for live checks. */
     outdoorCollision,
