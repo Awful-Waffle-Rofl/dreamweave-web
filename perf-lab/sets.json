@@ -70,6 +70,26 @@
       "ml-density-100-combat-r113",
       "ml-density-100-combat-r114",
       "ml-density-100-combat-r115"
+    ],
+    "particle-sweep": [
+      "particles-n0-face",
+      "particles-n0-away",
+      "particles-moarsman-n10-face",
+      "particles-moarsman-n10-away",
+      "particles-moarsman-n25-face",
+      "particles-moarsman-n25-away",
+      "particles-moarsman-n50-face",
+      "particles-moarsman-n50-away",
+      "particles-moarsman-n100-face",
+      "particles-moarsman-n100-away",
+      "particles-legionary-n100-face",
+      "particles-legionary-n100-away",
+      "particles-eclipse-n100-face",
+      "particles-eclipse-n100-away",
+      "particles-spiral-n100-face",
+      "particles-spiral-n100-away",
+      "particles-portal-n100-face",
+      "particles-portal-n100-away"
     ]
   }
 }

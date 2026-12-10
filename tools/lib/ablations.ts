@@ -410,10 +410,32 @@ const renderNull: Ablation = {
   control: { quantity: 'draws per frame, whole scene', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: 0.95 } },
 };
 
+/**
+ * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in, read from the scene. An emitter's
+ * `drawRoot` (the root's first child, effects/ParticleSystem.ts) is hidden while the emitter is on the frozen path (degraded out beyond its degrade distance, or - in a build that has the
+ * in-view rule - its cell out of view), so `frozen` counts hidden draw roots, `frozenView` those a build tagged `userData.frozenBy === 'view'`, `idle` visible ones with no instance to draw,
+ * and `drawing` visible ones with at least one. `instances` and `draws` are the instances and the draws (meshes with a nonzero count) of the drawing emitters. Counts are context, never cost.
+ */
+export const PARTICLE_CENSUS_JS = `(() => {
+  const scene = window.__ac.sceneManager.scene;
+  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, idle: 0, rootHidden: 0, instances: 0, draws: 0 };
+  scene.traverse((o) => {
+    if (!/^particles_/.test(o.name)) return;
+    c.total++;
+    const dr = o.children[0];
+    if (!o.visible) { c.rootHidden++; return; }
+    if (dr && dr.visible === false) { c.frozen++; if (o.userData && o.userData.frozenBy === 'view') c.frozenView++; return; }
+    let inst = 0, draws = 0;
+    if (dr) for (const m of dr.children) if (m.count > 0) { inst += m.count; draws++; }
+    if (inst > 0) { c.drawing++; c.instances += inst; c.draws += draws; } else c.idle++;
+  });
+  return c;
+})()`;
+
 const particlesHidden: Ablation = {
   name: 'particles.hidden',
-  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes); they are nested, so only their draw submission is shed, and revert shows them all again',
-  apply: `(() => { const hidden = (${hideParticlesTask()}); return { hidden, touched: [...(window.__abParticlesHidden || [])].map((o) => o.uuid) }; })()`,
+  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes); they are nested, so only their draw submission is shed, and revert shows them all again; its apply info carries the emitter census of the base state (PARTICLE_CENSUS_JS: total, drawing, frozen, frozenView, idle)',
+  apply: `(() => { const census = (${PARTICLE_CENSUS_JS}); const hidden = (${hideParticlesTask()}); return { hidden, census, touched: [...(window.__abParticlesHidden || [])].map((o) => o.uuid) }; })()`,
   revert: `(() => ({ restored: (${restoreParticlesTask()}), gameOwned: [] }))()`,
   control: { quantity: 'draws per frame under the particle objects', observe: observeDrawsJs(PARTICLE_ROOTS_JS), expect: { kind: 'zero' } },
 };
