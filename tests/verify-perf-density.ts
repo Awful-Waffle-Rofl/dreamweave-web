@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -11,7 +12,7 @@ import {
   densityScenarioFile, densitySql, mlFightReplayFile, scaledByWcid,
 } from '../tools/gen-ml-fight-replay.ts';
 import {
-  DENSITY_DUP_COUNT, DENSITY_DUP_FIRST_REALM, DENSITY_DUP_GUID_BASE, DENSITY_DUP_N, buildDensityDupCombatScenario, densityDupCombatName, densityDupCombatScenarioFile, densityDupRealms, densityDupRows, densityDupSql,
+  DENSITY_ORIGINAL_BAND_HI, DENSITY_ORIGINAL_BAND_LO, DENSITY_DUP_COUNT, DENSITY_DUP_FIRST_REALM, DENSITY_DUP_GUID_BASE, DENSITY_DUP_N, buildDensityDupCombatScenario, densityDupCombatName, densityDupCombatScenarioFile, densityDupRealms, densityDupRows, densityDupSql,
 } from '../tools/gen-ml-fight-replay.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { COMBAT_PREP, combatMaxMissing, judgeCombat } from '../tools/lib/combat-gate.ts';
@@ -567,6 +568,13 @@ describe('the duplicate density-100 realms (113-115, for rotating combat runs)',
   it('the SQL rebuilds ONLY realms 113-115 (never 100-112), one transaction, 3 realm rows, 300 creature rows with the realm and guid of densityDupRows', () => {
     expect(text).toContain('DELETE FROM `landblock_instance_realm` WHERE `realm_id` BETWEEN 113 AND 115;');
     expect(text).toContain('DELETE FROM `realm` WHERE `id` BETWEEN 113 AND 115;');
+    expect(text.match(/^DELETE FROM/gm)).toHaveLength(2);
+    const delLines = text.split('\n').filter((l) => l.includes('DELETE'));
+    expect(delLines).toHaveLength(2);
+    for (const l of delLines) expect(l, l).toMatch(/BETWEEN 113 AND 115;$/);
+    // every realm predicate in the file: the scoped DELETEs, the join, and the realm-1 SOURCE of the copy
+    const preds = [...text.matchAll(/(?:`realm_id`|r\.`id`|`id`)\s*(=|BETWEEN|>=|<=|<|>|IN)\s*(\d+(?: AND \d+)?)/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect([...new Set(preds)].sort()).toEqual(['= 1', 'BETWEEN 113 AND 115']);
     expect(text).not.toMatch(/BETWEEN 1(00|0\d|1[0-2]) AND/);
     expect(text.match(/^START TRANSACTION;$/gm)).toHaveLength(1);
     expect(text.match(/^COMMIT;$/gm)).toHaveLength(1);
@@ -581,6 +589,24 @@ describe('the duplicate density-100 realms (113-115, for rotating combat runs)',
   });
   it('refuses a guid band that leaves the 32-bit range', () => {
     expect(() => densityDupSql(points, player, { guidBase: 0xfffffff0, guidDir: 'up' })).toThrow(/32-bit/);
+  });
+  it('refuses any guid inside the originals\' band 0x715B34F4-0x715B37FF (--guid-dir up from the default base, or a base inside the band), and the header states the computed band', () => {
+    expect(DENSITY_ORIGINAL_BAND_LO).toBe(0x715b34f4);
+    expect(DENSITY_ORIGINAL_BAND_HI).toBe(0x715b37ff);
+    expect(() => densityDupSql(points, player, { guidDir: 'up' })).toThrow(/overlap/);
+    expect(() => densityDupSql(points, player, { guidBase: 0x715b3600 })).toThrow(/overlap/);
+    expect(() => densityDupSql(points, player, { guidBase: 0x715b3500, guidDir: 'up' })).toThrow(/overlap/);
+    expect(() => densityDupSql(points, player, { guidBase: 0x715b34f3 + 1 })).toThrow(/overlap/); // one guid of the first duplicate lands on the band's low edge
+    expect(() => densityDupSql(points, player, { guidBase: 0x715b34f3 })).not.toThrow();
+    expect(() => densityDupSql(points, player, { guidBase: 0x715b30ff })).not.toThrow(); // wholly below the band
+    expect(text).toContain("disjoint from --density-sql's 0x715B34F4-0x715B37FF");
+  });
+  it('the CLI accepts no guid flags for --density-dup-sql (exit 2, nothing written)', () => {
+    for (const f of ['--guid-dir up', '--guid-base 0x715B3000', '--guid-scope shared']) {
+      const r = spawnSync(process.execPath, ['--import', 'tsx', 'tools/gen-ml-fight-replay.ts', '--density-dup-sql', ...f.split(' ')], { encoding: 'utf8' });
+      expect(r.status, f).toBe(2);
+      expect(r.stderr, f).toContain('not accepted');
+    }
   });
   it('combat scenario files are byte-identical to the generator, and are ml-density-100-combat with only name, realm and notes changed', () => {
     const o = loadScenario(densityCombatName(DENSITY_DUP_N));
