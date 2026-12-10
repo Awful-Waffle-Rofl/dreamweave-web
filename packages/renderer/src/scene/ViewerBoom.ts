@@ -21,7 +21,7 @@ import { viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
 
 /** What the sweep reads: the surface collision world (shells, cells, land objects), the terrain, each cell's SeenOutside flag. */
 export interface SurfaceViewerWorld {
-  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand'>;
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand' | 'viewerReachesLandFrom'>;
   terrain: Pick<TerrainCollision, 'getCameraDistance'>;
   seenOutside(cellId: number): boolean;
 }
@@ -79,8 +79,9 @@ export function surfaceViewerDistance(
  * viewer-radius steps tracking the env cell (findCellContaining from the
  * last one); when the next point is in no cell, the viewer has left through
  * an outside portal iff the sphere at the last contained point reaches the
- * land cells (viewerReachesLand: within a radius of the cell's outside
- * portal plane, the find_transit_cells test), else the cell holds it.
+ * land cells (viewerReachesLandFrom: within a radius of an outside portal
+ * plane of any cell of that cell's array, the find_transit_cells test), else
+ * the cell holds it and the walk goes on past the gap.
  *
  * BUG.doorway-pvs-over-terrain - an outdoor player's viewer is not always
  * outdoors: the transition from a land cell enters a building's cells through
@@ -94,7 +95,7 @@ export function surfaceViewerDistance(
  * feet), the camera the clipped viewer position.
  */
 export function surfaceViewerCell(
-  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLand'> },
+  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining' | 'viewerReachesLandFrom'> },
   playerCellId: number, camera: THREE.Vector3, pivot: THREE.Vector3,
 ): number {
   if ((playerCellId & 0xffff) < 0x100) {
@@ -106,18 +107,37 @@ export function surfaceViewerCell(
   const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
   const dx = camera.x - pivot.x, dy = camera.y - pivot.y, dz = camera.z - pivot.z;
   const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  const steps = Math.max(1, Math.ceil(len / r));
+  // No boom path (a pivot never set this session, or one a teleport left far behind): retail's failed transition
+  // keeps the player's cell, and a walk of thousands of steps is not made for it.
+  if (!(len <= MAX_VIEWER_PATH)) return playerCellId;
+  const steps = Math.min(MAX_VIEWER_STEPS, Math.max(1, Math.ceil(len / r)));
   let held = 0;
   let lx = pivot.x, ly = pivot.y, lz = pivot.z;
+  let leftTested = false; // the last point in a cell has been tested against its cell array's outside portals
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const x = pivot.x + dx * t, y = pivot.y + dy * t, z = pivot.z + dz * t;
     // AC global (x, y, z up) = THREE (x, z, y).
     const c = world.collision.findCellContaining(x, z, y, held || playerCellId);
-    if (c !== 0) { held = c; lx = x; ly = y; lz = z; continue; }
+    if (c !== 0) { held = c; lx = x; ly = y; lz = z; leftTested = false; continue; }
     if (held === 0) continue; // before the segment's first cell: nothing has been left yet
-    return world.collision.viewerReachesLand(lx, lz, ly, r) ? 0 : held;
+    // A gap after a cell. The transition moves the sphere on in steps and, at each, looks for the land cells over the
+    // cell array of the cell it holds (CEnvCell::find_transit_cells): left through an outside portal iff the sphere at
+    // the last point in a cell, or at any sample since (the gap can be a metre of wall or niche before the portal), is within a radius of an outside portal plane of
+    // any cell of that array. Not so: a wall's thickness or a seam between two cells, and the path goes on - the next
+    // cell it enters (or the end of it) decides, never the first gap sample alone.
+    if (!leftTested) {
+      leftTested = true;
+      if (world.collision.viewerReachesLandFrom(lx, lz, ly, r, held)) return 0;
+    }
+    if (world.collision.viewerReachesLandFrom(x, z, y, r, held)) return 0;
   }
-  // The path never left a cell it was in, or never was in one: retail's failed transition keeps the player's cell.
+  // The path never left a cell by an outside portal, or never was in one: the cell it last held (retail's failed
+  // transition keeps the player's cell).
   return held !== 0 ? held : playerCellId;
 }
+
+/** A boom longer than this (metres) is no viewer path: the camera's boom is a few metres at most. */
+const MAX_VIEWER_PATH = 16;
+/** The most radius-steps a viewer path is walked in (MAX_VIEWER_PATH / the 0.3 m viewer radius is 54). */
+const MAX_VIEWER_STEPS = 64;

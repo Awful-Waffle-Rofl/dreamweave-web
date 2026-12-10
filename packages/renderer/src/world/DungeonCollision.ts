@@ -243,7 +243,11 @@ function landKey(key: CollisionKey): boolean {
  * An outside portal's plane, cell-local. `inside` is the sign of the plane distance on the cell's side
  * (1 / -1; 0 when the cell BSP could not tell), so a point beyond the doorway reads as outside.
  */
-interface OutsidePortalPlane { nx: number; ny: number; nz: number; d: number; inside?: 1 | -1 | 0 }
+interface OutsidePortalPlane {
+  nx: number; ny: number; nz: number; d: number; inside?: 1 | -1 | 0;
+  /** The portal polygon's vertices, cell-local, flattened x, y, z (viewerReachesLandFrom measures to its area). */
+  verts?: readonly number[];
+}
 
 /** CellCollision.cellBox: the cell's vertices carried out of its frame, padded by a centimetre; undefined with none. */
 function cellBoxOf(cellStruct: CellStruct, position: Frame, offX: number, offY: number): CellCollision['cellBox'] {
@@ -272,7 +276,33 @@ function portalPlane(cellStruct: CellStruct, polygonId: number): OutsidePortalPl
   const at = (s: number) => pointInsideCellBsp(root, { x: c.x + plane.nx * s, y: c.y + plane.ny * s, z: c.z + plane.nz * s });
   const pos = at(0.05), neg = at(-0.05);
   plane.inside = pos === neg ? 0 : pos ? 1 : -1;
+  plane.verts = pts.flatMap((p) => [p.x, p.y, p.z]);
   return plane;
+}
+
+/**
+ * The distance from the cell-local point (px, py, pz) to a portal polygon's AREA (its plane's projection inside the
+ * polygon: the plane distance; else the nearest edge), for the polygon `pl.verts` wound with `pl`'s normal.
+ */
+function distanceToPortalPolygon(pl: OutsidePortalPlane, px: number, py: number, pz: number): number {
+  const v = pl.verts!;
+  const n = v.length / 3;
+  const off = pl.nx * px + pl.ny * py + pl.nz * pz + pl.d;
+  const qx = px - pl.nx * off, qy = py - pl.ny * off, qz = pz - pl.nz * off;
+  let inside = true;
+  let best = Infinity;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ax = v[i * 3], ay = v[i * 3 + 1], az = v[i * 3 + 2];
+    const ex = v[j * 3] - ax, ey = v[j * 3 + 1] - ay, ez = v[j * 3 + 2] - az;
+    const wx = qx - ax, wy = qy - ay, wz = qz - az;
+    if ((ey * wz - ez * wy) * pl.nx + (ez * wx - ex * wz) * pl.ny + (ex * wy - ey * wx) * pl.nz < -1e-9) inside = false;
+    const len2 = ex * ex + ey * ey + ez * ez;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey + (pz - az) * ez) / len2));
+    const dx = px - (ax + ex * t), dy = py - (ay + ey * t), dz = pz - (az + ez * t);
+    best = Math.min(best, Math.sqrt(dx * dx + dy * dy + dz * dz));
+  }
+  return inside ? Math.abs(off) : best;
 }
 
 function portalPlaneOnly(cellStruct: CellStruct, polygonId: number): OutsidePortalPlane | null {
@@ -1045,6 +1075,49 @@ export class DungeonCollision {
     return this.scopeFor([{ x, y, z }], radius).land;
   }
 
+  /**
+   * BUG.camera-door-threshold - viewerReachesLand for a sphere at AC landblock-global (x, y, z) whose cell is env
+   * cell `cellId` (the cell the viewer path last held; the point itself may be in no cell - a wall's thickness, a seam
+   * beside a doorway): the land cells are reached when the sphere is within `radius` of an outside portal of ANY cell
+   * of that cell's array - the cell, and the cells its portals lead to that the sphere reaches, outward through
+   * theirs (CEnvCell::find_transit_cells @ 0052c820 over the whole array, as strayScope builds it) - not only of the
+   * cell findCellContaining names for the point (viewerReachesLand), which missed an outside portal belonging to a
+   * neighbouring cell of a multi-cell room. Differences from strayScope, both because the caller walks a straight
+   * path through whatever lies between the cells and does not model the walls that confine retail's sphere to a
+   * doorway's opening: the distance is to the portal polygon's AREA, not its infinite plane (a wall coplanar with a
+   * door is not the door), and there is no "beside no cell of the array" clause (a camera deep in rock has not
+   * reached the land cells). A cell registered without its portals keeps everything, as scopeFor does.
+   */
+  viewerReachesLandFrom(x: number, y: number, z: number, radius: number, cellId: number): boolean {
+    const r = radius + PHYSICS_EPSILON;
+    const home = cellId >>> 0;
+    if (!this.envCells.get(home)?.outsidePlanes) return true;
+    const array = this.landArray;
+    array.length = 0;
+    array.push(home);
+    for (let i = 0; i < array.length; i++) {
+      const cell = this.envCells.get(array[i])!;
+      if (!cell.outsidePlanes) return true;
+      const p = globalToLocal(cell.origin, cell.quat, { x: x - cell.blockOffsetX, y: y - cell.blockOffsetY, z });
+      for (const pl of cell.outsidePlanes) {
+        if (!pl.verts) {
+          const dist = pl.nx * p.x + pl.ny * p.y + pl.nz * p.z + pl.d;
+          if (dist > -r && dist < r) return true;
+          if (pl.inside && dist * pl.inside < 0) return true;
+        } else if (distanceToPortalPolygon(pl, p.x, p.y, p.z) < r) return true;
+      }
+      for (const n of cell.neighbors ?? []) {
+        if (array.includes(n)) continue;
+        const next = this.envCells.get(n);
+        if (!next?.cellBspRoot) continue;
+        if (sphereIntersectsCell(next.cellBspRoot, next.origin, next.quat,
+          { x: x - next.blockOffsetX, y: y - next.blockOffsetY, z }, r)) array.push(n);
+      }
+    }
+    return false;
+  }
+  private readonly landArray: number[] = [];
+
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
   private registerCell(key: CollisionKey, data: Omit<CellCollision, 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
     const prev = this.cells.get(key);
@@ -1128,45 +1201,55 @@ export class DungeonCollision {
    * order the scan put it in the other one, and the cell tracking followed.
    */
   findCellContaining(acX: number, acY: number, acZ: number, preferredCellId = 0): number {
-    const test = (cellId: number): boolean => {
-      const cell = this.envCells.get(cellId);
-      if (!cell || !cell.cellBspRoot) return false;
-      const b = cell.cellBox;
-      if (b && (acX < b.minX || acX > b.maxX || acY < b.minY || acY > b.maxY || acZ < b.minZ || acZ > b.maxZ)) return false;
-      return pointInCell(
-        cell.cellBspRoot,
-        cell.origin,
-        cell.quat,
-        { x: acX - cell.blockOffsetX, y: acY - cell.blockOffsetY, z: acZ },
-      );
-    };
     const start = preferredCellId ? this.envCells.get(preferredCellId >>> 0) : undefined;
-    if (start && test(preferredCellId)) return preferredCellId;
-    let tried: Set<number> | null = null;
+    if (start && this.pointInEnvCell(preferredCellId, acX, acY, acZ)) return preferredCellId;
+    // The lookups that fail (a camera in a wall) run every frame there: scratch collections, no allocation per call.
+    const tried = this.findTried;
+    const queue = this.findQueue;
+    let triedUsed = false;
     if (start?.neighbors) {
-      tried = new Set([preferredCellId >>> 0]);
-      const queue = [...start.neighbors];
+      triedUsed = true;
+      tried.clear();
+      tried.add(preferredCellId >>> 0);
+      queue.length = 0;
+      for (const n of start.neighbors) queue.push(n);
       for (let i = 0; i < queue.length; i++) {
         const id = queue[i];
         if (tried.has(id)) continue;
         tried.add(id);
         const cell = this.envCells.get(id);
         if (!cell) continue;
-        if (test(id)) return id;
+        if (this.pointInEnvCell(id, acX, acY, acZ)) return id;
         if (cell.neighbors) for (const n of cell.neighbors) if (!tried.has(n)) queue.push(n);
       }
     }
     if (this.spatialIndex) {
       // The cells whose bounds reach the point, in registration order (as the scan below visits them).
-      for (const slot of this.envCellGrid.queryDisc(acX, acY, 0)) {
-        if (slot.cellId !== preferredCellId && !tried?.has(slot.cellId) && test(slot.cellId)) return slot.cellId;
+      const slots = this.envCellGrid.queryDisc(acX, acY, 0, this.findSlots);
+      for (let i = 0; i < slots.length; i++) {
+        const id = slots[i].cellId;
+        if (id !== preferredCellId && !(triedUsed && tried.has(id)) && this.pointInEnvCell(id, acX, acY, acZ)) return id;
       }
       return 0;
     }
     for (const cellId of this.envCells.keys()) {
-      if (cellId !== preferredCellId && !tried?.has(cellId) && test(cellId)) return cellId;
+      if (cellId !== preferredCellId && !(triedUsed && tried.has(cellId)) && this.pointInEnvCell(cellId, acX, acY, acZ)) return cellId;
     }
     return 0;
+  }
+  private readonly findTried = new Set<number>();
+  private readonly findQueue: number[] = [];
+  private readonly findSlots: EnvCellSlot[] = [];
+  private readonly findPoint = { x: 0, y: 0, z: 0 };
+
+  private pointInEnvCell(cellId: number, acX: number, acY: number, acZ: number): boolean {
+    const cell = this.envCells.get(cellId);
+    if (!cell || !cell.cellBspRoot) return false;
+    const b = cell.cellBox;
+    if (b && (acX < b.minX || acX > b.maxX || acY < b.minY || acY > b.maxY || acZ < b.minZ || acZ > b.maxZ)) return false;
+    const p = this.findPoint;
+    p.x = acX - cell.blockOffsetX; p.y = acY - cell.blockOffsetY; p.z = acZ;
+    return pointInCell(cell.cellBspRoot, cell.origin, cell.quat, p);
   }
 
   /**

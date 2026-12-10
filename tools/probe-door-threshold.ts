@@ -2,12 +2,12 @@
  * probe-door-threshold - the third-person camera against a building's walls and doorways: which cell the frame is drawn from, and what it costs.
  *
  *   npx tsx tools/probe-door-threshold.ts --out <dir> [--label L] [--preset high|classic] [--xs 104,102,100.5,99.5,98.5]
- *       [--cell 0xa9b40163 --y 36 --heading 90 --pitch 0] [--pop live|hidden] [--force-outdoor] [--attended]
+ *       [--cell 0xa9b40163 --y 36 --heading 90 --pitch 0] [--pop live|hidden] [--force-outdoor [--lit]] [--attended]
  *
  * One login (perf account, under runLive). Per x the scenario's goto teleports the character to (x, --y) on the --cell floor, facing --heading (compass degrees), and the settled
  * frame is recorded: the camera's cell, the viewer cell the frame was drawn from (sceneManager.indoorView), the viewer light, the frame recorder's phase costs, the draw census and
  * draw calls, and a screenshot. The defaults are the Holtburg inn's ground-floor room (landblock 0xA9B4, cell 0x163, floor 94 m), facing east so the boom trails west toward the
- * west door. --force-outdoor then records the same camera again with the outdoor viewer's state forced (viewer light off, no indoor view: the single ordinary pass), the cost
+ * west door. --force-outdoor then records the same camera again with the outdoor viewer's state forced (no indoor view: the single ordinary pass; viewer light off, or on with --lit), the cost
  * comparison at one camera. Hold-a-key walking was tried and does not move the character under this driver, so every state here is a pose. It never sends combat; it changes
  * nothing on the server but the character's position.
  *
@@ -28,9 +28,11 @@ const arg = (k: string): string | undefined => { const i = argv.indexOf(k); retu
 const WORK_PHASES = ['anim', 'fx', 'stream', 'lod', 'render', 'hud', 'radar'];
 let PITCH = 0;
 let FORCE_OUT = false;
+/** --lit: the forced outdoor viewer with the viewer light ON - the state after the fix when the boom leaves by a doorway with the player still inside (the light follows the player's cell). */
+let FORCE_LIT = false;
 /** The outdoor-viewer state at the SAME camera: the viewer light off (updateViewer's outdoor branch) and the single ordinary pass (no indoorView). Diagnostics only. */
-const FORCE_OUT_JS = `(() => { const ac = window.__ac, sm = ac.sceneManager; window.__doorSavedIv = Object.getOwnPropertyDescriptor(sm, 'indoorView'); window.__doorSavedLv = ac.viewerLightOverride;
-  let cur = null; Object.defineProperty(sm, 'indoorView', { configurable: true, get() { return null; }, set(v) { cur = v; } }); ac.viewerLightOverride = false; })()`;
+const forceOutJs = () => `(() => { const ac = window.__ac, sm = ac.sceneManager; window.__doorSavedIv = Object.getOwnPropertyDescriptor(sm, 'indoorView'); window.__doorSavedLv = ac.viewerLightOverride;
+  let cur = null; Object.defineProperty(sm, 'indoorView', { configurable: true, get() { return null; }, set(v) { cur = v; } }); ac.viewerLightOverride = ${FORCE_LIT ? 'true' : 'false'}; })()`;
 const UNFORCE_JS = `(() => { const ac = window.__ac, sm = ac.sceneManager; delete sm.indoorView; if (window.__doorSavedIv) Object.defineProperty(sm, 'indoorView', window.__doorSavedIv); ac.viewerLightOverride = window.__doorSavedLv ?? null; })()`;
 let POP: 'live' | 'hidden' = 'live';
 let INN_CELL = 0xa9b40163;
@@ -91,7 +93,7 @@ async function run(label: string, preset: string, xs: number[], outDir: string):
         const went = await gotoScenarioTask(pp, sceneAt(preset, x), { spawn: false });
         if (!went.arrived || !went.report) { console.error(`[door] x=${x}: ${gotoFailureText(went)}`); return 3; }
         await page.waitForTimeout(1500);
-        const states: Array<[string, string | null]> = [['in', null], ['out', FORCE_OUT_JS]];
+        const states: Array<[string, string | null]> = [['in', null], ['out', forceOutJs()]];
         for (const [tag, forceJs] of states) {
           if (tag === 'out' && !FORCE_OUT) continue;
           if (forceJs) { await page.evaluate(forceJs); await page.waitForTimeout(1200); }
@@ -138,6 +140,7 @@ async function main(): Promise<number> {
   if (arg('--pop') === 'hidden') POP = 'hidden';
   PITCH = Number(arg('--pitch') ?? 0);
   FORCE_OUT = argv.includes('--force-outdoor');
+  FORCE_LIT = argv.includes('--lit');
   const label = arg('--label') ?? 'run';
   loadScenario('town-noon');
   try { return await runLive(() => run(label, arg('--preset') ?? 'high', xs, out), { ...resetLiveOpts(), ...(attended ? { idleMinSecs: 0 } : {}) }); }
