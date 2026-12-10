@@ -189,12 +189,12 @@ function edgeAt(b: { side: number; pos: Float32Array }, which: 'n' | 's' | 'e' |
 }
 
 /** Every adjacent pair of drawn blocks: the worst height gap along their shared edge, and the pair's side counts. */
-function seamGaps(tr: TerrainRenderer, radius: number): Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> {
+function seamGaps(tr: TerrainRenderer, radius: number, cx = CX, cy = CY): Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> {
   const out: Array<{ a: [number, number]; b: [number, number]; sides: [number, number]; worst: number; coarseAbove: number }> = [];
   const pairs: Array<[number, number, number, number, 'e' | 'n']> = [];
-  for (let x = CX - radius; x <= CX + radius; x++) for (let y = CY - radius; y <= CY + radius; y++) {
-    if (x < CX + radius) pairs.push([x, y, x + 1, y, 'e']);
-    if (y < CY + radius) pairs.push([x, y, x, y + 1, 'n']);
+  for (let x = cx - radius; x <= cx + radius; x++) for (let y = cy - radius; y <= cy + radius; y++) {
+    if (x < cx + radius) pairs.push([x, y, x + 1, y, 'e']);
+    if (y < cy + radius) pairs.push([x, y, x, y + 1, 'n']);
   }
   for (const [ax, ay, bx, by, dir] of pairs) {
     const A = posOf(tr, fid(ax, ay)), B = posOf(tr, fid(bx, by));
@@ -232,6 +232,23 @@ describe('(d) seam continuity through the real renderer', () => {
     expect(equalFar.length).toBeGreaterThan(50);
   });
 
+  it.each(['medium', 'high'] as const)('%s: the seams stay closed after the viewer moves east, then north (both sides of a changed seam rebuild)', (scheme) => {
+    const R = 9, RIG = 12; // the rig holds more blocks than the 19 x 19 square checked, so every checked pair is drawn
+    const { tr } = rig(RIG);
+    tr.setFarLodScheme(scheme);
+    tr.update((CX + 1) * 192 + 96, CY * 192 + 96);
+    let gaps = seamGaps(tr, R, CX + 1, CY);
+    expect(gaps.filter((g) => g.sides[0] !== g.sides[1]).length).toBeGreaterThanOrEqual(20);
+    expect(gaps.filter((g) => g.worst > 1e-3)).toEqual([]);
+    tr.update((CX + 1) * 192 + 96, (CY + 1) * 192 + 96);
+    gaps = seamGaps(tr, R, CX + 1, CY + 1);
+    expect(gaps.filter((g) => g.sides[0] !== g.sides[1]).length).toBeGreaterThanOrEqual(20);
+    expect(gaps.filter((g) => g.worst > 1e-3)).toEqual([]);
+    tr.update((CX - 2) * 192 + 96, (CY + 1) * 192 + 96); // and a hop of three blocks west
+    gaps = seamGaps(tr, R, CX - 2, CY + 1);
+    expect(gaps.filter((g) => g.worst > 1e-3)).toEqual([]);
+  });
+
   it('retail: only the 8x8 / 4x4 pair has a gap (retail hides it rather than closing it)', () => {
     const { tr } = rig(RADIUS);
     const gaps = seamGaps(tr, RADIUS);
@@ -253,6 +270,34 @@ describe('(d) seam continuity through the real renderer', () => {
     for (let x = 0; x < 8; x++) for (let y = 0; y < 9; y++) expect(hAt(drawn, x, y)).toBe(raw[(x * 9 + y) * 3 + 1]);
     for (const y of [0, 2, 4, 6, 8]) expect(hAt(drawn, 8, y)).toBe(raw[(8 * 9 + y) * 3 + 1]);
     for (const y of [1, 3, 5, 7]) expect(hAt(drawn, 8, y)).toBeCloseTo((raw[(8 * 9 + y - 1) * 3 + 1] + raw[(8 * 9 + y + 1) * 3 + 1]) / 2, 3);
+  });
+});
+
+describe('(d2) overlays follow the drawn mesh', () => {
+  it('blend and road overlays are built from the heights the block is drawn with (stitched full-resolution and reduced alike)', () => {
+    const { tr } = rig(8);
+    // The test world has no alpha textures, so switch the overlay collectors on and record what they are handed.
+    const priv = tr as unknown as Record<string, unknown>;
+    const seen: Array<{ id: number; positions: Float32Array }> = [];
+    const record = (view: { positions: Float32Array }, id: number): void => { seen.push({ id, positions: view.positions }); };
+    priv.useTerrainBlend = true;
+    priv.useRoads = true;
+    priv.collectTerrainBlendBuckets = record;
+    priv.collectRoadOverlayBuckets = () => {};
+    tr.setFarLodScheme('medium');
+    const stitched8 = fid(CX + 1, CY); // 8x8 beside the 4x4 ring: drawn from a stitched copy
+    const stitched4 = fid(CX + 2, CY); // 4x4 beside the 2x2 band: reduced geometry with a stitch plan
+    expect(tr.getBlockLod(stitched8)!.stitch).toBeDefined();
+    expect(tr.getBlockLod(stitched4)!.stitch).toBeDefined();
+    for (const id of [stitched8, stitched4]) expect(seen.some((c) => c.id === id)).toBe(true);
+    for (const c of seen) {
+      const drawn = tr.getMesh(c.id)!.geometry.getAttribute('position').array as Float32Array;
+      expect(Array.from(c.positions)).toEqual(Array.from(drawn));
+    }
+    // ... and the stitched 8x8 block's drawn heights really differ from the raw mesh on the stitched edge, so the equality above bites.
+    const raw = tr.getMesh(stitched8)!.geometry.getAttribute('position').array as Float32Array;
+    const fresh = rig(8).blocks.get(stitched8)!.geometry.positions;
+    expect(Array.from(raw)).not.toEqual(Array.from(fresh));
   });
 });
 

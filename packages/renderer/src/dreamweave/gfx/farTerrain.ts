@@ -3,8 +3,9 @@
  * decides which LOD scheme is actually drawn. The bands themselves live in terrain/farLod.ts.
  *
  * Classic never runs Enhanced code: with the Classic preset active (or no Enhanced Graphics at all, as in the retail
- * edition) the terrain is built with retail's bands whatever the row holds (effectiveFarLodScheme). The row keeps its value,
- * so choosing another tier brings it back.
+ * edition) the terrain is built with retail's bands whatever the row holds (effectiveFarLodScheme), for example a preset
+ * switched outside the tier buttons. The tier buttons themselves rewrite the row from TIER_ROWS (Classic writes Retail), so
+ * the row never "keeps" a value across a tier change; choosing a tier again writes that tier's value.
  */
 import { effectiveFarLodScheme, type FarLodScheme } from '../../terrain/farLod.js';
 import type { GfxController } from './contract.js';

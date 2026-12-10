@@ -19,8 +19,9 @@ export const TIER_ROW_KEYS: readonly TierRowKey[] = [
 
 /**
  * `farTerrainDetail`: the far-terrain LOD scheme (terrain/farLod.ts), stored as its index: 0 Retail, 1 Medium, 2 High.
- * Classic and Low draw retail's bands, Medium and High draw the finer ones. Classic stays retail whatever the row holds
- * (main.ts applies it through effectiveFarLodScheme), as it does for every Enhanced effect.
+ * Classic and Low draw retail's bands, Medium and High draw the finer ones. Classic stays retail even if the row holds
+ * another value (a preset switched outside the tier buttons; main.ts applies it through effectiveFarLodScheme), as it does
+ * for every Enhanced effect. The tier buttons also rewrite the row from this table.
  */
 export const TIER_ROWS: Readonly<Record<GfxPreset, Readonly<Record<TierRowKey, number | boolean>>>> = {
   classic: { landscapeTextureDetail: 3, environmentTextureDetail: 2, textureFiltering: 0, landscapeDrawDistance: 5, buildingDetailTextures: false, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: -0.5, degradeDistance: 25, farTerrainDetail: 0 },

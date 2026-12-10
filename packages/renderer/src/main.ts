@@ -162,7 +162,7 @@ import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
-import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { migrateFarTerrainDetail, readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
@@ -1810,15 +1810,18 @@ async function main() {
     // Best-effort: building the arguments is guarded too, so nothing here can abort main().
     try {
       const detectionStorage = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
-      runFirstVisitDetection({
+      const detectionDeps = {
         storage: detectionStorage,
         probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
         now: Date.now(),
         visibleRows: visibleTierRows(eraClientRules(activeEra).world),
         untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
         readBlob: () => readDetectionBlob(detectionStorage),
-        persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
-      });
+        persistRows: (patch: Record<string, number | boolean>) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
+      };
+      runFirstVisitDetection(detectionDeps);
+      // An existing Medium or High player's saved options predate the far-terrain row: give it the tier's value once.
+      migrateFarTerrainDetail(detectionDeps);
     } catch { /* detection is optional; the game boots on the saved or default options */ }
   }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).
@@ -16846,7 +16849,7 @@ async function main() {
         isStaff: () => playerState.isPsr || playerIsPsrLead, // the same staff read as the retail commands' isPsr (PlayerDesc IsAdmin / IsArch / IsPsr)
         diagnosticsOn,
         read: () => readCaptureState({
-          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, skybox,
+          gameStarted: () => gameStarted, movementSync, syncPositionNow, camera: cameraController, gfx: gfxForReport, degradeLod, landblockObjects, farTerrainDetail: () => farTerrainSetting, skybox,
           serverObjects: serverObjectManager, viewer: () => ({ x: playerWorldX, z: playerWorldZ, guid: aceCharGuid ?? myPlayerGuid ?? 0 }),
           location: window.location, buildId: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
         }),

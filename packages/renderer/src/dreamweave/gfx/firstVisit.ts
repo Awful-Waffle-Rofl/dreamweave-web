@@ -5,7 +5,7 @@
  */
 import type { GfxPreset } from './contract.js';
 import { GFX_STORAGE_KEY } from './GfxSettings.js';
-import { detectionEligible, detectTier, TIER_ROW_KEYS, tierRowValues, type DetectProbe, type TierRowKey } from './qualityTiers.js';
+import { detectionEligible, detectTier, TIER_ROW_KEYS, TIER_ROWS, tierRowValues, type DetectProbe, type TierRowKey } from './qualityTiers.js';
 import { eraOptionsStoreKey } from '../../ui/EraOptionPrefs.js';
 import { saveTierMeta } from './tierMeta.js';
 
@@ -68,5 +68,31 @@ export function runFirstVisitDetection(deps: FirstVisitDeps): GfxPreset | null {
     return tier;
   } catch {
     return null;
+  }
+}
+
+/**
+ * One-time upgrade for a player whose saved graphics choice is Medium or High but whose saved options predate the
+ * `farTerrainDetail` row: without the key the row reads its default (Retail), which differs from the tier's value, so the
+ * tier would show as Custom and the terrain would stay on retail's bands. Writes the chosen tier's value for that one key.
+ * Never overwrites a key that is present (it is the player's, or an earlier run's), and leaves Classic, Low, an absent or
+ * unreadable choice, and an invisible row alone. Idempotent: the key exists after the first write.
+ */
+export function migrateFarTerrainDetail(deps: Pick<FirstVisitDeps, 'storage' | 'visibleRows' | 'readBlob' | 'persistRows'>): boolean {
+  try {
+    if (!deps.visibleRows.has('farTerrainDetail')) return false;
+    const store = deps.storage();
+    if (!store) return false;
+    const raw = store.getItem(GFX_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed: unknown = JSON.parse(raw);
+    const chosen = typeof parsed === 'object' && parsed !== null ? (parsed as { chosen?: unknown }).chosen : null;
+    if (chosen !== 'medium' && chosen !== 'high') return false;
+    const blob = deps.readBlob();
+    if (blob && 'farTerrainDetail' in blob) return false;
+    deps.persistRows({ farTerrainDetail: TIER_ROWS[chosen].farTerrainDetail as number });
+    return true;
+  } catch {
+    return false;
   }
 }
