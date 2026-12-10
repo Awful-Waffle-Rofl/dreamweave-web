@@ -21,6 +21,7 @@ export interface WorldDbConn { host: string; port: number; user: string; databas
 
 export interface WorldDbConfig { conn: WorldDbConn; password: string; source: string }
 
+const DEFAULT_MYSQL_PORT = 3306;
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
 
 /** The candidate Config.js paths, in order: PERF_WORLD_DB_CONFIG, then $ACE_CONFIG_DIR/Config.js, then the usual local server install. */
@@ -39,15 +40,19 @@ export function parseAceConfig(text: string): Record<string, any> {
 }
 
 /** The world database's connection settings from a Config.js text. Refuses a non-loopback host and any schema but `ace_world`. The password never leaves the returned object. */
-export function worldDbConfigFrom(text: string, source: string): WorldDbConfig {
+export function worldDbConfigFrom(text: string, source: string, env: NodeJS.ProcessEnv = process.env): WorldDbConfig {
   let cfg: Record<string, any>;
   try { cfg = parseAceConfig(text); } catch { throw new RealmDbError(`${source}: not readable as an ACE Config.js`); }
   const w = cfg?.MySql?.World;
   if (!w || typeof w.Host !== 'string' || typeof w.Database !== 'string' || typeof w.Username !== 'string' || typeof w.Password !== 'string') throw new RealmDbError(`${source}: no MySql.World block`);
   if (!LOOPBACK.has(w.Host)) throw new RealmDbError(`${source}: the world database host is not loopback (this tool only ever writes the LOCAL ace_world)`);
   if (w.Database !== 'ace_world') throw new RealmDbError(`${source}: the world database is "${w.Database}", not ace_world`);
+  const port = w.Port === undefined ? DEFAULT_MYSQL_PORT : Number(w.Port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RealmDbError(`${source}: the world database port "${String(w.Port)}" is not a port number`);
+  // a loopback name on another port can be a tunnel to a database that is not the local one: that has to be said out loud, once, for exactly that port
+  if (port !== DEFAULT_MYSQL_PORT && env.PERF_WORLD_DB_ALLOW_PORT !== String(port)) throw new RealmDbError(`${source}: the world database port is ${port}, not ${DEFAULT_MYSQL_PORT} (a loopback tunnel to another server?); set PERF_WORLD_DB_ALLOW_PORT=${port} to say it really is the local server`);
   const shard = cfg?.MySql?.Shard?.Database;
-  return { conn: { host: w.Host === 'localhost' ? '127.0.0.1' : w.Host, port: Number(w.Port) || 3306, user: w.Username, database: w.Database, shardDatabase: typeof shard === 'string' && /^[A-Za-z0-9_]+$/.test(shard) ? shard : 'ace_shard' }, password: w.Password, source };
+  return { conn: { host: w.Host === 'localhost' ? '127.0.0.1' : w.Host, port, user: w.Username, database: w.Database, shardDatabase: typeof shard === 'string' && /^[A-Za-z0-9_]+$/.test(shard) ? shard : 'ace_shard' }, password: w.Password, source };
 }
 
 export function readWorldDbConfig(env: NodeJS.ProcessEnv = process.env, read: (p: string) => string | null = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null)): WorldDbConfig {
@@ -55,7 +60,7 @@ export function readWorldDbConfig(env: NodeJS.ProcessEnv = process.env, read: (p
   for (const p of configCandidates(env)) {
     const t = read(p);
     if (t === null) { tried.push(p); continue; }
-    return worldDbConfigFrom(t, p);
+    return worldDbConfigFrom(t, p, env);
   }
   throw new RealmDbError(`no ACE Config.js found (tried ${tried.join(', ')}); set PERF_WORLD_DB_CONFIG to the local server's Config.js`);
 }
@@ -79,7 +84,7 @@ export function mysqlRunner(c: WorldDbConfig, spawn: typeof spawnSync = spawnSyn
       const cnf = join(dir, 'client.cnf');
       writeFileSync(cnf, clientOptionFile(c), { mode: 0o600 });
       const r = spawn('mysql', [`--defaults-file=${cnf}`, '--batch', '--skip-column-names', c.conn.database], { input: sql, encoding: 'utf8', maxBuffer: 1 << 26 });
-      const scrub = (s: string): string => s.split(c.password).join('***');
+      const scrub = (s: string): string => (c.password ? s.split(c.password).join('***') : s); // an empty password has nothing to hide, and split('') would garble the text
       if (r.error) throw new RealmDbError(`mysql could not run: ${scrub(String(r.error.message))}`);
       if (r.status !== 0) throw new RealmDbError(`mysql exited ${r.status}: ${scrub(String(r.stderr)).trim().slice(0, 600)}`);
       return String(r.stdout);
@@ -128,6 +133,10 @@ export function preflight(plans: readonly RealmPlan[], run: SqlRunner, shardData
     if (!types.has(w)) problems.push(`wcid ${w} is not in the weenie table`);
     else if (types.get(w) !== CREATURE_WEENIE_TYPE) problems.push(`wcid ${w} has weenie type ${types.get(w)}, not Creature (${CREATURE_WEENIE_TYPE}): a stateful or unexpected weenie is not baked`);
   }
+
+  // a shard biota row under a baked guid would show its saved state in the twin: the static band is loaded by landblock alone, for every realm
+  const bakedShard = Number(rows(run(`SELECT COUNT(*) FROM \`${shardDatabase}\`.\`biota\` WHERE \`id\` IN (${inList(guids)});`))[0]?.[0] ?? 0);
+  if (bakedShard > 0) problems.push(`${bakedShard} of the baked guids have a shard biota row (a saved object would answer for them in every realm)`);
 
   for (const p of plans) {
     const src = p.copy.srcRealm, lbs = inList(p.copy.landblocks.map((l) => `0x${l.toString(16)}`));

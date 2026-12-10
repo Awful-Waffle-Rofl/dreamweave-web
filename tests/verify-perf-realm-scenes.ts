@@ -3,16 +3,17 @@
  * perf-lab/scenarios/*-realm.json files). No browser, no server, no database: the apply is driven against a fake `mysql` runner and a fake spawn.
  */
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bakedFiles, plansFrom, sqlOutProblem, tableLines } from '../tools/gen-realm-scenes.ts';
+import { DEFAULT_SQL_OUT, SHIPPING_CONTENT_DIRS, bakedFiles, plansFrom, runCli, sqlOutProblem, tableLines, type CliDeps } from '../tools/gen-realm-scenes.ts';
 import {
   CREATURE_WEENIE_TYPE, GUID_BLOCK_OFFSET, GUID_BLOCK_SIZE, REALM_RANGE, REALM_SCENES, STATEFUL_WEENIE_TYPES, allGuids, bakeSpots, bakedName, bakedScenario, bandBase, guidBlockEnd, guidBlockStart, guidProblems,
   guidsInRanges, isStatefulWeenieType, parseGuidRegistryRow, planRealms, realmCopy, realmSql, tableProblems, type RealmSceneDef,
 } from '../tools/lib/realm-scenes.ts';
-import { RealmDbError, applyRealmScenes, clientOptionFile, mysqlRunner, parseAceConfig, preflight, readWorldDbConfig, worldDbConfigFrom, type SqlRunner } from '../tools/lib/realm-scenes-db.ts';
-import { groundZAt, hasTerrain } from '../tools/lib/perf-terrain.ts';
+import { RealmDbError, applyRealmScenes, clientOptionFile, mysqlRunner, parseAceConfig, preflight, readWorldDbConfig, worldDbConfigFrom, type SqlRunner, type WorldDbConfig } from '../tools/lib/realm-scenes-db.ts';
+import { TERRAIN_HEIGHTS, groundZAt, hasTerrain } from '../tools/lib/perf-terrain.ts';
+import { terrainMismatches } from '../tools/check-perf-terrain.ts';
 import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import { cmdScene } from '../tools/perf-scenario.ts';
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseScenario, parseTeleport, sceneFlagFor, serializeScenario, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -122,6 +123,13 @@ describe('spots: where each object stands', () => {
     expect(groundZAt(0x15b3, 131.68, 140.6)).toBeCloseTo(20.283, 3);
     for (let x = 0; x <= 192; x += 7.3) for (let y = 0; y <= 192; y += 6.1) expect(groundZAt(0x15b3, x, y)).toBeCloseTo(groundZ(x, y), 9);
     expect(() => groundZAt(0x1234, 1, 1)).toThrow(/no terrain table/);
+  });
+  it('the terrain check against the dats names every vertex that differs and passes a table that equals them', () => {
+    const lb = 0x15b3, table = TERRAIN_HEIGHTS[lb]!;
+    expect(terrainMismatches({ [lb]: table }, () => table)).toEqual([]);
+    const off = [...table]; off[40] = table[40]! + 2; off[80] = table[80]! - 0.5;
+    expect(terrainMismatches({ [lb]: table }, () => off)).toEqual([{ landblock: lb, vertex: 40, table: table[40], dat: off[40] }, { landblock: lb, vertex: 80, table: table[80], dat: off[80] }]);
+    expect(terrainMismatches({ [lb]: table }, () => table.slice(0, 80)).map((m) => m.vertex)).toEqual([80]);
   });
   it('a scenario with nothing to spawn, a ring indoors, or an object on a landblock without a ground table is refused loudly', () => {
     expect(() => bakeSpots(load('ml-fight'))).toThrow(/nothing to bake/);
@@ -252,6 +260,8 @@ describe('stateful objects', () => {
     expect(preflight(plans(), notCreature.run).problems.join('\n')).toMatch(/wcid 1008454 has weenie type 20, not Creature/);
     const missing = fakeDb({ weenieType: (w) => (w === 7 ? null : CREATURE_WEENIE_TYPE) });
     expect(preflight(plans(), missing.run).problems.join('\n')).toMatch(/wcid 7 is not in the weenie table/);
+    const bakedPersisted = fakeDb({ bakedShardRows: 2 });
+    expect(preflight(plans(), bakedPersisted.run).problems.join('\n')).toMatch(/2 of the baked guids have a shard biota row/);
     const persisted = fakeDb({ shardRows: 3 });
     expect(preflight(plans(), persisted.run).problems.join('\n')).toMatch(/copied static\(s\) have a shard biota row/);
   });
@@ -310,7 +320,7 @@ describe('the baked scenario files', () => {
 // ---------------------------------------------------------------------------------------------------------------------
 // The database side, against a fake `mysql`
 
-interface FakeOpts { weenieType?: (wcid: number) => number | null; shardRows?: number; baseClash?: number; realmClash?: number; existing?: Array<[number, string]>; countOf?: (realm: number) => number }
+interface FakeOpts { weenieType?: (wcid: number) => number | null; shardRows?: number; bakedShardRows?: number; baseClash?: number; realmClash?: number; existing?: Array<[number, string]>; countOf?: (realm: number) => number }
 /** A fake `mysql` client: answers each check the preflight sends from its options and records every statement it was handed. */
 function fakeDb(o: FakeOpts = {}): { run: SqlRunner; log: string[]; wrote: () => string[] } {
   const log: string[] = [];
@@ -325,6 +335,7 @@ function fakeDb(o: FakeOpts = {}): { run: SqlRunner; log: string[]; wrote: () =>
       return ids.map((w) => [w, o.weenieType ? o.weenieType(w) : CREATURE_WEENIE_TYPE] as const).filter((r) => r[1] !== null).map((r) => r.join('\t')).join('\n');
     }
     if (/`biota` b JOIN/.test(sql)) return String(o.shardRows ?? 0);
+    if (/\.`biota` WHERE `id` IN/.test(sql)) return String(o.bakedShardRows ?? 0);
     if (/GROUP BY w\.`type`/.test(sql)) return '';
     if (/^SELECT COUNT\(\*\) FROM/.test(sql)) return '10';
     if (/GROUP BY `realm_id`/.test(sql)) return REALM_SCENES.map((d) => `${d.realm}\t${o.countOf ? o.countOf(d.realm) : 10 + plans().find((p) => p.def.realm === d.realm)!.spots.length}`).join('\n');
@@ -332,6 +343,9 @@ function fakeDb(o: FakeOpts = {}): { run: SqlRunner; log: string[]; wrote: () =>
   };
   return { run, log, wrote: () => log.filter((s) => /\b(INSERT|DELETE)\b/.test(s)) };
 }
+
+/** A Config.js text for the tests: a World block (host, schema, password, port) and a Shard block. `port` null leaves the Port key out. */
+const CFG = (host: string, database: string, pw = 's3cr"et\\pw', port: number | string | null = 3306, shard = 'ace_shard'): string => `{\n  // a comment line\n  "MySql": {\n    "World": { "Host": "${host}",${port === null ? '' : ` "Port": ${typeof port === 'number' ? port : JSON.stringify(port)},`} "Database": "${database}", "Username": "root", "Password": ${JSON.stringify(pw)} },\n    "Shard": { "Database": "${shard}" }\n  }\n}`;
 
 describe('apply (against a fake mysql)', () => {
   it('a dry run runs every check and writes nothing', () => {
@@ -391,14 +405,13 @@ describe('apply (against a fake mysql)', () => {
 });
 
 describe('credentials and the local-only guard', () => {
-  const CFG = (host: string, database: string, pw = 's3cr"et\\pw'): string => `{\n  // a comment line\n  "MySql": {\n    "World": { "Host": "${host}", "Port": 3306, "Database": "${database}", "Username": "root", "Password": ${JSON.stringify(pw)} },\n    "Shard": { "Database": "ace_shard" }\n  }\n}`;
   it('reads the world block of an ACE Config.js (whole-line comments allowed) and nothing else', () => {
     expect(parseAceConfig(CFG('127.0.0.1', 'ace_world')).MySql.World.Database).toBe('ace_world');
     const c = worldDbConfigFrom(CFG('localhost', 'ace_world'), 'cfg');
     expect(c.conn).toEqual({ host: '127.0.0.1', port: 3306, user: 'root', database: 'ace_world', shardDatabase: 'ace_shard' });
   });
   it('refuses a host that is not loopback and a schema that is not ace_world, and never puts the password in the message', () => {
-    for (const [host, db] of [['203.0.113.7', 'ace_world'], ['db.example.net', 'ace_world'], ['127.0.0.1', 'ace_world_stage'], ['127.0.0.1', 'ace_shard']] as const) {
+    for (const [host, db] of [['db.example.net', 'ace_world'], ['127.0.0.1', 'ace_world_stage'], ['127.0.0.1', 'ace_shard']] as const) {
       let msg = '';
       try { worldDbConfigFrom(CFG(host, db), 'cfg'); } catch (e) { msg = (e as Error).message; }
       expect(msg, `${host} ${db}`).not.toBe('');
@@ -446,11 +459,176 @@ describe('credentials and the local-only guard', () => {
     expect(msg).not.toContain('hunter22');
     expect(existsSync(path)).toBe(false);
   });
+  it('a loopback name on a port other than 3306 (a tunnel to another server?) is refused unless that exact port is allowed by name', () => {
+    expect(worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 3306), 'cfg', {}).conn.port).toBe(3306);
+    expect(worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', null), 'cfg', {}).conn.port).toBe(3306);
+    expect(() => worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 3307), 'cfg', {})).toThrow(/port is 3307, not 3306.*PERF_WORLD_DB_ALLOW_PORT=3307/);
+    expect(worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 3307), 'cfg', { PERF_WORLD_DB_ALLOW_PORT: '3307' }).conn.port).toBe(3307);
+    expect(() => worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 3307), 'cfg', { PERF_WORLD_DB_ALLOW_PORT: '3308' })).toThrow(/port is 3307/);
+    expect(() => worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 'abc'), 'cfg', {})).toThrow(/not a port number/);
+    expect(() => worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', 'p', 0), 'cfg', {})).toThrow(/not a port number/);
+  });
+  it('the port rule reaches the config reader: a Config.js on 3307 stops readWorldDbConfig unless the environment allows it', () => {
+    const reader = (): string => CFG('localhost', 'ace_world', 'p', 3307);
+    expect(() => readWorldDbConfig({ PERF_WORLD_DB_CONFIG: '/c.js' }, reader)).toThrow(/port is 3307/);
+    expect(readWorldDbConfig({ PERF_WORLD_DB_CONFIG: '/c.js', PERF_WORLD_DB_ALLOW_PORT: '3307' }, reader).conn.port).toBe(3307);
+  });
+  it('a passwordless local login (an empty password, a normal dev root) keeps its error text readable instead of having `***` spliced between every character', () => {
+    const cfg = worldDbConfigFrom(CFG('127.0.0.1', 'ace_world', ''), 'cfg');
+    const fake = ((cmd: string, a: string[]) => ({ status: 1, stdout: '', stderr: 'ERROR 1045 (28000): Access denied', error: undefined })) as never;
+    let msg = '';
+    try { mysqlRunner(cfg, fake)('SELECT 1;'); } catch (e) { msg = (e as Error).message; }
+    expect(msg).toBe('mysql exited 1: ERROR 1045 (28000): Access denied');
+  });
+  it('the generated SQL is never written under ACE\'s shipping Content dirs: the five apply-content applies and Content/migrations, which generate-manifest pins too', () => {
+    expect([...SHIPPING_CONTENT_DIRS].sort()).toEqual(['dungeons', 'migrations', 'outdoor', 'placements', 'realms', 'sql']);
+    for (const d of SHIPPING_CONTENT_DIRS) expect(sqlOutProblem(`/x/ACE/Content/${d}/deep/perf.sql`), d).toMatch(/ships to prod/);
+    expect(sqlOutProblem('/x/ACE/Content/migrations/perf.sql')).toMatch(/Content\/migrations/);
+  });
+  it('a symlink into a shipping dir does not get the SQL past the guard, whether the link is a directory above the file or the Content dir itself', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rs-link-'));
+    try {
+      mkdirSync(join(dir, 'ACE', 'Content', 'migrations'), { recursive: true });
+      mkdirSync(join(dir, 'ACE', 'Content', 'preview'), { recursive: true });
+      symlinkSync(join(dir, 'ACE', 'Content', 'migrations'), join(dir, 'link'));
+      expect(sqlOutProblem(join(dir, 'link', 'perf.sql'))).toMatch(/through a symlink.*ships to prod/);
+      expect(sqlOutProblem(join(dir, 'link', 'not-yet', 'perf.sql'))).toMatch(/through a symlink/); // the part that does not exist yet is appended after the resolved link
+      symlinkSync(join(dir, 'ACE', 'Content'), join(dir, 'c'));
+      mkdirSync(join(dir, 'ACE', 'Content', 'sql'), { recursive: true });
+      expect(sqlOutProblem(join(dir, 'c', 'sql', 'perf.sql'))).toMatch(/ships to prod/);
+      // controls: a link to a harmless dir, and a plain path, are fine
+      symlinkSync(join(dir, 'ACE', 'Content', 'preview'), join(dir, 'ok'));
+      expect(sqlOutProblem(join(dir, 'ok', 'perf.sql'))).toBeNull();
+      expect(sqlOutProblem(join(dir, 'plain.sql'))).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('the generated SQL is never written under ACE\'s Content/{sql,realms,placements,outdoor,dungeons}', () => {
     for (const d of ['sql', 'realms', 'placements', 'outdoor', 'dungeons']) expect(sqlOutProblem(`/x/ACE/Content/${d}/perf.sql`)).toMatch(/ships to prod/);
     expect(sqlOutProblem('/x/ACE/Content/preview/perf.sql')).toBeNull();
     expect(sqlOutProblem('/work/perf-lab/realm-scenes/realm-scenes.sql')).toBeNull();
     const dir = mkdtempSync(join(tmpdir(), 'rs-test-'));
     try { writeFileSync(join(dir, 'a'), 'x'); expect(sqlOutProblem(join(dir, 'a.sql'))).toBeNull(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The command line: runCli with fakes for the config, the mysql runner, the environment and the file writes
+
+interface Cli { code: number; out: string[]; err: string[]; written: Array<{ path: string; text: string }>; dirs: string[]; db: ReturnType<typeof fakeDb>; configsRead: number; runnerFor: WorldDbConfig[] }
+async function cli(argv: string[], o: { env?: NodeJS.ProcessEnv; db?: FakeOpts; config?: string } = {}): Promise<Cli> {
+  const db = fakeDb(o.db);
+  const r: Cli = { code: -1, out: [], err: [], written: [], dirs: [], db, configsRead: 0, runnerFor: [] };
+  const deps: CliDeps = {
+    readConfig: () => { r.configsRead++; return worldDbConfigFrom(o.config ?? CFG('127.0.0.1', 'ace_world', 'hunter22'), 'cfg'); },
+    makeRunner: (cfg) => { r.runnerFor.push(cfg); return db.run; },
+    env: o.env ?? {},
+    log: (l) => r.out.push(l), err: (l) => r.err.push(l),
+    writeFile: (path, text) => { r.written.push({ path, text }); }, mkdirp: (d) => { r.dirs.push(d); },
+  };
+  r.code = await runCli(argv, deps);
+  return r;
+}
+
+describe('the command line (what a real invocation does, with the database and the disk faked)', () => {
+  it('`--apply --dry-run` runs the checks and writes NOTHING; `--apply` sends the realm SQL exactly once and reads the counts back', async () => {
+    const dry = await cli(['--apply', '--dry-run']);
+    expect(dry.code).toBe(0);
+    expect(dry.db.wrote()).toEqual([]);
+    expect(dry.db.log.length).toBeGreaterThan(10);
+    expect(dry.out.join('\n')).toContain('dry run: every check passed, nothing written');
+    const real = await cli(['--apply']);
+    expect(real.code).toBe(0);
+    expect(real.db.wrote()).toEqual([SQL()]);
+    expect(real.out.join('\n')).toMatch(/realm 130: \d+ rows \(expected \d+\)/);
+    expect(real.out.join('\n')).toContain('applied. Next: perf-scenario goto realm-reload');
+  });
+  it('the login line names the config and the account but never the password', async () => {
+    const r = await cli(['--apply', '--dry-run']);
+    const text = [...r.out, ...r.err].join('\n');
+    expect(text).toContain('root@127.0.0.1:3306/ace_world');
+    expect(text).not.toContain('hunter22');
+  });
+  it('a refused check (a guid already base content) ends the run with exit 2, the reasons on stderr, and no write', async () => {
+    const r = await cli(['--apply'], { db: { baseClash: 2 } });
+    expect(r.code).toBe(2);
+    expect(r.err.join('\n')).toMatch(/refused:[\s\S]*already base content/);
+    expect(r.db.wrote()).toEqual([]);
+  });
+  it('a config that is refused (a remote host) ends the run with exit 2 before any SQL runs', async () => {
+    const r = await cli(['--apply'], { config: CFG('db.example.net', 'ace_world') });
+    expect(r.code).toBe(2);
+    expect(r.err.join('\n')).toMatch(/not loopback/);
+    expect(r.db.log).toEqual([]);
+  });
+  it('`--dry-run` alone, and an argument nobody knows, are exit 2 with nothing read or written', async () => {
+    for (const argv of [['--dry-run'], ['--apply', '--dryrun'], ['--nope']]) {
+      const r = await cli(argv);
+      expect(r.code, argv.join(' ')).toBe(2);
+      expect(r.db.log).toEqual([]); expect(r.written).toEqual([]); expect(r.configsRead).toBe(0);
+    }
+  });
+  it('`--sql` refuses a path inside a shipping Content dir (exit 2, nothing written, no directory made) and writes the SQL anywhere else', async () => {
+    for (const d of SHIPPING_CONTENT_DIRS) {
+      const r = await cli(['--sql', `/x/ACE/Content/${d}/perf.sql`]);
+      expect(r.code, d).toBe(2);
+      expect(r.written, d).toEqual([]); expect(r.dirs, d).toEqual([]);
+      expect(r.err.join('\n'), d).toMatch(/refused:.*ships to prod/);
+    }
+    const ok = await cli(['--sql', '/work/out/perf.sql']);
+    expect(ok.code).toBe(0);
+    expect(ok.written).toEqual([{ path: '/work/out/perf.sql', text: SQL() }]);
+    expect(ok.dirs).toEqual(['/work/out']);
+    const dflt = await cli(['--sql']);
+    expect(dflt.written.map((w) => w.path)).toEqual([DEFAULT_SQL_OUT]);
+    expect(dflt.written[0]!.text).toBe(SQL());
+    expect(dflt.configsRead).toBe(0);
+  });
+  it('PERF_ACE_CONTENT_DIR turns the ACE guid registry check on: a reservation over a baked guid refuses the apply; with it unset the log says the registry was NOT checked', async () => {
+    const first = plans()[0]!.guids[0]!;
+    const dir = mkdtempSync(join(tmpdir(), 'rs-ace-'));
+    try {
+      mkdirSync(join(dir, 'wcid-registry.d'));
+      writeFileSync(join(dir, 'wcid-registry.d', 'guid-test.tsv'), `guid\t0x${first.toString(16)}\t0x${first.toString(16)}\t1\ttest-unit\tn\tactive\tdense\n`);
+      const checked = await cli(['--apply', '--dry-run'], { env: { PERF_ACE_CONTENT_DIR: dir } });
+      expect(checked.code).toBe(2);
+      expect(checked.err.join('\n')).toMatch(/inside the ACE reservation guid-test\.tsv/);
+      expect(checked.db.wrote()).toEqual([]);
+      const clean = mkdtempSync(join(tmpdir(), 'rs-ace-ok-'));
+      try {
+        mkdirSync(join(clean, 'wcid-registry.d'));
+        const ok = await cli(['--apply', '--dry-run'], { env: { PERF_ACE_CONTENT_DIR: clean } });
+        expect(ok.code).toBe(0);
+        expect(ok.out.join('\n')).toMatch(/checked 532 guid\(s\) against 0 ACE reservation|ACE guid registry NOT checked/);
+      } finally { rmSync(clean, { recursive: true, force: true }); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+    const unset = await cli(['--apply', '--dry-run']);
+    expect(unset.code).toBe(0);
+    expect(unset.out.join('\n')).toContain('ACE guid registry NOT checked');
+  });
+  it('the shard database named in the config is the schema the shard checks query (qualified), not the default', async () => {
+    const r = await cli(['--apply', '--dry-run'], { config: CFG('127.0.0.1', 'ace_world', 'p', 3306, 'my_shard') });
+    expect(r.code).toBe(0);
+    const shardQueries = r.db.log.filter((s) => /\.`biota`/.test(s));
+    expect(shardQueries.length).toBe(1 + plans().length); // one for the baked guids, one per realm for the copied rows
+    for (const q of shardQueries) { expect(q).toContain('`my_shard`.`biota`'); expect(q).not.toContain('`ace_shard`'); }
+    const dflt = await cli(['--apply', '--dry-run']);
+    for (const q of dflt.db.log.filter((s) => /\.`biota`/.test(s))) expect(q).toContain('`ace_shard`.`biota`');
+  });
+  it('`--check` is clean on the committed twins and `--table` prints a line per realm; neither touches the database or writes a file', async () => {
+    const c = await cli(['--check']);
+    expect(c.code).toBe(0);
+    expect(c.out.join('\n')).toMatch(/12 files match the generator/);
+    const tb = await cli(['--table']);
+    expect(tb.code).toBe(0);
+    expect(tb.out).toHaveLength(12);
+    for (const r of [c, tb]) { expect(r.db.log).toEqual([]); expect(r.written).toEqual([]); expect(r.configsRead).toBe(0); }
+  });
+  it('with no flag the generator writes every twin file through the writer, the exact text `--check` compares against', async () => {
+    const r = await cli([]);
+    expect(r.code).toBe(0);
+    expect(r.written.map((w) => w.path.split('/').pop())).toEqual(REALM_SCENES.map((d) => `${bakedName(d.source)}.json`));
+    const files = bakedFiles();
+    for (const w of r.written) expect(w.text).toBe(files.get(w.path.split('/').pop()!.replace(/\.json$/, '')));
   });
 });

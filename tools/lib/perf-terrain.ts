@@ -7,6 +7,9 @@
  * program reproduced the committed 0x15B3 table of tools/lib/ml-fight-terrain.ts value for value, which is the check that the method is the one that table used.
  * The cell-split rule and the triangle interpolation are the ones ml-fight-terrain.ts ports from ACE.Content.Tools SurfaceTerrain.SplitsSWtoNE / GetZ.
  *
+ * VERIFIED [obs, 2026-12-10]: `npx tsx tools/check-perf-terrain.ts` compares every table here with the dats through the repo's own dat-parser (packages/dat-parser, a reader independent of the
+ * ACE.DatLoader program above): all five tables match vertex for vertex. The tables stay committed because the generator, its tests and `--check` run on machines without dats; re-run that tool after adding a landblock.
+ *
  * INDEX: heights[vx * 9 + vy], vertices 24 m apart, vx across (east), vy up (north), landblock-local metres. A landblock the realm scenes need and this table lacks is a
  * thrown error (never a guessed height): add its 81 numbers the same way.
  */
