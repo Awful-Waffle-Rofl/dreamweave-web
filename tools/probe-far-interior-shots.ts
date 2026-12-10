@@ -13,7 +13,7 @@
  * MODE=switch: one scenario pose per standoff along a line from a doorway (SWITCH_POSES below, or env POSES = a JSON list of {label, cell, x, y, z, compass, pitch, door:[x,y,z]}),
  *   each rendered A, B and C. Writes <label>-A-gate-off.png, <label>-B-new.png, <label>-C-old-exterior.png (full frames), <label>-door-crop.png (A | B | C around the doorway, ZOOM x,
  *   default 4) and switch-shots.json (camera position, the doorway's camera distance and screen position, the gates' drawn cells and the pool's per-level counts per variant, pixel diffs).
- * Env: SCENARIO, OUT, MODE, MERGE_PX, ZOOM, TOP, POSES. Open the page with `--param debug=1` on a production build (the wrapper's VITE_ACJS_URL_OVERRIDES build does).
+ * Env: SCENARIO, OUT, MODE, MERGE_PX, ZOOM, TOP, POSES, PITCHES (MODE=switch: degrees up per pose, default 34,42). Open the page with `--param debug=1` on a production build (the wrapper's VITE_ACJS_URL_OVERRIDES build does).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -136,7 +136,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (MODE === 'switch') {
       const poses: SwitchPose[] = process.env.POSES ? JSON.parse(process.env.POSES) as SwitchPose[] : SWITCH_POSES;
       const report: unknown[] = [];
-      for (const pose of poses) {
+      // The default camera is a boom behind the avatar and the doorway sits up a hill, so every pose is shot at each pitch in PITCHES (degrees up, default 34 and 42): the one that keeps the doorway in the frame is the picture.
+      const pitches = (process.env.PITCHES ?? '34,42').split(',').map(Number);
+      for (const pose0 of poses.flatMap((q) => pitches.map((pitch) => ({ ...q, pitch, label: `${q.label}-p${pitch}` })))) {
+        const pose = pose0;
         const g = await gotoScenarioTask(page, sceneAt(sc, pose));
         if (!g.arrived || !g.report?.held) { console.log(`[far-interior-shots] ${pose.label}: not pinned`); code = 1; continue; }
         await page.waitForTimeout(6000);
