@@ -1308,6 +1308,63 @@ const lodFastOff: Ablation = {
 };
 
 /**
+ * anim.lod.off: the A/B for perf-lab candidate anim-lod (packages/renderer/src/dreamweave/perf/animLod.ts, `?animlod=<metres>`, default 80 in DreamWeave). It
+ * ADDS work: with the lever on, a creature that is not engaged and is farther than the lever from the player holds its pose (no sequence step, no part
+ * matrix recompose; its body still updates), and so does a looping DAT static; the row turns the lever off through `acDebug.setAnimLod(0)`, so its delta
+ * is what the candidate saves at the lever the page was opened with (the base arm; `--param animlod=40` opens the page with another lever). Nothing
+ * outside the lever's distance changes, but a held pose is a visible trade, so the saving is a number for the owner to weigh, not a free win. Apply
+ * records the base period's distance census (creatures and statics by distance bucket, how many are frozen, engaged, past the 96 m activity gate), so
+ * the run says how much of the crowd the lever could ever reach. Apply remembers the override it found and revert puts it back. The control reads the
+ * frame gauge of frozen creatures plus frozen statics: above 0 on, 0 off. A scene with nothing past the lever, or a page opened with ?animlod=0,
+ * reads 0 in base and the row is refused as vacuous.
+ */
+const ANIM_LOD_NAME = 'anim.lod.off';
+
+const animLodOff: Ablation = {
+  name: ANIM_LOD_NAME,
+  addsWork: true,
+  describe: 'sets the animation LOD lever to 0 (acDebug.setAnimLod(0)): creatures and looping statics past the lever (80 m by default, dreamweave/perf/animLod.ts) animate and recompose their part matrices again; the row\'s delta is what the anim-lod candidate saves at the page\'s lever; the distance census of the base period is recorded in apply',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setAnimLod !== 'function') throw new Error(${JSON.stringify(ANIM_LOD_NAME)} + ': acDebug.setAnimLod is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(ANIM_LOD_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setAnimLod();
+    const edges = [20, 40, 60, 80, 96, 120, 200, 1e9];
+    const bucket = (x) => edges.findIndex((e) => x <= e);
+    const hist = () => edges.map(() => 0);
+    let census = null;
+    try {
+      const c = typeof d.animLodCensus === 'function' ? d.animLodCensus() : null;
+      if (c) {
+        const cr = hist(), crFrozen = hist(), crEngaged = hist(), st = hist(), stFrozen = hist();
+        for (const o of c.creatures) { const b = bucket(o.d); cr[b]++; if (o.frozen) crFrozen[b]++; if (o.engaged) crEngaged[b]++; }
+        for (const o of c.statics) { const b = bucket(o.d); st[b]++; if (o.frozen) stFrozen[b]++; }
+        const sorted = c.creatures.map((o) => +o.d.toFixed(1)).sort((a, b) => a - b);
+        census = { edges, creatures: cr, creaturesFrozen: crFrozen, creaturesEngagedOrHeld: crEngaged, statics: st, staticsFrozen: stFrozen, creatureDistances: sorted, staticSetups: [...new Set(c.statics.map((o) => '0x' + o.setupId.toString(16)))] };
+      }
+    } catch (e) { census = { error: String(e) }; }
+    S[${JSON.stringify(ANIM_LOD_NAME)}] = { was: cur.override };
+    const r = d.setAnimLod(0);
+    return { was: cur.override, lever: cur.lever, frozenBefore: cur.frozen, animatedBefore: cur.animated, now: r.lever, census, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(ANIM_LOD_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setAnimLod === 'function' ? d.setAnimLod(rec.was) : null;
+    delete S[${JSON.stringify(ANIM_LOD_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'creatures plus looping statics held at their pose by the animation LOD, last frame\'s gauge (acDebug.setAnimLod().frozen)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setAnimLod !== 'function') throw new Error('observe: acDebug.setAnimLod is missing');
+      await frames(${CONTROL_FRAMES});
+      return d.setAnimLod().frozen;
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
  * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
  * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
@@ -1703,6 +1760,7 @@ export const ABLATIONS: readonly Ablation[] = [
   creatureWalkOff,
   creatureOffscreenOff,
   lodFastOff,
+  animLodOff,
   cutoutBatchOff,
   ...SHADOW_ROWS,
 ];
@@ -1745,11 +1803,12 @@ export function fingerprintTask(): string {
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, cutout.batch.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
+      'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
       'renderer.shadowMap.render': sm.renderer.shadowMap ? (own(sm.renderer.shadowMap, 'render') ? idOf(sm.renderer.shadowMap.render) : 'proto') : 'none',
       'renderer.renderBufferDirect': own(sm.renderer, 'renderBufferDirect') ? idOf(sm.renderer.renderBufferDirect) : 'proto',

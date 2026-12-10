@@ -250,6 +250,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let lodFastOverride: boolean | null = null;
   let lodFastSkipped = 0;
   const lodFastLive = (): boolean => lodFastOverride ?? true;
+  // acDebug.setAnimLod (main.ts, dreamweave/perf/animLod.ts): the DreamWeave page lever is 80 m; the gauge `frozen` counts one frozen creature per
+  // visible server root while the lever is on.
+  let animLodOverride: number | null = null;
+  const animLodLever = (): number => animLodOverride ?? 80;
+  let animLodFrozen = 0;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
@@ -543,6 +548,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const skipped = lodFastSkipped; lodFastSkipped = 0;
         return { on: lodFastLive(), override: lodFastOverride, skipped, evaluated: 0, registered: 0 };
       },
+      setAnimLod: (m?: number | null) => {
+        if (m !== undefined) animLodOverride = m;
+        return { override: animLodOverride, lever: animLodLever(), frozen: animLodFrozen, animated: 0, frozenCreatures: animLodFrozen, frozenStatics: 0, animatedCreatures: 0, animatedStatics: 0, freezes: 0, thaws: 0 };
+      },
+      animLodCensus: () => ({ creatures: [], statics: [] }),
       setCreatureWalk: (on?: boolean | null) => {
         if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
         const walks = creatureWalks; creatureWalks = 0;
@@ -639,6 +649,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
+    animLodFrozen = 0;
+    if (animLodLever() > 0) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) animLodFrozen++;
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;

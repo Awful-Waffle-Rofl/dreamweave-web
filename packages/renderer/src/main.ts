@@ -186,6 +186,7 @@ import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamwe
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { animLodDistance, animLodOverride, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -3010,6 +3011,9 @@ async function main() {
     onHook: (hook, anchor) => physicsScriptPlayer.executeHook(hook, anchor),
     // STATIC.anim-retry-cap — a streamed miss starts on arrival, however late.
     animationPending: id => worldStreamingDats?.pendingFor(() => setupModelRenderer.loadAnimation(id), [fileKey('portal', id)]) ?? null,
+    // dreamweave/perf/animLod.ts: a looping static far from the player holds its pose.
+    lodDistance: animLodDistance,
+    viewer: () => (gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null),
   });
   staticScripts.animations = staticAnimations;
 
@@ -10507,6 +10511,8 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
+    // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
+    serverObjectManager.animLodExempt = (guid) => guid !== 0 && (guid === selectedObjectId() || guid === currentTargetGuid);
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
@@ -18382,6 +18388,26 @@ async function main() {
         if (t.reapply) applyDoorwayRectCull();
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
+      },
+      /**
+       * DreamWeave perf - A/B: the animation LOD lever (dreamweave/perf/animLod.ts; `?animlod=<metres>` is the page setting, 0 / off
+       * turns it off). A number sets the lever live (0 = off), null hands it back to the page, no argument reports only. Gauges: frozen
+       * and animated creatures and statics of the last frame; `freezes` / `thaws` count since the last report (the perf-lab `anim.lod.off`
+       * control reads `frozen` per frame).
+       */
+      setAnimLod: (m?: number | null) => {
+        if (m !== undefined) setAnimLodOverride(m);
+        return { override: animLodOverride(), ...readAnimLodStats() };
+      },
+      /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
+      animLodCensus: () => {
+        const statics: Array<{ d: number; frozen: boolean; setupId: number }> = [];
+        const v = gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null;
+        if (v) staticAnimations.forEachRunning((node, frozen) => {
+          const e = node.matrixWorld.elements;
+          statics.push({ d: Math.hypot(v.x - e[12], v.y - e[13], v.z - e[14]), frozen, setupId: (node.userData?.setupId ?? 0) >>> 0 });
+        });
+        return { creatures: serverObjectManager?.animLodCensus() ?? [], statics };
       },
       /**
        * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false

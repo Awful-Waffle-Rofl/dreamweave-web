@@ -3,6 +3,7 @@ import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
+import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 
 /**
  * SWEEP1006B.world-objects.dat-static-objects-dungeon-building — DAT static
@@ -29,6 +30,11 @@ import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEn
  * move) and tag it with tagStaticDefaultAnimation. The owners of the object
  * trees hand each tree to attach() when it enters the scene and to detach()
  * before it is disposed (the same calls StaticScriptDriver receives).
+ *
+ * DreamWeave animation LOD (dreamweave/perf/animLod.ts, `?animlod=`): a looping static farther from the player than the lever
+ * holds its pose (no player step, no hooks, no part matrix recompose) and resumes from the same frame when the player comes
+ * inside the lever less the hysteresis. Retail has no such gate (animate_static_object runs every quantum, drawn or not), so this
+ * is a fidelity trade the owner tunes; the lever is 0 (off) by default outside DreamWeave.
  */
 
 /** userData key: the Setup DefaultAnimation id (0x03…) this static loops. */
@@ -54,11 +60,18 @@ export interface StaticAnimationDriverDeps {
    * DAT, or not streaming) — the static then never animates.
    */
   animationPending?(animId: number): Promise<void> | null;
+  /** The animation LOD lever in metres (animLod.ts); 0 or absent = off. Read every update. */
+  lodDistance?(): number;
+  /** The player's position in scene coordinates (x, y up, z); null = unknown, nothing freezes. */
+  viewer?(): { x: number; y: number; z: number } | null;
 }
 
 interface Running {
   player: AnimationPlayer;
   parts: (THREE.Object3D | null)[];
+  /** Animation LOD: held at its pose (matrixAutoUpdate off on `frozenNodes`). */
+  frozen: boolean;
+  frozenNodes: THREE.Object3D[];
 }
 
 export class StaticAnimationDriver {
@@ -76,6 +89,11 @@ export class StaticAnimationDriver {
 
   /** Number of statics whose DefaultAnimation is looping. */
   get count(): number { return this.running.size; }
+
+  /** Diagnostics (acDebug.animLodCensus): every looping static's node and whether the distance freeze holds it. */
+  forEachRunning(visit: (node: THREE.Object3D, frozen: boolean) => void): void {
+    for (const [node, r] of this.running) visit(node, r.frozen);
+  }
 
   /** Whether a node is one of this driver's looping statics. */
   isAnimating(node: THREE.Object3D): boolean { return this.running.has(node); }
@@ -97,6 +115,8 @@ export class StaticAnimationDriver {
     const stopped: THREE.Object3D[] = [];
     if (this.running.size === 0 && this.pending.size === 0 && this.arrived.size === 0) return stopped;
     root.traverse(node => {
+      const r = this.running.get(node);
+      if (r?.frozen) thawPoseNodes(r.frozenNodes);
       if (this.running.delete(node)) stopped.push(node);
       this.pending.delete(node);
       this.arrived.delete(node);
@@ -112,10 +132,34 @@ export class StaticAnimationDriver {
       for (const node of nodes) if (!this.running.has(node)) this.start(node);
     }
     if (!(dt > 0) || dt > HUGE_QUANTUM) return;
-    for (const r of this.running.values()) {
+    const lever = this.deps.lodDistance?.() ?? 0;
+    const me = lever > 0 ? this.deps.viewer?.() ?? null : null;
+    let frozen = 0, animated = 0;
+    for (const [node, r] of this.running) {
+      if (me !== null || r.frozen) {
+        const f = me !== null && this.frozenByDistance(node, r.frozen, me, lever);
+        if (f !== r.frozen) {
+          if (f) { r.frozenNodes = freezePoseNodes(node); animLodStats.freezes++; }
+          else { thawPoseNodes(r.frozenNodes); r.frozenNodes = []; animLodStats.thaws++; }
+          r.frozen = f;
+        }
+      }
+      if (r.frozen) { frozen++; continue; }
+      animated++;
       r.player.update(dt);
       applyPartTransforms(r.parts, r.player.getPartTransforms());
     }
+    animLodStats.frozenStatics = frozen;
+    animLodStats.animatedStatics = animated;
+  }
+
+  /** Whether `node` (a looping static) is frozen by distance: its world position is read from its last-walked matrix (unknown, all zero, never freezes). */
+  private frozenByDistance(node: THREE.Object3D, was: boolean, me: { x: number; y: number; z: number }, lever: number): boolean {
+    const e = node.matrixWorld.elements;
+    const x = e[12], y = e[13], z = e[14];
+    if (x === 0 && y === 0 && z === 0) return false;
+    const dx = me.x - x, dy = me.y - y, dz = me.z - z;
+    return animLodFrozen(was, dx * dx + dy * dy + dz * dz, lever);
   }
 
   private start(node: THREE.Object3D): void {
@@ -144,6 +188,6 @@ export class StaticAnimationDriver {
     if (onHook) player.onHook(hook => onHook(hook, node));
     const parts = collectPartObjects(node);
     applyPartTransforms(parts, player.getPartTransforms());
-    this.running.set(node, { player, parts });
+    this.running.set(node, { player, parts, frozen: false, frozenNodes: [] });
   }
 }
