@@ -161,11 +161,12 @@ describe('refuseAttach', () => {
 const SS_QUIET = 'State  Recv-Q Send-Q  Local Address:Port Peer Address:Port\nLISTEN 0      511         127.0.0.1:7717      0.0.0.0:*   \n';
 interface Rig { lo: LockOpts & PreflightOpts; lines: string[]; errs: string[]; vdir: string }
 /** A host whose main-PC session checks fail the way a standard user in session 0 does (exit 1, empty output), unless `healthy`. `ssFails` breaks a non-advisory check. */
-function rig(d: string, o: { healthy?: boolean; acclient?: boolean; ssFails?: boolean; grant?: Record<string, unknown> | null } = {}): Rig {
+function rig(d: string, o: { healthy?: boolean; acclient?: boolean; ssFails?: boolean; hang?: string; grant?: Record<string, unknown> | null } = {}): Rig {
   const r: Rig = { lines: [], errs: [], vdir: join(d, 'vitest.lock'), lo: {} };
   const flock = join(d, 'live.lock');
   const run: Runner = async (cmd, args) => {
     const ps = args[2] ?? '';
+    if (o.hang && cmd === o.hang) return new Promise(() => {}); // a command that never answers
     if (cmd === 'ss') return o.ssFails ? { code: 1, stdout: '' } : { code: 0, stdout: SS_QUIET };
     if (cmd === 'tasklist.exe') {
       if (!o.healthy) return { code: 1, stdout: '' };
@@ -218,6 +219,19 @@ describe('runLive under an exclusive grant: the main PC\'s session checks are ad
     expect(ran).toBe(false);
     expect(r.errs.join('\n')).toMatch(/acclient\.exe is running/);
   });
+  it('an advisory check that HANGS (never answers) past the overall cap is unavailable too, not a preflight error; a hung ss still is one', async () => {
+    const a = rig(tmp(), { healthy: true, hang: 'tasklist.exe' });
+    a.lo.overallMs = 400; a.lo.timeoutMs = 2000;
+    let facts: { advisoryUnavailable?: string[] } | null = null;
+    expect(await runLive(async (pf) => { facts = pf.facts; return 0; }, a.lo)).toBe(0);
+    expect(facts!.advisoryUnavailable).toEqual(['acclient.exe check']);
+    const b = rig(tmp(), { healthy: true, hang: 'ss' });
+    b.lo.overallMs = 400; b.lo.timeoutMs = 2000;
+    let ran = false;
+    expect(await runLive(async () => { ran = true; return 0; }, b.lo)).toBe(2);
+    expect(ran).toBe(false);
+    expect(b.errs.join('\n')).toMatch(/ss port check: preflight overall cap/);
+  }, 15_000);
   it('a check that is not advisory still fails closed: ss failing is exit 2 and fn never runs', async () => {
     const r = rig(tmp(), { ssFails: true });
     let ran = false;

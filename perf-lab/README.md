@@ -66,7 +66,7 @@ timeout -k 30 1500 sim run --class exclusive $(npx tsx tools/perf-scenario.ts sc
   npx tsx tools/perf-crowd-restore.ts --crowd $SCN --restore
 ```
 
-`perf-with-restore` takes `--crowd <scenario>` once per scenario the command touched (a scenario that changed nothing is skipped, so naming it is always safe), `--home <scenario>` for the retail spot to teleport to afterwards, and `--tries`/`--gap-s` for the restore retries. Its exit code is the command's, except 4: the restore never reached 0 and the character may still be god, unattackable or in a density realm.
+`perf-with-restore` takes `--crowd <scenario>` once per scenario the command touched (a scenario that changed nothing is skipped, so naming it is always safe), `--home <scenario>` for the retail spot to teleport to afterwards, and `--tries`/`--gap-s` for the restore retries. Its exit code is the command's, except 4: the restore never reached 0 and the character may still be god, unattackable or in a density realm. A command that exits 64 (bad arguments) or 78 (the account is not staff) sent nothing to the game, so no restore runs and its code is returned.
 
 Exit codes you will see in the job result: 0 ok; 2 preflight could not run, or an error; 3 a gate refused the run (pin, population, software renderer, a refused row); 4 the restore failed (above); 10 the tool's own preflight skipped (a reading found a problem, retry); 64 bad arguments; 75 the account is held; **78 the account the queue gave the job is not Developer or Admin** (the output starts `queue-account-refused: reason=not-staff account=... machine=... job=...`; it is the account's setup on the game server, not a tool bug, and nothing ran); 21 from `sim run` itself: never got a machine.
 

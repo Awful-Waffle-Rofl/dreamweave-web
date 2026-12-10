@@ -458,7 +458,11 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   clearTimeout(capTimer);
   if (first === 'cap') {
     const stuck = [...running];
-    for (const name of stuck) if (name !== 'Windows CPU' && !opts.advisoryChecks?.includes(name)) errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
+    for (const name of stuck) {
+      if (name === 'Windows CPU') continue;
+      if (opts.advisoryChecks?.includes(name)) { (facts.advisoryUnavailable ??= []).push(name); continue; } // a host that cannot run it may hang instead of failing: the same "unavailable"
+      errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
+    }
     log(`preflight: OVERALL CAP of ${overallMs / 1000} s hit; still running: ${stuck.join(', ')}`);
   } else {
     (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && checkNames[i] !== 'Windows CPU') errors.push(`${checkNames[i]}: ${(r.reason as Error).message}`); });
