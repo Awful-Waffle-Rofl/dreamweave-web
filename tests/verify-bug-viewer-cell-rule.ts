@@ -30,7 +30,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { TerrainCollision, viewerTerrainStepCollides } from '../packages/shared/src/physics/TerrainCollision.js';
-import { DungeonCollision, collisionKey, distanceToPortalPolygon, type OutsidePortalPlane } from '../packages/renderer/src/world/DungeonCollision.js';
+import { DungeonCollision, collisionKey, distanceToPortalPolygon, portalPlaneOnly, type OutsidePortalPlane } from '../packages/renderer/src/world/DungeonCollision.js';
 import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLandFrom } from '../packages/renderer/src/scene/RetailCamera.js';
 import { MAX_VIEWER_PATH, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { viewerLightForFrame, viewerLightOn } from '../packages/renderer/src/effects/ViewerLight.js';
@@ -387,7 +387,7 @@ describe('distanceToPortalPolygon: concave polygons, either winding, a reflex fi
   // An L in the z = 0 plane: the 2 x 2 square minus the (1..2, 1..2) corner; its reflex vertex is (1, 1).
   const L: [number, number][] = [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]];
   const flat = (pts: [number, number][]) => pts.flatMap(([x, y]) => [x, y, 0]);
-  /** The plane as portalPlaneOnly builds it: the normal from the first three vertices, whatever the corner there. */
+  /** A plane whose normal came from the first three vertices (how portalPlaneOnly built it before Newell's method), whatever the corner there: the distance must hold for it too. */
   function plane(pts: [number, number][]): OutsidePortalPlane {
     const [a, b, c] = pts;
     const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -404,6 +404,17 @@ describe('distanceToPortalPolygon: concave polygons, either winding, a reflex fi
   ];
   it('the normal the first three vertices give really is flipped for the reflex-first polygon', () => {
     expect(plane(L).nz).not.toBe(plane(reflexFirst).nz);
+  });
+  it('portalPlaneOnly takes the normal from every edge (Newell): the polygon\'s own winding, whichever corner comes first', () => {
+    const cellStruct = (pts: [number, number][]) => ({
+      polygons: new Map([[7, { vertexIndices: pts.map((_, i) => i) }]]),
+      vertexArray: { vertices: new Map(pts.map(([x, y], i) => [i, { origin: { x, y, z: 0 } }])) },
+    }) as any;
+    for (const [pts, up] of [[L, 1], [reflexFirst, 1], [[...L].reverse(), -1], [[...reflexFirst].reverse(), -1]] as [[number, number][], number][]) {
+      const pl = portalPlaneOnly(cellStruct(pts), 7)!;
+      expect(pl.nz).toBeCloseTo(up, 9); // counter-clockwise from +z is +z, whichever vertex is first
+      expect(pl.d).toBeCloseTo(0, 9);
+    }
   });
   for (const [name, pts] of cases) {
     it(`${name}: a point over the polygon's area is its plane distance away; a point over the cut-out corner is not`, () => {
@@ -759,7 +770,9 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
     expect(r.crossing).toBeGreaterThan(100); // not a vacuous pass
     // One known residual, pinned so it cannot grow: cell 0x170's door at about (156, 16) opens onto cell 0x171, which overlaps
     // the doorstep; a boom through the door runs 0x170 > 0x171 > no cell, the walk leaves 0x171 by a wall (no outside portal
-    // there) and the viewer stays in 0x171. Nine of the 2570 crossing booms; every other cell of the block has none.
+    // there) and the viewer stays in 0x171. Nine of the 2570 crossing booms; every other cell of the block has none. Testing
+    // the old cell's outside portals at its last point when the held cell changes (the reviewer's cheap fix) does not reach
+    // it (still 9): the door is crossed while the walk already holds 0x171, and no gap test looks at that point.
     const unexplained = r.failures.filter((f) => !f.startsWith('170 at ('));
     expect(unexplained).toEqual([]);
     expect(r.failures.length).toBeLessThanOrEqual(9);

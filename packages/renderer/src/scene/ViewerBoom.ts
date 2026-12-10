@@ -141,7 +141,8 @@ export function surfaceViewerCell(
  * The longest pivot-to-camera path (metres) that is a boom: the farthest zoom CameraController.zoomTick allows is
  * CAMERA_FAR_LIMIT of horizontal distance, so at the steepest elevation the boom is held at (CAMERA_MAX_ELEVATION) the
  * boom itself is CAMERA_FAR_LIMIT / cos(elevation), about 100 m, plus a metre of margin (level it is 10 m). A pivot that a
- * teleport left farther behind than this is no path.
+ * teleport left farther behind than this is no path. The cap ignores the map view, whose boom reaches 450 m: that path is
+ * no boom here and falls back to the player's cell, the same as retail's failed transition.
  */
 export const MAX_VIEWER_PATH = CAMERA_FAR_LIMIT / Math.cos(CAMERA_MAX_ELEVATION) + 1;
 /** The most radius-steps a viewer path is walked in (MAX_VIEWER_PATH over the 0.3 m viewer radius: about 340). */

@@ -264,7 +264,7 @@ function cellBoxOf(cellStruct: CellStruct, position: Frame, offX: number, offY: 
   return { minX: minX - pad, maxX: maxX + pad, minY: minY - pad, maxY: maxY + pad, minZ: minZ - pad, maxZ: maxZ + pad };
 }
 
-/** The plane through a portal polygon's first three vertices, or null for a degenerate one. */
+/** The plane of a portal polygon (Newell normal), or null for a degenerate one. */
 function portalPlane(cellStruct: CellStruct, polygonId: number): OutsidePortalPlane | null {
   const plane = portalPlaneOnly(cellStruct, polygonId);
   if (!plane) return null;
@@ -284,7 +284,7 @@ function portalPlane(cellStruct: CellStruct, polygonId: number): OutsidePortalPl
  * The distance from the cell-local point (px, py, pz) to a portal polygon's AREA (the plane distance when the point's
  * projection on the plane is inside the polygon; else the nearest edge), for the polygon `pl.verts` lying in `pl`'s plane.
  * The inside test is an even-odd ray cast in the plane's dominant-axis projection, so it does not depend on the polygon's
- * winding or on which way `pl`'s normal (taken from the polygon's first three vertices) points, and it holds for a
+ * winding or on which way `pl`'s normal points, and it holds for a
  * concave polygon, including one whose first corner is reflex.
  */
 export function distanceToPortalPolygon(pl: OutsidePortalPlane, px: number, py: number, pz: number): number {
@@ -312,18 +312,25 @@ export function distanceToPortalPolygon(pl: OutsidePortalPlane, px: number, py: 
   return inside ? Math.abs(off) : best;
 }
 
-function portalPlaneOnly(cellStruct: CellStruct, polygonId: number): OutsidePortalPlane | null {
+export function portalPlaneOnly(cellStruct: CellStruct, polygonId: number): OutsidePortalPlane | null {
   const poly = cellStruct.polygons.get(polygonId);
   if (!poly || poly.vertexIndices.length < 3) return null;
-  const v = poly.vertexIndices.slice(0, 3).map((i) => cellStruct.vertexArray.vertices.get(i)?.origin);
+  const v = poly.vertexIndices.map((i) => cellStruct.vertexArray.vertices.get(i)?.origin);
   if (v.some((o) => !o)) return null;
-  const [a, b, c] = v as { x: number; y: number; z: number }[];
-  const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
-  const wx = c.x - a.x, wy = c.y - a.y, wz = c.z - a.z;
-  let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+  const pts = v as { x: number; y: number; z: number }[];
+  // Newell's method: the normal from every edge, so a concave polygon's reflex corner (even a reflex first one) cannot flip it
+  // as it did when the normal came from the first three vertices. A convex polygon gets the same normal as before.
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    nx += (p.y - q.y) * (p.z + q.z);
+    ny += (p.z - q.z) * (p.x + q.x);
+    nz += (p.x - q.x) * (p.y + q.y);
+  }
   const len = Math.hypot(nx, ny, nz);
   if (len < 1e-9) return null;
   nx /= len; ny /= len; nz /= len;
+  const a = pts[0];
   return { nx, ny, nz, d: -(nx * a.x + ny * a.y + nz * a.z) };
 }
 
