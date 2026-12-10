@@ -1,0 +1,256 @@
+{
+  "schema": 1,
+  "name": "particles-spiral-n50-face",
+  "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] -0.8642 0 0 -0.5031",
+  "realm": 123,
+  "prep": [
+    "@reload-realms",
+    "@attackable off"
+  ],
+  "heading": 299.59,
+  "pitch": 0,
+  "cameraDistance": 9.36,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.8647,
+    "dayGroup": 14,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "fixed": [
+      {
+        "wcid": 1002638,
+        "offsets": [
+          {
+            "eastM": -40.98,
+            "northM": 9.21
+          },
+          {
+            "eastM": -6.38,
+            "northM": 5.47
+          },
+          {
+            "eastM": -36.58,
+            "northM": 32.9
+          },
+          {
+            "eastM": -23.19,
+            "northM": 19.03
+          },
+          {
+            "eastM": -37.68,
+            "northM": 18.55
+          },
+          {
+            "eastM": -12.86,
+            "northM": 2.99
+          },
+          {
+            "eastM": -50.97,
+            "northM": 8.05
+          },
+          {
+            "eastM": -31.41,
+            "northM": 7.94
+          },
+          {
+            "eastM": -32.3,
+            "northM": 26.85
+          },
+          {
+            "eastM": -15.26,
+            "northM": 3.24
+          },
+          {
+            "eastM": -48.5,
+            "northM": 17.62
+          },
+          {
+            "eastM": -27.54,
+            "northM": 17.07
+          },
+          {
+            "eastM": -43.83,
+            "northM": 7.07
+          },
+          {
+            "eastM": -10.6,
+            "northM": 11.44
+          },
+          {
+            "eastM": -44.24,
+            "northM": 26.55
+          },
+          {
+            "eastM": -21.09,
+            "northM": 24.6
+          },
+          {
+            "eastM": -41.24,
+            "northM": 16.44
+          },
+          {
+            "eastM": -14.11,
+            "northM": 11.18
+          },
+          {
+            "eastM": -38.36,
+            "northM": 34.51
+          },
+          {
+            "eastM": -32.36,
+            "northM": 12.81
+          },
+          {
+            "eastM": -36.68,
+            "northM": 25.02
+          },
+          {
+            "eastM": -18.35,
+            "northM": 8.92
+          },
+          {
+            "eastM": -27.58,
+            "northM": 21.23
+          },
+          {
+            "eastM": -30.35,
+            "northM": 32.41
+          },
+          {
+            "eastM": -22.4,
+            "northM": 4.24
+          },
+          {
+            "eastM": -36.7,
+            "northM": 6.09
+          },
+          {
+            "eastM": -45.22,
+            "northM": 12.05
+          },
+          {
+            "eastM": -18.47,
+            "northM": 13.36
+          },
+          {
+            "eastM": -33.96,
+            "northM": 15.18
+          },
+          {
+            "eastM": -41.82,
+            "northM": 21
+          },
+          {
+            "eastM": -24.24,
+            "northM": 6.88
+          },
+          {
+            "eastM": -29.01,
+            "northM": 23.29
+          },
+          {
+            "eastM": -36.68,
+            "northM": 29.06
+          },
+          {
+            "eastM": -19.9,
+            "northM": 15.46
+          },
+          {
+            "eastM": -39.07,
+            "northM": 6.48
+          },
+          {
+            "eastM": -30.01,
+            "northM": 35.91
+          },
+          {
+            "eastM": -26.55,
+            "northM": 7.53
+          },
+          {
+            "eastM": -36.15,
+            "northM": 16.16
+          },
+          {
+            "eastM": -46.99,
+            "northM": 14.57
+          },
+          {
+            "eastM": -21.8,
+            "northM": 16.93
+          },
+          {
+            "eastM": -30.88,
+            "northM": 24.79
+          },
+          {
+            "eastM": -43.35,
+            "northM": 23.26
+          },
+          {
+            "eastM": -28.99,
+            "northM": 7.72
+          },
+          {
+            "eastM": -41.45,
+            "northM": 6.77
+          },
+          {
+            "eastM": -7.96,
+            "northM": 2.68
+          },
+          {
+            "eastM": -38.12,
+            "northM": 31.11
+          },
+          {
+            "eastM": -24.73,
+            "northM": 16.98
+          },
+          {
+            "eastM": -38.71,
+            "northM": 16.29
+          },
+          {
+            "eastM": -7.73,
+            "northM": 7.54
+          },
+          {
+            "eastM": -31.48,
+            "northM": 37.81
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1002638": 50
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "gen-particle-sweep",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "PARTICLE SWEEP, realm 123, pose face: 50 x Weave Spiral (wcid 1002638, Setup 0x020019E4 default script 0x3300126D (steady emitter)), standing still in the LOCAL ace_world as world content (landblock_instance_realm), nothing spawned or deleted. Generated by tools/gen-particle-sweep.ts (do not edit by hand): the character is unattackable (prep @attackable off), so nothing fights; the creatures stand in a 44 degree wedge 6-52 m ahead of the base heading, each count a superset of the one below. The character faces the wedge: every emitter is in the frame. Camera, pins, tier, prep and measure are ml-density-0's. The realm copy also carries realm 1's natural generator creatures, which expect does not count: do not run it with --settle-population. Restore with perf-crowd-restore --crowd particles-spiral-n50-face --restore (nothing to delete; it sends @attackable on and @telerealm 0). Needs the rows in the local ace_world: tools/gen-particle-sweep.ts --sql. LOCAL server only."
+}

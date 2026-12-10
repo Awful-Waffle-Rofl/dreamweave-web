@@ -3,7 +3,7 @@
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
- *                                    [--time-of-day 0.5] [--settle-ms 8000] [--retries N] [--label L] [--runs-dir D] [--attended] [--param k=v]
+ *                                    [--time-of-day 0.5] [--settle-ms 8000] [--save-every N] [--retries N] [--label L] [--runs-dir D] [--attended] [--param k=v]
  *
  * One login, the scenario (perf-ablate's session: same URL, account, goto, pins and crowd cleanup, under the same live lock and
  * preflight, tools/lib/perf-preflight.ts runLive), then `--frames` samples spread over `--span-ms` while the character's yaw turns
@@ -57,6 +57,8 @@ export interface TwinOptions {
   stepSession?: StepSessionMarker;
   /** Extra attempts for a sample whose positive control could not hide its target (perf-pixel-retry.ts). */
   retries: number;
+  /** Save the ALL and OFF captures and their diff for every Nth sample even when identical (0: only samples that differ): the screenshots a report shows. */
+  saveEvery: number;
 }
 
 export function parseArgs(argv: string[], now: () => Date = () => new Date()): TwinOptions {
@@ -66,7 +68,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (key === 'attended') { flags.set(key, true); continue; }
-    if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'retries', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'save-every', 'retries', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
@@ -99,7 +101,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
   if (!Number.isFinite(sweepDeg)) throw new Error(`--sweep-deg must be a number, got '${String(sweep)}'`);
   return {
     scenario, frames: int('frames', DEFAULT_FRAMES, 1), spanMs: int('span-ms', DEFAULT_SPAN_MS, 0), sweepDeg, warm, timeOfDay,
-    settleMs: int('settle-ms', DEFAULT_SETTLE_MS, 0), holdMs: int('hold-ms', DEFAULT_HOLD_MS, 0), label,
+    settleMs: int('settle-ms', DEFAULT_SETTLE_MS, 0), holdMs: int('hold-ms', DEFAULT_HOLD_MS, 0), saveEvery: int('save-every', 0, 0), label,
     runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
     attended: flags.get('attended') === true,
     retries: parseRetries(typeof flags.get('retries') === 'string' ? (flags.get('retries') as string) : undefined),
@@ -253,7 +255,11 @@ async function twinBody(
       const arms = new Set<Arm>(['ALL', 'OFF']);
       for (const [k, a, b] of COMPARISONS) if ((s.cmp[k]?.n ?? 0) > 0 && k !== 'injVsOff') { arms.add(a); arms.add(b); await save(i, `diff-${k}`, diffPngTask(a, b)); }
       for (const a of arms) await save(i, a, armPngTask(a));
-    } else if (s.ok && !savedControl && s.injected && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS) {
+    } else if (s.ok && opts.saveEvery > 0 && i % opts.saveEvery === 0) {
+      for (const a of ['ALL', 'OFF'] as const) await save(i, a, armPngTask(a));
+      await save(i, 'diff-allVsOff', diffPngTask('ALL', 'OFF'));
+    }
+    if (s.ok && !savedControl && s.injected && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS) {
       savedControl = true;
       await save(i, 'diff-injVsOff', diffPngTask('INJ', 'OFF'));
     }

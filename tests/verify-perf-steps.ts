@@ -602,11 +602,13 @@ describe('the untrusted-heading retry', () => {
   });
 
   // The pixel twin: the same retry in its sample loop.
-  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, offscreenOn: false, lodOn: false, cutOn: false, offscreenFailed: false, cutWired: true, walks: 0, suppressed: 0, lodSkipped: 0, lodEvaluated: 0, cutClipInstances: 1, cutPlainInstances: 0 });
+  const arm = (): ArmRecord => ({ renders: 1, walkOn: false, offscreenOn: false, lodOn: false, cutOn: false, offscreenFailed: false, cutWired: true, walks: 0, suppressed: 0, lodSkipped: 0, lodEvaluated: 0, cutClipInstances: 1, cutPlainInstances: 0, fillOn: false, fillSkipped: 0, pcullOn: false, pfreezeOn: false, pcullBounded: 0, pfreezeFrozen: 0, pfreezeEmitters: 0 });
   const sample = (inj: number): SampleResult => {
     const arms: SampleResult['arms'] = {};
     const want: Record<string, [boolean, boolean, boolean, boolean]> = { ALL: [true, true, true, true], ALL2: [true, true, true, true], WALK: [true, false, false, false], OFFSCREEN: [false, true, false, false], LOD: [false, false, true, false], CUT: [false, false, false, true] };
     for (const a of ARMS) { const w = want[a] ?? [false, false, false, false]; arms[a] = { ...arm(), walkOn: w[0], offscreenOn: w[1], lodOn: w[2], cutOn: w[3] }; }
+    // the particle in-view freeze must have had an emitter out of view in at least one sample, or the run is untrusted (main's judgeRun)
+    arms.PFREEZE = { ...arms.PFREEZE!, pfreezeOn: true, pfreezeFrozen: 2, pfreezeEmitters: 5 };
     const cmp: SampleResult['cmp'] = {};
     for (const [k] of COMPARISONS) cmp[k] = k === 'injVsOff' ? { n: inj, maxD: 9, bbox: [0, 0, 1, 1] } : { n: 0, maxD: 0, bbox: null };
     return { ok: true, w: 4, h: 4, arms, cmp, injected: { guid: 1, name: 'drudge', ndc: [0, 0], depth: 1 } };
