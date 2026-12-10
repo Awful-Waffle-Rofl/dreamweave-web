@@ -46,8 +46,8 @@ describe('catalog', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip', 'interiors.far',
-      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
-      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off',
+      'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off',
+      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -341,6 +341,48 @@ describe('controls', () => {
     delete w.page.win.acDebug.setOffscreenObjects;
     await expect(w.page.evaluate(ablationByName('creature.offscreen.off').apply)).rejects.toThrow(/acDebug\.setOffscreenObjects is missing/);
   });
+  it('objects.unreached.cull.off: adds work, flips the unreached hide off and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('objects.unreached.cull.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+    expect(applied).toMatchObject({ was: null, on: false });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('objects.unreached.cull.off: a page without acDebug.setUnreachedObjects refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setUnreachedObjects;
+    await expect(w.page.evaluate(ablationByName('objects.unreached.cull.off').apply)).rejects.toThrow(/acDebug\.setUnreachedObjects is missing/);
+  });
+  for (const [row, key, handleKey] of [['indoor.backdrop.skipempty.off', 'skipEmpty', 'framesEmpty'], ['indoor.backdrop.backportals.off', 'backPortals', 'backPortalsSkipped']] as const) {
+    it(`${row}: adds work, turns one refinement off and back to the override it found, and the control reads 0 off (${handleKey})`, async () => {
+      const a = ablationByName(row);
+      expect(a.addsWork).toBe(true);
+      expect(a.baseParams, 'the clip stays on in both arms: no page parameters').toBeUndefined();
+      const w = createFakeWorld(FULL_WORLD);
+      const base = (await w.page.evaluate(a.control.observe)) as number;
+      expect(base).toBeGreaterThan(0);
+      const applied = (await w.page.evaluate(a.apply)) as { was: boolean | null; on: boolean };
+      expect(applied).toMatchObject({ was: null, on: false });
+      expect(await w.page.evaluate(a.control.observe)).toBe(0);
+      const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+      expect(reverted.restored).toBe(true);
+      expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+      expect(key).toBeTruthy();
+    });
+    it(`${row}: a page without acDebug.setBackdropSkips refuses at apply, naming the missing handle; one with the clip off refuses too`, async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      const off = createFakeWorld({ ...FULL_WORLD, pageBackdropClip: false });
+      await expect(off.page.evaluate(ablationByName(row).apply)).rejects.toThrow(/backdrop clip itself is off/);
+      delete w.page.win.acDebug.setBackdropSkips;
+      await expect(w.page.evaluate(ablationByName(row).apply)).rejects.toThrow(/acDebug\.setBackdropSkips is missing/);
+    });
+  }
   it('lod.fast.off: adds work, flips the grouped path off and back to the override it found, and the control reads 0 off', async () => {
     const a = ablationByName('lod.fast.off');
     expect(a.addsWork).toBe(true);

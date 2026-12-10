@@ -20,6 +20,17 @@
     "classic": [
       "a9b4-census-classic"
     ],
+    "drift-hub": [
+      "drift-hub-wall",
+      "drift-hub-east"
+    ],
+    "tent-poses": [
+      "tent-a1a4-h96",
+      "tent-a1a4-h120",
+      "tent-a1a4-h195",
+      "tent-a1a4-h345",
+      "inn-a9b4"
+    ],
     "captures": [
       "ml-fight",
       "ml-fight-replay",
