@@ -45,7 +45,7 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
       'lod.fast.off', 'cutout.batch.off',
     ]));

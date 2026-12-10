@@ -10,6 +10,7 @@ import type { TMTerrainDesc, RoadAlphaMap, TerrainAlphaMap, TexMerge } from '@ac
 import type { TextureManager } from '../models/TextureManager.js';
 import { LruMap } from '../utils/LruMap.js';
 import { OverlayMergePool, type PooledOverlayBucket } from './OverlayMergePool.js';
+import type { OverlayArraySource } from './OverlayArrayMerge.js';
 import { BaseTerrainPool } from './BaseTerrainPool.js';
 import { applyRetailLighting } from '../models/RetailLighting.js';
 import { textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE } from '../models/TextureSamplerPrefs.js';
@@ -35,6 +36,25 @@ export interface TerrainMaterialInfo {
  * main.ts sets it in DreamWeave builds only. Road materials are never reported.
  */
 export const terrainMaterialHooks: { created: ((material: THREE.Material, info: TerrainMaterialInfo) => void) | null } = { created: null };
+
+/**
+ * Water terrain types 0x10-0x14 (the same rule as dreamweave/gfx/water/contract.ts isWaterType). The Enhanced water patch rewrites the
+ * map sample of a water overlay, so those overlays never fold into a texture-array group (OverlayArrayMerge.ts).
+ */
+export const isWaterTerrainType = (t: number): boolean => t >= 0x10 && t <= 0x14;
+
+/**
+ * The texture-array source of an overlay bucket's material, or undefined when the bucket must stay its own mesh: not a plain
+ * map + alphaMap material, or a water-type overlay. `hook` is what terrainMaterialHooks was told about the material (null: a road).
+ */
+export function overlayArraySource(material: THREE.Material, hook: OverlayArraySource['hook']): OverlayArraySource | undefined {
+  if (hook && isWaterTerrainType(hook.terrainType)) return undefined;
+  const m = material as THREE.MeshLambertMaterial;
+  if (!m.isMeshLambertMaterial || !m.map || !m.alphaMap) return undefined;
+  const map = m.map as THREE.DataTexture, alpha = m.alphaMap as THREE.DataTexture;
+  if (!map.isDataTexture || !alpha.isDataTexture) return undefined;
+  return { map, alpha, hook };
+}
 
 /**
  * Optional callback invoked once per loaded landblock. Returns a list of
@@ -479,12 +499,14 @@ export class TerrainRenderer {
           const key = `${coarse ? 'bc' : 'b'}|${li}|${overlay.terrainType}|${alphaGID}`;
           let bucket = buckets.get(key);
           if (!bucket) {
+            const material = coarse
+              ? this.getCoarseBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex)
+              : this.getMergedBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex);
             bucket = {
               verts: [], uvs: [], indices: [], quadCount: 0, layer: li,
               rank: li, name: 'blendmerge',
-              material: coarse
-                ? this.getCoarseBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex)
-                : this.getMergedBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex),
+              material,
+              array: overlayArraySource(material, { terrainType: overlay.terrainType, role: 'blend', coarse }),
             };
             buckets.set(key, bucket);
           }
@@ -666,10 +688,12 @@ export class TerrainRenderer {
           const key = `${pre}|${ri}|${alphaGID}`;
           let bucket = buckets.get(key);
           if (!bucket) {
+            const material = coarse ? this.getCoarseRoadMaterial(alphaGID, alphaTex) : this.getMergedRoadMaterial(alphaGID, alphaTex);
             bucket = {
               verts: [], uvs: [], indices: [], quadCount: 0, layer: ri,
               rank: TerrainRenderer.ROAD_RANK_ALPHA + ri, name: 'roadmerge',
-              material: coarse ? this.getCoarseRoadMaterial(alphaGID, alphaTex) : this.getMergedRoadMaterial(alphaGID, alphaTex),
+              material,
+              array: overlayArraySource(material, null),
             };
             buckets.set(key, bucket);
           }
@@ -1277,6 +1301,25 @@ export class TerrainRenderer {
   setTerrainFrustumCull(on: boolean, onRebuilt?: ((mesh: THREE.Mesh) => void) | null): void {
     this.basePool.setFrustumCull(on, onRebuilt);
     this.overlayPool.setFrustumCull(on, onRebuilt);
+  }
+
+  /** A/B diagnostic: overlay materials' polygon offset off (`false`) or restored (`true`); see OverlayMergePool.debugPolygonOffset. */
+  setOverlayPolygonOffset(on: boolean): void { this.overlayPool.debugPolygonOffset(on); }
+
+  /** Cut the merged overlay groups into clusters of `size` x `size` landblocks (0: one group per rank and class); see OverlayMergePool.setGroupCluster. */
+  setOverlayArrayCluster(size: number): void {
+    // Nothing to regroup when the size is unchanged or the merge is off (switching it on regroups everything anyway).
+    if (this.overlayPool.setGroupCluster(size) && this.overlayPool.arrayMergeOn) this.overlayPool.flush();
+  }
+
+  /**
+   * Texture-array merge of the overlay buckets (OverlayArrayMerge.ts, dreamweave/perf/overlayArray.ts): one draw per rank, texture class and
+   * landblock cluster instead of one per (layer, terrain type, alpha map). Applies at once (the pool regroups and rebuilds). The merged
+   * materials are reported to terrainMaterialHooks like the originals they stand for.
+   */
+  setOverlayArrayMerge(on: boolean): void {
+    this.overlayPool.setArrayMerge(on, (material, info) => { if (info) terrainMaterialHooks.created?.(material, info); });
+    this.overlayPool.flush();
   }
 
   /** The cross-landblock base terrain pool (tests/verification). */

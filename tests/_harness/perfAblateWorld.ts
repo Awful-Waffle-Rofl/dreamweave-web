@@ -73,7 +73,10 @@ export interface WorldSpec {
   /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
   pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
   /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
-  pageBackdropClip?: boolean; /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
+  pageBackdropClip?: boolean;
+  /** perf/draw-merge: the page's ?overlayarray= and ?opaquesort= state (a perf-ablate row opens them with 0, `pageFlagsFor`). The fake's default is OFF (the shipped overlayarray default is ON, opaquesort OFF), so the terrain and program counts of every other test stay as they were. */
+  pageOverlayArray?: boolean; pageOpaqueSort?: boolean;
+  /** ?backdropclipdry=1 on the page: the switch tags and acts on nothing whatever acDebug says. */ pageBackdropDry?: boolean;
   /**
    * The sun shadow caster pass is running: each frame the gfx hook calls renderer.shadowMap.render, which draws this many casters (default 12 when
    * `true`) and then the doorway-held casters (`heldCasters`). Absent = the pass is gated off (night, interior, a preset without shadows): nothing calls
@@ -295,6 +298,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The indoor backdrop clip (acDebug.setBackdropClip, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?backdropclip=0, `pageFlagsFor`); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws); each indoor frame with a backdrop pass counts in `seen`.
   let clipOverride: boolean | null = null; let clipDryNow = false; let backdropSeen = 0;
   const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
+  // perf/draw-merge: acDebug.setOverlayArray / setOpaqueProgramSort. Live, the array merge folds the terrain pool's overlay draws (every pool mesh past the first, except each third, is not submitted: the merged
+  // groups), and the sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
+  let overlayArrayOverride: boolean | null = null; let opaqueSortOverride: boolean | null = null;
+  const overlayArrayLive = (): boolean => overlayArrayOverride ?? spec.pageOverlayArray ?? false;
+  const opaqueSortLive = (): boolean => opaqueSortOverride ?? spec.pageOpaqueSort ?? false;
+  const fakeProgramOf = (m: unknown): number => ((m as { id?: number } | null)?.id ?? 0) % 3;
   let planesOverride: boolean | null = null; let planesDryNow = false;
   const pagePlanes = spec.pagePlanes ?? true;
   const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
@@ -443,7 +452,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     /** three's WebGLProperties as the page reads it: every Enhanced program shares the one receiver uniform object (a Classic page has no receiver program). */
     properties = {
       has: (_m: unknown): boolean => !spec.classic,
-      get: (_m: unknown): { uniforms: { dwShOn: { value: number } } } => ({ uniforms: { dwShOn: dwShOnUniform } }),
+      get: (_m: unknown): { uniforms: { dwShOn: { value: number } }; currentProgram: { id: number } } => ({ uniforms: { dwShOn: dwShOnUniform }, currentProgram: { id: fakeProgramOf(_m) } }),
     };
     /** three's WebGLShadowMap assigns `render` in its constructor, so it is an OWN property of the shadow map. */
     shadowMap = {
@@ -475,13 +484,18 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       backdropSeen++;
       s.updateMatrixWorld();
+      const draws: THREE.Mesh[] = [];
       s.traverseVisible((o) => {
         if (!(o as THREE.Mesh).isMesh) return;
         // three's frustum test: a pool mesh with frustumCulled on and out of view (the fake: every other one) is not submitted.
         if (o.frustumCulled && terrainMeshes.indexOf(o as THREE.Mesh) % 2 === 1) return;
         if (clipLive() && terrainMeshes.indexOf(o as THREE.Mesh) % 4 === 0 && terrainMeshes.indexOf(o as THREE.Mesh) >= 0) return;
-        this.renderBufferDirect(cam, s, (o as THREE.Mesh).geometry, (o as THREE.Mesh).material, o, null);
+        const ti = terrainMeshes.indexOf(o as THREE.Mesh);
+        if (overlayArrayLive() && ti > 0 && ti % 3 !== 0) return; // folded into a merged group
+        draws.push(o as THREE.Mesh);
       });
+      if (opaqueSortLive()) draws.sort((a, b) => fakeProgramOf(a.material) - fakeProgramOf(b.material)); // Array.sort is stable: equal programs keep their order
+      for (const o of draws) this.renderBufferDirect(cam, s, o.geometry, o.material, o, null);
     }
   }
   const renderer = new FakeRenderer();
@@ -531,6 +545,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         if (on !== undefined) offscreenOverride = on === null ? null : !!on;
         const skipped = offscreenSkipped; offscreenSkipped = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped };
+      },
+      setOverlayArray: (on?: boolean | null) => {
+        if (on !== undefined) overlayArrayOverride = on === null ? null : !!on;
+        return { on: overlayArrayLive(), override: overlayArrayOverride, groups: overlayArrayLive() ? 3 : 0, arrays: 2, layers: 5 };
+      },
+      setOpaqueProgramSort: (on?: boolean | null) => {
+        if (on !== undefined) opaqueSortOverride = on === null ? null : !!on;
+        return { on: opaqueSortLive(), override: opaqueSortOverride };
       },
       setCutoutBatch: (on?: boolean | null) => {
         if (on !== undefined) cutoutBatchOverride = on === null ? null : !!on;
@@ -696,11 +718,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'overlayarray') out.pageOverlayArray = on; else if (k === 'opaquesort') out.pageOpaqueSort = on;
   }
   return out;
 }
