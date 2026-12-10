@@ -936,6 +936,22 @@ export function characterToCreate(role: AccountRole | undefined, explicit: strin
   return queueContext(env) ? queueCharacterName(account) : undefined;
 }
 
+/** What a stuck login looks like from the page: the GameUI screen, whether the connecting screen is up, the character-select mode, and a collision-state summary. Page-side source string (no tsx helpers). */
+export const LOGIN_SNAPSHOT_JS = "(() => { const ui = window.__ac && window.__ac.gameUI; const i = document.getElementById('charsel-inner');"
+  + " const c = window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState();"
+  + " return { screen: ui && ui.uiManager ? ui.uiManager.currentScreen : null, connecting: ui ? ui.connectingScreenShown : null, charsel: i ? i.dataset.mode : null, chargen: !!document.getElementById('chargen-root'),"
+  + " collision: c ? { x: c.x, loginComplete: c.loginComplete } : null, hasAc: !!window.__ac }; })()";
+
+/** Console lines worth keeping when a login stalls: errors, refusals, drops and auth words (the last few only). */
+const LOGIN_NOISE_RE = /error|fail|refus|denied|reject|auth|login|connect|disconnect|closed|timeout|account|password|bridge|character/i;
+
+/** Format the stall diagnostic appended to "never entered world": the snapshot and the last console lines, secrets redacted, one line. */
+export function loginStallDiagnostic(snapshot: unknown, lines: readonly string[]): string {
+  const snap = snapshot === null || snapshot === undefined ? 'no page snapshot' : JSON.stringify(snapshot);
+  const tail = lines.slice(-8).map((l) => l.replace(/\s+/g, ' ').slice(0, 160));
+  return redactSecrets(`; page: ${snap}${tail.length ? `; last console: ${tail.join(' | ')}` : '; no console lines of note'}`);
+}
+
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number; profileMode: ProfileMode }> {
   const url = opts.url ?? gameUrl({ cb: opts.cb, role: opts.role });
@@ -943,6 +959,8 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const claim = await claimAccountOrExit(opts.launcher ? { account: opts.launcher.account, target: targetOfHost(opts.launcher.bridge) } : { url });
   const { browser, page, profileMode } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
+  const stallLines: string[] = [];
+  page.on('console', (m) => { const t = m.text(); if (LOGIN_NOISE_RE.test(t)) { stallLines.push(t); if (stallLines.length > 40) stallLines.shift(); } });
   const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
   if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -965,8 +983,9 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
     ...(opts.launcher ? { reloadEveryMs: 0 } : {}),
   });
   if (!ok) {
+    const snap = await page.evaluate(LOGIN_SNAPSHOT_JS).catch(() => null);
     await browser.close().catch(() => {});
-    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${redactSecrets(url)})`);
+    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${redactSecrets(url)})${loginStallDiagnostic(snap, stallLines)}`);
   }
   const ms = Date.now() - t0;
   if (opts.needsStaff) await assertStaffAccount(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);

@@ -12,6 +12,7 @@
  * `--gap-s` seconds apart until it exits 0. A scenario that changed nothing (no spawn, realm or prep) is skipped by perf-crowd-restore itself, so any scenario name is safe here.
  * SIGTERM / SIGINT are forwarded to the command, which is waited for, and the restore still runs (it cannot if the scheduler follows the signal with a kill before the command ends).
  *
+ * A command that exits 64 (usage) or 78 (the account is not staff) sent nothing to the game, so no restore runs; a restore that itself exits 78 is not retried.
  * Exit code: the command's own code, UNLESS the restore never reached 0, which wins with EXIT_RESTORE_FAILED (4) and a RESTORE-FAILED line on stderr naming the scenarios and the
  * command's code (the character may still be god or unattackable, or in a density realm; run perf-crowd-restore by hand). A command killed by a signal exits 128 + the signal number.
  * 64 is bad arguments (nothing ran).
@@ -24,6 +25,8 @@ export const EXIT_RESTORE_FAILED = 4;
 export const EXIT_USAGE = 64;
 export const DEFAULT_TRIES = 3;
 export const DEFAULT_GAP_S = 20;
+/** Bad arguments (EX_USAGE) and an account that is not staff (ACCOUNT_SETUP_EXIT): the command ended before it sent anything to the game, and a restore login would meet the same refusal. */
+export const NOTHING_RAN_CODES: readonly number[] = [64, 78];
 
 export interface WithRestoreOptions { crowds: string[]; home: string | null; tries: number; gapS: number; command: string[] }
 
@@ -68,10 +71,14 @@ export interface WithRestoreDeps {
 /** The whole flow; returns the process exit code. */
 export async function withRestore(o: WithRestoreOptions, d: WithRestoreDeps): Promise<number> {
   const cmdCode = await d.runCommand(o.command);
+  // Nothing was sent to the game: a restore would log in only to be refused the same way, and its failure would hide the command's own, more useful, code.
+  if (NOTHING_RAN_CODES.includes(cmdCode)) { d.log(`[perf-with-restore] the command exited ${cmdCode} (it ended before sending anything to the game); nothing to restore`); return cmdCode; }
   d.log(`[perf-with-restore] the command exited ${cmdCode}; restoring${o.crowds.length ? ` (${o.crowds.join(', ')})` : ''}`);
   let restoreCode = -1;
   for (let attempt = 1; attempt <= o.tries; attempt++) {
     restoreCode = await d.runRestore(restoreArgs(o));
+    // The account cannot send admin commands (ACCOUNT_SETUP_EXIT): the command could not have changed the character either, so there is nothing to restore and retrying cannot help.
+    if (restoreCode === 78) { d.log(`[perf-with-restore] the restore login was refused as not staff (78); the command's changes, if any, could not have been made by this account`); return cmdCode; }
     if (restoreCode === 0) { d.log(`[perf-with-restore] restored (attempt ${attempt})`); return cmdCode; }
     d.log(`[perf-with-restore] restore attempt ${attempt} of ${o.tries} exited ${restoreCode}`);
     if (attempt < o.tries) await d.sleep(o.gapS * 1000);

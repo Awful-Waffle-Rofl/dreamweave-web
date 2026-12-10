@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { queueCharacterName, queueContext, queueStaffRefusal } from '../tools/lib/queue-context.ts';
-import { assertStaffAccount, characterToCreate } from '../tools/lib/game-session.ts';
+import { assertStaffAccount, characterToCreate, loginStallDiagnostic } from '../tools/lib/game-session.ts';
 import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/account-lock.ts';
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
@@ -61,15 +61,15 @@ describe('queueContext', () => {
 
 describe('queueCharacterName', () => {
   it.each([
-    ['perfmid', 'Perfmid Bench'],
-    ['simb01', 'Simb Zeroone Bench'],
-    ['simb12', 'Simb Onetwo Bench'],
-    ['Perfalt', 'Perfalt Bench'],
+    ['quiller', 'Quiller Bench'],
+    ['fam01', 'Fam Zeroone Bench'],
+    ['fam12', 'Fam Onetwo Bench'],
+    ['Tessel', 'Tessel Bench'],
     ['ab', 'Queue Bench'],
     ['x-y_z9', 'Xyz Nine Bench'],
   ])('%s -> %s', (acct, name) => { expect(queueCharacterName(acct)).toBe(name); });
   it('family accounts get different names and every name is letters and single spaces only', () => {
-    const names = ['simb01', 'simb02', 'simb03', 'simb04'].map(queueCharacterName);
+    const names = ['fam01', 'fam02', 'fam03', 'fam04'].map(queueCharacterName);
     expect(new Set(names).size).toBe(4);
     for (const n of names) expect(n).toMatch(/^[A-Za-z]+( [A-Za-z]+)*$/);
   });
@@ -319,12 +319,26 @@ describe('perf-with-restore', () => {
     expect(await withRestore(opts(), x.d)).toBe(3);
     expect(x.order).toEqual(['cmd tool --x', 'restore --crowd a --crowd b --restore']);
   });
-  it('the restore runs even when the command failed with a usage or preflight code, and passes --home through', async () => {
-    for (const code of [1, 2, 10, 64, 75, 143]) {
+  it('the restore runs even when the command failed with a preflight, gate or kill code, and passes --home through', async () => {
+    for (const code of [1, 2, 3, 10, 75, 143]) {
       const x = deps(code, [0]);
       expect(await withRestore(opts({ crowds: ['a'], home: 'town-40fps' }), x.d)).toBe(code);
       expect(x.order[1]).toBe('restore --crowd a --restore --home town-40fps');
     }
+  });
+  it('a command that ended with usage (64) or not-staff (78) sent nothing to the game: no restore login at all, and its code is returned', async () => {
+    for (const code of [64, 78]) {
+      const x = deps(code, [0]);
+      expect(await withRestore(opts(), x.d)).toBe(code);
+      expect(x.order).toEqual(['cmd tool --x']);
+      expect(x.logs.join('\n')).toMatch(/nothing to restore/);
+    }
+  });
+  it('a restore that is itself refused as not-staff (78) is not retried and does not turn the command\'s code into 4', async () => {
+    const x = deps(3, [78]);
+    expect(await withRestore(opts(), x.d)).toBe(3);
+    expect(x.order.filter((o) => o.startsWith('restore'))).toHaveLength(1);
+    expect(x.sleeps).toEqual([]);
   });
   it('a restore that fails is retried after the gap, and a late success keeps the command\'s code', async () => {
     const x = deps(0, [3, 10, 0]);
@@ -371,5 +385,28 @@ describe('scene flags for a scheduler job', () => {
   it('cmdScene joins the distinct flags in first-seen order and refuses an unknown scenario', () => {
     expect(cmdScene(['holtburg-town-view', 'drift-hub-wall', 'holtburg-town-view'])).toBe('--scene 0:0xA8B5 --scene 1:0x0007');
     expect(() => cmdScene(['no-such-scenario'])).toThrow();
+  });
+});
+
+// -- the stall diagnostic -----------------------------------------------------------------------------------------------------------------------------
+
+describe('login stall diagnostic', () => {
+  it('names the page state and the last console lines, and never leaks a password', () => {
+    const d = loginStallDiagnostic({ screen: 'character-select', connecting: true, charsel: null }, ['bridge: connect failed url=ws://h/?password=hunter2&x=1', 'noise']);
+    expect(d).toContain('"screen":"character-select"');
+    expect(d).toContain('"connecting":true');
+    expect(d).toContain('connect failed');
+    expect(d).not.toContain('hunter2');
+    expect(d).toContain('password=***');
+  });
+  it('keeps only the last 8 lines, and says so plainly when there is nothing', () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `line-${i}`);
+    const d = loginStallDiagnostic(null, lines);
+    expect(d).toContain('no page snapshot');
+    expect(d).toContain('line-11');
+    expect(d).toContain('line-4');
+    expect(d).not.toContain('line-3 ');
+    expect(d).not.toContain('line-3|');
+    expect(loginStallDiagnostic({}, [])).toContain('no console lines of note');
   });
 });
