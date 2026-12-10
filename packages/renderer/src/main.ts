@@ -198,6 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
+import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
@@ -552,7 +553,7 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive } from './effects/ViewerLight.js';
+import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
 import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
@@ -3161,6 +3162,8 @@ async function main() {
     for (const block of surfaceCellRegistry.values()) for (const mesh of block.meshes.values()) setCellStencilClip(mesh, false);
   }
   const surfaceCamPos = new THREE.Vector3();
+  /** The boom's start this frame (THREE world), for surfaceViewerCell's transition walk (BUG.camera-door-threshold); NaN until the first boom (no path). */
+  const surfaceViewerPivot = new THREE.Vector3(NaN, NaN, NaN);
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
     // BUG.doorway-pvs-over-terrain — the camera alone (scene/IndoorView.ts cameraGateView).
@@ -3263,7 +3266,7 @@ async function main() {
       const cam = sceneManager.camera;
       cam.updateMatrixWorld();
       cam.getWorldPosition(surfaceCamPos);
-      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos);
+      camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
     if (camCell !== indoorViewCellId) {
@@ -3539,11 +3542,25 @@ async function main() {
   // frustum skips the matrix walk, the draw descent, the object batch's walk and its DegradeLod update for the frame.
   // The shadow expectation, the near-cascade volume and the shadow pass's safety net (nearCasterHook) are wired in
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
+  // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
+  // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
+  const unreachedFlood = new UnreachedFlood({
+    cameraCell: createDungeonCameraCell({
+      inDungeon: () => playerInDungeon && !!dungeonCollision,
+      findCell: (a, b, c, lb) => dungeonCollision!.findCellContaining(a, b, c, lb),
+      landblockId: () => dungeonLandblockId,
+    }),
+    visibleCells: (cell) => envCellRenderer.loadEnvCell(cell)?.visibleCells ?? null,
+    cellData: (id) => envCellRenderer.getCellCollisionData(id),
+  });
   const offscreenObjects = createOffscreenWiring({
     scene: sceneManager.scene,
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
+    floodCells: (cam) => unreachedFlood.reachedCells(cam),
+    // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
+    cellOf: envCellOf,
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,
@@ -18498,6 +18515,15 @@ async function main() {
         return { on: creatureWalkOn(), override: creatureWalkOverride(), walks };
       },
       /**
+       * DreamWeave perf - A/B: in a dungeon, server objects in env cells the camera's portal flood does not reach are hidden for the draw too (dreamweave/perf/unreachedCells.ts;
+       * `?unreachedobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. The suppressed count rides in
+       * setOffscreenObjects().unreached (per report window); `floods` and `graphBuilds` are the flood's own work since the page loaded.
+       */
+      setUnreachedObjects: (on?: boolean | null) => {
+        if (on !== undefined) setUnreachedObjectsOverride(on === null ? null : !!on);
+        return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds, buildMs: unreachedFlood.buildMs, maxBuildMs: unreachedFlood.maxBuildMs, pvsCells: unreachedFlood.lastPvsCells, portalVerts: unreachedFlood.portalVerts };
+      },
+      /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
        * `?offscreenobjects=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports
        * only. The counters run since the last report (the perf-lab `creature.offscreen.off` control reads `skipped` per frame).
@@ -23430,6 +23456,7 @@ async function main() {
       let cameraScale = 1;
       if (followDist > 0.01 && soughtDist > 0.01) {
         const pPos = collisionProbePos.set(playerDrawX, pivotY, playerDrawZ);
+        surfaceViewerPivot.copy(pPos);
         // BUG.bunker-camera-in-head — from a surface env cell the land cells
         // (terrain, shells, scenery) clip the boom only out through the
         // cell's outside portals (scene/ViewerBoom.ts).
@@ -23449,6 +23476,7 @@ async function main() {
         agentCameraBoom.max = Math.max(agentCameraBoom.max, cameraDist);
       } else {
         camPos.copy(sought);
+        surfaceViewerPivot.copy(sought);
       }
       cameraRig.commit(camPos);
       sceneManager.camera.quaternion.copy(cameraRig.soughtQuaternion);
@@ -23495,11 +23523,12 @@ async function main() {
       // viewer draws under Render::useSunlightSet(1) with the sun as the
       // only hardware light (SmartBox::RenderNormalMode @ 00453aa0), so no
       // pool light — the player light included — reaches outdoor draws.
-      // BUG.bunker-camera-in-head — it is the VIEWER's (camera's) cell that
-      // RenderNormalMode reads: a camera out through the doorway of the
-      // player's cell draws outdoors (scene/ViewerBoom.ts surfaceViewerCell).
-      viewerLight.visible = viewerLightOverride ?? (playerInDungeon
-        || viewerLightActive(surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, camPos)));
+      // BUG.camera-door-threshold - the light is registered in the PLAYER's cell (SmartBox::set_viewer
+      // @ 00452c40: Render::add_dynamic_light(&viewer_light, player->m_position.objcell_id, ...)), which
+      // PView::DrawCells draws with useSunlightSet(0) + restore_all_lighting even when the viewer is
+      // outdoors looking in through a doorway (PView::DrawPortal): never keyed on the camera's cell
+      // (effects/ViewerLight.ts viewerLightOn).
+      viewerLight.visible = viewerLightForFrame(viewerLightOverride, playerInDungeon, currentSurfaceCellId);
       // CORE.17.q.b — the player's parts draw in the pass its cell decides:
       // PView::DrawCells' useSunlightSet(0) span inside any env cell (no
       // sun, the pool lights), the sun-only landscape pass outdoors.

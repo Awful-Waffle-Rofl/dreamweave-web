@@ -1409,6 +1409,49 @@ const creatureOffscreenOff: Ablation = {
 };
 
 /**
+ * objects.unreached.cull.off: the A/B for perf/indoor-unreached-hide (dreamweave/perf/unreachedCells.ts, `?unreachedobjects=`). It ADDS work: with the
+ * switch on (the DreamWeave default) a dungeon server object standing in an env cell the portal flood from the camera's cell does not reach is hidden for
+ * the world draw even though it is inside the frustum (the PVS-only dungeon draw keeps it), so its draw calls and the descent into it are skipped. The row
+ * turns that off through `acDebug.setUnreachedObjects(false)`; its delta is the fix's saving. What is drawn does not change (the object is behind a wall), so
+ * the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts, per frame, the roots suppressed only because
+ * their cell is unreached (`acDebug.setOffscreenObjects().unreached`, reset by each read): above 0 on, 0 off. A pose that sees no unreached object, or a
+ * page outside a dungeon, reads 0 in base and the row is refused as vacuous.
+ */
+const UNREACHED_CULL_NAME = 'objects.unreached.cull.off';
+
+const unreachedCullOff: Ablation = {
+  name: UNREACHED_CULL_NAME,
+  addsWork: true,
+  describe: 'draws every dungeon server object of the PVS again (acDebug.setUnreachedObjects(false)) in place of hiding the ones in env cells the portal flood from the camera cell does not reach (dreamweave/perf/unreachedCells.ts), so the rooms behind a wall are submitted to the GPU as before',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setUnreachedObjects !== 'function') throw new Error(${JSON.stringify(UNREACHED_CULL_NAME)} + ': acDebug.setUnreachedObjects is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(UNREACHED_CULL_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setUnreachedObjects();
+    S[${JSON.stringify(UNREACHED_CULL_NAME)}] = { was: cur.override };
+    const r = d.setUnreachedObjects(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(UNREACHED_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setUnreachedObjects === 'function' ? d.setUnreachedObjects(rec.was) : null;
+    delete S[${JSON.stringify(UNREACHED_CULL_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'server objects suppressed only because their env cell is unreached, per frame (acDebug.setOffscreenObjects().unreached)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
+      d.setOffscreenObjects();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenObjects().unreached / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * lod.fast.off: the A/B for perf-lab lead 4 (packages/renderer/src/dreamweave/perf/lodFast.ts, `?lodfast=`). It ADDS work: with the switch on
  * (the DreamWeave default) DegradeLod.updateParts tests each server object once per frame against the range of its distance over which none
  * of its parts can change degrade level, and evaluates the parts only when it left that range (or a degrade parameter changed); the row puts
@@ -1904,6 +1947,7 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUpdateOff,
   creatureWalkOff,
   creatureOffscreenOff,
+  unreachedCullOff,
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
@@ -1955,6 +1999,7 @@ export function fingerprintTask(): string {
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
+      'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',

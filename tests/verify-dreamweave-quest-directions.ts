@@ -81,7 +81,7 @@ describe('legLetter', () => {
 
 describe('buildLegBox: the leg -> sub-step model', () => {
   it('a quest route gives one row per leg labelled <step><letter>, with done / current / ahead from the nav store', () => {
-    const v = buildLegBox(2, route(0, 1));
+    const v = buildLegBox('2', route(0, 1));
     if (!v || v.kind !== 'route') throw new Error('expected a route box');
     expect(v.rows.map((r) => r.label)).toEqual(['2a', '2b', '2c']);
     expect(v.rows.map((r) => r.state)).toEqual(['done', 'current', 'ahead']);
@@ -92,23 +92,23 @@ describe('buildLegBox: the leg -> sub-step model', () => {
     expect(v.rows.map((r) => r.locked)).toEqual(GOLDEN.steps.map((st) => (st.flags & NavStepFlag.Locked) !== 0));
   });
   it('advancing the store advances the current leg; finished legs are done', () => {
-    const states = [0, 1, 2].map((c) => buildLegBox(1, route(0, c))).map((v) => (v !== null && v.kind === 'route' ? v.rows.map((r) => r.state) : []));
+    const states = [0, 1, 2].map((c) => buildLegBox('1', route(0, c))).map((v) => (v !== null && v.kind === 'route' ? v.rows.map((r) => r.state) : []));
     expect(states).toEqual([['current', 'ahead', 'ahead'], ['done', 'current', 'ahead'], ['done', 'done', 'current']]);
   });
   it('the step number is the quest step it sits under', () => {
-    const v = buildLegBox(11, route(0, 0));
+    const v = buildLegBox('11', route(0, 0));
     expect(v !== null && v.kind === 'route' && v.rows[0]!.label).toBe('11a');
   });
   it('pending shows the planning line; a refusal shows its note; Stopped, none and disabled show nothing', () => {
-    expect(buildLegBox(1, { kind: 'pending', indicator: 0 })).toEqual({ kind: 'pending', text: NAV_PENDING_TEXT });
-    expect(buildLegBox(1, { kind: 'cleared', indicator: 0, reason: NavClearReason.NoRoute })).toEqual({ kind: 'note', text: 'No known route by portal.' });
-    expect(buildLegBox(1, { kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped })).toBeNull();
-    expect(buildLegBox(1, NONE)).toBeNull();
-    expect(buildLegBox(1, { kind: 'disabled' })).toBeNull();
+    expect(buildLegBox('1', { kind: 'pending', indicator: 0 })).toEqual({ kind: 'pending', text: NAV_PENDING_TEXT });
+    expect(buildLegBox('1', { kind: 'cleared', indicator: 0, reason: NavClearReason.NoRoute })).toEqual({ kind: 'note', text: 'No known route by portal.' });
+    expect(buildLegBox('1', { kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped })).toBeNull();
+    expect(buildLegBox('1', NONE)).toBeNull();
+    expect(buildLegBox('1', { kind: 'disabled' })).toBeNull();
   });
   it('a PLAYER pin route (indicator 1-5) never builds sub-steps for a quest step', () => {
-    for (const i of [1, 2, 5]) expect(buildLegBox(1, route(i, 1))).toBeNull();
-    expect(buildLegBox(1, { kind: 'pending', indicator: 3 })).toBeNull();
+    for (const i of [1, 2, 5]) expect(buildLegBox('1', route(i, 1))).toBeNull();
+    expect(buildLegBox('1', { kind: 'pending', indicator: 3 })).toBeNull();
   });
 });
 
@@ -150,7 +150,7 @@ describe('QuestDirections: toggle and resets', () => {
     d.toggle('Q', 1);
     expect(calls).toEqual(['start']);
     expect(d.active).toBe(true);
-    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1 });
+    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1, subIndex: -1 });
     setNav(route(0, 0));
     d.sync('Q', 1);
     d.toggle('Q', 1);
@@ -322,7 +322,7 @@ describe('QuestDirections: no ownerless quest route', () => {
     setNav(route(0, 2));
     expect(d.pinFor(BASE, 'Q', 1)!.label).toBe('Walk to Pin 2');
     expect(d.active).toBe(true);
-    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1 });
+    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1, subIndex: -1 });
     expect(calls).toEqual(['start']);
   });
   it('a quest route nobody asked for here (a typed /navto quest) is adopted for the tracked step; with no tracked step it is not', () => {

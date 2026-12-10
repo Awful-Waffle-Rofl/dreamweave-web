@@ -17,6 +17,10 @@
     "pinned": [
       "tent-a1a4"
     ],
+    "drift-hub": [
+      "drift-hub-wall",
+      "drift-hub-east"
+    ],
     "tent-poses": [
       "tent-a1a4-h96",
       "tent-a1a4-h120",

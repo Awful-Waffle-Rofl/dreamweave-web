@@ -117,7 +117,7 @@ export interface QuestPinWatchDeps {
   /** The tracker panel: its `pinHidden` getter loads the saved UI state, which needs the character's scope, so it is not touched without a tracker. */
   panel: { readonly pinHidden: boolean };
   /** Directions (questDirections.ts): while on, the pin it returns is the current leg's waypoint instead of the step's target. */
-  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null };
+  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number, subIndex?: number): TrackerPin | null };
 }
 
 /**
@@ -140,7 +140,7 @@ export class QuestPinWatch {
     // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
     const dir = this.deps.directions;
     const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
-    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1) : base;
+    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1, tracked ? currentSubIndexOfState(t) : -1) : base;
     if (pin !== this.last) { this.last = pin; this.version++; }
     return pin;
   }
@@ -158,6 +158,17 @@ export function currentStepIndexOfState(state: TrackerState | null): number {
   const cur = steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && q.currentStep === i && !q.complete));
   if (cur >= 0) return cur;
   return q.complete ? -1 : steps.findIndex((s) => s.state === 'todo');
+}
+
+/**
+ * The index of the current sub-step of the wrapped current step, or -1 (no sub-steps, no current sub-step, or the block is not under the
+ * current step). The server's Current mark wins; else the block's currentSub. The same rule buildTrackerView applies to the sub-rows.
+ */
+export function currentSubIndexOfState(state: TrackerState | null): number {
+  const b = state?.subSteps;
+  if (!state || !b || !state.quest.hasQuest || state.quest.complete || b.parentStep !== currentStepIndexOfState(state)) return -1;
+  const cur = b.steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && b.currentSub === i));
+  return cur;
 }
 
 /** The wcid of the current step's NPC, or null when that step has no Npc flag (or no current step). A Hidden step carries none. */

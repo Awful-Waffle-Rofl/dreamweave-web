@@ -342,7 +342,7 @@ describe('screening', () => {
     expect(ordinary.costMs).toBe(1.0);
     expect(ordinary.costCi95).toEqual([0.6, 1.4]);
     // The flagged catalog entries: this one and the perf-lab candidate rows (creature walk, off-screen skip, lod fast, cut-out batch), which also put work back.
-    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['objects.cullcasters-off', 'creature.walk.off', 'creature.offscreen.off', 'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off']);
+    expect(ABLATIONS.filter((a) => a.addsWork).map((a) => a.name)).toEqual(['objects.cullcasters-off', 'creature.walk.off', 'creature.offscreen.off', 'objects.unreached.cull.off', 'lod.fast.off', 'anim.lod.off', 'cutout.batch.off', 'indoor.backdrop.skipempty.off', 'indoor.backdrop.backportals.off']);
   });
 
   it('--screen objects.cullcasters-off passes a scenario whose ablate delta is positive (the saving) and screens one out whose delta is about zero', async () => {

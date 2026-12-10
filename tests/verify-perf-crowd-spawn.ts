@@ -657,7 +657,7 @@ describe('wiring (source scans: the live tools cannot drift from the rules)', ()
   const LOGS_IN_VIA_ABLATE = ['perf-pixel-twin.ts'];
   it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
     const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
-    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-pixel-twin.ts', 'perf-scenario.ts', 'perf-world-reset.ts', 'probe-indoor-shots.ts']);
+    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-pixel-twin.ts', 'perf-scenario.ts', 'perf-world-reset.ts', 'probe-door-threshold.ts', 'probe-indoor-shots.ts']);
   });
   it('a tool that logs in through perf-ablate\'s session has no enterWorld of its own and opens the session only through perf-ablate\'s deps', () => {
     for (const rel of LOGS_IN_VIA_ABLATE) {

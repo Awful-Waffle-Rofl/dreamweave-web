@@ -151,7 +151,8 @@ export class QuestTrackerFeed {
    * abandoned (fullLog keeps its previous value), and the next requestList starts over.
    */
   requestList(): boolean {
-    if (this.deps.store.wireVersion === 3 || this.deps.store.wireVersion === 4 || this.deps.store.wireVersion === 5) {
+    const w = this.deps.store.wireVersion;
+    if (w !== null && w >= 3) {
       // v3: the catalog comes from the cache and the server (op 9), the status from op 10; both through the catalog client.
       if (!this.subscribed) return false;
       this.dropList(); // clears listStalled: a Retry shows "Loading" again
