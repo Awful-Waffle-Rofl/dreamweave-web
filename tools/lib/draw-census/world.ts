@@ -29,6 +29,7 @@ import { detailTexturing } from '../../../packages/renderer/src/models/DetailTex
 import { AppearanceManager } from '../../../packages/renderer/src/models/AppearanceManager.js';
 import { TerrainManager } from '../../../packages/renderer/src/terrain/TerrainManager.js';
 import { TERRAIN_CULL_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/terrainCull.js';
+import { OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } from '../../../packages/renderer/src/dreamweave/perf/overlayArray.js';
 import { TerrainRenderer, terrainMaterialHooks } from '../../../packages/renderer/src/terrain/TerrainRenderer.js';
 import { SceneryInstancer } from '../../../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../../../packages/renderer/src/terrain/SceneryInstancePool.js';
@@ -86,6 +87,8 @@ export interface CensusWorldOptions {
   nullPhysics?: boolean;
   /** The pooled terrain meshes cull against the frustum (dreamweave/perf/terrainCull.ts). Default: the DreamWeave edition's default, on. */
   terrainCull?: boolean;
+  /** The overlay pool folds its buckets into texture-array draws (dreamweave/perf/overlayArray.ts). Default: the DreamWeave edition's default, on (dreamweave/perf/overlayArray.ts). */
+  overlayArray?: boolean;
 }
 
 export interface Dats { portalDb: DatDatabase; cellDb: DatDatabase; regionDesc: RegionDesc }
@@ -183,6 +186,8 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
   // main.ts applyTerrainCull: the DreamWeave edition culls the pooled terrain meshes against the frustum by default (dreamweave/perf/terrainCull.ts).
   terrainRenderer.setTerrainFrustumCull(options.terrainCull ?? TERRAIN_CULL_DREAMWEAVE_DEFAULT);
+  // main.ts applyOverlayArray: the DreamWeave edition folds the overlay buckets into texture-array draws by default.
+  terrainRenderer.setOverlayArrayMerge(options.overlayArray ?? OVERLAY_ARRAY_DREAMWEAVE_DEFAULT);
   // main.ts:2471 - DreamWeave Enhanced water records each terrain material's role as it is built.
   terrainMaterialHooks.created = recordTerrainMaterial;
 

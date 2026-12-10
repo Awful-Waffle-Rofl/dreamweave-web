@@ -29,7 +29,7 @@ export const QUEST_TRACKER_REQUEST = 0x4457000e;
 /** The version field of every Request (ops 1 to 8 alike, per the v2 contract). */
 export const QUEST_TRACKER_VERSION = 1;
 /** The highest wire version this reader parses; the Subscribe carries it and the server answers in min(client, server). */
-export const QUEST_TRACKER_WIRE_VERSION = 5;
+export const QUEST_TRACKER_WIRE_VERSION = 6;
 export const MAX_STAMP_ROWS = 64;
 export const MAX_REWARD_LINES = 4;
 /** v4 entry tail: at most this many requiresGuides ids, each at most this many bytes. */
@@ -45,6 +45,8 @@ const HEADER_BYTES = 12;
 const MIN_QUEST_BLOCK = 8 + 4 * 2;
 /** state, flags, text length. */
 const MIN_STEP = 4;
+const MAX_SUB_ID_BYTES = 48;
+const MAX_SUB_TITLE_BYTES = 64;
 /** mode, flags, cellId, xyz, realmId, then two empty strings. */
 const MIN_PIN = 20 + 2 * 2;
 /** flags, tier, levelMin, levelRec, levelMax, giverWcid, three empty strings, rewardStatus, rewardFlags, categories, lineCount. */
@@ -229,18 +231,24 @@ export interface StampsState {
 /** A seasonal guide (v5 catalog tail). `window` is display only (UTC unix seconds, start < end); the gate is the live event. */
 export interface QuestSeason { window?: { startUnix: number; endUnix: number } }
 
-export type QuestWireVersion = 1 | 2 | 3 | 4 | 5;
-export interface QuestTrackerTracker { version: QuestWireVersion; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null }
+export type QuestWireVersion = 1 | 2 | 3 | 4 | 5 | 6;
+/** v6: the inner guide's steps of the current wrapped step (3a, 3b, ...). Always null below v6, and null when the block is empty or damaged. */
+export interface TrackerSubSteps { parentStep: number; currentSub: number | null; innerQuestId: string; innerTitle: string; steps: TrackerStep[] }
+/** v6 MarkStep/UnmarkStep `page` for a sub-step: the wrapped step's index in the low byte, subIndex + 1 in the high byte. */
+export function subStepPage(stepIndex: number, subIndex: number): number {
+  return (stepIndex & 0xff) | (((subIndex + 1) & 0xff) << 8);
+}
+export interface QuestTrackerTracker { version: QuestWireVersion; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null; subSteps: TrackerSubSteps | null }
 export interface QuestTrackerLog { version: QuestWireVersion; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
 export interface QuestTrackerDisabled { version: QuestWireVersion; kind: 'disabled'; serverNowUnix: number }
-export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5; kind: 'started'; serverNowUnix: number; started: QuestStarted }
-export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
+export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5 | 6; kind: 'started'; serverNowUnix: number; started: QuestStarted }
+export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5 | 6; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
 /** Kind 5. `hash` is the 8 hash bytes as 16 lowercase hex characters (wire order); '0000000000000000' is never a real hash. */
-export interface QuestTrackerCatalogState { version: 3 | 4 | 5; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
+export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
 /** Kind 6. `raw[i]` is entry i exactly as sent (length prefix included): the catalog hash covers those bytes. */
-export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
+export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
 /** Kind 7. Record i is for catalog position firstIndex + i. */
-export interface QuestTrackerStatus { version: 3 | 4 | 5; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
+export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
 export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps
   | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus;
 
@@ -389,7 +397,7 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
   let version: QuestWireVersion = 1;
   if (bytes.length >= 4) {
     const v = dv.getUint32(0, true);
-    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5) return bad('version', `unsupported version ${v}`);
+    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6) return bad('version', `unsupported version ${v}`);
     version = v;
   }
   if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
@@ -407,27 +415,27 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
       return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix, version) };
     case 3:
       if (version < 2) return bad('kind', 'kind 3 needs version 2');
-      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5) };
+      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5 | 6) };
     case 4:
       if (version < 2) return bad('kind', 'kind 4 needs version 2');
       if (count > MAX_STAMP_ROWS) return bad('count', `count ${count} exceeds ${MAX_STAMP_ROWS}`);
-      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5) };
+      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5 | 6) };
     case 5:
       if (version < 3) return bad('kind', 'kind 5 needs version 3');
-      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5) };
+      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5 | 6) };
     case 6:
       if (version < 3) return bad('kind', 'kind 6 needs version 3');
       if (count > MAX_CHUNK_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_CHUNK_ENTRIES}`);
-      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5) };
+      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6) };
     case 7:
       if (version < 3) return bad('kind', 'kind 7 needs version 3');
-      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5) };
+      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6) };
     default:
       return bad('kind', `unknown kind ${kindByte}`);
   }
 }
 
-function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5): QuestTrackerCatalogState {
+function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerCatalogState {
   if (bytes.length < HEADER_BYTES + 11) throw new Fail('truncated', 'catalog state: needs 11 bytes');
   return {
     version, kind: 'catalogState', serverNowUnix, hash: hex8(bytes, HEADER_BYTES),
@@ -489,7 +497,7 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
   };
 }
 
-function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5): QuestTrackerCatalogChunk {
+function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerCatalogChunk {
   if (bytes.length < HEADER_BYTES + 14) throw new Fail('truncated', 'catalog chunk: needs 14 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const chunkIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -510,7 +518,7 @@ function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serve
 
 const GROUPS: StatusRecord['group'][] = ['progress', 'notStarted', 'repeatable', 'complete'];
 
-function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5): QuestTrackerStatus {
+function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerStatus {
   if (bytes.length < HEADER_BYTES + 13) throw new Fail('truncated', 'status: needs 13 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const firstIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -571,19 +579,7 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
   const steps: TrackerStep[] = [];
   for (let i = 0; i < count; i++) {
     const sp = span(dv, bytes, pos, MIN_STEP, `step ${i}`);
-    const c = new Cursor(dv, bytes, sp.start, sp.end, `step ${i}`);
-    const state = STEP_STATES[c.u8()] ?? 'hidden'; // a state this reader cannot show is only a placeholder
-    const flags = c.u8();
-    const counter = (flags & 1) !== 0 ? { have: c.u16(), need: c.u16() } : null;
-    const npcWcid = (flags & 8) !== 0 ? c.u32() >>> 0 : null;
-    const text = c.str();
-    // A hidden step reveals nothing, whatever the bytes carried: blank text, no counter, no npc.
-    const hidden = state === 'hidden';
-    steps.push({
-      state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
-      markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0, guided: !hidden && (flags & 2) !== 0 && (flags & 128) !== 0,
-      counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
-    });
+    steps.push(readStep(new Cursor(dv, bytes, sp.start, sp.end, `step ${i}`)));
     pos = sp.end;
   }
 
@@ -601,7 +597,62 @@ function parseTracker(dv: DataView, bytes: Uint8Array, count: number, serverNowU
       if (!(e instanceof Fail)) throw e;
     }
   }
-  return { version, kind: 'tracker', serverNowUnix, quest, steps, pin };
+  // v6: the sub-steps block, after the pin block. A length of 0 means none. The block is bounds-checked against the
+  // buffer like the pin block, but damage INSIDE it costs only the sub-steps.
+  let subSteps: TrackerSubSteps | null = null;
+  if (version >= 6) {
+    pos += 2 + dv.getUint16(pos, true); // the pin block's length was validated above
+    const sb = span(dv, bytes, pos, 0, 'sub-steps block');
+    if (sb.end > sb.start) {
+      try {
+        subSteps = readSubSteps(dv, bytes, sb.start, sb.end, steps.length);
+      } catch (e) {
+        if (!(e instanceof Fail)) throw e;
+      }
+    }
+  }
+  return { version, kind: 'tracker', serverNowUnix, quest, steps, pin, subSteps };
+}
+
+/** One step in the v1 step layout (state, flags, Counter and Npc fields, text); shared by the step list and the v6 sub-steps. */
+function readStep(c: Cursor): TrackerStep {
+  const state = STEP_STATES[c.u8()] ?? 'hidden'; // a state this reader cannot show is only a placeholder
+  const flags = c.u8();
+  const counter = (flags & 1) !== 0 ? { have: c.u16(), need: c.u16() } : null;
+  const npcWcid = (flags & 8) !== 0 ? c.u32() >>> 0 : null;
+  const text = c.str();
+  // A hidden step reveals nothing, whatever the bytes carried: blank text, no counter, no npc.
+  const hidden = state === 'hidden';
+  return {
+    state, optional: (flags & 2) !== 0, manual: (flags & 4) !== 0,
+    markable: !hidden && (flags & 16) !== 0, marked: !hidden && (flags & 32) !== 0, earnsStamp: !hidden && (flags & 64) !== 0, guided: !hidden && (flags & 2) !== 0 && (flags & 128) !== 0,
+    counter: hidden ? null : counter, npcWcid: hidden ? null : npcWcid, text: hidden ? '' : text,
+  };
+}
+
+/** The v6 sub-steps block body: parentStep, currentSub (0xFF = none), subCount 1 to 32, reserved, inner id and title, then length-prefixed steps. */
+function readSubSteps(dv: DataView, bytes: Uint8Array, start: number, end: number, headerSteps: number): TrackerSubSteps {
+  const c = new Cursor(dv, bytes, start, end, 'sub-steps block');
+  const parentStep = c.u8();
+  const cs = c.u8();
+  const subCount = c.u8();
+  c.u8(); // reserved
+  if (parentStep >= headerSteps) throw new Fail('entry', `sub-steps block: parentStep ${parentStep} at or above ${headerSteps} steps`);
+  if (subCount < 1 || subCount > MAX_TRACKER_STEPS) throw new Fail('entry', `sub-steps block: subCount ${subCount} outside 1 to ${MAX_TRACKER_STEPS}`);
+  if (cs !== NO_CURRENT_STEP && cs >= subCount) throw new Fail('entry', `sub-steps block: currentSub ${cs} at or above ${subCount}`);
+  const innerQuestId = c.str(MAX_SUB_ID_BYTES);
+  const innerTitle = c.str(MAX_SUB_TITLE_BYTES);
+  const steps: TrackerStep[] = [];
+  let pos = c.pos;
+  for (let i = 0; i < subCount; i++) {
+    if (pos + 2 > end) throw new Fail('entry', `sub-step ${i}: missing length`);
+    const len = dv.getUint16(pos, true);
+    if (pos + 2 + len > end) throw new Fail('entry', `sub-step ${i}: length ${len} past the block`);
+    if (len < MIN_STEP) throw new Fail('entry', `sub-step ${i}: length ${len} below ${MIN_STEP}`);
+    steps.push(readStep(new Cursor(dv, bytes, pos + 2, pos + 2 + len, `sub-step ${i}`)));
+    pos += 2 + len;
+  }
+  return { parentStep, currentSub: cs === NO_CURRENT_STEP ? null : cs, innerQuestId, innerTitle, steps };
 }
 
 /** The v2 quest block tail: levels, kind, reward summary. A kind or status byte this reader does not know degrades to 'unknown'. */
@@ -620,7 +671,7 @@ function readQuestTail(q: Cursor, quest: TrackerQuest): void {
   quest.reward = { status, random: (flags & 1) !== 0, varies: (flags & 2) !== 0, partial: (flags & 4) !== 0, lines };
 }
 
-function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5): QuestTrackerStarted {
+function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6): QuestTrackerStarted {
   // Self-delimiting like every other block: a u16 length, then the fields; bytes a later version appends are skipped.
   const sp = span(dv, bytes, HEADER_BYTES, 0, 'quest started');
   const c = new Cursor(dv, bytes, sp.start, sp.end, 'quest started');
@@ -631,7 +682,7 @@ function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, ve
   return { version, kind: 'started', serverNowUnix, started: { questId, title, levelMin, kind } };
 }
 
-function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5): QuestTrackerStamps {
+function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6): QuestTrackerStamps {
   const c = new Cursor(dv, bytes, HEADER_BYTES, bytes.length, 'stamps');
   const ownCount = c.u32();
   const accountTotal = c.u32();
@@ -650,6 +701,7 @@ function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUn
   return { version, kind: 'stamps', serverNowUnix, stamps: { ownCount, accountTotal, highWater, enabled, rows } };
 }
 
+// An other-realm target arrives as mode 'unreachable' with otherRealm true (label 'In another realm'), never as a beam or indoor pin.
 function readPin(c: Cursor): TrackerPin | null {
   const mode = PIN_MODES[c.u8()];
   const flags = c.u8();

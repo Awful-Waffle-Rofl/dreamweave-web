@@ -78,7 +78,7 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
-interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5; parts: Map<number, QuestTrackerCatalogChunk> }
+interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5 | 6; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
 export class QuestCatalogClient {
@@ -211,8 +211,8 @@ export class QuestCatalogClient {
     } else if (this.latestHash !== null && msg.hash !== this.latestHash) return; // a stale hash
     else if (this.latestHash === null) this.latestHash = msg.hash;
     let set = this.sets.get(msg.hash);
-    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== msg.version)) { this.sets.delete(msg.hash); set = undefined; }
-    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
+    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== (msg.version === 6 ? 5 : msg.version))) { this.sets.delete(msg.hash); set = undefined; }
+    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version === 6 ? 5 : msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
     set.parts.set(msg.chunkIndex, msg);
     // A download that is making progress is not re-requested: the 6 s count from the last chunk.
     if (this.pending && (this.pending.hash === null || this.pending.hash === msg.hash)) { this.pending.hash = msg.hash; this.pending.at = this.deps.nowMs(); this.arm(); }
@@ -369,7 +369,7 @@ export class QuestCatalogClient {
  * Reads a cached entry run (every entry as sent) back into entries; null when it does not parse. `wire` is the version the record was saved
  * under (v4 entries carry the tail, v3 entries never do); a record from before the version was stored detects the tail per entry.
  */
-function parseRaw(raw: Uint8Array, wire?: 3 | 4 | 5): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
+function parseRaw(raw: Uint8Array, wire?: 3 | 4 | 5 | 6): { entries: CatalogEntry[]; raw: Uint8Array[] } | null {
   try {
     const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
     const entries: CatalogEntry[] = [];

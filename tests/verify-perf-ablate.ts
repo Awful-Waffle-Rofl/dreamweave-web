@@ -45,9 +45,9 @@ describe('catalog', () => {
   it('has the v1 entries, each with apply, revert and a control', () => {
     expect(ABLATION_NAMES).toEqual(expect.arrayContaining([
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
-      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'indoor.backdropclip',
+      'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
-      'lod.fast.off', 'cutout.batch.off',
+      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -358,6 +358,25 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     delete w.page.win.acDebug.setLodFast;
     await expect(w.page.evaluate(ablationByName('lod.fast.off').apply)).rejects.toThrow(/acDebug\.setLodFast is missing/);
+  });
+  it('anim.lod.off: adds work, sets the lever to 0 and back to the override it found, records the census, and the control reads 0 off', async () => {
+    const a = ablationByName('anim.lod.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: number | null; lever: number; now: number; census: { creatures: number[] } };
+    expect(applied).toMatchObject({ was: null, lever: 80, now: 0 });
+    expect(applied.census.creatures.length).toBe(8);
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('anim.lod.off: a page without acDebug.setAnimLod refuses at apply, naming the missing handle', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setAnimLod;
+    await expect(w.page.evaluate(ablationByName('anim.lod.off').apply)).rejects.toThrow(/acDebug\.setAnimLod is missing/);
   });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);

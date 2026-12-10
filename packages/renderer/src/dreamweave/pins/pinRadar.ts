@@ -139,7 +139,7 @@ export interface PinRadarFeed {
   playerInDungeon: boolean;
   dungeonLandblockId: number;
   currentSurfaceCellId: number;
-  /** The quest pin (questPin.ts effectiveQuestPin), or null/absent. */
+  /** The quest pin (questPin.ts QuestPinWatch; an other-realm target is only its current route leg), or null/absent. */
   questPin?: TrackerPin | null;
   /** The Nav-to route state and the player's realm (null: unknown), or absent. */
   nav?: { state: NavState; playerRealm: number | null } | null;

@@ -573,6 +573,23 @@ export class TextureSamplerPrefs {
   /** Enhanced Graphics' maximum-anisotropy boost (setAnisotropyBoost); off = the Config page's choice alone. */
   private anisoBoost = false;
 
+  /** Called after a preference change re-applied every registered texture (not after a single `register`). */
+  private readonly changeListeners = new Set<() => void>();
+
+  /**
+   * Subscribe to preference changes that re-applied the registered textures (`set`, the sampling rule, the anisotropy boost and cap,
+   * the HiFi mount, the era's environment shifts). A holder that COPIES texture state (a texture array built from member textures'
+   * images and samplers) rebuilds its copy here. Returns the unsubscribe function.
+   */
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => { this.changeListeners.delete(listener); };
+  }
+
+  private notifyChanged(): void {
+    for (const l of [...this.changeListeners]) l();
+  }
+
   constructor(bias: { value: number } = mipBiasUniform) {
     this.bias = bias;
     this.bias.value = mipLodBiasFor(this.filtering);
@@ -605,6 +622,7 @@ export class TextureSamplerPrefs {
     this.fixed = next;
     this.bias.value = next ? 0 : mipLodBiasFor(this.filtering);
     for (const tex of this.registry.keys()) this.applyTo(tex);
+    this.notifyChanged();
     return true;
   }
 
@@ -622,6 +640,7 @@ export class TextureSamplerPrefs {
     this.anisoBoost = on;
     if (this.fixed) return false;
     for (const tex of this.registry.keys()) this.applyTo(tex);
+    this.notifyChanged();
     return true;
   }
 
@@ -634,6 +653,7 @@ export class TextureSamplerPrefs {
     this.maxAnisotropy = v;
     if ((this.filtering === TEXTURE_FILTERING.ANISOTROPIC || this.anisoBoost) && !this.fixed) {
       for (const tex of this.registry.keys()) this.applyTo(tex);
+      this.notifyChanged();
     }
   }
 
@@ -652,6 +672,7 @@ export class TextureSamplerPrefs {
     this.hiFiMounted = mounted;
     const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
     for (const tex of this.registry.keys()) this.applyTo(tex, retargeted);
+    this.notifyChanged();
     return true;
   }
 
@@ -694,6 +715,7 @@ export class TextureSamplerPrefs {
     if (same) return false;
     this.envShifts = next;
     for (const tex of this.registry.keys()) this.applyTo(tex);
+    this.notifyChanged();
     return true;
   }
 
@@ -727,6 +749,7 @@ export class TextureSamplerPrefs {
     this.bias.value = this.fixed ? 0 : mipLodBiasFor(this.filtering);
     const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
     for (const tex of this.registry.keys()) this.applyTo(tex, retargeted);
+    this.notifyChanged();
     return true;
   }
 
@@ -778,6 +801,11 @@ export class TextureSamplerPrefs {
     this.hiResPending.clear();
     const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
     for (const tex of pending) this.applyTo(tex, retargeted);
+    // A landed highres level re-images the textures: byte copies of them (the terrain overlay texture arrays, OverlayArrayMerge.ts) are
+    // stale until told. Only landscape-kind textures have such copies; today only 'environment' textures draw a highres level
+    // (usesHighResLevel), so this fires for a landscape texture only if that rule ever widens. Telling on environment arrivals would
+    // regroup every overlay array for nothing.
+    if (pending.some((tex) => this.registry.get(tex)?.kind !== 'environment')) this.notifyChanged();
     if (this.hiResPending.size === 0) {
       this.unsubscribeArrival?.();
       this.unsubscribeArrival = null;

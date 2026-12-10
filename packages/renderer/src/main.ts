@@ -186,7 +186,11 @@ import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSl
 import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
+import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
+import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
+import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
+import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -2377,6 +2381,9 @@ async function main() {
     fogFar: 1800,
   });
   sceneManager.initRenderer(canvas);
+  // DreamWeave perf (draw-merge, step 2): opaque draws sorted by program before material; OFF by default (not pixel-identical, see the file); `?opaquesort=1` turns it on where URL overrides are honoured (dreamweave/perf/opaqueProgramSort.ts).
+  let opaqueSortOverride: boolean | null = null;
+  applyOpaqueProgramSort(sceneManager);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
   if (sceneManager.renderer) {
@@ -2785,6 +2792,16 @@ async function main() {
   // DreamWeave perf (visibility sweep item A): frustum culling for the pooled terrain meshes; on by default in DreamWeave (`?terraincull=0` or config.json `terrainCull: false` turn it off), and with it on
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
+  // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; ON by default in DreamWeave (the owner accepted the residual pixel differences, see the file); `?overlayarray=0` turns it off (dreamweave/perf/overlayArray.ts).
+  // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh. Read only when the merge
+  // is going to run (with ?overlayarray=0 nothing of the merge runs), and again when acDebug turns it on.
+  const readOverlayArrayLimit = (): void => {
+    const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
+    if (arrayGl?.MAX_ARRAY_TEXTURE_LAYERS !== undefined) setOverlayArrayMaxLayers(arrayGl.getParameter(arrayGl.MAX_ARRAY_TEXTURE_LAYERS) as number);
+  };
+  if (overlayArrayOn()) readOverlayArrayLimit();
+  applyOverlayArray(terrainRenderer);
+  let overlayArrayOverride: boolean | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
@@ -3013,6 +3030,9 @@ async function main() {
     onHook: (hook, anchor) => physicsScriptPlayer.executeHook(hook, anchor),
     // STATIC.anim-retry-cap — a streamed miss starts on arrival, however late.
     animationPending: id => worldStreamingDats?.pendingFor(() => setupModelRenderer.loadAnimation(id), [fileKey('portal', id)]) ?? null,
+    // dreamweave/perf/animLod.ts: a looping static far from the player holds its pose.
+    lodDistance: animLodDistance,
+    viewer: () => (gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null),
   });
   staticScripts.animations = staticAnimations;
 
@@ -10235,13 +10255,13 @@ async function main() {
     tracker: buildTrackerView(questTrackerStore.tracker, questTrackerStore.disabled, Date.now()),
     pins: pinsSession ? pinsPanelBuild() : { rows: [], enabled: false },
   });
-  // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled, untracked or another realm). DreamWeave only.
+  // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled or untracked; an other-realm target is only its current route leg while Directions are on). DreamWeave only.
   // The watch reads the saved hide choice only while a tracker exists (so never before the character's scope is set), and its version moves only on a pin change.
   const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections });
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
-    // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; the server only routes within the player's realm).
+    // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; a route may cross realms, so a step can be in another realm than the player).
     navMapPinsNow = isDreamWeave() && navSession
       ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null, !isQuestRoute(navSession.store.state))
       : [];
@@ -10523,6 +10543,8 @@ async function main() {
     serverObjectManager.setPortalDb(worldPortalDb);
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
+    // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
+    installAnimLodExempt(serverObjectManager, () => selectedObjectId(), () => currentTargetGuid);
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;
@@ -18313,6 +18335,38 @@ async function main() {
         }
         return { on: doorwayPlanesDebug ?? doorwayPlanesOn(), override: doorwayPlanesDebug, dry: doorwayPlanesDry || doorwayPlanesDryOn(), ...doorwayRectCull.stats };
       },
+      /**
+       * DreamWeave perf (draw-merge, candidate 2, dreamweave/perf/overlayArray.ts): the overlay pool's texture-array merge of the blend and road buckets. ON by default in DreamWeave (`?overlayarray=0` turns it off);
+       * a value regroups the pool at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only: `groups` is the merged meshes in the scene, `arrays`/`layers` the texture arrays built.
+       */
+      setOverlayArray: (on?: boolean | null) => {
+        if (on !== undefined) {
+          overlayArrayOverride = on === null ? null : !!on;
+          const mergeOn = overlayArrayOverride ?? overlayArrayOn();
+          if (mergeOn) readOverlayArrayLimit();
+          terrainRenderer.setOverlayArrayMerge(mergeOn);
+        }
+        const pool = terrainRenderer.overlayMergePool;
+        return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };
+      },
+      /** A/B diagnostic (the pixel probe's PO_OFF=1): the overlay pool's polygon offset off (`false`) or back to what each material had (`true`). */
+      setOverlayPolygonOffset: (on: boolean) => { terrainRenderer.setOverlayPolygonOffset(on); },
+      /** The overlay merge's landblock cluster size (an A/B handle: the probe). A number regroups at once; no argument reports. */
+      setOverlayArrayCluster: (size?: number) => {
+        if (size !== undefined) terrainRenderer.setOverlayArrayCluster(size);
+        return { cluster: terrainRenderer.overlayMergePool.groupCluster };
+      },
+      /**
+       * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);
+       * a value installs or removes the sort at once (an A/B handle: the probe and the perf-ablate row), `null` follows the page switch again. No argument reports only.
+       */
+      setOpaqueProgramSort: (on?: boolean | null) => {
+        if (on !== undefined) {
+          opaqueSortOverride = on === null ? null : !!on;
+          setOpaqueProgramSort(sceneManager, opaqueSortOverride ?? opaqueProgramSortOn());
+        }
+        return { on: opaqueSortOverride ?? opaqueProgramSortOn(), override: opaqueSortOverride };
+      },
       // A probe's trace of the backdrop clip (tools/probe-backdrop-clip-pose.ts): `on` starts/stops recording (clear drops the frames); answers the last frames recorded (IndoorView.backdropTrace).
       backdropClipTrace: (on?: boolean, clear?: boolean) => {
         if (on !== undefined) backdropTrace.on = !!on;
@@ -18398,6 +18452,26 @@ async function main() {
         if (t.reapply) applyDoorwayRectCull();
         // castersHidden: the shadow casters this update hid for the draw (what the toggle changes); shadowsLive: whether the effects in force carry shadows (the old rule only keeps a caster then).
         return { on: cullCastersDebugOn, ...doorwayRectCull.stats, castersHidden: cullHiddenCasters.length, shadowsLive: sunShadowsLive.on };
+      },
+      /**
+       * DreamWeave perf - A/B: the animation LOD lever (dreamweave/perf/animLod.ts; `?animlod=<metres>` is the page setting, 0 / off
+       * turns it off). A number sets the lever live (0 = off), null hands it back to the page, no argument reports only. Gauges: frozen
+       * and animated creatures and statics of the last frame; `freezes` / `thaws` count since the last report (the perf-lab `anim.lod.off`
+       * control reads `frozen` per frame).
+       */
+      setAnimLod: (m?: number | null) => {
+        if (m !== undefined) setAnimLodOverride(m);
+        return { override: animLodOverride(), ...readAnimLodStats() };
+      },
+      /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */
+      animLodCensus: () => {
+        const statics: Array<{ d: number; frozen: boolean; setupId: number }> = [];
+        const v = gameStarted ? { x: playerWorldX, y: playerFeetY, z: playerWorldZ } : null;
+        if (v) staticAnimations.forEachRunning((node, frozen) => {
+          const e = node.matrixWorld.elements;
+          statics.push({ d: Math.hypot(v.x - e[12], v.y - e[13], v.z - e[14]), frozen, setupId: (node.userData?.setupId ?? 0) >>> 0 });
+        });
+        return { creatures: serverObjectManager?.animLodCensus() ?? [], statics };
       },
       /**
        * DreamWeave perf - A/B: server objects' owned matrix walk (dreamweave/perf/creatureWalk.ts; `?creaturewalk=0` is the page switch). true / false

@@ -3,7 +3,7 @@
  * sees which way to go when the beam is behind a wall or door. In view: a gold diamond with the distance under it. Off-screen or
  * behind the camera: an arrow on an inset edge pointing toward the target (questDirectionMath.ts). Takes no pointer events.
  *
- * It follows the SAME pin the beam draws (effectiveQuestPin, so routeWaypoint / gated redirection is already in the pin's
+ * It follows the SAME pin the beam draws (the quest pin watch, so routeWaypoint / gated redirection is already in the pin's
  * coordinates) under questDirectionMarkerVisible (questPin.ts). Two steps per frame: setTarget (with the beam update, early in the
  * frame) decides whether and what to show; place (after the camera moved and the world rendered) projects it, so it never lags the
  * canvas. Per frame it allocates nothing: reused vectors and result, DOM writes only on change.

@@ -51,7 +51,31 @@ export const creatureWalkStats = { walks: 0 };
 
 const baseUpdateMatrixWorld = THREE.Object3D.prototype.updateMatrixWorld;
 
-type Owned = THREE.Object3D & { [OWNED_WALK]?: true };
+/** A leaf the animation LOD holds whose local matrix is the identity (animLod.freezePoseNodes marks it): its world matrix is its parent's. */
+const FROZEN_IDENTITY: unique symbol = Symbol('dwFrozenIdentity');
+/** A root the animation LOD holds: what its world matrix was last computed from (28 numbers: valid, position, quaternion, scale, has-parent, parent world matrix). */
+const FROZEN_REST: unique symbol = Symbol('dwFrozenRest');
+
+type Owned = THREE.Object3D & { [OWNED_WALK]?: true; [FROZEN_IDENTITY]?: true; [FROZEN_REST]?: Float64Array };
+
+/** Mark (or unmark) a held leaf whose local matrix is the identity: the walk then copies its parent's world matrix only when that changed. */
+export function markFrozenIdentityLeaf(n: THREE.Object3D, on: boolean): void {
+  if (on) (n as Owned)[FROZEN_IDENTITY] = true;
+  else delete (n as Owned)[FROZEN_IDENTITY];
+}
+
+/**
+ * Hold (or release) an owned root for the animation LOD. A held root whose local transform AND parent world matrix are unchanged since its
+ * world matrix was last computed does not recompose or re-multiply, whatever force it is handed: its world matrix cannot have changed, and
+ * neither can a held part's below it. (The page's scene composes its own matrix every frame, so three hands every top-level object force
+ * every frame; without this the force would re-multiply every held node anyway.) Its subtree is still visited, so a node that asks (an
+ * unfrozen child, a node added later) recomputes. A root that is not an owned walk root is left alone.
+ */
+export function holdOwnedRoot(root: THREE.Object3D, held: boolean): void {
+  if (!isOwnedWalkRoot(root)) return;
+  if (held) { if ((root as Owned)[FROZEN_REST] === undefined) (root as Owned)[FROZEN_REST] = new Float64Array(28); }
+  else delete (root as Owned)[FROZEN_REST];
+}
 
 /** True for a root ownObjectWalk installed. */
 export function isOwnedWalkRoot(o: THREE.Object3D): boolean { return (o as Owned)[OWNED_WALK] === true; }
@@ -83,25 +107,74 @@ export function walkOwned(n: THREE.Object3D, force: boolean): void {
     n.matrixWorldNeedsUpdate = false;
     force = true;
   }
+  walkChildren(n, force);
+}
+
+/** The children half of walkOwned: `n`'s own matrices are final, `force` is what three hands its children. */
+function walkChildren(n: THREE.Object3D, force: boolean): void {
   const children = n.children;
   for (let i = 0, l = children.length; i < l; i++) {
     const c = children[i];
     if (delegates(c)) { c.updateMatrixWorld(force); continue; }
-    // An identity leaf: compose would write the identity and set matrixWorldNeedsUpdate, so its world matrix is always rewritten
-    // to parent world x identity, which is the parent's world matrix.
-    if (c.children.length === 0 && c.matrixAutoUpdate && identityLocal(c)) {
-      c.matrix.identity();
-      if (c.matrixWorldAutoUpdate === true) c.matrixWorld.copy(n.matrixWorld);
-      c.matrixWorldNeedsUpdate = false;
-      continue;
+    if (c.children.length === 0) {
+      // An identity leaf: compose would write the identity and set matrixWorldNeedsUpdate, so its world matrix is always rewritten
+      // to parent world x identity, which is the parent's world matrix.
+      if (c.matrixAutoUpdate) {
+        if (identityLocal(c)) {
+          c.matrix.identity();
+          if (c.matrixWorldAutoUpdate === true) c.matrixWorld.copy(n.matrixWorld);
+          c.matrixWorldNeedsUpdate = false;
+          continue;
+        }
+      } else if ((c as Owned)[FROZEN_IDENTITY] === true) {
+        // A held identity leaf: its matrix is not recomposed, and its world matrix follows its parent's only when that was rewritten.
+        if (force || c.matrixWorldNeedsUpdate) {
+          if (c.matrixWorldAutoUpdate === true) c.matrixWorld.copy(n.matrixWorld);
+          c.matrixWorldNeedsUpdate = false;
+        }
+        continue;
+      }
     }
     walkOwned(c, force);
   }
 }
 
+/** A held root's local transform and its parent's world matrix equal the ones its world matrix was computed from. */
+function restUnchanged(n: THREE.Object3D, r: Float64Array): boolean {
+  if (r[0] !== 1) return false;
+  const p = n.position, q = n.quaternion as unknown as RawQuaternion, s = n.scale;
+  if (!(r[1] === p.x && r[2] === p.y && r[3] === p.z && r[4] === q._x && r[5] === q._y && r[6] === q._z && r[7] === q._w
+    && r[8] === s.x && r[9] === s.y && r[10] === s.z)) return false;
+  const par = n.parent;
+  if (par === null) return r[11] === 0;
+  if (r[11] !== 1) return false;
+  const e = par.matrixWorld.elements;
+  for (let i = 0; i < 16; i++) if (r[12 + i] !== e[i]) return false;
+  return true;
+}
+
+function captureRest(n: THREE.Object3D, r: Float64Array): void {
+  const p = n.position, q = n.quaternion as unknown as RawQuaternion, s = n.scale;
+  r[0] = 1; r[1] = p.x; r[2] = p.y; r[3] = p.z; r[4] = q._x; r[5] = q._y; r[6] = q._z; r[7] = q._w; r[8] = s.x; r[9] = s.y; r[10] = s.z;
+  const par = n.parent;
+  if (par === null) { r[11] = 0; return; }
+  r[11] = 1;
+  const e = par.matrixWorld.elements;
+  for (let i = 0; i < 16; i++) r[12 + i] = e[i];
+}
+
 function ownedUpdateMatrixWorld(this: THREE.Object3D, force?: boolean): void {
   if (!creatureWalkOn()) { baseUpdateMatrixWorld.call(this, force); return; }
   creatureWalkStats.walks++;
+  const rest = (this as Owned)[FROZEN_REST];
+  if (rest !== undefined) {
+    // A held root at rest (same local transform and parent world as its last walk): its world matrix is current whatever force it was handed,
+    // so skip its compose and multiply, and with them the forced multiply of every held node below it. Anything else walks as a stock root does.
+    if (this.matrixAutoUpdate && !this.matrixWorldNeedsUpdate && restUnchanged(this, rest)) { walkChildren(this, false); return; }
+    walkOwned(this, force === true);
+    captureRest(this, rest);
+    return;
+  }
   walkOwned(this, force === true);
 }
 

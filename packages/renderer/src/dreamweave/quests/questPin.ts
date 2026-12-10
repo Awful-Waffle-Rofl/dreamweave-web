@@ -11,8 +11,6 @@ import type { TrackerState } from './questTrackerStore.js';
 export const QUEST_PIN_COLOR = '#ffd24a';
 /** The tracker overlay's line for an Unreachable pin. */
 export const QUEST_PIN_UNREACHABLE_TEXT = 'Not reachable from here';
-/** Indoor marker label height above the pin, metres (there is no column; the marker is a ground pool and a label). */
-export const QUEST_PIN_INDOOR_COLUMN = 3;
 
 /** The saved Pin show/hide choice is the string "1" when hidden. Anything else is shown. */
 export function parsePinHidden(raw: string | null | undefined): boolean {
@@ -24,10 +22,17 @@ export function parsePinHidden(raw: string | null | undefined): boolean {
  * the player hid the pin, or the pin's position is in another realm.
  */
 export function effectiveQuestPin(state: TrackerState | null, disabled: boolean, hidden: boolean): TrackerPin | null {
+  const p = questPinIncludingOtherRealm(state, disabled, hidden);
+  return p && !p.otherRealm ? p : null;
+}
+
+/**
+ * Like effectiveQuestPin, but a pin in another realm is returned too (flagged otherRealm). Only Directions use it: a route can cross
+ * realms, so while one is live the gold pin follows its current leg even though the step's target is in another realm.
+ */
+export function questPinIncludingOtherRealm(state: TrackerState | null, disabled: boolean, hidden: boolean): TrackerPin | null {
   if (disabled || hidden || !state || !state.quest.hasQuest) return null;
-  const p = state.pin;
-  if (!p || p.otherRealm) return null;
-  return p;
+  return state.pin ?? null;
 }
 
 /** The tracker overlay's pin line: the unreachable text, the pin's label, or null with no pin. Independent of the hide choice. */
@@ -43,7 +48,7 @@ export type QuestPinMapKind = 'dot' | 'x';
 export interface QuestPinDecision {
   /** The tall light beam (outdoors, mode Beam). */
   beam: boolean;
-  /** Ground pool and label, no column (mode IndoorMarker, viewer indoors in the pin's landblock). */
+  /** Ground pool only, no column (mode IndoorMarker, viewer indoors in the pin's landblock). */
   indoorMarker: boolean;
   radar: boolean;
   /** A gold diamond at the pin, an X at an unreachable target, or nothing. */
@@ -86,8 +91,8 @@ export function questPinDecision(pin: TrackerPin | null, viewerIndoors: boolean,
  * even behind a wall", so it shows for an indoor pin seen from OUTSIDE in the same landblock (an NPC inside a building you stand
  * outside of) and for a beam pin seen from inside a building (not a dungeon) in a different landblock. The one thing that must hold is
  * a shared coordinate frame: a dungeon viewer only sees pins in its own landblock, and an indoor pin in another landblock is a
- * dungeon-frame position that means nothing from here. Unreachable pins never show (other realm, disabled, hidden and untracked
- * never reach here: effectiveQuestPin returns null).
+ * dungeon-frame position that means nothing from here. Unreachable pins never show (disabled, hidden and untracked never reach here:
+ * effectiveQuestPin returns null; an other-realm target shows only as the current route leg while Directions are on).
  */
 export function questDirectionMarkerVisible(pin: TrackerPin | null, playerInDungeon: boolean, viewerCellId: number): boolean {
   if (!pin || pin.mode === 'unreachable') return false;
@@ -112,7 +117,7 @@ export interface QuestPinWatchDeps {
   /** The tracker panel: its `pinHidden` getter loads the saved UI state, which needs the character's scope, so it is not touched without a tracker. */
   panel: { readonly pinHidden: boolean };
   /** Directions (questDirections.ts): while on, the pin it returns is the current leg's waypoint instead of the step's target. */
-  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null };
+  directions?: { pinFor(base: TrackerPin | null, questId: string, stepIndex: number, subIndex?: number): TrackerPin | null };
 }
 
 /**
@@ -127,11 +132,15 @@ export class QuestPinWatch {
 
   get(): TrackerPin | null {
     const t = this.deps.store.tracker;
-    const base = this.deps.isDreamWeave() && t ? effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden) : null;
+    const dw = this.deps.isDreamWeave() && !!t;
+    // With Directions wired the other-realm pin is passed through (flagged), and pinFor returns null for it unless a route leg replaces it.
+    const base = !dw ? null
+      : this.deps.directions ? questPinIncludingOtherRealm(t, this.deps.store.disabled, this.deps.panel.pinHidden)
+      : effectiveQuestPin(t, this.deps.store.disabled, this.deps.panel.pinHidden);
     // The directions see the tracked quest and its current step on every call, even with no pin to show, so a step change always ends them.
     const dir = this.deps.directions;
     const tracked = !!t && !this.deps.store.disabled && t.quest.hasQuest;
-    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1) : base;
+    const pin = dir ? dir.pinFor(base, tracked ? t.quest.questId : '', tracked ? currentStepIndexOfState(t) : -1, tracked ? currentSubIndexOfState(t) : -1) : base;
     if (pin !== this.last) { this.last = pin; this.version++; }
     return pin;
   }
@@ -149,6 +158,17 @@ export function currentStepIndexOfState(state: TrackerState | null): number {
   const cur = steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && q.currentStep === i && !q.complete));
   if (cur >= 0) return cur;
   return q.complete ? -1 : steps.findIndex((s) => s.state === 'todo');
+}
+
+/**
+ * The index of the current sub-step of the wrapped current step, or -1 (no sub-steps, no current sub-step, or the block is not under the
+ * current step). The server's Current mark wins; else the block's currentSub. The same rule buildTrackerView applies to the sub-rows.
+ */
+export function currentSubIndexOfState(state: TrackerState | null): number {
+  const b = state?.subSteps;
+  if (!state || !b || !state.quest.hasQuest || state.quest.complete || b.parentStep !== currentStepIndexOfState(state)) return -1;
+  const cur = b.steps.findIndex((s, i) => s.state === 'current' || (s.state === 'todo' && b.currentSub === i));
+  return cur;
 }
 
 /** The wcid of the current step's NPC, or null when that step has no Npc flag (or no current step). A Hidden step carries none. */

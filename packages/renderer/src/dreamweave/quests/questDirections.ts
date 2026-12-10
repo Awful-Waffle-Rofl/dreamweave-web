@@ -17,18 +17,12 @@ import { NavStepFlag, NavStepKind } from '../nav/navWire.js';
 import { formatDistance, stepLine } from '../nav/navStepText.js';
 import { QUEST_NAV_INDICATOR, nextWaypoint, type NavWaypoint } from '../nav/navWaypoint.js';
 import { START_WAIT_MS } from '../nav/navFeed.js';
-import { NAV_PENDING_TEXT, navClearedText } from './questsPinsModel.js';
+import { NAV_PENDING_TEXT, legLetter, navClearedText } from './questsPinsModel.js';
 
 
 // ---------------------------------------------------------------- legs -> sub-steps
 
-/** "a" for leg 0, "b" for 1 ... "z", then "aa", "ab" (a route is at most 16 legs, but the letters never run out). */
-export function legLetter(index: number): string {
-  let n = Math.max(0, Math.floor(index));
-  let out = '';
-  do { out = String.fromCharCode(97 + (n % 26)) + out; n = Math.floor(n / 26) - 1; } while (n >= 0);
-  return out;
-}
+export { legLetter };
 
 const KIND_NAME: Record<number, string> = {
   [NavStepKind.Walk]: 'Walk', [NavStepKind.Portal]: 'Portal', [NavStepKind.Talk]: 'Talk', [NavStepKind.Recall]: 'Recall', [NavStepKind.Gem]: 'Gem',
@@ -52,8 +46,12 @@ export type LegBoxView =
   | { kind: 'note'; text: string }
   | { kind: 'route'; rows: LegRow[] };
 
-/** What sits under quest step `stepNumber` (1-based) for the held nav state: the sub-steps, the planning line or a no-route note; null when nothing does. */
-export function buildLegBox(stepNumber: number, state: NavState): LegBoxView | null {
+/**
+ * What sits under the quest row labelled `stepLabel` ("2" for a step, "3b" for a wrapped step's sub-row) for the held nav state: the legs, the
+ * planning line or a no-route note; null when nothing does. 'letter' labels legs "2a", "2b"; 'number' labels them "3b.1", "3b.2" so a leg
+ * label never collides with a sub-step label.
+ */
+export function buildLegBox(stepLabel: string, state: NavState, legStyle: 'letter' | 'number' = 'letter'): LegBoxView | null {
   if (state.kind === 'none' || state.kind === 'disabled' || state.indicator !== QUEST_NAV_INDICATOR) return null;
   if (state.kind === 'pending') return { kind: 'pending', text: NAV_PENDING_TEXT };
   if (state.kind === 'cleared') {
@@ -62,7 +60,7 @@ export function buildLegBox(stepNumber: number, state: NavState): LegBoxView | n
   }
   const total = state.steps.length;
   const rows = state.steps.map((s, i): LegRow => ({
-    label: `${stepNumber}${legLetter(i)}`,
+    label: legStyle === 'number' ? `${stepLabel}.${i + 1}` : `${stepLabel}${legLetter(i)}`,
     text: s.label,
     distance: s.distance >= 1 ? formatDistance(s.distance) : '',
     title: `${KIND_NAME[s.kind] ?? 'Step'}: ${stepLine(i, total, s.label, s.distance)}`,
@@ -117,7 +115,7 @@ const ADOPT_BLACKOUT_MS = 2000;
  */
 export class QuestDirections {
   version = 0;
-  private req: { questId: string; stepIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
+  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
   private lastPin: TrackerPin | null = null;
   /** No adoption before this time (set when a Stop goes out): the secondary guard, for an answer to our own just-stopped Start. */
   private noAdoptUntil = 0;
@@ -130,21 +128,24 @@ export class QuestDirections {
   /** The quest and step last passed to sync ('' / -1: none), to tell when the tracked step changed under a held route. */
   private keyQuest = '';
   private keyStep = -1;
+  private keySub = -1;
 
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
   /** Directions are on (asked for and not yet ended). */
   get active(): boolean { return this.req !== null; }
   /** The step Directions were asked for, or null. */
-  get step(): { questId: string; stepIndex: number } | null { return this.req ? { questId: this.req.questId, stepIndex: this.req.stepIndex } : null; }
+  get step(): { questId: string; stepIndex: number; subIndex: number } | null {
+    return this.req ? { questId: this.req.questId, stepIndex: this.req.stepIndex, subIndex: this.req.subIndex } : null;
+  }
 
   /** The Directions button: on starts the route to the quest pin for this step, on again turns it off and stops the route. */
-  toggle(questId: string, stepIndex: number): void {
+  toggle(questId: string, stepIndex: number, subIndex = -1): void {
     if (this.req) { this.cancel(true); return; }
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
-    this.req = { questId, stepIndex, sentMs, seen: false, stateAtSend };
+    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend };
     this.version++;
   }
 
@@ -169,18 +170,19 @@ export class QuestDirections {
 
   /**
    * Drops the request when it no longer holds. `questId` '' and `stepIndex` -1 mean no tracked quest or no current step. Positional so a
-   * frame builds no argument object.
+   * frame builds no argument object. `subIndex` is the current sub-step of a wrapped step (-1 none); a change of it ends a request like a step change.
    */
-  sync(questId: string, stepIndex: number): void {
+  sync(questId: string, stepIndex: number, subIndex = -1): void {
     const r = this.req;
     const nav0 = this.deps.nav();
     if (!isQuestRoute(nav0)) this.ignoreNav = null;
     // The tracked step moved on while a quest route was held and nobody owns it: that route belongs to the old step, so it is not adopted.
-    else if (!r && this.keyQuest !== '' && this.keyStep >= 0 && (questId !== this.keyQuest || stepIndex !== this.keyStep)) this.ignoreNav = nav0;
+    else if (!r && this.keyQuest !== '' && this.keyStep >= 0 && (questId !== this.keyQuest || stepIndex !== this.keyStep || subIndex !== this.keySub)) this.ignoreNav = nav0;
     this.keyQuest = questId;
     this.keyStep = stepIndex;
-    if (!r) { this.adopt(questId, stepIndex); return; }
-    if (questId !== r.questId || stepIndex !== r.stepIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
+    this.keySub = subIndex;
+    if (!r) { this.adopt(questId, stepIndex, subIndex); return; }
+    if (questId !== r.questId || stepIndex !== r.stepIndex || subIndex !== r.subIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
     const nav = this.deps.nav();
     if (isQuestRoute(nav)) { r.seen = true; return; }
     // Not (or no longer) the quest's route: another route took over, the feature went off, the route ended, or the answer never came.
@@ -191,28 +193,33 @@ export class QuestDirections {
     if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
   }
 
-  private adopt(questId: string, stepIndex: number): void {
+  private adopt(questId: string, stepIndex: number, subIndex: number): void {
     if (questId === '' || stepIndex < 0) return;
     const nav = this.deps.nav();
     if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil) return;
-    this.req = { questId, stepIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
+    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
     this.version++;
   }
 
   /**
-   * The quest pin the world, radar, map and direction marker should show: `base` (the step's pin, or null when hidden, disabled or in another
-   * realm), or while Directions are on and a route is held the current leg's waypoint. A leg with no waypoint (a recall) keeps the step
-   * target; an unreachable or absent base is never replaced. The result is the SAME object while the leg does not change.
+   * The quest pin the world, radar, map and direction marker should show: `base` (the step's pin, or null when hidden or disabled; a base
+   * flagged otherRealm counts as null unless a route leg replaces it), or while Directions are on and a route is held the current leg's
+   * waypoint. A leg with no waypoint (a recall) keeps the step target; an absent base, or an unreachable one that is not in another realm, is never replaced. The result is the
+   * SAME object while the leg does not change.
    */
-  pinFor(base: TrackerPin | null, questId: string, stepIndex: number): TrackerPin | null {
-    this.sync(questId, stepIndex);
-    if (!this.req || !base || base.mode === 'unreachable') return base;
+  pinFor(base: TrackerPin | null, questId: string, stepIndex: number, subIndex = -1): TrackerPin | null {
+    this.sync(questId, stepIndex, subIndex);
+    if (!base) return base;
+    // A target in another realm has no pin of its own (the server sends it as mode 'unreachable' + otherRealm); only a route leg can show it.
+    const shown = base.otherRealm ? null : base;
+    // Any other unreachable pin (no route, "use a portal gem or recall") is never replaced.
+    if (!this.req || (base.mode === 'unreachable' && !base.otherRealm)) return shown;
     const nav = this.deps.nav();
     // The server re-plans with a Pending (a teleport off the route): keep the gold pin on the last known leg until the new route lands.
     if (nav.kind === 'pending' && nav.indicator === QUEST_NAV_INDICATOR && this.lastPin) return this.lastPin;
-    if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return base;
+    if (nav.kind !== 'route' || nav.indicator !== QUEST_NAV_INDICATOR) return shown;
     const w = nextWaypoint(nav);
-    if (!w) { this.lastPin = null; return base; }
+    if (!w) { this.lastPin = null; return shown; }
     const next = legPin(w);
     if (this.lastPin && samePin(this.lastPin, next)) return this.lastPin;
     this.lastPin = next;
