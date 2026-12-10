@@ -26,6 +26,8 @@
  *     captured far map was drawn in this arm (with warm + 1 == SH_FAR_EVERY it is drawn at the same position in every arm).
  * The fifth switch is the light filler skip (`__ac.gfxDebug.set('fillerSkip', on)`: the zero-intensity filler lights carry distance 0 and the
  * light term rejects them first; the claim is the same frame with them evaluated in full).
+ * The FILL arm's checks count the DatLightBudget fillers only (datLightBudget.fillerSkippedCount); the indoor view's pass pads change distance at render
+ * time (IndoorView showPads) and are covered by tests/verify-bug-indoor-backdrop-doors-and-cost.ts, not by this twin.
  * Arms, in order: ALL (all five on), OFF (all off), WALK, OFFSCREEN, LOD, CUT, FILL (each alone), INJ (all off, the nearest on-screen
  * creature hidden: the positive control, it MUST differ from OFF), ALL2 (all on again: the repeat control, it MUST equal ALL, or
  * the frame was not still and no comparison of this sample means anything).

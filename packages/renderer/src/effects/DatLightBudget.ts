@@ -137,7 +137,7 @@ export function setupLightsEnabled(): boolean { return setupLightsOn; }
 export function setupLightsActive(): number { return setupActiveLast; }
 
 /**
- * Perf switch (the `lights.filler.skip.off` perf-lab row, `__ac.gfxDebug`-free: module state read by update()): with it on (the default) the zero-intensity
+ * Perf switch (the `lights.filler.skip.off` perf-lab row, module state read by update(), flipped through `__ac.gfxDebug.set('fillerSkip', on)` (dreamweave/gfx/lights/index.ts); the gfx uninstall puts it back on): with it on (the default) the zero-intensity
  * filler lights carry `distance = 0`, and the retail light term rejects a light whose `distance <= 0` before it reads anything else (RetailLighting.ts
  * `acPointLight` / `acPartLit`), so the per-vertex loop pays one uniform compare for each of the ~60 fillers instead of a full evaluation. The output is
  * identical: the term already returned 0 for `d >= light.distance`, which is every `d` once the distance is 0, and a filler's colour is black anyway. The
