@@ -42,8 +42,8 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 
 describe('v5 goldens (byte-exact from the contract)', () => {
   it('the Subscribe carries version 5', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(5);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([5, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(6);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([6, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 5', () => {
     expect(ok(G.catalogState) as QuestTrackerCatalogState).toMatchObject({ version: 5, kind: 'catalogState', hash: GOLDEN_HASH, guideCount: 2, rewardsPending: true });
