@@ -2734,7 +2734,7 @@ async function main() {
     buildingInstancer, 'bldginst',
     m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
     m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
-    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
+    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to

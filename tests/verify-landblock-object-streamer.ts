@@ -43,6 +43,10 @@ import { emitterParentNode } from '../packages/renderer/src/effects/PhysicsScrip
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
+import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
+import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
+import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 
 const POOLED_STATIC = 0x01000001;   // the instancer resolves it → staticsPool
@@ -1112,7 +1116,7 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
   });
   const chain = {
     infoId: 0x11000001, levelIds: [L0, L1, 0],
-    degrades: [{ gfxObjId: L0, minDist: 18, idealDist: 24, maxDist: 48 }, { gfxObjId: L1, minDist: 24, idealDist: 48, maxDist: 64 }, { gfxObjId: 0, minDist: 192, idealDist: 390, maxDist: 390 }],
+    degrades: [{ gfxObjId: L0, degradeMode: 1, minDist: 18, idealDist: 24, maxDist: 48 }, { gfxObjId: L1, degradeMode: 1, minDist: 24, idealDist: 48, maxDist: 64 }, { gfxObjId: 0, degradeMode: 1, minDist: 192, idealDist: 390, maxDist: 390 }],
     sortCenter: new THREE.Vector3(1, 2, 3), // three part-local (x, y up, z)
   };
   const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
@@ -1168,5 +1172,75 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
     const noChain = makeStreamer({ numCells: 6, portals, extra: withLod(() => null) });
     noChain.streamer.loadNow(0x20, 0x30);
     expect(noChain.streamer.surfaceCellRegistry.get(BK)!.gates![0].interiorLod ?? null).toBeNull();
+  });
+
+  /** The building's fake exterior pool, as main.ts builds buildingsPool for the DreamWeave edition (partDistanceOnly), fed the matrices the streamer handed the harness's pool. */
+  const exteriorPoolFor = (h: ReturnType<typeof makeStreamer>, theChain: typeof chain) => {
+    const lod = new DegradeLod(null);
+    lod.setChain(BUILDING_ID, theChain as never); lod.setChain(L1, null);
+    lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
+    const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
+    const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel: () => null }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
+    pool.addBlock(BK, h.pools.buildings.entries.get(BK) as never);
+    return { lod, pool };
+  };
+
+  it('the doorway gate and the pooled exterior pick ONE level from one distance: level 0 <=> the doorway shows, at every distance of the band, and a level-0 shell never has a closed doorway (no hole)', () => {
+    const c = { ...chain };
+    const h = makeStreamer({ numCells: 6, portals, extra: withLod((id) => (id === BUILDING_ID ? c : null)) });
+    h.streamer.loadNow(0x20, 0x30);
+    const { lod, pool } = exteriorPoolFor(h, c);
+    const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+    const poly = gate.polys[0];
+    const s = poly.requirePositive ? 1 : -1;
+    const at = (t: number) => ({ x: poly.center.x + s * poly.plane.nx * t, y: poly.center.y + s * poly.plane.ny * t, z: poly.center.z + s * poly.plane.nz * t });
+    const frustum = Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 }));
+    let shellL0 = 0, shellFar = 0;
+    const sample = (t: number): void => {
+      const vp = at(t);
+      pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y)); // three (X, Y, Z) = AC (x, z, y)
+      const census = pool.levelCensusFor(BUILDING_ID)!;
+      const shellLevel0 = census[0] === 1;
+      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), { viewpoints: [vp], frustum, interiorLevel: (ch, d) => lod.levelFor(ch, d) });
+      const shown = [...cellsOf(h, BK)!.values()].every((m) => m.visible);
+      expect(shown, `t=${t}: shell level ${Object.keys(census)}`).toBe(shellLevel0);
+      if (shellLevel0) shellL0++; else shellFar++;
+    };
+    for (let t = 30; t <= 170; t += 0.5) sample(t);
+    // and the millimetre around the switch, where a Float32 centre or a different sum order would straddle it
+    let lo = 30, hi = 170;
+    for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; sample(mid); const vp = at(mid); pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y)); if (pool.levelCensusFor(BUILDING_ID)![0] === 1) lo = mid; else hi = mid; }
+    for (let t = lo - 0.01; t <= lo + 0.01; t += 0.0005) sample(t);
+    expect(shellL0).toBeGreaterThan(20);
+    expect(shellFar).toBeGreaterThan(20);
+  });
+
+  it('streamed DATs (F4): a building whose lower-level GfxObj is not resident has no record at first, gets it when the file lands, and its doorway then closes at 150 m', () => {
+    vi.useFakeTimers();
+    try {
+      let l1Resident = false;
+      const c = { ...chain };
+      const lodDeps = withLod((id) => (id === BUILDING_ID ? c : null));
+      const h = makeStreamer({
+        numCells: 6, portals,
+        extra: { ...lodDeps, models: { ...lodDeps.models, loadGfxObj: (id: number) => (id === L0 ? gfxOf(true) : id === L1 ? (l1Resident ? gfxOf(false) : (noteDatMiss(), null)) : null) as never } },
+      });
+      h.streamer.loadNow(0x20, 0x30);
+      const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+      expect(gate.interiorLod ?? null).toBeNull();
+      const poly = gate.polys[0];
+      const s = poly.requirePositive ? 1 : -1;
+      const far = { x: poly.center.x + s * poly.plane.nx * 150, y: poly.center.y + s * poly.plane.ny * 150, z: poly.center.z + s * poly.plane.nz * 150 };
+      const view = { viewpoints: [far], frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 })), interiorLevel: ((_c: unknown, d: number) => (d < 98 ? 0 : d < 114 ? 1 : 2)) as never };
+      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), view);
+      expect([...cellsOf(h, BK)!.values()].map((m) => m.visible)).toEqual([true, true]); // no record yet: unlimited, as before
+      // the file arrives (the streamed DAT's store announces it, batched)
+      noteDatMissResolved(); l1Resident = true;
+      vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 10);
+      noteDatMissResolved(); vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 10);
+      expect(gate.interiorLod?.levelHasPortals).toEqual([true, false, false]);
+      applySurfaceCellVisibility(h.streamer.surfaceCellRegistry, -1, new Set(), view);
+      expect([...cellsOf(h, BK)!.values()].map((m) => m.visible)).toEqual([false, false]);
+    } finally { vi.useRealTimers(); }
   });
 });

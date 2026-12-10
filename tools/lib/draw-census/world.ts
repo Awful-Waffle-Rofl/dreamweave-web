@@ -220,7 +220,7 @@ export function assembleCensusWorld(dats: Dats, options: CensusWorldOptions): Ce
     buildingInstancer, 'bldginst',
     (m) => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; },
     (m) => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; },
-    { materialFor: (m) => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
+    { materialFor: (m) => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
 
   // main.ts:2570-2588 - per-object physics models (no streamed misses here: whole DATs).

@@ -63,6 +63,7 @@ export class SceneryInstancePool {
   /** CORE.17.h.g.c.c — the degrade system (null = every instance at level 0). */
   private lod: DegradeLod | null;
   private landCells: boolean;
+  private partDistanceOnly: boolean;
   private viewer: THREE.Vector3 | null = null;
   private lastViewer = new THREE.Vector3(NaN, NaN, NaN);
   /**
@@ -87,6 +88,11 @@ export class SceneryInstancePool {
        *  cell centre's 2-D viewer distance (RenderDeviceD3D::UpdateObjCell).
        *  false for env-cell pools (CObjCell::GetViewerDistance = 0). */
       landCells?: boolean;
+      /** DreamWeave perf (retail gap 7): every instance measures its part's own sort-centre distance, never the land cell's
+       *  (past MAX_CELL_2D_DEGRADE_DISTANCE) nor the object origin's (past object_distance_2dsq). RenderDeviceD3D::DrawBuilding @ 0059f2a0
+       *  refreshes part 0's level with CPhysicsPart::UpdateViewerDistance directly, so a building's exterior and its doorway gate
+       *  (dreamweave/world/farBuildingInterior.ts) pick one level from one distance. The building pool sets it; default false. */
+      partDistanceOnly?: boolean;
     } = {},
   ) {
     this.instancer = instancer;
@@ -96,6 +102,7 @@ export class SceneryInstancePool {
     this.materialFor = options.materialFor ?? (m => m);
     this.lod = options.lod ?? null;
     this.landCells = options.landCells ?? true;
+    this.partDistanceOnly = options.partDistanceOnly ?? false;
   }
 
   /**
@@ -353,6 +360,11 @@ export class SceneryInstancePool {
 
   private selectLevel(lod: LodState, i: number): number {
     if (!this.lod || !this.viewer) return 0;
+    if (this.partDistanceOnly) {
+      const c = lod.centers;
+      const dx = c[i * 3] - this.viewer.x, dy = c[i * 3 + 1] - this.viewer.y, dz = c[i * 3 + 2] - this.viewer.z;
+      return this.lod.levelFor(lod.chain, Math.sqrt(dx * dx + dy * dy + dz * dz) * lod.invScale[i]);
+    }
     const cell = this.cellDistance(lod, i);
     if (cell >= 0) return this.lod.levelFor(lod.chain, cell * lod.invScale[i]);
     const src = this.usesObjectDistance(lod, i) ? lod.origins : lod.centers;

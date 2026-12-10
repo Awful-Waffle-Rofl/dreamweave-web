@@ -183,6 +183,9 @@ export interface BuildingInteriorLod {
   levelHasPortals: readonly boolean[];
   /** Part 0's degrade chain, handed back to SurfaceView.interiorLevel. */
   chain: DegradeChain;
+  /** The last pass's answer, so the building's several gates share one level pick per pass (memoShown in applySurfaceCellVisibility). */
+  memoPass?: number;
+  memoShown?: boolean;
 }
 
 /** Camera view for gating, in AC world coordinates. */
@@ -214,14 +217,28 @@ export const interiorLodStats = { gates: 0, closedGates: 0, closedCells: 0 };
  * Whether a building's current degrade level keeps its doorway polygons (true when the rule is off, the gate
  * carries no record, or the view has no viewpoint). The viewpoint is the camera, as retail's viewer_pos.
  */
+/** One count per applySurfaceCellVisibility pass: a record's memo is valid only inside the pass that made it. */
+let interiorLodPass = 0;
+
 export function interiorLodShown(lod: BuildingInteriorLod | null | undefined, view: SurfaceView): boolean {
   const pick = view.interiorLevel;
   if (!lod || !pick) return true;
   const vp = view.viewpoints[0];
   if (!vp) return true;
   const dx = lod.cx - vp.x, dy = lod.cy - vp.y, dz = lod.cz - vp.z;
-  const level = pick(lod.chain, Math.sqrt(dx * dx + dy * dy + dz * dz) * lod.invScale);
+  // The sum runs in the pool's order (three x, three y = AC z, three z = AC y): the building exterior's pick
+  // (SceneryInstancePool.selectLevel, partDistanceOnly) is then the same double, so the two never straddle a threshold.
+  const level = pick(lod.chain, Math.sqrt(dx * dx + dz * dz + dy * dy) * lod.invScale);
   return lod.levelHasPortals[level] === true;
+}
+
+/** interiorLodShown, once per record per pass: a building's gates share the record (and the viewer), so they share the answer. */
+function interiorLodShownOncePerPass(lod: BuildingInteriorLod | null | undefined, view: SurfaceView): boolean {
+  if (!lod) return true;
+  if (lod.memoPass === interiorLodPass) return lod.memoShown === true;
+  const shown = interiorLodShown(lod, view);
+  lod.memoPass = interiorLodPass; lod.memoShown = shown;
+  return shown;
 }
 
 /** Client F_EPSILON — in-plane viewers PASS (conservative superset). */
@@ -403,6 +420,7 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   const openCells = scratchOpenCells;
   const clippable = scratchClippable;
   const unclippable = scratchUnclippable;
+  interiorLodPass++;
   interiorLodStats.gates = 0; interiorLodStats.closedGates = 0; interiorLodStats.closedCells = 0;
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
@@ -414,7 +432,7 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
         let open = gateOpen(gate, view);
         if (open) {
           interiorLodStats.gates++;
-          if (!interiorLodShown(gate.interiorLod, view)) {
+          if (!interiorLodShownOncePerPass(gate.interiorLod, view)) {
             open = false;
             interiorLodStats.closedGates++;
             interiorLodStats.closedCells += gate.cells.length;

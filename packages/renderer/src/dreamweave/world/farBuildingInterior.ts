@@ -14,6 +14,10 @@
  * hysteresis of its own: the level is a pure function of the viewer distance and the bias (whose own history
  * damps its drift), so a stationary camera never flips.
  *
+ * The building exterior (SceneryInstancePool with partDistanceOnly, main.ts buildingsPool) picks its level from the same distance, so shell and
+ * doorway are one level as in retail's DrawBuilding; the record's centre and 1 / scale are Float32 rounded as the pool stores them. A building whose
+ * lower-level GfxObj was not resident (streamed DATs) is re-resolved by the streamer when the file lands.
+ *
  * `?farinterior=` : on by default in the DreamWeave edition (retail-faithful, it only removes draws);
  * `?farinterior=0` turns it off; `=1` is honoured only where URL overrides are.
  */
@@ -116,9 +120,10 @@ export function resolveBuildingInteriorLod(
   const e = bldgMatrix.elements;
   const sy = Math.sqrt(e[4] * e[4] + e[5] * e[5] + e[6] * e[6]);
   // three world (X, Y, Z) = AC (x, z, y).
+  // Float32 rounded, as the pooled exterior stores them (SceneryInstancePool: Float32Array centers / invScale), so the two pick from identical inputs.
   return {
-    cx: sortCentre.x, cy: sortCentre.z, cz: sortCentre.y,
-    invScale: sy > 1e-6 ? 1 / sy : 1,
+    cx: Math.fround(sortCentre.x), cy: Math.fround(sortCentre.z), cz: Math.fround(sortCentre.y),
+    invScale: Math.fround(sy > 1e-6 ? 1 / sy : 1),
     levelHasPortals,
     chain,
   };

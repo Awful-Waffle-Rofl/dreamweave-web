@@ -744,5 +744,10 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
 - Draw census at the A9B4 park pose, mean draws per heading before -> after: classic@ldd5 287.7 -> 257.8 (-10.4%), low@ldd8 305.2 -> 277.4, medium@ldd11
   342.3 -> 313.0, high@ldd15 522.6 -> 511.8 (-2.1%). The census holds the camera at the park spot, so it sees the buildings 50 to 100 m away; the
   gain grows with the number of far buildings in view.
-- Known divergence: the pooled exterior's own degrade uses the land-cell distance rule past 50 m, retail's DrawBuilding reads part 0's distance directly;
-  the rule here uses the direct distance, so an exterior can step a level up to about 17 m before or after its interior does.
+- One level for shell and doorway: the building exterior pool (`SceneryInstancePool`, `partDistanceOnly`, set for `buildingsPool` only) now measures part 0's own
+  sort-centre distance, as retail's `DrawBuilding` does (it was the land-cell centre past 50 m and the object origin past `object_distance_2dsq`, up to about 17 m
+  off). The doorway gate computes the same double from the same Float32 inputs, so a level-0 shell never has a closed doorway and a closed doorway never has a level-0
+  shell (tests/verify-landblock-object-streamer.ts, tests/verify-far-building-interior.ts sweep both, to the millimetre around the switch).
+- No hysteresis, on purpose: part degrades have none (retail neither), and a dead band on the interior alone would reopen the gap between shell and doorway. If one is
+  ever wanted it belongs in the shared level pick, for exterior and interior together.
+- Streamed DATs: a building whose lower-level GfxObj was not resident when its landblock built gets its record when the file lands (`onDatMissResolved`), not at the next load.

@@ -23,7 +23,10 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { applySurfaceCellVisibility, buildBuildingGates, interiorLodShown, type BuildingGate, type SurfaceCellBlock, type SurfaceView } from '../packages/renderer/src/world/buildingCells.js';
 import { resolveBuildingGatePolys } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
-import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
+import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
+import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
+import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
+import { PLACEMENT_RESTING } from '../packages/renderer/src/models/SetupModelGroup.js';
 import { resolveBuildingInteriorLod } from '../packages/renderer/src/dreamweave/world/farBuildingInterior.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
@@ -200,5 +203,95 @@ describe.skipIf(!HAVE_DATS)('far building interior (retail gap 7)', () => {
         expect([dist, pass(f, viewpointAt(f, dist), true, DEFAULT).cellsDrawn]).toEqual([dist, drawn]);
       }
     });
+  });
+});
+
+/**
+ * The record for a Setup building, from synthetic DAT-shaped parts (no dats needed): what part 0 is, where it sits in the building's frame, and what turning
+ * the building does to the sort centre. The expected world points are worked by hand from the numbers below, in AC coordinates (x east, y north, z up; a
+ * quaternion about z by +90 degrees turns +x into +y), never read back from the record.
+ */
+describe('far building interior: a Setup building built from synthetic parts', () => {
+  const SETUP = 0x02000a00, P0 = 0x01000a00, P0L1 = 0x01000a01, P1 = 0x01000b00;
+  const ident = { w: 1, x: 0, y: 0, z: 0 };
+  const gfxOf = (hasPortal: boolean) => ({
+    drawingBSP: { rootNode: { inPortals: hasPortal ? [{ portalIndex: 0, polygonId: 7 }] : [] } },
+    polygonMap: new Map([[7, { vertexIndices: [0, 1, 2] }]]),
+    vertexArray: { vertices: new Map() },
+  });
+  /** A fresh chain per case: levelsWithPortals caches per chain object. Level 0 [18/24/48], level 1 [24/48/64], then the null level; sort centre (0, 5, 0) three part-local = AC (0, 0, 5). */
+  const makeChain = (): DegradeChain => ({
+    infoId: 0x11000a00,
+    degrades: [
+      { gfxObjId: P0, degradeMode: 1, minDist: 18, idealDist: 24, maxDist: 48 },
+      { gfxObjId: P0L1, degradeMode: 1, minDist: 24, idealDist: 48, maxDist: 64 },
+      { gfxObjId: INVALID_DID, degradeMode: 1, minDist: 192, idealDist: 390, maxDist: 390 },
+    ] as never,
+    levelIds: [P0, P0L1, INVALID_DID],
+    sortCenter: new THREE.Vector3(0, 5, 0),
+  });
+  /** Part 0 at (3, -2, 1) in the building's frame; part 1 (the doorway part in the second case) at (-10, 0, 0). */
+  const setup = {
+    parts: [P0, P1],
+    placementFrames: new Map([[PLACEMENT_RESTING, { frames: [{ origin: { x: 3, y: -2, z: 1 }, orientation: ident }, { origin: { x: -10, y: 0, z: 0 }, orientation: ident }] }]]),
+    defaultScale: [], parentIndex: [],
+  };
+  const loadSetupModel = (id: number) => (id === SETUP ? setup : null) as never;
+  const building = (yawDeg: number) => {
+    const h = (yawDeg * Math.PI) / 360;
+    return { modelId: SETUP, frame: { origin: { x: 100, y: 200, z: 10 }, orientation: { w: Math.cos(h), x: 0, y: 0, z: Math.sin(h) } }, portals: [] } as never;
+  };
+  const depsFor = (chain: DegradeChain, portalAtLevel0Of: number) => ({
+    setupModels: { loadSetupModel } as never,
+    models: { loadGfxObj: (id: number) => (id === portalAtLevel0Of ? gfxOf(true) : gfxOf(false)) as never } as never,
+    chainFor: (id: number) => (id === P0 ? chain : null),
+  });
+
+  it('part 0 is the Setup\'s first part and its placement frame moves the sort centre: turned 0 / 90 / 180 / 270 degrees about z the point is (103, 198), (102, 203), (97, 202), (98, 197) at z 16', () => {
+    // part 0 origin (3, -2, 1) + sort centre (0, 0, 5) = (3, -2, 6) in the building's frame, turned by the building, then + the building origin (100, 200, 10)
+    for (const [yaw, x, y] of [[0, 103, 198], [90, 102, 203], [180, 97, 202], [270, 98, 197]] as const) {
+      const lod = resolveBuildingInteriorLod(building(yaw), 0, 0, depsFor(makeChain(), P0))!;
+      expect([yaw, lod.cx, lod.cy, lod.cz].map((v) => Math.round(v * 1e3) / 1e3)).toEqual([yaw, x, y, 16]);
+    }
+    // the landblock's world offset adds to the building origin in x and y only
+    const off = resolveBuildingInteriorLod(building(90), 192 * 3, 192 * 5, depsFor(makeChain(), P0))!;
+    expect([off.cx, off.cy, off.cz].map((v) => Math.round(v * 1e3) / 1e3)).toEqual([192 * 3 + 102, 192 * 5 + 203, 16]);
+  });
+
+  it('a Setup whose part 0 is NOT the doorway part gets no record (retail draws part 0 only, and its level 0 has no portal node: the gates stay unlimited)', () => {
+    expect(resolveBuildingInteriorLod(building(0), 0, 0, depsFor(makeChain(), P1))).toBeNull();
+    // and with the doorway in part 0 the record names part 0's levels only: [true, false, false] (level 1 has none, the null level never does)
+    expect(resolveBuildingInteriorLod(building(0), 0, 0, depsFor(makeChain(), P0))!.levelHasPortals).toEqual([true, false, false]);
+  });
+
+  it('the gate\'s pick and the pooled exterior\'s pick agree for a turned Setup building, ring after ring, to the millimetre around the switch', () => {
+    for (const yaw of [0, 37, 90, 211]) {
+      const chain = makeChain();
+      const record = resolveBuildingInteriorLod(building(yaw), 192, 192 * 2, depsFor(chain, P0))!;
+      const lod = new DegradeLod(null);
+      lod.setChain(P0, chain); lod.setChain(P0L1, null); lod.setChain(P1, null);
+      lod.setPrefs({ degradeDistance: 50, adaptiveDegrade: false, adaptiveDegradeBias: 1 });
+      const mesh = (): THREE.Group => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshLambertMaterial())); return g; };
+      const pool = new SceneryInstancePool(new SceneryInstancer({ createMesh: mesh }, { loadSetupModel }), 'bldginst', () => {}, () => {}, { lod, partDistanceOnly: true });
+      // the building's world matrix as the streamer composes it: three (X, Y, Z) = (ox + x, z, oz + y), quaternion (-x, -z, -y, w)
+      const h = (yaw * Math.PI) / 360;
+      const q = { w: Math.cos(h), z: Math.sin(h) };
+      pool.addBlock(1, [{ objId: SETUP, matrix: new THREE.Matrix4().compose(new THREE.Vector3(192 + 100, 10, 192 * 2 + 200), new THREE.Quaternion(0, -q.z, 0, q.w), new THREE.Vector3(1, 1, 1)) }]);
+      const frustum: never[] = [];
+      let shell0 = 0, far = 0;
+      const check = (bearing: number, r: number): void => {
+        // a viewer r metres from the record's sort centre on this bearing, 1.7 m above it
+        const vp = { x: record.cx + Math.cos(bearing) * r, y: record.cy + Math.sin(bearing) * r, z: record.cz + 1.7 };
+        pool.updateLod(new THREE.Vector3(vp.x, vp.z, vp.y));
+        const shellLevel0 = pool.levelCensusFor(P0)![0] === 1;
+        const shown = interiorLodShown(record, { viewpoints: [vp], frustum, interiorLevel: (c, d) => lod.levelFor(c, d) });
+        expect(shown, `yaw ${yaw} bearing ${bearing.toFixed(2)} r ${r.toFixed(4)}`).toBe(shellLevel0);
+        if (shellLevel0) shell0++; else far++;
+      };
+      for (let b = 0; b < 6.28; b += 0.7) for (let r = 60; r <= 130; r += 0.5) check(b, r);
+      for (let b = 0.3; b < 6.28; b += 1.9) { for (let r = 96.5; r <= 99.5; r += 0.001) check(b, r); }
+      expect(shell0).toBeGreaterThan(50);
+      expect(far).toBeGreaterThan(50);
+    }
   });
 });

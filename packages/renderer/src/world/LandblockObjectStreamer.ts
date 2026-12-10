@@ -56,6 +56,7 @@ import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.j
 import { recordAnchorParts } from '../models/SetupModelRenderer.js';
 import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
 import { resolveBuildingInteriorLod } from '../dreamweave/world/farBuildingInterior.js';
+import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import type { InstanceEntry } from '../terrain/SceneryInstancer.js';
@@ -208,6 +209,11 @@ interface ObjectBlock {
   collisionKeys: CollisionKey[];
   /** Interior cells: render meshes built so far + stab set + doorway gates (null: no cells). */
   cells: SurfaceCellBlock<THREE.Object3D> | null;
+  /**
+   * DreamWeave perf (retail gap 7): buildings whose far-interior record could not be built because a streamed-DAT file
+   * (a lower degrade level's GfxObj, the Setup) was not resident yet. Re-resolved when files arrive (retryFarInteriors).
+   */
+  farPending?: { building: LandblockInfo['buildings'][number]; gates: BuildingGate[]; worldOffsetX: number; worldOffsetZ: number }[];
   /** Cell indices built on PVS demand (not stab cells) — retired by retireSurfaceCells. */
   demandCells: Set<number>;
   numCells: number;
@@ -944,6 +950,8 @@ export class LandblockObjectStreamer {
     }
 
     this.blocks.set(blockKey, block);
+    // Files that landed while this block was still building were announced before it was listed: look once more.
+    if (block.farPending?.length) this.retryFarInteriors();
     this.loadedBuildingMeshes.set(blockKey, block.raycastMeshes);
     if (block.raycastMeshes.length > 0) d.onCollisionMeshesChanged();
     if (deferVisuals) {
@@ -1112,6 +1120,7 @@ export class LandblockObjectStreamer {
       for (const building of info.buildings) {
         const resolved = this.resolveBuildingGatePolys(building, worldOffsetX, worldOffsetZ);
         // DreamWeave perf (retail gap 7): the far-interior record, shared by this building's gates (null leaves them unlimited).
+        const missEpoch = datMissEpoch();
         const interiorLod = farDeps && !resolved.allIncomplete
           ? resolveBuildingInteriorLod(building, worldOffsetX, worldOffsetZ, farDeps)
           : null;
@@ -1126,6 +1135,11 @@ export class LandblockObjectStreamer {
           return mesh;
         });
         if (interiorLod) for (const gate of doorGates) gate.interiorLod = interiorLod;
+        else if (farDeps && !resolved.allIncomplete && !noDatMissSince(missEpoch) && doorGates.length > 0) {
+          // A file missed while the record was read (streamed DATs): try again when files land, instead of leaving the doorways unlimited for the block's life.
+          (block.farPending ??= []).push({ building, gates: doorGates, worldOffsetX, worldOffsetZ });
+          this.farArrival ??= onDatMissResolved(() => this.retryFarInteriors());
+        }
         blockGates.push(...doorGates);
       }
       block.cells = { meshes: new Map(), stabSet, gates: blockGates };
@@ -1277,6 +1291,35 @@ export class LandblockObjectStreamer {
   }
 
   /** Retire one loaded block: its objects, shells, collision and raycast meshes. */
+  /** The arrival listener of the far-interior retry (null until a building's record is pending). */
+  private farArrival: (() => void) | null = null;
+
+  /**
+   * DreamWeave perf (retail gap 7): re-resolve the far-interior records that were pending a streamed-DAT file. A building
+   * whose files are all resident now gets its record (its gates then follow the rule); one that missed again stays pending.
+   */
+  private retryFarInteriors(): void {
+    const d = this.deps;
+    const lodChainFor = d.degradeLod.chainFor;
+    let pending = 0;
+    for (const block of this.blocks.values()) {
+      const list = block.farPending;
+      if (!list || list.length === 0) continue;
+      if (!lodChainFor) { block.farPending = undefined; continue; }
+      const farDeps = { setupModels: d.setupModels, models: d.models, chainFor: (id: number) => lodChainFor.call(d.degradeLod, id) };
+      const keep: typeof list = [];
+      for (const p of list) {
+        const e = datMissEpoch();
+        const lod = resolveBuildingInteriorLod(p.building, p.worldOffsetX, p.worldOffsetZ, farDeps);
+        if (lod) { for (const g of p.gates) g.interiorLod = lod; }
+        else if (!noDatMissSince(e)) keep.push(p);
+      }
+      block.farPending = keep.length ? keep : undefined;
+      pending += keep.length;
+    }
+    if (pending === 0 && this.farArrival) { this.farArrival(); this.farArrival = null; }
+  }
+
   private unloadBlock(blockKey: number, block: ObjectBlock): void {
     const d = this.deps;
     if (block.visualsPending) {
