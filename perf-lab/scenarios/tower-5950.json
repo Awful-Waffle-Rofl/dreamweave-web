@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "tower-5950",
+  "teleport": "@teleloc 0x5950012D [180 -70 -23.9] 1 0 0 0",
+  "heading": 0,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-03T00:00:00.000Z"
+  },
+  "notes": "The Tower dungeon (landblock 0x5950, 608 sealed cells; its cell 0x012D has a 208-cell PVS), standing at the centre of cell 0x012D (cell bounds from the end-of-retail cell dat: floor z -24.0, centre x 180, y -70), the largest dungeon pose of the dungeon-cell-flood A/B. Realm 0, nothing to restore."
+}

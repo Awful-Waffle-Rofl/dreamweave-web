@@ -260,6 +260,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let unreachedOverride: boolean | null = null;
   let offscreenUnreached = 0;
   const unreachedLive = (): boolean => unreachedOverride ?? true;
+  // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
+  let dungeonCellFloodOverride: boolean | null = null;
+  let dungeonCellFloodTotal = 0;
+  const dungeonCellFloodLive = (): boolean => dungeonCellFloodOverride ?? true;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
@@ -603,6 +607,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const unreached = offscreenUnreached; offscreenUnreached = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
       },
+      setDungeonCellFlood: (on?: boolean | null) => {
+        if (on !== undefined) dungeonCellFloodOverride = on === null ? null : !!on;
+        return { on: dungeonCellFloodLive(), override: dungeonCellFloodOverride, applied: 0, hiddenTotal: dungeonCellFloodTotal, shownTotal: 0, hiddenLast: 0, shownLast: 0, blackGuard: 0 };
+      },
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) unreachedOverride = on === null ? null : !!on;
         return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
@@ -762,6 +770,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
+    if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
     if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
