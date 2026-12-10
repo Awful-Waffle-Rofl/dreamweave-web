@@ -18,7 +18,7 @@ export interface CachedCatalog {
   /** Every entry as sent, in catalog order. */
   raw: Uint8Array;
   /** The wire version the entries were received under (3: no entry tail, 4: requiresGuides tail, 5: plus the season tail). Absent on a record written before v4: the reader then detects the tail per entry. */
-  wire?: 3 | 4 | 5;
+  wire?: 3 | 4 | 5 | 6;
 }
 
 export interface CatalogCache {
