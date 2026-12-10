@@ -36,8 +36,9 @@
  * (a +0.5 ms sensitivity run came back with median 0.000 and band 0.000). With a rate above 1 every MEASURED session (ON, OFF and control; not the
  * park session) sends CDP `Emulation.setCPUThrottlingRate` after login and the pins and before the window opens, and resets it to 1 when the session
  * ends, errors included. That pushes frame time off the refresh lock so the gate can see a cost. The reported ms are THROTTLED ms, and the reporter's
- * own JS cost is multiplied by roughly the same factor, so a pass under throttle is the stricter result. The `--sensitivity` busy-wait stays on the
- * wall clock, so its injected cost is the stated ms. The rate is recorded in overhead.json as `throttle` and printed in the summary line.
+ * own JS cost is multiplied by roughly the same factor, so a pass under throttle is the stricter result. The `--sensitivity` busy-wait spins on wall-clock
+ * `performance.now()`; whether CPU throttling stretches it is measured, not assumed: a throttled sensitivity run's dMedian shows what was actually
+ * injected, so read dMedian, not the label. The rate is recorded in overhead.json as `throttle` and printed in the summary line.
  *
  * A run with fewer than 5 pairs or 3 controls is never a gate run: a would-be pass is turned into inconclusive (it can still fail).
  * The tool refuses to overwrite an existing <runs-dir>/<label>/overhead.json (exit 64).
@@ -277,7 +278,10 @@ function liveOpts(argv: string[]): PreflightOpts {
 const SETTLE_BY_MS = WINDOW.settleMs - 2000;
 
 /** The slice of a CDP session the throttle needs. */
-export interface CdpLike { send(method: string, params?: Record<string, unknown>): Promise<unknown> }
+export interface CdpLike { send(method: string, params?: Record<string, unknown>): Promise<unknown>; detach?(): Promise<unknown> }
+
+/** How long reset waits for the renderer before giving up, so a hung page cannot block the session's unhook and browser.close. */
+export const THROTTLE_RESET_TIMEOUT_MS = 3000;
 
 /**
  * CPU throttling for one session. `apply` sends Emulation.setCPUThrottlingRate only when the rate is above 1; `reset` sends rate 1 only if a rate was
@@ -290,12 +294,18 @@ export function cpuThrottle(open: () => Promise<CdpLike>, rate: number): { apply
       if (!(rate > 1)) return;
       touched = true;
       const cdp = await open();
-      await cdp.send('Emulation.setCPUThrottlingRate', { rate });
+      try { await cdp.send('Emulation.setCPUThrottlingRate', { rate }); } finally { await cdp.detach?.().catch(() => undefined); }
     },
     async reset() {
       if (!touched) return;
       touched = false;
-      try { const cdp = await open(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); } catch { /* the browser is gone: nothing left to reset */ }
+      const run = (async () => {
+        const cdp = await open();
+        try { await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); } finally { await cdp.detach?.().catch(() => undefined); }
+      })().catch(() => undefined); // the browser is gone: nothing left to reset
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((res) => { timer = setTimeout(res, THROTTLE_RESET_TIMEOUT_MS); });
+      try { await Promise.race([run, timeout]); } finally { clearTimeout(timer); }
     },
   };
 }

@@ -12,7 +12,7 @@ import {
   type OverheadSession,
 } from '../tools/lib/telemetry-overhead-lib.ts';
 import { FIRST_MINUTE_MS } from '../packages/renderer/src/telemetry/WorldReporter.ts';
-import { burnFor, cpuThrottle, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
+import { THROTTLE_RESET_TIMEOUT_MS, burnFor, cpuThrottle, main, parsePostBody, runtimeConfigFor, sessionUrl, summaryLine, type OverheadDeps, type OverheadReport, type SessionOutcome, type SessionTask } from '../tools/telemetry-overhead.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
 import { AccountLockedError } from '../tools/lib/account-lock.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
@@ -944,7 +944,29 @@ describe('cpuThrottle', () => {
     const apply = src.indexOf('await throttle.apply()');
     expect(apply).toBeGreaterThan(src.indexOf('applyPinsTask(perfPage'));
     expect(apply).toBeLessThan(src.indexOf('details.pinsAtMs'));
-    const fin = src.indexOf('} finally {', src.indexOf('async function liveSession'));
-    expect(src.indexOf('await throttle.reset()', fin)).toBeGreaterThan(fin);
+    const fn = src.slice(src.indexOf('async function liveSession'));
+    const fin = fn.slice(fn.indexOf('} finally {'));
+    const code = fin.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    const r = code.indexOf('await throttle.reset()');
+    expect(r).toBeGreaterThan(-1);
+    expect(r).toBeLessThan(code.indexOf('browser.close()'));
+    expect(r).toBeLessThan(code.indexOf('unhook()'));
+    expect(code.indexOf('browser.close()')).toBeGreaterThan(-1);
+    expect(code.indexOf('unhook()')).toBeGreaterThan(-1);
   });
+  it('reset gives up after the timeout when the renderer hangs, and apply detaches its session', async () => {
+    const detached: string[] = [];
+    const hang = { send: () => new Promise<unknown>(() => {}), detach: async () => { detached.push('hang'); } };
+    const t = cpuThrottle(async () => ({ send: async () => undefined, detach: async () => { detached.push('apply'); } }), 3);
+    await t.apply();
+    expect(detached).toEqual(['apply']);
+    const t2 = cpuThrottle(async () => hang, 3);
+    const hangApply = t2.apply(); // never resolves
+    void hangApply;
+    await new Promise((r) => setTimeout(r, 5));
+    const t0 = Date.now();
+    await t2.reset();
+    expect(Date.now() - t0).toBeLessThan(THROTTLE_RESET_TIMEOUT_MS + 1500);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(THROTTLE_RESET_TIMEOUT_MS - 50);
+  }, 10_000);
 });
