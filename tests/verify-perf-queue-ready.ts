@@ -21,10 +21,11 @@ import { assertStaffAccount, characterToCreate, launchOnlySessionArgs, loginRefu
 import { PERF_ACCOUNT, PERF_CHARACTER, ACCOUNT_SETUP_EXIT } from '../tools/lib/account-lock.ts';
 import { refuseAttach } from '../tools/lib/perf-measure-lib.ts';
 import { SCHEDULER_ADVISORY_CHECKS, runLive, type HealthProbe, type LockOpts, type PreflightOpts, type Runner } from '../tools/lib/perf-preflight.ts';
-import { EXIT_USAGE as EXIT_USAGE_RESTORE, dropUnrestorable, nothingToRestore, parseRestoreArgs, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
+import { EXIT_USAGE as EXIT_USAGE_RESTORE, dropUnrestorable, nothingToRestore, parseRestoreArgs, refusalExit, restorePreflightOpts, restoreSession, standsIndoors } from '../tools/perf-crowd-restore.ts';
 import { EXIT_RESTORE_FAILED, NOTHING_RAN_CODES, RETRYABLE_RESTORE_CODES, commandDeadlineMs, parseWithRestoreArgs, restoreArgs, runCommandWithDeadline, withRestore, type WithRestoreDeps } from '../tools/perf-with-restore.ts';
 import { loadScenario, sceneFlagFor, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { cmdScene } from '../tools/perf-scenario.ts';
+import { CrowdTargetError } from '../tools/lib/crowd-spawn.ts';
 
 const tmps: string[] = [];
 const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'queue-ready-')); tmps.push(d); return d; };
@@ -665,6 +666,13 @@ describe('perf-crowd-restore exits 64 for a bad invocation (R1)', () => {
       expect(r.err).toMatch(why);
     }
   }, 120_000);
+  it('a target that is not local (CrowdTargetError) is refused with 64 and a message; any other error is not mapped (it stays the transient exit 2 path)', () => {
+    const lines: string[] = [];
+    expect(refusalExit(new CrowdTargetError('not a local bridge'), (m) => lines.push(m))).toBe(64);
+    expect(lines.join('\n')).toMatch(/perf-crowd-restore: refused: not a local bridge/);
+    expect(refusalExit(new Error('never entered world'), (m) => lines.push(m))).toBeNull();
+    expect(lines).toHaveLength(1);
+  });
   it('exit 2 is retried by the wrapper: a login that never reached the world or a preflight that could not run is transient', () => {
     expect(RETRYABLE_RESTORE_CODES).toContain(2);
   });

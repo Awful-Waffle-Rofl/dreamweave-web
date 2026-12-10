@@ -170,6 +170,13 @@ export function restorePreflightOpts(args: string[] = argv, env: NodeJS.ProcessE
  */
 export const EXIT_USAGE = 64;
 
+/** The exit code for a target that is not local (CrowdTargetError): the refusal on stderr and EXIT_USAGE; null for any other error. */
+export function refusalExit(e: unknown, err: (m: string) => void = (m) => console.error(m)): number | null {
+  if (!(e instanceof CrowdTargetError)) return null;
+  err(`perf-crowd-restore: refused: ${e.message}`);
+  return EXIT_USAGE;
+}
+
 async function main(): Promise<number> {
   const idleBad = idleOverrideProblem();
   if (idleBad) { console.error(`perf-crowd-restore: ${idleBad}`); return EXIT_USAGE; }
@@ -184,7 +191,8 @@ async function main(): Promise<number> {
     // block it, or a run long enough for the owner to sit down leaves the character unrestored. The bridge, port and account checks stay.
     return await runLive(() => run(options), restorePreflightOpts());
   } catch (e) {
-    if (e instanceof CrowdTargetError) { console.error(`perf-crowd-restore: refused: ${e.message}`); return EXIT_USAGE; }
+    const refused = refusalExit(e);
+    if (refused !== null) return refused;
     throw e;
   }
 }
