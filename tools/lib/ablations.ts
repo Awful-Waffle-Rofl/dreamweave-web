@@ -1456,6 +1456,87 @@ const animLodOff: Ablation = {
 };
 
 /**
+ * anim.offscreen.off and anim.offscreen.hz<N>: the A/B for the off-screen animation rate (packages/renderer/src/dreamweave/perf/offscreenAnim.ts,
+ * `?offscreenanimhz=<n>`, default 30 in DreamWeave). A creature that offscreenObjects.ts suppressed steps its animation and body at most n times a
+ * second with the skipped frames' time carried into the step (so hooks, root motion and the pose on waking stay exact); on-screen creatures are not
+ * touched, so nothing drawn changes and the flip is safe live. Two shapes, the doorway rows' pattern:
+ *   - `anim.offscreen.off` ADDS work: the base arm is the page's own rate (the default, or `--param offscreenanimhz=N`), the row puts every frame
+ *     back through `acDebug.setOffscreenAnimHz(0)`, so its delta is the saving of the rate the page runs. Control: frames a throttled creature
+ *     skipped (the report's `skipped`, reset by each read): above 0 on, 0 off.
+ *   - `anim.offscreen.hz<N>` (N = 30, 15, 10, 5) removes work: the page is opened with ?offscreenanimhz=0 (baseParams: every frame in the base arm)
+ *     and the row sets the rate live, so one session prices each rate against the same base. Control: steps taken by off-screen creatures per
+ *     frame (the report's `steps`, which counts a step every frame while the rate is 0): it drops by at least a third when the rate is set.
+ * Apply remembers the override it found and revert puts it back (null hands the switch back to the page). A scene with no creature off screen
+ * (the camera facing the crowd) reads 0 and the row is refused as vacuous: face away from the crowd, or take the crowd at an angle.
+ */
+const ANIM_OFFSCREEN_OFF_NAME = 'anim.offscreen.off';
+
+function offscreenAnimApply(name: string, hz: number, requireBaseOn: boolean): string {
+  return `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenAnimHz !== 'function') throw new Error(${JSON.stringify(name)} + ': acDebug.setOffscreenAnimHz is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(name)}]) return { already: true, touched: [] };
+    const cur = d.setOffscreenAnimHz();
+    ${requireBaseOn
+      ? `if (!(cur.hz > 0)) throw new Error(${JSON.stringify(name)} + ': the off-screen animation rate is already 0 in the base arm (?offscreenanimhz=0), so the row would measure nothing');`
+      : `if (cur.hz > 0) throw new Error(${JSON.stringify(name)} + ': the off-screen animation rate is already ' + cur.hz + ' Hz in the base arm, so the row would price it twice: open the page with ?offscreenanimhz=0 (perf-ablate adds it unless --param names offscreenanimhz)');`}
+    S[${JSON.stringify(name)}] = { was: cur.override };
+    const r = d.setOffscreenAnimHz(${hz});
+    return { was: cur.override, hzBefore: cur.hz, now: r.hz, throttledBefore: cur.throttled, touched: [] };
+  })()`;
+}
+
+function offscreenAnimRevert(name: string): string {
+  return `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(name)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setOffscreenAnimHz === 'function' ? d.setOffscreenAnimHz(rec.was) : null;
+    delete S[${JSON.stringify(name)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`;
+}
+
+function offscreenAnimObserve(field: 'skipped' | 'steps'): string {
+  return `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenAnimHz !== 'function') throw new Error('observe: acDebug.setOffscreenAnimHz is missing');
+      d.setOffscreenAnimHz();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenAnimHz().${field} / ran(start);
+    })()`;
+}
+
+const animOffscreenOff: Ablation = {
+  name: ANIM_OFFSCREEN_OFF_NAME,
+  addsWork: true,
+  describe: 'steps every off-screen creature every frame again (acDebug.setOffscreenAnimHz(0)) in place of the page\'s capped rate (dreamweave/perf/offscreenAnim.ts, default 30 Hz); on-screen creatures, hooks, root motion and the pose on waking are the same either way, so the row\'s delta is what the cap saves at the rate the base arm runs',
+  apply: offscreenAnimApply(ANIM_OFFSCREEN_OFF_NAME, 0, true),
+  revert: offscreenAnimRevert(ANIM_OFFSCREEN_OFF_NAME),
+  control: {
+    quantity: 'frames per frame in which a throttled off-screen creature was not stepped (acDebug.setOffscreenAnimHz().skipped)',
+    observe: offscreenAnimObserve('skipped'),
+    expect: { kind: 'zero' },
+  },
+};
+
+const animOffscreenHz = (hz: number): Ablation => {
+  const name = `anim.offscreen.hz${hz}`;
+  return {
+    name,
+    describe: `caps the step of every off-screen creature at ${hz} Hz (acDebug.setOffscreenAnimHz(${hz}); the page is opened with ?offscreenanimhz=0, so the base arm steps every frame): the skipped frames' time is carried into the step, so hooks fire once each, root motion is conserved and a creature that comes into view is posed that frame; on-screen creatures are untouched, so the row's delta is the saving of this rate`,
+    baseParams: [['offscreenanimhz', '0']],
+    apply: offscreenAnimApply(name, hz, false),
+    revert: offscreenAnimRevert(name),
+    control: {
+      quantity: 'steps per frame taken by off-screen creatures (acDebug.setOffscreenAnimHz().steps; every frame at rate 0)',
+      observe: offscreenAnimObserve('steps'),
+      expect: { kind: 'dropBy', frac: 0.3 },
+    },
+  };
+};
+
+export const ANIM_OFFSCREEN_HZ_ROWS: readonly Ablation[] = [30, 15, 10, 5].map(animOffscreenHz);
+
+/**
  * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
  * work: with the switch on (the DreamWeave default) server-object parts in retail's clip list (and opaque map-less parts) draw through one
  * BatchedMesh per shared material, while the Enhanced cut-out edges (alpha-to-coverage, ONE / ZERO) make that draw order-independent; the row
@@ -1854,6 +1935,8 @@ export const ABLATIONS: readonly Ablation[] = [
   creatureOffscreenOff,
   lodFastOff,
   animLodOff,
+  animOffscreenOff,
+  ...ANIM_OFFSCREEN_HZ_ROWS,
   cutoutBatchOff,
   ...SHADOW_ROWS,
 ];
@@ -1896,12 +1979,13 @@ export function fingerprintTask(): string {
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
-      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
+      // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, anim.offscreen.*, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
+      'acDebug.offscreenAnimHz': dbg && typeof dbg.setOffscreenAnimHz === 'function' ? String(dbg.setOffscreenAnimHz().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
       // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
       'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',

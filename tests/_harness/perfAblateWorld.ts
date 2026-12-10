@@ -66,6 +66,8 @@ export interface WorldSpec {
    * rectangles hide rooms the retail portal walk does not reach. Default 0.
    */
   floodRooms?: number;
+  /** The page's off-screen animation rate in Hz (`?offscreenanimhz=`): default 30, the DreamWeave edition's; 0 = every frame. */
+  offscreenAnimPageHz?: number;
   /** The page switches `?doorwayflood=`, `?doorwayquery=`, `?doorclose=` as the page was opened (default ON for all three, as the DreamWeave edition ships them, so a test can see a rule leaking into a row; `pageFlagsFor` gives the flags of a page a perf-ablate row opens). */
   pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean;
   /** The page was opened with `?doorwayflooddry=1`: the flood computes and tags but hides nothing, and every `setDoorwayFlood` answer says `dry: true`. Default false. */
@@ -258,6 +260,13 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let animLodOverride: number | null = null;
   const animLodLever = (): number => animLodOverride ?? 80;
   let animLodFrozen = 0;
+  // acDebug.setOffscreenAnimHz (main.ts, dreamweave/perf/offscreenAnim.ts): the page rate is `spec.offscreenAnimPageHz` (default 30, the DreamWeave default; a
+  // page opened with ?offscreenanimhz=0 is 0); the fake camera sees every other visible server root, so the other half are the throttled off-screen creatures:
+  // `steps` counts one per such root per render at rate 0 and hz/60 of one otherwise, `skipped` the rest, both reset by each report.
+  let offAnimOverride: number | null = null;
+  let offAnimSteps = 0;
+  let offAnimSkipped = 0;
+  const offAnimHz = (): number => offAnimOverride ?? spec.offscreenAnimPageHz ?? 30;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
@@ -575,6 +584,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { override: animLodOverride, lever: animLodLever(), frozen: animLodFrozen, animated: 0, frozenCreatures: animLodFrozen, frozenStatics: 0, animatedCreatures: 0, animatedStatics: 0, freezes: 0, thaws: 0 };
       },
       animLodCensus: () => ({ creatures: [], statics: [] }),
+      setOffscreenAnimHz: (hz?: number | null) => {
+        if (hz !== undefined) offAnimOverride = hz;
+        const steps = offAnimSteps, skipped = offAnimSkipped; offAnimSteps = 0; offAnimSkipped = 0;
+        return { hz: offAnimHz(), override: offAnimOverride, throttled: 0, steps, skipped, flushes: 0 };
+      },
       setCreatureWalk: (on?: boolean | null) => {
         if (on !== undefined) creatureWalkOverride = on === null ? null : !!on;
         const walks = creatureWalks; creatureWalks = 0;
@@ -676,6 +690,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
+    { const hz = offAnimHz(); let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) { offAnimSteps += hz > 0 ? Math.min(1, hz / 60) : 1; offAnimSkipped += hz > 0 ? 1 - Math.min(1, hz / 60) : 0; } }
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;

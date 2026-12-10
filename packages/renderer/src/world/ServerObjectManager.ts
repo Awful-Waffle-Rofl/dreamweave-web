@@ -3437,16 +3437,15 @@ export class ServerObjectManager {
       }
       // dreamweave/perf/offscreenAnim.ts: an off-screen creature steps at most offHz times a second; the frames between are carried.
       let dt = deltaTime;
+      // (Eligibility is read at rate 0 too, so the perf-lab control can count the steps the cap removes.)
       const owed = obj.animThrottle;
-      if (owed || offHz > 0) {
-        const eligible = offHz > 0 && this.offscreenAnimThrottled(obj);
-        if (eligible || (owed !== undefined && owed.acc > 0)) {
-          const rec = owed ?? (obj.animThrottle = { acc: 0 });
-          dt = throttleStep(rec, deltaTime, offHz, eligible);
-          if (eligible) { offThrottled++; this.throttledMeshes.set(obj.mesh, obj); }
-          if (dt === 0) { offscreenAnimStats.skipped++; stepped.add(obj.guid); continue; }
-          if (eligible) offscreenAnimStats.steps++;
-        }
+      const eligible = this.offscreenAnimThrottled(obj);
+      if (eligible || (owed !== undefined && owed.acc > 0)) {
+        const rec = owed ?? (obj.animThrottle = { acc: 0 });
+        dt = throttleStep(rec, deltaTime, offHz, eligible);
+        if (eligible) { offThrottled++; this.throttledMeshes.set(obj.mesh, obj); }
+        if (dt === 0) { offscreenAnimStats.skipped++; stepped.add(obj.guid); continue; }
+        if (eligible) offscreenAnimStats.steps++;
       }
       if (this.stepObject(obj, body, dt, dt > deltaTime * 1.5, lodOn, now, stepped)) lodAnimated++;
     }

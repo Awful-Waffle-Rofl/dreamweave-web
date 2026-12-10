@@ -47,7 +47,7 @@ describe('catalog', () => {
       'objects.anim', 'objects.anim.remote', 'objects.hidden', 'buildings.hidden', 'scenery.hidden', 'terrain.hidden', 'particles.hidden', 'sky.hidden', 'hud.hidden', 'shadows.off', 'render.null',
       'objects.cullcasters-off', 'doorway.flood', 'doorway.query', 'doorway.doorclose', 'doorway.planes', 'terrain.cull', 'terrain.overlayarray', 'draw.opaquesort', 'indoor.backdropclip',
       'lights.weapons.off', 'lights.setup.off', 'lights.all.off', 'shadows+lights.off', 'creature.walk.off', 'creature.offscreen.off',
-      'lod.fast.off', 'anim.lod.off', 'cutout.batch.off',
+      'lod.fast.off', 'anim.lod.off', 'anim.offscreen.off', 'anim.offscreen.hz30', 'anim.offscreen.hz15', 'anim.offscreen.hz10', 'anim.offscreen.hz5', 'cutout.batch.off',
     ]));
     expect(new Set(ABLATION_NAMES).size).toBe(ABLATION_NAMES.length);
     for (const a of ABLATIONS) {
@@ -377,6 +377,49 @@ describe('controls', () => {
     const w = createFakeWorld(FULL_WORLD);
     delete w.page.win.acDebug.setAnimLod;
     await expect(w.page.evaluate(ablationByName('anim.lod.off').apply)).rejects.toThrow(/acDebug\.setAnimLod is missing/);
+  });
+  it('anim.offscreen.off: adds work, sets the rate to 0 and back to the override it found, and the control reads 0 off', async () => {
+    const a = ablationByName('anim.offscreen.off');
+    expect(a.addsWork).toBe(true);
+    const w = createFakeWorld(FULL_WORLD);
+    const base = (await w.page.evaluate(a.control.observe)) as number;
+    expect(base).toBeGreaterThan(0);
+    const applied = (await w.page.evaluate(a.apply)) as { was: number | null; hzBefore: number; now: number };
+    expect(applied).toMatchObject({ was: null, hzBefore: 30, now: 0 });
+    expect(await w.page.evaluate(a.control.observe)).toBe(0);
+    const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+    expect(reverted.restored).toBe(true);
+    expect(await w.page.evaluate(a.control.observe)).toBeGreaterThan(0);
+  });
+  it('anim.offscreen.off: a page opened with the rate already 0 refuses at apply (nothing to put back), and one without acDebug.setOffscreenAnimHz names the handle', async () => {
+    const a = ablationByName('anim.offscreen.off');
+    const off = createFakeWorld({ ...FULL_WORLD, offscreenAnimPageHz: 0 });
+    await expect(off.page.evaluate(a.apply)).rejects.toThrow(/already 0 in the base arm/);
+    const w = createFakeWorld(FULL_WORLD);
+    delete w.page.win.acDebug.setOffscreenAnimHz;
+    await expect(w.page.evaluate(a.apply)).rejects.toThrow(/acDebug\.setOffscreenAnimHz is missing/);
+  });
+  it('anim.offscreen.hz<N>: opens the page at rate 0, sets the rate live and back, and the control (off-screen steps per frame) drops by the rate\'s share', async () => {
+    for (const hz of [30, 15, 10, 5]) {
+      const a = ablationByName(`anim.offscreen.hz${hz}`);
+      expect(a.addsWork, a.name).toBeUndefined();
+      expect(a.baseParams, a.name).toEqual([['offscreenanimhz', '0']]);
+      const w = createFakeWorld({ ...FULL_WORLD, offscreenAnimPageHz: 0 });
+      const base = (await w.page.evaluate(a.control.observe)) as number;
+      expect(base, a.name).toBeGreaterThan(0);
+      const applied = (await w.page.evaluate(a.apply)) as { was: number | null; hzBefore: number; now: number };
+      expect(applied, a.name).toMatchObject({ was: null, hzBefore: 0, now: hz });
+      const ablated = (await w.page.evaluate(a.control.observe)) as number;
+      expect(ablated, a.name).toBeLessThanOrEqual(base * 0.7);
+      expect(judgeControl(a.control.expect, [base], [ablated]).ok, a.name).toBe(true);
+      const reverted = (await w.page.evaluate(a.revert)) as { restored: boolean };
+      expect(reverted.restored, a.name).toBe(true);
+      expect(await w.page.evaluate(a.control.observe), a.name).toBe(base);
+    }
+  });
+  it('anim.offscreen.hz<N>: a page whose base arm already runs a capped rate refuses at apply (the row would price it twice)', async () => {
+    const w = createFakeWorld(FULL_WORLD); // the page default (30 Hz)
+    await expect(w.page.evaluate(ablationByName('anim.offscreen.hz10').apply)).rejects.toThrow(/already 30 Hz in the base arm/);
   });
   it('objects.cullcasters-off tags with the key the cull really writes (DOORWAY_CULLED_KEY)', () => {
     expect(CULL_TAG_KEY).toBe(DOORWAY_CULLED_KEY);

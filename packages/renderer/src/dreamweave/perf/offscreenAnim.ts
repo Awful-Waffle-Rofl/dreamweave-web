@@ -3,8 +3,8 @@
  * with the time of the frames in between handed to the step in one piece. On-screen creatures are stepped every frame, as before.
  *
  * Retail steps its objects at most 30 times a second: `CPhysics::UseTime @ 00509950` skips the object-update pass until 1/30 s has passed
- * since the last one, and `CPhysicsObj::animate_static_object @ 00513df0` carries the same gate (the quantum the update then runs with is
- * the whole elapsed time, `update_object @ 00515d10`). So up to 30 Hz this is the retail rate for a creature nobody can see. Below 30 it is a
+ * since the last one (the same gated pass also calls `CPhysicsObj::animate_static_object @ 00513df0`), and `update_object @ 00515d10` then runs
+ * `UpdateObjectInternal` with the WHOLE time since the object's last update, in chunks of at most MAX_QUANTUM (0.2 s). So up to 30 Hz this is the retail rate for a creature nobody can see. Below 30 it is a
  * tradeoff the owner allowed (2026-12-10: "an even lower rate of animation for offscreen may even be agreeable"), costed by the
  * `anim.offscreen.hz*` perf-ablate rows.
  *
@@ -91,11 +91,11 @@ export function offscreenAnimHzOverride(): number | null { return override; }
 
 /** What the throttle did, for acDebug and the perf-lab control. `throttled` is the last frame's gauge; the rest run since the last read. */
 export const offscreenAnimStats = {
-  /** Creatures that were throttled (off screen, eligible) on the last frame, stepped or not. */
+  /** Off-screen creatures eligible for the cap on the last frame, stepped or not (counted at rate 0 too). */
   throttled: 0,
-  /** Frames in which a throttled creature was not stepped (its time was carried). */
+  /** Frames in which an eligible creature was not stepped (its time was carried). */
   skipped: 0,
-  /** Steps a throttled creature took (one per interval). */
+  /** Steps an eligible creature took: one per interval, one per frame at rate 0. */
   steps: 0,
   /** Owed steps taken at a wake or ahead of a server motion (`flushThrottledAnimation`). */
   flushes: 0,

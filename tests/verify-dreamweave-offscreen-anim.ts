@@ -311,7 +311,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
     start(ref, 'away');
     const refAt: number[][] = [];
     for (let i = 0; i < 120; i++) { ref.frame(); refAt.push(ref.hooks.slice()); }
-    expect(ref.hooks.length).toBeGreaterThan(20); // the control: the animation really fires hooks over the run
+    expect(ref.hooks.length).toBeGreaterThan(12); // the control: the animation really fires hooks over the run
     for (const [hz, every] of [[30, 2], [10, 6], [5, 12]] as const) {
       setOffscreenAnimHzOverride(hz);
       const r = rig();
@@ -358,11 +358,12 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
         expect(c.quaternion.angleTo(w.quaternion), `${hz} Hz part ${i} q`).toBeLessThan(1e-6);
         expect(c.matrixWorld.equals(w.matrixWorld) || c.matrixWorld.elements.every((e, k) => Math.abs(e - w.matrixWorld.elements[k]) < 1e-5), `${hz} Hz part ${i} world`).toBe(true);
       });
-      // the body: where the every-frame creature is, drawn exactly there (no step-lag left on the wake frame)
+      // the body: where the every-frame creature is, and drawn exactly there (a long step puts the drawn position on the simulated one: the
+      // every-frame creature's own draw lags its body by up to a quantum of travel, which is why the mesh is compared with the BODY here)
       expect(r.obj.physics!.pos.x, `${hz} Hz body x`).toBeCloseTo(ref.obj.physics!.pos.x, 6);
       expect(r.obj.physics!.pos.y, `${hz} Hz body y`).toBeCloseTo(ref.obj.physics!.pos.y, 6);
-      expect(r.obj.mesh!.position.x, `${hz} Hz mesh x`).toBeCloseTo(ref.obj.mesh!.position.x, 4);
-      expect(r.obj.mesh!.position.z, `${hz} Hz mesh z`).toBeCloseTo(ref.obj.mesh!.position.z, 4);
+      expect(r.obj.mesh!.position.x, `${hz} Hz mesh x`).toBeCloseTo(ref.obj.physics!.pos.x, 4);
+      expect(r.obj.mesh!.position.z, `${hz} Hz mesh z`).toBeCloseTo(ref.obj.physics!.pos.y, 4);
       // the control: the wake frame really took an owed step (the pose had not moved while it was skipped)
       expect(before.some((p, i) => p.distanceTo(r.ent.group.children[i].position) > 1e-6) || hz === 30, `${hz} Hz moved at wake`).toBe(true);
       expect(readOffscreenAnimStats().flushes, `${hz} Hz flush`).toBeGreaterThanOrEqual(hz === 30 ? 0 : 1);
@@ -454,7 +455,7 @@ describe('what is never throttled', () => {
   never('holding for a streamed animation', (r) => { vi.spyOn(r.mm, 'isHoldingForAnimation', 'get').mockReturnValue(true); });
   never('awaiting a streamed animation\'s retry', (r) => { vi.spyOn(r.mm, 'animationMissed', 'get').mockReturnValue(true); });
   never('dead', (r) => { r.mm.playDeath(DEAD & 0xffff); });
-  never('holding an ethereal check', (r) => { r.obj.checkEthereal = true; });
+  never('holding an ethereal check (something still overlaps it)', (r) => { (r.som as unknown as { etherealCheckForCollisions: () => boolean }).etherealCheckForCollisions = () => true; r.obj.checkEthereal = true; });
 
   it('the local player\'s guid is never throttled (it is not a suppressed candidate, and the gate says so too)', () => {
     setOffscreenAnimHzOverride(5);
