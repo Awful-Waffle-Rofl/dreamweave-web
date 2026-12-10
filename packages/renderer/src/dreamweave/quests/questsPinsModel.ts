@@ -178,11 +178,36 @@ export function buildStepsView(view: Pick<TrackerView, 'rows' | 'complete'>, exp
   };
 }
 
-/** The rows the steps block lists: just the current step in the compact view, every step when expanded. Each keeps its wire index. */
-export function visibleSteps(view: Pick<TrackerView, 'rows'>, steps: StepsView, expanded: boolean): Array<{ index: number; row: TrackerRowView; number: number }> {
-  const all = view.rows.map((row, index) => ({ index, row, number: index + 1 }));
-  if (expanded) return all;
-  return steps.currentIndex >= 0 ? [all[steps.currentIndex]] : [];
+/** "a" for index 0, "b" for 1 ... "z", then "aa", "ab" (the server's chat labels sub-steps the same way: 3a .. 3z, then 3aa ..). */
+export function legLetter(index: number): string {
+  let n = Math.max(0, Math.floor(index));
+  let out = '';
+  do { out = String.fromCharCode(97 + (n % 26)) + out; n = Math.floor(n / 26) - 1; } while (n >= 0);
+  return out;
+}
+
+/** One listed step row: a quest step (`sub` absent) or a sub-row of the wrapped step ("3b": `sub.subIndex` 1, `index` the wrapped step's index). */
+export interface VisibleStep { index: number; row: TrackerRowView; number: number; sub?: { subIndex: number; label: string; current: boolean } }
+
+/**
+ * The rows the steps block lists: just the current step in the compact view, every step when expanded. Each keeps its wire index. A wrapped
+ * step's sub-rows follow it, indented by the panel: all of them when expanded, only the current one in the compact view.
+ */
+export function visibleSteps(view: Pick<TrackerView, 'rows'> & { sub?: TrackerView['sub'] }, steps: StepsView, expanded: boolean): VisibleStep[] {
+  const all = view.rows.map((row, index): VisibleStep => ({ index, row, number: index + 1 }));
+  const picked = expanded ? all : steps.currentIndex >= 0 ? [all[steps.currentIndex]!] : [];
+  const sub = view.sub;
+  if (!sub) return picked;
+  const out: VisibleStep[] = [];
+  for (const v of picked) {
+    out.push(v);
+    if (v.index !== sub.parent) continue;
+    sub.rows.forEach((row, subIndex) => {
+      if (!expanded && subIndex !== sub.current) return;
+      out.push({ index: v.index, row, number: v.number, sub: { subIndex, label: `${v.number}${legLetter(subIndex)}`, current: subIndex === sub.current } });
+    });
+  }
+  return out;
 }
 
 /** True when the full step list is shown: the player expanded it for THIS quest (a different tracked quest folds back to compact). */

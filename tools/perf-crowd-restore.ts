@@ -1,13 +1,17 @@
 /**
  * perf-crowd-restore - leave the local world and the perf account as a perf run found them (the EXIT trap of the crowd matrix night step).
  *
- *   npx tsx tools/perf-crowd-restore.ts [--crowd <scenario>]... [--sweep] [--restore] [--home <scenario>]
+ *   npx tsx tools/perf-crowd-restore.ts [--crowd <scenario>]... [--sweep] [--restore] [--home <scenario>] [--skip-unrestorable]
  *
  * One login (as the perf account, under runLive: the live-stack lock, then the preflight). For each `--crowd <scenario>`: enter the scenario (its realm, its
  * prep, its teleport; NO spawn), then remove the crowd its ledger lists (`--sweep`: every crowd-wcid dynamic object near the spot, as perf-world-reset does).
  * With `--restore`: send `@attackable on` and `@telerealm 0` and verify realm 0 from the `@realm` reply; `--home <scenario>` names the retail scenario whose
  * teleport is sent afterwards (default town-noon), because the crowd's coordinates may not exist in realm 0. A COMBAT scenario among the `--crowd`s (population.combat) also
  * sends `@ungod` first (tools/lib/combat-gate.ts COMBAT_RESTORE): its prep left the character in god mode.
+ *
+ * `--skip-unrestorable`: a `--crowd` scenario that changed nothing (no population.spawn, no population.fixed, no realm, no prep: a tent census, a plain
+ * standing pose) is dropped with a log line instead of refused, and when no scenario is left and the only other work would be the restore of a run that
+ * touched nothing, the tool exits 0 without logging in. A wrapper's EXIT step passes it so a probe scenario without a population leaves no RESTORE-FAILED marker.
  *
  * Exit codes (the perf-lab convention): 0 everything asked for was done; 3 a crowd object is still listed, a scenario was not reached, or realm 0 did not read
  * back (the spawns expire after their lifespan; run it again); 2 usage or an error; 10 the preflight skipped (retry later); 75 another tool holds the account.
@@ -24,10 +28,10 @@ import { COMBAT_RESTORE } from './lib/combat-gate.ts';
 
 const argv = process.argv.slice(2);
 
-export interface RestoreOptions { crowds: string[]; sweep: boolean; restore: boolean; home: string }
+export interface RestoreOptions { crowds: string[]; sweep: boolean; restore: boolean; home: string; skipUnrestorable?: boolean }
 
 export function parseRestoreArgs(args: string[]): RestoreOptions {
-  const known = new Set(['--crowd', '--sweep', '--restore', '--home']);
+  const known = new Set(['--crowd', '--sweep', '--restore', '--home', '--skip-unrestorable']);
   const crowds: string[] = [];
   let home = 'town-noon';
   for (let i = 0; i < args.length; i++) {
@@ -43,7 +47,7 @@ export function parseRestoreArgs(args: string[]): RestoreOptions {
   const sweep = args.includes('--sweep'), restore = args.includes('--restore');
   if (crowds.length === 0 && !restore) throw new Error('nothing to do: give --crowd <scenario> and/or --restore');
   if (new Set(crowds).size !== crowds.length) throw new Error('--crowd names a scenario twice');
-  return { crowds, sweep, restore, home };
+  return { crowds, sweep, restore, home, ...(args.includes('--skip-unrestorable') ? { skipUnrestorable: true } : {}) };
 }
 
 /** What `restoreSession` needs from the outside: the scenario entry and the two removals (tests give fakes). */
@@ -109,6 +113,20 @@ export async function restoreGameUrl(env: NodeJS.ProcessEnv = process.env): Prom
 /** Whether `--crowd` may name this scenario: one with a spawn (removed), a density scenario (population.fixed, or the control: a realm and nothing else; nothing to remove, the restore leaves the realm). */
 export function restorable(s: PerfScenario): boolean { return hasCrowd(s) || hasFixedCrowd(s) || s.realm !== undefined; }
 
+/** A scenario a run leaves nothing of to restore: not restorable (restorable) and no prep commands (a prep such as `@attackable off` WOULD be left behind, and keeps the refusal). */
+export function nothingToRestore(s: PerfScenario): boolean { return !restorable(s) && (s.prep ?? []).length === 0; }
+
+/**
+ * `--skip-unrestorable`: the options with every scenario that changed nothing removed, and whether the whole restore login can be skipped (no scenario left, and the
+ * restore it was asked for belongs to scenarios that changed nothing). `skipped` names what was dropped, for the log.
+ */
+export function dropUnrestorable(o: RestoreOptions, load: (name: string) => PerfScenario = loadScenario): { options: RestoreOptions; skipped: string[]; skipLogin: boolean } {
+  if (!o.skipUnrestorable) return { options: o, skipped: [], skipLogin: false };
+  const skipped: string[] = [];
+  const crowds = o.crowds.filter((n) => { if (nothingToRestore(load(n))) { skipped.push(n); return false; } return true; });
+  return { options: { ...o, crowds }, skipped, skipLogin: skipped.length > 0 && crowds.length === 0 };
+}
+
 async function run(o: RestoreOptions): Promise<number> {
   const scenarios = o.crowds.map((n) => { const s = loadScenario(n); if (!restorable(s)) throw new Error(`scenario ${n} has no population.spawn, no population.fixed and no realm`); return s; });
   const home = o.restore ? loadScenario(o.home) : null;
@@ -137,7 +155,10 @@ async function main(): Promise<number> {
   try { o = parseRestoreArgs(argv); } catch (e) { console.error(`perf-crowd-restore: ${(e as Error).message}`); return 2; }
   try {
     for (const n of [...o.crowds, ...(o.restore ? [o.home] : [])]) loadScenario(n); // a bad name fails before the preflight and the lock
-    return await runLive(() => run(o), resetLiveOpts());
+    const { options, skipped, skipLogin } = dropUnrestorable(o);
+    for (const n of skipped) console.log(`[perf-crowd-restore] ${n}: nothing to restore (no population.spawn, no population.fixed, no realm, no prep); skipped`);
+    if (skipLogin) return 0;
+    return await runLive(() => run(options), resetLiveOpts());
   } catch (e) {
     if (e instanceof CrowdTargetError) { console.error(`perf-crowd-restore: refused: ${e.message}`); return 2; }
     throw e;

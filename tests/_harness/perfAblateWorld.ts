@@ -247,6 +247,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // other visible server root, so `skipped` counts the rest per render, reset by each report.
   let offscreenOverride: boolean | null = null;
   let offscreenSkipped = 0;
+  // acDebug.setUnreachedObjects (main.ts, dreamweave/perf/unreachedCells.ts): the DreamWeave page default is on; the fake dungeon has unreached objects while it is.
+  let unreachedOverride: boolean | null = null;
+  let offscreenUnreached = 0;
+  const unreachedLive = (): boolean => unreachedOverride ?? true;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
@@ -302,6 +306,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
   // The indoor backdrop clip (acDebug.setBackdropClip, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?backdropclip=0, `pageFlagsFor`); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws); each indoor frame with a backdrop pass counts in `seen`.
   let clipOverride: boolean | null = null; let clipDryNow = false; let backdropSeen = 0;
+  // acDebug.setBackdropSkips (main.ts, perf/indoor-backdrop-skip): both refinements are ON by default in DreamWeave; while the clip is live, every second indoor frame is an empty one (framesEmpty) and each frame drops one back portal (backPortalsSkipped).
+  let skipEmptyOverride: boolean | null = null; let backPortalsOverride: boolean | null = null; let framesEmptyN = 0; let backPortalsN = 0;
   const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
   // perf/draw-merge: acDebug.setOverlayArray / setOpaqueProgramSort. Live, the array merge folds the terrain pool's overlay draws (every pool mesh past the first, except each third, is not submitted: the merged
   // groups), and the sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
@@ -496,6 +502,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       backdropSeen++;
+      if (clipLive() && (skipEmptyOverride ?? true) && backdropSeen % 2 === 0) framesEmptyN++;
+      if (clipLive() && (backPortalsOverride ?? true)) backPortalsN++;
       s.updateMatrixWorld();
       const draws: THREE.Mesh[] = [];
       s.traverseVisible((o) => {
@@ -557,7 +565,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) offscreenOverride = on === null ? null : !!on;
         const skipped = offscreenSkipped; offscreenSkipped = 0;
-        return { on: offscreenLive(), override: offscreenOverride, skipped };
+        const unreached = offscreenUnreached; offscreenUnreached = 0;
+        return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
+      },
+      setUnreachedObjects: (on?: boolean | null) => {
+        if (on !== undefined) unreachedOverride = on === null ? null : !!on;
+        return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
       },
       setOverlayArray: (on?: boolean | null) => {
         if (on !== undefined) overlayArrayOverride = on === null ? null : !!on;
@@ -608,6 +621,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const live = planesLive();
         return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
+      },
+      // main.ts acDebug.setBackdropSkips: no argument reports only; each key true / false forces, null follows the page switch (on).
+      setBackdropSkips: (o?: { skipEmpty?: boolean | null; backPortals?: boolean | null }) => {
+        if (o && o.skipEmpty !== undefined) skipEmptyOverride = o.skipEmpty === null ? null : !!o.skipEmpty;
+        if (o && o.backPortals !== undefined) backPortalsOverride = o.backPortals === null ? null : !!o.backPortals;
+        return { skipEmpty: skipEmptyOverride ?? true, skipEmptyOverride, backPortals: backPortalsOverride ?? true, backPortalsOverride, clipOn: clipOverride ?? spec.pageBackdropClip ?? true, framesEmpty: framesEmptyN, backPortalsSkipped: backPortalsN, seen: backdropSeen };
       },
       // main.ts acDebug.setBackdropClip: no argument reports only; null follows the page switch (on by default, `?backdropclip=0` off); `dry` tags and acts on nothing; the stats are the clip's.
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
@@ -688,6 +707,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
+    if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;

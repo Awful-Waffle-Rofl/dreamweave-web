@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "tent-a1a4-h195",
+  "teleport": "@teleloc 0xA1A40165 [83.365036 84.962059 55.700001] -0.1305 0 0 -0.9914",
+  "heading": 195,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "tent-a1a4 at compass 195: the backdrop gate fires on a portal the flood then finds off screen: a bounded frame with no opening draws the whole landscape (881 draws against a 369-draw floor) (tools/probe-indoor-backdrop.ts census, 2026-12-10). Same cell and position as tent-a1a4, only the heading differs. Standing inside, realm 0, nothing to restore."
+}

@@ -1092,6 +1092,58 @@ const indoorBackdropClip: Ablation = backdropRow(BACKDROP_CLIP_NAME, 'setBackdro
   'turns the indoor backdrop clip ON (acDebug.setBackdropClip(true, false); the page is opened with ?backdropclip=0, the clip being on by default): the landscape pass of an indoor frame stops drawing the meshes whose bounds lie wholly outside every opening the viewer sees (outside portals, see-through cell surfaces, undrawn polygons); the cell pass is untouched; it refuses when the switch is already on in the page or in dry mode, and the control needs an indoor view with a backdrop pass (a viewer in a building cell that sees outside)',
   { quantity: 'draw calls per frame, whole scene (both passes of an indoor frame)', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: BACKDROP_CLIP_CONTROL_DROP } });
 
+/**
+ * indoor.backdrop.skipempty.off / indoor.backdrop.backportals.off: the A/Bs for perf/indoor-backdrop-skip (dreamweave/world/backdropClip.ts, scene/IndoorView.ts openingsFor).
+ * Both refinements of the backdrop clip are ON by default in DreamWeave, so each row ADDS work: apply turns ONE of them off through `acDebug.setBackdropSkips`
+ * and the delta is that refinement's saving; the clip itself stays on in both arms (these rows are meaningful only where the page's own default has it on, the
+ * DreamWeave edition without ?backdropclip=0). skipempty: a bounded indoor frame with no opening at all draws no landscape (the tent at compass 189-195). backportals: a
+ * neighbouring cell's closed-side portal into the cell the flood came through is not an opening (the tent at compass 96). Apply remembers each override it found and revert puts it
+ * back. The control counts, per frame, the frames the empty skip acted on (`framesEmpty`) or the portals the second rule dropped (`backPortalsSkipped`): above 0 on, 0 off. A pose
+ * where the rule never fires reads 0 in base and the row is refused as vacuous.
+ */
+function backdropSkipRow(name: string, key: 'skipEmpty' | 'backPortals', stat: 'framesEmpty' | 'backPortalsSkipped', describe: string, quantity: string): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    addsWork: true,
+    describe,
+    apply: `(() => {
+      const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error(${N} + ': acDebug.setBackdropSkips is missing (renamed, or the page predates the candidate)');
+      const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
+      const cur = d.setBackdropSkips();
+      if (!cur.clipOn) throw new Error(${N} + ': the backdrop clip itself is off on this page (?backdropclip=0), so the refinement is not live and the row would measure nothing');
+      S[${N}] = { was: cur.${key}Override };
+      const r = d.setBackdropSkips({ ${key}: false });
+      return { was: cur.${key}Override, wasOn: cur.${key}, on: r.${key}, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const d = (${AC_DEBUG}); const r = d && typeof d.setBackdropSkips === 'function' ? d.setBackdropSkips({ ${key}: rec.was }) : null;
+      delete S[${N}];
+      return { restored: !!r && r.${key}Override === rec.was, replacedByGame: false, gameOwned: [] };
+    })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+        ${FRAMES_JS}
+        const d = (${AC_DEBUG}); if (!d || typeof d.setBackdropSkips !== 'function') throw new Error('observe: acDebug.setBackdropSkips is missing');
+        const a = d.setBackdropSkips().${stat};
+        const start = f0();
+        await frames(${CONTROL_FRAMES});
+        return (d.setBackdropSkips().${stat} - a) / ran(start);
+      })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+}
+
+const backdropSkipEmptyOff = backdropSkipRow('indoor.backdrop.skipempty.off', 'skipEmpty', 'framesEmpty',
+  'draws the whole landscape backdrop again in an indoor frame whose openings are known to be none (acDebug.setBackdropSkips({ skipEmpty: false }); the clip stays on), in place of hiding every landscape mesh it can bound',
+  'indoor frames per frame whose empty backdrop was skipped (acDebug.setBackdropSkips().framesEmpty delta)');
+const backdropBackPortalsOff = backdropSkipRow('indoor.backdrop.backportals.off', 'backPortals', 'backPortalsSkipped',
+  'counts a neighbouring cell\'s closed-side portal into the flooded cell as a backdrop opening again (acDebug.setBackdropSkips({ backPortals: false }); the clip stays on), so the landscape behind the doorway draws as before',
+  'back portals dropped per frame as openings (acDebug.setBackdropSkips().backPortalsSkipped delta)');
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Fight rows (PR: perf-lab/fight-combat-rows). Four costs the standing ml-fight-replay crowd cannot show, because they exist only while creatures
 // move, attack, chat and cast.
@@ -1351,6 +1403,49 @@ const creatureOffscreenOff: Ablation = {
       const start = f0();
       await frames(${CONTROL_FRAMES});
       return d.setOffscreenObjects().skipped / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
+ * objects.unreached.cull.off: the A/B for perf/indoor-unreached-hide (dreamweave/perf/unreachedCells.ts, `?unreachedobjects=`). It ADDS work: with the
+ * switch on (the DreamWeave default) a dungeon server object standing in an env cell the portal flood from the camera's cell does not reach is hidden for
+ * the world draw even though it is inside the frustum (the PVS-only dungeon draw keeps it), so its draw calls and the descent into it are skipped. The row
+ * turns that off through `acDebug.setUnreachedObjects(false)`; its delta is the fix's saving. What is drawn does not change (the object is behind a wall), so
+ * the flip is safe live. Apply remembers the override it found and revert puts it back. The control counts, per frame, the roots suppressed only because
+ * their cell is unreached (`acDebug.setOffscreenObjects().unreached`, reset by each read): above 0 on, 0 off. A pose that sees no unreached object, or a
+ * page outside a dungeon, reads 0 in base and the row is refused as vacuous.
+ */
+const UNREACHED_CULL_NAME = 'objects.unreached.cull.off';
+
+const unreachedCullOff: Ablation = {
+  name: UNREACHED_CULL_NAME,
+  addsWork: true,
+  describe: 'draws every dungeon server object of the PVS again (acDebug.setUnreachedObjects(false)) in place of hiding the ones in env cells the portal flood from the camera cell does not reach (dreamweave/perf/unreachedCells.ts), so the rooms behind a wall are submitted to the GPU as before',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setUnreachedObjects !== 'function') throw new Error(${JSON.stringify(UNREACHED_CULL_NAME)} + ': acDebug.setUnreachedObjects is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(UNREACHED_CULL_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setUnreachedObjects();
+    S[${JSON.stringify(UNREACHED_CULL_NAME)}] = { was: cur.override };
+    const r = d.setUnreachedObjects(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(UNREACHED_CULL_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setUnreachedObjects === 'function' ? d.setUnreachedObjects(rec.was) : null;
+    delete S[${JSON.stringify(UNREACHED_CULL_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'server objects suppressed only because their env cell is unreached, per frame (acDebug.setOffscreenObjects().unreached)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setOffscreenObjects !== 'function') throw new Error('observe: acDebug.setOffscreenObjects is missing');
+      d.setOffscreenObjects();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.setOffscreenObjects().unreached / ran(start);
     })()`,
     expect: { kind: 'zero' },
   },
@@ -2007,9 +2102,12 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUpdateOff,
   creatureWalkOff,
   creatureOffscreenOff,
+  unreachedCullOff,
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
+  backdropSkipEmptyOff,
+  backdropBackPortalsOff,
   objectsUnreachedHidden,
   objectsUnreachedAnimOff,
   particlesUnreachedHidden,
@@ -2053,12 +2151,14 @@ export function fingerprintTask(): string {
       'acDebug.doorwayFlood': dbg && typeof dbg.setDoorwayFlood === 'function' ? String(dbg.setDoorwayFlood().override) : 'none',
       'acDebug.doorClose': dbg && typeof dbg.setDoorClose === 'function' ? String(dbg.setDoorClose().override) + '/' + String(!!dbg.setDoorClose().dry) : 'none',
       'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) + '/' + String(!!dbg.setDoorwayQuery().dry) : 'none',
+      'acDebug.backdropSkips': dbg && typeof dbg.setBackdropSkips === 'function' ? String(dbg.setBackdropSkips().skipEmptyOverride) + '/' + String(dbg.setBackdropSkips().backPortalsOverride) : 'none',
       'acDebug.backdropClip': dbg && typeof dbg.setBackdropClip === 'function' ? String(dbg.setBackdropClip().override) + '/' + String(!!dbg.setBackdropClip().dry) : 'none',
       'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) + '/' + String(!!dbg.setDoorwayPlanes().dry) : 'none',
       // The perf-lab candidate switches (creature.walk.off, creature.offscreen.off, lod.fast.off, anim.lod.off, cutout.batch.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
+      'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',

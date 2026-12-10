@@ -36,6 +36,9 @@ export interface OffscreenWiringDeps {
   excluded?: (root: THREE.Object3D) => boolean;
   hooks?: OffscreenHooks;
   holdsLight?: (root: THREE.Object3D) => boolean;
+  /** Dungeon flood (unreachedCells.ts): the env cells the camera's flood reaches, and the cell a root stands in. Both or neither. */
+  floodCells?: (camera: THREE.Camera) => ReadonlySet<number> | null;
+  cellOf?: (root: THREE.Object3D) => number;
   /** live.ts sunShadowsLive: the effects in force carry shadows. */
   sunShadowsLive: { readonly on: boolean };
   /** live.ts shadowPassGate: the pass's gate as it last decided. */
@@ -56,6 +59,8 @@ export function createOffscreenWiring(d: OffscreenWiringDeps): OffscreenObjects 
     excluded: d.excluded,
     hooks: d.hooks,
     holdsLight: d.holdsLight,
+    floodCells: d.floodCells,
+    cellOf: d.cellOf,
     // Expected to draw this frame: the effect is on and the pass's gate was open last frame (night, a sealed interior or the
     // dusk fade close it). A wrong guess is corrected by the net below before any caster draws.
     sunShadows: () => d.sunShadowsLive.on && d.shadowPassGate.on,
