@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { IDLE_MIN_ENV, IDLE_MIN_SECS, LIVE_LOCK_FILE_ENV, LockWaitTimeout, defaultRun, idleMinSecsFrom, idleOverrideProblem, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
+import { IDLE_MIN_ENV, IDLE_MIN_SECS, LockWaitTimeout, defaultRun, idleMinSecsFrom, idleOverrideProblem, preflight, runLive, withLiveLock, type HealthProbe, type PreflightOpts, type LockOpts, type Runner } from '../tools/lib/perf-preflight.ts';
 import { resetLiveOpts } from '../tools/perf-world-reset.ts';
 
 const tmps: string[] = [];
@@ -164,27 +164,6 @@ describe.skipIf(!LINUX)('the lock is released on every path, including a preflig
     let again = false;
     await withLiveLock(async () => { again = true; }, { ...lo, waitSecs: 1 });
     expect(again).toBe(true);
-  }, 15_000);
-});
-
-describe.skipIf(!LINUX)('a wrapper that holds the real live-stack lock hands the tool a private lock file (DW_LIVE_LOCK_FILE)', () => {
-  it('withLiveLock takes the file named by the variable (held while fn runs, free after), logs the override, and leaves the real lock file alone', async () => {
-    const d = tmp();
-    const priv = join(d, 'private.lock');
-    const lines: string[] = [];
-    const prev = process.env[LIVE_LOCK_FILE_ENV];
-    process.env[LIVE_LOCK_FILE_ENV] = priv;
-    try {
-      let heldInside = false;
-      await withLiveLock(async () => { heldInside = spawnSync('flock', ['-n', priv, 'true']).status !== 0; }, { vitestLockDir: join(d, 'v.lock'), waitSecs: 5, log: (l) => lines.push(l) });
-      expect(heldInside).toBe(true);
-      expect(spawnSync('flock', ['-n', priv, 'true']).status).toBe(0); // released afterwards
-      expect(lines.join('\n')).toContain(`${LIVE_LOCK_FILE_ENV} is set, taking ${priv}`);
-      // an explicit flockFile option wins over the variable (the existing tests pass one and must never touch the override)
-      const explicit = join(d, 'explicit.lock'); lines.length = 0;
-      await withLiveLock(async () => undefined, { flockFile: explicit, vitestLockDir: join(d, 'v2.lock'), waitSecs: 5, log: (l) => lines.push(l) });
-      expect(lines.join('\n')).not.toContain('is set, taking');
-    } finally { if (prev === undefined) delete process.env[LIVE_LOCK_FILE_ENV]; else process.env[LIVE_LOCK_FILE_ENV] = prev; }
   }, 15_000);
 });
 

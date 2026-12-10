@@ -6,7 +6,8 @@
  * Every assertion about size is against the fake world's KNOWN cost model (FAKE_COSTS), so a test run on trivial data fails: with no animated objects
  * the objects.anim row cannot reach its expected -3.3 ms, and a control that would pass with zero draws everywhere is refused by judgeControl.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -22,7 +23,7 @@ import { DEFAULT_SLICES, EXIT_REFUSED, EXIT_USAGE, defaultDeps, formatSummary, g
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, withLiveLock, type PreflightResult } from '../tools/lib/perf-preflight.ts';
 import type { SettleGateResult } from '../tools/lib/population.ts';
 import { CrowdSpawnError, CrowdTargetError, type CrowdSnapshot } from '../tools/lib/crowd-spawn.ts';
-import { COMBAT_CHAT_EXEMPT_ARM, COMBAT_MIN_ENGAGED, COMBAT_MIN_MEDIAN_LINES, combatMaxSilent, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
+import { COMBAT_CHAT_EXEMPT_ARM, COMBAT_MIN_ENGAGED, COMBAT_TAIL_MIN_BASE, COMBAT_MIN_MEDIAN_LINES, combatMaxSilent, judgeCombat, probeCombat } from '../tools/lib/combat-gate.ts';
 import type { PerfScenario, PinReport, PinState } from '../tools/lib/perf-scenario.ts';
 import * as THREE from 'three';
 import { FAKE_COSTS, FAKE_GPU, FULL_WORLD, createFakeWorld, pageFlagsFor, type FakeObject, type WorldSpec } from './_harness/perfAblateWorld.ts';
@@ -1160,6 +1161,24 @@ describe('perf-ablate CLI', () => {
     expect(seen).toEqual([true, true]);
     expect(existsSync(lo.vitestLockDir)).toBe(false);
   });
+  it('LOCK ORDER: perf-ablate never waits for the vitest lock while holding the live-stack lock - with the vitest lock held by a live process, the stack lock is free at every step of the wait, no session opens, and the run ends as a skip (10)', async () => {
+    const w = createFakeWorld(FULL_WORLD);
+    const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-order-'));
+    tmp.push(lockDir);
+    const live = join(lockDir, 'live.lock'); const vdir = join(lockDir, 'vitest.lock');
+    mkdirSync(vdir);
+    writeFileSync(join(vdir, 'owner.json'), JSON.stringify({ pid: process.pid, cwd: '/other/session' })); // a live owner: held
+    let t = 1_000_000; const freeAt: boolean[] = [];
+    const lo = { flockFile: live, vitestLockDir: vdir, waitSecs: 5, log: () => undefined, now: () => t, sleep: async (ms: number) => { freeAt.push(spawnSync('flock', ['-n', live, 'true']).status === 0); t += ms; } };
+    const quiet = console.error; console.error = () => {};
+    try {
+      const run = deps(w, { runLive: liveRunner(lo) });
+      expect((await runAblate(opts(), run.d)).exitCode).toBe(EXIT_PREFLIGHT_SKIP);
+      expect(run.opened).toEqual([]);
+    } finally { console.error = quiet; }
+    expect(freeAt.length).toBeGreaterThan(3);
+    expect(freeAt.every(Boolean)).toBe(true);
+  });
   it('the real runLive (perf-preflight) over temp locks: a skip returns 10 and an error 2, neither opens a session, and the lock is free after', async () => {
     const w = createFakeWorld(FULL_WORLD);
     const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-reallock-'));
@@ -1491,6 +1510,17 @@ describe('perf-ablate CLI', () => {
         expect(judge(healthy, silence(healthy.slices, [2, 10, 18])).ok).toBe(true);
         expect(judge(healthy, silence(healthy.slices, [2, 10, 18, 5, 14, 20])).reasons).toEqual([]); // 6 scattered: at the allowance, no run, a live tail
         expect(judge(healthy, silence(healthy.slices, [2, 10, 18, 5, 14, 20, 7])).reasons.join('\n')).toMatch(/7 of 24 base slice\(s\) appended no chat line \(at most 6/);
+      });
+      it('the tail rule starts at 10 base slices: 9 base slices ending in two quiet ones pass (no tail reading), 10 ending in four refuse', () => {
+        expect(COMBAT_TAIL_MIN_BASE).toBe(10);
+        const mk = (lines: number[]): FxRun['slices'] => lines.map((n) => ['b', '', n, 9, 98] as FxRun['slices'][number]);
+        const run = { ...healthy, startCount: 98, endCount: 98, planned: 100 };
+        const nine = judge(run, mk([10, 10, 10, 10, 10, 10, 10, 2, 2]));
+        expect(nine.baseTailMedian).toBeNull();
+        expect(nine.reasons).toEqual([]);
+        const ten = judge(run, mk([10, 10, 10, 10, 10, 10, 2, 2, 2, 2]));
+        expect(ten.baseTailMedian).toBe(2);
+        expect(ten.reasons.join('\n')).toMatch(/last third of the base slices has a median of 2/);
       });
       it('F1 contiguity: 4 silent base slices in a row mid-run pass, 5 in a row refuse (observed worst: 3)', () => {
         expect(judge(healthy, silence(healthy.slices, [8, 9, 10, 11])).reasons).toEqual([]);

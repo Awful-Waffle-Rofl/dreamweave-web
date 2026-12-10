@@ -62,10 +62,10 @@ export const COMBAT_MAX_SILENT_FRACTION = 0.25;
  * A silent FRACTION cannot see WHERE the silence is: 6 silent base slices at the end of a 24-slice run (a pack that stopped swinging while still standing within 4 m, which the engagement
  * check cannot see) would pass 25 percent, and the ablation arms in that stretch would be compared with a fighting base. Two run-end rules close that: no more than COMBAT_MAX_SILENT_RUN base
  * slices in a row may read 0 (worst recorded: 3, dmc3's start-up lull), and the median of the last third of the base slices must still reach COMBAT_MIN_MEDIAN_LINES (lowest recorded last-third
- * median: 6.5). The tail rule applies from COMBAT_TAIL_MIN_BASE base slices up (a third of fewer slices is one or two noisy slices; the median and the silent allowance already cover those).
+ * median: 6.5). The tail rule applies from COMBAT_TAIL_MIN_BASE (10) base slices up: at 6-9 base slices the last third is only 2-3 slices and a resampling of the recorded base slices falsely refused about 0.5 percent of healthy runs there (review of the fixture, iid resampling); the median and the silent allowance still cover short runs.
  */
 export const COMBAT_MAX_SILENT_RUN = 4;
-export const COMBAT_TAIL_MIN_BASE = 6;
+export const COMBAT_TAIL_MIN_BASE = 10;
 /**
  * Ablation arms are judged too: an arm that silences or stalls the fight (positions stale, engaged still read) would otherwise be compared with a fighting base and look like a win. Per arm the
  * MEDIAN of its slices must reach COMBAT_MIN_MEDIAN_LINES; the silent fraction is NOT applied per arm (an arm has 8-12 slices, too few for it; recorded arms were silent 12 of 264 slices, 4.5 percent,
