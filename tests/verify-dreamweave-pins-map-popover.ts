@@ -169,6 +169,7 @@ describe('the enhanced Map panel click rule', () => {
   });
   afterEach(() => {
     if (H.ui.mapPanelVisible) H.ui.toggleMapPanel();
+    worldMapImage.dispose(); // the store is kept warm after a close
     resetEdition();
   });
 
