@@ -24,7 +24,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { indoorPassOf, renderIndoorView, type IndoorViewContext } from '../packages/renderer/src/scene/IndoorView.js';
-import { DatLightBudget } from '../packages/renderer/src/effects/DatLightBudget.js';
+import { DatLightBudget, setFillerSkipEnabled } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { createStubRenderer, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT } from './_harness/stubGl.js';
 
 /** Yaraq, Nuya bint Mulud the Grocer's shop (about 21.5S 1.6W): a 0x7D64 building cell and its PVS. */
@@ -193,6 +193,29 @@ describe('BUG.indoor-backdrop-doors-and-cost — indoor frames re-resolve no pro
     // A second frame reuses them.
     renderIndoorView(renderer, s.scene, camera(), ctx());
     expect(s.scene.children.filter((c) => c.userData.indoorViewPad)).toHaveLength(pads.length);
+  });
+
+  it('the pads carry distance 0 (the light loop rejects them first), distance 1 with the filler skip switched off, and the point-light count never changes either way', () => {
+    try {
+      const { renderer } = createStubRenderer();
+      const s = shopScene();
+      const camCount = (): number => { let n = 0; s.scene.traverseVisible((x) => { if ((x as THREE.PointLight).isPointLight) n++; }); return n; };
+      const single = camCount();
+      const seen: number[] = [];
+      const realRender = renderer.render.bind(renderer);
+      renderer.render = (scene: THREE.Object3D, cam: THREE.Camera) => { seen.push(camCount()); realRender(scene, cam); };
+      renderIndoorView(renderer, s.scene, camera(), ctx());
+      const pads = s.scene.children.filter((c) => c.userData.indoorViewPad) as THREE.PointLight[];
+      expect(pads.length).toBeGreaterThan(0);
+      for (const p of pads) expect(p.distance).toBe(0);
+      const onCounts = [...seen];
+      seen.length = 0;
+      setFillerSkipEnabled(false);
+      renderIndoorView(renderer, s.scene, camera(), ctx());
+      for (const p of pads) expect(p.distance).toBe(1);
+      expect(seen).toEqual(onCounts);
+      expect(onCounts).toEqual([single, single]);
+    } finally { setFillerSkipEnabled(true); }
   });
 
   it('DatLightBudget (fixed count) neither pools the pads nor counts them as external lights', () => {
