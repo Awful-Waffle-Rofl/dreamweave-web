@@ -274,7 +274,7 @@ export async function runSteps(
   let dirty: PerfScenario | null = null;
   /** Why the rest of the list is not run (a failed account reset: every later measurement would be taken in the wrong realm or as a god), or null. */
   let halted: string | null = null;
-  /** Seconds the longest finished step took: the estimate for a step that gave none. */
+  /** Seconds the longest step that ended OK took: the estimate for a step that gave none (never below DEFAULT_UNKNOWN_EST_S). */
   let longestS = 0;
 
   const closeSession = async (): Promise<void> => {
@@ -299,7 +299,7 @@ export async function runSteps(
       summary.steps.push(rec);
       // Not started: a stop was asked, an earlier step failed under --stop-on-fail, or the budget cannot fit this step.
       const elapsed = o.now() - t0;
-      const estS = step.estS ?? (longestS > 0 ? Math.ceil(longestS) : DEFAULT_UNKNOWN_EST_S);
+      const estS = step.estS ?? Math.max(Math.ceil(longestS), DEFAULT_UNKNOWN_EST_S);
       const why = halted ? `not run: ${halted}`
         : stop || o.shouldStop?.() ? 'stopped (a signal, or an earlier step failed with --stop-on-fail)'
         : o.deadlineMs !== null && elapsed + estS * 1000 > o.deadlineMs - START_MARGIN_MS ? `not started: ${Math.round(elapsed / 1000)} s of the command's ${Math.round(o.deadlineMs / 1000)} s are used, the step needs about ${estS} s${step.estS ? '' : ' (no estS: assumed)'} and the restore reserve must stay free`
@@ -416,7 +416,7 @@ export async function runSteps(
         await closeSession().catch(() => undefined);
       } finally {
         rec.durationS = (o.now() - tStep) / 1000;
-        if (rec.status !== 'running' && rec.exitCode !== null && rec.durationS > longestS) longestS = rec.durationS;
+        if (rec.status === 'ok' && rec.durationS > longestS) longestS = rec.durationS; // a failed step (a quick refusal, or a long hang) says nothing about how long a good one takes
         if (rec.exitCode !== null && rec.exitCode !== 0 && o.stopOnFail) stop = true;
         flush();
         o.log(`[perf-steps] ${label}: ${rec.status}${rec.exitCode === null ? '' : ` (exit ${rec.exitCode})`} in ${rec.durationS.toFixed(0)} s`);

@@ -34,10 +34,21 @@ import { PNG } from 'pngjs';
 import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { RETRY_WAIT_MS, parseRetries, retrySummary, withProbeRetries } from './lib/perf-pixel-retry.ts';
 
+const LIVE_WINDOW_MS = 4000;
 export const EXIT_DIFFERS = 4;
 export const EXIT_UNTRUSTED = 3;
 /** The window this tool opens (and the step runner sets before a shots step). */
 export const SHOTS_VIEWPORT = { width: 1280, height: 800 };
+
+/** The flood rule's phase-2 counters (acDebug.setDungeonCellFlood()) at one instant. */
+export interface FloodCounters { applied: number; hideFrames: number; hideMsTotal: number; hideMsMax: number; hideMsLast: number; litKeptLast: number; hiddenLast: number }
+export interface FloodCost { frames: number; meanMs: number | null; maxMsSincePageLoad: number; litKeptLast: number; hiddenLast: number }
+/** What phase 2 cost over a live window: the frames it ran in (frames with lit hidden cells), its mean per such frame, and the worst frame since the page loaded (a lifetime maximum, not a window one). */
+export function floodCostBetween(a: FloodCounters, b: FloodCounters): FloodCost {
+  const frames = Math.max(0, b.hideFrames - a.hideFrames);   // a counter that went backwards (the page reloaded inside the window) reads as an empty window
+  return { frames, meanMs: frames > 0 ? (b.hideMsTotal - a.hideMsTotal) / frames : null, maxMsSincePageLoad: b.hideMsMax, litKeptLast: b.litKeptLast, hiddenLast: b.hiddenLast };
+}
+export const READ_FLOOD_JS = `(() => { const f = window.acDebug && typeof window.acDebug.setDungeonCellFlood === 'function' ? window.acDebug.setDungeonCellFlood() : null; return f ? { applied: f.applied, hideFrames: f.hideFrames || 0, hideMsTotal: f.hideMsTotal || 0, hideMsMax: f.hideMsMax || 0, hideMsLast: f.hideMsLast || 0, litKeptLast: f.litKeptLast || 0, hiddenLast: f.hiddenLast || 0 } : null; })()`;
 
 export interface ShotResult {
   ok: boolean; why?: string; w: number; h: number;
@@ -188,6 +199,7 @@ export async function shotsOnSession(
   const rows: unknown[] = [];
   const attemptRows: Array<{ attempts: number; untrusted: boolean }> = [];
   let differs = 0, untrusted = 0;
+  let floodCost: FloodCost | null = null;
   try {
     if (prepared) deps.log(`[probe-indoor-shots] ${s.name}: already prepared by the step runner (pins re-applied and held); no goto`);
     else {
@@ -196,6 +208,14 @@ export async function shotsOnSession(
       if (onPrepared && rendererAtLogin) await onPrepared({ rendererAtLogin, report: went.report });
     }
     await page.waitForTimeout(o.settleMs);
+    // The page's normal frames, switch as the page has it: what the second phase of the flood rule costs at this pose (read before the twin takes over the loop).
+    const flood0 = await page.evaluate(READ_FLOOD_JS) as FloodCounters | null;
+    await page.waitForTimeout(LIVE_WINDOW_MS);
+    const flood1 = await page.evaluate(READ_FLOOD_JS) as FloodCounters | null;
+    if (flood0 && flood1) {
+      floodCost = floodCostBetween(flood0, flood1);
+      console.log(`  flood phase 2 over ${LIVE_WINDOW_MS} ms of live frames: ${floodCost.frames} frames with lit hidden cells, mean ${floodCost.meanMs === null ? 'n/a' : floodCost.meanMs.toFixed(4) + ' ms'}, worst since page load ${floodCost.maxMsSincePageLoad.toFixed(4)} ms, ${floodCost.litKeptLast} lit cells kept, ${floodCost.hiddenLast} cell groups hidden`);
+    }
     const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
     if (!inst.ok) { console.error(`[probe-indoor-shots] ${inst.why}`); return EXIT_UNTRUSTED; }
     await page.waitForTimeout(1500);
@@ -221,7 +241,7 @@ export async function shotsOnSession(
   } finally {
     await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined);
   }
-  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: s.name, on: o.onJs, off: o.offJs, warm: o.warm, retries: o.retries, ...(o.stepSession ? { stepSession: o.stepSession } : {}), rows }, null, 1));
+  writeFileSync(join(dir, 'pixel-shots.json'), JSON.stringify({ scenario: s.name, on: o.onJs, off: o.offJs, warm: o.warm, floodCost, retries: o.retries, ...(o.stepSession ? { stepSession: o.stepSession } : {}), rows }, null, 1));
   console.log(`[probe-indoor-shots] ${o.headings.length} headings: ${o.headings.length - differs - untrusted} identical, ${differs} differ, ${untrusted} untrusted; ${retrySummary(attemptRows)}; wrote ${dir}`);
   return differs > 0 ? EXIT_DIFFERS : untrusted > 0 ? EXIT_UNTRUSTED : 0;
 }

@@ -96,14 +96,17 @@ export function planFlags(scenarios: readonly Pick<PerfScenario, 'name' | 'telep
 }
 
 /**
- * The scenarios of this list that the wrapping perf-with-restore does NOT name with `--crowd` (so its restore would not sweep their crowd or teleport home from them), or an empty
- * list. `env[RESTORE_CROWDS_ENV]` is set only by perf-with-restore; without it (a standalone run) nothing is checked. Extra names in the wrapper are harmless and not reported.
+ * The CROWD scenarios of this list (a step that spawns a population.spawn crowd) that the wrapping perf-with-restore does NOT name with `--crowd`: its restore would not sweep that
+ * crowd if the run were killed. Empty when nothing is missing. A list with no crowd scenario needs no `--crowd` at all (the restore's realm / attackable / god part does not depend on
+ * the list), so a wrapper with no `--crowd` still runs it. `env[RESTORE_CROWDS_ENV]` is set only by perf-with-restore; without it (a standalone run) nothing is checked. Extra
+ * names in the wrapper are harmless and not reported.
  */
-export function restoreCoverageGap(env: NodeJS.ProcessEnv, scenarios: readonly string[]): string[] {
+export function restoreCoverageGap(env: NodeJS.ProcessEnv, steps: ReadonlyArray<{ scenario: Pick<PerfScenario, 'name' | 'population'>; spawns: boolean }>): string[] {
   const named = env[RESTORE_CROWDS_ENV];
   if (named === undefined) return [];
   const have = new Set(named.split(',').map((x) => x.trim()).filter(Boolean));
-  return [...new Set(scenarios)].filter((n) => !have.has(n));
+  const crowds = steps.filter((s) => s.spawns && (s.scenario.population?.spawn?.length ?? 0) > 0).map((s) => s.scenario.name);
+  return [...new Set(crowds)].filter((n) => !have.has(n));
 }
 
 /** What perf-with-restore's SIGTERM (the command's own deadline) does here: stop starting steps. The step in flight runs on; the wrapper's SIGKILL follows its grace. */
@@ -176,8 +179,8 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     // Under perf-with-restore the restore sweeps and goes home only for the scenarios named with --crowd: a list that uses another one would leave its crowd standing after a kill.
-    const gap = restoreCoverageGap(process.env, parsed.map((x) => x.scenario.name));
-    if (gap.length) { log(`[perf-steps] the wrapping perf-with-restore does not name ${gap.map((n) => `--crowd ${n}`).join(' ')}: its restore would skip ${gap.length === 1 ? 'that scenario' : 'those scenarios'}. Add the flag${gap.length === 1 ? '' : 's'} (perf-steps plan --crowd-flags prints them). Nothing ran.`); return EXIT_USAGE; }
+    const gap = restoreCoverageGap(process.env, parsed);
+    if (gap.length) { log(`[perf-steps] the wrapping perf-with-restore does not name ${gap.map((n) => `--crowd ${n}`).join(' ')}: its restore would leave ${gap.length === 1 ? 'that crowd' : 'those crowds'} standing if the run were killed. Add the flag${gap.length === 1 ? '' : 's'} (perf-steps plan --crowd-flags prints them). Nothing ran.`); return EXIT_USAGE; }
     // A scenario that sends admin commands must not run on a non-local server: refuse before the lock, before any login.
     for (let i = 0; i < parsed.length; i++) if (needsLocalOnly(parsed[i]!.scenario)) assertLocalCrowdTarget(await parsed[i]!.url());
   } catch (e) {

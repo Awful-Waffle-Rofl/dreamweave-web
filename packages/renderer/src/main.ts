@@ -198,6 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
+import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
@@ -340,7 +341,8 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, type SurfaceView, type SurfaceCellClip} from './world/buildingCells.js';
+import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
 import { setCellStencilClip } from './world/PortalPunch.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
@@ -2733,7 +2735,7 @@ async function main() {
     buildingInstancer, 'bldginst',
     m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
     m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
-    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
+    { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod, partDistanceOnly: true },
   );
   /**
    * Landblock streaming failures (unreadable DAT entries, models that fail to
@@ -3170,6 +3172,10 @@ async function main() {
     viewpoints: [{ x: 0, y: 0, z: 0 }],
     frustum: Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 0 })),
   };
+  // DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current
+  // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
+  let farInteriorDebug: boolean | null = null;
+  const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
 
   /**
    * Per-frame surface interior visibility (retail CObjCell::draw_visible).
@@ -3235,6 +3241,7 @@ async function main() {
     const cam = sceneManager.camera;
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
+    surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     surfaceCellClip.enabled = surfaceCellClipEnabled;
     applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
       surfacePortalGatingEnabled ? surfaceView : undefined, surfaceCellClip);
@@ -3544,23 +3551,37 @@ async function main() {
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
   // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
   // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
+  const dungeonCameraCell = createDungeonCameraCell({
+    inDungeon: () => playerInDungeon && !!dungeonCollision,
+    findCell: (a, b, c, lb) => dungeonCollision!.findCellContaining(a, b, c, lb),
+    landblockId: () => dungeonLandblockId,
+  });
   const unreachedFlood = new UnreachedFlood({
-    cameraCell: createDungeonCameraCell({
-      inDungeon: () => playerInDungeon && !!dungeonCollision,
-      findCell: (a, b, c, lb) => dungeonCollision!.findCellContaining(a, b, c, lb),
-      landblockId: () => dungeonLandblockId,
-    }),
+    cameraCell: dungeonCameraCell,
     visibleCells: (cell) => envCellRenderer.loadEnvCell(cell)?.visibleCells ?? null,
     cellData: (id) => envCellRenderer.getCellCollisionData(id),
+    // One flood serves two consumers (the suppressed server objects and the dungeon cell groups): it runs when either switch is on.
+    enabled: () => unreachedObjectsOn() || dungeonCellFloodOn(),
+  });
+  /** The flood answer is taken once per frame: both consumers call it and the retry / hold counters count frames. `tick()` once per frame, just before the draw-time decisions. */
+  const floodFrame = new OncePerFrame<ReadonlySet<number> | null>();
+  const floodOncePerFrame = (cam: THREE.Camera): ReadonlySet<number> | null => floodFrame.get(() => unreachedFlood.reachedCells(cam));
+  // DreamWeave perf (perf/dungeon-cell-flood, dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=0` off): the dungeon's cell groups draw only when the same flood reaches them
+  // (retail PView::DrawCells), plus the player's own cell; a camera in a neighbouring cell draws the rooms it sees that the player's PVS lacks.
+  const dungeonCellFlood = new DungeonCellFlood({
+    cells: () => dungeonRenderer.cellGroups,
+    reached: (cam) => (dungeonCellFloodOn() ? floodOncePerFrame(cam) : null),
+    active: () => playerInDungeon && !!activeDungeonGroup,
+    playerCell: () => dungeonLandblockId,
   });
   const offscreenObjects = createOffscreenWiring({
     scene: sceneManager.scene,
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    floodCells: (cam) => unreachedFlood.reachedCells(cam),
+    floodCells: (cam) => (unreachedObjectsOn() ? floodOncePerFrame(cam) : null),
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
-    cellOf: envCellOf,
+    cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,
@@ -6502,6 +6523,7 @@ async function main() {
   function enterInteriorArrival(cellId: number, z: number): void {
     playerInDungeon = true;
     dungeonLandblockId = cellId >>> 0;
+    dungeonCameraCell.reset(); // a teleport: the camera cell held from before is not this place's
     dungeonFloorY = z;
   }
 
@@ -7025,6 +7047,7 @@ async function main() {
           // the server reported — never 0xXXYYFFFF — so AutonomousPosition
           // keeps telling ACE we're inside the dungeon.
           dungeonLandblockId = landblock;
+          dungeonCameraCell.reset(); // a teleport inside the dungeon: forget the held camera cell
           dungeonFloorY = z;
           lastFloorAwareGroundY = z;
           const { localX, localY } = dungeonRenderer.worldToLocal(decision.worldX, decision.worldZ);
@@ -18285,6 +18308,23 @@ async function main() {
           gateCount, alwaysOpenGates,
         };
       },
+      /**
+       * DreamWeave perf (retail gap 7): the building exterior pool's level pick. true (the shipped default) = part 0's own sort-centre distance as retail's DrawBuilding;
+       * false = the land-cell / object-origin pick the pool used before (A/B screenshots of the shell's switch distance). No argument reports.
+       */
+      setBuildingPartDistance: (on?: boolean) => {
+        if (on !== undefined) buildingsPool.setPartDistanceOnly(!!on);
+        return { on: buildingsPool.partDistanceOnlyOn, levels: buildingsPool.lodCensus() };
+      },
+      /**
+       * DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current degrade level has doorway polygons.
+       * ON by default in DreamWeave (`?farinterior=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `gates` is the doorway gates the
+       * rule judged in the last surface-cell pass, `closedGates` / `closedCells` what it closed that the side and frustum tests would have left open.
+       */
+      setFarInterior: (on?: boolean | null) => {
+        if (on !== undefined) farInteriorDebug = on === null ? null : !!on;
+        return { on: farInteriorDebug ?? farInteriorOn(), override: farInteriorDebug, ...interiorLodStats };
+      },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },
       /**
@@ -18522,6 +18562,16 @@ async function main() {
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) setUnreachedObjectsOverride(on === null ? null : !!on);
         return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds, buildMs: unreachedFlood.buildMs, maxBuildMs: unreachedFlood.maxBuildMs, pvsCells: unreachedFlood.lastPvsCells, portalVerts: unreachedFlood.portalVerts };
+      },
+      /**
+       * DreamWeave perf - A/B: in a dungeon, the cell groups the camera's portal flood does not reach are hidden for the draw (dreamweave/perf/dungeonCellFlood.ts;
+       * `?dungeoncellflood=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. `hiddenLast` /
+       * `shownLast` are the cells the last applied frame hid (PVS-visible, unreached) and showed (PVS-hidden, reached); the totals run since the page loaded.
+       */
+      setDungeonCellFlood: (on?: boolean | null) => {
+        if (on !== undefined) setDungeonCellFloodOverride(on === null ? null : !!on);
+        const f = dungeonCellFlood;
+        return { on: dungeonCellFloodOn(), override: dungeonCellFloodOverride(), applied: f.applied, hiddenTotal: f.hiddenTotal, shownTotal: f.shownTotal, hiddenLast: f.hiddenLast, shownLast: f.shownLast, blackGuard: f.blackGuard, litKeptLast: f.litKeptLast, litKeptTotal: f.litKeptTotal, hideMsLast: f.hideMsLast, hideMsMax: f.hideMsMax, hideMsTotal: f.hideMsTotal, hideFrames: f.hideFrames };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;
@@ -23667,15 +23717,17 @@ async function main() {
       if (playerInDungeon && dungeonCollision) {
         const foundCell = dungeonCollision.findCellContaining(
           playerWorldX, playerWorldZ, playerFeetY, dungeonLandblockId);
-        if (foundCell && foundCell !== dungeonLandblockId) {
-          console.log(`[AC] Dungeon cell transition: 0x${dungeonLandblockId.toString(16)} → 0x${foundCell.toString(16)}`);
-          dungeonLandblockId = foundCell;
+        const trackedCell = trackDungeonCell(foundCell, dungeonLandblockId);
+        if (trackedCell !== dungeonLandblockId) {
+          console.log(`[AC] Dungeon cell transition: 0x${dungeonLandblockId.toString(16)} → 0x${trackedCell.toString(16)}`);
+          dungeonLandblockId = trackedCell;
         }
         // GAP.2 (culling half) — retail portal-graph visibility from the
         // live cell's precomputed VisibleCells (PVS). Only meaningful when
         // the player is actually inside a known cell; otherwise the
         // renderer shows all streamed cells (conservative).
-        dungeonRenderer.applyPortalVisibility(foundCell ? dungeonLandblockId : 0);
+        // A failed lookup keeps the last known cell (dungeonLandblockId only changes on a hit) instead of showing every streamed cell.
+        dungeonRenderer.applyPortalVisibility(dungeonLandblockId);
       } else if (!playerInDungeon) {
         // CORE.14.b — same retail rule for surface interiors: outdoors only
         // building-portal stab cells render; inside a surface building /
@@ -23690,7 +23742,11 @@ async function main() {
       // cell (PView::DrawCells), so it follows the cell passes just run.
       if (serverObjectManager) {
         const dungeonDrawn = playerInDungeon && activeDungeonGroup
-          ? (cellId: number) => dungeonRenderer.isCellDrawn(cellId) : null;
+          ? (cellId: number) => {
+            // A cell the PVS hid but last frame's camera flood showed (the camera in a neighbouring cell) draws with its objects, one frame late.
+            const drawn = dungeonRenderer.isCellDrawn(cellId);
+            return cellDrawnWithFlood(drawn, dungeonCellFlood.lastReached(cellId));
+          } : null;
         serverObjectManager.updateInteriorVisibility(
           (cellId) => objectCellDrawn(cellId, dungeonDrawn, surfaceCellRegistry));
       }
@@ -23869,7 +23925,11 @@ async function main() {
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
+    floodFrame.tick();
     offscreenObjects.decide(sceneManager.camera);
+    // DreamWeave perf (dungeonCellFlood): the cell groups the camera's flood does not reach are hidden for the draw (and the furniture LOD update below skips them); restored after the draw.
+    // run(): apply, the callback (everything up to the end of the world draw, not re-indented to keep the diff small), then restore in a finally: a throw anywhere in between still puts the flags back.
+    dungeonCellFlood.run(sceneManager.camera, () => {
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
     sceneryPool.updateLod(datLightViewerPos);
     staticsPool.updateLod(datLightViewerPos);
@@ -23878,6 +23938,8 @@ async function main() {
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
     envCellRenderer.updateFurnitureLod(datLightViewerPos);
+    // Phase 2, after the last LOD writer: a lamp cell's drawables (its group stays visible for the lights) are hidden for the draw.
+    dungeonCellFlood.hideLitDrawables();
 
     // GAP.2 / CORE.17.h.g.c.c.b — DAT light budget: rebuild retail's
     // distance-sorted static / dynamic light lists from the player position
@@ -23923,6 +23985,7 @@ async function main() {
           { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
       }
     }
+    });
     framePhases.mark(PHASE.render);
     compileTrace?.frameEnd({
       at: performance.now(), workMs: performance.now() - workStart,

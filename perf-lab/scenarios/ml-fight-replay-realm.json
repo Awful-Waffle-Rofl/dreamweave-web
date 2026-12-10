@@ -1,0 +1,287 @@
+{
+  "schema": 1,
+  "name": "ml-fight-replay-realm",
+  "teleport": "@teleloc 0x15B3002E [131.68 140.6 20.28] 0.8642 0 0 0.5031",
+  "realm": 138,
+  "prep": [
+    "@attackable off"
+  ],
+  "heading": 299.59,
+  "pitch": 0,
+  "cameraDistance": 9.36,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.8647,
+    "dayGroup": 14,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live",
+    "fixed": [
+      {
+        "wcid": 1002840,
+        "offsets": [
+          {
+            "eastM": 12.634,
+            "northM": 2.051
+          },
+          {
+            "eastM": -13.845,
+            "northM": -1.383
+          },
+          {
+            "eastM": 14.934,
+            "northM": 0.578
+          },
+          {
+            "eastM": -2.603,
+            "northM": -14.637
+          },
+          {
+            "eastM": -46.391,
+            "northM": 16.257
+          },
+          {
+            "eastM": -12.9,
+            "northM": -33.485
+          }
+        ]
+      },
+      {
+        "wcid": 1002842,
+        "offsets": [
+          {
+            "eastM": 0,
+            "northM": -10.89
+          },
+          {
+            "eastM": 5.202,
+            "northM": -0.153
+          },
+          {
+            "eastM": 0.745,
+            "northM": 12.159
+          },
+          {
+            "eastM": -7.511,
+            "northM": 0.688
+          },
+          {
+            "eastM": 11.629,
+            "northM": -3.289
+          },
+          {
+            "eastM": 0,
+            "northM": -41.38
+          },
+          {
+            "eastM": 24.142,
+            "northM": -0.733
+          }
+        ]
+      },
+      {
+        "wcid": 1002843,
+        "offsets": [
+          {
+            "eastM": 2.218,
+            "northM": 7.034
+          },
+          {
+            "eastM": -12.511,
+            "northM": 4.387
+          },
+          {
+            "eastM": -5.645,
+            "northM": -10.569
+          },
+          {
+            "eastM": 2.795,
+            "northM": 45.511
+          }
+        ]
+      },
+      {
+        "wcid": 1002845,
+        "offsets": [
+          {
+            "eastM": -11.292,
+            "northM": -2.561
+          }
+        ]
+      },
+      {
+        "wcid": 1002846,
+        "offsets": [
+          {
+            "eastM": 6.9,
+            "northM": 11.211
+          },
+          {
+            "eastM": -7.556,
+            "northM": 4.968
+          },
+          {
+            "eastM": 8.452,
+            "northM": -6.338
+          },
+          {
+            "eastM": -4.738,
+            "northM": -5.23
+          },
+          {
+            "eastM": 6.372,
+            "northM": 6.238
+          },
+          {
+            "eastM": -9.586,
+            "northM": 10.43
+          },
+          {
+            "eastM": 2.647,
+            "northM": -3.26
+          },
+          {
+            "eastM": -3.999,
+            "northM": 5.604
+          },
+          {
+            "eastM": -10.785,
+            "northM": -7.229
+          },
+          {
+            "eastM": -30.691,
+            "northM": 2.828
+          },
+          {
+            "eastM": -6.051,
+            "northM": -49.087
+          },
+          {
+            "eastM": 35.859,
+            "northM": -5.535
+          },
+          {
+            "eastM": -40.085,
+            "northM": 8.735
+          }
+        ]
+      },
+      {
+        "wcid": 1003650,
+        "offsets": [
+          {
+            "eastM": -2.42,
+            "northM": -7.861
+          },
+          {
+            "eastM": 9.98,
+            "northM": -10.683
+          },
+          {
+            "eastM": 4.571,
+            "northM": -6.295
+          },
+          {
+            "eastM": -9.403,
+            "northM": -3.543
+          },
+          {
+            "eastM": 4.83,
+            "northM": -14.11
+          },
+          {
+            "eastM": 48.621,
+            "northM": -20.472
+          },
+          {
+            "eastM": 16.919,
+            "northM": 36.984
+          },
+          {
+            "eastM": -20.528,
+            "northM": 10.165
+          }
+        ]
+      },
+      {
+        "wcid": 1003652,
+        "offsets": [
+          {
+            "eastM": 12.163,
+            "northM": 7.107
+          },
+          {
+            "eastM": -4.944,
+            "northM": 9.076
+          },
+          {
+            "eastM": -3.487,
+            "northM": -1.756
+          },
+          {
+            "eastM": 4.947,
+            "northM": -10.588
+          },
+          {
+            "eastM": -4.727,
+            "northM": 11.998
+          },
+          {
+            "eastM": 9.809,
+            "northM": 2.865
+          },
+          {
+            "eastM": -0.898,
+            "northM": 3.479
+          },
+          {
+            "eastM": -5.72,
+            "northM": -22.839
+          },
+          {
+            "eastM": 43.569,
+            "northM": -12.329
+          },
+          {
+            "eastM": 9.148,
+            "northM": 28.934
+          }
+        ]
+      }
+    ],
+    "expect": {
+      "radiusM": 60,
+      "byWcid": {
+        "1002840": 6,
+        "1002842": 7,
+        "1002843": 4,
+        "1002845": 1,
+        "1002846": 13,
+        "1003650": 8,
+        "1003652": 10
+      },
+      "tolerancePct": 10
+    }
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "gen-ml-fight-replay",
+    "at": "2026-12-08T00:00:00.000Z"
+  },
+  "notes": "REALM-BAKED twin of ml-fight-replay (realm 138, landblock 0x15B3): the same teleport, heading, camera, preset, tier, pins, prep, measure and population.expect as ml-fight-replay, but its 49 object(s) are world content of realm 138 in the LOCAL ace_world (landblock_instance_realm rows, guids 0x715B3C00-0x715B3C30), so the run spawns, ledgers and deletes nothing: setup is a teleport into the realm, and the restore is perf-crowd-restore --restore (@telerealm 0, @attackable on). Its sim scene is 138:0x15B3 (perf-scenario scene prints the flag), so it does not queue behind a job in another realm on the same landblock. Generated by tools/gen-realm-scenes.ts (do not edit by hand). Needs the realm rows in the local ace_world (tools/gen-realm-scenes.ts --apply) and one @reload-realms afterwards (perf-scenario goto realm-reload). The realm also holds realm 1's rows of the landblocks around the scene (not the stateful weenie types), which expect does not count where they share a wcid. LOCAL server only."
+}

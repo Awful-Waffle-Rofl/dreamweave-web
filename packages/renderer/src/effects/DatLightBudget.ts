@@ -48,7 +48,10 @@ import { ObjectLightCarrier, objectLightCarrierOf } from './ObjectLights.js';
  * nearest `maxDynamicLights` dynamic DAT lights to the player are enabled,
  * the rest stay disabled. The per-object 8-slot re-pick is not modelled (an
  * object reached by more than 8 pool lights is lit by all of them here; retail
- * dropped the ones farthest from the player). Lights under a hidden cell
+ * dropped the ones farthest from the player). Measured upper bound of any such cap (perf-lab row `lights.total8`, 2026-12-10, perf-lab/backlog.json
+ * `light-cap-8`): GPU -1.55 ms at the tent interior (62 of the 78 lights are zero-intensity fillers there), nothing at the Drift hub wall, CPU work neutral
+ * at both. Cell geometry is NOT capped in retail (`SetStaticLightingVertexColors` burns every pooled static light, re-burning only when the static count
+ * changes); the 8 applies to objects only. Lights under a hidden cell
  * group (PVS / portal visibility) are not pooled — retail's lists come from
  * `CEnvCell::visible_cell_table`.
  *
@@ -133,6 +136,20 @@ export function setSetupLightsEnabled(on: boolean): void { setupLightsOn = on; }
 export function setupLightsEnabled(): boolean { return setupLightsOn; }
 export function setupLightsActive(): number { return setupActiveLast; }
 
+/**
+ * Perf switch (the `lights.filler.skip.off` perf-lab row, module state read by update(), flipped through `__ac.gfxDebug.set('fillerSkip', on)` (dreamweave/gfx/lights/index.ts); the gfx uninstall puts it back on): with it on (the default) the zero-intensity
+ * filler lights carry `distance = 0`, and the retail light term rejects a light whose `distance <= 0` before it reads anything else (RetailLighting.ts
+ * `acPointLight` / `acPartLit`), so the per-vertex loop pays one uniform compare for each of the ~60 fillers instead of a full evaluation. The output is
+ * identical: the term already returned 0 for `d >= light.distance`, which is every `d` once the distance is 0, and a filler's colour is black anyway. The
+ * light COUNT is untouched (it is what keeps three.js on one program variant), and `distance` is a uniform value, so flipping it recompiles nothing.
+ * Off restores the pre-skip distance of 1 (the old code path: every filler evaluated in full).
+ */
+let fillerSkipOn = true;
+export function setFillerSkipEnabled(on: boolean): void { fillerSkipOn = on; }
+export function fillerSkipEnabled(): boolean { return fillerSkipOn; }
+/** The `distance` a filler / pad light carries right now (0 = skipped by the light term; 1 = the pre-skip value). */
+export function fillerLightDistance(): number { return fillerSkipOn ? 0 : 1; }
+
 /** Whether the era's pool ranks a light by its owner's origin: every client does (0054d1b0 / 0x43f7b0). */
 export function lightPoolRanksFromOwner(rule: LightPoolRule): boolean {
   return rule === 'eor' || rule === 'ac1999';
@@ -216,6 +233,8 @@ export interface DatLightBudgetCensus {
   staticActive: number;
   dynamicActive: number;
   fillers: number;
+  /** DAT lights enabled + fillers + external lights: the point-light count three.js compiles its programs for (under fixedLightCount). */
+  total: number;
   caps: LightCaps;
   deviceMaxLights: number;
 }
@@ -260,6 +279,14 @@ export class DatLightBudget {
   private _pooled = 0;
   /** Probe hook: when set, replaces the caps passed to update() (A/B captures). */
   capsOverride: LightCaps | null = null;
+  /**
+   * Perf-lab hook (the `lights.total8` ablation, a COST UPPER BOUND, never a shipping path): when set to N, the scene's enabled point-light
+   * total is forced to N. The enabled DAT lights are the nearest N minus the viewer light and the other external lights (dynamic first,
+   * as ever), and under fixedLightCount the pad is N instead of the caps' total, so three.js sees N point lights and every lit program's
+   * per-vertex loop runs N iterations. The retail per-object pick takes at most 8 (`minimize_object_lighting`), so 8 is the loop length a
+   * per-object cap could not go below.
+   */
+  totalOverride: number | null = null;
   /**
    * Rank each light by its owner's origin (the placed object / the carrier's object) instead of the
    * light's own position: both clients' insertion (end of retail `insert_light` @ 0054d1b0 /
@@ -333,6 +360,13 @@ export class DatLightBudget {
     return this._external;
   }
 
+  /** Visible filler lights the retail light term skips outright (distance 0): what the `lights.filler.skip.off` row's control reads. */
+  get fillerSkippedCount(): number {
+    let n = 0;
+    for (const f of this.fillers) if (f.visible && f.distance <= 0) n++;
+    return n;
+  }
+
   /** Number of live zero-intensity filler lights. */
   get fillerCount(): number {
     return this.fillers.reduce((n, f) => n + (f.visible ? 1 : 0), 0);
@@ -345,6 +379,7 @@ export class DatLightBudget {
       staticActive: this._staticActive,
       dynamicActive: this._dynamicActive,
       fillers: this.fillerCount,
+      total: this.totalLights,
       caps: { ...this.lastCaps },
       deviceMaxLights: this.deviceMaxLights,
     };
@@ -407,6 +442,7 @@ export class DatLightBudget {
     dynamics.sort(byDist2);
     // Dynamic lights take their slots first (minimize_object_lighting's order).
     let budget = this.deviceMaxLights;
+    if (this.totalOverride !== null) budget = Math.min(budget, Math.max(0, Math.floor(this.totalOverride) - this.countExternal()));
     const dynN = setupLightsOn ? Math.min(dynamics.length, Math.max(0, caps.maxDynamicLights), budget) : 0;
     budget -= dynN;
     const staN = setupLightsOn ? Math.min(statics.length, Math.max(0, caps.maxStaticLights), budget) : 0;
@@ -424,7 +460,9 @@ export class DatLightBudget {
         maxStaticLights: Math.max(caps.maxStaticLights, RETAIL_MAX_LIGHT_CAPS.maxStaticLights),
         maxDynamicLights: Math.max(caps.maxDynamicLights, RETAIL_MAX_LIGHT_CAPS.maxDynamicLights),
       };
-      const total = fixedPointLightTotal(sized, this.reservedExternalLights, this.deviceMaxLights);
+      const total = this.totalOverride !== null
+        ? Math.max(0, Math.floor(this.totalOverride))
+        : fixedPointLightTotal(sized, this.reservedExternalLights, this.deviceMaxLights);
       // Counted every update, not from the 2 s gather: an effect light that
       // appears between gathers (a portal burst, a projectile glow) would
       // otherwise push the total past the constant for up to REFRESH_MS and
@@ -437,13 +475,24 @@ export class DatLightBudget {
       // registers itself (main.ts), and gather() adds any other it meets,
       // so the count is the old walk's while the scene's only external
       // light is the viewer light (every other PointLight is a DAT light).
-      let external = 0;
-      for (const light of this.externals) if (visibleUnder(light, this.root)) external++;
-      this._external = external;
+      const external = this.countExternal();
       this.setFillers(Math.max(0, total - (dynN + staN) - external));
     } else {
       this.applyFillers(dynN + staN);
     }
+  }
+
+  /** The enabled non-budget point lights, counted the way three.js collects lights; also stored for `externalCount`. */
+  private countExternal(): number {
+    let external = 0;
+    for (const light of this.externals) if (visibleUnder(light, this.root)) external++;
+    this._external = external;
+    return external;
+  }
+
+  /** Point lights three.js is handed from this budget: the enabled DAT lights, the visible fillers and the external lights counted by the last update. */
+  get totalLights(): number {
+    return this.activeCount + this.fillerCount + this._external;
   }
 
   private gather(): void {
@@ -499,7 +548,7 @@ export class DatLightBudget {
 
   private setFillers(want: number): void {
     while (this.fillers.length < want) {
-      const f = new THREE.PointLight(0x000000, 0, 1, 1);
+      const f = new THREE.PointLight(0x000000, 0, fillerLightDistance(), 1);
       f.name = 'dat-light-filler';
       f.userData.datLight = true;
       f.userData.datLightFiller = true;
@@ -507,7 +556,12 @@ export class DatLightBudget {
       this.root.add(f);
       this.fillers.push(f);
     }
-    for (let i = 0; i < this.fillers.length; i++) this.fillers[i].visible = i < want;
+    const distance = fillerLightDistance();
+    for (let i = 0; i < this.fillers.length; i++) {
+      const f = this.fillers[i];
+      f.visible = i < want;
+      if (f.distance !== distance) f.distance = distance;
+    }
   }
 }
 

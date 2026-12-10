@@ -652,12 +652,12 @@ const GUARD = /(?<!function )(?:assertLocalCrowdTarget|guardCrowdSession|refuseN
 
 describe('wiring (source scans: the live tools cannot drift from the rules)', () => {
   /** Files that import crowd-spawn but never log in: crowd-spawn itself, and perf-scenario's lib, which only asks crowdPlanProblems for the schema check. */
-  const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts', 'gen-crowd-scenarios.ts']; // the generator imports worldToCell only and writes files
+  const NEVER_LOGS_IN = ['lib/crowd-spawn.ts', 'lib/perf-scenario.ts', 'gen-crowd-scenarios.ts', 'lib/realm-scenes.ts']; // the generator imports worldToCell only and writes files; realm-scenes is a pure plan (planSpawns, scenarioOrigin, worldToCell)
   /** Files that import crowd-spawn for its error classes only and log in through perf-ablate's openSession (which carries the guard), never by their own enterWorld. */
   const LOGS_IN_VIA_ABLATE = ['perf-pixel-twin.ts'];
   it('exactly the known tools import crowd-spawn, so a NEW one has to be looked at here', () => {
     const importers = toolFiles().filter((f) => IMPORTS_CROWD.test(f.text)).map((f) => f.rel).sort();
-    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-pixel-twin.ts', 'perf-scenario.ts', 'perf-world-reset.ts', 'probe-door-threshold.ts', 'probe-indoor-backdrop.ts', 'probe-indoor-hidden-objects.ts', 'probe-indoor-shots.ts']);
+    expect(importers).toEqual(['gen-crowd-scenarios.ts', 'lib/perf-ab-session.ts', 'lib/perf-scenario.ts', 'lib/realm-scenes.ts', 'perf-ablate.ts', 'perf-crowd-restore.ts', 'perf-drawcall-probe.ts', 'perf-pixel-twin.ts', 'perf-scenario.ts', 'perf-steps.ts', 'perf-world-reset.ts', 'probe-door-threshold.ts', 'probe-indoor-backdrop.ts', 'probe-indoor-hidden-objects.ts', 'probe-indoor-shots.ts']);
   });
   it('a tool that logs in through perf-ablate\'s session has no enterWorld of its own and opens the session only through perf-ablate\'s deps', () => {
     for (const rel of LOGS_IN_VIA_ABLATE) {

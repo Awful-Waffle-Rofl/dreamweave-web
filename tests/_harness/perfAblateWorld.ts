@@ -32,6 +32,7 @@ import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { installHiddenSubtreeMatrixSkip } from '../../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.ts';
 import { DOOR_CLOSE_AFTER_FRAMES } from '../../packages/renderer/src/dreamweave/world/doorwayDoors.ts';
+import { DatLightBudget, RETAIL_MAX_LIGHT_CAPS, fillerSkipEnabled, setFillerSkipEnabled } from '../../packages/renderer/src/effects/DatLightBudget.ts';
 import { FramePhaseTimer, PHASE } from '../../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { matrixWalkVisits } from '../../tools/lib/draw-census-lib.ts';
 import { mulberry32 } from '../../tools/lib/perf-stats.ts';
@@ -72,6 +73,8 @@ export interface WorldSpec {
   floodDry?: boolean;
   /** The page switches of the planes stage (`?doorwayplanes=`, ON by default in DreamWeave like the page, so a row that does not hold it off through Ablation.baseParams shows the leak; `?doorwayplanesdry=1` tags and hides nothing) and whether the stage has anything to hide at this spot (default true). */
   pagePlanes?: boolean; planesDry?: boolean; planesCulls?: boolean;
+  /** The page's ?farinterior= state (ON by default in DreamWeave like the page; the interiors.far row opens it with ?farinterior=0, `pageFlagsFor`) and whether the rule closes any doorway gate at this spot (default true). */
+  pageFarInterior?: boolean; farInteriorCloses?: boolean;
   /** The page's ?backdropclip= state: the DreamWeave default is on (the row opens it with ?backdropclip=0, `pageFlagsFor`); the row's apply refuses on a page that has it on. */
   pageBackdropClip?: boolean;
   /** perf/draw-merge: the page's ?overlayarray= and ?opaquesort= state (a perf-ablate row opens them with 0, `pageFlagsFor`). The fake's default is OFF (the shipped overlayarray default is ON, opaquesort OFF), so the terrain and program counts of every other test stay as they were. */
@@ -104,6 +107,12 @@ export interface WorldSpec {
    * Absent = no gfxDebug handle at all (a Classic page).
    */
   lights?: { weapons: number; setup: number };
+  /**
+   * The scene's DAT light pool (`__ac.datLightBudget`, effects/DatLightBudget.ts: the REAL class over a light group of its own, not under the scene). Default 70 static lights
+   * and 4 dynamic ones, fixedLightCount on like main.ts, the viewer light registered as the one external light. `loopMsPerLight` (default 0, so the older rows' numbers are
+   * unchanged) charges the render phase that many ms per point light the budget hands three.js, the per-vertex loop's cost model.
+   */
+  lightPool?: { statics?: number; dynamics?: number; loopMsPerLight?: number };
   /**
    * The fight-only work (rows remote.transition.off, chat.append.off, combat.overlay.off, particles.update.off). Absent = a world with the DEFAULT activity below and every cost 0, so
    * the older rows' numbers are unchanged; `idle: true` is the standing ml-fight-replay crowd (nothing moves, no line is appended, the overlay is off, no emitter is live).
@@ -251,6 +260,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let unreachedOverride: boolean | null = null;
   let offscreenUnreached = 0;
   const unreachedLive = (): boolean => unreachedOverride ?? true;
+  // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
+  let dungeonCellFloodOverride: boolean | null = null;
+  let dungeonCellFloodTotal = 0;
+  const dungeonCellFloodLive = (): boolean => dungeonCellFloodOverride ?? true;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
@@ -316,6 +329,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const opaqueSortLive = (): boolean => opaqueSortOverride ?? spec.pageOpaqueSort ?? false;
   const fakeProgramOf = (m: unknown): number => ((m as { id?: number } | null)?.id ?? 0) % 3;
   let planesOverride: boolean | null = null; let planesDryNow = false;
+  // The far-interior rule (acDebug.setFarInterior, main.ts): live, it closes 3 of the 8 doorway gates open by side and frustum (stats only: the fake draws no building cells).
+  let farInteriorOverride: boolean | null = null;
+  const farInteriorOn = (): boolean => farInteriorOverride ?? spec.pageFarInterior ?? true;
   const pagePlanes = spec.pagePlanes ?? true;
   const planesLive = (): boolean => (planesOverride ?? pagePlanes) && !(planesDryNow || spec.planesDry === true) && spec.planesCulls !== false;
   const furnitureCulledNow = (): number => (floodOn() ? 2 : 0) + (queryLive() ? 1 : 0) + (doorEngaged() ? 2 : 0) + (planesLive() ? 2 : 0);
@@ -546,17 +562,32 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   }
   const sceneManager = new FakeSceneManager();
 
+  setFillerSkipEnabled(true); // module state: every world starts on the shipped default
   const lightSw = { weaponLights: true, setupLights: true };
   const gfxDebug = spec.lights ? {
-    set: (name: string, on: boolean | number): boolean => { if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
+    set: (name: string, on: boolean | number): boolean => { if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; } if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
     info: () => ({
       lights: {
         live: 3 + (lightSw.weaponLights ? spec.lights!.weapons : 0), weapons: lightSw.weaponLights ? spec.lights!.weapons : 0, setup: lightSw.setupLights ? spec.lights!.setup : 0,
-        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights,
+        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
       },
     }),
   } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);
+  const lightRoot = new THREE.Group();
+  const datLightBudget = new DatLightBudget(lightRoot, { fixedLightCount: true });
+  {
+    const pool = spec.lightPool ?? {};
+    const mk = (i: number, dynamic: boolean): void => {
+      const l = new THREE.PointLight(0xffffff, 1, 10, 1);
+      l.position.set(i * 3, 0, 0); l.userData.datLight = true; if (dynamic) l.userData.datLightDynamic = true; l.visible = false; lightRoot.add(l);
+    };
+    for (let i = 0; i < (pool.statics ?? 70); i++) mk(i, false);
+    for (let i = 0; i < (pool.dynamics ?? 4); i++) mk(i, true);
+    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1); lightRoot.add(viewer);
+    datLightBudget.registerExternalLight(viewer);
+  }
+  const lightOrigin = new THREE.Vector3();
   const win: Record<string, any> = {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
@@ -567,6 +598,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const skipped = offscreenSkipped; offscreenSkipped = 0;
         const unreached = offscreenUnreached; offscreenUnreached = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
+      },
+      setDungeonCellFlood: (on?: boolean | null) => {
+        if (on !== undefined) dungeonCellFloodOverride = on === null ? null : !!on;
+        return { on: dungeonCellFloodLive(), override: dungeonCellFloodOverride, applied: 0, hiddenTotal: dungeonCellFloodTotal, shownTotal: 0, hiddenLast: 0, shownLast: 0, blackGuard: 0 };
       },
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) unreachedOverride = on === null ? null : !!on;
@@ -622,6 +657,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
       },
+      // main.ts acDebug.setFarInterior: no argument reports only; null follows the page switch; the stats are the surface-cell pass's.
+      setFarInterior: (on?: boolean | null) => {
+        if (on !== undefined) farInteriorOverride = on === null ? null : !!on;
+        const live = farInteriorOn() && spec.farInteriorCloses !== false;
+        return { on: farInteriorOn(), override: farInteriorOverride, gates: 8, closedGates: live ? 3 : 0, closedCells: live ? 7 : 0 };
+      },
       // main.ts acDebug.setBackdropSkips: no argument reports only; each key true / false forces, null follows the page switch (on).
       setBackdropSkips: (o?: { skipEmpty?: boolean | null; backPortals?: boolean | null }) => {
         if (o && o.skipEmpty !== undefined) skipEmptyOverride = o.skipEmpty === null ? null : !!o.skipEmpty;
@@ -646,7 +687,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       // main.ts __ac.cellVisibility (the probe handle) and __ac.dungeonCollision.findCellContaining, the pair the unreached ablation rows read: a fake dungeon whose flood reaches cell 0x133 only.
       cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
       dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
-      framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
+      framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
       terrainRenderer: {
@@ -698,6 +739,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (queryLive()) for (const m of queryHidden) m.visible = false;
     if (doorOn()) doorRuns++;   // one cull update per frame
     if (doorEngaged()) for (const m of doorHidden) m.visible = false;
+    datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
+    if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * (datLightBudget.totalLights - datLightBudget.fillerSkippedCount)); // the per-vertex light loop, in the render phase (a skipped filler is one compare: free here)
     sceneManager.render();
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
@@ -707,6 +750,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
+    if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
     if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
@@ -761,11 +805,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 }
 
 /** The page flags of the page a perf-ablate session opens for these base params (`?doorwayflood=0` -> pageFlood false, ...): what Ablation.baseParams asks for, as a fake-world spec. */
-export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort'> {
-  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean } = {};
+export function pageFlagsFor(params: ReadonlyArray<readonly [string, string]>): Pick<WorldSpec, 'pageFlood' | 'pageQuery' | 'pageDoorclose' | 'pagePlanes' | 'pageBackdropClip' | 'pageOverlayArray' | 'pageOpaqueSort' | 'pageFarInterior'> {
+  const out: { pageFlood?: boolean; pageQuery?: boolean; pageDoorclose?: boolean; pagePlanes?: boolean; pageBackdropClip?: boolean; pageOverlayArray?: boolean; pageOpaqueSort?: boolean; pageFarInterior?: boolean } = {};
   for (const [k, v] of params) {
     const on = !['0', 'false', 'off', 'no'].includes(v.toLowerCase());
-    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'overlayarray') out.pageOverlayArray = on; else if (k === 'opaquesort') out.pageOpaqueSort = on;
+    if (k === 'doorwayflood') out.pageFlood = on; else if (k === 'doorwayquery') out.pageQuery = on; else if (k === 'doorclose') out.pageDoorclose = on; else if (k === 'doorwayplanes') out.pagePlanes = on; else if (k === 'backdropclip') out.pageBackdropClip = on; else if (k === 'overlayarray') out.pageOverlayArray = on; else if (k === 'opaquesort') out.pageOpaqueSort = on; else if (k === 'farinterior') out.pageFarInterior = on;
   }
   return out;
 }

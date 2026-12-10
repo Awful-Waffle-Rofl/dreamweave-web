@@ -737,7 +737,7 @@ describe('the untrusted-heading retry', () => {
     const held: PinReport = { held: true, checks: [], state: {} as never };
     const scn = { name: 'fake-view', population: {} } as PerfScenario;
     const deps = { runLive: async () => 0, closeOwnPages: async () => undefined, settle: async () => ({ ok: true, settled: true, reads: 1, reasons: [], fingerprint: null }), openSession: async () => ({ page: world.page, close: async () => undefined }), loadScenario: () => scn, goto: async () => ({ arrived: true, report: held }), readPins: async () => held, now: () => new Date(0), log: () => undefined } as unknown as PerfAblateDeps;
-    const base: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'm', runsDir: tmp(), json: false, settlePopulation: false, attended: false };
+    const base: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'm', runsDir: tmp(), json: false, settlePopulation: false, refusalDrop: true, attended: false };
     const prepared: PreparedScenario = { rendererAtLogin: { gpu: 'GPU', canvas: { width: 1, height: 1 }, dpr: 1, pixelRatio: 1, software: false }, report: held };
     await ablateOnSession({ ...base, stepSession: marker }, deps, scn, NOT_MEASURED, { page: world.page, close: async () => undefined }, prepared);
     expect((JSON.parse(readFileSync(join(base.runsDir, 'm', 'ablate.json'), 'utf8')) as { stepSession?: unknown }).stepSession).toEqual(marker);
@@ -762,7 +762,7 @@ describe('ablateOnSession: the prep handover', () => {
       readPins: async () => held, now: () => new Date(0), log: (m: string) => logs.push(m),
     } as unknown as PerfAblateDeps;
     const dir = tmp();
-    const opts: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, attended: false };
+    const opts: AblateOptions = { scenario: 'fake-view', ablate: ['objects.anim'], slices: 6, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, refusalDrop: true, attended: false };
     return { world, deps, opts, logs, dir };
   }
 
@@ -896,6 +896,19 @@ describe('the budget guard (F4)', () => {
     expect(s.steps.map((x) => x.status)).toEqual(['ok', 'ok', 'skipped']);
   });
 
+  it('a failed step\'s time is kept out of the estimate for a step with no estS', async () => {
+    const clock = { t: 0 };
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub, code: 3 }, 's1'), fakeParsed(log, { scenario: hub }, 's2')];
+    const original = b[0]!.parsed.run;
+    // step 1 fails after 500 s; if that counted, step 2 (no estS) would be assumed to need 500 s and not fit before 700 - 30 s
+    b[0]!.parsed.run = async (ctx) => { clock.t += 500_000; return original(ctx); };
+    const steps = b.map((x) => x.spec);
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'fe', outRoot: tmp(), attended: false, deadlineMs: 700_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
+    expect(s.steps.map((x) => x.status)).toEqual(['failed', 'ok']);
+  });
+
   it('the step in flight is on disk as `running` before it runs, so a killed run names where it died', async () => {
     const out = tmp();
     const log: string[] = [];
@@ -921,11 +934,26 @@ describe('the wrapper\'s crowd list against the step list (F5)', () => {
     expect(code).toBe(7);
   });
 
-  it('a list that uses a scenario the wrapper does not name is refused; a superset, no wrapper, and a repeated scenario are fine', () => {
-    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'a' }, ['a', 'b', 'b'])).toEqual(['b']);
-    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, ['a'])).toEqual(['a']);
-    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'a,b,c' }, ['a', 'b'])).toEqual([]);
-    expect(restoreCoverageGap({}, ['a', 'b'])).toEqual([]);
+  const st = (scenario: PerfScenario, spawns = true) => ({ scenario, spawns });
+
+  it('a list that uses a crowd scenario the wrapper does not name is refused; a superset, no wrapper, a repeated scenario and a step that spawns nothing are fine', () => {
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'crowd-a' }, [st(crowdA), st(withCrowd(tent, 'crowd-b')), st(withCrowd(tent, 'crowd-b'))])).toEqual(['crowd-b']);
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, [st(crowdA)])).toEqual(['crowd-a']);
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: 'crowd-a,tent-a1a4-h96,other' }, [st(crowdA), st(tent)])).toEqual([]);
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: ' crowd-a , ' }, [st(crowdA)])).toEqual([]);
+    expect(restoreCoverageGap({}, [st(crowdA)])).toEqual([]);
+    // an indoor-shots step on a crowd scenario spawns nothing, so there is no crowd for the restore to sweep
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, [st(crowdA, false)])).toEqual([]);
+  });
+
+  it('a wrapper with no --crowd still runs a list that uses no crowd scenario (realm, indoor and plain scenarios are not crowds)', () => {
+    expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, [st(hub, false), st(tent), st(realm11), st(dungeon), st(hub)])).toEqual([]);
+    // the shipped step files: both are crowd-free
+    for (const f of ['hub-chain.json', 'two-scenes.json']) {
+      const steps = parseStepFile(readFileSync(join(__dirname, '..', 'perf-lab', 'steps', f), 'utf8'), f);
+      const parsed = parseAll(steps, stepLabels(steps), stepTools({ deps: {} as never, env: {} }), { runDir: '/out/run', attended: false });
+      expect(restoreCoverageGap({ [RESTORE_CROWDS_ENV]: '' }, parsed)).toEqual([]);
+    }
   });
 });
 
