@@ -268,7 +268,9 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
      --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
      10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU (`tools/gfx-ab.ts:258`); exit 3 means an
-     expect row failed. `tools/perf-ablate.ts` reads the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL
+     expect row failed. gfx-ab refuses to start (exit 2, before any browser or account) without `--attach` or `AC_ATTACH`,
+     because a self-launched headless Chromium usually renders in software and, without `AC_BROWSER_PROFILE_DIR`, uses a temporary
+     profile; `--own-browser` overrides that on purpose. `tools/perf-ablate.ts` reads the renderer itself (`tools/lib/perf-renderer.ts`: UNMASKED_RENDERER_WEBGL
      through the page's renderer, with the canvas size and DPR), logs `[perf-ablate] renderer ANGLE (...) (hardware), canvas WxH,
      dpr N` right after login, records it as `renderer` in `ablate.json` and prints it in the summary; a software rasteriser
      (SwiftShader, llvmpipe, Microsoft Basic Render Driver) is refused with exit 3 before the teleport.

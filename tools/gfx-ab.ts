@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, pinSceneTier, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, CAPTURE_ONE_JS, HIDE_SKY_EMITTERS_JS, assertDayGroupPin, DEBUG_DEFAULTS, END_OF_RUN_JS, MIRROR_INFO_JS, SKY_INFO_JS, WARM_PENDING_JS, warmCaptureTask, pinSceneTier, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, requireAttachEndpoint, captureFileStem, captureOrder, captureTasks, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   newSceneReport, rowsForScene, runScenes, variantJs, variantSpec, warmOrder, warmVariantJs,
   type CaptureMirrorState, type CaptureSkyState, type CostSample, type DayGroupPin, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneDef, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
@@ -223,6 +223,7 @@ async function freezeWorld(page: Page, sc: SceneDef): Promise<DayGroupPin> {
 async function main(): Promise<number> {
   const opts: Options = parseArgs(process.argv.slice(2));
   if (opts.help) { console.log(USAGE); return 0; }
+  requireAttachEndpoint(opts, sessionArgs().attach); // before any browser launch or account claim
   const scenes = runScenes(opts.expect).filter((s) => opts.scenes.includes(s.name));
   const plan = planFor(opts.expect, opts.presets);
   const criteria = { maxDiff: opts.identicalMaxDiff, pctWithin: opts.identicalPct };
