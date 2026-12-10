@@ -80,6 +80,48 @@ What differs on a queue run, so a number is read correctly:
 - The tool's own preflight is replaced by the queue's quiet gate for the checks only the main PC's Windows session can make (console session, `tasklist.exe`, `Get-NetTCPConnection`): on another PC they cannot run, and the run logs `UNAVAILABLE on this host` for each instead of failing. A reading that does run (idle input, bridge sessions on the JOB's own bridge, `ss` ports, acclient.exe when it can be listed) still skips the run.
 - The character comes from the account the queue gave the job, and the tool creates one named from the account when it has none. Crowd scenarios (`population.spawn`) still refuse unless the page's bridge is loopback, as everywhere.
 
+## Realm-baked scenarios (`<name>-realm`)
+
+A scenario that spawns server objects every run (`population.spawn`) pays about 10 s per object to create them, a cleanup afterwards, and a queue lock shared with everything else on its landblock. Each of the twelve below has a TWIN whose objects are world content of a realm of its own in the LOCAL ace_world (`landblock_instance_realm` rows). Entering the scene is a teleport into the realm, restoring it is `@telerealm 0`, and the queue's scene key is `<realm>:0x<LLLL>`, so jobs on the same landblock in different realms run at the same time. The spawn scenarios stay as they are (the live spawn path and its tests still use them); the twins are the ones to queue.
+
+| twin | source | realm | scene | objects | copies |
+| --- | --- | --- | --- | --- | --- |
+| `crowd-npcs-realm` | `crowd-npcs` | 130 | `130:0xA9B3` | 42 | base rows of A9B2, A9B3 |
+| `autoplay-fight-realm` | `autoplay-fight` | 131 | `131:0xA9B3` | 16 | base rows of A9B3 |
+| `crowd-exc-n20-realm`, `crowd-exc-n40-realm` | `crowd-exc-n20/n40` | 132, 133 | `132:0x02E7`, `133:0x02E7` | 20, 40 | realm 1 rows of 02E7 |
+| `crowd-ml-n20-day-realm`, `-n20-night-`, `-n40-day-`, `-n40-night-` | `crowd-ml-n20/n40-day/night` | 134-137 | `13x:0x1FB5` | 20, 20, 40, 40 | realm 1 rows, 3x3 around 1FB5 |
+| `ml-fight-replay-realm`, `-combat-`, `-x2-`, `-x2-combat-` | `ml-fight-replay*` | 138-141 | `13x:0x15B3`, `14x:0x15B3` | 49, 49, 98, 98 | realm 1 rows, 3x3 around 15B3 |
+
+`npx tsx tools/gen-realm-scenes.ts --table` prints the same list from the generator (the table is `REALM_SCENES` in `tools/lib/realm-scenes.ts`). A twin is its source with: a `realm`, `population.fixed` (the spots, as the density scenarios) in place of `population.spawn`, no `crowdId` (nothing is ledgered), and notes; teleport, camera, pins, prep, measure and `expect` are copied. `perf-scenario scene <twin>` prints its flag, for example `--scene 134:0x1FB5`.
+
+**Ids.** Realms 130-199 are the perf lab's scenario realms: local ace_world only, never in `Content/`, and the generator deletes and rebuilds exactly the ids in its table and no other (it refuses an id outside the range, and a realm in the range that is not one of its own). The density realms 100-115 and the particle sweep 120-128 sit below. Object guids are the perf block `0xC00-0xDFF` of the static band of the landblock each object stands on (`0x7LLLLC00`-`0x7LLLLDFF`), one guid per object and none shared between realms; the apply checks them against the live database and, with `PERF_ACE_CONTENT_DIR=<an ACE Content directory>`, against ACE's `wcid-registry.d` and its `.sql` files.
+
+**Stateful objects.** A realm also copies its landblocks' content (realm 1 rows for a realm-1 scene, base rows for a retail one) with the SAME guids as the source, and a static object has one shard row per guid across every realm. So the copy leaves out the weenie types that can hold state (Chest, Container, House, SlumLord, Hook, Storage: 4 chests in the crowd-npcs landblocks are not copied), and the apply refuses when any copied guid already has a shard biota row. Doors, vendors, statues, generators and creatures are copied: nothing a run in another realm does to them is saved.
+
+```
+# 1. Write the scenario files (committed) and apply the rows to the LOCAL ace_world (checks first; --dry-run runs only the checks)
+npx tsx tools/gen-realm-scenes.ts --check                   # the committed twins match the generator
+PERF_ACE_CONTENT_DIR=<ACE>/Content npx tsx tools/gen-realm-scenes.ts --apply --dry-run
+PERF_ACE_CONTENT_DIR=<ACE>/Content npx tsx tools/gen-realm-scenes.ts --apply
+npx tsx tools/gen-realm-scenes.ts --sql [out.sql]           # the SQL as a file (default under ~/perf-lab/realm-scenes/, never under Content/)
+
+# 2. Once after an apply, as a queue job: the server reads the new realms (@reload-realms, no restart)
+timeout -k 30 1920 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene realm-reload) --source commit:$SHA --repo dreamweave-web \
+  --budget 15m --max-wait 15m --label realm-reload -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 900 --crowd realm-reload -- npx tsx tools/perf-scenario.ts goto realm-reload
+
+# 3. A twin runs like any other scenario (prep and spawn are gone, so there is nothing to wait for or clean up)
+SCN=crowd-ml-n40-day-realm
+timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web \
+  --budget 25m --max-wait 15m --label ablate-$SCN --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd $SCN -- \
+  npx tsx tools/perf-ablate.ts --scenario $SCN --ablate objects.anim,objects.hidden --slices 8 --runs-dir runs-out --label ablate-$SCN
+```
+
+`--apply` takes the connection settings from the local ACE server's own `Config.js` (`PERF_WORLD_DB_CONFIG`, else `$ACE_CONFIG_DIR/Config.js`, else the usual install path), refuses a host that is not loopback and a schema that is not `ace_world`, hands the password to the `mysql` client through a private option file (never a command line), and never prints it. It is idempotent: one transaction that deletes the table's realm ids and rebuilds them. A world database reimport drops the realm tables, so re-run `--apply` and the reload after one.
+
+What stays the same: a combat twin's pack still ends a fight scattered or dead, and a realm gets its creatures back only by being reloaded, so back-to-back combat runs still rotate through realms (the 420 s gap of the density combat rotation applies; a copy of a combat twin is one more table row). The restore home (`perf-with-restore --home`, default `town-noon`, retail landblock A9B3) is a brief visit at the end of every job that no scene flag declares: declaring it would queue every twin behind every other.
+
 ## Spawned crowds (population.spawn)
 
 A scenario can ask the session to create server objects (NPCs) around its position: `population.spawn` is a list of `{ wcid, count, ring: { radiusM, jitterM?, arcDeg? } }` or `{ wcid, offsets: [{ eastM, northM }] }`, with `population.mode` `live`. A ring puts `count` objects `radiusM` +- `jitterM` from the player, spread over `arcDeg` degrees (default 360) centred on the scenario `heading`; the spots are a pure function of the scenario (an index-and-hash jitter, no random draw, never closer than 2 m to each other). `population.expect.byWcid` counts the spawned objects too. The schema version stays 1 (the field is optional).

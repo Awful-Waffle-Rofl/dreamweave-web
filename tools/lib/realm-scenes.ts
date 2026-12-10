@@ -333,7 +333,8 @@ export function parseGuidRegistryRow(text: string, label: string): GuidRange[] {
     const start = Number(c[1]), end = Number(c[2]);
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
     // An envelope names its slot bands as 3-digit hex pairs ("0xF20-0xF9B") in its notes; one with no parsable band is held to its whole span (the safe reading).
-    const slots = /NOT a dense|envelope/i.test(line) ? [...line.matchAll(/0x([0-9A-Fa-f]{3})\s*-\s*0x([0-9A-Fa-f]{3})\b/g)].map((m): [number, number] => [parseInt(m[1]!, 16), parseInt(m[2]!, 16)]) : [];
+    const bands = /NOT a dense|envelope/i.test(line) ? [...line.matchAll(/0x([0-9A-Fa-f]{3})\s*-\s*0x([0-9A-Fa-f]{3})\b/g)].map((m): [number, number] => [parseInt(m[1]!, 16), parseInt(m[2]!, 16)]) : [];
+    const slots = bands.filter((b, i) => bands.findIndex((o) => o[0] === b[0] && o[1] === b[1]) === i); // the same band is usually named twice
     out.push({ start, end, label, ...(slots.length ? { slots } : {}) });
   }
   return out;

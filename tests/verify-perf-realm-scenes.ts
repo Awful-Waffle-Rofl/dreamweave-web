@@ -56,8 +56,9 @@ describe('the plan is deterministic', () => {
     expect([...bakedFiles().values()]).toEqual([...bakedFiles().values()]);
   });
   it('a row appended to the table changes no earlier realm: its guids, its spots and its SQL are the same', () => {
-    const extra: RealmSceneDef[] = [...REALM_SCENES, { source: 'crowd-ml-n40-day', realm: 150 }];
-    const a = planRealms(load), b = planRealms(load, extra);
+    const extra: RealmSceneDef[] = [...REALM_SCENES, { source: 'crowd-ml-n40-day-again', realm: 150 }];
+    const loadAgain = (n: string): PerfScenario => (n === 'crowd-ml-n40-day-again' ? { ...load('crowd-ml-n40-day'), name: n } : load(n));
+    const a = planRealms(load), b = planRealms(loadAgain, extra);
     for (let i = 0; i < a.length; i++) expect(JSON.stringify(b[i])).toBe(JSON.stringify(a[i]));
     // ... and the new row's guids continue after every earlier guid of its landblock instead of reusing one
     expect(Math.min(...b[b.length - 1]!.guids)).toBeGreaterThan(Math.max(...a.filter((p) => p.spots[0]!.landblock === 0x1fb5).flatMap((p) => p.guids)));
@@ -100,7 +101,7 @@ describe('spots: where each object stands', () => {
     for (const n of ['crowd-npcs', 'autoplay-fight', 'crowd-ml-n40-night', 'ml-fight-replay-x2']) {
       for (const p of bakeSpots(load(n))) {
         expect(hasTerrain(p.landblock), n).toBe(true);
-        expect(p.z, n).toBeCloseTo(groundZAt(p.landblock, p.x, p.y) + 0.005, 3);
+        expect(Math.abs(p.z - (groundZAt(p.landblock, p.x, p.y) + 0.005)), n).toBeLessThanOrEqual(0.0006); // z is rounded to the millimetre
         expect(p.cell >>> 16, n).toBe(p.landblock);
         expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x).toBeLessThan(192); expect(p.y).toBeGreaterThanOrEqual(0); expect(p.y).toBeLessThan(192);
         const c = worldToCell((p.landblock >> 8) * 192 + p.x, (p.landblock & 0xff) * 192 + p.y);
@@ -113,7 +114,7 @@ describe('spots: where each object stands', () => {
     const lbs = [...new Set(spots.map((p) => p.landblock))].sort();
     expect(lbs).toEqual([0xa9b2, 0xa9b3]);
     const south = spots.find((p) => p.landblock === 0xa9b2)!;
-    expect(south.z).toBeCloseTo(groundZAt(0xa9b2, south.x, south.y) + 0.005, 3);
+    expect(Math.abs(south.z - (groundZAt(0xa9b2, south.x, south.y) + 0.005))).toBeLessThanOrEqual(0.0006);
     expect(south.z).not.toBeCloseTo(groundZAt(0xa9b3, south.x, south.y) + 0.005, 1);
   });
   it('the ground table reproduces the values its sources documented: 0xA9B3 at the crowd-npcs spot is 94 (the dat height the scenario records), 0x15B3 at the capture is 20.283, and 0x15B3 agrees with the older table everywhere on a grid', () => {
