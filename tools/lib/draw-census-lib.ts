@@ -317,7 +317,7 @@ export interface CensusResult {
   doorwayFlood?: 'on' | 'off';
   /** The terrain pools' frustum culling state the rows ran with (on by default since #315; `--no-terrain-cull` is off): the cull changes terrain draw counts (about 70 on heading 0), so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the default flip). */
   terrainCull?: 'on' | 'off';
-  /** The terrain overlay texture-array merge state the rows ran with (on by default since the draw-merge change; `--no-overlay-array` is off): the merge cuts the blendmerge / roadmerge draws, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off'. */
+  /** The terrain overlay texture-array merge state the rows ran with (off by default: the merge is not pixel-identical; `--overlay-array` turns it on, `--no-overlay-array` is the default): the merge cuts the blendmerge / roadmerge draws, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off'. */
   overlayArray?: 'on' | 'off';
   /** The doorway planes stage's state the rows ran with (on by default since PR #312; `--no-doorway-planes` is off): the stage hides walls, furniture and parts the rectangle stage kept, so a result is comparable only with one of the same state. Absent in a result recorded before the field existed, which compares as 'off' (those predate the stage). */
   doorwayPlanes?: 'on' | 'off';

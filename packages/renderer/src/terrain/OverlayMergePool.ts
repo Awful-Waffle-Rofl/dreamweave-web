@@ -9,6 +9,12 @@ import {
   type OverlayArraySource,
 } from './OverlayArrayMerge.js';
 
+/** The landblock grid cell of a landblock file id (0xXXYYFFFF), cut into square clusters of `size` landblocks. */
+function clusterCell(fileId: number, size: number): string {
+  if (size <= 0) return '';
+  return `${Math.floor((fileId >>> 24) / size)},${Math.floor(((fileId >>> 16) & 255) / size)}`;
+}
+
 /** Rot0 corner UVs in overlay-quad vertex order SW, SE, NW, NE. */
 /** SW, SE, NW, NE at ROT_0 = CLandBlockStruct::land_uvs (row 0 = north), i.e. cellAlphaUVs(0). */
 const UNROTATED_QUAD_UVS = [0, 1, 1, 1, 0, 0, 1, 0];
@@ -66,11 +72,21 @@ export interface PooledOverlayBucket extends OverlayQuadBucket {
 /** What the pool tells its owner about a group material it made (the terrain material hook, wired by TerrainRenderer). */
 export type GroupMaterialCreated = (material: THREE.Material, info: NonNullable<OverlayArraySource['hook']> | null) => void;
 
-/** One texture-array group: every array-eligible entry of one rank, texture class and material parameter set, drawn as one mesh. */
+/** One entry's landblocks that sit in one group (a cluster cell), in the entry's block order. */
+interface GroupPart { key: string; ids: number[] }
+
+/**
+ * One texture-array group: the array-eligible entries of one rank, texture class and material parameter set, drawn as one mesh per
+ * cluster cell (one mesh in all when clustering is off).
+ */
 interface Group {
   key: string;
+  /** The key without the cluster cell: groups of one base share a material and its arrays. */
+  base: string;
   rank: number;
   name: string;
+  /** The parts the geometry was built from, as a string: a change means the group's geometry is stale. */
+  sig: string;
   /** Entry keys, in the pool's insertion order. */
   entries: string[];
   material: THREE.Material;
@@ -84,6 +100,10 @@ interface PoolEntry {
   material: THREE.Material;
   /** The bucket's texture-array source (OverlayArrayMerge.ts), when it may draw in a group. */
   array?: OverlayArraySource;
+  /** With the merge on: whether the entry draws in a group (true) or, its texture arrays being full, as its own mesh (false). Undecided until placed. */
+  grouped?: boolean;
+  /** Cluster cells with a landblock added, replaced or removed since the groups were last built (grouped entries only). */
+  dirtyCells: Set<string>;
   /** Per-landblock quad data, keyed by landblock file ID. */
   blocks: Map<number, PooledOverlayBucket>;
   mesh: THREE.Mesh | null;
@@ -109,8 +129,10 @@ export class OverlayMergePool {
   /** The arrays or class signatures may have changed (a texture preference moved): regroup everything on the next flush. */
   private regroupAll = false;
   private unsubscribePrefs: (() => void) | null = null;
-  /** Each array-eligible entry's current group key, by entry key (a signature is read from live textures, so it is recomputed on regroup). */
+  /** Each array-eligible entry's base group key, by entry key (a signature is read from live textures, so it is recomputed on regroup). */
   private entryGroup = new Map<string, string>();
+  /** Landblocks per side of a group's cluster cell; 0 puts every landblock of a group in one mesh. */
+  private cluster = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -131,7 +153,39 @@ export class OverlayMergePool {
     this.unsubscribePrefs = on ? textureSamplerPrefs.onChanged(() => { this.regroupAll = true; this.flush(); }) : null;
   }
 
+  /**
+   * Cut each group into one mesh per square cluster of `size` x `size` landblocks (0: one mesh per group). A group spanning the
+   * whole loaded world is almost never outside the frustum, so three's culling could not prune it; a cluster mesh has the bounds of its
+   * own landblocks. More clusters, more draws; fewer triangles submitted. Takes effect at the next flush().
+   */
+  setGroupCluster(size: number): void {
+    const n = Math.max(0, Math.floor(size));
+    if (n === this.cluster) return;
+    this.cluster = n;
+    this.regroupAll = true;
+  }
+
   get arrayMergeOn(): boolean { return this.arrayMerge; }
+
+  get groupCluster(): number { return this.cluster; }
+
+  private readonly savedPolygonOffset = new WeakMap<THREE.Material, boolean>();
+
+  /**
+   * A/B diagnostic (tools/probe-draw-merge-shots.ts, PO_OFF=1): switch polygon offset off on every overlay material the pool draws
+   * with, group and per-bucket alike, or back to what each had. Used to test whether the merge's pixel differences come from
+   * overlapping translucent quads drawing in another order (the offset is what lets quads behind a ridge pass the depth test).
+   */
+  debugPolygonOffset(on: boolean): void {
+    const mats = new Set<THREE.Material>();
+    for (const e of this.entries.values()) mats.add(e.material);
+    for (const m of this.groupMaterials.values()) mats.add(m);
+    for (const m of mats) {
+      if (!this.savedPolygonOffset.has(m)) this.savedPolygonOffset.set(m, m.polygonOffset);
+      m.polygonOffset = on ? this.savedPolygonOffset.get(m)! : false;
+      m.needsUpdate = true;
+    }
+  }
 
   /** Group meshes currently in the scene, with their entry keys (tests / verification). */
   groupMembership(): Record<string, string[]> {
@@ -154,6 +208,7 @@ export class OverlayMergePool {
           name: bucket.name,
           material: bucket.material,
           array: bucket.array,
+          dirtyCells: new Set(),
           blocks: new Map(),
           mesh: null,
           dirty: true,
@@ -162,13 +217,17 @@ export class OverlayMergePool {
       }
       entry.blocks.set(fileId, bucket);
       entry.dirty = true;
+      if (entry.grouped !== false) entry.dirtyCells.add(clusterCell(fileId, this.cluster));
     }
   }
 
   /** Retire one landblock's contributions. Call flush() afterwards. */
   removeBlock(fileId: number): void {
     for (const entry of this.entries.values()) {
-      if (entry.blocks.delete(fileId)) entry.dirty = true;
+      if (entry.blocks.delete(fileId)) {
+        entry.dirty = true;
+        if (entry.grouped !== false) entry.dirtyCells.add(clusterCell(fileId, this.cluster));
+      }
     }
   }
 
@@ -177,6 +236,15 @@ export class OverlayMergePool {
    * (Stacking order lives in each mesh's renderOrder, not creation order.)
    */
   flush(): void {
+    if (this.regroupAll) {
+      // The merge was switched, a texture preference changed what the member textures hold (the arrays are byte copies), or the cluster size
+      // changed: every group and array goes, and the next pass builds them from the current state. This is also where switching the merge
+      // OFF frees the arrays, group materials and CPU copies.
+      this.regroupAll = false;
+      this.retireGroups(null);
+      this.releaseArrays();
+      for (const entry of this.entries.values()) { entry.grouped = undefined; entry.dirtyCells.clear(); }
+    }
     // Drop keys with no remaining blocks.
     for (const [key, entry] of this.entries) {
       if (entry.blocks.size > 0) continue;
@@ -188,9 +256,11 @@ export class OverlayMergePool {
       this.entryGroup.delete(key);
     }
 
+    if (this.arrayMerge) this.placeTextures();
+
     // Rebuild dirty geometries of the entries that draw as their own mesh.
     for (const entry of this.entries.values()) {
-      if (this.arrayMerge && entry.array) {
+      if (this.arrayMerge && entry.array && entry.grouped) {
         // A group draws this entry: it never has a mesh of its own (one left from before the switch is retired).
         if (entry.mesh) { this.scene.remove(entry.mesh); entry.mesh.geometry.dispose(); entry.mesh = null; }
         continue;
@@ -209,57 +279,78 @@ export class OverlayMergePool {
       if (this.frustumCull) this.onRebuilt?.(entry.mesh);
     }
 
-    this.flushGroups();
+    if (this.arrayMerge) this.flushGroups();
   }
 
-  /** The array-merge pass of flush(): regroup the eligible entries and rebuild the groups whose membership or data changed. */
+  /** Free the arrays and the group materials, and forget which group each entry was in (the next merge-on flush rebuilds them). */
+  private releaseArrays(): void {
+    for (const m of this.groupMaterials.values()) m.dispose();
+    this.groupMaterials.clear();
+    this.store.clear();
+    this.entryGroup.clear();
+  }
+
+  /**
+   * Give every eligible entry not yet placed its two array layers, all the new textures of one flush at once (so each class array is
+   * allocated once for the batch). An entry whose class array already holds the layer limit is not grouped: it draws as its own mesh.
+   */
+  private placeTextures(): void {
+    const fresh: THREE.DataTexture[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.array && entry.grouped === undefined) fresh.push(entry.array.map, entry.array.alpha);
+    }
+    if (fresh.length === 0) return;
+    this.store.reserve(fresh);
+    for (const entry of this.entries.values()) {
+      if (!entry.array || entry.grouped !== undefined) continue;
+      const m = this.store.tryPlace(entry.array.map);
+      const a = this.store.tryPlace(entry.array.alpha);
+      entry.grouped = m >= 0 && a >= 0;
+      if (!entry.grouped) entry.dirty = true;
+    }
+  }
+
+  /** The array-merge pass of flush(): regroup the grouped entries by cluster cell and rebuild the groups whose membership or data changed. */
   private flushGroups(): void {
-    if (!this.arrayMerge) {
-      // Switched off: the groups go, and every entry the first loop skipped while it was on was marked dirty by setArrayMerge, so it has its own mesh again.
-      if (this.groups.size > 0) this.retireGroups(null);
-      return;
-    }
-    if (this.regroupAll) {
-      // A texture preference changed what the member textures hold: the arrays are copies, so every one is rebuilt from the current state.
-      // Group materials hold the old arrays' uniform holders, so they go with them (the next flush makes new ones).
-      this.retireGroups(null);
-      for (const m of this.groupMaterials.values()) m.dispose();
-      this.groupMaterials.clear();
-      this.store.clear();
-      this.regroupAll = false;
-      this.entryGroup.clear();
-    }
-    // Which group each eligible entry belongs to (a key read from the live textures; cached until an entry is new or a regroup).
-    const members = new Map<string, string[]>();
+    const members = new Map<string, { base: string; first: PoolEntry; parts: GroupPart[] }>();
     const dirtyGroups = new Set<string>();
     for (const [key, entry] of this.entries) {
       const src = entry.array;
-      if (!src) continue;
-      let gk = this.entryGroup.get(key);
-      if (gk === undefined) {
-        gk = this.groupKeyOf(entry, src);
-        this.entryGroup.set(key, gk);
-        dirtyGroups.add(gk);
+      if (!src || !entry.grouped) continue;
+      let base = this.entryGroup.get(key);
+      if (base === undefined) { base = this.groupKeyOf(entry, src); this.entryGroup.set(key, base); }
+      const byCell = new Map<string, number[]>();
+      for (const id of entry.blocks.keys()) {
+        const cell = clusterCell(id, this.cluster);
+        let ids = byCell.get(cell);
+        if (!ids) { ids = []; byCell.set(cell, ids); }
+        ids.push(id);
       }
-      if (entry.dirty) { dirtyGroups.add(gk); entry.dirty = false; }
-      let list = members.get(gk);
-      if (!list) { list = []; members.set(gk, list); }
-      list.push(key);
+      for (const [cell, ids] of byCell) {
+        const gk = this.cluster > 0 ? `${base}@${cell}` : base;
+        let m = members.get(gk);
+        if (!m) { m = { base, first: entry, parts: [] }; members.set(gk, m); }
+        m.parts.push({ key, ids });
+      }
+      for (const cell of entry.dirtyCells) dirtyGroups.add(this.cluster > 0 ? `${base}@${cell}` : base);
+      entry.dirtyCells.clear();
+      entry.dirty = false;
     }
-    this.retireGroups(members);
-    for (const [gk, keys] of members) {
+    this.retireGroups(new Set(members.keys()));
+    for (const [gk, m] of members) {
+      const sig = m.parts.map((p) => `${p.key}:${p.ids.join(',')}`).join('|');
       let g = this.groups.get(gk);
       if (!g) {
-        const first = this.entries.get(keys[0])!;
-        g = { key: gk, rank: first.rank, name: first.name, entries: keys, material: this.materialFor(gk, first), mesh: null, dirty: true };
+        g = { key: gk, base: m.base, rank: m.first.rank, name: m.first.name, sig, entries: [], material: this.materialFor(m.base, m.first), mesh: null, dirty: true };
         this.groups.set(gk, g);
-      } else if (g.entries.length !== keys.length || g.entries.some((k, i) => k !== keys[i])) {
-        g.entries = keys;
+      } else if (g.sig !== sig) {
+        g.sig = sig;
         g.dirty = true;
       }
+      g.entries = m.parts.map((p) => p.key).filter((k, i, all) => all.indexOf(k) === i);
       if (dirtyGroups.has(gk)) g.dirty = true;
       if (!g.dirty) continue;
-      const geom = this.buildGroupGeometry(keys);
+      const geom = this.buildGroupGeometry(m.parts);
       refreshPoolBounds(geom, this.frustumCull);
       if (g.mesh) {
         g.mesh.geometry.dispose();
@@ -272,10 +363,10 @@ export class OverlayMergePool {
     }
   }
 
-  /** Remove the groups no entry maps to any more (`members` null: all of them). */
-  private retireGroups(members: Map<string, string[]> | null): void {
+  /** Remove the groups not in `keep` (null: all of them). */
+  private retireGroups(keep: Set<string> | null): void {
     for (const [gk, g] of this.groups) {
-      if (members?.has(gk)) continue;
+      if (keep?.has(gk)) continue;
       if (g.mesh) { this.scene.remove(g.mesh); g.mesh.geometry.dispose(); }
       this.groups.delete(gk);
     }
@@ -293,31 +384,31 @@ export class OverlayMergePool {
     ].join('#');
   }
 
-  /** The group's material (made once per key): the template's parameters over the class's arrays. */
-  private materialFor(gk: string, first: PoolEntry): THREE.Material {
-    let mat = this.groupMaterials.get(gk);
+  /** The group's material (made once per base key, shared by its cluster cells): the template's parameters over the class's arrays. */
+  private materialFor(base: string, first: PoolEntry): THREE.Material {
+    let mat = this.groupMaterials.get(base);
     if (mat) return mat;
     const src = first.array!;
     const map = this.store.place(src.map);
     const alpha = this.store.place(src.alpha);
     mat = createOverlayArrayMaterial(first.material, src.map, map.holder, alpha.holder);
     applyPortalPunchMask(mat);
-    this.groupMaterials.set(gk, mat);
+    this.groupMaterials.set(base, mat);
     // The registry sees the merged material as the overlays it stands for (land overlays; water overlays never merge).
     this.onGroupMaterial?.(mat, src.hook);
     return mat;
   }
 
   /** The concatenated geometry of a group's entries, with each vertex's (map layer, alpha layer) pair. */
-  private buildGroupGeometry(keys: string[]): THREE.BufferGeometry {
-    const entries = keys.map((k) => this.entries.get(k)!);
+  private buildGroupGeometry(parts: GroupPart[]): THREE.BufferGeometry {
     const blocks: PooledOverlayBucket[] = [];
     const layerOfBlock: Array<[number, number]> = [];
-    for (const e of entries) {
+    for (const part of parts) {
+      const e = this.entries.get(part.key)!;
       const src = e.array!;
       const m = this.store.place(src.map).layer;
       const a = this.store.place(src.alpha).layer;
-      for (const b of e.blocks.values()) { blocks.push(b); layerOfBlock.push([m, a]); }
+      for (const id of part.ids) { blocks.push(e.blocks.get(id)!); layerOfBlock.push([m, a]); }
     }
     const geom = OverlayMergePool.buildMergedGeometry(blocks);
     const verts = geom.getAttribute('position').count;
@@ -454,10 +545,7 @@ export class OverlayMergePool {
     }
     this.entries.clear();
     this.retireGroups(null);
-    this.entryGroup.clear();
-    for (const m of this.groupMaterials.values()) m.dispose();
-    this.groupMaterials.clear();
-    this.store.clear();
+    this.releaseArrays();
     this.regroupAll = false;
   }
 }

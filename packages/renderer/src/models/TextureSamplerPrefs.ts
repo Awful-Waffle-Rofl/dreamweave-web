@@ -801,6 +801,11 @@ export class TextureSamplerPrefs {
     this.hiResPending.clear();
     const retargeted = new Map<THREE.TextureSource<unknown>, THREE.TextureSource<unknown>>();
     for (const tex of pending) this.applyTo(tex, retargeted);
+    // A landed highres level re-images the textures: byte copies of them (the terrain overlay texture arrays, OverlayArrayMerge.ts) are
+    // stale until told. Only landscape-kind textures have such copies; today only 'environment' textures draw a highres level
+    // (usesHighResLevel), so this fires for a landscape texture only if that rule ever widens. Telling on environment arrivals would
+    // regroup every overlay array for nothing.
+    if (pending.some((tex) => this.registry.get(tex)?.kind !== 'environment')) this.notifyChanged();
     if (this.hiResPending.size === 0) {
       this.unsubscribeArrival?.();
       this.unsubscribeArrival = null;

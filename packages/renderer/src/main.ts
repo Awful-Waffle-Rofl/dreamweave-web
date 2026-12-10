@@ -186,6 +186,7 @@ import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamwe
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { applyOverlayArray, overlayArrayOn } from './dreamweave/perf/overlayArray.js';
+import { setOverlayArrayMaxLayers } from './terrain/OverlayArrayMerge.js';
 import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } from './dreamweave/perf/opaqueProgramSort.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
@@ -2788,6 +2789,11 @@ async function main() {
   // rebuilt pool meshes reach the warm-up (dreamweave/perf/terrainCull.ts). After the `let` above: the warm-up is built later, and the hook reads it per call.
   applyTerrainCull(terrainRenderer, () => rendererWarmup);
   // DreamWeave perf (draw-merge, candidate 2): the overlay pool folds its blend and road buckets into texture-array draws; OFF by default (not pixel-identical, see the file); `?overlayarray=1` turns it on where URL overrides are honoured (dreamweave/perf/overlayArray.ts).
+  {
+    // A class array never holds more layers than the context allows; a bucket that would overflow one draws as its own mesh.
+    const arrayGl = sceneManager.renderer?.getContext() as WebGL2RenderingContext | undefined;
+    if (arrayGl?.MAX_ARRAY_TEXTURE_LAYERS !== undefined) setOverlayArrayMaxLayers(arrayGl.getParameter(arrayGl.MAX_ARRAY_TEXTURE_LAYERS) as number);
+  }
   applyOverlayArray(terrainRenderer);
   let overlayArrayOverride: boolean | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
@@ -18316,6 +18322,13 @@ async function main() {
         }
         const pool = terrainRenderer.overlayMergePool;
         return { on: pool.arrayMergeOn, override: overlayArrayOverride, groups: Object.keys(pool.groupMembership()).length, ...pool.arrayStats() };
+      },
+      /** A/B diagnostic (the pixel probe's PO_OFF=1): the overlay pool's polygon offset off (`false`) or back to what each material had (`true`). */
+      setOverlayPolygonOffset: (on: boolean) => { terrainRenderer.setOverlayPolygonOffset(on); },
+      /** The overlay merge's landblock cluster size (an A/B handle: the probe). A number regroups at once; no argument reports. */
+      setOverlayArrayCluster: (size?: number) => {
+        if (size !== undefined) terrainRenderer.setOverlayArrayCluster(size);
+        return { cluster: terrainRenderer.overlayMergePool.groupCluster };
       },
       /**
        * DreamWeave perf (draw-merge, step 2, dreamweave/perf/opaqueProgramSort.ts): the opaque draw list sorted by program before material. OFF by default (`?opaquesort=1` turns it on);

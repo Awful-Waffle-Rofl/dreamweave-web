@@ -7,7 +7,7 @@ import { MIP_BIAS_UNIFORM, patchSamplerBias } from '../models/TextureSamplerPref
  *
  * The overlay pool (OverlayMergePool) draws one mesh per (layer, overlay terrain type, alpha map) key: about 70 transparent draws per
  * frame in a town, each with its own material and two texture binds. This module lets the pool fold every bucket whose material is a
- * plain Lambert map + alphaMap overlay of one render rank into ONE draw per texture class: the base textures of a class live in one
+ * plain Lambert map + alphaMap overlay of one render rank into ONE draw per texture class (and per cluster of landblocks, OverlayMergePool.setGroupCluster): the base textures of a class live in one
  * 2D array texture, the alpha maps in another, and every vertex carries its two layer indices (`acOvLayer`, a flat varying).
  *
  * Why the picture is the same:
@@ -15,8 +15,11 @@ import { MIP_BIAS_UNIFORM, patchSamplerBias } from '../models/TextureSamplerPref
  *    anisotropy, wrap, colour space, mip chain), so a layer samples exactly what the 2D texture sampled; a texture class is the set of
  *    textures that agree on all of it, so a layer never differs from its siblings in anything an array cannot vary;
  *  - the vertices, UVs, normals and triangle order are the buckets' own, concatenated (quads never share vertices);
- *  - buckets of one rank never overlap in 3D (each lies on its own terrain cell) and ranks keep their renderOrder, so the stacking
- *    the pool pins (blend layer 0 under 1 under roads) is unchanged;
+ *  - ranks keep their renderOrder, so the stacking the pool pins (blend layer 0 under 1 under roads) is unchanged. Buckets of one rank
+ *    never overlap in 3D (each lies on its own terrain cell), but their quads can overlap in depth-tested SCREEN space at far
+ *    silhouettes (polygon offset lets quads behind a ridge pass the depth test), and there the order the translucent quads blend in is
+ *    what differs: separate per-bucket meshes were sorted per frame by their bounding-sphere centres, a merged mesh draws its quads in
+ *    one fixed order. That is the one place the picture can change (see dreamweave/perf/overlayArray.ts for the measured size);
  *  - everything the retail material does (lighting, fog, the landscape detail pass, the Enhanced patches) still runs: the group
  *    material is a Lambert material wearing applyRetailLighting('landscape'), and only the two texture samples are redirected.
  *
@@ -85,45 +88,95 @@ export function textureClassSignature(tex: THREE.Texture): string {
   ].join('/');
 }
 
-/** One array of one class: the member textures stacked, as a THREE.DataArrayTexture the uniform holder points at. */
+/** Cumulative array build work in this process (diagnostics and the streaming measurement, tools/probe-overlay-array-streaming.ts). */
+export const overlayArrayWork = { rebuilds: 0, bytesCopied: 0, layerWrites: 0 };
+
+let maxArrayLayers = 256; // the WebGL2 minimum for MAX_ARRAY_TEXTURE_LAYERS, until the renderer reports the real limit
+/** The context's MAX_ARRAY_TEXTURE_LAYERS (main.ts reads it once at startup). A class array never grows past it; buckets that would overflow it draw as their own meshes. */
+export function setOverlayArrayMaxLayers(n: number): void { if (Number.isFinite(n) && n >= 1) maxArrayLayers = Math.floor(n); }
+export function overlayArrayMaxLayers(): number { return maxArrayLayers; }
+
+/**
+ * One array of one class: the member textures stacked, as a THREE.DataArrayTexture the uniform holder points at.
+ *
+ * The array is allocated with spare layers (`capacity`) so a new member is written into its layer in place and uploaded alone
+ * (`addLayerUpdate`, a texSubImage3D of that layer) instead of copying and re-uploading every layer; only outgrowing the capacity
+ * allocates a bigger array (1.5x). A layer update is used only once the array has been uploaded (`onUpdate`): three.js uploads ONLY the
+ * listed layers whenever the list is not empty, which on a never-uploaded array would leave the others blank.
+ */
 class ClassArray {
   readonly members: THREE.DataTexture[] = [];
   readonly holder: { value: THREE.DataArrayTexture };
   private readonly index = new Map<THREE.DataTexture, number>();
+  private readonly w: number;
+  private readonly h: number;
+  private readonly layerBytes: number;
+  private capacity: number;
+  private data!: Uint8Array;
+  private uploaded = false;
 
-  constructor(readonly signature: string, first: THREE.DataTexture, holder: { value: THREE.DataArrayTexture }) {
+  constructor(readonly signature: string, first: THREE.DataTexture, holder: { value: THREE.DataArrayTexture }, capacity: number) {
     this.holder = holder;
-    this.add(first);
+    this.w = (first.image as unknown as RgbaImageLike).width;
+    this.h = (first.image as unknown as RgbaImageLike).height;
+    this.layerBytes = this.w * this.h * 4;
+    this.capacity = Math.max(1, capacity);
+    this.members.push(first);
+    this.index.set(first, 0);
+    this.rebuild();
   }
 
-  private add(tex: THREE.DataTexture): number {
+  get size(): number { return this.members.length; }
+
+  has(tex: THREE.DataTexture): boolean { return this.index.has(tex); }
+
+  /** The member's layer, or -1 when it is not one. */
+  indexOf(tex: THREE.DataTexture): number { return this.index.get(tex) ?? -1; }
+
+  /** The capacity of a reallocation that must hold `n` layers: 1.5x the old one (so growth by one is amortized), never past the layer limit unless `n` itself is. */
+  private grownCapacity(n: number): number {
+    return Math.max(n, Math.min(maxArrayLayers, Math.ceil(this.capacity * 1.5)));
+  }
+
+  /** Make room for `n` layers now (one allocation for a whole batch of new members). */
+  reserve(n: number): void {
+    if (n > this.capacity) { this.capacity = this.grownCapacity(n); this.rebuild(); }
+  }
+
+  /** Append a member: written in place when the array has room, else the array is reallocated bigger. */
+  add(tex: THREE.DataTexture): number {
     const i = this.members.length;
     this.members.push(tex);
     this.index.set(tex, i);
+    if (this.members.length > this.capacity) {
+      this.capacity = this.grownCapacity(this.members.length);
+      this.rebuild();
+    } else {
+      this.writeLayer(i);
+    }
     return i;
   }
 
-  /** The member's layer, appending (and rebuilding the array) when it is new. */
-  layerOf(tex: THREE.DataTexture): number {
-    const known = this.index.get(tex);
-    if (known !== undefined) return known;
-    const i = this.add(tex);
-    this.rebuild();
-    return i;
+  private writeLayer(i: number): void {
+    const src = this.members[i].image.data as unknown as Uint8Array;
+    this.data.set(src.subarray(0, this.layerBytes), i * this.layerBytes);
+    overlayArrayWork.layerWrites++;
+    const arr = this.holder.value;
+    if (this.uploaded) arr.addLayerUpdate(i);
+    arr.needsUpdate = true;
   }
 
-  /** Stack the members' current images into a fresh array texture (the old one is released). */
+  /** Stack the members' current images into a fresh array texture of `capacity` layers (the old one is released). */
   rebuild(): void {
     const first = this.members[0];
-    const w = (first.image as unknown as RgbaImageLike).width;
-    const h = (first.image as unknown as RgbaImageLike).height;
-    const layerBytes = w * h * 4;
-    const data = new Uint8Array(layerBytes * this.members.length);
+    overlayArrayWork.rebuilds++;
+    overlayArrayWork.bytesCopied += this.layerBytes * this.members.length;
+    this.data = new Uint8Array(this.layerBytes * this.capacity);
     this.members.forEach((m, i) => {
       const src = m.image.data as unknown as Uint8Array;
-      data.set(src.subarray(0, layerBytes), i * layerBytes);
+      this.data.set(src.subarray(0, this.layerBytes), i * this.layerBytes);
     });
-    const arr = new THREE.DataArrayTexture(data, w, h, this.members.length);
+    const arr = new THREE.DataArrayTexture(this.data, this.w, this.h, this.capacity);
     arr.format = first.format;
     arr.type = first.type;
     arr.colorSpace = first.colorSpace;
@@ -136,6 +189,8 @@ class ClassArray {
     arr.premultiplyAlpha = first.premultiplyAlpha;
     arr.flipY = false;
     arr.unpackAlignment = first.unpackAlignment;
+    this.uploaded = false;
+    arr.onUpdate = () => { this.uploaded = true; };
     arr.needsUpdate = true;
     const old = this.holder.value as THREE.DataArrayTexture | undefined;
     this.holder.value = arr;
@@ -150,28 +205,62 @@ class ClassArray {
 /** All the arrays of one pool, by class signature. Texture arrays are an upload cost, so a class is built once and grows by layers. */
 export class OverlayArrayStore {
   private readonly arrays = new Map<string, ClassArray>();
+  /** Capacity a class not built yet was reserved for. */
+  private readonly hints = new Map<string, number>();
 
-  /** The array a texture belongs in (made on first use) and its layer there. */
-  place(tex: THREE.DataTexture): { holder: { value: THREE.DataArrayTexture }; layer: number; signature: string } {
-    const signature = textureClassSignature(tex);
-    let arr = this.arrays.get(signature);
-    if (!arr) {
-      arr = new ClassArray(signature, tex, { value: undefined as unknown as THREE.DataArrayTexture });
-      arr.rebuild();
-      this.arrays.set(signature, arr);
+  /**
+   * Size the arrays for a batch of textures about to be placed: each class array is allocated (or grown) once for every new member
+   * the batch holds, instead of once per member. Counts at most the layer limit.
+   */
+  reserve(textures: Iterable<THREE.DataTexture>): void {
+    const fresh = new Map<string, Set<THREE.DataTexture>>();
+    for (const t of textures) {
+      const sig = textureClassSignature(t);
+      if (this.arrays.get(sig)?.has(t)) continue;
+      let set = fresh.get(sig);
+      if (!set) { set = new Set(); fresh.set(sig, set); }
+      set.add(t);
     }
-    return { holder: arr.holder, layer: arr.layerOf(tex), signature };
+    for (const [sig, set] of fresh) {
+      const arr = this.arrays.get(sig);
+      if (arr) arr.reserve(Math.min(maxArrayLayers, arr.size + set.size));
+      else this.hints.set(sig, Math.min(maxArrayLayers, set.size));
+    }
+  }
+
+  /** A texture's layer in its class array (the array is made on first use), or -1 when the array already holds the layer limit. */
+  tryPlace(tex: THREE.DataTexture): number {
+    const signature = textureClassSignature(tex);
+    const arr = this.arrays.get(signature);
+    if (!arr) {
+      this.arrays.set(signature, new ClassArray(signature, tex, { value: undefined as unknown as THREE.DataArrayTexture }, this.hints.get(signature) ?? 1));
+      this.hints.delete(signature);
+      return 0;
+    }
+    const known = arr.indexOf(tex);
+    if (known >= 0) return known;
+    if (arr.size >= maxArrayLayers) return -1;
+    return arr.add(tex);
+  }
+
+  /** The array a texture belongs in (made on first use) and its layer there; throws past the layer limit (tryPlace is the checked form). */
+  place(tex: THREE.DataTexture): { holder: { value: THREE.DataArrayTexture }; layer: number; signature: string } {
+    const layer = this.tryPlace(tex);
+    if (layer < 0) throw new Error(`overlayArray: a class array is past MAX_ARRAY_TEXTURE_LAYERS (${maxArrayLayers})`);
+    const signature = textureClassSignature(tex);
+    return { holder: this.arrays.get(signature)!.holder, layer, signature };
   }
 
   get arrayCount(): number { return this.arrays.size; }
 
   /** Total layers over every array (tests / diagnostics). */
-  get layerCount(): number { let n = 0; for (const a of this.arrays.values()) n += a.members.length; return n; }
+  get layerCount(): number { let n = 0; for (const a of this.arrays.values()) n += a.size; return n; }
 
   /** Drop every array (a preference change moved textures between classes, or the pool is cleared). */
   clear(): void {
     for (const a of this.arrays.values()) a.dispose();
     this.arrays.clear();
+    this.hints.clear();
   }
 }
 

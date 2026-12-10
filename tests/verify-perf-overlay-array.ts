@@ -10,9 +10,11 @@ import * as THREE from 'three';
 import { OverlayMergePool, overlayRenderOrder, type PooledOverlayBucket } from '@ac/renderer/terrain/OverlayMergePool.js';
 import {
   OV_ALPHA_ARRAY_UNIFORM, OV_LAYER_ATTRIBUTE, OV_LAYER_VARYING, OV_MAP_ARRAY_UNIFORM, patchOverlayFragment, patchOverlayVertex,
-  textureClassSignature, type OverlayArraySource,
+  overlayArrayMaxLayers, overlayArrayWork, setOverlayArrayMaxLayers, textureClassSignature, type OverlayArraySource,
 } from '@ac/renderer/terrain/OverlayArrayMerge.js';
-import { overlayArrayOn, applyOverlayArray, OVERLAY_ARRAY_DREAMWEAVE_DEFAULT } from '@ac/renderer/dreamweave/perf/overlayArray.js';
+import {
+  overlayArrayOn, applyOverlayArray, overlayArrayCluster, OVERLAY_ARRAY_CLUSTER_DEFAULT, OVERLAY_ARRAY_DREAMWEAVE_DEFAULT,
+} from '@ac/renderer/dreamweave/perf/overlayArray.js';
 import { textureSamplerPrefs } from '@ac/renderer/models/TextureSamplerPrefs.js';
 import { applyRetailLighting } from '@ac/renderer/models/RetailLighting.js';
 import { setEdition, resetEdition } from '@ac/renderer/dreamweave/edition.js';
@@ -405,10 +407,22 @@ describe('the ?overlayarray= switch', () => {
 
   it('applyOverlayArray hands the resolved value to the renderer', () => {
     const calls: boolean[] = [];
-    const target = { setOverlayArrayMerge: (on: boolean) => { calls.push(on); } };
+    const clusters: number[] = [];
+    const target = { setOverlayArrayMerge: (on: boolean) => { calls.push(on); }, setOverlayArrayCluster: (n: number) => { clusters.push(n); } };
     expect(applyOverlayArray(target, '?overlayarray=1', true)).toBe(true);
+    expect(applyOverlayArray(target, '?overlayarray=1&overlayarraycluster=5', true)).toBe(true);
     expect(applyOverlayArray(target, '?overlayarray=1', false)).toBe(false);
-    expect(calls).toEqual([true, false]);
+    expect(calls).toEqual([true, true, false]);
+    expect(clusters).toEqual([OVERLAY_ARRAY_CLUSTER_DEFAULT, 5, OVERLAY_ARRAY_CLUSTER_DEFAULT]);
+  });
+
+  it('the cluster size comes from ?overlayarraycluster= only where URL overrides are honoured; garbage falls back to the default', () => {
+    expect(overlayArrayCluster('', true)).toBe(OVERLAY_ARRAY_CLUSTER_DEFAULT);
+    expect(overlayArrayCluster('?overlayarraycluster=0', true)).toBe(0);
+    expect(overlayArrayCluster('?overlayarraycluster=4', true)).toBe(4);
+    expect(overlayArrayCluster('?overlayarraycluster=4', false)).toBe(OVERLAY_ARRAY_CLUSTER_DEFAULT);
+    expect(overlayArrayCluster('?overlayarraycluster=-2', true)).toBe(OVERLAY_ARRAY_CLUSTER_DEFAULT);
+    expect(overlayArrayCluster('?overlayarraycluster=x', true)).toBe(OVERLAY_ARRAY_CLUSTER_DEFAULT);
   });
 });
 
@@ -441,5 +455,193 @@ describe('overlay texture-array merge: which buckets are eligible', () => {
     expect(overlayArraySource(lambert(null, tex(8, 1, { alpha: true })), null)).toBeUndefined();
     expect(overlayArraySource(lambert(tex(8, 2), null), null)).toBeUndefined();
     expect(overlayArraySource(new THREE.MeshBasicMaterial({ map: tex(8, 2), alphaMap: tex(8, 1) }), null)).toBeUndefined();
+  });
+});
+
+
+/** A landblock file id (0xXXYYFFFF) at grid cell (x, y). */
+const lbId = (x: number, y: number): number => (((x & 255) << 24) | ((y & 255) << 16) | 0xffff) >>> 0;
+
+describe('overlay texture-array merge: review round (F1, F2, F3, F4, F7)', () => {
+  it('F1: a landed highres level that re-images a LANDSCAPE texture reaches the arrays; an environment arrival does not regroup them', () => {
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    const alpha = tex(8, 1, { alpha: true }), mapA = tex(8, 2);
+    textureSamplerPrefs.register(mapA, 'landscape');
+    const env = new THREE.DataTexture(new Uint8Array(16), 2, 2, THREE.RGBAFormat);
+    textureSamplerPrefs.register(env, 'environment');
+    try {
+      pool.addBlock(1, new Map([['a', bucket({ rank: 0, map: mapA, alpha })]]));
+      pool.flush();
+      const mapArr = (): THREE.DataArrayTexture => uniformOf(pool.meshes[0].material as THREE.Material, OV_MAP_ARRAY_UNIFORM).value;
+      const guts = textureSamplerPrefs as unknown as { hiResPending: Set<THREE.Texture>; retryPendingHighRes(): void };
+      // The arrival re-images the member (what applyTo does when a highres level lands), then the retry runs.
+      const img = mapA.image as unknown as { data: Uint8Array; width: number };
+      const fresh = new Uint8Array(img.data.length).fill(77);
+      mapA.source = new THREE.TextureSource({ data: fresh, width: img.width, height: img.width });
+      const before = mapArr();
+      guts.hiResPending.add(mapA);
+      guts.retryPendingHighRes();
+      expect(mapArr()).not.toBe(before); // regrouped: a new array built from the member as it is NOW
+      const cur = mapA.image as unknown as { data: Uint8Array; width: number };
+      expect(Array.from((mapArr().image.data as Uint8Array).subarray(0, cur.width * cur.width * 4))).toEqual(Array.from(cur.data.subarray(0, cur.width * cur.width * 4)));
+      // An environment texture arriving is not an overlay copy: no regroup.
+      const settled = mapArr();
+      guts.hiResPending.add(env);
+      guts.retryPendingHighRes();
+      expect(mapArr()).toBe(settled);
+    } finally {
+      textureSamplerPrefs.unregister(mapA);
+      textureSamplerPrefs.unregister(env);
+    }
+  });
+
+  it('F2: switching the merge off frees the arrays, the group materials and the layer bookkeeping', () => {
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    pool.addBlock(1, new Map([['a', bucket({ rank: 0, map: tex(8, 2), alpha: tex(8, 1, { alpha: true }) })]]));
+    pool.flush();
+    const mat = pool.meshes[0].material as THREE.Material;
+    const arr = uniformOf(mat, OV_MAP_ARRAY_UNIFORM).value;
+    let materialDisposed = false, arrayDisposed = false;
+    mat.addEventListener('dispose', () => { materialDisposed = true; });
+    arr.addEventListener('dispose', () => { arrayDisposed = true; });
+    expect(pool.arrayStats().arrays).toBeGreaterThan(0);
+    pool.setArrayMerge(false);
+    pool.flush();
+    expect(pool.arrayStats()).toEqual({ arrays: 0, layers: 0 });
+    expect(materialDisposed).toBe(true);
+    expect(arrayDisposed).toBe(true);
+    expect(pool.meshes.length).toBe(1); // the bucket draws as its own mesh again
+    pool.setArrayMerge(true);
+    pool.flush();
+    expect(pool.meshes.length).toBe(1);
+    expect(pool.arrayStats().arrays).toBeGreaterThan(0);
+  });
+
+  it('F3: a batch of new textures allocates each class array ONCE, and a later texture is written into its spare layer and uploaded alone', () => {
+    const { renderer } = createStubRenderer(16, 16);
+    const scene = new THREE.Scene();
+    const pool = new OverlayMergePool(scene);
+    pool.setArrayMerge(true);
+    const alpha = tex(8, 1, { alpha: true });
+    const maps = Array.from({ length: 8 }, (_, i) => tex(8, 10 + i));
+    const w0 = { ...overlayArrayWork };
+    const first = new Map<string, PooledOverlayBucket>();
+    for (let i = 0; i < 5; i++) first.set(`k${i}`, bucket({ rank: 0, map: maps[i], alpha, x0: i * 24 }));
+    pool.addBlock(1, first);
+    pool.flush();
+    // One map array and one alpha array, each built once for the whole batch (not once per texture).
+    expect(overlayArrayWork.rebuilds - w0.rebuilds).toBe(2);
+    const mat = pool.meshes[0].material as THREE.Material;
+    const holder = uniformOf(mat, OV_MAP_ARRAY_UNIFORM);
+    expect(holder.value.image.depth).toBe(5);
+    renderer.initTexture(holder.value); // the upload the warm-up / first draw does: from here a new layer is a partial update
+    // The 6th texture outgrows the exact-fit array: a bigger one is allocated (1.5x), not uploaded yet.
+    const afterBatch = { ...overlayArrayWork };
+    pool.addBlock(2, new Map([['k5', bucket({ rank: 0, map: maps[5], alpha, x0: 200 })]]));
+    pool.flush();
+    expect(overlayArrayWork.rebuilds - afterBatch.rebuilds).toBe(1);
+    expect(holder.value.image.depth).toBe(8);
+    expect(holder.value.layerUpdates.size).toBe(0); // never uploaded: a layer update here would leave the other layers blank
+    renderer.initTexture(holder.value);
+    // The 7th texture has a spare layer: written in place, the same array object, one layer update, no rebuild.
+    const grown = holder.value;
+    const beforeLayer = { ...overlayArrayWork };
+    pool.addBlock(3, new Map([['k6', bucket({ rank: 0, map: maps[6], alpha, x0: 300 })]]));
+    pool.flush();
+    expect(overlayArrayWork.rebuilds - beforeLayer.rebuilds).toBe(0);
+    expect(overlayArrayWork.layerWrites - beforeLayer.layerWrites).toBe(1);
+    expect(holder.value).toBe(grown);
+    expect(Array.from(holder.value.layerUpdates)).toEqual([6]);
+    const bytes = 8 * 8 * 4;
+    for (let i = 0; i < 7; i++) {
+      expect(Array.from((holder.value.image.data as Uint8Array).subarray(i * bytes, (i + 1) * bytes))).toEqual(Array.from(maps[i].image.data as Uint8Array));
+    }
+    renderer.initTexture(holder.value);
+    expect(holder.value.layerUpdates.size).toBe(0); // cleared by the upload
+    renderer.dispose();
+  });
+
+  it('F3: landblock churn adds no layers and rebuilds no array once every texture is known', () => {
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setArrayMerge(true);
+    const alpha = tex(8, 1, { alpha: true });
+    const maps = [tex(8, 2), tex(8, 3), tex(8, 4)];
+    const blockOf = (x: number): Map<string, PooledOverlayBucket> => new Map(maps.map((m, i) => [`k${i}`, bucket({ rank: i % 2, map: m, alpha, x0: x * 24 })] as [string, PooledOverlayBucket]));
+    for (let x = 0; x < 5; x++) { pool.addBlock(lbId(x, 0), blockOf(x)); pool.flush(); }
+    const stats = pool.arrayStats();
+    const w = { ...overlayArrayWork };
+    for (let x = 5; x < 25; x++) { pool.removeBlock(lbId(x - 5, 0)); pool.addBlock(lbId(x, 0), blockOf(x)); pool.flush(); }
+    expect(pool.arrayStats()).toEqual(stats);
+    expect(overlayArrayWork.rebuilds).toBe(w.rebuilds);
+    expect(overlayArrayWork.layerWrites).toBe(w.layerWrites);
+  });
+
+  it('F4: with a cluster size each cluster cell is its own mesh with its own bounds, sharing one material; clusters off is one mesh', () => {
+    const alpha = tex(8, 1, { alpha: true }), map = tex(8, 2);
+    const make = (cluster: number): OverlayMergePool => {
+      const pool = new OverlayMergePool(new THREE.Scene());
+      pool.setFrustumCull(true, null);
+      pool.setGroupCluster(cluster);
+      pool.setArrayMerge(true);
+      for (const x of [0, 1, 2, 5]) pool.addBlock(lbId(x, 0), new Map([['k', bucket({ rank: 0, map, alpha, x0: x * 192 })]]));
+      pool.flush();
+      return pool;
+    };
+    expect(make(0).meshes.length).toBe(1);
+    expect(make(1).meshes.length).toBe(4);
+    const two = make(2); // cells x 0-1, x 2-3, x 4-5
+    expect(two.meshes.length).toBe(3);
+    expect(new Set(two.meshes.map((m) => m.material)).size).toBe(1);
+    // Each cluster mesh's bounds cover only its own landblocks.
+    const spans = two.meshes.map((m) => { const b = m.geometry.boundingBox!; return [b.min.x, b.max.x]; }).sort((a, b) => a[0] - b[0]);
+    expect(spans[0][1]).toBeLessThan(spans[1][0]);
+    expect(spans[1][1]).toBeLessThan(spans[2][0]);
+  });
+
+  it('F4: a landblock change rebuilds only its own cluster mesh, and the last block of a cell retires that mesh alone', () => {
+    const alpha = tex(8, 1, { alpha: true }), map = tex(8, 2);
+    const pool = new OverlayMergePool(new THREE.Scene());
+    pool.setGroupCluster(1);
+    pool.setArrayMerge(true);
+    pool.addBlock(lbId(0, 0), new Map([['k', bucket({ rank: 0, map, alpha, x0: 0 })]]));
+    pool.addBlock(lbId(3, 0), new Map([['k', bucket({ rank: 0, map, alpha, x0: 600 })]]));
+    pool.flush();
+    const geomAt = (): Map<number, THREE.BufferGeometry> => new Map(pool.meshes.map((m) => [m.geometry.boundingSphere ? Math.round(m.geometry.boundingSphere.center.x) : 0, m.geometry]));
+    const before = geomAt();
+    expect(before.size).toBe(2);
+    pool.addBlock(lbId(0, 0), new Map([['k', bucket({ rank: 0, map, alpha, x0: 0, quads: 2 })]])); // replace block (0,0)
+    pool.flush();
+    const after = geomAt();
+    const keys = [...before.keys()].sort((a, b) => a - b);
+    expect(after.get(keys[1])).toBe(before.get(keys[1])); // the far cluster kept its geometry object
+    expect([...after.values()].some((g) => g.getAttribute('position').count === 8)).toBe(true); // the replaced one has 2 quads now
+    pool.removeBlock(lbId(3, 0));
+    pool.flush();
+    expect(pool.meshes.length).toBe(1);
+  });
+
+  it('F7: a class array stops at the layer limit and the overflow bucket draws as its own mesh with its own material', () => {
+    const saved = overlayArrayMaxLayers();
+    setOverlayArrayMaxLayers(2);
+    try {
+      const pool = new OverlayMergePool(new THREE.Scene());
+      pool.setArrayMerge(true);
+      const alpha = tex(8, 1, { alpha: true });
+      const bs = [0, 1, 2].map((i) => bucket({ rank: 0, map: tex(8, 20 + i), alpha, x0: i * 24 }));
+      pool.addBlock(1, new Map(bs.map((b, i) => [`k${i}`, b] as [string, PooledOverlayBucket])));
+      pool.flush();
+      expect(pool.meshes.length).toBe(2); // k0 and k1 in the group, k2 on its own
+      const own = pool.meshes.find((m) => m.material === bs[2].material)!;
+      expect(own).toBeDefined();
+      expect(own.geometry.getAttribute(OV_LAYER_ATTRIBUTE)).toBeUndefined();
+      const grouped = pool.meshes.find((m) => m !== own)!;
+      expect(grouped.geometry.getAttribute(OV_LAYER_ATTRIBUTE)).toBeDefined();
+      expect(Object.values(pool.groupMembership()).flat().sort()).toEqual(['k0', 'k1']);
+      expect(uniformOf(grouped.material as THREE.Material, OV_MAP_ARRAY_UNIFORM).value.image.depth).toBe(2);
+    } finally {
+      setOverlayArrayMaxLayers(saved);
+    }
   });
 });

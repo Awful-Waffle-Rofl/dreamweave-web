@@ -7,7 +7,8 @@
  *   <scenario>-h<heading>-diff.png    only when a pixel differs: A darkened to 30%, differing pixels magenta
  *   summary.json                      per pose: differing pixels, max channel delta, the switch's draw counts A and B (renderBufferDirect calls of the category's meshes), and the page's total draws per side
  * Exit 0 when done (the verdict is the numbers and the pictures), 1 when a scenario could not be pinned or a pose differs while EXPECT_IDENTICAL=1.
- * Env: SWITCH (overlay | sort | scenery, default overlay), SCENARIOS, YAWS, OUT, EXPECT_IDENTICAL. Run under the live-stack lock by the caller.
+ * Env: SWITCH (overlay | sort | scenery, default overlay), SCENARIOS, YAWS, OUT, EXPECT_IDENTICAL, CLUSTER (overlay: landblocks per side of a group's cluster cell, default the page's), PO_OFF=1 (polygon offset off on the overlay
+ * materials in BOTH arms: the experiment that tells whether the overlay differences are draw order at silhouettes). Run under the live-stack lock by the caller.
  * The URL switches are not set: the probe flips each one itself through its runtime handle and restores what it found, so it works whatever the page opened with.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -40,6 +41,8 @@ const SWITCH = process.env.SWITCH ?? 'overlay';
 /** SWITCH may list several (`overlay,sort`): each pose is rendered once per switch, in one session. */
 const SWITCH_LIST = SWITCH.split(',').map((x) => x.trim()).filter(Boolean);
 const EXPECT_IDENTICAL = process.env.EXPECT_IDENTICAL === '1';
+const CLUSTER = process.env.CLUSTER === undefined ? null : Number(process.env.CLUSTER);
+const PO_OFF = process.env.PO_OFF === '1';
 
 const SCENARIOS = (process.env.SCENARIOS ?? 'town-noon town-40fps a9b4-census holtburg-town-view holtburg-away tent-a1a4').split(/\s+/).filter(Boolean);
 const YAWS = Number(process.env.YAWS ?? 8);
@@ -68,25 +71,27 @@ export function shotTask(swName = SWITCH): string {
   const sw = SW;
   const countPool = () => {
     const pool = sw.counted();
-    const r = sm.renderer; const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, all = 0, sw2 = 0, prev = -1;
-    r.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (scene !== null) { all++; if (pool && pool.has(object)) n++; const pr = r.properties.get(material); const id = pr && pr.currentProgram ? pr.currentProgram.id : 0; if (prev !== -1 && id !== prev) sw2++; prev = id; } return orig.call(this, camera, scene, geometry, material, object, group); };
+    const r = sm.renderer; const own = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'); const orig = r.renderBufferDirect; let n = 0, all = 0, sw2 = 0, prev = -1, tri = 0;
+    r.renderBufferDirect = function (camera, scene, geometry, material, object, group) { if (scene !== null) { all++; if (pool && pool.has(object)) { n++; tri += (geometry.index ? geometry.index.count : geometry.attributes.position.count) / 3; } const pr = r.properties.get(material); const id = pr && pr.currentProgram ? pr.currentProgram.id : 0; if (prev !== -1 && id !== prev) sw2++; prev = id; } return orig.call(this, camera, scene, geometry, material, object, group); };
     try { render(); render(); } finally { if (own) r.renderBufferDirect = orig; else delete r.renderBufferDirect; }
     // Two consecutive renders, averaged: the water mirror renders every 2nd frame, so one frame alone swings the totals by about 80 draws.
-    return { n: n / 2, all: all / 2, sw: sw2 / 2 };
+    return { n: n / 2, all: all / 2, sw: sw2 / 2, tri: tri / 2 };
   };
   const was0 = sw.was(); const was = was0.override, wasOn = was0.on;
   try {
     // The water mirror and the sky capture re-render only every few frames; a pose grabbed at another phase differs in the reflection alone, so both run at full rate for the probe (as probe-furniture-clip-shots does).
     const gd = window.__ac.gfxDebug; const gset = (on) => { for (const k of ['waterMirrorFullRate', 'waterSkyFullRate']) { try { if (gd && typeof gd.set === 'function') gd.set(k, on); } catch {} } };
     gset(true);
+    ${CLUSTER === null ? '' : `if (window.acDebug.setOverlayArrayCluster) window.acDebug.setOverlayArrayCluster(${CLUSTER});`}
+    ${PO_OFF ? 'window.acDebug.setOverlayPolygonOffset(false);' : ''}
     freeze();
     const SETTLE = ${process.env.SETTLE_MS ?? 2500};
     sw.set(false); await settle(SETTLE); const A = grab(); const cA = countPool();
     sw.set(true); await settle(SETTLE); const B = grab(); const cB = countPool();
     // Determinism control: render the OFF side again. A nonzero A vs A2 count is renderer noise (not the switch).
     sw.set(false); await settle(SETTLE); const A2 = grab(); let noise = 0; for (let i = 0; i < A.length; i += 4) if (A[i] !== A2[i] || A[i + 1] !== A2[i + 1] || A[i + 2] !== A2[i + 2]) noise++;
-    return { w, h, wasOn, poolMeshes: 0, drawsA: cA.n, drawsB: cB.n, allA: cA.all, allB: cB.all, swA: cA.sw, swB: cB.sw, noise, a: b64(A), b: b64(B) };
-  } finally { thaw(); sw.set(was); try { const gd2 = window.__ac.gfxDebug; if (gd2 && typeof gd2.set === 'function') { gd2.set('waterMirrorFullRate', false); gd2.set('waterSkyFullRate', false); } } catch {} }
+    return { w, h, wasOn, poolMeshes: 0, drawsA: cA.n, drawsB: cB.n, allA: cA.all, allB: cB.all, swA: cA.sw, swB: cB.sw, noise, triA: cA.tri, triB: cB.tri, a: b64(A), b: b64(B) };
+  } finally { thaw(); sw.set(was); ${PO_OFF ? 'try { window.acDebug.setOverlayPolygonOffset(true); } catch {}' : ''} try { const gd2 = window.__ac.gfxDebug; if (gd2 && typeof gd2.set === 'function') { gd2.set('waterMirrorFullRate', false); gd2.set('waterSkyFullRate', false); } } catch {} }
 })()`;
 }
 
@@ -109,7 +114,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         await page.evaluate(`window.acDebug.setPlayerYaw(${JSON.stringify(yawForCompass(heading))})`);
         await page.waitForTimeout(YAW_WAIT_MS);
         for (const swName of SWITCH_LIST) {
-        const r = await page.evaluate(shotTask(swName)) as { w: number; h: number; wasOn: boolean; poolMeshes: number; drawsA: number; drawsB: number; allA: number; allB: number; swA: number; swB: number; noise: number; a: string; b: string };
+        const r = await page.evaluate(shotTask(swName)) as { w: number; h: number; wasOn: boolean; poolMeshes: number; drawsA: number; drawsB: number; allA: number; allB: number; swA: number; swB: number; noise: number; triA: number; triB: number; a: string; b: string };
         const A = new Uint8Array(Buffer.from(r.a, 'base64')), B = new Uint8Array(Buffer.from(r.b, 'base64'));
         const { w, h } = r;
         const ab = new PNG({ width: w * 2 + 12, height: h }), dm = new PNG({ width: w, height: h });
@@ -126,9 +131,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         const stem = `${swName}/${name}-h${String(heading).padStart(3, '0')}`;
         writeFileSync(join(OUT, `${stem}-AB.png`), PNG.sync.write(ab));
         if (diff > 0) writeFileSync(join(OUT, `${stem}-diff.png`), PNG.sync.write(dm));
-        const row = { switch: swName, scenario: name, heading, width: w, height: h, diffPixels: diff, maxChannelDelta: maxD, categoryDrawsOff: r.drawsA, categoryDrawsOn: r.drawsB, totalDrawsOff: r.allA, totalDrawsOn: r.allB, noiseDiffPixels: r.noise, programChangesOff: r.swA, programChangesOn: r.swB, pageFlagWasOn: r.wasOn };
+        const row = { switch: swName, scenario: name, heading, width: w, height: h, diffPixels: diff, maxChannelDelta: maxD, categoryDrawsOff: r.drawsA, categoryDrawsOn: r.drawsB, totalDrawsOff: r.allA, totalDrawsOn: r.allB, noiseDiffPixels: r.noise, programChangesOff: r.swA, programChangesOn: r.swB, categoryTrianglesOff: r.triA, categoryTrianglesOn: r.triB, pageFlagWasOn: r.wasOn };
         summary.push(row);
-        console.log(`[draw-merge-${swName}] ${stem}: diff ${diff} px (max ${maxD}/255), category draws off ${r.drawsA} on ${r.drawsB}, total draws off ${r.allA} on ${r.allB}, program changes off ${r.swA} on ${r.swB}, A-vs-A2 noise ${r.noise} px${r.wasOn ? ' (switch was on at start)' : ''}`);
+        console.log(`[draw-merge-${swName}] ${stem}: diff ${diff} px (max ${maxD}/255), category draws off ${r.drawsA} on ${r.drawsB}, total draws off ${r.allA} on ${r.allB}, program changes off ${r.swA} on ${r.swB}, category triangles off ${r.triA} on ${r.triB}, A-vs-A2 noise ${r.noise} px${r.wasOn ? ' (switch was on at start)' : ''}`);
         if (EXPECT_IDENTICAL && diff > 0) code = 1;
         }
       }

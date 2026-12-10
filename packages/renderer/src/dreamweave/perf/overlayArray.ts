@@ -30,14 +30,36 @@ export function overlayArrayOn(
   return perfSwitchOn(OVERLAY_ARRAY_URL_PARAM, { search, dreamWeave: isDreamWeave(), urlOverrides, dreamWeaveDefault: OVERLAY_ARRAY_DREAMWEAVE_DEFAULT });
 }
 
+/**
+ * Landblocks per side of the cluster cells the merged groups are cut into (0: one group over the whole loaded world). One group per
+ * rank and texture class spanning every loaded landblock is almost never outside the frustum, so terrainCull could not prune it; a
+ * cluster mesh has its own landblocks' bounds. Measured trade: tools/probe-overlay-array-streaming.ts and the PR description.
+ */
+export const OVERLAY_ARRAY_CLUSTER_DEFAULT = 3;
+
+/** `?overlayarraycluster=N`, honoured only where URL overrides are (the A/B tools use it). */
+export const OVERLAY_ARRAY_CLUSTER_PARAM = 'overlayarraycluster';
+
+export function overlayArrayCluster(
+  search: string = typeof location !== 'undefined' ? location.search : '',
+  urlOverrides: boolean = urlOverridesEnabled(),
+): number {
+  if (!urlOverrides) return OVERLAY_ARRAY_CLUSTER_DEFAULT;
+  const raw = new URLSearchParams(search).get(OVERLAY_ARRAY_CLUSTER_PARAM);
+  const n = raw === null ? NaN : Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : OVERLAY_ARRAY_CLUSTER_DEFAULT;
+}
+
 /** The renderer seam applyOverlayArray drives (TerrainRenderer). */
 export interface OverlayArrayTarget {
+  setOverlayArrayCluster(size: number): void;
   setOverlayArrayMerge(on: boolean): void;
 }
 
 /** main.ts's whole step: resolve the switch and hand it to the renderer. Returns whether the merge is on. */
 export function applyOverlayArray(terrain: OverlayArrayTarget, search?: string, urlOverrides?: boolean): boolean {
   const on = overlayArrayOn(search, urlOverrides);
+  terrain.setOverlayArrayCluster(overlayArrayCluster(search, urlOverrides));
   terrain.setOverlayArrayMerge(on);
   return on;
 }

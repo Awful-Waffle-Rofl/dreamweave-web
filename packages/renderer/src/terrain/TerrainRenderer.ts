@@ -1257,10 +1257,19 @@ export class TerrainRenderer {
     this.overlayPool.setFrustumCull(on, onRebuilt);
   }
 
+  /** A/B diagnostic: overlay materials' polygon offset off (`false`) or restored (`true`); see OverlayMergePool.debugPolygonOffset. */
+  setOverlayPolygonOffset(on: boolean): void { this.overlayPool.debugPolygonOffset(on); }
+
+  /** Cut the merged overlay groups into clusters of `size` x `size` landblocks (0: one group per rank and class); see OverlayMergePool.setGroupCluster. */
+  setOverlayArrayCluster(size: number): void {
+    this.overlayPool.setGroupCluster(size);
+    this.overlayPool.flush();
+  }
+
   /**
-   * Texture-array merge of the overlay buckets (OverlayArrayMerge.ts, dreamweave/perf/overlayArray.ts): one draw per rank and texture class
-   * instead of one per (layer, terrain type, alpha map). Applies at once (the pool regroups and rebuilds). The merged materials are reported to
-   * terrainMaterialHooks like the originals they stand for.
+   * Texture-array merge of the overlay buckets (OverlayArrayMerge.ts, dreamweave/perf/overlayArray.ts): one draw per rank, texture class and
+   * landblock cluster instead of one per (layer, terrain type, alpha map). Applies at once (the pool regroups and rebuilds). The merged
+   * materials are reported to terrainMaterialHooks like the originals they stand for.
    */
   setOverlayArrayMerge(on: boolean): void {
     this.overlayPool.setArrayMerge(on, (material, info) => { if (info) terrainMaterialHooks.created?.(material, info); });
