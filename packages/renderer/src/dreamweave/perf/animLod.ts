@@ -205,6 +205,18 @@ export function makeAnimLodExempt(selected: () => number, target: () => number):
 }
 
 /**
+ * The one call main.ts makes: installs the selected/target exemption on the object manager. `target` may be null (no target; the
+ * game's current-target guid is `number | null`), which reads as 0. Both getters are read live on every call.
+ */
+export function installAnimLodExempt(
+  som: { animLodExempt: ((guid: number) => boolean) | null },
+  selected: () => number,
+  target: () => number | null,
+): void {
+  som.animLodExempt = makeAnimLodExempt(selected, () => target() ?? 0);
+}
+
+/**
  * A node hung under a creature's (or a static's) skeleton that the animation does not pose: a wielded item's held copy, a particle
  * or spell-effect emitter, a light, a sprite. Other code moves these by writing their local transform, so the freeze leaves them
  * (and what hangs below them) on three's default walk.

@@ -11,13 +11,11 @@
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import * as THREE from 'three';
-import fs from 'node:fs';
-import { resolve } from 'node:path';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
-  animLodDisplaced, animLodMoving, newMoveAnchor, animLodStats, animLodThawDistance, freezePoseNodes, isAttachedNode, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
+  animLodDisplaced, animLodMoving, installAnimLodExempt, newMoveAnchor, animLodStats, animLodThawDistance, freezePoseNodes, isAttachedNode, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
 } from '../packages/renderer/src/dreamweave/perf/animLod.js';
 import { ownObjectWalk, setCreatureWalkOverride, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
@@ -954,11 +952,24 @@ describe('the selected / targeted exemption: what main.ts hands the object manag
     expect(r.obj.animLod?.frozen).toBe(false);
   });
 
-  it('main.ts installs exactly that: makeAnimLodExempt over the live selected object and current target', () => {
-    const src = fs.readFileSync(resolve(__dirname, '..', 'packages/renderer/src/main.ts'), 'utf8');
-    const lines = src.split('\n').filter((l) => l.includes('serverObjectManager.animLodExempt ='));
-    expect(lines.length).toBe(1);
-    expect(lines[0].trim()).toBe('serverObjectManager.animLodExempt = makeAnimLodExempt(() => selectedObjectId(), () => currentTargetGuid ?? 0);');
+  it('installAnimLodExempt (the call main.ts makes) wires the live selection and a nullable target onto the object manager', () => {
+    const r = rig(); r.st.d = 200;
+    let sel = 0; let tgt: number | null = null;
+    installAnimLodExempt(r.som, () => sel, () => tgt);
+    r.run(5);
+    expect(r.calls.length).toBe(0);
+    expect(r.obj.animLod?.frozen).toBe(true); // no selection, no target (null): held
+    sel = GUID; // the selection changes between frames: read live
+    r.run(3);
+    expect(r.calls.length).toBe(3);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    sel = 0; tgt = GUID; // a target instead
+    r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 + 30); // tail runs out only if still held by nothing: the target keeps it live
+    expect(r.obj.animLod?.frozen).toBe(false);
+    tgt = null;
+    r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 + 30);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    expect(r.som.animLodExempt?.(GUID)).toBe(false);
   });
 });
 
