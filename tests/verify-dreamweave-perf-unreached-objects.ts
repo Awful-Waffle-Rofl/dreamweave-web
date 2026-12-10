@@ -211,6 +211,17 @@ describe('the camera cell and the object cell the page hands the flood', () => {
     expect(r.at(cam)).toBe(0x00070134);
   });
 
+  it('keeps the hold across a player cell change inside the landblock (landblockId is the live cell id), and still hands findCell the full id', () => {
+    const r = rig({ landblock: 0x00070133 });
+    r.at(cam);
+    r.answer.cell = 0;
+    r.lb.id = 0x00070134; // the player stepped into the next cell: same landblock
+    expect(r.at(cam)).toBe(0x00070133);
+    expect(r.calls[r.calls.length - 1][3]).toBe(0x00070134);
+    r.lb.id = 0x00080100; // another landblock
+    expect(r.at(cam)).toBe(0);
+  });
+
   it('forgets the held cell on leaving the dungeon and on another landblock', () => {
     const r = rig();
     r.at(cam);

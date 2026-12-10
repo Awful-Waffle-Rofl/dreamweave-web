@@ -65,7 +65,10 @@ export function createDungeonCameraCell(d: DungeonCameraDeps): (camera: THREE.Ca
   return (camera) => {
     if (!d.inDungeon()) { last = 0; lastLb = -1; misses = 0; return 0; }
     const lb = d.landblockId();
-    if (lb !== lastLb) { last = 0; lastLb = lb; misses = 0; }
+    // `landblockId` is the page's live cell id (it changes on every player cell change), so only its landblock half (high 16 bits) decides when the hold is forgotten;
+    // the full id still goes to findCell as the preferred-cell hint.
+    const block = lb >>> 16;
+    if (block !== lastLb) { last = 0; lastLb = block; misses = 0; }
     camera.getWorldPosition(pos);
     const cell = d.findCell(pos.x, pos.z, pos.y, lb) >>> 0;
     if (cell !== 0) { last = cell; misses = 0; return cell; }
