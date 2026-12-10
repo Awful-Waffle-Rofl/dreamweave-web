@@ -244,7 +244,7 @@ describe('quest tracker v1: malformed input never throws or reads out of bounds'
   });
   it('another version, an unknown kind and oversize counts are typed errors', () => {
     const v3 = Uint8Array.from(GOLDEN.disabled);
-    v3[0] = 6; // v1 to v5 are parsed; 6 is the first unknown version
+    v3[0] = 7; // v1 to v6 are parsed; 7 is the first unknown version
     expect(reason(v3)).toBe('version');
     expect(reason(Uint8Array.from(header(5, 0)))).toBe('kind');
     expect(reason(Uint8Array.from(header(3, 0)))).toBe('kind'); // kinds 3 and 4 need a version 2 header
@@ -461,7 +461,7 @@ describe('quest tracker v1: feed', () => {
     expect(feed.subscribeOnce()).toBe(true);
     expect(feed.subscribeOnce()).toBe(false);
     expect(sent.length).toBe(1);
-    expect(Array.from(sent[0])).toEqual(Array.from(buildSubscribeMessage(5))); // v5: the highest version this client parses
+    expect(Array.from(sent[0])).toEqual(Array.from(buildSubscribeMessage(6))); // v6: the highest version this client parses
     feed.reset();
     expect(feed.subscribeOnce()).toBe(true);
     expect(sent.length).toBe(2);

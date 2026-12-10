@@ -85,16 +85,17 @@ export class CollisionGrid<T extends GridEntry> {
 
   /**
    * Entries whose cells touch the XZ box [xMin,xMax]×[zMin,zMax], in registration order, each once, in a new array the caller
-   * may keep or change.
+   * may keep or change (or, with `into`, in that scratch array, which is cleared first).
    *
    * This is the hottest call of a collision query (a Patrol replay spent 21% of its self time here), so it allocates only the
    * answer: no Set, no spread, no comparator closure unless the order needs fixing. It collects in the order the old Set did
    * (the unbounded entries, then each cell's entries in cell order, an entry at its first sighting) and sorts by `seq` only
    * when that order is not already non-decreasing; Array.sort is stable, so equal `seq` keep that collection order either way.
    */
-  queryBox(xMin: number, xMax: number, zMin: number, zMax: number): T[] {
+  queryBox(xMin: number, xMax: number, zMin: number, zMax: number, into?: T[]): T[] {
     const stamp = ++latestQueryStamp;
-    const out: T[] = [];
+    const out: T[] = into ?? [];
+    if (into) out.length = 0;
     for (const e of this.unbounded) { e.queryStamp = stamp; out.push(e); }
     const x0 = Math.floor(xMin / this.size);
     const x1 = Math.floor(xMax / this.size);
@@ -112,8 +113,8 @@ export class CollisionGrid<T extends GridEntry> {
     return out;
   }
 
-  /** Entries whose cells touch the XZ disc (x, z, radius), in registration order. */
-  queryDisc(x: number, z: number, radius: number): T[] {
-    return this.queryBox(x - radius, x + radius, z - radius, z + radius);
+  /** Entries whose cells touch the XZ disc (x, z, radius), in registration order. `into`: a caller's scratch array, cleared and filled (no allocation per query). */
+  queryDisc(x: number, z: number, radius: number, into?: T[]): T[] {
+    return this.queryBox(x - radius, x + radius, z - radius, z + radius, into);
   }
 }

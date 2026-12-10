@@ -22,6 +22,13 @@
       "drift-hub-east",
       "tower-5950"
     ],
+    "tent-poses": [
+      "tent-a1a4-h96",
+      "tent-a1a4-h120",
+      "tent-a1a4-h195",
+      "tent-a1a4-h345",
+      "inn-a9b4"
+    ],
     "captures": [
       "ml-fight",
       "ml-fight-replay",
