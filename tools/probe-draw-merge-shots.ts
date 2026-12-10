@@ -76,6 +76,9 @@ export function shotTask(swName = SWITCH): string {
   };
   const was0 = sw.was(); const was = was0.override, wasOn = was0.on;
   try {
+    // The water mirror and the sky capture re-render only every few frames; a pose grabbed at another phase differs in the reflection alone, so both run at full rate for the probe (as probe-furniture-clip-shots does).
+    const gd = window.__ac.gfxDebug; const gset = (on) => { for (const k of ['waterMirrorFullRate', 'waterSkyFullRate']) { try { if (gd && typeof gd.set === 'function') gd.set(k, on); } catch {} } };
+    gset(true);
     freeze();
     const SETTLE = ${process.env.SETTLE_MS ?? 2500};
     sw.set(false); await settle(SETTLE); const A = grab(); const cA = countPool();
@@ -83,7 +86,7 @@ export function shotTask(swName = SWITCH): string {
     // Determinism control: render the OFF side again. A nonzero A vs A2 count is renderer noise (not the switch).
     sw.set(false); await settle(SETTLE); const A2 = grab(); let noise = 0; for (let i = 0; i < A.length; i += 4) if (A[i] !== A2[i] || A[i + 1] !== A2[i + 1] || A[i + 2] !== A2[i + 2]) noise++;
     return { w, h, wasOn, poolMeshes: 0, drawsA: cA.n, drawsB: cB.n, allA: cA.all, allB: cB.all, swA: cA.sw, swB: cB.sw, noise, a: b64(A), b: b64(B) };
-  } finally { thaw(); sw.set(was); }
+  } finally { thaw(); sw.set(was); try { const gd2 = window.__ac.gfxDebug; if (gd2 && typeof gd2.set === 'function') { gd2.set('waterMirrorFullRate', false); gd2.set('waterSkyFullRate', false); } } catch {} }
 })()`;
 }
 
