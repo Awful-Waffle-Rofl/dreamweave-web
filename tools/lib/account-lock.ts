@@ -37,6 +37,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { randomUUID } from 'node:crypto';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
+import { grantCoversAccount, readSchedulerGrant, type GrantDeps } from './scheduler-grant.ts';
 
 // -- Accounts --------------------------------------------------------------
 
@@ -436,6 +437,9 @@ export interface ClaimOptions {
   /** Seconds to wait for a held lock (default 0). */
   waitSec?: number;
   log?: (line: string) => void;
+  /** Environment and IO a grant from an external scheduler is read through (tools/lib/scheduler-grant.ts). Default: process.env and the real file system. */
+  grantEnv?: NodeJS.ProcessEnv;
+  grantDeps?: GrantDeps;
 }
 
 export interface AccountClaim { path: string; account: string; target: string; release(): void }
@@ -493,6 +497,14 @@ export async function claimAccount(opts: ClaimOptions): Promise<AccountClaim> {
     if (d.note && !noteShown) { log(d.note); noteShown = true; }
   }
   const path = join(dir, lockFileName(opts.target, opts.account));
+  // A valid grant that lists this account, with the scheduler's own lock file on disk carrying grant === job and the scheduler's pid: the scheduler owns
+  // the file, so write nothing, start no heartbeat, and let release() do nothing. Any other case (no grant, stale, another account, no grant field) falls through.
+  const g = readSchedulerGrant(opts.grantEnv, opts.grantDeps);
+  if (g.grant) {
+    let onDisk: unknown = null;
+    try { onDisk = JSON.parse((opts.grantDeps?.readFile ?? ((p: string) => readFileSync(p, 'utf8')))(path)); } catch { /* absent or unreadable: not covered */ }
+    if (grantCoversAccount(g.grant, opts.account, onDisk)) return { path, account: opts.account, target: opts.target, release() { /* the scheduler owns the lock file */ } };
+  }
   const held = HELD.get(path);
   let released = false;
   const handle = (h: Held): AccountClaim => ({
