@@ -4,7 +4,7 @@
  * Quest, step and attribution text come from the server's guide data and only ever reach the DOM through textContent.
  */
 import type { TrackerState } from './questTrackerStore.js';
-import type { QuestKind, QuestReward, TrackerQuest } from './questTracker.js';
+import type { QuestKind, QuestReward, TrackerQuest, TrackerStep } from './questTracker.js';
 import { questPinLine } from './questPin.js';
 
 export const TRACKER_EMPTY_TEXT = 'No quest tracked';
@@ -73,11 +73,13 @@ export interface TrackerView {
   reward: QuestReward;
   /** The pin line ("Pin: <label>" or "Not reachable from here"), or null with no pin. Shown whether or not the player hid the pin. */
   pinLine: { text: string; unreachable: boolean } | null;
+  /** v6: the wrapped step's sub-steps (3a, 3b ...): the step index they sit under, the current sub-step (-1 none), the inner guide's title and the rows. Null with none. */
+  sub: { parent: number; current: number; title: string; rows: TrackerRowView[] } | null;
 }
 
 const EMPTY_VIEW: TrackerView = {
   mode: 'empty', title: '', questId: '', exclusive: false, complete: false, guideMissing: false, seasonClosed: false, manualFinish: false,
-  cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null,
+  cooldownText: null, cooldownBrief: null, attributionText: null, wikiUrl: '', rows: [], pinLine: null, sub: null,
   levelMin: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] },
 };
 
@@ -153,27 +155,36 @@ function questFlagsView(q: TrackerQuest, state: TrackerState, localNowMs: number
   };
 }
 
+function rowOf(s: TrackerStep, mark: TrackerMark): TrackerRowView {
+  return {
+    mark,
+    text: mark === 'hidden' ? TRACKER_HIDDEN_STEP_TEXT : s.text,
+    counterText: s.counter && mark !== 'hidden' ? `${s.counter.have} / ${s.counter.need}` : null,
+    optional: s.optional,
+    manual: s.manual,
+    markable: mark !== 'hidden' && s.markable,
+    marked: mark !== 'hidden' && s.marked,
+    earnsStamp: mark !== 'hidden' && s.earnsStamp,
+    guided: mark !== 'hidden' && s.guided,
+    skipped: false,
+  };
+}
+
+/** The sub-steps view for the wrapped step: rows in wire order, the current one marked current (the server's mark, else the block's currentSub). Null when the quest has none or the block does not fit the steps. */
+function subViewOf(state: TrackerState, complete: boolean): TrackerView['sub'] {
+  const b = state.subSteps;
+  if (!b || b.steps.length === 0 || b.parentStep >= state.steps.length || complete) return null;
+  const rows = b.steps.map((s, i) => rowOf(s, s.state === 'todo' && b.currentSub === i ? 'current' : s.state));
+  return { parent: b.parentStep, current: rows.findIndex((r) => r.mark === 'current'), title: b.innerTitle, rows };
+}
+
 /** The window's quest view: Disabled hides it, no quest is the empty state, otherwise the quest with its steps in wire order. */
 export function buildTrackerView(state: TrackerState | null, disabled: boolean, localNowMs: number): TrackerView {
   if (disabled) return { ...EMPTY_VIEW, mode: 'disabled' };
   if (!state || !state.quest.hasQuest) return EMPTY_VIEW;
   const q = state.quest;
-  const rows: TrackerRowView[] = state.steps.map((s, i) => {
-    // The server marks the current step; the quest block's index is a fallback for a step it left as Todo.
-    const mark: TrackerMark = s.state === 'todo' && q.currentStep === i && !q.complete ? 'current' : s.state;
-    return {
-      mark,
-      text: mark === 'hidden' ? TRACKER_HIDDEN_STEP_TEXT : s.text,
-      counterText: s.counter && mark !== 'hidden' ? `${s.counter.have} / ${s.counter.need}` : null,
-      optional: s.optional,
-      manual: s.manual,
-      markable: mark !== 'hidden' && s.markable,
-      marked: mark !== 'hidden' && s.marked,
-      earnsStamp: mark !== 'hidden' && s.earnsStamp,
-      guided: mark !== 'hidden' && s.guided,
-      skipped: false,
-    };
-  });
+  // The server marks the current step; the quest block's index is a fallback for a step it left as Todo.
+  const rows: TrackerRowView[] = state.steps.map((s, i) => rowOf(s, s.state === 'todo' && q.currentStep === i && !q.complete ? 'current' : s.state));
   // A guided step the quest moved past without the player skipping it (a later step is done or current) is passed over: it reads skipped and offers nothing.
   rows.forEach((r, i) => {
     if (!r.guided) return;
@@ -184,6 +195,6 @@ export function buildTrackerView(state: TrackerState | null, disabled: boolean, 
   });
   return {
     mode: 'quest', title: q.title, questId: q.questId, exclusive: q.exclusive, complete: q.complete, guideMissing: q.guideMissing, seasonClosed: q.seasonClosed === true && !q.complete, manualFinish: q.manualFinish && !q.complete,
-    wikiUrl: safeWikiUrl(q.wikiUrl), rows, levelMin: q.levelMin, kind: q.kind, reward: q.reward, pinLine: questPinLine(state, disabled), ...questFlagsView(q, state, localNowMs),
+    wikiUrl: safeWikiUrl(q.wikiUrl), rows, levelMin: q.levelMin, kind: q.kind, reward: q.reward, pinLine: questPinLine(state, disabled), sub: subViewOf(state, q.complete), ...questFlagsView(q, state, localNowMs),
   };
 }

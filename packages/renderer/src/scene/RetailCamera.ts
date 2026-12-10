@@ -29,6 +29,8 @@
 
 export const CAMERA_MOUSELOOK_INC = 0.2;
 export const CAMERA_FAR_LIMIT = 10;
+/** The highest elevation (radians) the boom is held at above the pivot's horizontal plane (CameraController.updateViewPitch clamps to it). */
+export const CAMERA_MAX_ELEVATION = Math.PI / 2 - 0.1;
 export const CAMERA_DEFAULT_Y = -2.5;
 export const CAMERA_DEFAULT_Z = 0.75;
 export const CAMERA_DEFAULT_PIVOT_Z = 1.5;

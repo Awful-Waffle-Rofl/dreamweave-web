@@ -149,6 +149,15 @@ export interface OffscreenOptions {
    * A throw is logged and ignored: the wake itself must finish.
    */
   onWake?: (root: THREE.Object3D) => void;
+  /**
+   * Dungeon viewers (dreamweave/perf/unreachedCells.ts): the env cells (low 16 bits) the portal flood from the CAMERA's cell reaches this frame, called once per
+   * decide; null when there is no answer (outdoors, a cell's data not loaded, the camera outside every cell, the switch off). With an answer, a root standing in an
+   * env cell OUTSIDE the set is suppressed even when it is inside the frustum: retail draws a cell's contents only when the cell is reached (the PVS alone, which
+   * is all the dungeon draw applies, keeps the rooms behind a wall). The same exemptions as the frustum rule apply (light, shadow, grown, unmeasured).
+   */
+  floodCells?: (camera: THREE.Camera) => ReadonlySet<number> | null;
+  /** The env cell (low 16 bits) a candidate root stands in; 0 when none (outdoors, unknown): such a root is never judged by `floodCells`. */
+  cellOf?: (root: THREE.Object3D) => number;
 }
 
 interface RootState {
@@ -177,13 +186,15 @@ export interface OffscreenStats {
   /** Roots measured (forced subtree walks) and full subtree scans run. */
   measured: number;
   scans: number;
+  /** Of `skipped`, the roots suppressed because their env cell is not reached by the flood (they were inside the frustum). */
+  unreached: number;
   kept: Record<KeepReason, number>;
 }
 
 function newStats(): OffscreenStats {
   const kept = {} as Record<KeepReason, number>;
   for (const r of KEEP_REASONS) kept[r] = 0;
-  return { frames: 0, tested: 0, skipped: 0, woken: 0, shadowWakes: 0, measured: 0, scans: 0, kept };
+  return { frames: 0, tested: 0, skipped: 0, woken: 0, shadowWakes: 0, measured: 0, scans: 0, unreached: 0, kept };
 }
 
 const _sphere = new THREE.Sphere();
@@ -219,6 +230,8 @@ export class OffscreenObjects {
   /** decide's per-frame inputs, read by the visit callback. */
   private visitShadows = false;
   private visitVolume: NearCasterVolume | null = null;
+  /** decide's flood answer for this frame (null: judge by the frustum alone). */
+  private visitFlood: ReadonlySet<number> | null = null;
   /** This frame's counts (tests, diagnostics). */
   lastTested = 0;
   lastSkipped = 0;
@@ -273,6 +286,7 @@ export class OffscreenObjects {
     this.decidedShadows = shadows;
     this.visitShadows = shadows;
     this.visitVolume = volume;
+    this.visitFlood = this.opts.floodCells && this.opts.cellOf ? this.opts.floodCells(camera) : null;
     this.budget = MEASURE_BUDGET;
     this.suppressedBudget = SUPPRESSED_MEASURE_BUDGET;
 
@@ -282,6 +296,7 @@ export class OffscreenObjects {
     this.previous = prev;
     this.opts.objects()?.forEach(this.visit);
     this.visitVolume = null;
+    this.visitFlood = null;
     this.clearPrevious();
   }
 
@@ -325,7 +340,11 @@ export class OffscreenObjects {
     const scale = maxScale(root);
     _sphere.center.copy(root.position);
     _sphere.radius = rs.radius * scale * (1 + MARGIN_FRACTION) + MARGIN_M;
-    if (this.frustum.intersectsSphere(_sphere)) { this.keep(root, 'inView'); return; }
+    // A root in an env cell the flood does not reach is suppressed whether or not it is inside the frustum (the PVS-only dungeon draw keeps it).
+    const flood = this.visitFlood;
+    let cell = 0;
+    const unreached = flood !== null && (cell = this.opts.cellOf!(root) & 0xffff) >= 0x100 && !flood.has(cell);
+    if (!unreached && this.frustum.intersectsSphere(_sphere)) { this.keep(root, 'inView'); return; }
     if (this.opts.holdsLight?.(root) === true) { this.keep(root, 'light'); return; }
     const sig = shapeSignature(root);
     if (sig !== rs.scanSig || (this.frame + rs.phase) % RESCAN_FRAMES === 0) {
@@ -355,6 +374,7 @@ export class OffscreenObjects {
     this.suppressed.push(root);
     this.lastSkipped++;
     st.skipped++;
+    if (unreached && this.frustum.intersectsSphere(_sphere)) st.unreached++;
   };
 
   /**

@@ -142,7 +142,7 @@ export const FAKE_COSTS = { animPerAnimated: 0.4, animBase: 0.1, hud: 0.8, matri
 export const FULL_WORLD: WorldSpec = { scenery: 5, statics: 3, buildings: 4, terrain: 6, objects: 8, animated: 8, particles: 3, veil: true, heldCasters: 3, cellMeshes: 3, floodRooms: 8, lights: { weapons: 2, setup: 5 } };
 
 /** A ServerObject as the manager holds it: `mesh` (ServerObject.mesh) and the cull state applyVisibility reads (here one flag standing for _culledByCell / lostCell / outOfWorld / PhysicsState hide). */
-export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean }
+export interface FakeObject { guid: number; name: string; mesh: THREE.Object3D; hiddenByGame: boolean; /** The env cell the object stands in (ServerObject.objCellId): even guids in the cell the fake flood reaches (0x70133), odd ones in one it does not (0x70140). */ objCellId?: number }
 
 export interface FakeWorld {
   page: PerfPage & { win: Record<string, any> };
@@ -249,6 +249,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // other visible server root, so `skipped` counts the rest per render, reset by each report.
   let offscreenOverride: boolean | null = null;
   let offscreenSkipped = 0;
+  // acDebug.setUnreachedObjects (main.ts, dreamweave/perf/unreachedCells.ts): the DreamWeave page default is on; the fake dungeon has unreached objects while it is.
+  let unreachedOverride: boolean | null = null;
+  let offscreenUnreached = 0;
+  const unreachedLive = (): boolean => unreachedOverride ?? true;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
@@ -311,6 +315,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   // The planes stage (acDebug.setDoorwayPlanes, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?doorwayplanes=0, `pageFlagsFor`); live it hides 2 more furniture and 1 more part (stats only: `planesCulled` is a subset of the culled counters).
   // The indoor backdrop clip (acDebug.setBackdropClip, main.ts): ON by default in DreamWeave (a perf-ablate row opens the page with ?backdropclip=0, `pageFlagsFor`); live, the clip hides every fourth terrain mesh (the landscape the backdrop pass draws); each indoor frame with a backdrop pass counts in `seen`.
   let clipOverride: boolean | null = null; let clipDryNow = false; let backdropSeen = 0;
+  // acDebug.setBackdropSkips (main.ts, perf/indoor-backdrop-skip): both refinements are ON by default in DreamWeave; while the clip is live, every second indoor frame is an empty one (framesEmpty) and each frame drops one back portal (backPortalsSkipped).
+  let skipEmptyOverride: boolean | null = null; let backPortalsOverride: boolean | null = null; let framesEmptyN = 0; let backPortalsN = 0;
   const clipLive = (): boolean => (clipOverride ?? spec.pageBackdropClip ?? true) && !clipDryNow;
   // perf/draw-merge: acDebug.setOverlayArray / setOpaqueProgramSort. Live, the array merge folds the terrain pool's overlay draws (every pool mesh past the first, except each third, is not submitted: the merged
   // groups), and the sort draws the world list ordered by (fake) program, which is the material id modulo 3, so the program changes between neighbours fall.
@@ -332,7 +338,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const animatedObjects = new Map<number, FakeAnimated>();
   const addObject = (guid: number, name: string, meshName: string, animated: boolean): void => {
     const g = new THREE.Group(); g.name = meshName; g.add(mesh('part_0')); g.add(mesh('part_1')); add(g);
-    objects.set(guid, { guid, name, mesh: g, hiddenByGame: false });
+    objects.set(guid, { guid, name, mesh: g, hiddenByGame: false, objCellId: guid % 2 === 0 ? 0x70133 : 0x70140 });
     if (animated) animatedObjects.set(guid, new FakeAnimated());
   };
   addObject(ME, 'Perf Bench', 'player_character', true);
@@ -416,9 +422,17 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   const particleLife = fight.particleLifeFrames ?? 0, particleSpawnEvery = fight.particleSpawnEvery ?? 0;
   // isDone as ParticleSystem's: true once the emitter has run its life (it only advances inside update, so a stubbed update never ends one).
   class FakeParticleSystem { updates = 0; get isDone(): boolean { return particleLife > 0 && this.updates >= particleLife; } update(_dt: number): void { this.updates++; advance(particleMs); } dispose(): void { disposed++; } }
+  // The emitter's scene node: the game's is a `particles_<id>` scene child at the origin whose `userData.indoorAnchor(out)` answers where the emitter stands (effects/ParticleSystem.ts anchorWorldPosition);
+  // here emitter i stands at x = 10 * i, and the fake dungeon's cell lookup puts x < 10 in the cell the fake flood reaches (0x133) and the rest in one it does not (0x140).
+  const emitterNode = (i: number): THREE.Object3D => {
+    const own = scene.children.find((c) => c.name === `particles_${i}`);
+    const n = own ?? new THREE.Group();
+    n.userData.indoorAnchor = (out: THREE.Vector3): THREE.Vector3 => out.set(10 * i, 0, 0);
+    return n;
+  };
   class FakeSpellEffects {
     calls = 0;
-    activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, () => ({ system: new FakeParticleSystem(), parent: null }));
+    activeParticleSystems: Array<{ system: FakeParticleSystem; parent: unknown }> = Array.from({ length: fightIdle ? 0 : fight.particleSystems ?? 3 }, (_, i) => ({ system: new FakeParticleSystem(), parent: emitterNode(i) }));
     // SpellEffects.update (effects/SpellEffects.ts:125-139): advance every emitter, and REAP the ones that are done (removeFromParent, dispose, splice).
     update(dt: number): void {
       this.calls++;
@@ -497,6 +511,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     render(s: THREE.Scene, cam: THREE.Camera): void {
       this.info.render.calls = 0; this.info.render.triangles = 0;
       backdropSeen++;
+      if (clipLive() && (skipEmptyOverride ?? true) && backdropSeen % 2 === 0) framesEmptyN++;
+      if (clipLive() && (backPortalsOverride ?? true)) backPortalsN++;
       s.updateMatrixWorld();
       const draws: THREE.Mesh[] = [];
       s.traverseVisible((o) => {
@@ -558,7 +574,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) offscreenOverride = on === null ? null : !!on;
         const skipped = offscreenSkipped; offscreenSkipped = 0;
-        return { on: offscreenLive(), override: offscreenOverride, skipped };
+        const unreached = offscreenUnreached; offscreenUnreached = 0;
+        return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
+      },
+      setUnreachedObjects: (on?: boolean | null) => {
+        if (on !== undefined) unreachedOverride = on === null ? null : !!on;
+        return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
       },
       setOverlayArray: (on?: boolean | null) => {
         if (on !== undefined) overlayArrayOverride = on === null ? null : !!on;
@@ -615,6 +636,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { on: planesOverride ?? pagePlanes, override: planesOverride, dry: planesDryNow || spec.planesDry === true, planesCulled: live ? 3 : 0, planesBehindResolved: live ? 1 : 0, planesOpenings: live ? 2 : 0,
           clippedMeshes: floodRoomMeshes.length, culled: hiddenNow(), furnitureClipped: FURNITURE_CLIPPED, furnitureCulled: furnitureCulledNow(), objectPartsClipped: PARTS_CLIPPED, objectPartsCulled: partsCulledNow() };
       },
+      // main.ts acDebug.setBackdropSkips: no argument reports only; each key true / false forces, null follows the page switch (on).
+      setBackdropSkips: (o?: { skipEmpty?: boolean | null; backPortals?: boolean | null }) => {
+        if (o && o.skipEmpty !== undefined) skipEmptyOverride = o.skipEmpty === null ? null : !!o.skipEmpty;
+        if (o && o.backPortals !== undefined) backPortalsOverride = o.backPortals === null ? null : !!o.backPortals;
+        return { skipEmpty: skipEmptyOverride ?? true, skipEmptyOverride, backPortals: backPortalsOverride ?? true, backPortalsOverride, clipOn: clipOverride ?? spec.pageBackdropClip ?? true, framesEmpty: framesEmptyN, backPortalsSkipped: backPortalsN, seen: backdropSeen };
+      },
       // main.ts acDebug.setBackdropClip: no argument reports only; null follows the page switch (on by default, `?backdropclip=0` off); `dry` tags and acts on nothing; the stats are the clip's.
       setBackdropClip: (on?: boolean | null, dry?: boolean) => {
         if (on !== undefined) { clipOverride = on === null ? null : !!on; clipDryNow = !!dry; }
@@ -630,6 +657,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     __fakeQueryStats: queryStatsFake, // a test sets watchdog / suspendedDraws here
     __fakeDoorStats: doorFake, // a test sets the gates a closed door blocks here
     __ac: {
+      // main.ts __ac.cellVisibility (the probe handle) and __ac.dungeonCollision.findCellContaining, the pair the unreached ablation rows read: a fake dungeon whose flood reaches cell 0x133 only.
+      cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
+      dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
       framePhases, sceneManager, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
@@ -692,6 +722,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     { const hz = offAnimHz(); let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) { offAnimSteps += hz > 0 ? Math.min(1, hz / 60) : 1; offAnimSkipped += hz > 0 ? 1 - Math.min(1, hz / 60) : 0; } }
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
+    if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;
     for (const m of doorHidden) m.visible = true;
