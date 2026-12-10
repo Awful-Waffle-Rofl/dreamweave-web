@@ -36,20 +36,26 @@ creature therefore never glides on frozen legs. Hysteresis is 5 m. `acDebug.setA
 `acDebug.animLodCensus()` lists every creature and looping static with its distance; the perf-lab row is
 `anim.lod.off`. Retail has no such rule for statics (`animate_static_object` has no distance gate).
 
-The off-screen animation rate (`dreamweave/perf/offscreenAnim.ts`, `?offscreenanimhz=<n>`, `0` / `off` turns it off) caps how
-often a creature nobody can see is stepped. Retail steps its objects at most 30 times a second (`CPhysics::UseTime`
-gates the update pass on MIN_QUANTUM = 1/30 s, and `update_object` then runs the whole elapsed time), so 30 Hz is the
-retail rate and anything lower is the owner-allowed tradeoff (ruling 2026-12-10). "Off screen" is exactly the rule
-`offscreenObjects` uses, exemptions included (indoor view, sun-shadow pass), read from the previous frame's verdict. The
-skipped frames' dt is carried and the creature's ordinary step runs once with the sum: one `MoveTo` tick, one
-`anim.update`, one `body.update`, one mesh sync, so root motion and time are conserved and hooks fire once each, in
-order, up to 1/hz late. When the creature re-enters view `OffscreenObjects` calls `onWake`, which takes the owed step
-before the subtree refresh, so the frame it reappears shows the pose the every-frame creature has. A server motion on a
-throttled creature steps the owed time first, so the new motion does not inherit it. Never throttled: on-screen creatures,
-non-creatures, players, the selected and target creature, anything with motions pending, a held animation, a missed
-animation, a dying creature or an ethereal check, and anything beyond the 96 m activity gate (it accumulates nothing).
-Positions and nameplates are unaffected. `acDebug.setOffscreenAnimHz(hz | null)` sets it live and returns the counters;
-the perf-lab rows are `anim.offscreen.off` and `anim.offscreen.hz30/15/10/5`.
+The off-screen animation rate (`dreamweave/perf/offscreenAnim.ts`, `?offscreenanimhz=<n>`, `0` / `off` turns it off, a number is
+clamped to 10-60 and honoured only where URL overrides are) caps how often a creature nobody can see is stepped. Retail
+steps its objects at most 30 times a second (`CPhysics::UseTime` gates the update pass on MIN_QUANTUM = 1/30 s, and
+`update_object` then runs the whole elapsed time), so 30 Hz is the retail rate and anything lower is the owner-allowed
+tradeoff (ruling 2026-12-10). "Off screen" is exactly the rule `offscreenObjects` uses, exemptions included (indoor view,
+sun-shadow pass), read from the previous frame's verdict. The skipped frames' dt is carried and the creature's ordinary
+step runs once with the sum: one `MoveTo` tick, one `anim.update`, one `body.update`, one mesh sync, so root motion and
+time are conserved and hooks fire once each, in order, up to 1/hz late. A step over HUGE_QUANTUM (2 s) is dropped, not
+replayed. When the creature re-enters view `OffscreenObjects` calls `onWake`, which takes the owed step before the
+subtree refresh, so the frame it reappears shows the pose the every-frame creature has; a wake made by the shadow pass
+does not (it runs inside the shadow render), and the next frame's ordinary step takes the owed time instead. A server
+motion on a throttled creature steps the owed time first, so the new motion does not inherit it. Never throttled:
+on-screen creatures, non-creatures, players, the selected and target creature, anything with motions pending, a held or
+missed animation, a dying creature, an ethereal check, a creature driven by a server MoveTo or TurnTo, and anything
+beyond the 96 m activity gate (it is not stepped and its owed time is dropped). Costs that grow as the rate falls: sounds
+fire in clumps at the step edge (an off-screen creature behind the player is audible), a walking body moves in lumps at
+the step rate, and readers that compose from part locals (beam ends, emitters, nametag anchors) see a pose up to one
+interval stale. Positions and nameplates are not touched by the cap itself. `acDebug.setOffscreenAnimHz(hz | null, lab?)`
+sets it live and returns the counters (`lab` lowers the floor to 1 Hz for the perf-lab rows); the perf-lab rows are
+`anim.offscreen.off` and `anim.offscreen.hz30/15/10/5`.
 
 ## Perf testing standard: which check a change runs (2026-12-03)
 

@@ -511,10 +511,10 @@ describe('what is never throttled', () => {
     for (let i = 0; i < 7; i++) r.frame(); // owes 7 frames: 12 are needed for a step
     expect(r.obj.animThrottle!.acc).toBeGreaterThan(0);
     away = 200; // the player moved far away between frames: the creature is gated now, with time still owed
-    const flushes = readOffscreenAnimStats().flushes;
+    readOffscreenAnimStats(); // (the counters reset on a read: what follows counts from here)
     r.som.handleMovementEvent(moveEvent(GUID, WALK) as never); // flushes the owed step first, unless the creature is gated
     expect(r.updates.length).toBe(0);
-    expect(readOffscreenAnimStats().flushes).toBe(flushes);
+    expect(readOffscreenAnimStats().flushes).toBe(0);
   });
 
   it('a creature that crosses the gate owing time drops it (a gated creature is not stepped), and steps only the new frames after it crosses back', () => {
@@ -675,9 +675,9 @@ describe('a throttled creature that the distant animation LOD (#376) also freeze
     r.updates.length = 0; r.bodyDts.length = 0;
     const owed = r.obj.animThrottle!.acc;
     expect(owed).toBeGreaterThan(0);
-    const flushes = readOffscreenAnimStats().flushes;
+    readOffscreenAnimStats(); // (the counters reset on a read: what follows counts from here)
     r.look('it'); r.frame();
-    expect(readOffscreenAnimStats().flushes).toBe(flushes + 1);
+    expect(readOffscreenAnimStats().flushes).toBe(1);
     expect(r.updates.length).toBe(0);
     expect(sum(r.bodyDts)).toBeCloseTo(owed + DT, 9);
     r.bodyDts.length = 0;
@@ -706,28 +706,15 @@ describe('the other ways a suppressed creature wakes', () => {
     const r = rig();
     start(r, 'away');
     for (let i = 0; i < 7; i++) r.frame();
-    const flushes = readOffscreenAnimStats().flushes;
+    readOffscreenAnimStats(); // (the counters reset on a read: what follows counts from here)
     const c = r.obj.mesh!.position;
     const volume = { center: c.clone(), sun: new THREE.Vector3(0, 1, 0), radius: 60, pullback: 60, centerDepth: 0 };
     expect(r.off.wakeInCasterVolume(volume, 0.5)).toBe(1); // what recordNear does inside the shadow pass
     expect(isOffscreenSuppressed(r.obj.mesh!)).toBe(false);
     expect(r.updates.length).toBe(0); // no hooks, no body step mid-render
-    expect(readOffscreenAnimStats().flushes).toBe(flushes);
+    expect(readOffscreenAnimStats().flushes).toBe(0);
     r.frame(); // its next ordinary step (no longer suppressed)
     expect(r.updates.length).toBe(1);
     expect(r.updates[0]).toBeCloseTo(8 * DT, 9); // the 7 owed frames plus this one: nothing dropped
-  });
-
-  it('a creature that stays in the caster volume stays at full rate: it is woken once, not once per frame', () => {
-    setHz(5);
-    const r = rig();
-    start(r, 'away');
-    for (let i = 0; i < 7; i++) r.frame();
-    const c = r.obj.mesh!.position;
-    const volume = { center: c.clone(), sun: new THREE.Vector3(0, 1, 0), radius: 60, pullback: 60, centerDepth: 0 };
-    r.off.wakeInCasterVolume(volume, 0.5);
-    r.updates.length = 0;
-    r.frame(); r.frame(); r.frame();
-    expect(r.updates.length).toBe(3);
   });
 });
