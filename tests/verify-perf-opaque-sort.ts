@@ -179,11 +179,12 @@ describe('opaque program sort', () => {
 });
 
 describe('the ?opaquesort= switch', () => {
-  it('is on by default in the DreamWeave edition, off upstream; the URL turns it off anywhere and on only where overrides are honoured', () => {
-    expect(OPAQUE_PROGRAM_SORT_DREAMWEAVE_DEFAULT).toBe(true);
+  it('is off by default on every edition (the pixel A/B is not identical); the URL turns it on only where overrides are honoured', () => {
+    expect(OPAQUE_PROGRAM_SORT_DREAMWEAVE_DEFAULT).toBe(false);
     expect(opaqueProgramSortOn('', false)).toBe(false);
     setEdition({ edition: 'dreamweave', features: {} as never });
-    expect(opaqueProgramSortOn('', false)).toBe(true);
+    expect(opaqueProgramSortOn('', false)).toBe(false);
+    expect(opaqueProgramSortOn('?opaquesort=1', true)).toBe(true);
     expect(opaqueProgramSortOn('?opaquesort=0', true)).toBe(false);
     resetEdition();
     expect(opaqueProgramSortOn('?opaquesort=1', false)).toBe(false);

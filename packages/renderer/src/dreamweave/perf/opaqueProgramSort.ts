@@ -14,7 +14,8 @@
  * everything with its own renderOrder keep their order (the sort only looks inside a (groupOrder, renderOrder) block; the transparent
  * list is untouched).
  *
- * On by default in the DreamWeave edition, off in the upstream edition. `?opaquesort=0` turns it off on every build; `?opaquesort=1` turns it on
+ * Off by default on every edition: the live A/B (2026-12-09) found 0 to 27 differing pixels of about 975,000 per pose, at most 19/255, where two
+ * different objects tie on depth, so it is not pixel-identical and waits for the owner's call. `?opaquesort=0` turns it off on every build; `?opaquesort=1` turns it on
  * only where URL overrides are honoured (perfSwitch.ts).
  */
 import type * as THREE from 'three';
@@ -22,7 +23,7 @@ import { isDreamWeave } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import { perfSwitchOn } from './perfSwitch.js';
 
-export const OPAQUE_PROGRAM_SORT_DREAMWEAVE_DEFAULT = true;
+export const OPAQUE_PROGRAM_SORT_DREAMWEAVE_DEFAULT = false;
 export const OPAQUE_PROGRAM_SORT_URL_PARAM = 'opaquesort';
 
 export function opaqueProgramSortOn(

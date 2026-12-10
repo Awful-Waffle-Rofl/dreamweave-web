@@ -389,11 +389,13 @@ describe('overlay texture-array merge: the GLSL', () => {
 });
 
 describe('the ?overlayarray= switch', () => {
-  it('is on by default in the DreamWeave edition, off upstream, and the URL turns it off anywhere and on only where overrides are honoured', () => {
-    expect(OVERLAY_ARRAY_DREAMWEAVE_DEFAULT).toBe(true);
+  it('is off by default on every edition (the pixel A/B is not identical), and the URL turns it on only where overrides are honoured', () => {
+    expect(OVERLAY_ARRAY_DREAMWEAVE_DEFAULT).toBe(false);
     expect(overlayArrayOn('', false)).toBe(false); // no edition set: upstream
     setEdition({ edition: 'dreamweave', features: {} as never });
-    expect(overlayArrayOn('', false)).toBe(true);
+    expect(overlayArrayOn('', false)).toBe(false);
+    expect(overlayArrayOn('?overlayarray=1', true)).toBe(true);
+    expect(overlayArrayOn('?overlayarray=1', false)).toBe(false);
     expect(overlayArrayOn('?overlayarray=0', true)).toBe(false);
     expect(overlayArrayOn('?overlayarray=off', false)).toBe(false);
     resetEdition();
