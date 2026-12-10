@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "name": "drift-hub-east",
+  "teleport": "@teleloc 0x00070133 [64.105 -67.114 0] 0.7071 0 0 -0.7071",
+  "realm": 1,
+  "prep": [
+    "@attackable off"
+  ],
+  "heading": 90,
+  "pitch": 0,
+  "cameraDistance": 0,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "Drift Network hub, cell 0x0133, realm 1, standing at the owner's reported spot (2026-12-10: about 40 fps facing the wall with the NPC niches and portals behind it, about 60 facing east). This one faces east (compass 90): 3 server objects in the frustum. Same restore as drift-hub-wall. LOCAL server only."
+}
