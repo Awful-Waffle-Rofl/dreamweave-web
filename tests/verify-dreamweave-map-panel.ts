@@ -33,6 +33,7 @@ const settle = async (): Promise<void> => { for (let i = 0; i < 40; i++) await P
 const fetched: string[] = [];
 function fakeStore(ok: boolean): void {
   fetched.length = 0;
+  worldMapImage.dispose(); // the store is kept warm after a close; every test starts cold
   worldMapImage.configure({
     baseUrl: '',
     pins: PINS,
@@ -696,13 +697,13 @@ describe('the enhanced Map panel on the real GameUI', () => {
     expect(pointerFetches()).toBe(2);
   });
 
-  it('a healthy store is never skipped', async () => {
+  it('a healthy store is never skipped, and reopens inside keep-alive reuse the loaded pictures', async () => {
     for (let i = 0; i < 3; i++) {
       await open();
       expect(H.ui.mapEnhanced).not.toBeNull();
       H.ui.toggleMapPanel();
     }
-    expect(pointerFetches()).toBe(3);
+    expect(pointerFetches()).toBe(1);
   });
 
   it('a store another window already found unavailable goes straight to retail', async () => {
