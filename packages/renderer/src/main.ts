@@ -186,7 +186,7 @@ import { blackFrameOn, drainSliceOn, warmCensusOn, warmSliceOn } from './dreamwe
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { applyTerrainCull } from './dreamweave/perf/terrainCull.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
-import { animLodDistance, animLodOverride, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
+import { animLodDistance, animLodOverride, makeAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -10512,7 +10512,7 @@ async function main() {
     // The retail 96 m physics-activity gate (CPhysicsObj::update_object @ 00515d10, dreamweave/perf/activityGate.ts). ?activitygate=0 turns it off.
     installActivityGate(serverObjectManager);
     // dreamweave/perf/animLod.ts: the player's selected object and current target keep animating at any distance.
-    serverObjectManager.animLodExempt = (guid) => guid !== 0 && (guid === selectedObjectId() || guid === currentTargetGuid);
+    serverObjectManager.animLodExempt = makeAnimLodExempt(() => selectedObjectId(), () => currentTargetGuid ?? 0);
     // DreamWeave perf (objbatch, DreamWeave default on, `?objbatch=0` off): eligible server-object parts draw through BatchedMeshes (dreamweave/perf/objectBatch).
     if (objectBatchOn()) {
       const som = serverObjectManager;

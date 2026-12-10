@@ -131,15 +131,76 @@ export interface EngagedSignals {
   isPlayer: boolean;
   /** The player's selected target (or current target). */
   selected: boolean;
-  /** MotionManager.motionsPending: an action, a link or a chain is playing or queued. */
+  /**
+   * A motion the frozen sequence would never show: MotionManager.motionsPending (an action, a link or a chain playing or queued), a
+   * held animation, a streamed animation that missed and is waiting for its retry, or a death (a Dead substate with no link into it
+   * sets none of the others).
+   */
   motionsPending: boolean;
   /** The object is in a combat stance (a style other than the table default and NonCombat). */
   combatStance: boolean;
+  /** The object's motion state is not idle: a forward motion other than Ready, a sidestep or a turn (animLodMoving). */
+  moving: boolean;
+  /** The object's body translated or turned since the last time it was seen standing (animLodDisplaced): a server position update. */
+  displaced: boolean;
+}
+
+/** A body moved less than this (m) from its anchor is standing (terrain settling, float noise); a walk covers it in a few frames. */
+export const ANIM_LOD_MOVE_EPS_M = 0.05;
+/** 1 - cos^2(angle / 2) of a turn from the anchor orientation that counts as turning: about 0.04 rad. */
+export const ANIM_LOD_TURN_EPS = 4e-4;
+
+/** Where an object stood when it was last seen standing still (AC axes, as RemotePhysicsObject.pos / orient). */
+export interface MoveAnchor { x: number; y: number; z: number; qw: number; qx: number; qy: number; qz: number }
+
+export function newMoveAnchor(pos: { x: number; y: number; z: number }, q: { w: number; x: number; y: number; z: number }): MoveAnchor {
+  return { x: pos.x, y: pos.y, z: pos.z, qw: q.w, qx: q.x, qy: q.y, qz: q.z };
+}
+
+/**
+ * Whether the body has translated (more than ANIM_LOD_MOVE_EPS_M) or turned (more than ANIM_LOD_TURN_EPS) from its anchor. When it has,
+ * the anchor moves to where it is now, so a continuing move keeps reporting itself and a stop stops reporting. This is what notices a
+ * server position update (UpdatePosition, interpolation) that moves a creature whose motion state still says it is standing.
+ */
+export function animLodDisplaced(a: MoveAnchor, pos: { x: number; y: number; z: number }, q: { w: number; x: number; y: number; z: number }): boolean {
+  const dx = pos.x - a.x, dy = pos.y - a.y, dz = pos.z - a.z;
+  const dot = q.w * a.qw + q.x * a.qx + q.y * a.qy + q.z * a.qz;
+  const norm = (q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z) * (a.qw * a.qw + a.qx * a.qx + a.qy * a.qy + a.qz * a.qz);
+  const turned = norm > 0 && 1 - (dot * dot) / norm > ANIM_LOD_TURN_EPS;
+  if (!turned && dx * dx + dy * dy + dz * dz <= ANIM_LOD_MOVE_EPS_M * ANIM_LOD_MOVE_EPS_M) return false;
+  a.x = pos.x; a.y = pos.y; a.z = pos.z; a.qw = q.w; a.qx = q.x; a.qy = q.y; a.qz = q.z;
+  return true;
+}
+
+/** Any non-idle forward / sidestep / turn motion state. `ready` is MotionCommand.Ready. */
+export function animLodMoving(ms: { forward: number; sidestep: number; turn: number } | undefined, ready: number): boolean {
+  return ms !== undefined && (ms.forward !== ready || ms.sidestep !== 0 || ms.turn !== 0);
+}
+
+/**
+ * The exemption main.ts installs on the object manager: the player's selected object and current target keep animating at any
+ * distance. Both are read live on every call (a selection changes between frames); guid 0 (nothing selected) is never exempt.
+ */
+export function makeAnimLodExempt(selected: () => number, target: () => number): (guid: number) => boolean {
+  return (guid) => guid !== 0 && (guid === selected() || guid === target());
+}
+
+/**
+ * A node hung under a creature's (or a static's) skeleton that the animation does not pose: a wielded item's held copy, a particle
+ * or spell-effect emitter, a light, a sprite. Other code moves these by writing their local transform, so the freeze leaves them
+ * (and what hangs below them) on three's default walk.
+ */
+export function isAttachedNode(n: THREE.Object3D): boolean {
+  if (n.userData?.wieldedGuid !== undefined) return true;
+  const name = n.name;
+  if (name.startsWith('wielded_') || name.startsWith('particle')) return true;
+  const t = n as THREE.Object3D & { isLight?: boolean; isPoints?: boolean; isSprite?: boolean };
+  return t.isLight === true || t.isPoints === true || t.isSprite === true;
 }
 
 /** True when any signal keeps the object animating. */
 export function animLodEngaged(s: EngagedSignals): boolean {
-  return s.isPlayer || s.selected || s.motionsPending || s.combatStance;
+  return s.isPlayer || s.selected || s.motionsPending || s.combatStance || s.moving || s.displaced;
 }
 
 /**
@@ -158,8 +219,10 @@ export function freezePoseNodes(root: THREE.Object3D, opts?: { self?: boolean; w
   };
   const visit = (n: THREE.Object3D): void => {
     for (let i = 0, l = n.children.length; i < l; i++) {
-      hold(n.children[i]);
-      visit(n.children[i]);
+      const c = n.children[i];
+      if (isAttachedNode(c)) continue; // not posed by the animation: it keeps three's default walk, with whatever hangs under it
+      hold(c);
+      visit(c);
     }
   };
   visit(root);

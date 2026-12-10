@@ -11,11 +11,13 @@
  */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import * as THREE from 'three';
+import fs from 'node:fs';
+import { resolve } from 'node:path';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import {
   ANIM_LOD_DREAMWEAVE_DEFAULT_M, ANIM_LOD_ENGAGED_HOLD_S, ANIM_LOD_HYSTERESIS_M, animLodDistance, animLodEngaged, animLodFrozen,
-  animLodStats, animLodThawDistance, freezePoseNodes, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
+  animLodDisplaced, animLodMoving, newMoveAnchor, animLodStats, animLodThawDistance, freezePoseNodes, isAttachedNode, makeAnimLodExempt, parseAnimLodParam, readAnimLodStats, setAnimLodOverride, thawPoseNodes,
 } from '../packages/renderer/src/dreamweave/perf/animLod.js';
 import { ownObjectWalk, setCreatureWalkOverride, walkOwned } from '../packages/renderer/src/dreamweave/perf/creatureWalk.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
@@ -23,6 +25,9 @@ import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands.js';
 import type { CreateObjectData } from '@ac/network';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
+import type { MotionTable, MotionData } from '@ac/dat-parser/file-types/MotionTable.js';
+import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 
 const LB = 0xA9B40017;
 const GUID = 0x50000099;
@@ -82,9 +87,32 @@ describe('animLodFrozen / animLodEngaged - the rules', () => {
     expect(animLodFrozen(true, NaN, 80)).toBe(false);
   });
   it('any one engaged signal keeps an object animating', () => {
-    const none = { isPlayer: false, selected: false, motionsPending: false, combatStance: false };
+    const none = { isPlayer: false, selected: false, motionsPending: false, combatStance: false, moving: false, displaced: false };
     expect(animLodEngaged(none)).toBe(false);
     for (const k of Object.keys(none) as (keyof typeof none)[]) expect(animLodEngaged({ ...none, [k]: true }), k).toBe(true);
+  });
+});
+
+describe('animLodMoving / animLodDisplaced - the pure rules of the owner ruling', () => {
+  const Y0 = { w: 1, x: 0, y: 0, z: 0 };
+  it('animLodMoving: Ready with no sidestep and no turn is idle; a forward, a sidestep or a turn alone is moving; no state is idle', () => {
+    const R = MotionCommand.Ready;
+    expect(animLodMoving({ forward: R, sidestep: 0, turn: 0 }, R)).toBe(false);
+    expect(animLodMoving({ forward: MotionCommand.WalkForward, sidestep: 0, turn: 0 }, R)).toBe(true);
+    expect(animLodMoving({ forward: R, sidestep: MotionCommand.SideStepRight, turn: 0 }, R)).toBe(true);
+    expect(animLodMoving({ forward: R, sidestep: 0, turn: MotionCommand.TurnRight }, R)).toBe(true);
+    expect(animLodMoving(undefined, R)).toBe(false);
+  });
+
+  it('animLodDisplaced: noise below 5 cm and 0.04 rad is standing; a bigger step reports once, then the anchor is there (a stop stops reporting)', () => {
+    const a = newMoveAnchor({ x: 10, y: 20, z: 3 }, Y0);
+    expect(animLodDisplaced(a, { x: 10.04, y: 20, z: 3 }, Y0)).toBe(false);
+    expect(animLodDisplaced(a, { x: 10, y: 20, z: 3.04 }, { w: Math.cos(0.01), x: 0, y: 0, z: Math.sin(0.01) })).toBe(false);
+    expect(animLodDisplaced(a, { x: 11, y: 20, z: 3 }, Y0)).toBe(true);
+    expect(animLodDisplaced(a, { x: 11, y: 20, z: 3 }, Y0)).toBe(false); // it stopped there: the anchor moved with it
+    expect(animLodDisplaced(a, { x: 11.04, y: 20, z: 3 }, Y0)).toBe(false);
+    expect(animLodDisplaced(a, { x: 11.08, y: 20, z: 3 }, Y0)).toBe(true); // a slow walk adds up against the anchor, not against the last frame
+    expect(animLodDisplaced(a, { x: 11.08, y: 20, z: 3 }, { w: Math.cos(0.5), x: 0, y: 0, z: Math.sin(0.5) })).toBe(true); // a turn alone
   });
 });
 
@@ -249,27 +277,6 @@ describe('ServerObjectManager.updateAnimations - the distance freeze', () => {
     r.bodyUpdate.mockImplementation(() => {});
     (r.som as unknown as { syncBodyToMesh(o: unknown): void }).syncBodyToMesh(r.obj);
     expect(r.obj.mesh!.position.x).not.toBe(before.x);
-  });
-
-  it('frozen and moving: the motion state\'s sequence velocity and omega are its root motion (a standing one gets none), so it covers the ground an animated one does', () => {
-    const r = rig(); r.st.d = 150; r.run(2);
-    const table = { defaultStyle: STYLE };
-    r.mm.activeMotionTable = table as never;
-    const seq = { table, style: STYLE, allowsMove: true, applyState: () => {}, physics: () => ({ velocity: { x: 0, y: 4, z: 0 }, omega: { x: 0, y: 0, z: 1.5 } }) };
-    (r.obj as unknown as { seqTable: unknown }).seqTable = seq;
-    const seen: Array<{ origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } } | null> = [];
-    r.bodyUpdate.mockImplementation(((_dt: number, off: unknown) => { seen.push(off === null ? null : JSON.parse(JSON.stringify(off))); }) as never);
-    // standing (Ready): no offset at all
-    r.run(1);
-    expect(seen[0]).toBeNull();
-    // running forward: velocity * dt along the local forward axis, and the omega turns it
-    r.obj.motionState = { forward: MotionCommand.RunForward, forwardSpeed: 1, sidestep: 0, sidestepSpeed: 1, turn: 0, turnSpeed: 1 };
-    (seq as { allowsMove: boolean }).allowsMove = (r.som as unknown as { contactAllows(o: unknown, f: number): boolean }).contactAllows(r.obj, MotionCommand.RunForward);
-    r.run(1);
-    expect(seen[1]!.origin.y).toBeCloseTo(4 * DT, 9);
-    expect(seen[1]!.origin.x).toBe(0);
-    expect(Math.abs(seen[1]!.orientation.z)).toBeGreaterThan(0); // 1.5 rad/s turns the frame
-    expect(r.calls.length).toBe(0); // and still no sequence step
   });
 
   it('the part matrices stop recomposing while frozen, and the root still moves them', () => {
@@ -684,5 +691,381 @@ describe('held subtrees: the walk does not redo their matrices', () => {
     expect(node.matrixWorldAutoUpdate).toBe(true);
     expect(measure(() => scene.updateMatrixWorld()).mul).toBeGreaterThan(10);
     setPoseBlend(true);
+  });
+});
+
+// ---- review F1 / F2: the engaged signals read from a REAL MotionManager --------------------------------------------------------
+
+const NC = 0x8000003d;
+const READY = 0x41000003, WALK = 0x45000005, DEAD = 0x40000011, SLASH = 0x1000005b;
+const READY_ANIM = 0x03000a01, DEAD_ANIM = 0x03000a02, WALK_ANIM = 0x03000a03, SLASH_ANIM = 0x03000a04; // WALK_ANIM is not in the cache unless a test says: a streamed miss
+
+function poseAnim(id: number): Animation {
+  const partFrames = Array.from({ length: 4 }, (_, i) => ({ frames: [0, 1].map((p) => ({ origin: { x: i + p, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } })), hooks: [] }));
+  return { id, flags: 0, numParts: 2, numFrames: 4, posFrames: [], partFrames } as unknown as Animation;
+}
+
+/** A creature table: NonCombat, Ready and Dead cycles (no link into Dead), and a Walk cycle whose animation is not resident. */
+function creatureTable(): MotionTable {
+  const md = (animId: number, framerate: number): MotionData =>
+    ({ numAnims: 1, bitfield: 0, flags: 0, anims: [{ animId, lowFrame: 0, highFrame: -1, framerate }] }) as unknown as MotionData;
+  return {
+    defaultStyle: NC,
+    styleDefaults: new Map([[NC, READY]]),
+    cycles: new Map([
+      [MotionManager.compositeKey(NC, READY), md(READY_ANIM, 10)],
+      [MotionManager.compositeKey(NC, DEAD), md(DEAD_ANIM, 0)],
+      [MotionManager.compositeKey(NC, WALK), md(WALK_ANIM, 10)],
+    ]),
+    modifiers: new Map(),
+    // a swing: the link Ready -> SlashHigh (an action; the substate stays Ready)
+    links: new Map([[MotionManager.compositeKey(NC, READY), new Map([[SLASH, md(SLASH_ANIM, 30)]])]]),
+  } as unknown as MotionTable;
+}
+
+/** A 0xF74C movement event for `guid`: NonCombat style, one forward command (the shape of the door tests' events). */
+function moveEvent(guid: number, forward: number): { guid: number; movementData: Uint8Array } {
+  const buf = new Uint8Array(6 + 4 + 4 + 4);
+  const v = new DataView(buf.buffer);
+  v.setUint8(6, 0);
+  v.setUint16(8, NC & 0xffff, true);
+  v.setUint32(10, 0x1 | 0x2, true);
+  v.setUint16(14, NC & 0xffff, true);
+  v.setUint16(16, forward & 0xffff, true);
+  return { guid, movementData: buf };
+}
+
+/** An UpdatePosition for `guid` (same landblock as createAt's), positionSequence `seq`. */
+function posUpdate(guid: number, x: number, seq: number, yaw = 0, teleport = 1) {
+  return { guid, flags: 0x4 /* grounded: a position with no contact is ignored */, landblock: LB, x, y: 100, z: 10, rw: Math.cos(yaw / 2), rx: 0, ry: 0, rz: Math.sin(yaw / 2),
+    instanceSequence: 1, positionSequence: seq, teleportSequence: teleport, forcePositionSequence: 1 };
+}
+
+/** The rig of the tests above with a real AnimatedEntity (and so a real MotionManager) in the fake's place. */
+function realRig(opts: { walkResident?: boolean } = {}) {
+  setAnimLodOverride(80);
+  const som = newManager();
+  createAt(som, GUID, 0x10);
+  const group = new THREE.Group();
+  for (let i = 0; i < 2; i++) { const p = new THREE.Object3D(); p.name = `part_${i}`; group.add(p); }
+  const ent = new AnimatedEntity(group, { getFileData: () => null } as never);
+  const mm = ent.motionManager;
+  mm.setMotionTable(creatureTable());
+  const cache = (mm as unknown as { animationCache: Map<number, Animation> }).animationCache;
+  cache.set(READY_ANIM, poseAnim(READY_ANIM));
+  cache.set(DEAD_ANIM, poseAnim(DEAD_ANIM));
+  cache.set(SLASH_ANIM, poseAnim(SLASH_ANIM));
+  if (opts.walkResident) cache.set(WALK_ANIM, poseAnim(WALK_ANIM));
+  expect(mm.setDefaultStance()).toBe(true);
+  som.registerAnimatedEntity(GUID, ent as never);
+  const obj = som.getObject(GUID)!;
+  som.localPlayerPosition = () => ({ x: obj.worldX + 150, z: obj.worldZ, y: obj.worldY, radius: 0.45, height: 1.8 });
+  som.activityGate = false;
+  const update = vi.spyOn(ent, 'update');
+  const run = (n: number) => { for (let i = 0; i < n; i++) som.updateAnimations(DT); };
+  run(5); // far and standing: held
+  expect(obj.animLod?.frozen).toBe(true);
+  update.mockClear();
+  return { som, obj, mm, ent, update, run };
+}
+
+describe('the distance freeze against a real MotionManager (review F1, F2)', () => {
+  beforeEach(() => { setAnimLodOverride(null); });
+  afterEach(() => { setAnimLodOverride(null); });
+
+  it('F1: a death with no link into Dead sets neither motionsPending nor the hold, yet it thaws and plays', () => {
+    const r = realRig();
+    expect(r.mm.playDeath(DEAD & 0xffff)).toBe(true);
+    // The gap this guards: the death fall's chain is empty, so none of the older signals sees it.
+    expect(r.mm.isDead).toBe(true);
+    expect(r.mm.motionsPending).toBe(false);
+    expect(r.mm.isHoldingForAnimation).toBe(false);
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(r.update).toHaveBeenCalledTimes(1);
+    // the Dead cycle is what the player holds
+    expect(r.mm.animationPlayer.currentAnimation?.id).toBe(DEAD_ANIM);
+  });
+
+  it('F2: a streamed animation that missed (waiting for its retry) thaws the creature, so the retry shows', () => {
+    const r = realRig();
+    expect(r.mm.setForwardMotion(MotionManager.compositeKey(NC, WALK))).toBe(false); // the cycle's animation is not resident
+    expect(r.mm.animationMissed).toBe(true);
+    expect(r.mm.motionsPending).toBe(false);
+    expect(r.mm.isHoldingForAnimation).toBe(false);
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(r.update).toHaveBeenCalledTimes(1);
+    // the file lands: the retry puts the Walk cycle on the player, which is stepped (a frozen one would never show it)
+    (r.mm as unknown as { animationCache: Map<number, Animation> }).animationCache.set(WALK_ANIM, poseAnim(WALK_ANIM));
+    expect(r.mm.retryMissedAnimation()).toBe(true);
+    r.run(1);
+    expect(r.update).toHaveBeenCalledTimes(2);
+    expect(r.mm.animationPlayer.currentAnimation?.id).toBe(WALK_ANIM);
+  });
+
+  it('a standing creature with nothing pending still freezes (the control for both)', () => {
+    const r = realRig();
+    r.run(30);
+    expect(r.update).not.toHaveBeenCalled();
+    expect(r.mm.isDead).toBe(false);
+    expect(r.mm.animationMissed).toBe(false);
+  });
+});
+
+// ---- review F3: what hangs under the skeleton is not frozen -----------------------------------------------------------------------
+
+describe('freezePoseNodes leaves wielded items and attached emitters on three\'s walk (review F3)', () => {
+  function tree() {
+    const root = new THREE.Group();
+    const parts: THREE.Group[] = [];
+    for (let i = 0; i < 3; i++) {
+      const p = new THREE.Group(); p.name = `part_${i}`;
+      p.add(new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()));
+      root.add(p); parts.push(p);
+    }
+    const item = new THREE.Group(); item.name = 'wielded_1'; item.userData.wieldedGuid = 0x77;
+    const itemMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial()); itemMesh.position.set(0, 0.5, 0);
+    item.add(itemMesh);
+    parts[1].add(item);
+    const emitter = new THREE.Group(); emitter.name = 'particles_0000abcd';
+    emitter.add(new THREE.Points());
+    root.add(emitter);
+    return { root, parts, item, itemMesh, emitter };
+  }
+
+  it('isAttachedNode: a wielded copy (by name or by guid), an emitter, a light, a sprite; not a part or its surface mesh', () => {
+    const t = tree();
+    expect(isAttachedNode(t.item)).toBe(true);
+    const byGuid = new THREE.Group(); byGuid.userData.wieldedGuid = 5;
+    expect(isAttachedNode(byGuid)).toBe(true);
+    const byName = new THREE.Group(); byName.name = 'wielded_3';
+    expect(isAttachedNode(byName)).toBe(true);
+    expect(isAttachedNode(t.emitter)).toBe(true);
+    expect(isAttachedNode(new THREE.PointLight())).toBe(true);
+    expect(isAttachedNode(new THREE.Sprite())).toBe(true);
+    expect(isAttachedNode(t.parts[0])).toBe(false);
+    expect(isAttachedNode(t.parts[0].children[0])).toBe(false);
+  });
+
+  it('the skeleton is held, the attachments (and what hangs under them) are not', () => {
+    const t = tree();
+    const nodes = freezePoseNodes(t.root);
+    expect(nodes.length).toBe(6); // 3 parts + 3 surface meshes
+    for (const n of [t.item, t.itemMesh, t.emitter, t.emitter.children[0]]) {
+      expect(n.matrixAutoUpdate).toBe(true);
+      expect(nodes).not.toContain(n);
+    }
+  });
+
+  it('a held creature\'s wielded item and emitter keep following their own writes, on the stock walk and on the creature walk', () => {
+    for (const owned of [false, true]) {
+      setCreatureWalkOverride(owned ? true : null);
+      const t = tree();
+      if (owned) ownObjectWalk(t.root);
+      t.parts[1].position.set(0, 2, 0);
+      t.root.updateMatrixWorld(true);
+      freezePoseNodes(t.root);
+      t.item.position.set(3, 0, 0);       // rescaleHeldCopiesForHolder writes the held copy's local transform
+      t.emitter.position.set(0, 0, 8);    // an emitter that follows a part writes its own
+      t.root.updateMatrixWorld();         // the root stands still: the held-root shortcut applies on the creature walk
+      expect(t.item.matrixWorld.elements[12], `owned=${owned}`).toBe(3);
+      expect(t.item.matrixWorld.elements[13], `owned=${owned}`).toBe(2); // on top of its (held) holder part
+      expect(t.itemMesh.matrixWorld.elements[13], `owned=${owned}`).toBe(2.5);
+      expect(t.emitter.matrixWorld.elements[14], `owned=${owned}`).toBe(8);
+      setCreatureWalkOverride(null);
+    }
+  });
+
+  it('a held static root keeps a wielded-style or emitter child live too (world held, child not)', () => {
+    const t = tree();
+    t.root.updateMatrixWorld(true);
+    freezePoseNodes(t.root, { self: true, world: true });
+    t.emitter.position.set(0, 0, 4);
+    t.root.updateMatrixWorld(true);
+    expect(t.emitter.matrixWorld.elements[14]).toBe(4);
+  });
+});
+
+// ---- review: the main.ts wiring ----------------------------------------------------------------------------------------------------
+
+describe('the selected / targeted exemption: what main.ts hands the object manager', () => {
+  beforeEach(() => { setAnimLodOverride(null); });
+  afterEach(() => { setAnimLodOverride(null); });
+
+  it('makeAnimLodExempt reads both getters live and never exempts guid 0', () => {
+    let sel = 0, tgt = 0;
+    const ex = makeAnimLodExempt(() => sel, () => tgt);
+    expect(ex(0)).toBe(false);
+    expect(ex(GUID)).toBe(false);
+    sel = GUID; expect(ex(GUID)).toBe(true); expect(ex(GUID + 1)).toBe(false);
+    sel = 0; tgt = GUID + 1; expect(ex(GUID + 1)).toBe(true); expect(ex(GUID)).toBe(false);
+    sel = 0; tgt = 0; expect(ex(0)).toBe(false);
+  });
+
+  it('through the object manager: a creature the player selects or targets keeps animating at 200 m; nothing selected freezes it', () => {
+    const r = rig(); r.st.d = 200;
+    let sel = 0, tgt = 0;
+    r.som.animLodExempt = makeAnimLodExempt(() => sel, () => tgt);
+    r.run(5);
+    expect(r.calls.length).toBe(0);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    tgt = GUID; // a target change between frames
+    r.run(3);
+    expect(r.calls.length).toBe(3);
+    expect(r.obj.animLod?.frozen).toBe(false);
+  });
+
+  it('main.ts installs exactly that: makeAnimLodExempt over the live selected object and current target', () => {
+    const src = fs.readFileSync(resolve(__dirname, '..', 'packages/renderer/src/main.ts'), 'utf8');
+    const lines = src.split('\n').filter((l) => l.includes('serverObjectManager.animLodExempt ='));
+    expect(lines.length).toBe(1);
+    expect(lines[0].trim()).toBe('serverObjectManager.animLodExempt = makeAnimLodExempt(() => selectedObjectId(), () => currentTargetGuid ?? 0);');
+  });
+});
+
+// ---- review F5: a held creature that leaves the main loop thaws -----------------------------------------------------------------
+
+describe('a held creature that stops being driven by the main loop is thawed (review F5)', () => {
+  beforeEach(() => { setAnimLodOverride(null); });
+  afterEach(() => { setAnimLodOverride(null); });
+
+  it('picked up (wielderId set) while held: thawed, its nodes composing again', () => {
+    const r = rig(); r.st.d = 150; r.run(5);
+    expect(r.obj.animLod?.frozen).toBe(true);
+    const part = r.obj.mesh!.getObjectByName('part_0')!;
+    expect(part.matrixAutoUpdate).toBe(false);
+    (r.obj as { wielderId: number }).wielderId = 0x60000001;
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(part.matrixAutoUpdate).toBe(true);
+  });
+});
+
+// ---- owner ruling 2026-12-10: a held creature that begins acting thaws ------------------------------------------------------------
+
+describe('a held creature thaws when it begins acting (owner ruling 2026-12-10), against a real MotionManager', () => {
+  beforeEach(() => { setAnimLodOverride(null); });
+  afterEach(() => { setAnimLodOverride(null); });
+  /** Runs `n` frames; true when the creature was animating (not frozen) in any of them. */
+  const sawThaw = (r: ReturnType<typeof realRig>, n: number): boolean => {
+    let saw = false;
+    for (let i = 0; i < n; i++) { r.run(1); if (r.obj.animLod?.frozen === false) saw = true; }
+    return saw;
+  };
+
+  it('idle stays held: nothing pending, nothing missed, an idle motion state, a body that stands', () => {
+    const r = realRig();
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready);
+    expect(sawThaw(r, 60)).toBe(false);
+    expect(r.update).not.toHaveBeenCalled();
+  });
+
+  it('a walk motion thaws it on the very next frame, with nothing else pending (only the motion state says it moves)', () => {
+    const r = realRig({ walkResident: true });
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
+    expect(r.obj.motionState?.forward).toBe(WALK);
+    expect(r.mm.motionsPending).toBe(false);
+    expect(r.mm.isHoldingForAnimation).toBe(false);
+    expect(r.mm.animationMissed).toBe(false);
+    expect(r.mm.isDead).toBe(false);
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(r.update).toHaveBeenCalledTimes(1);
+    expect(r.mm.animationPlayer.currentAnimation?.id).toBe(WALK_ANIM);
+  });
+
+  it('it stays thawed while it walks and for the 3 s tail after it stops, then freezes again', () => {
+    const r = realRig({ walkResident: true });
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
+    r.run(60);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    r.som.handleMovementEvent(moveEvent(GUID, READY) as never);
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready);
+    r.run(ANIM_LOD_ENGAGED_HOLD_S * 60 - 30);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    r.run(90);
+    expect(r.obj.animLod?.frozen).toBe(true);
+  });
+
+  it('a sidestep or a turn alone (the forward motion still Ready) thaws it on the next frame', () => {
+    for (const k of ['sidestep', 'turn'] as const) {
+      const r = realRig();
+      const st = r.obj.motionState!;
+      if (k === 'sidestep') { st.sidestep = MotionCommand.SideStepRight; st.sidestepSpeed = 1; } else { st.turn = MotionCommand.TurnRight; st.turnSpeed = 1; }
+      expect(st.forward, k).toBe(MotionCommand.Ready);
+      expect(r.mm.motionsPending, k).toBe(false);
+      r.run(1);
+      expect(r.obj.animLod?.frozen, k).toBe(false);
+    }
+  });
+
+  it('a server position update alone (the motion state still idle) thaws it: no frozen legs sliding', () => {
+    const r = realRig();
+    r.som.updatePosition(posUpdate(GUID, 103, 2) as never);
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready);
+    expect(r.mm.motionsPending).toBe(false);
+    expect(sawThaw(r, 30)).toBe(true);
+    expect(r.update).toHaveBeenCalled();
+  });
+
+  it('a server position update that only turns it (same spot, 40 degrees) thaws it too', () => {
+    const r = realRig();
+    r.som.updatePosition(posUpdate(GUID, 100, 2, 0.7) as never);
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready);
+    expect(sawThaw(r, 30)).toBe(true);
+  });
+
+  // A flier, a creature mid-jump, one on a slope the client marks ungrounded: no ground contact, no Gravity. The thaw never reads the
+  // grounded flag: it reads the motion state and where the body is.
+  const ungrounded = (r: ReturnType<typeof realRig>) => {
+    const b = r.obj.physics!;
+    b.contact = false; b.onWalkable = false; b.state &= ~PhysicsState.Gravity;
+    expect(b.contact).toBe(false);
+  };
+
+  it('an ungrounded creature (a flier) whose body is moved by the server (a teleport-class position) thaws, the motion state still idle', () => {
+    const r = realRig();
+    ungrounded(r);
+    r.som.updatePosition({ ...posUpdate(GUID, 103, 2, 0, 2), flags: 0 } as never); // a newer teleport stamp, no ground contact: taken (a teleport) and leaves it ungrounded
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready);
+    expect(r.obj.physics!.contact).toBe(false); // ungrounded when the update arrived, the first frame still sees it so
+    r.run(1); // the teleport placed the body at once: the very first frame sees the move (a later frame would not do: the stock physics regrounds a sphereless body)
+    expect(r.obj.animLod?.frozen).toBe(false);
+  });
+
+  it('an ungrounded creature with a moving motion state (a flier on the wing) thaws on the next frame', () => {
+    const r = realRig({ walkResident: true });
+    ungrounded(r);
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
+    expect(r.obj.physics!.contact).toBe(false);
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+  });
+
+  it('an ungrounded position that retail physics ignores (MoveOrTeleport: no contact, no teleport) moves nothing, and so thaws nothing', () => {
+    const r = realRig();
+    ungrounded(r);
+    const x0 = r.obj.physics!.pos.x;
+    r.som.updatePosition({ ...posUpdate(GUID, 103, 2), flags: 0 } as never);
+    expect(sawThaw(r, 30)).toBe(false);
+    expect(r.obj.physics!.pos.x).toBe(x0); // the body did not move: there is nothing to animate
+  });
+
+  it('a position nudge below the standing noise (1 cm) stays held', () => {
+    const r = realRig();
+    r.som.updatePosition(posUpdate(GUID, 100.01, 2) as never);
+    expect(sawThaw(r, 60)).toBe(false);
+  });
+
+  it('an attack (an action motion queued: a swing, a cast), whoever the target, thaws it: the creature\'s own motion is the signal', () => {
+    const r = realRig();
+    // nothing here involves the local player: no selection, no target, the player guid is not the victim
+    expect(r.mm.setForwardMotion(SLASH)).toBe(true);
+    expect(r.mm.motionsPending).toBe(true);
+    expect(r.obj.motionState?.forward).toBe(MotionCommand.Ready); // the swing is an action: the motion state stays idle
+    r.run(1);
+    expect(r.obj.animLod?.frozen).toBe(false);
+    expect(r.update).toHaveBeenCalledTimes(1);
   });
 });

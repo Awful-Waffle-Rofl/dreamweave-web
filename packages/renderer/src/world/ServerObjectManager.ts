@@ -20,7 +20,7 @@ import {
   sequencePhysicsFor, adjustedMaxSpeed, maxSpeed, HoldKey, type InterpretedMotion,
   appliedMotion, contactAllowsMove, leaveGroundVelocity,
 } from './RemoteMotion.js';
-import { applySequencePhysics, identityFrame, type SeqV3, type SequenceFrame } from '../animation/SequenceFrame.js';
+import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import { DegradeLod } from '../models/DegradeLod.js';
 import { subPaletteScale } from '../models/AppearanceOverrides.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
@@ -37,7 +37,7 @@ import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { pickPrefilterEnabled, rootMayBeHit } from '../dreamweave/perf/pickRootPrefilter.js';
 import { elidePartsOn, oneProgOn } from '../dreamweave/perf/perfSwitch.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
-import { animLodDistance, animLodEngaged, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
+import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 import { ownObjectWalk } from '../dreamweave/perf/creatureWalk.js';
 import { isOffscreenSuppressed } from '../dreamweave/perf/offscreenObjects.js';
 import { enableProxyLayer, proxyLayerInUse } from '../dreamweave/perf/objectBatch/proxyLayer.js';
@@ -196,6 +196,8 @@ export interface AnimLodRecord {
   nodes: THREE.Object3D[];
   /** animationTime (s) until which the object counts as engaged. */
   engagedUntil: number;
+  /** Where the body stood when it was last seen standing still (animLodDisplaced). */
+  anchor: MoveAnchor;
 }
 
 export interface ServerObject {
@@ -3408,7 +3410,7 @@ export class ServerObjectManager {
       if (obj.lostCell || obj.outOfWorld) continue;
       const body = obj.physics;
       // A carried / wielded object is placed by its parent, not by physics.
-      if (!body || !body.inCell || obj.wielderId) continue;
+      if (!body || !body.inCell || obj.wielderId) { if (obj.animLod?.frozen) this.animLodThaw(obj.animLod); continue; }
       // dreamweave/perf/animLod.ts: a creature past the lever and not engaged holds its pose (no sequence step, no part matrices).
       const lodOn = this.animLodUpdate(obj, body, lodMe);
       if (lodOn) lodFrozen++;
@@ -3421,14 +3423,13 @@ export class ServerObjectManager {
         continue;
       }
       if (lodOn) {
-        // Frozen by distance: the MoveTo step and the physics step still run, the sequence and the pose do not. A creature that is
-        // moving keeps the sequence's velocity / omega as its root motion (applySequencePhysics, what the stepped sequence adds per
-        // node; the cycle's own pos-frames, which a run or walk cycle does not carry, are skipped), so it covers the same ground as an
-        // animated one; the server's position nodes still interpolate it. A standing one has no offset.
+        // Frozen by distance: the MoveTo step and the physics step still run, the sequence and the pose do not. Only a creature that is
+        // standing is frozen (animLodUpdate: a motion state that is not idle, or a body being moved by the server, keeps it animating),
+        // so the sequence would add no root motion; the server's position nodes still interpolate the body.
         if (obj.checkEthereal) this.setEthereal(obj, false);
         obj.moveTo?.useTime();
         stepped.add(obj.guid);
-        body.update(deltaTime, this.frozenRootMotion(obj, deltaTime), env, now);
+        body.update(deltaTime, null, env, now);
         this.syncBodyToMesh(obj);
         continue;
       }
@@ -3489,7 +3490,7 @@ export class ServerObjectManager {
    * (main.ts sets it from the selected object and the current target). Null = nothing is exempt.
    */
   animLodExempt: ((guid: number) => boolean) | null = null;
-  private readonly animLodSignals: EngagedSignals = { isPlayer: false, selected: false, motionsPending: false, combatStance: false };
+  private readonly animLodSignals: EngagedSignals = { isPlayer: false, selected: false, motionsPending: false, combatStance: false, moving: false, displaced: false };
 
   /**
    * The distance freeze for one creature (an object with a motion table and the Creature item type), called once per frame from
@@ -3515,11 +3516,18 @@ export class ServerObjectManager {
     const sig = this.animLodSignals; // one scratch object: no allocation per creature per frame
     sig.isPlayer = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
     sig.selected = this.animLodExempt?.(obj.guid) === true;
-    sig.motionsPending = mm.motionsPending || mm.isHoldingForAnimation;
+    // A death with no link into Dead sets neither motionsPending nor the hold (MotionManager.playDeath), and a streamed animation that
+    // missed is only put on the player by its retry: a frozen creature would show neither.
+    sig.motionsPending = mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || mm.isDead;
     // A style other than NonCombat and the table's own default (peace stance: a creature's table may default to another style).
     sig.combatStance = style !== 0 && style !== MotionStance.NonCombat && style !== (table?.defaultStyle ?? MotionStance.NonCombat);
+    // Owner ruling 2026-12-10: a creature that begins acting thaws: its motion state is not idle, or a server position update is
+    // translating or turning it (a held creature would slide on frozen legs). An attack or a cast on ANYONE reaches us as the
+    // creature's own action motion (motionsPending above), whoever the target is.
+    sig.moving = animLodMoving(obj.motionState, MotionCommand.Ready);
+    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0, anchor: newMoveAnchor(body.pos, body.orient) });
+    sig.displaced = animLodDisplaced(r.anchor, body.pos, body.orient);
     const engaged = animLodEngaged(sig);
-    const r = rec ?? (obj.animLod = { frozen: false, mesh: obj.mesh, nodes: [], engagedUntil: 0 });
     if (engaged) r.engagedUntil = this.animationTime + ANIM_LOD_ENGAGED_HOLD_S;
     const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
     const frozen = r.engagedUntil <= this.animationTime && animLodFrozen(r.frozen, dx * dx + dy * dy + dz * dz, animLodDistance());
@@ -3546,19 +3554,6 @@ export class ServerObjectManager {
       out.push({ guid: obj.guid, d, frozen: obj.animLod?.frozen === true, engaged: (obj.animLod?.engagedUntil ?? 0) > this.animationTime, gated: !physicsActive(d * d) });
     }
     return out;
-  }
-
-  /** The root motion a frozen creature keeps: its motion state's sequence velocity and omega for this frame; null when it stands still. */
-  private frozenRootMotion(obj: ServerObject, dt: number): SequenceFrame | null {
-    const ms = obj.motionState;
-    const anim = this.animatedObjects.get(obj.guid);
-    if (!ms || !anim || (ms.forward === MotionCommand.Ready && ms.sidestep === 0 && ms.turn === 0)) return null;
-    const mm = anim.motionManager;
-    const seq = this.syncRemoteSequence(obj, mm);
-    const physics = seq ? seq.physics() : sequencePhysicsFor(mm.activeMotionTable, mm.currentStyleId, this.appliedMotionState(obj));
-    const frame = identityFrame();
-    applySequencePhysics(frame, physics, dt, dt);
-    return frame;
   }
 
   private animLodThaw(r: AnimLodRecord): void {
