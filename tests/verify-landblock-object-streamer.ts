@@ -1243,4 +1243,26 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
       expect([...cellsOf(h, BK)!.values()].map((m) => m.visible)).toEqual([false, false]);
     } finally { vi.useRealTimers(); }
   });
+
+  it('streamer teardown releases the streamed-DAT arrival listener: after dispose() a file landing re-resolves nothing', () => {
+    vi.useFakeTimers();
+    try {
+      let l1Resident = false, l1Loads = 0;
+      const c = { ...chain };
+      const lodDeps = withLod((id) => (id === BUILDING_ID ? c : null));
+      const h = makeStreamer({
+        numCells: 6, portals,
+        extra: { ...lodDeps, models: { ...lodDeps.models, loadGfxObj: (id: number) => (id === L0 ? gfxOf(true) : id === L1 ? (l1Loads++, l1Resident ? gfxOf(false) : (noteDatMiss(), null)) : null) as never } },
+      });
+      h.streamer.loadNow(0x20, 0x30);
+      const gate = h.streamer.surfaceCellRegistry.get(BK)!.gates![0];
+      expect(gate.interiorLod ?? null).toBeNull();
+      h.streamer.dispose();
+      const before = l1Loads;
+      l1Resident = true;
+      noteDatMissResolved(); vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 10);
+      expect(l1Loads).toBe(before); // nothing re-resolved
+      expect(gate.interiorLod ?? null).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
 });

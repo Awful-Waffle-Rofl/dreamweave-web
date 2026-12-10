@@ -18292,11 +18292,6 @@ async function main() {
         };
       },
       /**
-       * DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current degrade level has doorway polygons.
-       * ON by default in DreamWeave (`?farinterior=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `gates` is the doorway gates the
-       * rule judged in the last surface-cell pass, `closedGates` / `closedCells` what it closed that the side and frustum tests would have left open.
-       */
-      /**
        * DreamWeave perf (retail gap 7): the building exterior pool's level pick. true (the shipped default) = part 0's own sort-centre distance as retail's DrawBuilding;
        * false = the land-cell / object-origin pick the pool used before (A/B screenshots of the shell's switch distance). No argument reports.
        */
@@ -18304,6 +18299,11 @@ async function main() {
         if (on !== undefined) buildingsPool.setPartDistanceOnly(!!on);
         return { on: buildingsPool.partDistanceOnlyOn, levels: buildingsPool.lodCensus() };
       },
+      /**
+       * DreamWeave perf (retail gap 7, dreamweave/world/farBuildingInterior.ts): a building's interior draws from outside only while its current degrade level has doorway polygons.
+       * ON by default in DreamWeave (`?farinterior=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `gates` is the doorway gates the
+       * rule judged in the last surface-cell pass, `closedGates` / `closedCells` what it closed that the side and frustum tests would have left open.
+       */
       setFarInterior: (on?: boolean | null) => {
         if (on !== undefined) farInteriorDebug = on === null ? null : !!on;
         return { on: farInteriorDebug ?? farInteriorOn(), override: farInteriorDebug, ...interiorLodStats };

@@ -1290,7 +1290,6 @@ export class LandblockObjectStreamer {
     }
   }
 
-  /** Retire one loaded block: its objects, shells, collision and raycast meshes. */
   /** The arrival listener of the far-interior retry (null until a building's record is pending). */
   private farArrival: (() => void) | null = null;
 
@@ -1317,9 +1316,20 @@ export class LandblockObjectStreamer {
       block.farPending = keep.length ? keep : undefined;
       pending += keep.length;
     }
-    if (pending === 0 && this.farArrival) { this.farArrival(); this.farArrival = null; }
+    if (pending === 0) this.releaseFarArrival();
   }
 
+  /** Drop the far-interior arrival listener (a no-op when it is not held). */
+  private releaseFarArrival(): void {
+    if (this.farArrival) { this.farArrival(); this.farArrival = null; }
+  }
+
+  /** The streamer's teardown: releases the streamed-DAT arrival listener the far-interior retry holds. */
+  dispose(): void {
+    this.releaseFarArrival();
+  }
+
+  /** Retire one loaded block: its objects, shells, collision and raycast meshes. */
   private unloadBlock(blockKey: number, block: ObjectBlock): void {
     const d = this.deps;
     if (block.visualsPending) {
@@ -1337,6 +1347,8 @@ export class LandblockObjectStreamer {
     // Every collision key the block registered (statics, cells, buildings, scenery).
     for (const key of block.collisionKeys) d.collision.removeKey(key);
     this.blocks.delete(blockKey);
+    // The far-interior retry listens only while some loaded block has a record pending: the last such block going away ends it.
+    if (block.farPending?.length && ![...this.blocks.values()].some((b) => b.farPending?.length)) this.releaseFarArrival();
     this.unloadedBlockCount++;
     if (this.loadedBuildingMeshes.delete(blockKey)) d.onCollisionMeshesChanged();
     this.loadedObjectBlocks.delete((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16) | 0xfffe) >>> 0);
