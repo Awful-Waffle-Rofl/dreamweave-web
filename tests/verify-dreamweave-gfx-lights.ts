@@ -31,6 +31,7 @@ import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js'
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { fillerSkipEnabled, setFillerSkipEnabled } from '../packages/renderer/src/effects/DatLightBudget.js';
 
 afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
@@ -757,6 +758,16 @@ describe('Phase 3: install', () => {
     expect(loadSetupModel).toHaveBeenCalledWith(0x020005D8);
     expect(staticLightIndex.all()).toHaveLength(1);
     inst.uninstall();
+  });
+
+  it('uninstall puts the filler skip back on (a perf session that switched it off must not leave the slow path behind)', () => {
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('classic'), setShaderExtension: () => {}, env: env({}) });
+    try {
+      expect(fillerSkipEnabled()).toBe(true);
+      setFillerSkipEnabled(false);
+      inst.uninstall();
+      expect(fillerSkipEnabled()).toBe(true);
+    } finally { setFillerSkipEnabled(true); }
   });
 
   it('medium with a lamp in range: the scaffold takes the raw branch; lights off or Classic: it does not', () => {

@@ -15,6 +15,7 @@ import {
   DatLightBudget, RETAIL_STARTUP_LIGHT_CAPS, RETAIL_OBJECT_LIGHT_SLOTS,
   deviceLightLimit, paddedLightCount, ancestorsVisible,
   DEVICE_UNIFORM_RESERVE, UNIFORM_VECTORS_PER_POINT_LIGHT, DEFAULT_FILLER_STEP,
+  setFillerSkipEnabled, fillerSkipEnabled, fillerLightDistance,
 } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { degradeLevelDerived, DegMulController } from '../packages/renderer/src/models/DegradeLod.js';
 import { viewerLightActive, createViewerLight } from '../packages/renderer/src/effects/ViewerLight.js';
@@ -259,5 +260,165 @@ describe('CORE.17.h.g.c.c.b — the viewer light is active only inside a cell (u
     budget.update(new THREE.Vector3(), 0, { maxStaticLights: 0, maxDynamicLights: 0 });
     expect(budget.lightCount).toBe(1);
     expect(vl.visible).toBe(true);
+  });
+});
+
+describe('perf-lab totalOverride (the lights.total8 cost upper bound)', () => {
+  function pool(nStatic: number, nDynamic: number): { root: THREE.Group; statics: THREE.PointLight[]; dynamics: THREE.PointLight[]; viewer: THREE.PointLight } {
+    const root = new THREE.Group();
+    const statics = Array.from({ length: nStatic }, (_, i) => datLight(i + 1, { parent: root }));
+    const dynamics = Array.from({ length: nDynamic }, (_, i) => datLight(100 + i, { parent: root, dynamic: true }));
+    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1);
+    root.add(viewer);
+    root.updateMatrixWorld(true);
+    return { root, statics, dynamics, viewer };
+  }
+  const MAX = { maxStaticLights: 60, maxDynamicLights: 10 };
+
+  it('off by default: the fixed total is the caps plus the reserve, whatever the pool holds', () => {
+    const { root, viewer } = pool(70, 4);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.totalOverride).toBeNull();
+    expect(budget.census().total).toBe(60 + 10 + 8);
+    expect(budget.census()).toMatchObject({ staticActive: 60, dynamicActive: 4 });
+  });
+
+  it('forced to 8: the three.js-visible total is 8, the viewer light keeps its slot, dynamic lights first, then the nearest statics', () => {
+    const { root, statics, dynamics, viewer } = pool(70, 4);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 8;
+    budget.update(new THREE.Vector3(0, 0, 0), 0, MAX);
+    // what three.js counts: every visible point light under the root
+    let seen = 0; root.traverseVisible((o) => { if ((o as THREE.PointLight).isPointLight) seen++; });
+    expect(seen).toBe(8);
+    expect(budget.census()).toMatchObject({ staticActive: 3, dynamicActive: 4, total: 8 });
+    expect(dynamics.every((l) => l.visible)).toBe(true);
+    expect(statics.map((l) => l.visible)).toEqual(statics.map((_, i) => i < 3)); // the 3 nearest
+    // lifting the override puts the full pool and the old total back
+    budget.totalOverride = null;
+    budget.update(new THREE.Vector3(0, 0, 0), 1, MAX);
+    expect(budget.census().total).toBe(78);
+    expect(budget.activeCount).toBe(64);
+  });
+
+  it('forced total below what the externals already take leaves no DAT light and still pads to the forced total', () => {
+    const { root, viewer } = pool(5, 2);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 1;
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.activeCount).toBe(0);
+    expect(budget.census().total).toBe(1);
+  });
+
+  it('forced to a total ABOVE the pool pads with fillers up to it (the total is the forced number, not the pool size)', () => {
+    const { root, viewer } = pool(3, 0);
+    const budget = new DatLightBudget(root, { fixedLightCount: true });
+    budget.registerExternalLight(viewer);
+    budget.totalOverride = 8;
+    budget.update(new THREE.Vector3(), 0, MAX);
+    expect(budget.census()).toMatchObject({ staticActive: 3, dynamicActive: 0, fillers: 4, total: 8 });
+  });
+});
+
+describe('filler skip: the zero-intensity fillers carry distance 0 so the light loop rejects them, and the light count never moves', () => {
+  function pool(nStatic: number): { root: THREE.Group; statics: THREE.PointLight[]; viewer: THREE.PointLight } {
+    const root = new THREE.Group();
+    const statics = Array.from({ length: nStatic }, (_, i) => datLight(i + 1, { parent: root }));
+    const viewer = new THREE.PointLight(0xffffff, 1, 10, 1);
+    root.add(viewer);
+    root.updateMatrixWorld(true);
+    return { root, statics, viewer };
+  }
+  const MAX = { maxStaticLights: 60, maxDynamicLights: 10 };
+  const fillers = (root: THREE.Object3D): THREE.PointLight[] => {
+    const out: THREE.PointLight[] = [];
+    root.traverse((o) => { if (o.userData.datLightFiller) out.push(o as THREE.PointLight); });
+    return out;
+  };
+  const visiblePointLights = (root: THREE.Object3D): number => {
+    let n = 0; root.traverseVisible((o) => { if ((o as THREE.PointLight).isPointLight) n++; });
+    return n;
+  };
+  const restore = (): void => setFillerSkipEnabled(true);
+
+  it('on by default; every visible filler is black, zero intensity and distance 0, and the skipped count is the visible filler count', () => {
+    try {
+      expect(fillerSkipEnabled()).toBe(true);
+      expect(fillerLightDistance()).toBe(0);
+      const { root, viewer } = pool(15);
+      const budget = new DatLightBudget(root, { fixedLightCount: true });
+      budget.registerExternalLight(viewer);
+      budget.update(new THREE.Vector3(), 0, MAX);
+      const all = fillers(root);
+      expect(all.length).toBeGreaterThan(0);
+      for (const f of all) expect([f.intensity, f.color.getHex(), f.distance]).toEqual([0, 0, 0]);
+      expect(budget.fillerSkippedCount).toBe(fillerCount(root));
+      expect(budget.fillerSkippedCount).toBe(60 + 10 + 8 - 15 - 1);
+    } finally { restore(); }
+  });
+
+  it('real DAT lights are untouched: their distance stays the value they were authored with', () => {
+    try {
+      const { root, statics, viewer } = pool(15);
+      const budget = new DatLightBudget(root, { fixedLightCount: true });
+      budget.registerExternalLight(viewer);
+      budget.update(new THREE.Vector3(), 0, MAX);
+      for (const l of statics) expect([l.visible, l.distance]).toEqual([true, 10]);
+      expect(viewer.distance).toBe(10);
+    } finally { restore(); }
+  });
+
+  it('the switch off puts every filler back to distance 1 on the next update, and the point-light count three.js keys its programs on does not change either way', () => {
+    try {
+      const { root, viewer } = pool(15);
+      const budget = new DatLightBudget(root, { fixedLightCount: true });
+      budget.registerExternalLight(viewer);
+      budget.update(new THREE.Vector3(), 0, MAX);
+      const on = { seen: visiblePointLights(root), total: budget.census().total, fillers: budget.census().fillers };
+      setFillerSkipEnabled(false);
+      budget.update(new THREE.Vector3(), 1, MAX);
+      expect(fillers(root).every((f) => f.distance === 1)).toBe(true);
+      expect(budget.fillerSkippedCount).toBe(0);
+      const off = { seen: visiblePointLights(root), total: budget.census().total, fillers: budget.census().fillers };
+      expect(off).toEqual(on);
+      expect(on.seen).toBe(60 + 10 + 8);
+      setFillerSkipEnabled(true);
+      budget.update(new THREE.Vector3(), 2, MAX);
+      expect(fillers(root).every((f) => f.distance === 0)).toBe(true);
+      expect(visiblePointLights(root)).toBe(on.seen);
+    } finally { restore(); }
+  });
+
+  it('a filler created while the switch is off carries distance 1, and flipping on later reaches it', () => {
+    try {
+      setFillerSkipEnabled(false);
+      const { root, viewer } = pool(5);
+      const budget = new DatLightBudget(root, { fixedLightCount: true });
+      budget.registerExternalLight(viewer);
+      budget.update(new THREE.Vector3(), 0, MAX);
+      expect(fillers(root).length).toBeGreaterThan(0);
+      expect(fillers(root).every((f) => f.distance === 1)).toBe(true);
+      setFillerSkipEnabled(true);
+      budget.update(new THREE.Vector3(), 1, MAX);
+      expect(fillers(root).every((f) => f.distance === 0)).toBe(true);
+    } finally { restore(); }
+  });
+
+  it('a hidden filler (one the pool no longer needs) is not counted as skipped', () => {
+    try {
+      const { root, statics, viewer } = pool(15);
+      const budget = new DatLightBudget(root, { fixedLightCount: true });
+      budget.registerExternalLight(viewer);
+      budget.update(new THREE.Vector3(), 0, MAX);
+      const before = budget.fillerSkippedCount;
+      for (const l of statics.slice(0, 5)) l.parent!.remove(l); // five fewer real lights: five more visible fillers
+      budget.update(new THREE.Vector3(), 1, MAX);
+      expect(budget.fillerSkippedCount).toBe(before + 5);
+      expect(budget.fillerSkippedCount).toBe(fillerCount(root));
+    } finally { restore(); }
   });
 });

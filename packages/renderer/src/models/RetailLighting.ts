@@ -579,6 +579,8 @@ export const GLSL_POINT_LIGHT_STRUCT = `	struct PointLight {
 	};
 `;
 export const GLSL_AC_POINT_LIGHT_FN = `	vec3 acPointLight( const in PointLight light, const in vec3 p, const in vec3 n ) {
+		// A filler (DatLightBudget) carries distance 0: the hard range cutoff below would reject it for every d, so reject it first and read nothing else.
+		if ( light.distance <= 0.0 ) return vec3( 0.0 );
 		vec3 lv = light.position - p;
 		float d = max( length( lv ), 1e-4 );
 		// D3DLIGHT9.Range / calc_point_light: nothing beyond the range — a hard cutoff.
@@ -648,6 +650,8 @@ ${GLSL_POINT_LIGHT_STRUCT}	uniform PointLight pointLights[ NUM_POINT_LIGHTS ];
 	// drawing sphere (viewconeCheck: local_object_radius = object_scale · radius).
 	uniform vec4 ${PART_SPHERE_UNIFORM};
 	bool acPartLit( const in PointLight light, const in vec3 c, const in float r ) {
+		// A zero-range light (a DatLightBudget filler) reaches nothing: acPointLight would return 0 for it, so skip its sphere test too.
+		if ( light.distance <= 0.0 ) return false;
 		if ( r < 0.0 ) return true;
 		float falloff = light.distance / ${glslFloat(RETAIL_LIGHT_RANGE_ADJUST)};
 		vec3 dc = light.position - c;
