@@ -198,7 +198,7 @@ import { cutoutBatchExact, cutoutBatchOn, cutoutBatchOverride, setCutoutBatchOve
 import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
-import { UnreachedFlood, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
+import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
 import { refreshSubtree, setVisibleQuiet } from './scene/HiddenSubtreeMatrixSkip.js';
@@ -3542,13 +3542,12 @@ async function main() {
   // dreamweave/perf/offscreenWiring.ts; a failing or removed net turns the feature off for the page.
   // DreamWeave perf (perf/indoor-unreached-hide, dreamweave/perf/unreachedCells.ts, `?unreachedobjects=0` off): in a dungeon a root in an env cell the portal
   // flood from the CAMERA's cell does not reach is suppressed too, though the PVS-only dungeon draw keeps it (the rooms behind a wall). Null = judge by the frustum alone.
-  const unreachedCamPos = new THREE.Vector3();
   const unreachedFlood = new UnreachedFlood({
-    cameraCell: (cam) => {
-      if (!playerInDungeon || !dungeonCollision) return 0;
-      cam.getWorldPosition(unreachedCamPos);
-      return dungeonCollision.findCellContaining(unreachedCamPos.x, unreachedCamPos.z, unreachedCamPos.y, dungeonLandblockId) >>> 0;
-    },
+    cameraCell: createDungeonCameraCell({
+      inDungeon: () => playerInDungeon && !!dungeonCollision,
+      findCell: (a, b, c, lb) => dungeonCollision!.findCellContaining(a, b, c, lb),
+      landblockId: () => dungeonLandblockId,
+    }),
     visibleCells: (cell) => envCellRenderer.loadEnvCell(cell)?.visibleCells ?? null,
     cellData: (id) => envCellRenderer.getCellCollisionData(id),
   });
@@ -3559,7 +3558,7 @@ async function main() {
     hooks: { setVisibleQuiet, refreshSubtree },
     floodCells: (cam) => unreachedFlood.reachedCells(cam),
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
-    cellOf: (root) => ((root.userData.objCellId as number | undefined) ?? 0) & 0xffff,
+    cellOf: envCellOf,
     holdsLight: offscreenHoldsLight,
     sunShadowsLive,
     shadowPassGate,
@@ -18505,7 +18504,7 @@ async function main() {
        */
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) setUnreachedObjectsOverride(on === null ? null : !!on);
-        return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds };
+        return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds, buildMs: unreachedFlood.buildMs, maxBuildMs: unreachedFlood.maxBuildMs, pvsCells: unreachedFlood.lastPvsCells, portalVerts: unreachedFlood.portalVerts };
       },
       /**
        * DreamWeave perf - A/B: server objects outside the frustum skip the draw-only work (dreamweave/perf/offscreenObjects.ts;

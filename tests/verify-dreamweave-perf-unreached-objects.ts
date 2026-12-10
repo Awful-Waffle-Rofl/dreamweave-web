@@ -18,7 +18,9 @@ import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from 
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { createOffscreenWiring } from '../packages/renderer/src/dreamweave/perf/offscreenWiring.js';
 import { offscreenHoldsLight } from '../packages/renderer/src/dreamweave/perf/offscreenLightKeep.js';
-import { UnreachedFlood, setUnreachedObjectsOverride, unreachedObjectsOn } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import {
+  GRAPH_CACHE_MAX, HOLD_CAMERA_CELL_FRAMES, RETRY_FRAMES, UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn,
+} from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 
@@ -103,7 +105,8 @@ describe('UnreachedFlood', () => {
     expect(f.reachedCells(cam)).toBeNull(); // data not loaded
     expect(f.graphBuilds).toBe(0);
     loaded = true;
-    expect(f.reachedCells(cam)).not.toBeNull(); // loaded now: answers
+    for (let i = 1; i < RETRY_FRAMES; i++) expect(f.reachedCells(cam)).toBeNull(); // not retried before its turn (see the throttle test)
+    expect(f.reachedCells(cam)).not.toBeNull(); // loaded now and its turn came: answers
     expect(flood({ cell: 0 }).reachedCells(cam)).toBeNull(); // the camera is in no cell
     // an outdoor land cell (index < 0x100): even with portal data on hand for every id it is never flooded from
     const everyId = new UnreachedFlood({ cameraCell: () => 0x3f, visibleCells: () => [B, C], cellData: (id) => cellData()((id & 0xffff0000) | A) });
@@ -114,6 +117,115 @@ describe('UnreachedFlood', () => {
     expect(f.reachedCells(cam)).toBeNull(); // the switch
     setUnreachedObjectsOverride(true);
     expect(f.reachedCells(cam)).not.toBeNull();
+  });
+
+  it('a cell whose data never loads is not rebuilt every frame: one attempt per RETRY_FRAMES', () => {
+    let dataCalls = 0;
+    const f = new UnreachedFlood({ cameraCell: () => A, visibleCells: () => [B, C], cellData: () => { dataCalls++; return null; } });
+    const cam = cameraIn('toward');
+    for (let i = 0; i < RETRY_FRAMES * 2; i++) expect(f.reachedCells(cam)).toBeNull();
+    expect(dataCalls).toBe(2); // the first cell's data is asked for once per attempt (the build stops at the first missing cell): 2 attempts in 2 x RETRY_FRAMES frames
+    expect(f.graphBuilds).toBe(0);
+  });
+
+  it('the flood fills one reused Set; a graph build is timed', () => {
+    const f = flood();
+    const first = f.reachedCells(cameraIn('toward'))!;
+    const second = f.reachedCells(cameraIn('away'))!;
+    expect(second).toBe(first); // no per-run allocation
+    expect([...second]).toEqual([A]);
+    expect(f.graphBuilds).toBe(1);
+    expect(f.lastPvsCells).toBe(3);
+    expect(f.portalVerts).toBe(4 * 4); // A: 1 portal, B: 2, C: 1, 4 vertices each
+    expect(f.buildMs).toBeGreaterThanOrEqual(0);
+    expect(f.maxBuildMs).toBe(f.buildMs);
+  });
+
+  it('keeps the most recent GRAPH_CACHE_MAX graphs, dropping the oldest one at a time', () => {
+    let cell = 0x00070100;
+    const f = new UnreachedFlood({ cameraCell: () => cell, visibleCells: () => [], cellData: (id) => cellData()((id & 0xffff0000) | A) });
+    const cam = cameraIn('toward');
+    for (let i = 0; i < GRAPH_CACHE_MAX + 1; i++) { cell = 0x00070100 + i; f.reachedCells(cam); }
+    expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 1);
+    cell = 0x00070100 + GRAPH_CACHE_MAX; f.reachedCells(cameraIn('away')); // the newest is still cached
+    cell = 0x00070101; f.reachedCells(cameraIn('away')); // the second oldest too
+    expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 1);
+    cell = 0x00070100; f.reachedCells(cameraIn('toward')); // the oldest was dropped: rebuilt
+    expect(f.graphBuilds).toBe(GRAPH_CACHE_MAX + 2);
+  });
+
+  it('forgets its graphs when the camera is in no cell (left the dungeon) and when it enters another landblock', () => {
+    let cell = 0x00070100;
+    const f = new UnreachedFlood({ cameraCell: () => cell, visibleCells: () => [], cellData: (id) => cellData()((id & 0xffff0000) | A) });
+    const cam = cameraIn('toward');
+    f.reachedCells(cam); f.reachedCells(cam);
+    expect(f.graphBuilds).toBe(1);
+    cell = 0; expect(f.reachedCells(cam)).toBeNull(); // outside: freed
+    cell = 0x00070100; f.reachedCells(cam);
+    expect(f.graphBuilds).toBe(2);
+    cell = 0x00080100; f.reachedCells(cam); // another landblock
+    cell = 0x00070100; f.reachedCells(cam);
+    expect(f.graphBuilds).toBe(4);
+  });
+});
+
+describe('the camera cell and the object cell the page hands the flood', () => {
+  const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+  cam.position.set(3, 5, 7); // three (x, y, z) = AC (x = 3, y = 7, z = 5)
+  cam.updateMatrixWorld();
+
+  function rig(over: { inDungeon?: boolean; landblock?: number } = {}): { calls: number[][]; answer: { cell: number }; inDungeon: { on: boolean }; lb: { id: number }; at: (c: THREE.Camera) => number } {
+    const calls: number[][] = [];
+    const answer = { cell: 0x00070133 };
+    const inDungeon = { on: over.inDungeon ?? true };
+    const lb = { id: over.landblock ?? 0x00070000 };
+    const at = createDungeonCameraCell({
+      inDungeon: () => inDungeon.on,
+      findCell: (a, b, c, l) => { calls.push([a, b, c, l]); return answer.cell; },
+      landblockId: () => lb.id,
+    });
+    return { calls, answer, inDungeon, lb, at };
+  }
+
+  it('looks the camera up (not the player), with the lookup\'s axis order: AC x, three z, three y', () => {
+    const r = rig();
+    expect(r.at(cam)).toBe(0x00070133);
+    expect(r.calls).toEqual([[3, 7, 5, 0x00070000]]);
+  });
+
+  it('is 0 outside a dungeon, and never asks the collision then', () => {
+    const r = rig({ inDungeon: false });
+    expect(r.at(cam)).toBe(0);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('holds the last resolved cell for HOLD_CAMERA_CELL_FRAMES while the camera stands in no cell, then answers 0', () => {
+    const r = rig();
+    r.at(cam);
+    r.answer.cell = 0;
+    for (let i = 0; i < HOLD_CAMERA_CELL_FRAMES; i++) expect(r.at(cam)).toBe(0x00070133);
+    expect(r.at(cam)).toBe(0);
+    r.answer.cell = 0x00070134; // resolves again: the hold budget is back
+    expect(r.at(cam)).toBe(0x00070134);
+    r.answer.cell = 0;
+    expect(r.at(cam)).toBe(0x00070134);
+  });
+
+  it('forgets the held cell on leaving the dungeon and on another landblock', () => {
+    const r = rig();
+    r.at(cam);
+    r.answer.cell = 0;
+    r.lb.id = 0x00080000;
+    expect(r.at(cam)).toBe(0); // another landblock: nothing to hold
+    r.answer.cell = 0x00080100; r.at(cam); r.answer.cell = 0;
+    r.inDungeon.on = false; expect(r.at(cam)).toBe(0);
+    r.inDungeon.on = true; expect(r.at(cam)).toBe(0); // the hold did not survive the exit
+  });
+
+  it('envCellOf is the object\'s own cell index (low 16 bits of the stamped objCellId), 0 when unstamped', () => {
+    expect(envCellOf({ userData: { objCellId: 0x00070133 } })).toBe(0x133);
+    expect(envCellOf({ userData: { objCellId: 0xa9b40105 } })).toBe(0x105);
+    expect(envCellOf({ userData: {} })).toBe(0);
   });
 });
 
@@ -161,7 +273,7 @@ describe('offscreen objects with a dungeon flood', () => {
     };
     const off = new OffscreenObjects({
       scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight,
-      floodCells: reached, cellOf: (root) => ((root.userData.objCellId as number | undefined) ?? 0) & 0xffff,
+      floodCells: reached, cellOf: envCellOf,
     });
     return { scene, cam, list, add, off };
   }
@@ -259,7 +371,7 @@ describe('offscreen objects with a dungeon flood', () => {
       const f = flood();
       const off = new OffscreenObjects({
         scene, objects: () => list, hooks: HOOKS, floodCells: (c) => f.reachedCells(c),
-        cellOf: (root) => ((root.userData.objCellId as number | undefined) ?? 0) & 0xffff,
+        cellOf: envCellOf,
       });
       const toward = cameraIn('toward');
       off.decide(toward);
@@ -293,7 +405,7 @@ describe('offscreen objects with a dungeon flood', () => {
     const off = createOffscreenWiring({
       scene, objects: () => list, hooks: HOOKS, sunShadowsLive, shadowPassGate, nearCasterRecord, nearCasterHook,
       floodCells: () => { asked++; return new Set([A]); },
-      cellOf: (m) => ((m.userData.objCellId as number) ?? 0) & 0xffff,
+      cellOf: envCellOf,
     });
     off.decide(cam);
     expect(asked).toBe(1);
