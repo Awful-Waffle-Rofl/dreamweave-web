@@ -18470,8 +18470,8 @@ async function main() {
        * did not step), `steps` (steps it took) and `flushes` (owed steps taken at a wake or before a server motion) count since the last
        * report (the perf-lab `anim.offscreen.*` controls read `skipped` per frame).
        */
-      setOffscreenAnimHz: (hz?: number | null) => {
-        if (hz !== undefined) setOffscreenAnimHzOverride(hz);
+      setOffscreenAnimHz: (hz?: number | null, lab?: boolean) => {
+        if (hz !== undefined) setOffscreenAnimHzOverride(hz, lab === true); // lab: the perf-lab rows reach below the 10 Hz floor
         return readOffscreenAnimStats();
       },
       /** The distance of every animated creature and looping static from the player, with the freeze and engaged flags (the perf-lab anim-lod census). */

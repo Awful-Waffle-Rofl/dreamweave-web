@@ -1480,7 +1480,7 @@ function offscreenAnimApply(name: string, hz: number, requireBaseOn: boolean): s
       ? `if (!(cur.hz > 0)) throw new Error(${JSON.stringify(name)} + ': the off-screen animation rate is already 0 in the base arm (?offscreenanimhz=0), so the row would measure nothing');`
       : `if (cur.hz > 0) throw new Error(${JSON.stringify(name)} + ': the off-screen animation rate is already ' + cur.hz + ' Hz in the base arm, so the row would price it twice: open the page with ?offscreenanimhz=0 (perf-ablate adds it unless --param names offscreenanimhz)');`}
     S[${JSON.stringify(name)}] = { was: cur.override };
-    const r = d.setOffscreenAnimHz(${hz});
+    const r = d.setOffscreenAnimHz(${hz}, true); // true: below the 10 Hz floor too (perf-lab only)
     return { was: cur.override, hzBefore: cur.hz, now: r.hz, throttledBefore: cur.throttled, touched: [] };
   })()`;
 }

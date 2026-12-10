@@ -17,14 +17,15 @@
  * What a throttled step is. The skipped frames' dt is summed (`throttleStep`) and the creature's ordinary step runs once with the sum: one
  * `MoveTo` tick, one `AnimatedEntity.update(sum, motion)` (the sequence walks every frame it crosses, in order, so each hook fires once and
  * the root motion is the whole interval's), one `body.update(sum, offset)` (the retail quantum), one mesh sync. No time is dropped or
- * invented: the sum of the steps' dt equals the sum of the frames' dt. A step that ran with more than one frame of time snaps the drawn
+ * invented: the sum of the steps' dt equals the sum of the frames' dt, except that a step over HUGE_QUANTUM (2 s: owed time plus a hitch frame)
+ * is dropped, as the frame guard drops a 2 s frame, so its hooks never replay in one burst. A step that ran with more than one frame of time snaps the drawn
  * position to the simulated one (`resetDraw`): the draw-lag smoothing models whole-frame steps for a visible body, and over a long step it
  * would show the creature behind where it is.
  *
  * Never throttled (always a normal step, carrying any owed time): the local player and the player guid, another player, the player's selected
  * or current target (animLodExempt), anything that is not a creature, a creature with motions pending (an attack or a cast: its swing sounds,
- * particles and damage cues must land when they do), holding for an animation, awaiting a streamed animation's retry, dead, or holding an
- * ethereal check. A server motion reaches a throttled creature through `applyParsedMotion`, which takes the owed step first, so the new node
+ * particles and damage cues must land when they do), holding for an animation, awaiting a streamed animation's retry, dead, holding an
+ * ethereal check, or driven by a server MoveTo/TurnTo (its arrival is checked each step, so a throttled mover would overshoot it). A server motion reaches a throttled creature through `applyParsedMotion`, which takes the owed step first, so the new node
  * does not start with the old one's time on it.
  *
  * Switch. `?offscreenanimhz=<n>`: `0` / `off` / `false` / `no` turns it off on every build (every frame, the ablation baseline); a number from
@@ -37,8 +38,14 @@ import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 
 /** The DreamWeave default rate, Hz (retail's own cap; the owner tunes anything lower). */
 export const OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ = 30;
-/** The lowest rate honoured: the longest step stays well inside HUGE_QUANTUM (2 s), which a step must not pass. */
-export const OFFSCREEN_ANIM_MIN_HZ = 1;
+/**
+ * The lowest rate the URL lever and `setOffscreenAnimHzOverride` honour. Below 30 Hz the costs grow with the interval (sounds fire in clumps at
+ * the step edge, a server-driven mover's body lumps, off-screen part poses go stale): 10 Hz is the floor until live data says a lower rate is
+ * safe. The perf-lab rows measure lower rates through the explicit `lab` flag, which reaches OFFSCREEN_ANIM_LAB_MIN_HZ.
+ */
+export const OFFSCREEN_ANIM_MIN_HZ = 10;
+/** The lowest rate the perf-lab `lab` flag reaches (a step stays inside HUGE_QUANTUM, 2 s, for normal frames; a longer one is dropped). */
+export const OFFSCREEN_ANIM_LAB_MIN_HZ = 1;
 /** The highest rate honoured (a rate at or above the frame rate steps every frame anyway). */
 export const OFFSCREEN_ANIM_MAX_HZ = 60;
 
@@ -65,8 +72,8 @@ export function parseOffscreenAnimHzParam(i: OffscreenAnimInputs): number {
   return i.dreamWeave ? OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ : 0;
 }
 
-function clampHz(n: number): number {
-  return Math.min(OFFSCREEN_ANIM_MAX_HZ, Math.max(OFFSCREEN_ANIM_MIN_HZ, n));
+function clampHz(n: number, lab = false): number {
+  return Math.min(OFFSCREEN_ANIM_MAX_HZ, Math.max(lab ? OFFSCREEN_ANIM_LAB_MIN_HZ : OFFSCREEN_ANIM_MIN_HZ, n));
 }
 
 let page: number | null = null;
@@ -83,9 +90,9 @@ export function offscreenAnimHz(): number {
   return page;
 }
 
-/** acDebug / tests: set the rate (Hz; 0 or a non-finite or negative value = off), or null to hand it back to the page. */
-export function setOffscreenAnimHzOverride(hz: number | null): void {
-  override = hz === null ? null : (Number.isFinite(hz) && hz > 0 ? clampHz(hz) : 0);
+/** acDebug / tests: set the rate (Hz; 0 or a non-finite or negative value = off), or null to hand it back to the page. `lab` lowers the floor (perf-lab rows). */
+export function setOffscreenAnimHzOverride(hz: number | null, lab = false): void {
+  override = hz === null ? null : (Number.isFinite(hz) && hz > 0 ? clampHz(hz, lab) : 0);
 }
 export function offscreenAnimHzOverride(): number | null { return override; }
 

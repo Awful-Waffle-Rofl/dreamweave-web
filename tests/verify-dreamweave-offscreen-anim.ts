@@ -21,7 +21,7 @@ import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } 
 import { createOffscreenWiring } from '../packages/renderer/src/dreamweave/perf/offscreenWiring.js';
 import {
   OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ, OFFSCREEN_ANIM_MAX_HZ, OFFSCREEN_ANIM_MIN_HZ, offscreenAnimEligible, offscreenAnimStats,
-  parseOffscreenAnimHzParam, readOffscreenAnimStats, setOffscreenAnimHzOverride, throttleStep, type ThrottleSignals,
+  offscreenAnimHz, parseOffscreenAnimHzParam, readOffscreenAnimStats, setOffscreenAnimHzOverride, throttleStep, type ThrottleSignals,
 } from '../packages/renderer/src/dreamweave/perf/offscreenAnim.js';
 import { setAnimLodOverride } from '../packages/renderer/src/dreamweave/perf/animLod.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
@@ -29,6 +29,9 @@ import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { MotionTable, MotionData } from '@ac/dat-parser/file-types/MotionTable.js';
+
+/** The perf-lab rate setter: reaches below the 10 Hz floor (the rig's 5 Hz cases), as the ablation rows do. */
+const setHz = (hz: number | null): void => setOffscreenAnimHzOverride(hz, true);
 
 const LB = 0xA9B40017;
 const GUID = 0x50000099;
@@ -57,9 +60,11 @@ describe('parseOffscreenAnimHzParam - the switch', () => {
   });
   it('a number sets the rate only where URL overrides are honoured, clamped to the supported range', () => {
     expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=10' })).toBe(10);
-    expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=7.5' })).toBe(7.5);
+    expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=12.5' })).toBe(12.5);
     expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=500' })).toBe(OFFSCREEN_ANIM_MAX_HZ);
     expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=0.2' })).toBe(OFFSCREEN_ANIM_MIN_HZ);
+    expect(parseOffscreenAnimHzParam({ ...base, search: '?offscreenanimhz=5' })).toBe(OFFSCREEN_ANIM_MIN_HZ); // the floor is 10 Hz until live data says lower is safe
+    expect(OFFSCREEN_ANIM_MIN_HZ).toBe(10);
     expect(parseOffscreenAnimHzParam({ ...base, urlOverrides: false, search: '?offscreenanimhz=10' })).toBe(OFFSCREEN_ANIM_DREAMWEAVE_DEFAULT_HZ);
     expect(parseOffscreenAnimHzParam({ ...base, dreamWeave: false, search: '?offscreenanimhz=10' })).toBe(10);
   });
@@ -262,9 +267,9 @@ function start(r: Rig, at: 'it' | 'away'): void {
   r.updates.length = 0; r.bodyDts.length = 0; r.hooks.length = 0;
 }
 
-beforeEach(() => { setOffscreenAnimHzOverride(null); });
+beforeEach(() => { setHz(null); });
 afterEach(() => {
-  setOffscreenAnimHzOverride(null); setOffscreenObjectsOverride(null); setAnimLodOverride(null); setPoseBlend(true);
+  setHz(null); setOffscreenObjectsOverride(null); setAnimLodOverride(null); setPoseBlend(true);
 });
 
 const sum = (a: number[]): number => a.reduce((x, y) => x + y, 0);
@@ -281,7 +286,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('on screen it is stepped every frame at any rate (the throttle is for the suppressed only)', () => {
-    setOffscreenAnimHzOverride(5);
+    setHz(5);
     const r = rig();
     start(r, 'it');
     for (let i = 0; i < 60; i++) r.frame();
@@ -291,7 +296,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
 
   it('what the animation system and the body receive: one step per interval carrying the whole interval, equal to the frames\' time', () => {
     for (const [hz, every] of [[30, 2], [15, 4], [10, 6], [5, 12]] as const) {
-      setOffscreenAnimHzOverride(hz);
+      setHz(hz);
       const r = rig();
       start(r, 'away');
       for (let i = 0; i < 120; i++) r.frame();
@@ -306,14 +311,14 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
 
   it('hooks: fire exactly once each, in order, never ahead of an every-frame creature and equal to it at every step edge', () => {
     // the reference: every frame, 2 s
-    setOffscreenAnimHzOverride(0);
+    setHz(0);
     const ref = rig();
     start(ref, 'away');
     const refAt: number[][] = [];
     for (let i = 0; i < 120; i++) { ref.frame(); refAt.push(ref.hooks.slice()); }
     expect(ref.hooks.length).toBeGreaterThan(12); // the control: the animation really fires hooks over the run
     for (const [hz, every] of [[30, 2], [10, 6], [5, 12]] as const) {
-      setOffscreenAnimHzOverride(hz);
+      setHz(hz);
       const r = rig();
       start(r, 'away');
       for (let i = 0; i < 120; i++) {
@@ -331,7 +336,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   it('the pose on the frame it wakes: the part transforms, the world matrices and the body are the every-frame creature\'s, before anything draws', () => {
     // 16 frames then the wake frame = 17: on no step edge at any rate here (and not on a whole 0.1 s the animation could flip a frame on by float
     // rounding), so the wake frame owes a partial interval
-    setOffscreenAnimHzOverride(0);
+    setHz(0);
     const ref = rig({ walk: true });
     start(ref, 'away');
     ref.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -340,7 +345,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
     ref.look('it'); ref.frame();
     ref.obj.mesh!.updateMatrixWorld(true);
     for (const hz of [30, 10, 5]) {
-      setOffscreenAnimHzOverride(hz);
+      setHz(hz);
       const r = rig({ walk: true });
       start(r, 'away');
       r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -372,7 +377,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('root motion is conserved: a walking creature ends where the every-frame walker ends, after a wake and after a long capped run', () => {
-    setOffscreenAnimHzOverride(0);
+    setHz(0);
     const ref = rig({ walk: true });
     start(ref, 'away');
     ref.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -380,7 +385,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
     const moved = Math.hypot(ref.obj.physics!.pos.x - 100, ref.obj.physics!.pos.y - 100);
     expect(moved).toBeGreaterThan(1); // the control: it did walk
     for (const hz of [30, 10, 5]) {
-      setOffscreenAnimHzOverride(hz);
+      setHz(hz);
       const r = rig({ walk: true });
       start(r, 'away');
       r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -394,7 +399,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('a creature moved only by the sequence stands still on the skipped frames and catches up in one step (position lumps are the cost of the cap)', () => {
-    setOffscreenAnimHzOverride(10);
+    setHz(10);
     const r = rig({ walk: true });
     start(r, 'away');
     r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
@@ -406,7 +411,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('the shared stats: throttled gauge, skipped frames and steps', () => {
-    setOffscreenAnimHzOverride(10);
+    setHz(10);
     const r = rig();
     start(r, 'away');
     readOffscreenAnimStats();
@@ -421,13 +426,13 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
   });
 
   it('the off value (0) steps every frame whatever is suppressed, and switching it on mid-run throttles from then on', () => {
-    setOffscreenAnimHzOverride(0);
+    setHz(0);
     const r = rig();
     start(r, 'away');
     for (let i = 0; i < 30; i++) r.frame();
     expect(r.updates.length).toBe(30);
     r.updates.length = 0;
-    setOffscreenAnimHzOverride(10);
+    setHz(10);
     for (let i = 0; i < 12; i++) r.frame();
     expect(r.updates.length).toBe(2);
   });
@@ -438,7 +443,7 @@ describe('an off-screen creature steps at the capped rate, with the skipped time
 describe('what is never throttled', () => {
   const never = (name: string, setup: (r: Rig) => void, o: Parameters<typeof rig>[0] = {}): void => {
     it(name, () => {
-      setOffscreenAnimHzOverride(5);
+      setHz(5);
       const r = rig(o);
       start(r, 'away');
       expect(isOffscreenSuppressed(r.obj.mesh!), 'suppressed').toBe(true);
@@ -455,11 +460,14 @@ describe('what is never throttled', () => {
   never('motions pending (an attack or a cast: its cues must land on time)', (r) => { vi.spyOn(r.mm, 'motionsPending', 'get').mockReturnValue(true); });
   never('holding for a streamed animation', (r) => { vi.spyOn(r.mm, 'isHoldingForAnimation', 'get').mockReturnValue(true); });
   never('awaiting a streamed animation\'s retry', (r) => { vi.spyOn(r.mm, 'animationMissed', 'get').mockReturnValue(true); });
+  never('driven by a server MoveTo (its arrival is checked each step)', (r) => {
+    r.obj.moveTo = { isMovingTo: () => true, useTime: () => {}, cancelMoveTo: () => {} } as never;
+  });
   never('dead', (r) => { r.mm.playDeath(DEAD & 0xffff); });
   never('holding an ethereal check (something still overlaps it)', (r) => { (r.som as unknown as { etherealCheckForCollisions: () => boolean }).etherealCheckForCollisions = () => true; r.obj.checkEthereal = true; });
 
   it('the local player\'s guid is never throttled (it is not a suppressed candidate, and the gate says so too)', () => {
-    setOffscreenAnimHzOverride(5);
+    setHz(5);
     const r = rig();
     start(r, 'away');
     r.som.registerAnimatedEntity(GUID, r.ent as never, true);
@@ -469,7 +477,7 @@ describe('what is never throttled', () => {
   });
 
   it('time owed when a creature stops being eligible is stepped with the next frame, nothing dropped', () => {
-    setOffscreenAnimHzOverride(5);
+    setHz(5);
     const r = rig();
     start(r, 'away');
     for (let i = 0; i < 5; i++) r.frame(); // 5 frames owed
@@ -482,7 +490,7 @@ describe('what is never throttled', () => {
   });
 
   it('beyond the 96 m activity gate nothing steps and nothing is owed (a wake does not step an inactive creature)', () => {
-    setOffscreenAnimHzOverride(5);
+    setHz(5);
     const r = rig();
     r.som.activityGate = true;
     r.som.localPlayerPosition = () => ({ x: r.obj.worldX + 200, z: r.obj.worldZ, y: r.obj.worldY, radius: 0.45, height: 1.8 });
@@ -493,20 +501,38 @@ describe('what is never throttled', () => {
     expect(r.updates.length).toBe(0);
   });
 
-  it('time owed when the creature drops out of the 96 m gate is not stepped by a wake (it would run an inactive creature)', () => {
-    setOffscreenAnimHzOverride(5);
-    const r = rig();
+  it('time owed when the creature drops out of the 96 m gate is not stepped by a server-motion flush (it would run an inactive creature)', () => {
+    setHz(5);
+    const r = rig({ walk: true });
     r.som.activityGate = true;
     let away = 0;
     r.som.localPlayerPosition = () => ({ x: r.obj.worldX + away, z: r.obj.worldZ, y: r.obj.worldY, radius: 0.45, height: 1.8 });
     start(r, 'away');
     for (let i = 0; i < 7; i++) r.frame(); // owes 7 frames: 12 are needed for a step
     expect(r.obj.animThrottle!.acc).toBeGreaterThan(0);
-    away = 200; // the player is now far away: the creature is gated
+    away = 200; // the player moved far away between frames: the creature is gated now, with time still owed
     const flushes = readOffscreenAnimStats().flushes;
-    r.look('it'); r.frame();
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never); // flushes the owed step first, unless the creature is gated
     expect(r.updates.length).toBe(0);
     expect(readOffscreenAnimStats().flushes).toBe(flushes);
+  });
+
+  it('a creature that crosses the gate owing time drops it (a gated creature is not stepped), and steps only the new frames after it crosses back', () => {
+    setHz(5);
+    const r = rig();
+    r.som.activityGate = true;
+    let away = 0;
+    r.som.localPlayerPosition = () => ({ x: r.obj.worldX + away, z: r.obj.worldZ, y: r.obj.worldY, radius: 0.45, height: 1.8 });
+    start(r, 'away');
+    for (let i = 0; i < 7; i++) r.frame();
+    expect(r.obj.animThrottle!.acc).toBeCloseTo(7 * DT, 9);
+    away = 200;
+    r.frame();
+    expect(r.obj.animThrottle!.acc).toBe(0);
+    away = 0;
+    for (let i = 0; i < 12; i++) r.frame();
+    expect(r.updates.length).toBe(1);
+    expect(r.updates[0]).toBeCloseTo(12 * DT, 9); // not 19 frames: nothing was owed from before the gap
   });
 });
 
@@ -514,7 +540,7 @@ describe('what is never throttled', () => {
 
 describe('a server motion for a throttled creature', () => {
   it('takes the owed step on the node it is playing, then applies the motion: the new node starts at its own time zero', () => {
-    setOffscreenAnimHzOverride(5);
+    setHz(5);
     const r = rig({ walk: true });
     start(r, 'away');
     for (let i = 0; i < 7; i++) r.frame(); // owes 7 frames (no step has run yet: 12 are needed)
@@ -565,5 +591,143 @@ describe('createOffscreenWiring hands onWake to the OffscreenObjects it builds',
     wiring.decide(camera);
     expect(isOffscreenSuppressed(root)).toBe(false);
     expect(woke).toEqual([root]);
+  });
+});
+
+// ---- 5. review round: a hitch, the floor, the anim LOD, and the wake paths --------------------------------------------------------
+
+describe('a step never passes HUGE_QUANTUM (SOUND.hook-stall-burst)', () => {
+  it('owed time plus a 1.9 s hitch frame is dropped, not stepped: no animation step over 2 s, no hook burst', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    for (let i = 0; i < 10; i++) r.frame(); // owes 10 frames (0.167 s): 12 are needed for a step at 5 Hz
+    expect(r.obj.animThrottle!.acc).toBeCloseTo(10 * DT, 9);
+    expect(r.updates.length).toBe(0);
+    r.frame(1.9); // under the 2 s frame guard, but 1.9 + 0.167 is over it
+    expect(r.updates.length).toBe(0);
+    expect(r.bodyDts.length).toBe(0);
+    expect(r.hooks.length).toBe(0);
+    expect(r.obj.animThrottle!.acc).toBe(0);
+    for (const u of r.updates) expect(u).toBeLessThanOrEqual(2);
+    // it carries on at the capped rate afterwards, with nothing left over from the dropped step
+    for (let i = 0; i < 12; i++) r.frame();
+    expect(r.updates.length).toBe(1);
+    expect(r.updates[0]).toBeCloseTo(12 * DT, 9);
+  });
+
+  it('a hitch under the limit is stepped whole (the guard drops only what an every-frame creature would drop too)', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    for (let i = 0; i < 10; i++) r.frame();
+    r.frame(1.5);
+    expect(r.updates.length).toBe(1);
+    expect(r.updates[0]).toBeCloseTo(10 * DT + 1.5, 9);
+  });
+
+  it('a flush that finds more than HUGE_QUANTUM owed drops it', () => {
+    setHz(5);
+    const r = rig({ walk: true });
+    start(r, 'away');
+    r.frame();
+    r.obj.animThrottle!.acc = 2.5; // (only reachable by hand: the loop drops such a step first)
+    r.som.handleMovementEvent(moveEvent(GUID, WALK) as never);
+    expect(r.updates.length).toBe(0);
+    expect(r.obj.animThrottle!.acc).toBe(0);
+  });
+});
+
+describe('the rate floor', () => {
+  it('the lever and the override stop at 10 Hz; only the perf-lab flag goes lower', () => {
+    setOffscreenAnimHzOverride(5);
+    expect(offscreenAnimHz()).toBe(OFFSCREEN_ANIM_MIN_HZ);
+    setOffscreenAnimHzOverride(5, true);
+    expect(offscreenAnimHz()).toBe(5);
+    setOffscreenAnimHzOverride(0.2, true);
+    expect(offscreenAnimHz()).toBe(1);
+    setOffscreenAnimHzOverride(0, true);
+    expect(offscreenAnimHz()).toBe(0);
+  });
+});
+
+describe('a throttled creature that the distant animation LOD (#376) also freezes', () => {
+  it('takes the body-only step with the summed dt at the capped rate: the sequence is never stepped, the body time is conserved', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    setAnimLodOverride(10); // the creature stands 20 m from the player: past the lever, so it freezes
+    for (let i = 0; i < 24; i++) r.frame();
+    expect(r.obj.animLod?.frozen).toBe(true);
+    expect(r.updates.length).toBe(0); // frozen: no sequence step, at any rate
+    // the body: a step per interval, each with the interval's time (the first frames may be the unthrottled freeze frame)
+    expect(sum(r.bodyDts)).toBeCloseTo(24 * DT - (r.obj.animThrottle?.acc ?? 0), 9);
+    expect(r.bodyDts.length).toBeLessThanOrEqual(3);
+    expect(Math.max(...r.bodyDts)).toBeGreaterThan(DT * 6);
+  });
+
+  it('a wake flushes the owed time into the body only (frozen: no sequence step) and the creature is stepped every frame after it', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    setAnimLodOverride(10);
+    for (let i = 0; i < 8; i++) r.frame();
+    r.updates.length = 0; r.bodyDts.length = 0;
+    const owed = r.obj.animThrottle!.acc;
+    expect(owed).toBeGreaterThan(0);
+    const flushes = readOffscreenAnimStats().flushes;
+    r.look('it'); r.frame();
+    expect(readOffscreenAnimStats().flushes).toBe(flushes + 1);
+    expect(r.updates.length).toBe(0);
+    expect(sum(r.bodyDts)).toBeCloseTo(owed + DT, 9);
+    r.bodyDts.length = 0;
+    r.frame(); r.frame();
+    expect(r.bodyDts.length).toBe(2);
+  });
+});
+
+describe('the other ways a suppressed creature wakes', () => {
+  it('the indoor view: wakeAll takes the owed step, and the creature is stepped every frame while it is up', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    for (let i = 0; i < 7; i++) r.frame();
+    expect(r.updates.length).toBe(0);
+    r.off.beforeDraw(r.camera, true); // the indoor view is up: nothing stays suppressed
+    expect(isOffscreenSuppressed(r.obj.mesh!)).toBe(false);
+    expect(r.updates.length).toBe(1);
+    expect(r.updates[0]).toBeCloseTo(7 * DT, 9);
+    r.frame(); r.frame(); r.frame();
+    expect(r.updates.length).toBe(4);
+  });
+
+  it('the shadow pass: the wake does not step inside the shadow render, and the next frame\'s step takes the owed time with its own', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    for (let i = 0; i < 7; i++) r.frame();
+    const flushes = readOffscreenAnimStats().flushes;
+    const c = r.obj.mesh!.position;
+    const volume = { center: c.clone(), sun: new THREE.Vector3(0, 1, 0), radius: 60, pullback: 60, centerDepth: 0 };
+    expect(r.off.wakeInCasterVolume(volume, 0.5)).toBe(1); // what recordNear does inside the shadow pass
+    expect(isOffscreenSuppressed(r.obj.mesh!)).toBe(false);
+    expect(r.updates.length).toBe(0); // no hooks, no body step mid-render
+    expect(readOffscreenAnimStats().flushes).toBe(flushes);
+    r.frame(); // its next ordinary step (no longer suppressed)
+    expect(r.updates.length).toBe(1);
+    expect(r.updates[0]).toBeCloseTo(8 * DT, 9); // the 7 owed frames plus this one: nothing dropped
+  });
+
+  it('a creature that stays in the caster volume stays at full rate: it is woken once, not once per frame', () => {
+    setHz(5);
+    const r = rig();
+    start(r, 'away');
+    for (let i = 0; i < 7; i++) r.frame();
+    const c = r.obj.mesh!.position;
+    const volume = { center: c.clone(), sun: new THREE.Vector3(0, 1, 0), radius: 60, pullback: 60, centerDepth: 0 };
+    r.off.wakeInCasterVolume(volume, 0.5);
+    r.updates.length = 0;
+    r.frame(); r.frame(); r.frame();
+    expect(r.updates.length).toBe(3);
   });
 });

@@ -400,7 +400,7 @@ export class OffscreenObjects {
         const r = this.suppressed[i];
         if (this.state.get(r)?.creature === true) continue;
         this.suppressed.splice(i, 1);
-        this.wake(r);
+        this.wake(r, false);
         this.stats.shadowWakes++;
         n++;
       }
@@ -422,7 +422,7 @@ export class OffscreenObjects {
       _sphere.radius = (rs ? rs.radius : 0) * maxScale(r) * (1 + MARGIN_FRACTION) + MARGIN_M;
       if (!inCasterVolume(_sphere, volume.center, volume, slack)) continue;
       this.suppressed.splice(i, 1);
-      this.wake(r);
+      this.wake(r, false);
       this.stats.shadowWakes++;
       n++;
     }
@@ -457,12 +457,17 @@ export class OffscreenObjects {
     if (root[SUPPRESSED]) this.wake(root);
   }
 
-  /** Stop suppressing `root`: show it if the draw hid it, then bring its subtree up to date now. */
-  private wake(root: Root): void {
+  /**
+   * Stop suppressing `root`: show it if the draw hid it, then bring its subtree up to date now. `onWake` runs first, except for a wake the shadow
+   * pass makes (`flush` false): that runs inside the shadow render, where the owed animation step would fire hooks (sounds, particle spawns, scene
+   * edits) mid-render. The creature is no longer suppressed, so the next frame's ordinary step takes its owed time with that frame's, before
+   * anything but its shadow has drawn it; the shadow shows a pose up to one interval stale.
+   */
+  private wake(root: Root, flush = true): void {
     root[SUPPRESSED] = false;
     const h = this.hidden.indexOf(root);
     if (h >= 0) { this.hidden.splice(h, 1); root[HIDDEN] = false; this.hooks.setVisibleQuiet(root, true); }
-    if (this.opts.onWake) {
+    if (flush && this.opts.onWake) {
       try { this.opts.onWake(root); } catch (err) { console.error('[dw] offscreen objects: onWake failed', err); }
     }
     this.hooks.refreshSubtree(root);

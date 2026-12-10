@@ -584,7 +584,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         return { override: animLodOverride, lever: animLodLever(), frozen: animLodFrozen, animated: 0, frozenCreatures: animLodFrozen, frozenStatics: 0, animatedCreatures: 0, animatedStatics: 0, freezes: 0, thaws: 0 };
       },
       animLodCensus: () => ({ creatures: [], statics: [] }),
-      setOffscreenAnimHz: (hz?: number | null) => {
+      setOffscreenAnimHz: (hz?: number | null, _lab?: boolean) => {
         if (hz !== undefined) offAnimOverride = hz;
         const steps = offAnimSteps, skipped = offAnimSkipped; offAnimSteps = 0; offAnimSkipped = 0;
         return { hz: offAnimHz(), override: offAnimOverride, throttled: 0, steps, skipped, flushes: 0 };

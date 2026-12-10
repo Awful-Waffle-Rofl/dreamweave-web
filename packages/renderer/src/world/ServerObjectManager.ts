@@ -3432,6 +3432,7 @@ export class ServerObjectManager {
       // A position received for it is still placed (applyPositionUpdate). Our own character is never gated.
       if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
         inactive++;
+        if (obj.animThrottle) obj.animThrottle.acc = 0; // nothing is owed to a creature nobody steps (a flush skips it too)
         stepped.add(obj.guid); // the catch-all loop below must not advance its sequence either
         continue;
       }
@@ -3448,6 +3449,12 @@ export class ServerObjectManager {
           if (rec.mesh !== obj.mesh) { rec.mesh = obj.mesh; this.throttledMeshes.set(obj.mesh, obj); }
         }
         if (dt === 0) { offscreenAnimStats.skipped++; stepped.add(obj.guid); continue; }
+        if (dt > HUGE_QUANTUM) {
+          // SOUND.hook-stall-burst: a step over HUGE_QUANTUM (owed time plus a hitch frame under the 2 s frame guard) would replay its hooks in one burst,
+          // as an every-frame creature never does. Retail's update_object only resets the clock over that long (00515d10): drop it.
+          rec.acc = 0;
+          offscreenAnimStats.skipped++; stepped.add(obj.guid); continue;
+        }
         if (eligible) offscreenAnimStats.steps++;
       }
       if (this.stepObject(obj, body, dt, dt > deltaTime * 1.5, lodOn, now, stepped)) lodAnimated++;
@@ -3549,7 +3556,7 @@ export class ServerObjectManager {
     s.self = obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid;
     s.player = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
     s.exempt = this.animLodExempt?.(obj.guid) === true;
-    s.acting = mm !== undefined && (mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || mm.isDead);
+    s.acting = (mm !== undefined && (mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed || mm.isDead)) || obj.moveTo?.isMovingTo() === true;
     s.checkEthereal = obj.checkEthereal === true;
     return offscreenAnimEligible(s);
   }
@@ -3570,6 +3577,7 @@ export class ServerObjectManager {
     if (!rec || !(rec.acc > 0)) return;
     const dt = rec.acc;
     rec.acc = 0;
+    if (dt > HUGE_QUANTUM) return; // (as the frame loop: a step over HUGE_QUANTUM is dropped, never replayed)
     const body = obj.physics;
     if (!obj.mesh || obj.lostCell || obj.outOfWorld || !body || !body.inCell || obj.wielderId) return;
     const me = this.activityGate ? this.localPlayerPosition?.() ?? null : null;
