@@ -969,35 +969,34 @@ describe('restoreRealmTask and perf-crowd-restore (the EXIT trap of the crowd ma
     await restoreRealmTask(r.page);
     expect(sends(r.calls).filter((c) => c !== '@realm')).toEqual(['@attackable on']);
   });
-  it('--skip-unrestorable: a scenario that changed nothing (no realm, spawn, fixed population or prep) is dropped, one with a prep or a realm is kept, and the login is skipped only when nothing is left', () => {
-    expect(parseRestoreArgs(['--crowd', 'tent-a1a4', '--restore', '--skip-unrestorable']).skipUnrestorable).toBe(true);
-    expect(parseRestoreArgs(['--crowd', 'tent-a1a4', '--restore']).skipUnrestorable).toBeUndefined();
-    const tent = loadScenario('tent-a1a4');
+  it('a scenario that changed nothing (no realm, spawn, fixed population or prep) is always dropped, one with a prep or a realm is kept, and the login is skipped only when nothing is left (--skip-unrestorable is the same thing, spelled out)', () => {
+    expect(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore', '--skip-unrestorable']).skipUnrestorable).toBe(true);
+    expect(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore']).skipUnrestorable).toBeUndefined();
+    const tent = loadScenario('holtburg-town-view'); // outdoors: an indoor plain scenario is kept for its teleport home (verify-perf-queue-ready.ts)
     expect(restorable(tent)).toBe(false);
     expect(nothingToRestore(tent)).toBe(true);
-    // a plain scenario with a prep keeps the refusal: its `@attackable off` would stay behind
+    // a plain scenario with a prep is kept: its `@attackable off` would stay behind
     const withPrep = { ...tent, prep: ['@attackable off'] } as PerfScenario;
     expect(nothingToRestore(withPrep)).toBe(false);
     // a scenario with a realm (a density scenario) is restorable and kept
     const drift = loadScenario('drift-hub-wall');
     expect(nothingToRestore(drift)).toBe(false);
-    const load = (n: string): PerfScenario => (n === 'tent-a1a4' ? tent : n === 'prepped' ? withPrep : loadScenario(n));
-    const none = dropUnrestorable(parseRestoreArgs(['--crowd', 'tent-a1a4', '--restore', '--skip-unrestorable']), load);
-    expect(none.skipped).toEqual(['tent-a1a4']);
-    expect(none.options.crowds).toEqual([]);
-    expect(none.skipLogin).toBe(true);
-    const mixed = dropUnrestorable(parseRestoreArgs(['--crowd', 'tent-a1a4', '--crowd', 'drift-hub-wall', '--restore', '--skip-unrestorable']), load);
-    expect(mixed.skipped).toEqual(['tent-a1a4']);
-    expect(mixed.options.crowds).toEqual(['drift-hub-wall']);
-    expect(mixed.skipLogin).toBe(false);
-    const prepped = dropUnrestorable(parseRestoreArgs(['--crowd', 'prepped', '--restore', '--skip-unrestorable']), load);
-    expect(prepped.skipped).toEqual([]);
-    expect(prepped.skipLogin).toBe(false);
-    // without the flag nothing is dropped: the refusal stands
-    const off = dropUnrestorable(parseRestoreArgs(['--crowd', 'tent-a1a4', '--restore']), load);
-    expect(off.skipped).toEqual([]);
-    expect(off.options.crowds).toEqual(['tent-a1a4']);
-    expect(off.skipLogin).toBe(false);
+    const load = (n: string): PerfScenario => (n === 'holtburg-town-view' ? tent : n === 'prepped' ? withPrep : loadScenario(n));
+    for (const flag of [['--skip-unrestorable'], []]) {
+      const none = dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore', ...flag]), load);
+      expect(none.skipped).toEqual(['holtburg-town-view']);
+      expect(none.options.crowds).toEqual([]);
+      expect(none.skipLogin).toBe(true);
+      const mixed = dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--crowd', 'drift-hub-wall', '--restore', ...flag]), load);
+      expect(mixed.skipped).toEqual(['holtburg-town-view']);
+      expect(mixed.options.crowds).toEqual(['drift-hub-wall']);
+      expect(mixed.skipLogin).toBe(false);
+      const prepped = dropUnrestorable(parseRestoreArgs(['--crowd', 'prepped', '--restore', ...flag]), load);
+      expect(prepped.skipped).toEqual([]);
+      expect(prepped.skipLogin).toBe(false);
+    }
+    // a GOD-OWED marker keeps the login: only a login can @ungod the character
+    expect(dropUnrestorable(parseRestoreArgs(['--crowd', 'holtburg-town-view', '--restore']), load, true).skipLogin).toBe(false);
   });
   it('parseRestoreArgs: needs something to do, takes several --crowd names, refuses unknown flags and a repeated crowd', () => {
     expect(parseRestoreArgs(['--crowd', 'crowd-ml-n40-day', '--crowd', 'crowd-exc-n40', '--restore'])).toEqual({ crowds: ['crowd-ml-n40-day', 'crowd-exc-n40'], sweep: false, restore: true, home: 'town-noon' });

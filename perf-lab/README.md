@@ -28,6 +28,58 @@ npx tsx tools/perf-scenario.ts goto <name>            # LIVE, claims the perf ac
 
 The `holtburg-town-view` position comes from the owner's map coordinates (43.1N 32.6E) through `goCoordsToCell` (`packages/shared/src/goarrow/coordinates.ts`), with z from the terrain height there; its notes say how. Its pitch and boom are placeholders until a captured view replaces them.
 
+## Running through the sim queue (any of the live PCs)
+
+The live perf tools run as `sim` jobs, so several people measure at once: the queue picks a free live PC, serves the page, starts a muted Edge and the bridge, and hands the tool an account. The tools attach to that browser through `AC_ATTACH` (`sessionArgs()`); nothing here starts a server or picks a port. Never pass `--machine`, never wrap a tool in `flock`, never set `AC_*` or `SIM_*` yourself. The old local-wrapper path is unchanged: the same tools with no grant behave exactly as before.
+
+Rules that follow from "the queue picks the machine":
+- **Declare the scenario's own place, never `--world`.** Each machine has one exclusive slot, so up to three exclusive jobs run at once (one per live PC), but exclusive jobs that declare the same `--scene <realm>:0x<LLLL>` run one after the other, and `--world` blocks every other exclusive job. `tools/perf-scenario.ts scene <name>` prints the exact flag; give each job only its own scenario's. An exclusive job also waits for that PC's owner-idle gate.
+- **Both arms of a comparison run on one machine** (GPUs differ): give every job of the A/B the same `--group <id>`, or run them as one job.
+- **Restore in the same job.** A scenario's prep (`@attackable off`, realm, god) and its crowd ledger live with the account and machine the job got, so `tools/perf-with-restore.ts` runs the restore after the command, whatever the command's exit code was, except a command that never began a scenario (exit 10, 64, 75 or 78: nothing changed, so no restore runs and the code passes through). A restore in a later job restores some other account.
+- **Reserve time for the restore.** The queue ends a job with `timeout -k 30 <budget>`: a restore that only starts at the budget is killed before it can log in. So the job's `--budget` is the command's time plus about 5 minutes, and `perf-with-restore --budget-s <the job's budget in seconds>` stops the command itself at budget minus `--restore-reserve-s` (default 240 s: SIGTERM, SIGKILL 20 s later) and then restores. With no `--budget-s` (and no `SIM_BUDGET_S` in the environment, which the queue does not set today) there is no internal deadline and a run that uses its whole budget is left unrestored. The recipes below use `--budget 25m --budget-s 1500`.
+- Exclusive jobs need the scenario's place: `npx tsx tools/perf-scenario.ts scene <scenario>` prints the `--scene <realm>:0x<LLLL>` flag (several scenarios: one flag each, repeated).
+- Results come home with `--pull <dir>` (a relative path directly under the tree the command ran in; the pull lands where `sim artifacts <job>` prints); point the tool's output there (`--runs-dir`, `--out`). The command runs at the tree's root on the other PC and the working tree is whatever `--source` names: `commit:<sha>` for an exclusive run you will keep editing beside.
+- Outer wrapper: `timeout -k 30 <max-wait + budget + 2m>` in seconds (15m + 25m + 2m = 2520 s below). A first run on a PC whose browser profile is fresh imports the dat files first (about 15 s on the PCs measured, and the import has its own 30-minute limit); the login wait of the tool starts after it, so it does not eat the login's 360 s. Exit 21 from `sim run` means "never got a machine" (run later), not a failed tool.
+
+```
+SCN=holtburg-town-view; SHA=$(git rev-parse HEAD)
+
+# Ablation rows (exclusive: the machine is yours for the run)
+timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web \
+  --budget 25m --max-wait 15m --label ablate-$SCN --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd $SCN -- \
+  npx tsx tools/perf-ablate.ts --scenario $SCN --ablate objects.anim,objects.hidden,terrain.hidden --slices 8 --runs-dir runs-out --label ablate-$SCN
+
+# Pixel twin (same shape: the pixel tools write their PNGs and JSON under --runs-dir / --out)
+timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web \
+  --budget 25m --max-wait 15m --label twin-$SCN --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd $SCN -- \
+  npx tsx tools/perf-pixel-twin.ts --scenario $SCN --runs-dir runs-out --label twin-$SCN
+
+# Indoor pixel shots (probe-indoor-shots: ON vs OFF per heading)
+timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene drift-hub-wall) --source commit:$SHA --repo dreamweave-web \
+  --budget 25m --max-wait 15m --label shots-hub --pull runs-out -- \
+  npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd drift-hub-wall -- \
+  npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)" --out runs-out --label shots-hub
+
+# Restore alone (normally unnecessary: perf-with-restore did it). The ledger of a crowd lives on the machine that spawned it,
+# so this only helps when the queue happens to give you the same machine; a spawned object expires after its 3600 s lifespan anyway.
+timeout -k 30 1920 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene $SCN) --source commit:$SHA --repo dreamweave-web --budget 10m --max-wait 15m --label restore-$SCN -- \
+  npx tsx tools/perf-crowd-restore.ts --crowd $SCN --restore
+```
+
+`perf-with-restore` takes `--crowd <scenario>` once per scenario the command touched (a scenario that left nothing behind, outdoors with no prep, realm or crowd, is skipped, so naming it is always safe; one that stands indoors still gets the teleport home), `--home <scenario>` for the retail spot to teleport to afterwards, `--budget-s`/`--restore-reserve-s` (above) and `--tries`/`--gap-s` for the restore retries (only transient restore exits 2, 3, 10 and 75 are retried; a usage, unknown-scenario or refused-login exit, which are 64 and 78, ends the loop at once). The restore is cleanup, not a measurement: it does not wait for the owner-idle or GPU readings. Its exit code is the command's, except **79: the restore never reached 0 and the character may still be god, unattackable, indoors or in a density realm** (a `RESTORE-FAILED` line names the command's own code). A restore that is refused as not staff after the command ran counts as failed too.
+
+Exit codes you will see in the job result (the `sim` result also carries its own 21 "never got a machine", 124 "budget", and 75 "could not run" from the queue itself, so read a 75 together with the tool output: the tools' own 75 is "the account is held by another tool"): 0 ok; 2 preflight could not run, or an error; 3 a gate refused the run (pin, population, software renderer, a refused row); 4 a tool's own result (probe-indoor-shots: a trusted heading differs; perf-compare: a mismatch); 10 the tool's own preflight skipped (a reading found a problem, retry); 64 bad arguments, or a tool that is local only (below); 75 the account is held; **78 the account the queue gave the job cannot be used: not Developer or Admin or its staff flag unreadable (`queue-account-refused: reason=not-staff` / `staff-unreadable`), or the game server refused its login (`reason=login-refused`, a wrong password); it is the account's setup, not a tool bug, and nothing ran**; 79 the restore failed (above).
+
+**Measure under exclusive.** A batch grant skips the whole preflight: a batch perf-ablate run proves the plumbing, but its number is unmeasured for owner and GPU load. Use `--class exclusive` for any number you will quote.
+
+**Local only.** `perf-login-hitch` measures a COLD login in a browser it launches itself; a queue job's profile and machine are warm and shared, so inside a job it exits 64 with an explanation. Run it directly on a PC you hold. The tools that launch their own browser (perf-park, perf-chat-layout, perf-material-census, perf-profile-full) never attach to the scheduler's, even though `AC_ATTACH` is set. A scenario whose notes say "LOCAL server only" means the dev game server, never stage or prod: the queue's bridge on each PC is loopback and forwards to the dev server, so the crowd-spawn target check passes there.
+
+What differs on a queue run, so a number is read correctly:
+- The tool's own preflight is replaced by the queue's quiet gate for the checks only the main PC's Windows session can make (console session, `tasklist.exe`, `Get-NetTCPConnection`): on another PC they cannot run, and the run logs `UNAVAILABLE on this host` for each instead of failing. A reading that does run (idle input, bridge sessions on the JOB's own bridge, `ss` ports, acclient.exe when it can be listed) still skips the run.
+- The character comes from the account the queue gave the job, and the tool creates one named from the account when it has none. Crowd scenarios (`population.spawn`) still refuse unless the page's bridge is loopback, as everywhere.
+
 ## Spawned crowds (population.spawn)
 
 A scenario can ask the session to create server objects (NPCs) around its position: `population.spawn` is a list of `{ wcid, count, ring: { radiusM, jitterM?, arcDeg? } }` or `{ wcid, offsets: [{ eastM, northM }] }`, with `population.mode` `live`. A ring puts `count` objects `radiusM` +- `jitterM` from the player, spread over `arcDeg` degrees (default 360) centred on the scenario `heading`; the spots are a pure function of the scenario (an index-and-hash jitter, no random draw, never closer than 2 m to each other). `population.expect.byWcid` counts the spawned objects too. The schema version stays 1 (the field is optional).

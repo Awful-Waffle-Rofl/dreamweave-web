@@ -481,6 +481,14 @@ export function teleportLandblock(teleport: string): number {
   return parseInt(m[1], 16);
 }
 
+/**
+ * The scheduler flag that names the place a scenario runs in: `--scene <realm>:0x<LLLL>` (the scenario's realm, 0 when it names none, and the landblock of its teleport,
+ * upper-case four-digit hex). A scenario that spawns across a landblock edge is named by the landblock it stands in.
+ */
+export function sceneFlagFor(s: Pick<PerfScenario, 'teleport' | 'realm'>): string {
+  return `--scene ${s.realm ?? 0}:0x${teleportLandblock(s.teleport).toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
 /** The camera yaw (CameraController.playerYaw) that faces a compass heading in degrees. */
 export function yawForCompass(deg: number): number {
   return acHeadingToYaw((-deg * Math.PI) / 180);

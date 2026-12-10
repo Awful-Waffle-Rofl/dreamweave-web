@@ -12,7 +12,7 @@
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
  * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
-import { adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
+import { adminCommand, enterWorld, gameUrl, launchOnlySessionArgs } from './lib/game-session.ts';
 import { assertLocalTarget, refuseAttach } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
@@ -23,7 +23,7 @@ if (!CMD) { console.error('--cmd required'); process.exit(1); }
 const SETTLE = Number(arg('settle-ms') ?? 20000);
 const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-park', TARGET_URL);
-const { browser, page } = await enterWorld({ gpu: sessionArgs(args).gpu, url: TARGET_URL, timeoutMs: 420000, role: 'perf', needsStaff: true });
+const { browser, page } = await enterWorld({ gpu: launchOnlySessionArgs(args).gpu, url: TARGET_URL, timeoutMs: 420000, role: 'perf', needsStaff: true });
 let done = false;
 page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, CMD);
