@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { TERRAIN_RENDER_ORDER } from '../world/PortalPunch.js';
 import {
-  LandblockMesh, LandblockGeometry, BlockDirection, buildLandblockLod, retailBlockLod,
+  LandblockMesh, LandblockGeometry, BlockDirection, buildLandblockLod, sameStitch,
   type BlockLod,
 } from './LandblockMesh.js';
 import { TerrainManager } from './TerrainManager.js';
+import { farLodBlock, type FarLodScheme } from './farLod.js';
 import type { TMTerrainDesc, RoadAlphaMap, TerrainAlphaMap, TexMerge } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { TextureManager } from '../models/TextureManager.js';
 import { LruMap } from '../utils/LruMap.js';
@@ -1087,21 +1088,63 @@ export class TerrainRenderer {
     };
   }
 
-  /** The retail LOD of a block relative to the current viewer block. */
+  /** The LOD of a block relative to the current viewer block under the active far-terrain scheme (retail unless Enhanced Graphics set another). */
   private lodFor(fileId: number): BlockLod {
     if (!this.viewerBlock) return { sideCells: 8, dir: BlockDirection.IN_VIEWER_BLOCK };
     const { blockX, blockY } = TerrainManager.fileIdToBlock(fileId);
-    return retailBlockLod(blockX - this.viewerBlock.x, blockY - this.viewerBlock.y);
+    return farLodBlock(this.farLodScheme, blockX - this.viewerBlock.x, blockY - this.viewerBlock.y);
   }
 
   /**
-   * Whether two LODs draw the same block: the side count, and the seam
-   * direction only where TransAdjust reads it (1 < side < 8).
+   * Whether two LODs draw the same block: the side count, and the seam only where it draws. A generalised
+   * seam plan (Medium and High far-terrain schemes) counts at every side count, retail's direction only
+   * where TransAdjust reads it (1 < side < 8).
    */
   static sameLod(a: BlockLod, b: BlockLod): boolean {
     if (a.sideCells !== b.sideCells) return false;
+    if (a.stitch || b.stitch) {
+      return sameStitch(a.stitch, b.stitch) && !TerrainRenderer.retailSeamActive(a) && !TerrainRenderer.retailSeamActive(b);
+    }
     const seams = a.sideCells > 1 && a.sideCells < 8;
     return !seams || a.dir === b.dir;
+  }
+
+  /** Whether the block's retail seam direction moves any vertex (TransAdjust reads it only for 1 < side < 8). */
+  private static retailSeamActive(l: BlockLod): boolean {
+    return !l.stitch && l.dir !== BlockDirection.IN_VIEWER_BLOCK && l.sideCells > 1 && l.sideCells < 8;
+  }
+
+  private farLodScheme: FarLodScheme = 'retail';
+
+  /** The far-terrain LOD scheme in force (Enhanced Graphics; retail by default and always on Classic). */
+  get farLodSchemeInForce(): FarLodScheme {
+    return this.farLodScheme;
+  }
+
+  /**
+   * Far-terrain LOD: switch the band table (farLod.ts). Every loaded block whose LOD differs under the new
+   * scheme is rebuilt through the same path a viewer move uses; blocks that draw identically (the 3x3 around the
+   * viewer under Medium, say) are left alone. An unchanged value does nothing.
+   */
+  setFarLodScheme(scheme: FarLodScheme): void {
+    if (this.farLodScheme === scheme) return;
+    this.farLodScheme = scheme;
+    if (!this.viewerBlock) return;
+    let rebuilt = 0;
+    for (const id of [...this.meshes.keys()]) {
+      const lod = this.lodFor(id);
+      const prev = this.blockLods.get(id);
+      if (prev && TerrainRenderer.sameLod(prev, lod)) { this.blockLods.set(id, lod); continue; } // same geometry: only the record moves
+      this.removeBlockVisuals(id);
+      this.buildBlockVisuals(id, lod);
+      rebuilt++;
+    }
+    if (rebuilt === 0) return;
+    if (this.pendingVisualCount > 0) this.deferredFlush = true;
+    else {
+      this.basePool.flush();
+      this.overlayPool.flush();
+    }
   }
 
   private fullResNormals = false;
@@ -1166,10 +1209,13 @@ export class TerrainRenderer {
     let view: CellView;
     let mesh: THREE.Mesh;
     if (lod.sideCells === 8) {
-      view = TerrainRenderer.cellView(lbMesh);
+      // A full-resolution block beside a coarser one (Medium and High schemes only) draws a copy with its edge
+      // pulled onto the neighbour's line; the TerrainManager's own mesh stays the sampling source.
+      const drawn = lod.stitch ? new LandblockMesh(lbMesh.source, lod.stitch) : lbMesh;
+      view = TerrainRenderer.cellView(drawn);
       mesh = this.useMultiMaterial
-        ? this.createMultiMaterialMesh(lbMesh)
-        : new THREE.Mesh(TerrainRenderer.toBufferGeometry(lbMesh.geometry), this.material);
+        ? this.createMultiMaterialMesh(drawn)
+        : new THREE.Mesh(TerrainRenderer.toBufferGeometry(drawn.geometry), this.material);
     } else {
       const reduced = buildLandblockLod(lbMesh.source, lod, { fullResNormals: this.fullResNormals });
       view = {
@@ -1181,7 +1227,7 @@ export class TerrainRenderer {
         ? this.createMultiMaterialMesh(reduced, lod.sideCells)
         : new THREE.Mesh(TerrainRenderer.toBufferGeometry(reduced.geometry), this.material);
     }
-    mesh.userData.terrainLod = { sideCells: lod.sideCells, dir: lod.dir };
+    mesh.userData.terrainLod = lod.stitch ? { sideCells: lod.sideCells, dir: lod.dir, stitch: lod.stitch } : { sideCells: lod.sideCells, dir: lod.dir };
     // First opaque draw after the sky: building portal punches erase its
     // depth in doorways / pit openings next (world/PortalPunch.ts).
     mesh.renderOrder = TERRAIN_RENDER_ORDER;

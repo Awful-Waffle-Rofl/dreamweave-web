@@ -70,6 +70,8 @@ import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } fr
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
+import { FAR_TERRAIN_DETAIL_KEY, FAR_TERRAIN_DETAIL_LABEL, FAR_TERRAIN_RETAIL_LABEL } from '../dreamweave/gfx/farTerrain.js';
+import { FAR_LOD_SCHEMES, farLodSchemeFromSetting } from '../terrain/farLod.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import {
@@ -3499,6 +3501,8 @@ export class GameUI {
       // webac#23 — 1999 only (EraWorldRules.landscapeDetailTextures): the Performance panel's
       // "Detail Texture: Landscape" checkbox, off by default (the render-options defaults @ 0x42c236).
       landscapeDetailTextures: false,
+      // DreamWeave Enhanced Graphics only (dreamweave/gfx/farTerrain.ts): the far-terrain LOD scheme, 0 Retail / 1 Medium / 2 High.
+      farTerrainDetail: 0,
       multiPassAlpha: false,            // AddToggleOption(Render_MultiPassAlpha) → SetDefaultValue(0)
       mouseLookSensitivity: 0.55,       // Input.MouseLookSensitivity 0.01..1.0, SetDefaultValue(0x3f0ccccd = 0.55)
       invertMouseLookYAxis: false,      // AddToggleOption(Input_InvertMouseLookYAxis) → SetDefaultValue(0)
@@ -32365,6 +32369,7 @@ export class GameUI {
           this.addConfigMenuRow(content, configString('landscapeDrawDistance'), 'landscapeDrawDistance',
             () => this.applyLandscapeDrawDistance());
         }
+        if (tierRows.has(FAR_TERRAIN_DETAIL_KEY)) this.addFarTerrainDetailRow(content);
         this.addToggleRow(content, configString('environmentDetailTextures'), 'buildingDetailTextures',
           () => this.applyDetailTexturing());
         if (tierRows.has('landscapeDetailTextures')) {
@@ -32732,6 +32737,7 @@ export class GameUI {
     this.applyFieldOfView((this.optionsSettings.fieldOfView as number) ?? 90);
     this.applyCameraConfig();
     this.applyLandscapeDrawDistance();
+    this.applyFarTerrainDetail();
     this.applyTexturePrefs();
     this.applyDetailTexturing();
     this.applyLandscapeDetailTexturing();
@@ -33049,6 +33055,7 @@ export class GameUI {
     this.applySoundCategories();
     this.applyCameraConfig();
     this.applyLandscapeDrawDistance();
+    this.applyFarTerrainDetail();
     this.applyTexturePrefs();
     this.applyDetailTexturing();
     this.applyLandscapeDetailTexturing();
@@ -33142,6 +33149,30 @@ export class GameUI {
     if (typeof host?.setLandscapeDrawDistance !== 'function') return;
     const v = this.optionsSettings.landscapeDrawDistance;
     host.setLandscapeDrawDistance(typeof v === 'number' ? v : (GameUI.OPTIONS_DEFAULTS.landscapeDrawDistance as number));
+  }
+
+  /**
+   * DreamWeave Enhanced Graphics: hand the far-terrain detail row (0 Retail / 1 Medium / 2 High) to the world.
+   * main.ts injects UIHost.setFarTerrainDetail and holds the Classic rule (farTerrain.ts); before the world exists
+   * (or in the test harness) there is nothing to drive, so this is a no-op.
+   */
+  private applyFarTerrainDetail(): void {
+    const host = this.uiHost;
+    if (typeof host?.setFarTerrainDetail !== 'function') return;
+    host.setFarTerrainDetail(this.optionsSettings.farTerrainDetail);
+  }
+
+  /** The Config page's Distant Terrain Detail row (DreamWeave tier row): Retail / Medium / High, stored as 0 / 1 / 2. */
+  private addFarTerrainDetailRow(container: HTMLElement): void {
+    const choices = [FAR_TERRAIN_RETAIL_LABEL, configString('medium'), configString('high')];
+    const idx = FAR_LOD_SCHEMES.indexOf(farLodSchemeFromSetting(this.optionsSettings.farTerrainDetail));
+    this.addDropdownRow(container, FAR_TERRAIN_DETAIL_LABEL, choices[idx], choices, (choice) => {
+      const i = choices.indexOf(choice);
+      this.optionsSettings.farTerrainDetail = i < 0 ? 0 : i;
+      this.saveOptionsSettings();
+      this.applyFarTerrainDetail();
+      this.renderOptionsPanel();
+    }, FAR_TERRAIN_DETAIL_KEY);
   }
 
   /**

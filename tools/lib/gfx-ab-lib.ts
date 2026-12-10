@@ -569,6 +569,7 @@ export const TIER_OPTIONS_JS = `const gfxabTierOptions = {
       tex: { textureFiltering: v.textureFiltering, landscapeTextureDetail: v.landscapeTextureDetail, environmentTextureDetail: v.environmentTextureDetail },
       building: ac.detailTexturing.isEnabled, landscape: ac.detailTexturing.isLandscapeEnabled,
       degrade: { ...ac.degradeLod.prefs }, draw: ac.landscapeDrawDistance,
+      farTerrain: ac.farTerrainDetail,
     };
   },
   apply: (ac, r) => {
@@ -577,6 +578,7 @@ export const TIER_OPTIONS_JS = `const gfxabTierOptions = {
     ac.setLandscapeDetailTexturing(r.landscapeDetailTextures);
     ac.setDegradePrefs({ adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias, degradeDistance: r.degradeDistance });
     ac.setLandscapeDrawDistance(r.landscapeDrawDistance);
+    if (ac.setFarTerrainDetail && r.farTerrainDetail !== undefined) ac.setFarTerrainDetail(r.farTerrainDetail);
   },
   restore: (ac, p) => {
     ac.setTexturePrefs(p.tex);
@@ -584,6 +586,7 @@ export const TIER_OPTIONS_JS = `const gfxabTierOptions = {
     ac.setLandscapeDetailTexturing(p.landscape);
     ac.setDegradePrefs(p.degrade);
     ac.setLandscapeDrawDistance(p.draw);
+    if (ac.setFarTerrainDetail && p.farTerrain !== undefined) ac.setFarTerrainDetail(p.farTerrain);
   },
 };`;
 
