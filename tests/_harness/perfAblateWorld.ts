@@ -113,6 +113,8 @@ export interface WorldSpec {
    * `false`: a pose the skip never fires at, so the counter stays 0) it gives `__ac.gfxDebug` a `shadows` report with `indoorSkip` and `indoorSkipped`.
    */
   indoorShadowSkip?: boolean;
+
+  /**
    * The scene's DAT light pool (`__ac.datLightBudget`, effects/DatLightBudget.ts: the REAL class over a light group of its own, not under the scene). Default 70 static lights
    * and 4 dynamic ones, fixedLightCount on like main.ts, the viewer light registered as the one external light. `loopMsPerLight` (default 0, so the older rows' numbers are
    * unchanged) charges the render phase that many ms per point light the budget hands three.js, the per-vertex loop's cost model.

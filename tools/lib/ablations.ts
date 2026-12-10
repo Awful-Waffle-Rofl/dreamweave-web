@@ -998,6 +998,7 @@ const shadowsIndoorSkipOff: Ablation = {
     })()`,
     expect: { kind: 'zero' },
   },
+};
 
 /**
  * interiors.far: the far-interior rule (dreamweave/world/farBuildingInterior.ts, retail gap 7): a building's interior (rooms, furniture, doorway punch) draws from outside only while the
