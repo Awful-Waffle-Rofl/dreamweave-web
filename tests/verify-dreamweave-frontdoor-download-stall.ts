@@ -509,21 +509,22 @@ describe('the owner id reaches the folder marker checks the runtime makes', () =
   });
 });
 
-describe('GameFilesClient: a stop before any worker exists', () => {
-  it('persist never resolves, forceStop is called: start resolves stopped, nothing is posted, and a later start works', async () => {
+describe('GameFilesClient: a stop while persist() is pending', () => {
+  it('persist never resolves, forceStop is called: the job posted without it ends stopped, and a later start works in a fresh worker', async () => {
     const workers: FakeWorker[] = [];
     let hang = true;
     const client = new GameFilesClient(() => { const w = new FakeWorker(); workers.push(w); return w; }, () => (hang ? new Promise<boolean | null>(() => undefined) : Promise.resolve(true)));
     const first = client.start({ source: 'mega', consent: true });
     await advance(0);
+    expect(workers[0].posted[0]).toMatchObject({ type: 'start-mega' }); // not held back by the pending persist()
     client.forceStop();
     expect(await first).toMatchObject({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE });
-    expect(workers).toEqual([]);
+    expect(workers[0].terminated).toBe(true);
     hang = false;
     const second = client.start({ source: 'mega', consent: true });
     await advance(0);
-    expect(workers[0].posted[0]).toMatchObject({ type: 'start-mega' });
-    workers[0].emit({ type: 'result', id: (workers[0].posted[0] as { id: number }).id, result: { ok: true, status: 'complete', perFile: [], state: null } });
+    expect(workers[1].posted[0]).toMatchObject({ type: 'start-mega' });
+    workers[1].emit({ type: 'result', id: (workers[1].posted[0] as { id: number }).id, result: { ok: true, status: 'complete', perFile: [], state: null } });
     expect((await second).ok).toBe(true);
   });
 });

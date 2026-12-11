@@ -81,12 +81,12 @@ describe('GameFilesClient', () => {
     expect(workers).toEqual([]);
   });
 
-  it('posts start-mega with the options and the persist() result, and resolves on the result', async () => {
+  it('posts start-mega with the options straight away (the persist() answer is sent later), and resolves on the result', async () => {
     const { client, workers } = harness();
     const p = client.start({ source: 'mega', consent: true, concurrency: 2 });
     await tick();
     const msg = workers[0].posted[0];
-    expect(msg).toMatchObject({ type: 'start-mega', options: { consent: true, concurrency: 2 }, storagePersisted: true });
+    expect(msg).toMatchObject({ type: 'start-mega', options: { consent: true, concurrency: 2 }, storagePersisted: null });
     workers[0].emit({ type: 'result', id: workers[0].lastId(), result: { ok: true, status: 'complete', perFile: [], state: null } });
     expect((await p).ok).toBe(true);
     expect(client.status).toBe('complete');

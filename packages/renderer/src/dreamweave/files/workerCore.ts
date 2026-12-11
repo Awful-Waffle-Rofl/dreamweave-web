@@ -258,6 +258,28 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         deps.post({ type: 'command', id: msg.id, result });
         return;
       }
+      case 'record-storage-persisted': {
+        // The persist() answer came after the job started. Best effort: nothing is written while a job runs, another
+        // tab holds the files, or the worker is spent; the page keeps the answer and sends it again with the next start.
+        await afterSettle();
+        let result: CommandResult = { ok: false };
+        if (!spent && !job) {
+          try {
+            const s = await getStore();
+            result = await exclusive<CommandResult>(async () => {
+              const keeper = await StateKeeper.load(s);
+              try {
+                if (keeper.state.storagePersisted !== msg.value) { keeper.state.storagePersisted = msg.value; await keeper.save(); }
+              } finally { keeper.retire(); }
+              return { ok: true };
+            }, () => ({ ok: false, busy: true, error: BUSY_MESSAGE }));
+          } catch (e) {
+            result = { ok: false, error: (e as Error)?.message ?? String(e) };
+          }
+        }
+        deps.post({ type: 'command', id: msg.id, result });
+        return;
+      }
       case 'read-state': {
         // Single-flight settle: a read that finds a settle in flight, before OR after it read state.json, waits for it and
         // reads again (the verdict is saved by then). Nothing awaits between the last check and settleStoredVersions, which

@@ -87,9 +87,13 @@ export class GameFilesClient {
   private _last: AcquisitionProgress | null = null;
   /** One id for every worker this client spawns (the sidecar's `inProgress.owner`), so a respawned worker is not "another browser". */
   readonly ownerId: string = newOwnerId();
-  /** Bumped by forceStop: a start() still awaiting persist() (no worker yet) sees it change and gives up. */
+  /** Bumped by forceStop: a persist() answer that arrives after a stop sees it change and does nothing. */
   private stopEpoch = 0;
-  private readonly stopWaiters = new Set<() => void>();
+  /** Jobs this client has posted and not yet heard back from. */
+  private jobsRunning = 0;
+  /** The browser's answer once it has come (undefined until then): the next start() hands it to its job as the starting value. */
+  private knownPersisted: boolean | null | undefined;
+  private readonly persistListeners = new Set<(persisted: boolean | null) => void>();
 
   constructor(private readonly makeWorker: () => WorkerLike = defaultWorker, private readonly persist: () => Promise<boolean | null> = requestPersistentStorage) {}
 
@@ -99,6 +103,16 @@ export class GameFilesClient {
   onProgress(cb: (p: AcquisitionProgress) => void): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
+  }
+
+  /**
+   * Called once per start(), when the browser answers the persistent-storage request, however late: false means it
+   * may evict the files, true or null (no such API, or the request failed) mean nothing to warn about. Never called
+   * after forceStop()/dispose(). The answer can come after the job has ended; a screen still up shows it then.
+   */
+  onStoragePersisted(cb: (persisted: boolean | null) => void): () => void {
+    this.persistListeners.add(cb);
+    return () => this.persistListeners.delete(cb);
   }
 
   /** The worker died (script error, out of memory) or sent something unreadable: fail every pending call, respawn on next use. */
@@ -168,27 +182,53 @@ export class GameFilesClient {
     }
     const wasActive = ACTIVE.includes(this._status);
     if (!wasActive) this._status = 'checking';
-    // After consent (ticking the box, or choosing files), ask for durable storage.
+    // After consent (ticking the box, or choosing files), ask for durable storage. The job does NOT wait for the answer:
+    // Firefox shows a doorhanger and holds the promise until the player answers it (a headless one never does), and the
+    // import must not sit at 0% meanwhile. The job starts with "unknown" (null); the answer is overlaid on this call's
+    // result if it came in time, and otherwise recorded in state.json and handed to onStoragePersisted when it comes.
     const epoch = this.stopEpoch;
-    let release!: () => void;
-    const stopSignal = new Promise<'stopped'>((resolve) => { release = () => resolve('stopped'); this.stopWaiters.add(release); });
-    const persisted = await Promise.race([this.persist(), stopSignal]).finally(() => this.stopWaiters.delete(release));
-    if (persisted === 'stopped' || epoch !== this.stopEpoch) {
-      // forceStop() came while no worker existed yet: nothing was posted, so nothing is left to resolve but this call.
-      if (!wasActive) this._status = 'error';
-      return { ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null };
+    let answer: { value: boolean | null } | null = null;
+    this.askPersist().then((value) => {
+      answer = { value };
+      this.knownPersisted = value; // a fact about this browser, kept even if this call was stopped
+      if (epoch !== this.stopEpoch) return; // stopped or disposed meanwhile: nothing to update
+      for (const cb of [...this.persistListeners]) { try { cb(value); } catch { /* listener bug */ } }
+      if (this.jobsRunning === 0) this.recordPersisted(value);
+    });
+    const storagePersisted: boolean | null = this.knownPersisted ?? null;
+    this.jobsRunning++;
+    let result: AcquisitionResult | LocalImportResult;
+    try {
+      result = req.source === 'mega'
+        ? await this.call<AcquisitionResult>('job', (id) => {
+          const { source: _s, ...options } = req as { source: 'mega' } & MegaStartOptions;
+          return { type: 'start-mega', id, options, storagePersisted, owner: this.ownerId };
+        })
+        : await this.call<LocalImportResult>('job', (id) => ({ type: 'import-local', id, files: req.files, storagePersisted }));
+    } finally { this.jobsRunning--; }
+    const settled = answer as { value: boolean | null } | null;
+    if (settled && epoch === this.stopEpoch) {
+      // The answer came before the job ended: the result carries it, as it did when the job waited for it.
+      // The worker's state holds the "unknown" this call sent; a value already there (never, from this worker) is kept.
+      if (result.state && result.state.storagePersisted === null) result = { ...result, state: { ...result.state, storagePersisted: settled.value } };
+      if (this.jobsRunning === 0) this.recordPersisted(settled.value);
     }
-    const storagePersisted = persisted;
-    const result = req.source === 'mega'
-      ? await this.call<AcquisitionResult>('job', (id) => {
-        const { source: _s, ...options } = req as { source: 'mega' } & MegaStartOptions;
-        return { type: 'start-mega', id, options, storagePersisted, owner: this.ownerId };
-      })
-      : await this.call<LocalImportResult>('job', (id) => ({ type: 'import-local', id, files: req.files, storagePersisted }));
     // A refusal because a job is already running must not overwrite that job's live status.
     if (!result.busy) this._status = result.status;
     else if (!wasActive) this._status = 'idle';
     return result;
+  }
+
+  /** navigator.storage.persist() as a promise that never rejects (an injected one may throw or reject). */
+  private askPersist(): Promise<boolean | null> {
+    try { return Promise.resolve(this.persist()).then((v) => v, () => null); } catch { return Promise.resolve(null); }
+  }
+
+  /** Write the answer into state.json (the worker does it, where no job holds the files). Best effort. */
+  private recordPersisted(value: boolean | null): void {
+    // Never spawn a worker just for this: a dropped or failed one is gone, and the next start() carries knownPersisted.
+    if (!this.worker || this.workerSpent) return;
+    void this.call<CommandResult>('command', (id) => ({ type: 'record-storage-persisted', id, value })).catch(() => { /* a courtesy write */ });
   }
 
   /**
@@ -246,7 +286,6 @@ export class GameFilesClient {
    */
   forceStop(): void {
     this.stopEpoch++;
-    for (const w of [...this.stopWaiters]) w();
     if (this.worker) this.workerFailed(this.worker);
   }
 
