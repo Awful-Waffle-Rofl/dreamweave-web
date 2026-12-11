@@ -57,11 +57,14 @@ export function surfaceViewerDistance(
     if (beganIndoors && len > 0.001) {
       const ux = behindX / len, uy = behindY / len, uz = behindZ / len;
       const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
-      // One probe function for every frame (its inputs are in `reach`), so the per-frame call allocates no closure.
+      // One probe function for every frame (its inputs are in `reach`), so the call builds no closure.
       reach.collision = world.collision; reach.px = pivot.x; reach.py = pivot.y; reach.pz = pivot.z;
       reach.ux = ux; reach.uy = uy; reach.uz = uz; reach.r = r;
-      landFrom = viewerLandFrom(maxDist, r, reachesLandAt);
-      reach.collision = null;
+      try {
+        landFrom = viewerLandFrom(maxDist, r, reachesLandAt);
+      } finally {
+        reach.collision = null; // never keep the world's collision alive past the call, even if a probe throws
+      }
     }
   }
   // The mesh ray (render meshes and cylinders) and the terrain, as before.

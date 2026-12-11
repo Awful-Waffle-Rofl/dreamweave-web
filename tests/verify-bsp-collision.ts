@@ -8,7 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   makePlane, polygonHitsSpherePrecise, posHitsSphere,
   sphereIntersectsPoly, sphereIntersectsSolid, findFloorHeight,
-  buildCollisionBSP,
+  buildCollisionBSP, polygonTouchesSphere, findAnyPolyHit, sphereIntersectsAnyPoly,
 } from '@ac/shared';
 import type {
   PhysicsPolygon, CollisionSphere, CollisionBSPNode,
@@ -377,5 +377,117 @@ describe('Wall Sliding', () => {
 
     expect(slideX).toBeCloseTo(0, 4);
     expect(slideY).toBeCloseTo(0, 4);
+  });
+});
+
+// ── polygonTouchesSphere / findAnyPolyHit: the no-allocation forms equal the originals ──────────────────────────
+
+/** The reach epsilon the BSP walk subtracts from the sphere radius (PhysicsGlobals.EPSILON). */
+const WALK_EPSILON = 0.0002;
+
+/** A seeded LCG in [0, 1): the cases are the same on every run. */
+function lcg(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (Math.imul(a, 1664525) + 1013904223) >>> 0; return a / 4294967296; };
+}
+
+function randomPolygon(rnd: () => number): PhysicsPolygon {
+  if (rnd() < 0.02) return { vertices: [], plane: makePlane([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 }]), numPts: 0 };
+  // A planar convex-ish polygon: points around a centre on a random plane.
+  const n = 3 + Math.floor(rnd() * 4);
+  const c = { x: (rnd() - 0.5) * 6, y: (rnd() - 0.5) * 6, z: (rnd() - 0.5) * 6 };
+  let nx = rnd() - 0.5, ny = rnd() - 0.5, nz = rnd() - 0.5;
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  // Two axes spanning the plane.
+  let ux = -ny, uy = nx, uz = 0;
+  if (Math.hypot(ux, uy) < 1e-3) { ux = 1; uy = 0; uz = 0; }
+  const ul = Math.hypot(ux, uy, uz); ux /= ul; uy /= ul; uz /= ul;
+  const wx = ny * uz - nz * uy, wy = nz * ux - nx * uz, wz = nx * uy - ny * ux;
+  const vertices = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, r = 0.4 + rnd() * 2.2;
+    vertices.push({ x: c.x + (Math.cos(a) * ux + Math.sin(a) * wx) * r, y: c.y + (Math.cos(a) * uy + Math.sin(a) * wy) * r, z: c.z + (Math.cos(a) * uz + Math.sin(a) * wz) * r });
+  }
+  return { vertices, plane: makePlane(vertices), numPts: n };
+}
+
+function randomSphereNear(rnd: () => number, poly: PhysicsPolygon): CollisionSphere {
+  const v0 = poly.vertices[0] ?? { x: 0, y: 0, z: 0 };
+  return {
+    center: { x: v0.x + (rnd() - 0.5) * 5, y: v0.y + (rnd() - 0.5) * 5, z: v0.z + (rnd() - 0.5) * 5 },
+    radius: 0.1 + rnd() * 1.2,
+  };
+}
+
+/** sphereIntersectsAnyPoly as it was before the no-allocation form, built on polygonHitsSpherePrecise only. */
+function oldAnyPoly(node: CollisionBSPNode | undefined, sphere: CollisionSphere, mv: { x: number; y: number; z: number }, eps: number): { polygon: PhysicsPolygon; contactPoint: { x: number; y: number; z: number } } | null {
+  if (!node) return null;
+  if (node.boundingSphere) {
+    const dx = sphere.center.x - node.boundingSphere.center.x, dy = sphere.center.y - node.boundingSphere.center.y, dz = sphere.center.z - node.boundingSphere.center.z;
+    const cr = sphere.radius + node.boundingSphere.radius;
+    if (dx * dx + dy * dy + dz * dz > cr * cr) return null;
+  }
+  if (node.type === 'LEAF') {
+    for (const poly of node.polygons ?? []) {
+      const pn = poly.plane.normal;
+      if (mv.x * pn.x + mv.y * pn.y + mv.z * pn.z >= -eps) continue;
+      const { hit, contactPoint } = polygonHitsSpherePrecise(poly, sphere);
+      if (hit) return { polygon: poly, contactPoint };
+    }
+    return null;
+  }
+  if (!node.splittingPlane) return null;
+  const sp = node.splittingPlane;
+  const dist = sp.normal.x * sphere.center.x + sp.normal.y * sphere.center.y + sp.normal.z * sphere.center.z + sp.distance;
+  const reach = sphere.radius - WALK_EPSILON;
+  if (dist >= reach) return oldAnyPoly(node.posNode, sphere, mv, eps);
+  if (dist <= -reach) return oldAnyPoly(node.negNode, sphere, mv, eps);
+  return oldAnyPoly(node.posNode, sphere, mv, eps) ?? oldAnyPoly(node.negNode, sphere, mv, eps);
+}
+
+describe('polygonTouchesSphere / findAnyPolyHit equal the originals they replace on the camera path', () => {
+  it('polygonTouchesSphere has polygonHitsSpherePrecise\'s verdict on 20000 seeded polygons (a degenerate numPts 0 included)', () => {
+    const rnd = lcg(12345);
+    let hits = 0;
+    for (let i = 0; i < 20000; i++) {
+      const poly = randomPolygon(rnd);
+      const sphere = randomSphereNear(rnd, poly);
+      const want = polygonHitsSpherePrecise(poly, sphere).hit;
+      if (want) hits++;
+      expect(polygonTouchesSphere(poly, sphere), `case ${i}`).toBe(want);
+    }
+    expect(hits).toBeGreaterThan(300); // both verdicts are well represented
+    expect(hits).toBeLessThan(19000);
+  });
+
+  it('findAnyPolyHit and sphereIntersectsAnyPoly return the polygon and contact point the original traversal does, on seeded two-leaf trees', () => {
+    const rnd = lcg(777);
+    let hits = 0;
+    for (let i = 0; i < 4000; i++) {
+      const polys = [randomPolygon(rnd), randomPolygon(rnd), randomPolygon(rnd), randomPolygon(rnd)];
+      const leaf = (ps: PhysicsPolygon[]): CollisionBSPNode => ({ type: 'LEAF', polygons: ps });
+      const p0 = polys[0].vertices[0] ?? { x: 0, y: 0, z: 0 };
+      let nx = rnd() - 0.5, ny = rnd() - 0.5, nz = rnd() - 0.5;
+      const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+      const node: CollisionBSPNode = {
+        type: 'NODE',
+        splittingPlane: { normal: { x: nx, y: ny, z: nz }, distance: -(nx * p0.x + ny * p0.y + nz * p0.z) },
+        posNode: leaf([polys[0], polys[1]]), negNode: leaf([polys[2], polys[3]]),
+        ...(rnd() < 0.5 ? { boundingSphere: { center: p0, radius: 4 + rnd() * 4 } } : {}),
+      };
+      const sphere = randomSphereNear(rnd, polys[0]);
+      const mv = { x: rnd() - 0.5, y: rnd() - 0.5, z: rnd() - 0.5 };
+      const eps = rnd() < 0.3 ? 0.001 : 0;
+      const want = oldAnyPoly(node, sphere, mv, eps);
+      const found = findAnyPolyHit(node, sphere, mv, eps);
+      const via = sphereIntersectsAnyPoly(node, sphere, mv, eps);
+      if (want) hits++;
+      expect(found, `case ${i}`).toBe(want ? want.polygon : null);
+      if (!want) { expect(via, `case ${i}`).toBeNull(); continue; }
+      expect(via!.polygon, `case ${i}`).toBe(want.polygon);
+      expect(via!.contactPoint, `case ${i}`).toEqual(want.contactPoint);
+    }
+    expect(hits).toBeGreaterThan(200);
+    expect(hits).toBeLessThan(3800);
   });
 });

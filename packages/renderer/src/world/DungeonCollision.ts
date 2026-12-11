@@ -1817,7 +1817,7 @@ export class DungeonCollision {
 
   /**
    * sweepSphere without the copy: the result is this instance's scratch, valid until the next sweep on it (a caller that
-   * needs it longer copies `t` and the normal out). For the per-frame camera clips (ViewerObjectSweep), which allocate nothing.
+   * needs it longer copies `t` and the normal out). For the per-frame camera clips (ViewerObjectSweep): no result object per sweep.
    */
   sweepSphereScratch(
     from: { x: number; y: number; z: number },
@@ -1834,7 +1834,8 @@ export class DungeonCollision {
    * (this.vLandReached), and this.vScope is the pivot's group of env cells.
    *
    * The result is this instance's scratch (`sweepHit`): valid until the next sweep, so a caller that keeps it copies it
-   * (the public sweepSphere does). Nothing here allocates: the per-frame camera sweep runs it about 17 times a frame.
+   * (the public sweepSphere does). The sweep itself allocates nothing per step (the camera runs it about 17 times a frame).
+   * It must not write the scratch hit on a null return: viewerSphereContact relies on a miss leaving the earlier hit alone.
    */
   private sweepSphereScoped(
     from: { x: number; y: number; z: number },
@@ -1927,7 +1928,8 @@ export class DungeonCollision {
    * met only when the move opposes them), so a sphere that starts overlapping one it is leaving - the viewer at a pivot
    * beside a pole - is not stopped by it.
    *
-   * No allocation (the camera sweep runs it every frame): scratch vectors, the grid queries' `into` arrays, findAnyPolyHit.
+   * No per-call allocation of its own (the camera sweep runs it every frame): scratch vectors, the grid queries' `into` arrays,
+   * findAnyPolyHit. (A missile's scope, built lazily by scopeFor without an out buffer, still allocates one small object.)
    */
   private sphereContactAt(
     x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional = false,
@@ -3162,9 +3164,11 @@ export class DungeonCollision {
       to.x = pivot.x + dx * limit; to.y = pivot.y + dy * limit; to.z = pivot.z + dz * limit;
       const hit = this.sweepSphereScoped(from, to, r, true, this.vLandFrom, 0);
       if (!hit) return limit;
-      if (hit.t === 0 && this.viewerTouchedAt(pivot, dx, dy, dz, 0)) return 0;
+      // `hit` is the sweep's scratch and the probe below sweeps again: read `t` first.
+      const hitT = hit.t;
+      if (hitT === 0 && this.viewerTouchedAt(pivot, dx, dy, dz, 0)) return 0;
       const step = limit / Math.max(1, Math.ceil(limit / r));
-      let lo = hit.t * limit;
+      let lo = hitT * limit;
       let hi = Math.min(limit, lo + step);
       for (let i = 0; i < VIEWER_REFINE_ITERATIONS; i++) {
         const mid = (lo + hi) / 2;

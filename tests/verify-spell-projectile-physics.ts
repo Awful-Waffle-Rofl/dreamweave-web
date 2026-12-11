@@ -297,6 +297,22 @@ describe('DungeonCollision.sweepSphere — the world a missile hits', () => {
     expect(dc.sweepSphere({ x: 0, y: 7, z: 0 }, { x: 0, y: 7, z: 20 }, 0.2)).toBeNull(); // over the top
   });
 
+  it('the public sweepSphere hands back copies: a second hit does not overwrite the first (only sweepSphereScratch aliases)', () => {
+    const dc = new DungeonCollision();
+    dc.addCylinderObstacle('treeA', 0, 10, 0.5, 0, 6);
+    dc.addCylinderObstacle('treeB', 10, 0, 0.5, 0, 6);
+    const a = dc.sweepSphere({ x: 0, y: 1.2, z: 0 }, { x: 0, y: 1.2, z: 20 }, 0.2)!;
+    const aT = a.t, aNormal = { ...a.normal };
+    const b = dc.sweepSphere({ x: 0, y: 1.2, z: 0 }, { x: 20, y: 1.2, z: 0 }, 0.2)!;
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(a.normal).not.toBe(b.normal);
+    expect(a.t).toBe(aT);
+    expect(a.normal).toEqual(aNormal);
+    expect(b.normal.x).toBeCloseTo(-1, 3); // and the second is its own hit, on the other tree
+  });
+
   it('stops at a BSP wall (building/static part) and at a BSP floor', () => {
     const dc = new DungeonCollision();
     // A wall across AC y = 10 (THREE z = 10), facing −y, in landblock (0,0) with an identity frame.

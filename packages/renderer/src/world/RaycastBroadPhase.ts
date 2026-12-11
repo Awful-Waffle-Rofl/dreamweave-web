@@ -111,7 +111,7 @@ export class StaticRayGrid<T extends THREE.Object3D> {
   private stamp = new Uint32Array(0);
   private epoch = 0;
   private casts = 0;
-  /** The member indices a cast picks (a typed array: a numeric sort of a subarray allocates nothing, where Array.sort's merge buffers and comparator did). */
+  /** The member indices a cast picks (a typed array: a numeric sort of a subarray needs no comparator or merge buffers, where Array.sort did; one subarray view per cast remains). */
   private picked = new Int32Array(0);
   /** Casts answered from the grid / by the linear fallback (tests, probes). */
   gridCasts = 0;

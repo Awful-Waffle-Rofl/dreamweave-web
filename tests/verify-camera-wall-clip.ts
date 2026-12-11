@@ -223,6 +223,56 @@ describe('synthetic dungeon: the sphere stage is direction-aware at the pivot (B
   });
 });
 
+describe('synthetic dungeon: booms run back to back on one instance equal the same booms on fresh instances (no scratch carries over)', () => {
+  let n = 0;
+  const slab = (c: DungeonCollision, cx: number, cy: number, z0: number, hx: number, hy: number, h: number): void =>
+    c.addGfxObjCollision(collisionKey.cellStatic(0x8a020100, n++, 'p', 0), boxGfx(hx, hy, h), { x: cx, y: cy, z: z0 }, IDQ, 0, 0);
+  /** A wall behind (south), a wall to the east, a ceiling piece, a pillar (cylinder) and a Sphere static: every obstacle kind the sweep tests. */
+  const build = (): DungeonCollision => {
+    const c = new DungeonCollision();
+    slab(c, 0, 3.1, -1, 6, 0.1, 8);
+    slab(c, 3.1, 0, -1, 0.1, 6, 8);
+    slab(c, -2, -1, 2.6, 1.5, 1.5, 0.5);
+    c.addCylinderObstacle(collisionKey.cellStatic(0x8a020100, n++, 'c', 0), -1.6, 1.7, 0.3, -1, 4);
+    c.addSphereObstacle(collisionKey.cellStatic(0x8a020100, n++, 's', 0), 1.4, 1.5, -1.2, 0.3);
+    return c;
+  };
+  type Case = { p: THREE.Vector3; b: ReturnType<typeof boom> };
+  const cases: Case[] = [
+    { p: new THREE.Vector3(0, 1.5, 0), b: boom(0, 1) },
+    { p: new THREE.Vector3(0, 1.5, 0), b: boom(1, 0) },
+    { p: new THREE.Vector3(-0.6, 1.5, 0.4), b: boom(-1, 0) },
+    { p: new THREE.Vector3(1.0, 1.5, -1.0), b: boom(0.7, 0.7) },
+    { p: new THREE.Vector3(0, 1.5, 0), b: boom(0, -1) },
+  ];
+  const dist = (c: DungeonCollision, k: Case): number => dungeonViewerDistance(c, k.p, k.b.x, k.b.y, k.b.z, k.b.len);
+
+  it('A, B, C, ..., A, B, C on one instance, and in reverse, equal each boom on a fresh instance; the booms differ from one another', () => {
+    const fresh = cases.map((k) => dist(build(), k));
+    const shared = build();
+    const first = cases.map((k) => dist(shared, k));
+    const again = cases.map((k) => dist(shared, k));
+    const rev = [...cases].reverse().map((k) => dist(shared, k)).reverse();
+    expect(first).toEqual(fresh);
+    expect(again).toEqual(fresh);
+    expect(rev).toEqual(fresh);
+    expect(new Set(fresh.map((d) => d.toFixed(4))).size, fresh.join(' ')).toBeGreaterThanOrEqual(3);
+  });
+
+  it('the scratch sweep result is the one live result; the public sweepSphere copies it', () => {
+    const c = build();
+    const a = c.sweepSphere({ x: 0, y: 1.5, z: 0 }, { x: 0, y: 1.5, z: 6 }, 0.3);
+    const aT = a!.t, aN = { ...a!.normal };
+    const b = c.sweepSphere({ x: 0, y: 1.5, z: 0 }, { x: 6, y: 1.5, z: 0 }, 0.3);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(a).not.toBe(b);
+    expect(a!.normal).not.toBe(b!.normal);
+    expect(a!.t).toBe(aT); // the second sweep did not overwrite the first result
+    expect(a!.normal).toEqual(aN);
+  });
+});
+
 // -- the Facility Hub (landblock 0x8A02) -------------------------------------------------------------
 
 const HUB = 0x8a020000;

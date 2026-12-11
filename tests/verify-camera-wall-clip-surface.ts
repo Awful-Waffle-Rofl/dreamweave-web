@@ -314,6 +314,38 @@ describe('surface: the cell rule (landFrom / beganIndoors / outside portal) hold
     const d = run(w, CELL, 16, west);
     expect(d).toBeCloseTo((16 - 13.2 - R) * (west.len / 2.75), 1);
   });
+
+  it('indoor starts give the same answer back to back on one instance, interleaved, and on a fresh instance (no scratch carries over)', () => {
+    // The cell's own static, a land static outside the portal and a building CylSphere, so the indoor scope (the pivot's group of
+    // env cells), the outside-portal land reach and the apart() rule all matter. A non-zero landFrom comes from the CELL starts
+    // that trail out through the portal at x 15.
+    const build = (terrainZ: number) => {
+      const c = cellWorld(terrainZ);
+      cellStatic(c.dc, CELL, 17.25, 20, 0, 0.25, 1.9, 3);
+      landStatic(c.dc, 13.1, 20, 0, 0.1, 1.9, 3);
+      c.dc.addCylinderObstacle(collisionKey.building(0, n++, 'c', 0), 18.5, 22.5, 0.4, 0, 3);
+      return c;
+    };
+    const north = boom(0, 1), south = boom(0, -1);
+    type Case = { cell: number; x: number; b: ReturnType<typeof boom> };
+    const cases: Case[] = [
+      { cell: CELL, x: 20, b: west }, { cell: CELL, x: 16, b: west }, { cell: CELL, x: 15.2, b: east },
+      { cell: OUTDOOR, x: 14.6, b: east }, { cell: CELL, x: 20, b: north }, { cell: CELL, x: 22, b: south },
+      { cell: OUTDOOR, x: 20, b: west }, { cell: CELL, x: 17.5, b: east },
+    ];
+    for (const terrainZ of [-50, 1.4]) {
+      const shared = build(terrainZ);
+      const first = cases.map((c) => run(shared.w, c.cell, c.x, c.b));
+      const again = cases.map((c) => run(shared.w, c.cell, c.x, c.b));
+      const reversed = cases.map((_, i) => cases[cases.length - 1 - i]).map((c) => run(shared.w, c.cell, c.x, c.b)).reverse();
+      const fresh = cases.map((c) => { const f = build(terrainZ); return run(f.w, c.cell, c.x, c.b); });
+      expect(again, `terrain ${terrainZ}: second pass`).toEqual(first);
+      expect(reversed, `terrain ${terrainZ}: reversed order`).toEqual(first);
+      expect(fresh, `terrain ${terrainZ}: fresh instance per case`).toEqual(first);
+      // The cases are not all alike: a test that always got the whole boom would pass this vacuously.
+      expect(new Set(first.map((d) => d.toFixed(4))).size, `terrain ${terrainZ}: ${first.join(' ')}`).toBeGreaterThanOrEqual(4);
+    }
+  });
 });
 
 // ── The real Holtburg (A9B4), local-only ─────────────────────────────────────
@@ -445,5 +477,44 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
     // shell by up to ~0.3 m (a render mesh the retail client does not collide with either); measured 2026-12-11: 42 of 184624.
     expect(fixed, stats).toBeLessThan(ray / 10);
     expect(meanMs, stats).toBeLessThan(1); // measured 0.1 ms outdoors (review of #406), so a 10x regression fails
+  }, 600_000);
+
+  it('indoor starts (the player in a building cell, landFrom > 0 through the portals) are pinned by a golden taken before the allocation trim', () => {
+    // Pivots on a 0.5 m grid inside the town's env cells (three floor heights), the player cell = the cell found, 8 headings; and
+    // the same player cell with the pivot 1.2 m either side, which is often outdoors: the doorway cases (beganIndoors with a
+    // pivot outside, apart(), reachesLandAt, the pivot's scope buffer).
+    const booms: { cell: number; pivot: THREE.Vector3; b: ReturnType<typeof boom> }[] = [];
+    for (let gx = 40; gx <= 150; gx += 0.5) for (let gy = 40; gy <= 150; gy += 0.5) {
+      const x = OX + gx + 0.25, z = OY + gy + 0.25;
+      const ground = terrain.getHeightAt(x, z);
+      if (ground === null) continue;
+      for (const dy of [0.6, 3.6, 6.6]) {
+        const cell = dc.findCellContaining(x, z, ground + dy);
+        if (cell === 0) continue;
+        for (const [ox, oz] of [[0, 0], [1.2, 1.2], [-1.2, -1.2]]) {
+          const pivot = new THREE.Vector3(x + ox, ground + dy + 0.9, z + oz);
+          for (let h = 0; h < 8; h++) {
+            const a = (h / 8) * Math.PI * 2;
+            booms.push({ cell, pivot, b: boom(Math.sin(a), Math.cos(a)) });
+          }
+        }
+      }
+    }
+    const st = clipStats('holtburg-indoor', booms.length, (i) => {
+      const { cell, pivot, b } = booms[i];
+      return surfaceViewerDistance(w, cell, pivot, b.x, b.y, b.z, b.len);
+    });
+    // Sensitivity: how many of these clips the indoor start changes against the same pivot started outdoors (a golden over clips
+    // the player cell cannot move would pin nothing of the indoor path).
+    let moved = 0;
+    for (let i = 0; i < booms.length; i += 5) {
+      const { cell, pivot, b } = booms[i];
+      if (surfaceViewerDistance(w, cell, pivot, b.x, b.y, b.z, b.len) !== surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len)) moved++;
+    }
+    process.stderr.write(`[holtburg-indoor] clips ${booms.length}, of every 5th: ${moved} differ from an outdoor start\n`);
+    expect(booms.length).toBeGreaterThan(5000);
+    expect(moved).toBeGreaterThan(20); // measured 45 of 23112 at base: the indoor start moves few clips, so this golden is a tripwire, not the only cover (the synthetic cell-rule tests above are the directed ones)
+    // Golden: sha1 of every distance (9 dp) from the unmodified sweep (base 2de4f3e7).
+    expect(st.checksum).toBe('55884f7e0bd753b7ac32001f0ea011a8547582ed');
   }, 600_000);
 });
