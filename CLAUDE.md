@@ -98,7 +98,7 @@ Read `NOTICE.md` for what this fork is and is not.
 - To run tests on another PC through the sim queue, use `tools/sim-vitest.sh`: it finds the dats on whichever machine
   runs it (`$ACJS_DAT_DIR`, then `/mnt/c/Turbine/Asheron's Call`, then `~/ace-dats`; exit 3 if none), runs `npm ci` when
   `node_modules` is missing, sets `ACJS_TEST_LOCK=0`, and prints `VITEST_EXIT=<code>` last (`--tsc` runs
-  `npx tsc -p . --noEmit` and prints `TSC_EXIT=<code>`). Leave `--machine` off:
+  `npx tsc -p . --noEmit` and prints `TSC_EXIT=<code>`). Check the skipped count in the vitest summary: tests that resolve `../dat` directly still skip remotely, so `VITEST_EXIT=0` does not prove dat tests ran. Leave `--machine` off:
   `sim run --class work --caps node --mem 4 --budget 20m --source worktree:<path> --repo dreamweave-web --label <x> -- bash tools/sim-vitest.sh tests/verify-foo.ts`.
 - A new worktree also has no `dat/` (gitignored), and tests that need the game files then SKIP rather than
   fail, so a run can report green without having tested anything. `ACJS_DAT_DIR` covers only the tests that

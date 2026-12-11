@@ -1,8 +1,8 @@
 #!/bin/bash
 # Run vitest (or tsc) on whichever machine runs it, finding the client dats there.
 #
-# usage: bash tools/sim-vitest.sh <vitest args...>      e.g. tests/verify-foo.ts
-#        bash tools/sim-vitest.sh --tsc                 runs: npx tsc -p . --noEmit
+# usage: bash tools/sim-vitest.sh <vitest args...>      e.g. tests/verify-foo.ts (at least one path)
+#        bash tools/sim-vitest.sh --tsc [args]          runs: npx tsc -p . --noEmit [args] (--tsc must be first)
 #
 # Meant as the command of a `sim run` job (see CLAUDE.md), so it must not assume one
 # machine's layout. Exit codes: 3 = no dats found, 4 = npm ci failed; otherwise the
@@ -13,6 +13,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
 mode=vitest
 if [ "${1:-}" = "--tsc" ]; then mode=tsc; shift; fi
+if [ "$mode" = vitest ] && [ $# -eq 0 ]; then
+  echo "usage: bash tools/sim-vitest.sh <vitest args, at least one test path...> | --tsc [tsc args...]"
+  exit 2
+fi
 
 # ACJS_DAT_DIR must name the folder that holds client_portal.dat itself.
 dats=""
@@ -26,14 +30,14 @@ fi
 if [ -n "$dats" ]; then export ACJS_DAT_DIR="$dats"; fi
 echo "DATS=${dats:-<none, not needed for --tsc>}"
 
-if [ ! -d node_modules ]; then
+if [ ! -x node_modules/.bin/vitest ]; then
   log="$(mktemp "${TMPDIR:-/tmp}/sim-npmci.XXXXXX")"
-  if ! npm ci --no-audit --no-fund >"$log" 2>&1; then tail -20 "$log"; rm -f "$log"; exit 4; fi
-  rm -f "$log"
+  trap 'rm -f "$log"' EXIT
+  if ! npm ci --no-audit --no-fund >"$log" 2>&1; then tail -20 "$log"; exit 4; fi
 fi
 
 if [ "$mode" = tsc ]; then
-  npx tsc -p . --noEmit
+  npx tsc -p . --noEmit "$@"
   rc=$?
   echo "TSC_EXIT=$rc"
 else
