@@ -36,6 +36,7 @@
 import { addCreatureObstacles, type CreatureBlocker } from '../world/CreatureCollision.js';
 import { DungeonCollision, type CollisionKey } from '../world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../world/ObjectCollision.js';
+import { CAMERA_MIN_BOOM } from './RetailCamera.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { PhysicsState } from '@ac/shared';
 
@@ -48,7 +49,7 @@ export interface ViewerObjectSweep {
   /**
    * The boom length (m along the boom) after the server objects' clip:
    * `min(clipped, the distance the viewer sphere's centre first touches an
-   * object)`, floored at 0.5 like DungeonCollision.getCameraDistance. `pivot`
+   * object)`, floored at CAMERA_MIN_BOOM (retail has no minimum). `pivot`
    * is THREE world; (behindX, behindY up, behindZ) the boom's direction;
    * `soughtDist` the requested length and `clipped` what the landblock's own
    * geometry already left of it (only that much is swept).
@@ -81,7 +82,6 @@ const REACH_MARGIN = 2;
 const REFINE_ITERATIONS = 6;
 /** The point probe's step along the boom (m): only its direction matters (faces turned away from the move are skipped). */
 const PROBE_STEP = 1e-3;
-const MIN_BOOM = 0.5;
 /** A cache entry not used for this many clips is dropped (a camera that left the object behind). */
 const STALE_AFTER = 1200;
 const PRUNE_EVERY = 256;
@@ -221,7 +221,7 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
       const c = { x: p.x + dx * s, y: p.y + dy * s, z: p.z + dz * s };
       return coll.sweepSphere(c, { x: c.x + dx * PROBE_STEP, y: c.y + dy * PROBE_STEP, z: c.z + dz * PROBE_STEP }, r) !== null;
     };
-    // Already overlapping at the pivot: skip (getCameraDistance's cylinder rule), do not floor the boom to 0.5 m.
+    // Already overlapping at the pivot: skip (getCameraDistance's cylinder rule), do not floor the boom.
     if (s0 === 0 && hit.t === 0 && touchedAt(0)) return limit;
     // sweepSphere tests at steps of at most the radius and reports the last free step; place the contact inside the next one
     // (retail's PerfectClip finds it exactly), so the camera does not creep in 0.3 m jumps as the player turns.
@@ -277,7 +277,7 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
       if (clips % PRUNE_EVERY === 0) {
         for (const [guid, e] of cache) if (clips - e.used > STALE_AFTER) cache.delete(guid);
       }
-      return best < clipped ? Math.min(clipped, Math.max(best, MIN_BOOM)) : clipped;
+      return best < clipped ? Math.min(clipped, Math.max(best, CAMERA_MIN_BOOM)) : clipped;
     },
     forget(guid) { cache.delete(guid); },
     get size() { return cache.size; },

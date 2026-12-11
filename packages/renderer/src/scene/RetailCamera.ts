@@ -121,6 +121,14 @@ export function cameraPlayerTranslucency(inHead: boolean, viewerToPivot: number)
 }
 
 /**
+ * The shortest boom a collision clip leaves (m). Retail has no minimum: the viewer sphere stops where it first touches
+ * (SmartBox::update_viewer @ 00453ce0) and the player fades out as it closes (CameraSet::UpdateCamera). The viewer
+ * never sits exactly on the pivot only because the look-at direction degenerates there. The old 0.5 m floor put the eye
+ * up to 0.45 m inside a wall the player stood against.
+ */
+export const CAMERA_MIN_BOOM = 0.05;
+
+/**
  * BUG.bunker-camera-in-head — whether the viewer's path begins in an env cell.
  * SmartBox::update_viewer @ 00453ce0 starts the viewer sphere in the player's
  * cell: an outdoor cell as is; from an env cell, CPhysicsObj::AdjustPosition

@@ -17,11 +17,11 @@
 import type * as THREE from 'three';
 import type { TerrainCollision } from '@ac/shared';
 import { DungeonCollision } from '../world/DungeonCollision.js';
-import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
+import { CAMERA_FAR_LIMIT, CAMERA_MAX_ELEVATION, CAMERA_MIN_BOOM, viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
 
 /** What the sweep reads: the surface collision world (shells, cells, land objects), the terrain, each cell's SeenOutside flag. */
 export interface SurfaceViewerWorld {
-  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand' | 'viewerReachesLandFrom'>;
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand' | 'viewerReachesLandFrom' | 'viewerSphereContact'>;
   terrain: Pick<TerrainCollision, 'getCameraDistance'>;
   seenOutside(cellId: number): boolean;
 }
@@ -49,11 +49,19 @@ export function surfaceViewerDistance(
         (t) => world.collision.viewerReachesLand(pivot.x + ux * t, pivot.z + uz * t, pivot.y + uy * t, r));
     }
   }
-  return Math.min(
-    world.collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY, landFrom),
+  // The mesh ray (render meshes and cylinders) and the terrain, as before.
+  const ray = Math.min(
+    world.collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY, landFrom, CAMERA_MIN_BOOM),
     world.terrain.getCameraDistance(pivot.x, pivot.y, pivot.z, behindX, behindZ, maxDist, behindY,
       beganIndoors ? { landFrom, beganIndoors } : undefined),
   );
+  // Then the 0.3 m viewer sphere over the physics collision: building shells, env cells and their statics, land
+  // objects and scenery (BUG.camera-wall-clip-surface). `landFrom` carries the cell rule into the sweep: from an env
+  // cell the land cells (shells, land objects, scenery) count only from the step that reaches them.
+  const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
+  if (!(len > 0.001) || !(ray > 0)) return ray;
+  const sphere = world.collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray, { landFrom });
+  return sphere < ray ? Math.min(ray, Math.max(sphere, CAMERA_MIN_BOOM)) : ray;
 }
 
 /**
@@ -68,18 +76,16 @@ export function dungeonViewerDistance(
   collision: Pick<DungeonCollision, 'getCameraDistance' | 'viewerSphereContact'>, pivot: THREE.Vector3,
   behindX: number, behindY: number, behindZ: number, maxDist: number,
 ): number {
-  const ray = collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY);
+  const ray = collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY, 0, CAMERA_MIN_BOOM);
   const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
   if (!(len > 0.001) || !(ray > 0)) return ray;
   const sphere = collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray);
-  // No 0.5 m floor here (getCameraDistance's floor is for a ray): a player standing 0.48 m off a wall with the boom
+  // The ray and the sphere share the CAMERA_MIN_BOOM floor (no 0.5 m): a player standing 0.48 m off a wall with the boom
   // running into it has a sphere contact at 0.2 m, and the viewer sits there - the retail answer, the player fading
   // out as the viewer closes (CameraSet::UpdateCamera) - where a 0.5 m boom puts the eye 0.1 m inside the wall.
-  return sphere < ray ? Math.max(sphere, MIN_SPHERE_BOOM) : ray;
+  // Never longer than the ray: a contact nearer than the floor does not lift the boom past an earlier clip.
+  return sphere < ray ? Math.min(ray, Math.max(sphere, CAMERA_MIN_BOOM)) : ray;
 }
-
-/** The shortest boom the sphere sweep leaves: the viewer never sits exactly on the pivot (look-at direction degenerates). */
-const MIN_SPHERE_BOOM = 0.05;
 
 /**
  * The viewer's cell for SmartBox::RenderNormalMode @ 00453aa0 (outdoors:

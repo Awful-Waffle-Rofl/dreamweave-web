@@ -107,13 +107,13 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
     expect(throughDoorway(r, s)).toBeLessThan(BOOM);
   });
 
-  it('the boom is only swept as far as the landblock already left it, and keeps its 0.5 m floor', () => {
+  it('the boom is only swept as far as the landblock already left it, and has no 0.5 m floor', () => {
     const r = mk(OFF);
     const s = createViewerObjectSweep(r.physics);
     // Already clipped to 2 m by a wall: the door at 2.6 m changes nothing.
     expect(clip(r, s, { x: -3, y: 1 }, { x: 1, y: 0 }, 1.5, 2)).toBe(2);
-    // Standing against the slab: the boom collapses to the floor, not to zero.
-    expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBe(0.5);
+    // Standing 0.5 m from the slab's centre, 0.4 from its face: the sphere centre reaches 0.1 m (retail has no minimum boom, BUG.camera-wall-clip-surface).
+    expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBeCloseTo(0.1, 1);
   });
 
   it('a door beyond the boom\'s end does not clip', () => {
@@ -172,8 +172,8 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
     const s = createViewerObjectSweep(r.physics);
     // 0.2 m from the slab face (inside the 0.3 m viewer sphere), facing it.
     expect(clip(r, s, { x: -0.3, y: 1 }, { x: 1, y: 0 })).toBe(BOOM);
-    // 0.4 m from it is a real contact, and floors at 0.5.
-    expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBe(0.5);
+    // 0.4 m from its face is a real contact 0.1 m on (no 0.5 m floor).
+    expect(clip(r, s, { x: -0.5, y: 1 }, { x: 1, y: 0 })).toBeCloseTo(0.1, 1);
   });
 
   it('a model built across a streamed dat miss is not kept: it is cached once the dat is resident', () => {
@@ -245,8 +245,8 @@ describe('cylinder and sphere objects block by their shapes', () => {
     const s = createViewerObjectSweep(physics);
     // Cylinder at x = 100, radius 0.5: the viewer sphere overlaps it within 0.8 m of its axis.
     expect(s.clip(source(blocker(1)), new THREE.Vector3(99.3, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
-    // 0.9 m from the axis is clear of the 0.8 m overlap: a real contact 0.1 m on, floored at 0.5.
-    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.1, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(0.5);
+    // 0.9 m from the axis is clear of the 0.8 m overlap: a real contact 0.1 m on (no 0.5 m floor).
+    expect(s.clip(source(blocker(1)), new THREE.Vector3(99.1, 11, 50), 1, 0, 0, BOOM, BOOM)).toBeCloseTo(0.1, 1);
     // A sphere at the pivot itself (a projectile spawned on the player), and one just behind it.
     expect(s.clip(source(blocker(2)), new THREE.Vector3(100, 11, 50), 1, 0, 0, BOOM, BOOM)).toBe(BOOM);
     expect(s.clip(source(blocker(2)), new THREE.Vector3(100.5, 11, 50), -1, 0, 0, BOOM, BOOM)).toBe(BOOM);
