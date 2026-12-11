@@ -47,7 +47,7 @@ import { LOGIN_REFUSED_RE, queueContext, queueStaffRefusal } from './queue-conte
 import { FIRST_RUN_SNAPSHOT_JS, browserDirFor, browserFilePaths, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { BidiClosedError, BidiGamePage, BidiSessionBusyError, type BidiGamePageOptions } from './bidi-page.ts';
 import { DEFAULT_LAB_BIDI_URL } from '../perf-firefox.ts';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The BiDi endpoint of the lab Firefox on its default port; `AC_ATTACH_BIDI` or `opts.attach` override it. */
@@ -93,6 +93,8 @@ export interface EnterFirefoxOptions {
   /** The import's own limits (default: AC_DW_IMPORT_TIMEOUT_MS or 30 min; 120 s for the screen to appear). */
   importTimeoutMs?: number;
   importAppearMs?: number;
+  /** The import fails when the progress line has not changed for this long (default: stallCheck's 180 s). */
+  importStallMs?: number;
   /** Passed to `BidiGamePage.connect` (the WebSocket factory and timeouts; tests only). */
   bidi?: BidiGamePageOptions;
 }
@@ -111,6 +113,8 @@ export interface EnterFirefoxDeps {
   queue?: () => ReturnType<typeof queueContext>;
   /** The game-files directory as the HOST sees it. */
   files?: { isDir(dir: string): boolean; list(dir: string): string[]; sizeMb(dir: string, name: string): number };
+  /** The text of /proc/version (default: read it; '' when unreadable). Only used to tell WSL from native Linux when WSL_DISTRO_NAME is not in the environment. */
+  procVersion?: () => string;
 }
 
 export interface FirefoxWorld {
@@ -131,6 +135,18 @@ const realFiles: NonNullable<EnterFirefoxDeps['files']> = {
   list: (d) => readdirSync(d),
   sizeMb: (d, n) => Math.round(statSync(join(d, n)).size / (1024 * 1024)),
 };
+
+/**
+ * True when this process runs under WSL: platform linux and WSL_DISTRO_NAME or WSL_INTEROP set, or /proc/version names Microsoft. The env variables are NOT reliable: a tool started
+ * from a job runner or a non-interactive shell often has neither (the first live smoke ran with WSL_DISTRO_NAME empty, so the raw /home/... path reached the Windows Firefox,
+ * NS_ERROR_FILE_UNRECOGNIZED_PATH), while /proc/version always says so on WSL. The lab Firefox is a Windows process, so a Linux path must always be mapped.
+ */
+export function runsUnderWsl(env: Readonly<Record<string, string | undefined>>, platform: string, procVersion: () => string): boolean {
+  if (platform !== 'linux') return false;
+  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) return true;
+  return /microsoft|wsl/i.test(procVersion());
+}
+const realProcVersion = (): string => { try { return readFileSync('/proc/version', 'utf8'); } catch { return ''; } };
 
 /** A page error caused by the document navigating away or reloading mid-poll (retried next poll, like the Edge path's filter). */
 const NAVIGATION_ERROR_RE = /Execution context was destroyed|navigat|Target (page, context or browser )?closed|frame was detached|no such frame|no such (node|realm)|discarded|context (was )?(destroyed|gone)|realm .*(destroyed|gone)/i;
@@ -159,7 +175,7 @@ async function pollTruthy(page: FirefoxPage, js: string, o: { timeoutMs: number;
  * unset), 'not-needed' (no first-run screen) or 'imported'. Throws when the directory lacks a required file (before touching the page), neither the screen
  * nor the engine appears, the page reports an error, the import stalls (stallCheck) or the timeout passes.
  */
-export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutMs?: number; appearMs?: number } = {}, deps: EnterFirefoxDeps = {}): Promise<DwImportResult> {
+export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutMs?: number; appearMs?: number; stallMs?: number } = {}, deps: EnterFirefoxDeps = {}): Promise<DwImportResult> {
   const env = deps.env ?? process.env;
   const dir = env.AC_DW_FILES_DIR;
   if (!dir) return 'disabled';
@@ -178,7 +194,9 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
   log(`feeding ${plan.chosen.length} local files to the first-run screen: ${sizes.join(', ')}${plan.ignored.length ? ` (ignored: ${plan.ignored.join(', ')})` : ''}`);
   const t0 = now();
   // Firefox reads its own disk: the paths are in ITS spelling (C:\... for the Windows Firefox), never streamed through this client.
-  const browserDir = browserDirFor(dir, env, deps.platform ?? process.platform, deps.toWindows ?? wslWindowsPath);
+  const platform = deps.platform ?? process.platform;
+  const wsl = runsUnderWsl(env, platform, deps.procVersion ?? realProcVersion);
+  const browserDir = browserDirFor(dir, wsl && !env.WSL_DISTRO_NAME ? { ...env, WSL_DISTRO_NAME: 'wsl' } : env, platform, deps.toWindows ?? wslWindowsPath);
   log(`lab Firefox: it reads the files itself from ${browserDir}`);
   await page.setFiles('.first-run-file-input', browserFilePaths(plan.chosen, browserDir));
   let lastLine = '', lastLogAt = 0, stall = newStallState(now());
@@ -187,7 +205,7 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
     const snap = await evalOr(page, FIRST_RUN_SNAPSHOT_JS, null) as FirstRunSnapshot | null;
     if (snap) {
       if (snap.progressLine && snap.progressLine !== lastLine && now() - lastLogAt >= 5000) { log(snap.progressLine); lastLine = snap.progressLine; lastLogAt = now(); }
-      const sc = stallCheck(stall, snap, now());
+      const sc = stallCheck(stall, snap, now(), opts.stallMs ? { unchangedMs: opts.stallMs } : {});
       stall = sc.state;
       const step = firstRunStep(snap);
       if (step.kind === 'done') { log(`first-run screen closed after ${Math.round((now() - t0) / 1000)} s`); return 'imported'; }
@@ -256,7 +274,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
     });
     const createCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url), env); // the explicit name wins inside
     await page.goto(url, { waitUntil: 'domcontentloaded' });
-    await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs }, deps);
+    await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs, stallMs: opts.importStallMs }, deps);
     const t0 = now(); // after the import: `ms` is the login, not the minutes-long file copy
     // createCharacterIfNeeded only calls page.evaluate (and swallows its errors), so the BiDi page stands in for the Playwright one.
     const create = createCharacter ? createCharacterIfNeeded(createCharacter) as unknown as (p: FirefoxPage) => Promise<void> : undefined;

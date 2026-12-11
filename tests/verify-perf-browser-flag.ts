@@ -22,7 +22,7 @@ import {
 import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, type FirefoxWorld } from '../tools/lib/game-session-firefox.ts';
 import { BidiGamePage } from '../tools/lib/bidi-page.ts';
 import { EventEmitter } from 'node:events';
-import { openFirefoxPerfSession, type OpenFirefoxPerfSession, type SignalProc } from '../tools/lib/perf-session-firefox.ts';
+import { FIREFOX_PERF_LIMITS, openFirefoxPerfSession, type OpenFirefoxPerfSession, type SignalProc } from '../tools/lib/perf-session-firefox.ts';
 import { DEFAULT_FIREFOX_PORT } from '../tools/perf-firefox.ts';
 import { DEFAULT_PORTS, FIREFOX_COUNT_PS, preflight, type PreflightOpts } from '../tools/lib/perf-preflight.ts';
 import { MACHINE_PS, MACHINE_PS_FIREFOX, laneRefusal, liveOptsFor, machineInfo, main as perfAbMain, parseArgs as parseAbArgs, parseMachineQuery, passthroughArgs, resultFile, type ScenarioSource } from '../tools/perf-ab.ts';
@@ -269,6 +269,16 @@ describe('openFirefoxPerfSession', () => {
     let seen: Record<string, unknown> = {};
     await openFirefoxPerfSession({ url: 'u', cb: 'c', viewport: VIEW, attach: null }, { enter: async (o) => { seen = o as unknown as Record<string, unknown>; return fakeWorld(20).world; }, spinMs: 5 });
     expect('attach' in seen).toBe(false);
+  });
+  it('the Firefox lane passes its short wait limits to enterWorldFirefox (import 60 s stall / 240 s cap, world 90 s), and AC_DW_IMPORT_TIMEOUT_MS still overrides the import cap', async () => {
+    let seen: Record<string, unknown> = {};
+    await openFirefoxPerfSession({ url: 'u', cb: 'c', viewport: VIEW }, { enter: async (o) => { seen = o as unknown as Record<string, unknown>; return fakeWorld(20).world; }, spinMs: 5, enterDeps: { env: {} } });
+    expect(seen).toMatchObject({ importAppearMs: 45_000, importStallMs: 60_000, importTimeoutMs: 240_000, timeoutMs: 90_000, reloadEveryMs: 45_000 });
+    expect(FIREFOX_PERF_LIMITS).toMatchObject({ importStallMs: 60_000, importTimeoutMs: 240_000, worldTimeoutMs: 90_000 });
+    // the worst case before the first slice stays well inside the 480 s smoke budget: 2 s preflight + appear + import + world
+    expect(2_000 + FIREFOX_PERF_LIMITS.importAppearMs + FIREFOX_PERF_LIMITS.importTimeoutMs + FIREFOX_PERF_LIMITS.worldTimeoutMs).toBeLessThan(400_000);
+    await openFirefoxPerfSession({ url: 'u', cb: 'c', viewport: VIEW }, { enter: async (o) => { seen = o as unknown as Record<string, unknown>; return fakeWorld(20).world; }, spinMs: 5, enterDeps: { env: { AC_DW_IMPORT_TIMEOUT_MS: '900000' } } });
+    expect(seen).toMatchObject({ importTimeoutMs: 900_000 });
   });
   it('a clock over 100 us (the lab profile lost its pref) closes the session FIRST and refuses with exit 3', async () => {
     const w = fakeWorld(1000);

@@ -188,6 +188,36 @@ describe('the first-run game-file import', () => {
     expect(win.page.setFilesCalls[0].files[0]).toBe(`C:\\Users\\jdoe\\dw-files\\${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
   });
 
+  // The first live smoke: AC_DW_FILES_DIR=/home/<user>/ace-dats under WSL with WSL_DISTRO_NAME NOT in the environment (a job runner's shell). The raw Linux path reached the Windows
+  // Firefox and input.setFiles refused it (NS_ERROR_FILE_UNRECOGNIZED_PATH). /proc/version says WSL regardless of the environment.
+  const WSL_KERNEL = 'Linux version 6.6.87.2-microsoft-standard-WSL2 (root@build) (gcc) #1 SMP';
+  const UNC = (p: string): string => `\\\\wsl.localhost\\Ubuntu${p.replace(/\//g, '\\')}`;
+  it('WSL without WSL_DISTRO_NAME (told by /proc/version): the files reach setFiles as Windows UNC paths, never as /home/... paths', async () => {
+    const r = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats' }, { procVersion: () => WSL_KERNEL, toWindows: UNC });
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    const files = r.page.setFilesCalls[0].files;
+    expect(files).toEqual(ALL_ROLES.map((role) => `\\\\wsl.localhost\\Ubuntu\\home\\jdoe\\ace-dats\\${DAT_FILE_NAMES[role]}`));
+    expect(files.some((f) => f.startsWith('/'))).toBe(false);
+  });
+  it('WSL told by WSL_INTEROP alone maps too, and native Linux (neither the variables nor a Microsoft kernel) keeps the host path without calling wslpath', async () => {
+    const interop = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats', WSL_INTEROP: '/run/WSL/1_interop' }, { procVersion: () => '', toWindows: UNC });
+    interop.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, interop.deps);
+    expect(interop.page.setFilesCalls[0].files[0]).toMatch(/^\\\\wsl\.localhost\\/);
+    const native = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats' }, { procVersion: () => 'Linux version 6.5.0-generic (buildd@lcy02) (gcc 13)', toWindows: () => { throw new Error('must not be called'); } });
+    native.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, native.deps);
+    expect(native.page.setFilesCalls[0].files[0]).toBe(`/home/jdoe/ace-dats/${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
+  });
+  it('an explicit importStallMs ends a stalled import that early (60 s), where the default waits 180 s; the page is closed', async () => {
+    const r = rig(env);
+    r.page.firstRun = () => snap({ progressLine: 'Copying game files: 41%' });
+    await expect(enterWorldFirefox({ url: URL_, importStallMs: 60_000 }, r.deps)).rejects.toThrow(/first-run import stalled: the progress line has not changed for 6\d s/);
+    expect(r.page.closes).toBe(1);
+    expect(r.page.clock).toBeLessThan(90_000);
+  });
+
   it('skips the import when the page has no first-run screen (files already stored)', async () => {
     const r = rig(env);
     r.page.firstRun = () => snap({ inputPresent: false });

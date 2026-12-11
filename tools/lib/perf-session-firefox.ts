@@ -33,6 +33,18 @@ export interface OpenFirefoxPerfOptions {
   attach?: string | null;
 }
 
+/**
+ * The Firefox lane's wait limits, far shorter than the Edge lane's (Edge keeps its own, unchanged: 120 s screen, 30 min import, 180 s stall, 360 s world). Sized so a whole
+ * live smoke (`timeout -k 30 480`, first-run import included) FAILS inside its budget instead of being killed by it; each value is an upper bound on a healthy run:
+ *  - `importAppearMs` 45 s: the first-run screen (or the engine) must show after the page loads; a cold Vite transform of the game is the slow case.
+ *  - `importStallMs` 60 s: the import fails when its progress line has not changed for 60 s. The line moves every 8 MB chunk, so a live copy never sits that long (Edge: 180 s).
+ *  - `importTimeoutMs` 240 s: the whole import. The four dats are about 1.4 GB: even at 10 MB/s that is 140 s, so 240 s keeps a slow disk alive and a hang bounded.
+ *    `AC_DW_IMPORT_TIMEOUT_MS` still overrides it, for a slow machine.
+ *  - `worldTimeoutMs` 90 s: login to world entry AFTER the import (Edge: 360 s). One phantom-session reload at 45 s (`reloadEveryMs`) leaves it a second 45 s try.
+ * Worst case before the first slice: 2 s preflight + 45 + 240 + 90 = about 380 s, so a run that fails at every cap still ends, session closed, before 480 s.
+ */
+export const FIREFOX_PERF_LIMITS = { importAppearMs: 45_000, importStallMs: 60_000, importTimeoutMs: 240_000, worldTimeoutMs: 90_000, reloadEveryMs: 45_000 } as const;
+
 /** The slice of `process` the signal hooks use (a test passes an EventEmitter-backed fake). `prependListener` makes ours run BEFORE the other handlers. */
 export interface SignalProc {
   on(event: string, handler: (...args: any[]) => void): unknown;
@@ -81,12 +93,13 @@ function hookSignals(proc: SignalProc, closeWorld: () => Promise<void>): () => v
 export async function openFirefoxPerfSession(o: OpenFirefoxPerfOptions, d: OpenFirefoxPerfDeps = {}): Promise<FirefoxPerfSession> {
   const enter = d.enter ?? enterWorldFirefox;
   const proc = d.proc ?? (process as unknown as SignalProc);
+  const importTimeoutMs = Number((d.enterDeps?.env ?? process.env).AC_DW_IMPORT_TIMEOUT_MS) || FIREFOX_PERF_LIMITS.importTimeoutMs;
   // The signal hook goes in as soon as the BiDi page exists (enterWorldFirefox's `onPage`), not after the login: the login wait is up to 360 s of a session that is already open.
   let unhook: () => void = () => undefined;
   let hooked = false;
   let world: FirefoxWorld;
   try {
-    world = await enter({ url: o.url, cb: o.cb, role: 'perf', needsStaff: true, viewport: o.viewport, ...(o.attach ? { attach: o.attach } : {}), onPage: (close) => { hooked = true; unhook = hookSignals(proc, close); } }, d.enterDeps);
+    world = await enter({ url: o.url, cb: o.cb, role: 'perf', needsStaff: true, viewport: o.viewport, importAppearMs: FIREFOX_PERF_LIMITS.importAppearMs, importStallMs: FIREFOX_PERF_LIMITS.importStallMs, importTimeoutMs, timeoutMs: FIREFOX_PERF_LIMITS.worldTimeoutMs, reloadEveryMs: FIREFOX_PERF_LIMITS.reloadEveryMs, ...(o.attach ? { attach: o.attach } : {}), onPage: (close) => { hooked = true; unhook = hookSignals(proc, close); } }, d.enterDeps);
   } catch (e) {
     unhook(); // enter closed the session itself on a failure
     if (e instanceof FirefoxEnterError) throw new BrowserSessionError(e.message, e.exitCode);
