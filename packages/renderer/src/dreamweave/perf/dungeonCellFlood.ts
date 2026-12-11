@@ -28,6 +28,8 @@
  * groups (`apply`), the server objects (offscreenObjects' unreached-cell rule) and the particle emitters (unreachedEmitters) all read that same set, so a cell's contents draw
  * exactly when its group draws. It is computed once per frame on first ask (the objects' decide runs before `apply`, the emitters after it) and no later than the objects' decide:
  * no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`, which runs before the camera is final).
+ * One exception to "exactly when its group draws": when `apply` stands down (the black-frame guard: no streamed cell is in the set), every group draws but the consumers keep the same set, so
+ * the contents of cells outside it stay hidden as they were before this rule existed (the plain flood is a subset of that set).
  */
 import type * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
@@ -211,7 +213,8 @@ export class DungeonCellFlood {
    * The env cells (low 16 bits) that draw this frame: the camera flood's reached cells, the player's cell, and every streamed cell whose statics reach into one of those. This is the
    * set `apply` shows cell groups by, published for the objects and emitters so their contents follow their group. Null when this rule has no answer (switch off, not in a dungeon,
    * the flood has none or an empty one): consumers then keep the plain flood (or no rule), exactly as before. Computed on first ask per frame, in place (no allocation once warm);
-   * the returned set is reused: read it within the frame.
+   * the returned set is reused: read it within the frame. One camera per frame, like OncePerFrame: the first call after `beginFrame` / `restore` decides the answer and a later call
+   * with another camera in the same frame gets that answer.
    */
   drawnCells(camera: THREE.Camera): ReadonlySet<number> | null {
     if (!this.drawnFresh) this.computeDrawn(camera);
@@ -264,7 +267,7 @@ export class DungeonCellFlood {
 
   /** Sets the cell groups' visibility for this frame's draw. Call after the camera is final; pair with `restore()` (in a `finally`), or use `run`. */
   apply(camera: THREE.Camera): void {
-    if (this.inFrame) { this.restore(); this.drawnFresh = false; } // an unrestored earlier apply: this is a new frame
+    if (this.inFrame) this.restore(); // an unrestored earlier apply: this is a new frame
     this.revert();
     this.inFrame = true;
     this.lastReachedValid = false;

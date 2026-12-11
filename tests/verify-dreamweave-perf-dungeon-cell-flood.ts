@@ -9,7 +9,8 @@
  *   - the flood runs for this consumer with the objects switch off (the shared `enabled` input).
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
@@ -881,6 +882,18 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
   });
 
+  it('beginFrame after an abandoned frame (decide asked, run never came): the next frame computes again and apply shows the new answer', () => {
+    let reached = new Set([A]);
+    const r = rig({ reached: () => reached, spill: { [B]: [A] } });
+    const cam = cameraIn('away');
+    r.rule.beginFrame();
+    expect([...r.rule.drawnCells(cam)!].sort()).toEqual([A, B]);         // decide's ask; the frame then throws before run, so no restore
+    reached = new Set([A, C]);
+    r.rule.beginFrame();                                                  // the next frame's start
+    r.rule.run(cam, () => { expect(visibleIds(r.cells)).toEqual([A, B, C]); });
+    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
+  });
+
   it('apply shows exactly the cells drawnCells published, whoever asked first', () => {
     const r = rig({ spill: { [B]: [A] } });
     const cam = cameraIn('away');
@@ -921,6 +934,33 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
         for (const c of reached) expect(got.has(c)).toBe(true);
       }
     }
+  });
+});
+
+describe('main.ts wiring of the drawn-cell answer (source scan)', () => {
+  const MAIN = readFileSync(resolve(__dirname, '..', 'packages/renderer/src/main.ts'), 'utf8');
+  /** The first `floodCells:` line after `anchor`. */
+  const floodLineAfter = (anchor: string): string => {
+    const at = MAIN.indexOf(anchor);
+    expect(at, `${anchor} not found`).toBeGreaterThan(-1);
+    const f = MAIN.indexOf('floodCells:', at);
+    expect(f, `no floodCells after ${anchor}`).toBeGreaterThan(-1);
+    return MAIN.slice(f, MAIN.indexOf('\n', f));
+  };
+
+  it('the objects\' and the emitters\' floodCells both read dungeonCellFlood.consumerCells over the once-per-frame flood', () => {
+    for (const anchor of ['createOffscreenWiring({', 'new UnreachedEmitters({']) {
+      expect(floodLineAfter(anchor), anchor).toContain('dungeonCellFlood.consumerCells(cam, floodOncePerFrame(cam))');
+    }
+  });
+
+  it('dungeonCellFlood.beginFrame() runs between floodFrame.tick() and offscreenObjects.decide(', () => {
+    const tick = MAIN.indexOf('floodFrame.tick()');
+    const begin = MAIN.indexOf('dungeonCellFlood.beginFrame()');
+    const decide = MAIN.indexOf('offscreenObjects.decide(');
+    expect(tick).toBeGreaterThan(-1);
+    expect(begin).toBeGreaterThan(tick);
+    expect(decide).toBeGreaterThan(begin);
   });
 });
 
