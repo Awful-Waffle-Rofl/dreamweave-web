@@ -146,6 +146,8 @@ export interface OffscreenOptions {
    * decide; null when there is no answer (outdoors, a cell's data not loaded, the camera outside every cell, the switch off). With an answer, a root standing in an
    * env cell OUTSIDE the set is suppressed even when it is inside the frustum: retail draws a cell's contents only when the cell is reached (the PVS alone, which
    * is all the dungeon draw applies, keeps the rooms behind a wall). The same exemptions as the frustum rule apply (light, shadow, grown, unmeasured).
+   * The page hands the DRAWN-cell answer here (DungeonCellFlood.consumerCells: the flood's cells, the player's cell and the cells whose statics spill into those), the same set the cell groups
+   * draw by, so a root in a cell whose group draws is not suppressed; where that rule has no answer it is the plain flood.
    */
   floodCells?: (camera: THREE.Camera) => ReadonlySet<number> | null;
   /** The env cell (low 16 bits) a candidate root stands in; 0 when none (outdoors, unknown): such a root is never judged by `floodCells`. */

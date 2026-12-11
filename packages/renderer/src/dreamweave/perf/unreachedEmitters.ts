@@ -17,7 +17,8 @@
  * This module applies the SAME two answers to the emitter's draw node, for the world draw only:
  *   - the owner's cell is one the page's cell renderers say is not drawn (`cellDrawn(cell) === false`: the PVS rule, with last frame's flood showing a
  *     neighbour the PVS hid, the same predicate the objects use); or
- *   - the camera's portal flood (`floodCells`, the one answer per frame the objects and the cell groups share) does not reach the owner's cell, and the
+ *   - the cells the camera's portal flood draws (`floodCells`: DungeonCellFlood.consumerCells, the one answer per frame the objects and the cell groups share, with the cells whose
+ *     statics spill into a reached cell or the player's) do not include the owner's cell, and the
  *     owner's cell is not the player's own (the objects' exemption: the boom behind a wall still draws the player's room).
  * Draw only: the emitter keeps updating (spawning, ageing, following its parent, its sounds and lights are not its draw node), so it is in step the frame its
  * cell is reached again. Nothing is hidden while the surface indoor view is up (it draws the scene several times with top-level children toggled), for an
