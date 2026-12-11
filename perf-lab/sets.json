@@ -122,6 +122,9 @@
     ],
     "realm-scenes-setup": [
       "realm-reload"
+    ],
+    "eastham": [
+      "eastham-square"
     ]
   }
 }

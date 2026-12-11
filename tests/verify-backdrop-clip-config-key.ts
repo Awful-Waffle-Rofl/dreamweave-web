@@ -67,7 +67,7 @@ describe('config.json backdropClip', () => {
       const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { backdropClip: false }));
       expect(off.config.backdropClip).toBe(false);
       expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), backdropClip: false }));
-      expect(off.raw).toMatch(/,"backdropClip":false\}\n$/);
+      expect(off.raw).toMatch(/,"backdropClip":false,"telemetry":true\}\n$/);
       for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('backdropClip');
       expect(run({ ACJS_ENV: 'dreamweave', BACKDROP_CLIP: '0', ACJS_BACKDROP_CLIP: '0' }).config).not.toHaveProperty('backdropClip');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', BACKDROP_CLIP_OFF: '1' }).config).not.toHaveProperty('backdropClip');

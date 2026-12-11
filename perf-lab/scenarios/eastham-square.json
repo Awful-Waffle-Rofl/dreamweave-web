@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "eastham-square",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 0,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "The owner's slow view (two screenshots 2026-12-10, FPS 35.29 at 17.2N 63.4E and 29.99 at 17.2N 63.3E): Eastham square looking north at the statue (statuebanderlingnull, wcid 19194, at 0xCE95 [116 84]) and the sign-eastham signboard (wcid 475, at 0xCE95 [114 30]). Cell, x and y come from goCoordsToCell({ns: 17.2, ew: 63.4}) (packages/shared/src/goarrow/coordinates.ts) = 0xCE940030 [132 180]; z 20 is the dat ground there (draw-census --pos 132,180 prints feetY 20), not a server-confirmed standing height. Heading 0 (north) is inferred from the screenshot (the statue and signboard ahead, the town buildings to the north), pitch 0 and boom 2.87 copy town-40fps; the owner's real pitch, boom and time of day are not known. Noon pins (timeOfDay 0.5, dayGroup 0) so the sun shadow pass runs; the screenshot is overcast late-day light. population has no expect block: the Eastham NPC set was not checked against the local world."
+}

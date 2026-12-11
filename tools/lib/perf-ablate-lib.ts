@@ -11,7 +11,7 @@
  * autocorrelated), the same role a session plays in perf-ab: perf-stats resamples whole slices.
  *
  * Primary metric: per-frame WORK time, the sum of the frame's FRAME_PHASES ms (frameStep total), plus each phase and render.matrix / render.submit.
- * The rAF interval is not a metric here: medians of vsync-quantised intervals are blind to sub-16.7 ms effects.
+ * The rAF interval is not a WORK metric here: medians of vsync-quantised intervals are blind to sub-16.7 ms effects. What the player sees is reported separately (effective fps and slow-frame %, per slice, `frameRate`), because work cannot show a GPU- or present-limited frame.
  *
  * Scope of the statistics (F9): the CI and the floor cover SLICE-TO-SLICE variation inside ONE session. They say nothing about run-to-run or
  * session-to-session variation (GPU clocks, background load, a different spawn population); a claim across sessions belongs to perf-ab.
@@ -83,6 +83,10 @@ export interface SliceRecord {
   meters?: Record<string, Record<string, unknown> | null>;
   /** What RunOptions.sliceProbe answered at the end of the slice (perf-ablate's combat engagement read). Absent without a probe. */
   probe?: unknown;
+  /** What RunOptions.extraProbe answered at the end of the slice (the reality ladder's document.visibilityState read). Kept apart from `probe` so a combat run's own probe and a caller's read coexist. Absent without one. */
+  extra?: unknown;
+  /** What the row's node-side hooks answered (Ablation.node): `apply`, `settled` (evidence read after the settle) and `revert`. Absent for a row without hooks. */
+  nodeInfo?: { apply?: unknown; settled?: unknown; revert?: unknown };
   /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
   restore: RestoreCheck;
   /** Every scene node that differs between before-apply and after-revert (tolerant of nodes that came or went). INFORMATIONAL: never refuses. */
@@ -103,6 +107,8 @@ export interface RunOptions {
   meters?: readonly PageMeter[];
   /** A node-side read taken at the end of every slice (after the recorder is read, before the controls): its answer rides in `SliceRecord.probe`. */
   sliceProbe?: (page: PerfPage) => Promise<unknown>;
+  /** A second node-side read at the end of every slice, independent of `sliceProbe` (a combat run owns that one): its answer rides in `SliceRecord.extra`. */
+  extraProbe?: (page: PerfPage) => Promise<unknown>;
   /** Recorder options (perf-frame-recorder.ts): the GPU-timer flush discriminators, off by default. */
   recorder?: FrameRecorderOptions;
 }
@@ -122,12 +128,23 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let before: SceneFingerprint | null = null;
   let applyInfo: unknown;
   let appliedAgain: unknown;
-  if (abl) {
-    before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
-    applyInfo = await page.evaluate(abl.apply);
+  const nodeInfo: NonNullable<SliceRecord['nodeInfo']> = {};
+  const hooks = abl?.node;
+  try {
+    if (abl) {
+      before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
+      // The node hooks go first (a window or emulation change), then the page task; the run's settle wait (or the row's longer one) lets both land before anything is measured.
+      if (hooks) nodeInfo.apply = await hooks.apply(page);
+      applyInfo = await page.evaluate(abl.apply);
+    }
+    await page.waitForTimeout(Math.max(opts.settleMs, abl?.settleMs ?? 0));
+    if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
+    if (hooks?.settled) nodeInfo.settled = await hooks.settled(page);
+  } catch (e) {
+    // The node hooks already changed the browser outside the page: put them back before the throw leaves this slice (runStep reverts the page side).
+    if (hooks) { try { await hooks.revert(page); } catch { /* the page or the browser may be gone */ } }
+    throw e;
   }
-  await page.waitForTimeout(opts.settleMs);
-  if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
   const meters = metersFor(ablations, opts.meters);
   const installed: PageMeter[] = [];
   let meterReads: Record<string, Record<string, unknown> | null> | undefined;
@@ -147,6 +164,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   }
   if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
   const probe = opts.sliceProbe ? await opts.sliceProbe(page) : undefined;
+  const extra = opts.extraProbe ? await opts.extraProbe(page) : undefined;
   const observations: Record<string, number> = {};
   for (const a of abl ? [abl] : observe) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
   let revertInfo: unknown;
@@ -154,11 +172,15 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let sceneDiff: string[] = [];
   if (abl && before) {
     revertInfo = await page.evaluate(abl.revert);
+    if (hooks) nodeInfo.revert = await hooks.revert(page);
     const after = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
     restore = restoreCheck(before, after, (appliedAgain as { touched?: string[] } | undefined)?.touched ? appliedAgain : applyInfo, revertInfo);
+    // A node hook that checked its own revert (the window and pixel ratio are back where they were) reports what is still different as `mismatched`: the row is refused like any unrestored scene.
+    const nodeMismatch = (nodeInfo.revert as { mismatched?: unknown } | null | undefined)?.mismatched;
+    if (Array.isArray(nodeMismatch) && nodeMismatch.length) restore = { touched: restore.touched, mismatched: [...restore.mismatched, ...nodeMismatch.map(String)] };
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
-  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(hooks ? { nodeInfo } : {}), ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}), ...(opts.extraProbe ? { extra } : {}) };
 }
 
 /** One slice of a run: look up the row, run it, log it; a throw reverts the active ablation first and carries the slices so far. */
@@ -174,7 +196,10 @@ async function runStep(
     log(`slice ${step.index + 1}/${total} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
   } catch (e) {
     // Whatever threw, the active ablation must not be left in force on the page.
-    if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
+    if (abl) {
+      try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ }
+      if (abl.node) { try { await abl.node.revert(page); } catch { /* the browser may be gone; nothing more to do */ } }
+    }
     throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
   }
 }
@@ -344,6 +369,8 @@ export interface AblationRow {
   droppedEarly?: { cycles: number };
   /** Primary metric (work), present unless refused. */
   work?: MetricRow;
+  /** Effective fps and slow-frame % (what the player sees), present unless refused. A metric is null when a slice of either arm had no usable frame interval. */
+  frameRate: RowFrameRate;
   /** Every other metric: phases and the render split. */
   phases?: Record<string, MetricRow>;
   attribution?: Attribution;
@@ -366,7 +393,29 @@ export interface MeterRow {
   intervals: Record<'rafIntervalMs' | 'frameIntervalMs', { base: IntervalRow; ablated: IntervalRow }>;
 }
 
+/** One frame-rate metric of one row (what the player sees), computed exactly as the work metric: per-slice values, perf-stats session-level bootstrap, base/base floor. Higher fps is better, lower slowPct is better: `delta` is ablated minus base, so for fps POSITIVE means the ablation raised the frame rate. `significant`: the CI excludes 0 and |delta| exceeds the floor (perf-stats' verdict is not reported: its improved/regressed wording assumes lower is better). */
+export interface FrameRateMetricRow { base: number; ablated: number; delta: number; ci95: [number, number]; floor: number; lowPower: boolean; significant: boolean }
+export interface RowFrameRate { fps: FrameRateMetricRow | null; slowPct: FrameRateMetricRow | null }
+export interface BaseFrameRate {
+  /** The refresh interval the slow-frame threshold is derived from (ms): FRAME_RATE_REFRESH_PCT percentile of every recorded rAF interval in the session, all arms. Null when no frame has a usable interval. */
+  refreshMs: number | null;
+  /** 'override' when --refresh-ms pinned it, else 'derived'. */
+  refreshSource: 'derived' | 'override';
+  /** Share (0..1) of the pooled usable intervals within +-10% of refreshMs. Under REFRESH_SHARE_WARN the refresh may be the slow mode (a session that never showed a fast frame reads as 0% slow). Null with no intervals. */
+  refreshShare: number | null;
+  slowThresholdMs: number | null;
+  /** Frames with a usable rAF interval (> 0), all slices. */
+  frames: number;
+  /** Median over the base slices of each slice's fps / slowPct; null = no usable frames (never 0). */
+  fps: number | null;
+  slowPct: number | null;
+  /** Base/base noise floors (same procedure as noiseFloors.work); null when unavailable. */
+  floors: { fps: number | null; slowPct: number | null };
+}
+
 export interface AblateAnalysis {
+  /** What the player sees: effective fps and slow-frame %, beside the work metric. Additive; see FRAME_RATE_NOTE. */
+  baseFrameRate: BaseFrameRate;
   noiseFloors: Record<string, { value: number; pairs: number; sessionsPerArm: number }>;
   ablations: Record<string, AblationRow>;
   baseSlices: number;
@@ -426,6 +475,8 @@ export interface AnalyzeOptions {
    * and its control all come from those cycles, which is exactly what the stop decision saw. A row not listed here must have `cycles` ablation slices or it is refused.
    */
   stops?: Readonly<Record<string, { cycles: number }>>;
+  /** Pin the refresh interval (ms) the slow-frame threshold derives from, instead of deriving it from the intervals (perf-ablate --refresh-ms). */
+  refreshMs?: number;
 }
 
 /** What the slices of one row say about it, before any statistics: the control judgement, the restore evidence and the refusal (if any) they settle. Monotone: more slices can only add to a refusal. */
@@ -457,6 +508,122 @@ function rowEvidence(abl: Ablation, mine: SliceRecord[], baseRecords: readonly S
   else if (restore.mismatched.length > 0) refusal = { reason: `revert did not restore what the ablation touched: ${restore.mismatched.slice(0, 5).join('; ')}` };
   else if (!judged.ok) refusal = { reason: `control failed: ${judged.reason}`, ...(judged.vacuous ? { vacuous: true as const } : {}) };
   return { mine, baseObs, ablObs, judged, restore, sceneDiff, mergedKeys, replacedByGame, refusal };
+}
+
+// Frame rate: what the player sees. Work is main-thread CPU time and cannot show a GPU-, present- or compositor-limited frame.
+
+/** Which recorded cost key is the interval: `rafIntervalMs` is rAF-callback to rAF-callback (the display cadence); `frameIntervalMs` is begin-to-begin of the recorder's own cuts. */
+export const FRAME_RATE_KEY = 'rafIntervalMs';
+/** The refresh interval is this percentile of every positive rAF interval in the session (all arms): the lower mode, so a mostly-slow base still finds the refresh from its fast frames. */
+export const FRAME_RATE_REFRESH_PCT = 10;
+/** A frame is slow when its interval exceeds this many refresh intervals (it spans 2 or more refreshes). */
+export const SLOW_FRAME_FACTOR = 1.5;
+/** A delta below this (fps or percentage points, the summary's print resolution) is never `significant`: with a floor of 0 (a flat 60 fps run) float noise would otherwise pass. */
+/** A derived refresh with fewer than this share of intervals near it may be the slow mode: the summary warns. */
+export const REFRESH_SHARE_WARN = 0.2;
+/** A derived refresh above this (under 50 Hz) also warns: an all-slow session derives the slow mode itself, which has a HIGH share near it, so the share test alone cannot see it. */
+export const REFRESH_SLOW_MS = 20;
+export const FRAME_RATE_MIN_DELTA = 0.05;
+export const FRAME_RATE_NOTE = 'fps = 1000 / mean rAF interval and slowPct = % of frames whose rAF interval exceeds 1.5 x the derived refresh interval (baseFrameRate.refreshMs), per slice; each row\'s frameRate has delta (ablated minus base: POSITIVE fps = the ablation raised the frame rate), a session-level bootstrap ci95 and a base/base floor, computed like the work metric. Work is main-thread CPU time and cannot show a GPU-, present- or compositor-limited frame: a frame-rate complaint is compared against fps and slowPct, never against work alone.';
+
+/** A slice's usable intervals (ms): finite and > 0 (the first frame of a recording has 0). */
+export function usableIntervals(frames: readonly RecordedFrame[]): number[] {
+  const out: number[] = [];
+  for (const f of frames) { const v = costOf(f)[FRAME_RATE_KEY]; if (typeof v === 'number' && Number.isFinite(v) && v > 0) out.push(v); }
+  return out;
+}
+
+/** The session's refresh interval: the FRAME_RATE_REFRESH_PCT percentile of the pooled intervals; null when there are none. Not hard-coded: a 120/144 Hz display derives 8.3/6.9 ms. */
+export function refreshIntervalMs(records: readonly SliceRecord[], override?: number): number | null {
+  if (override !== undefined) return override;
+  const all = records.flatMap((r) => usableIntervals(r.frames)).sort((a, b) => a - b);
+  return all.length ? quantile(all, FRAME_RATE_REFRESH_PCT / 100) : null;
+}
+
+/** One slice's effective fps (1000 / mean interval) and slow-frame % (frames above `slowMs`); null when it has no usable interval. */
+export function sliceFrameRate(frames: readonly RecordedFrame[], slowMs: number): { fps: number; slowPct: number } | null {
+  const v = usableIntervals(frames);
+  if (v.length === 0) return null;
+  return { fps: 1000 / (v.reduce((a, b) => a + b, 0) / v.length), slowPct: (100 * v.filter((x) => x > slowMs).length) / v.length };
+}
+
+type FrameRateKey = 'fps' | 'slowPct';
+const FR_KEYS: readonly FrameRateKey[] = ['fps', 'slowPct'];
+
+/** Per-slice scalars as perf-stats' unit-of-replication shape (one value per slice, so its session median is the value). A slice with no usable interval is dropped from the series, not the whole metric; null when no slice is usable. */
+function frSeries(recs: readonly SliceRecord[], slowMs: number, key: FrameRateKey): number[][] | null {
+  const out: number[][] = [];
+  for (const r of recs) { const x = sliceFrameRate(r.frames, slowMs); if (x) out.push([x[key]]); }
+  return out.length ? out : null;
+}
+
+/** Share (0..1) of the pooled usable intervals within +-10% of `refreshMs`. */
+export function refreshShareOf(records: readonly SliceRecord[], refreshMs: number): number | null {
+  const all = records.flatMap((r) => usableIntervals(r.frames));
+  return all.length ? all.filter((x) => Math.abs(x - refreshMs) <= 0.1 * refreshMs).length / all.length : null;
+}
+
+function frameRateOf(records: readonly SliceRecord[], rows: Record<string, AblationRow>, ablations: readonly Ablation[], opts: AnalyzeOptions): BaseFrameRate {
+  const allBase = records.filter((r) => r.step.kind === 'base');
+  const refreshMs = refreshIntervalMs(records, opts.refreshMs);
+  const none: BaseFrameRate = { refreshMs: null, refreshSource: 'derived', refreshShare: null, slowThresholdMs: null, frames: 0, fps: null, slowPct: null, floors: { fps: null, slowPct: null } };
+  if (refreshMs === null) { for (const r of Object.values(rows)) r.frameRate = { fps: null, slowPct: null }; return none; }
+  const slowMs = refreshMs * SLOW_FRAME_FACTOR;
+  const baseOf = (key: FrameRateKey): number | null => { const s = frSeries(allBase, slowMs, key); return s ? median(sessionMedians(s)) : null; };
+  const floors: Record<FrameRateKey, NoiseFloor | null> = { fps: null, slowPct: null };
+  for (const key of FR_KEYS) {
+    const s = frSeries(allBase, slowMs, key);
+    if (!s) continue;
+    // A dropped base slice leaves fewer than 2 x cycles: the floor is then measured at the largest arm size that still fits (at least MIN_SESSIONS_PER_ARM); a floor at fewer slices per arm is conservative for the larger row arms.
+    const arm = Math.min(opts.cycles, s.length >> 1);
+    if (arm < MIN_SESSIONS_PER_ARM) continue;
+    try { floors[key] = floorOf(s, arm, opts.seed + 90_000 + FR_KEYS.indexOf(key) * 1009); } catch { floors[key] = null; }
+  }
+  const prev = new Map<SliceRecord, SliceRecord>();
+  for (let i = 1; i < records.length; i++) prev.set(records[i], records[i - 1]);
+  for (const a of ablations) {
+    const row = rows[a.name];
+    row.frameRate = { fps: null, slowPct: null };
+    if (row.refused) continue;
+    const mine = records.filter((r) => r.step.ablation === a.name);
+    const paired = mine.map((r) => prev.get(r) as SliceRecord);
+    const fr: RowFrameRate = { fps: null, slowPct: null };
+    for (const key of FR_KEYS) {
+      const b = frSeries(paired, slowMs, key); const c = frSeries(mine, slowMs, key); const fl = floors[key];
+      if (!b || !c || !fl) continue;
+      let res;
+      try { res = compareArms(b, c, fl, { seed: opts.seed + 70_000 + FR_KEYS.indexOf(key) }); } catch { continue; } // too few usable slices left in an arm: n/a
+      fr[key] = { base: median(sessionMedians(b)), ablated: median(sessionMedians(c)), delta: res.deltaMs, ci95: res.ci95, floor: res.noiseFloorMs, lowPower: res.lowPower, significant: (res.verdict === 'improved' || res.verdict === 'regressed') && Math.abs(res.deltaMs) >= FRAME_RATE_MIN_DELTA };
+    }
+    row.frameRate = fr;
+  }
+  return { refreshMs, refreshSource: opts.refreshMs !== undefined ? 'override' : 'derived', refreshShare: refreshShareOf(records, refreshMs), slowThresholdMs: slowMs, frames: records.reduce((n, r) => n + usableIntervals(r.frames).length, 0), fps: baseOf('fps'), slowPct: baseOf('slowPct'), floors: { fps: floors.fps ? floors.fps.value : null, slowPct: floors.slowPct ? floors.slowPct.value : null } };
+}
+
+/** The header's frame-rate part: base fps and slow-frame %, n/a when no frame had a usable interval (never 0). Higher fps and lower slow% are better. */
+export function frameRateHeader(b: BaseFrameRate | undefined): string {
+  if (!b || b.fps === null || b.slowPct === null) return 'base fps n/a, slow n/a (no usable frame intervals)';
+  return `base ${b.fps.toFixed(1)} fps, ${b.slowPct.toFixed(1)}% slow frames (> ${(b.slowThresholdMs as number).toFixed(1)} ms; refresh ${(b.refreshMs as number).toFixed(1)} ms ${b.refreshSource}); medians of per-slice values; higher fps and lower slow% are better`;
+}
+
+/** A warning line when the derived refresh may be the slow mode, else null. */
+export function refreshWarning(b: BaseFrameRate | undefined): string | null {
+  if (!b || b.refreshSource === 'override' || b.refreshMs === null || b.refreshShare === null) return null;
+  const slowRefresh = b.refreshMs > REFRESH_SLOW_MS;
+  if (b.refreshShare >= REFRESH_SHARE_WARN && !slowRefresh) return null;
+  const why = slowRefresh ? `the derived refresh is ${b.refreshMs.toFixed(1)} ms (under ${(1000 / REFRESH_SLOW_MS).toFixed(0)} Hz)` : `only ${(100 * b.refreshShare).toFixed(0)}% of frame intervals lie within 10% of the derived refresh (${b.refreshMs.toFixed(1)} ms)`;
+  return `  WARNING: ${why}: it may be the slow mode (a session that never showed a fast frame reads as 0% slow). Pass --refresh-ms <n> with the display's refresh interval.`;
+}
+
+/** One row's "player sees" line. SIGNIFICANT carries a direction word: fps up or slow% down is better. */
+export function frameRateRowLine(fr: RowFrameRate | undefined): string {
+  const part = (label: string, unit: string, higherIsBetter: boolean, m: RowFrameRate['fps'] | undefined): string => {
+    if (!m) return `${label} n/a`;
+    const d = m.delta;
+    const dir = m.significant ? ` SIGNIFICANT ${(d > 0) === higherIsBetter ? 'better' : 'worse'}` : '';
+    return `${label} ${m.base.toFixed(1)} -> ${m.ablated.toFixed(1)} (delta ${d >= 0 ? '+' : ''}${d.toFixed(1).replace(/^-0\.0$/, '0.0')}${unit} ci95 [${m.ci95[0].toFixed(1)}, ${m.ci95[1].toFixed(1)}] floor ${m.floor.toFixed(1)}${dir}${m.lowPower ? ' low power' : ''})`;
+  };
+  return `player sees: ${part('fps', '', true, fr?.fps)}; ${part('slow%', ' pts', false, fr?.slowPct)}`;
 }
 
 /**
@@ -507,6 +674,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     const first = mine[0];
     const context: Record<string, unknown> = {
       apply: first?.applyInfo ?? null,
+      ...(first?.nodeInfo ? { node: first.nodeInfo } : {}),
       recorderContext: first?.context ?? {},
       drawCalls: { base: ctxMedian(baseFrames, 'drawCalls'), ablated: ctxMedian(ablFrames, 'drawCalls') },
       triangles: { base: ctxMedian(baseFrames, 'triangles'), ablated: ctxMedian(ablFrames, 'triangles') },
@@ -522,6 +690,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     };
     const row: AblationRow = {
       refused: false,
+      frameRate: { fps: null, slowPct: null },
       control: { ...ev.judged, quantity: abl.control.quantity, base: ev.baseObs, ablated: ev.ablObs },
       restore: ev.restore, replacedByGame: ev.replacedByGame, mergedKeys: ev.mergedKeys, sceneDiff: ev.sceneDiff, slices: mine.length, context,
       ...(abl.meter ? { meter: meterRowOf(abl.meter.name, pairedBase, mine) } : {}),
@@ -546,7 +715,8 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     rows[abl.name] = row;
   }
   const baseWorkMs = median(sessionMedians(allBase.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
-  return { noiseFloors: cache.made ? cache.made.reported : {}, ablations: rows, baseSlices: allBase.length, baseWorkMs };
+  const baseFrameRate = frameRateOf(records, rows, ablations, opts);
+  return { baseFrameRate, noiseFloors: cache.made ? cache.made.reported : {}, ablations: rows, baseSlices: allBase.length, baseWorkMs };
 }
 
 /** A vacuous refusal (a base quantity of 0) needs this many complete cycles before the row is dropped: the first cycle's base slices can read 0 while the scene is still settling, and a second cycle shows whether the 0 is the place or the warm-up. */
