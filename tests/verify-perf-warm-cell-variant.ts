@@ -170,7 +170,7 @@ describe('warmVariantHooks (what main.ts spreads into the warm)', () => {
     const w = build(1);
     const part = w.players[0].children[0].children[0] as THREE.Mesh;
     const h = warmVariantHooks();
-    expect(Object.keys(h).sort()).toEqual(['cellVariantFor', 'variantFor']);
+    expect(Object.keys(h).sort()).toEqual(['cellFadedVariantFor', 'cellVariantFor', 'variantFor']); // the third hook is pinned in verify-perf-warm-faded-cell-variant.ts
     const faded = h.variantFor(part, w.glass);
     expect(faded).not.toBeNull();
     expect(h.variantFor(part, w.glass)).toBe(faded);
