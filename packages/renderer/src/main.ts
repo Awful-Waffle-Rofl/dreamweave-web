@@ -58,7 +58,7 @@ import { WaterMap, LandWaterType, canAttackTarget, canUseTarget, canAddToTrade, 
 import { SceneManager } from './scene/SceneManager.js';
 import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
-import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
+import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
@@ -23537,7 +23537,7 @@ async function main() {
         // (terrain, shells, scenery) clip the boom only out through the
         // cell's outside portals (scene/ViewerBoom.ts).
         const landDist = (playerInDungeon && dungeonCollision)
-          ? dungeonCollision.getCameraDistance(pPos, behindX, behindZ, soughtDist, soughtUp)
+          ? dungeonViewerDistance(dungeonCollision, pPos, behindX, soughtUp, behindZ, soughtDist)
           : surfaceViewerDistance(surfaceViewerWorld, currentSurfaceCellId, pPos, behindX, soughtUp, behindZ, soughtDist);
         // BUG.camera-through-server-objects - and by the server's objects (doors, chests, statues; never creatures).
         const cameraDist = boomDistanceWithObjects(viewerObjectSweep, serverObjectManager, pPos, behindX, soughtUp, behindZ, soughtDist, landDist);

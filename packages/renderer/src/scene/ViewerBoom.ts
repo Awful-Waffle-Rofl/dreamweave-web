@@ -57,6 +57,31 @@ export function surfaceViewerDistance(
 }
 
 /**
+ * BUG.camera-wall-clip - the clipped boom length from `pivot` (THREE world) along (behindX, behindY up, behindZ) in a
+ * dungeon (a landblock of env cells only): getCameraDistance's answer for the cells' render meshes and cylinders,
+ * then the 0.3 m viewer SPHERE swept against the cells' BSPs and their static objects' part BSPs
+ * (DungeonCollision.viewerSphereContact), whichever is nearer. The mesh ray alone left the camera in a floor-to-ceiling
+ * pilaster standing behind the player (statics are no render mesh of the dungeon group) and a few centimetres off a
+ * wall the boom ran along.
+ */
+export function dungeonViewerDistance(
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'viewerSphereContact'>, pivot: THREE.Vector3,
+  behindX: number, behindY: number, behindZ: number, maxDist: number,
+): number {
+  const ray = collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY);
+  const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
+  if (!(len > 0.001) || !(ray > 0)) return ray;
+  const sphere = collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray);
+  // No 0.5 m floor here (getCameraDistance's floor is for a ray): a player standing 0.48 m off a wall with the boom
+  // running into it has a sphere contact at 0.2 m, and the viewer sits there - the retail answer, the player fading
+  // out as the viewer closes (CameraSet::UpdateCamera) - where a 0.5 m boom puts the eye 0.1 m inside the wall.
+  return sphere < ray ? Math.max(sphere, MIN_SPHERE_BOOM) : ray;
+}
+
+/** The shortest boom the sphere sweep leaves: the viewer never sits exactly on the pivot (look-at direction degenerates). */
+const MIN_SPHERE_BOOM = 0.05;
+
+/**
  * The viewer's cell for SmartBox::RenderNormalMode @ 00453aa0 (outdoors:
  * useSunlightSet(1), LScape::draw; else DrawInside from the cell): where the
  * viewer sphere ended, not the player's cell. 0 = outdoors.
