@@ -645,7 +645,12 @@ export function densityDupSql(points: readonly ReplayPoint[], player: { x: numbe
 /** The default `--density-sql` output: under verification/density/, which .gitignore holds back. */
 export const DEFAULT_DENSITY_SQL = join('verification', 'density', 'ml-density-realms.sql');
 
-function main(): number {
+export function main(): number {
+  // Refused before the (slow) scenario files are built: nothing else about the run matters once a guid flag is on --density-dup-sql.
+  if (process.argv.includes('--density-dup-sql')) {
+    const rejected = ['--guid-base', '--guid-dir', '--guid-scope'].filter((f) => process.argv.includes(f));
+    if (rejected.length) { console.error(`[gen-ml-fight-replay] --density-dup-sql has a fixed guid block; ${rejected.join(', ')} not accepted`); return 2; }
+  }
   const files: Array<{ name: string; text: string }> = [
     { name: REPLAY_NAME, text: mlFightReplayFile() },
     { name: COMBAT_NAME, text: mlFightReplayCombatFile() },
@@ -673,8 +678,6 @@ function main(): number {
     return 0;
   }
   if (argv.includes('--density-dup-sql')) {
-    const rejected = ['--guid-base', '--guid-dir', '--guid-scope'].filter((f) => argv.includes(f));
-    if (rejected.length) { console.error(`[gen-ml-fight-replay] --density-dup-sql has a fixed guid block; ${rejected.join(', ')} not accepted`); return 2; }
     const out = flag('--density-dup-sql') ?? join('verification', 'density', 'ml-density-realms-dup.sql');
     const { points, player } = densityPoints();
     mkdirSync(dirname(out), { recursive: true });
