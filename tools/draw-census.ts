@@ -105,6 +105,7 @@ export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
+  pos: { x: number; y: number } | null;
   check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null;
 }
 
@@ -115,7 +116,7 @@ function usage(msg: string): never {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -125,6 +126,7 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--preset') { const p = val(); if (p === 'all') a.presets = [...CENSUS_PRESETS]; else if ((CENSUS_PRESETS as readonly string[]).includes(p)) a.presets = [p as CensusPreset]; else usage(`unknown preset ${p}`); }
     else if (k === '--ldd') { a.ldd = Number(val()); if (!Number.isInteger(a.ldd) || a.ldd < 1 || a.ldd > 25) usage('--ldd must be 1..25'); }
     else if (k === '--no-server-objects') a.serverObjects = false;
+    else if (k === '--pos') { const m = /^(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/.exec(val()); if (!m || Number(m[1]) >= 192 || Number(m[2]) >= 192) usage('--pos must be X,Y landblock-local metres (0..192), e.g. 132,180'); a.pos = { x: Number(m[1]), y: Number(m[2]) }; }
     else if (k === '--object-batch') a.objectBatch = true;
     else if (k === '--far-lod') a.farLod = true;
     else if (k === '--doorway-flood') a.doorwayFlood = true;
@@ -145,6 +147,7 @@ export function parseArgs(argv: string[]): Args {
     else usage(`unknown argument ${k}`);
   }
   if (a.check && a.updateBaseline) usage('--check and --update-baseline exclude each other');
+  if (a.pos && (a.check || a.updateBaseline || a.calibrate)) usage('--pos excludes --check, --update-baseline and --calibrate (their baselines are parked at the spot centre)');
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
@@ -343,6 +346,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   const t0 = realNow();
   const bx = (args.spot >> 8) & 0xff, by = args.spot & 0xff;
   let pos = args.spot === 0xa9b4 ? PARK_A9B4 : { x: bx * 192 + 96, z: by * 192 + 96 };
+  if (args.pos) pos = { x: bx * 192 + args.pos.x, z: by * 192 + args.pos.y };
   if (!existsSync(join(REPO, 'dat', 'client_portal.dat'))) { console.error(`[draw-census] no dat/client_portal.dat in ${REPO}: symlink dat to a client dat folder`); return 2; }
 
   let live: LiveRecording | null = null;

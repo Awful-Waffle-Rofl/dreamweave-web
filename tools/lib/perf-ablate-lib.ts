@@ -83,6 +83,10 @@ export interface SliceRecord {
   meters?: Record<string, Record<string, unknown> | null>;
   /** What RunOptions.sliceProbe answered at the end of the slice (perf-ablate's combat engagement read). Absent without a probe. */
   probe?: unknown;
+  /** What RunOptions.extraProbe answered at the end of the slice (the reality ladder's document.visibilityState read). Kept apart from `probe` so a combat run's own probe and a caller's read coexist. Absent without one. */
+  extra?: unknown;
+  /** What the row's node-side hooks answered (Ablation.node): `apply`, `settled` (evidence read after the settle) and `revert`. Absent for a row without hooks. */
+  nodeInfo?: { apply?: unknown; settled?: unknown; revert?: unknown };
   /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
   restore: RestoreCheck;
   /** Every scene node that differs between before-apply and after-revert (tolerant of nodes that came or went). INFORMATIONAL: never refuses. */
@@ -103,6 +107,8 @@ export interface RunOptions {
   meters?: readonly PageMeter[];
   /** A node-side read taken at the end of every slice (after the recorder is read, before the controls): its answer rides in `SliceRecord.probe`. */
   sliceProbe?: (page: PerfPage) => Promise<unknown>;
+  /** A second node-side read at the end of every slice, independent of `sliceProbe` (a combat run owns that one): its answer rides in `SliceRecord.extra`. */
+  extraProbe?: (page: PerfPage) => Promise<unknown>;
   /** Recorder options (perf-frame-recorder.ts): the GPU-timer flush discriminators, off by default. */
   recorder?: FrameRecorderOptions;
 }
@@ -122,12 +128,23 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let before: SceneFingerprint | null = null;
   let applyInfo: unknown;
   let appliedAgain: unknown;
-  if (abl) {
-    before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
-    applyInfo = await page.evaluate(abl.apply);
+  const nodeInfo: NonNullable<SliceRecord['nodeInfo']> = {};
+  const hooks = abl?.node;
+  try {
+    if (abl) {
+      before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
+      // The node hooks go first (a window or emulation change), then the page task; the run's settle wait (or the row's longer one) lets both land before anything is measured.
+      if (hooks) nodeInfo.apply = await hooks.apply(page);
+      applyInfo = await page.evaluate(abl.apply);
+    }
+    await page.waitForTimeout(Math.max(opts.settleMs, abl?.settleMs ?? 0));
+    if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
+    if (hooks?.settled) nodeInfo.settled = await hooks.settled(page);
+  } catch (e) {
+    // The node hooks already changed the browser outside the page: put them back before the throw leaves this slice (runStep reverts the page side).
+    if (hooks) { try { await hooks.revert(page); } catch { /* the page or the browser may be gone */ } }
+    throw e;
   }
-  await page.waitForTimeout(opts.settleMs);
-  if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
   const meters = metersFor(ablations, opts.meters);
   const installed: PageMeter[] = [];
   let meterReads: Record<string, Record<string, unknown> | null> | undefined;
@@ -147,6 +164,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   }
   if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
   const probe = opts.sliceProbe ? await opts.sliceProbe(page) : undefined;
+  const extra = opts.extraProbe ? await opts.extraProbe(page) : undefined;
   const observations: Record<string, number> = {};
   for (const a of abl ? [abl] : observe) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
   let revertInfo: unknown;
@@ -154,11 +172,15 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let sceneDiff: string[] = [];
   if (abl && before) {
     revertInfo = await page.evaluate(abl.revert);
+    if (hooks) nodeInfo.revert = await hooks.revert(page);
     const after = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
     restore = restoreCheck(before, after, (appliedAgain as { touched?: string[] } | undefined)?.touched ? appliedAgain : applyInfo, revertInfo);
+    // A node hook that checked its own revert (the window and pixel ratio are back where they were) reports what is still different as `mismatched`: the row is refused like any unrestored scene.
+    const nodeMismatch = (nodeInfo.revert as { mismatched?: unknown } | null | undefined)?.mismatched;
+    if (Array.isArray(nodeMismatch) && nodeMismatch.length) restore = { touched: restore.touched, mismatched: [...restore.mismatched, ...nodeMismatch.map(String)] };
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
-  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(hooks ? { nodeInfo } : {}), ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}), ...(opts.extraProbe ? { extra } : {}) };
 }
 
 /** One slice of a run: look up the row, run it, log it; a throw reverts the active ablation first and carries the slices so far. */
@@ -174,7 +196,10 @@ async function runStep(
     log(`slice ${step.index + 1}/${total} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
   } catch (e) {
     // Whatever threw, the active ablation must not be left in force on the page.
-    if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
+    if (abl) {
+      try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ }
+      if (abl.node) { try { await abl.node.revert(page); } catch { /* the browser may be gone; nothing more to do */ } }
+    }
     throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
   }
 }
@@ -649,6 +674,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     const first = mine[0];
     const context: Record<string, unknown> = {
       apply: first?.applyInfo ?? null,
+      ...(first?.nodeInfo ? { node: first.nodeInfo } : {}),
       recorderContext: first?.context ?? {},
       drawCalls: { base: ctxMedian(baseFrames, 'drawCalls'), ablated: ctxMedian(ablFrames, 'drawCalls') },
       triangles: { base: ctxMedian(baseFrames, 'triangles'), ablated: ctxMedian(ablFrames, 'triangles') },

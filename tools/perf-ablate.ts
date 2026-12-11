@@ -85,6 +85,15 @@ export interface AblateOptions {
   gpuFlushAfterShadow?: boolean;
   /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
   stepSession?: StepSessionMarker;
+  /** A tool that builds its own rows (the reality ladder, tools/perf-ladder.ts) hands them here instead of catalog names; `ablate` then only names them (it is what the summary and the slice count print). */
+  rows?: readonly Ablation[];
+  /** A node-side read at the end of every slice (the ladder reads document.visibilityState); its answers ride in records.json under `extra`, beside a combat run's own `probe`. */
+  sliceProbe?: (page: PerfPage) => Promise<unknown>;
+}
+
+/** The two end-of-slice reads a run can carry: a combat scenario's own (`probe`) and a caller's (`extra`). They coexist: a combat run must not lose the caller's read, nor the caller's read replace the combat gate's. */
+export function sliceProbeOptions(combatProbe: ((page: PerfPage) => Promise<unknown>) | null, callerProbe: ((page: PerfPage) => Promise<unknown>) | undefined): { sliceProbe?: (page: PerfPage) => Promise<unknown>; extraProbe?: (page: PerfPage) => Promise<unknown> } {
+  return { ...(combatProbe ? { sliceProbe: combatProbe } : {}), ...(callerProbe ? { extraProbe: callerProbe } : {}) };
 }
 
 export const EXIT_USAGE = 64;
@@ -328,7 +337,7 @@ export async function ablateOnSession(
   opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession,
   prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>,
 ): Promise<RunOutcome> {
-  const ablations: Ablation[] = opts.ablate.map(ablationByName);
+  const ablations: Ablation[] = opts.rows ? [...opts.rows] : opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
   const refuseSoftware = (r: RendererRecord): boolean => {
     if (!r.software) return false;
@@ -382,10 +391,12 @@ export async function ablateOnSession(
     ? `[perf-ablate] COMBAT scenario: the stationarity refusal is off, the combat gate is armed (${crowdStart.members.length} member(s), engaged = within ${COMBAT_ENGAGE_M} m of the character, read at the end of every slice)`
     : `[perf-ablate] crowd stationarity gate armed: ${crowdStart.members.length} member(s), position hash ${crowdStart.posHash}`);
   // A combat scenario reads, at the end of every slice, how many crowd members stand in melee range, and runs the chat-append meter over every slice (even one that does not ablate chat): the gate needs both.
-  const combatOpts = combatRun ? {
-    meters: [CHAT_METER],
-    sliceProbe: async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz }),
-  } : {};
+  const combatOpts = {
+    ...(combatRun ? { meters: [CHAT_METER] } : {}),
+    ...sliceProbeOptions(combatRun
+      ? async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz })
+      : null, opts.sliceProbe),
+  };
   const plannedSlices = opts.slices * (2 * opts.ablate.length + 1);
   deps.log(`[perf-ablate] up to ${plannedSlices} slices of ${opts.sliceMs} ms (about ${Math.round((plannedSlices * (opts.sliceMs + opts.settleMs)) / 1000)} s${opts.refusalDrop ? ', fewer when refused rows are dropped' : ', refusal drop off'}), ablations ${opts.ablate.join(', ')}`);
   let records;
@@ -596,7 +607,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
 
 export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
   if (argv.includes('--list')) {
-    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : `drop by ${a.control.expect.frac * 100}%`}`);
+    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : a.control.expect.kind === 'equals' ? `equal ${a.control.expect.value} (tol ${a.control.expect.tol})` : `drop by ${a.control.expect.frac * 100}%`}`);
     return 0;
   }
   const log = (s: string): void => { console.error(s); };
