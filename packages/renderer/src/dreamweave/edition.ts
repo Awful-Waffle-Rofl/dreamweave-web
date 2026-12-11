@@ -3,7 +3,7 @@
  *
  * One source tree builds both editions. The DreamWeave edition shows the DreamWeave world only, says
  * "DreamWeave" where upstream says "webAC", and sends no telemetry except the light world reporter's one first_minute
- * event, which only a `"telemetry": true` config (stage) turns on (worldTelemetryAllowed). In-game automation is allowed here except
+ * event, which only a `"telemetry": true` config (stage and prod) turns on (worldTelemetryAllowed). In-game automation is allowed here except
  * inside Threads (owner ruling 2026-12-01), but upstream's wider automation surface (agent/MCP, pairing,
  * relay automation, routine sync, the plugin windows and their chat commands) stays off until a scoped release
  * turns a piece on, with a code change, never with a config value. `automationAllowed()` is the switch behind

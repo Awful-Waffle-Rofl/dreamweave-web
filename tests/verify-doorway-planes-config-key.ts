@@ -67,7 +67,7 @@ describe('config.json doorwayPlanes', () => {
       const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { doorwayPlanes: false }));
       expect(off.config.doorwayPlanes).toBe(false);
       expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), doorwayPlanes: false }));
-      expect(off.raw).toMatch(/,"doorwayPlanes":false\}\n$/);
+      expect(off.raw).toMatch(/,"doorwayPlanes":false,"telemetry":true\}\n$/);
       for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('doorwayPlanes');
       expect(run({ ACJS_ENV: 'dreamweave', DOORWAY_PLANES: '0', ACJS_DOORWAY_PLANES: '0' }).config).not.toHaveProperty('doorwayPlanes');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', DOORWAY_PLANES_OFF: '1' }).config).not.toHaveProperty('doorwayPlanes');
