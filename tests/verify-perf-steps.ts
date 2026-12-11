@@ -613,6 +613,9 @@ describe('the untrusted-heading retry', () => {
     for (const a of ARMS) arms[a] = { ...arm(), ...Object.fromEntries((ON[a] ?? []).map((k) => [k, true])) };
     // the particle in-view freeze must have had an emitter out of view in at least one sample, or the run is untrusted (main's judgeRun)
     arms.PFREEZE = { ...arms.PFREEZE!, pfreezeFrozen: 2, pfreezeEmitters: 5 };
+    // the arms that must have had work to be able to differ (judgeSample: a PCULL arm that bounded nothing, a FILL arm that skipped no filler, prove nothing)
+    arms.PCULL = { ...arms.PCULL!, pcullBounded: 3 };
+    arms.FILL = { ...arms.FILL!, fillSkipped: 2 };
     const cmp: SampleResult['cmp'] = {};
     for (const [k] of COMPARISONS) cmp[k] = k === 'injVsOff' ? { n: inj, maxD: 9, bbox: [0, 0, 1, 1] } : { n: 0, maxD: 0, bbox: null };
     return { ok: true, w: 4, h: 4, arms, cmp, injected: { guid: 1, name: 'drudge', ndc: [0, 0], depth: 1 } };
