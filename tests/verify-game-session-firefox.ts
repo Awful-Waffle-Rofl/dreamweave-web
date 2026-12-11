@@ -34,6 +34,8 @@ class FakePage {
   viewport: [number, number] | null = null;
   continueClicks = 0;
   persistAnswered = 0;
+  /** What the override expression answers (true = it took effect). */
+  persistResult: unknown = true;
   browserName = 'firefox';
   browserVersion: string | undefined = '162.0';
   /** What the page says for each page-side source. A function sees the virtual clock. */
@@ -61,7 +63,7 @@ class FakePage {
     if (js.includes('onCharacterCreated')) { this.creates.push(js); return true; }
     if (js === IN_WORLD_JS) return this.inWorld(this.clock);
     if (js === APPEAR_JS) return true;
-    if (js === ANSWER_PERSIST_JS) { this.events.push('persist-answered'); this.persistAnswered++; return true; }
+    if (js === ANSWER_PERSIST_JS) { this.events.push('persist-answered'); this.persistAnswered++; return this.persistResult; }
     if (js === FIRST_RUN_SNAPSHOT_JS) return this.firstRun(this.clock, this.setAt === null ? null : this.clock - this.setAt);
     if (js === LOGIN_SNAPSHOT_JS) return { screen: 'connecting', hasAc: true };
     if (js === STAFF_CHECK_JS) return this.staff;
@@ -232,6 +234,22 @@ describe('the first-run game-file import', () => {
     none.page.firstRun = () => snap({ inputPresent: false });
     await enterWorldFirefox({ url: URL_ }, none.deps);
     expect(none.page.persistAnswered).toBe(0);
+  });
+  it('a persist() override that did not take effect (false, or a rejected evaluate) logs one line naming the likely 0% stall, and the import still goes on to setFiles', async () => {
+    for (const how of ['false', 'rejects'] as const) {
+      const r = rig(env);
+      r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+      if (how === 'false') r.page.persistResult = false;
+      else r.page.evalHook = (js) => { if (js === ANSWER_PERSIST_JS) throw new Error('page gone'); };
+      await enterWorldFirefox({ url: URL_ }, r.deps);
+      expect(r.logs.filter((l) => /could not override navigator\.storage\.persist\(\).*0%/.test(l)), how).toHaveLength(1);
+      expect(r.page.setFilesCalls, how).toHaveLength(1);
+    }
+    // the working override logs nothing of the kind
+    const ok = rig(env);
+    ok.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, ok.deps);
+    expect(ok.logs.some((l) => /could not override/.test(l))).toBe(false);
   });
   it('the persist() override really settles the call in a page whose persist() never does', async () => {
     const fake = { storage: { persist: () => new Promise<boolean>(() => undefined) } };

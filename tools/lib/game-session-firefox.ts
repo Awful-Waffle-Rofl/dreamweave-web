@@ -206,7 +206,9 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
   const wsl = runsUnderWsl(env, platform, deps.procVersion ?? realProcVersion);
   const browserDir = browserDirFor(dir, wsl && !env.WSL_DISTRO_NAME ? { ...env, WSL_DISTRO_NAME: 'wsl' } : env, platform, deps.toWindows ?? wslWindowsPath);
   log(`lab Firefox: it reads the files itself from ${browserDir}`);
-  await page.evaluate(ANSWER_PERSIST_JS).catch(() => undefined); // a dead socket surfaces at setFiles just below
+  // A failed override (the expression says false, or the evaluate rejects) does not stop the run, but names the likely cause of the 0% stall that would follow. A dead socket surfaces at setFiles just below.
+  const overridden = await page.evaluate(ANSWER_PERSIST_JS).catch(() => undefined);
+  if (overridden !== true) log('could not override navigator.storage.persist(); the import may stall at 0% (the client waits for that prompt)');
   await page.setFiles('.first-run-file-input', browserFilePaths(plan.chosen, browserDir));
   let lastLine = '', lastLogAt = 0, stall = newStallState(now());
   for (;;) {
