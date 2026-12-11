@@ -8,13 +8,13 @@
 //   - the critical path (first test/type-check job start to last test/type-check job end)
 //     against the budget, with a ::warning:: annotation when it is exceeded. Never fails the
 //     run on time;
-//   - the slowest test files (default 25), each with its shard, to guide splitting/rebalancing;
+//   - the slowest test files (default 15), each with its shard, to guide splitting/rebalancing;
 //   - the vitest skip counts (DAT-gated suites skip on CI; this keeps that visible).
 // It exits 1 only when the shard set is wrong (a shard index missing or extra), because then
 // part of the suite did not run.
 //
 //   node tools/ci-report.mjs --reports <dir> --shards <N> --budget <seconds>
-//        [--jobs-file <jobs.json>] [--summary <file>] [--top 25] [--profile-out <file>]
+//        [--jobs-file <jobs.json>] [--summary <file>] [--top 15] [--profile-out <file>]
 // Without --jobs-file it reads GITHUB_REPOSITORY / GITHUB_RUN_ID / GITHUB_TOKEN.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,7 +40,7 @@ export function fileRows(report, shard, root) {
   });
 }
 
-export function analyse({ reports, jobs, shards, budget, top = 25, root }) {
+export function analyse({ reports, jobs, shards, budget, top = 15, root }) {
   const present = Object.keys(reports).map(Number).sort((a, b) => a - b);
   const expected = Array.from({ length: shards }, (_, i) => i + 1);
   const missing = expected.filter((i) => !present.includes(i));
@@ -62,6 +62,7 @@ export function analyse({ reports, jobs, shards, budget, top = 25, root }) {
       job: job ? secs(job.started_at, job.completed_at) : null,
       conclusion: job?.conclusion ?? 'unknown',
       files: rows.length,
+      fileSeconds: rows.reduce((n, r) => n + r.seconds, 0),
     };
   });
   const tc = jobs.find((j) => j.name === 'typecheck');
@@ -74,12 +75,15 @@ export function analyse({ reports, jobs, shards, budget, top = 25, root }) {
 
   const all = expected.flatMap((i) => (reports[i] ? fileRows(reports[i], i, root) : []));
   all.sort((a, b) => b.seconds - a.seconds);
+  const seen = new Set();
+  const duplicates = [];
+  for (const r of all) { if (seen.has(r.file)) duplicates.push(r.file); else seen.add(r.file); }
   const skippedFiles = all.filter((r) => r.status === 'skipped').length;
   const skippedTests = Object.values(reports).reduce((n, r) => n + (r.numPendingTests ?? 0) + (r.numTodoTests ?? 0), 0);
   const totalTests = Object.values(reports).reduce((n, r) => n + (r.numTotalTests ?? 0), 0);
 
   const slowest = shardRows.filter((r) => r.testStep != null).sort((a, b) => b.testStep - a.testStep)[0];
-  return { shardRows, typecheck, critical, over: critical != null && critical > budget, slowest, topFiles: all.slice(0, top), fileCount: all.length, skippedFiles, skippedTests, totalTests, missing, extra, jobMissing, jobExtra, budget };
+  return { shardRows, typecheck, critical, over: critical != null && critical > budget, slowest, topFiles: all.slice(0, top), fileCount: all.length, skippedFiles, skippedTests, totalTests, duplicates, missing, extra, jobMissing, jobExtra, budget };
 }
 
 export function render(a) {
@@ -88,16 +92,16 @@ export function render(a) {
   L.push('');
   L.push(`**${fmt(a.critical)}** from the first test/type-check job starting to the last one finishing (budget ${fmt(a.budget)}${a.over ? ', **EXCEEDED**' : ', ok'}).`);
   L.push('');
-  L.push('| Job | Work step | Whole job | Result |');
-  L.push('| --- | --- | --- | --- |');
-  for (const r of a.shardRows) L.push(`| test shard ${r.shard} (${r.files} files) | ${fmt(r.testStep)} | ${fmt(r.job)} | ${r.conclusion} |`);
-  L.push(`| typecheck | ${fmt(a.typecheck.step)} | ${fmt(a.typecheck.job)} | ${a.typecheck.conclusion} |`);
+  L.push('| Job | Work step | Whole job | Sum of file times | Result |');
+  L.push('| --- | --- | --- | --- | --- |');
+  for (const r of a.shardRows) L.push(`| test shard ${r.shard} (${r.files} files) | ${fmt(r.testStep)} | ${fmt(r.job)} | ${fmt(r.fileSeconds)} | ${r.conclusion} |`);
+  L.push(`| typecheck | ${fmt(a.typecheck.step)} | ${fmt(a.typecheck.job)} | | ${a.typecheck.conclusion} |`);
   L.push('');
   L.push(`Slowest shard: ${a.slowest ? `shard ${a.slowest.shard} (${fmt(a.slowest.testStep)} in the test step)` : 'n/a'}. When the critical path nears the budget, raise SHARD_TOTAL and the matrix list in ci.yml together.`);
   L.push('');
   L.push(`### ${a.topFiles.length} slowest test files`);
   L.push('');
-  L.push('Per-file time is the vitest JSON reporter\'s endTime - startTime for the file (run time, as that reporter measures it). Files are split across shards by vitest, not by duration.');
+  L.push('Per-file time is the vitest JSON reporter\'s endTime - startTime for the file (run time, as that reporter measures it). Files are split across shards by duration (tests/_harness/shard-sequencer.ts, from tests/_harness/shard-timings.json: regenerate with tools/ci-shard-timings.mjs when the shards drift apart).');
   L.push('');
   L.push('| # | File | Shard | Seconds |');
   L.push('| --- | --- | --- | --- |');
@@ -106,6 +110,8 @@ export function render(a) {
   L.push('### Vitest skip visibility');
   L.push('');
   L.push('CI runners have no DAT files or world DB; DAT-gated suites skip silently via `describe.skipIf`. Green CI does **not** imply full coverage - the skipped portion below only runs locally.');
+  L.push('');
+  L.push(`**${a.totalTests} tests executed** in ${a.fileCount} files across ${a.shardRows.length} shards.`);
   L.push('');
   L.push(`**${a.skippedFiles} of ${a.fileCount} test files / ${a.skippedTests} of ${a.totalTests} tests skipped or todo** (missing DAT files and other skipIf conditions), summed over all shards.`);
   return L.join('\n') + '\n';
@@ -142,7 +148,7 @@ async function main() {
   }
   let jobs = [];
   try { jobs = await loadJobs(); } catch (e) { console.log(`::warning::could not read job timings: ${e.message}`); }
-  const a = analyse({ reports, jobs, shards, budget, top: Number(arg('top', 25)), root: process.env.GITHUB_WORKSPACE });
+  const a = analyse({ reports, jobs, shards, budget, top: Number(arg('top', 15)), root: process.env.GITHUB_WORKSPACE });
   const md = render(a);
   console.log(md);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
@@ -161,6 +167,7 @@ async function main() {
   const bad = [];
   if (a.missing.length) bad.push(`no report for shard(s) ${a.missing.join(',')}`);
   if (a.extra.length) bad.push(`unexpected report shard(s) ${a.extra.join(',')}`);
+  if (a.duplicates.length) bad.push(`file(s) ran in more than one shard: ${a.duplicates.slice(0, 5).join(', ')} (the duration split is not a partition)`);
   if (jobs.length && a.jobMissing.length) bad.push(`matrix has no job for shard(s) ${a.jobMissing.join(',')} (SHARD_TOTAL and the matrix list disagree)`);
   if (jobs.length && a.jobExtra.length) bad.push(`matrix has job(s) for shard(s) ${a.jobExtra.join(',')} beyond SHARD_TOTAL`);
   if (bad.length) {
