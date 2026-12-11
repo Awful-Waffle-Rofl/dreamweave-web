@@ -39,7 +39,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ABLATIONS, ABLATION_NAMES, ablationBaseParams, ablationByName, type Ablation } from './lib/ablations.ts';
 import {
-  ABLATE_SCHEMA, FRAME_RATE_NOTE, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, runAdaptive,
+  ABLATE_SCHEMA, FRAME_RATE_NOTE, PRIMARY_METRIC, frameRateHeader, frameRateRowLine, refreshWarning, ScheduleError, analyze, assertFloorSupport, runAdaptive,
   type AblateAnalysis, type AblationRow, type RowDrop,
 } from './lib/perf-ablate-lib.ts';
 import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
@@ -77,6 +77,8 @@ export interface AblateOptions {
   refusalDrop: boolean;
   /** The owner is at the machine: the preflight's idle minimum is 0 (everything else still runs) and the run is marked `attended`. */
   attended: boolean;
+  /** --refresh-ms: pin the display refresh interval the slow-frame threshold derives from (default: derived from the intervals). */
+  refreshMs?: number;
   /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
   gpuFlushAtBegin?: boolean;
   /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
@@ -85,8 +87,6 @@ export interface AblateOptions {
   stepSession?: StepSessionMarker;
   /** A tool that builds its own rows (the reality ladder, tools/perf-ladder.ts) hands them here instead of catalog names; `ablate` then only names them (it is what the summary and the slice count print). */
   rows?: readonly Ablation[];
-  /** The refresh interval (ms) the slow-frame threshold derives from, measured by the caller; absent = derived from the session's own rAF intervals. */
-  refreshMs?: number;
   /** A node-side read at the end of every slice of a non-combat run (the ladder reads document.visibilityState); its answers ride in records.json under `probe`. */
   sliceProbe?: (page: PerfPage) => Promise<unknown>;
 }
@@ -179,7 +179,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (['json', 'list', 'settle-population', 'attended', 'no-refusal-drop', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
-    if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'ablate', 'refresh-ms', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
@@ -188,6 +188,9 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     if (key === 'param' || key === 'preflight-ports') continue; // read by game-session's paramArgs / preflightPorts
     flags.set(key, v);
   }
+  const refreshRaw = flags.get('refresh-ms');
+  const refreshMs = refreshRaw === undefined ? undefined : Number(refreshRaw);
+  if (refreshMs !== undefined && !(Number.isFinite(refreshMs) && refreshMs > 0)) throw new Error(`--refresh-ms must be a positive number of milliseconds, got '${String(refreshRaw)}'`);
   const int = (k: string, dflt: number, min: number): number => {
     const raw = flags.get(k);
     if (raw === undefined) return dflt;
@@ -220,6 +223,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
     refusalDrop: flags.get('no-refusal-drop') !== true,
+    ...(refreshMs !== undefined ? { refreshMs } : {}),
     ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
     ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
@@ -508,17 +512,6 @@ export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): str
   return null;
 }
 
-/** The header's frame-rate part: base fps and slow-frame %, n/a when no frame had a usable interval (never 0). */
-export function frameRateHeader(b: AblateResult['baseFrameRate']): string {
-  if (!b || b.fps === null || b.slowPct === null) return 'base fps n/a, slow n/a (no usable frame intervals)';
-  return `base ${b.fps.toFixed(1)} fps, ${b.slowPct.toFixed(1)}% slow frames (> ${(b.slowThresholdMs as number).toFixed(1)} ms; refresh ${(b.refreshMs as number).toFixed(1)} ms)`;
-}
-
-export function frameRateRowLine(fr: AblationRow['frameRate']): string {
-  const part = (label: string, unit: string, m: NonNullable<AblationRow['frameRate']>['fps']): string => (m ? `${label} ${m.base.toFixed(1)} -> ${m.ablated.toFixed(1)} (delta ${m.delta >= 0 ? '+' : ''}${(m.delta + 0).toFixed(1).replace(/^-0\.0$/, '0.0')}${unit} ci95 [${m.ci95[0].toFixed(1)}, ${m.ci95[1].toFixed(1)}] floor ${m.floor.toFixed(1)}${m.significant ? ' SIGNIFICANT' : ''}${m.lowPower ? ' low power' : ''})` : `${label} n/a`);
-  return `player sees: ${part('fps', '', fr?.fps ?? null)}; ${part('slow%', ' pts', fr?.slowPct ?? null)}`;
-}
-
 /** One line per ablation (and the work-time floor), for the terminal. */
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
@@ -527,6 +520,8 @@ export function formatSummary(r: AblateResult): string[] {
     `  renderer ${formatRenderer(r.renderer)}`,
     `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians); ${frameRateHeader(r.baseFrameRate)}`,
   ];
+  const rw = refreshWarning(r.baseFrameRate);
+  if (rw) lines.push(rw);
   if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   const splitOff = gpuSplitUnavailableLine(r);
   if (splitOff) lines.push(splitOff);
@@ -610,7 +605,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] [--no-refusal-drop] | --list'); return EXIT_USAGE; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] [--no-refusal-drop] [--refresh-ms <n>] | --list'); return EXIT_USAGE; }
   if (!opts.attended) { const bad = idleOverrideProblem(); if (bad) { log(`[perf-ablate] ${bad}`); return EXIT_USAGE; } } // --attended sets its own minimum, so the variable is never read
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
   if (result) {
