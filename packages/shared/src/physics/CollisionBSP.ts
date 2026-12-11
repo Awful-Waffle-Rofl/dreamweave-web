@@ -390,28 +390,95 @@ export function sphereIntersectsAnyPoly(
   movement: Vec3,
   approachEps = 0,
 ): CollisionHit | null {
+  const polygon = findAnyPolyHit(node, sphere, movement, approachEps);
+  if (!polygon) return null;
+  // The contact point is the one polygonHitsSpherePrecise computes for the polygon the search stopped on.
+  return { polygon, contactPoint: polygonHitsSpherePrecise(polygon, sphere).contactPoint };
+}
+
+/**
+ * polygonHitsSpherePrecise's verdict alone, with no allocation: the same arithmetic in the same order, the contact point
+ * and edge vectors held in locals. For the per-frame camera sweep (DungeonCollision.sphereContactAt), which needs only
+ * "touched or not".
+ */
+export function polygonTouchesSphere(poly: PhysicsPolygon, sphere: CollisionSphere): boolean {
+  if (poly.numPts === 0) return true;
+  const nx = poly.plane.normal.x, ny = poly.plane.normal.y, nz = poly.plane.normal.z;
+  const c = sphere.center;
+  const dpPos = nx * c.x + ny * c.y + nz * c.z + poly.plane.distance;
+  const rad = sphere.radius - EPSILON;
+  if (Math.abs(dpPos) > rad) return false;
+  const diff = rad * rad - dpPos * dpPos;
+  const cpx = c.x - nx * dpPos, cpy = c.y - ny * dpPos, cpz = c.z - nz * dpPos;
+  const verts = poly.vertices;
+  const numPts = poly.numPts;
+  let prevIdx = numPts - 1;
+  for (let i = 0; i < numPts; i++) {
+    const vertex = verts[i];
+    const lastVertex = verts[prevIdx];
+    prevIdx = i;
+    const ex = vertex.x - lastVertex.x, ey = vertex.y - lastVertex.y, ez = vertex.z - lastVertex.z;
+    const dx = cpx - lastVertex.x, dy = cpy - lastVertex.y, dz = cpz - lastVertex.z;
+    const ecx = ny * ez - nz * ey, ecy = nz * ex - nx * ez, ecz = nx * ey - ny * ex;
+    if (dx * ecx + dy * ecy + dz * ecz >= 0) continue; // inside this edge
+    let innerPrevIdx = numPts - 1;
+    for (let j = 0; j < numPts; j++) {
+      const v = verts[j];
+      const lv = verts[innerPrevIdx];
+      innerPrevIdx = j;
+      const jx = v.x - lv.x, jy = v.y - lv.y, jz = v.z - lv.z;
+      const kx = cpx - lv.x, ky = cpy - lv.y, kz = cpz - lv.z;
+      const cx = ny * jz - nz * jy, cy = nz * jx - nx * jz, cz = nx * jy - ny * jx;
+      const dispDot = kx * cx + ky * cy + kz * cz;
+      if (dispDot < 0) {
+        if ((cx * cx + cy * cy + cz * cz) * diff < dispDot * dispDot) return false;
+        const dispEdge = kx * jx + ky * jy + kz * jz;
+        if (dispEdge >= 0 && dispEdge <= jx * jx + jy * jy + jz * jz) return true;
+      }
+      if (kx * kx + ky * ky + kz * kz <= diff) return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * The first polygon (in sphereIntersectsAnyPoly's search order) whose face the movement opposes (movement . N below
+ * -approachEps) and the sphere touches, or null. No allocation: sphereIntersectsAnyPoly is this plus the contact point.
+ */
+export function findAnyPolyHit(
+  node: CollisionBSPNode | undefined,
+  sphere: CollisionSphere,
+  movement: Vec3,
+  approachEps = 0,
+): PhysicsPolygon | null {
   if (!node) return null;
+  const c = sphere.center;
   if (node.boundingSphere) {
-    const d = sub(sphere.center, node.boundingSphere.center);
+    const b = node.boundingSphere.center;
+    const dx = c.x - b.x, dy = c.y - b.y, dz = c.z - b.z;
     const combinedR = sphere.radius + node.boundingSphere.radius;
-    if (lengthSq(d) > combinedR * combinedR) return null;
+    if (dx * dx + dy * dy + dz * dz > combinedR * combinedR) return null;
   }
   if (node.type === 'LEAF') {
     if (!node.polygons) return null;
-    for (const poly of node.polygons) {
-      if (dot(movement, poly.plane.normal) >= -approachEps) continue;
-      const { hit, contactPoint } = polygonHitsSpherePrecise(poly, sphere);
-      if (hit) return { polygon: poly, contactPoint };
+    const polys = node.polygons;
+    for (let i = 0; i < polys.length; i++) {
+      const poly = polys[i];
+      const pn = poly.plane.normal;
+      if (movement.x * pn.x + movement.y * pn.y + movement.z * pn.z >= -approachEps) continue;
+      if (polygonTouchesSphere(poly, sphere)) return poly;
     }
     return null;
   }
   if (!node.splittingPlane) return null;
-  const dist = dot(node.splittingPlane.normal, sphere.center) + node.splittingPlane.distance;
+  const sp = node.splittingPlane;
+  const dist = sp.normal.x * c.x + sp.normal.y * c.y + sp.normal.z * c.z + sp.distance;
   const reach = sphere.radius - EPSILON;
-  if (dist >= reach) return sphereIntersectsAnyPoly(node.posNode, sphere, movement, approachEps);
-  if (dist <= -reach) return sphereIntersectsAnyPoly(node.negNode, sphere, movement, approachEps);
-  return sphereIntersectsAnyPoly(node.posNode, sphere, movement, approachEps)
-    ?? sphereIntersectsAnyPoly(node.negNode, sphere, movement, approachEps);
+  if (dist >= reach) return findAnyPolyHit(node.posNode, sphere, movement, approachEps);
+  if (dist <= -reach) return findAnyPolyHit(node.negNode, sphere, movement, approachEps);
+  return findAnyPolyHit(node.posNode, sphere, movement, approachEps)
+    ?? findAnyPolyHit(node.negNode, sphere, movement, approachEps);
 }
 
 // ── BSP traversal: find_walkable (the step-down / step-up lift) ──

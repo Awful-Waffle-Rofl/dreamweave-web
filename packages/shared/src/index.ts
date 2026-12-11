@@ -10,7 +10,7 @@ export { computeCellSplitDir } from './physics/CellSplitDir.js';
 export {
   buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, sphereIntersectsSolid,
   findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift,
-  makePlane, polygonHitsSpherePrecise, posHitsSphere, FLOOR_WALKABLE_Z,
+  makePlane, polygonHitsSpherePrecise, polygonTouchesSphere, findAnyPolyHit, posHitsSphere, FLOOR_WALKABLE_Z,
 } from './physics/CollisionBSP.js';
 export type {
   CollisionBSPNode, CollisionPlane, CollisionSphere,
