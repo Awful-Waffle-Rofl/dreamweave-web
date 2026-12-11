@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
-import { inheritRetailLighting } from './RetailLighting.js';
+import { AUTHORED_KEY, cellDelayedVariantForWarmup, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
 
 /**
@@ -53,6 +53,41 @@ const PART_SCRIPT_MATERIAL_KEY = 'acScriptPartMaterial';
  * kept current by ServerObjectManager. Only the Cloaked bit is read here.
  */
 export const PHYSICS_STATE_KEY = 'acPhysicsState';
+
+/** A node at or under a server object (a creature, the player, an item): the objects whose materials change at run time, so the ones with variants to warm. */
+export function isServerObjectNode(node: THREE.Object3D): boolean {
+  for (let o: THREE.Object3D | null = node; o; o = o.parent) if (o.userData[PHYSICS_STATE_KEY] !== undefined) return true;
+  return false;
+}
+
+/**
+ * RendererWarmupOptions.cellVariantFor as main.ts wires it: the in-cell material a server object's transparent or clip-map part draws once it walks into a building (the sun-shadow receiver
+ * is left out of its program at the High preset), so the cover warm compiles it and the first in-cell frame links nothing. Null for static content (built with its in-cell material already
+ * in the scene, so the scene compile covers it) and wherever the in-cell program is the one already warmed.
+ */
+export function warmCellVariantFor(object: THREE.Object3D, material: THREE.Material): THREE.Material | null {
+  return isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null;
+}
+
+/**
+ * Both variant hooks the cover warm takes (RendererWarmupOptions.variantFor and cellVariantFor), built in one place so main.ts hands the warm exactly what the tests drive: a server object's
+ * faded copy of each lit surface (PERF.firefox-cover-compile-stall; one per base material, kept in `faded`) and its in-cell variant (warmCellVariantFor).
+ */
+export function warmVariantHooks(faded: WeakMap<THREE.Material, THREE.Material> = new WeakMap()): {
+  variantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  cellVariantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+} {
+  return {
+    variantFor: (object, material) => {
+      if (!(material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial)) return null;
+      if (!isServerObjectNode(object)) return null;
+      let v = faded.get(material);
+      if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); faded.set(material, v); }
+      return v;
+    },
+    cellVariantFor: warmCellVariantFor,
+  };
+}
 /** PhysicsState.Cloaked. */
 const STATE_CLOAKED = 0x100000;
 
@@ -73,7 +108,6 @@ interface AuthoredAlpha {
   alphaTest: number;
   blending: THREE.Blending;
 }
-const AUTHORED_KEY = 'acAuthoredAlpha';
 
 /**
  * The object's CPhysicsPart nodes: its setup group's DIRECT `part_N`

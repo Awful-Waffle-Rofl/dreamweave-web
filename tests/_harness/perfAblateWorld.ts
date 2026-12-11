@@ -108,6 +108,13 @@ export interface WorldSpec {
    */
   lights?: { weapons: number; setup: number };
   /**
+   * perf/indoor-shadow-skip: the world is an indoor pose where the sun pass has no receiver. While the skip is on (`gfxDebug.set('shadowIndoorSkip', false)` turns it off; the
+   * DreamWeave default is on) the frame hook draws no shadow pass and counts the frame in `info().shadows.indoorSkipped`; off, the pass draws as the spec says. Present (even
+   * `false`: a pose the skip never fires at, so the counter stays 0) it gives `__ac.gfxDebug` a `shadows` report with `indoorSkip` and `indoorSkipped`.
+   */
+  indoorShadowSkip?: boolean;
+
+  /**
    * The scene's DAT light pool (`__ac.datLightBudget`, effects/DatLightBudget.ts: the REAL class over a light group of its own, not under the scene). Default 70 static lights
    * and 4 dynamic ones, fixedLightCount on like main.ts, the viewer light registered as the one external light. `loopMsPerLight` (default 0, so the older rows' numbers are
    * unchanged) charges the render phase that many ms per point light the budget hands three.js, the per-vertex loop's cost model.
@@ -550,6 +557,8 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     // DreamWeave's gfx install sets a frameHook that wraps the world draw (dreamweave/gfx/install.ts); classic leaves it null.
     frameHook: ((r: unknown, draw: () => void) => void) | null = spec.classic ? null : (_r, draw) => {
       advance(FAKE_COSTS.gfxHook);
+      // shadows/indoorSkip.ts: an indoor frame with no landscape draws no sun pass (the gate is off), counted while the skip is on.
+      if (indoorSkipNow()) { indoorSkipped++; draw(); return; }
       if (spec.shadowCasters) {
         // shadows/pass.ts: the near cascade every frame, the far one every SH_FAR_EVERY (4) frames; the receiver is armed for the world draw only (ShadowFrame.render / endFrame).
         shadowFrames++;
@@ -572,13 +581,24 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
 
   setFillerSkipEnabled(true); // module state: every world starts on the shipped default
   const lightSw = { weaponLights: true, setupLights: true };
-  const gfxDebug = spec.lights ? {
-    set: (name: string, on: boolean | number): boolean => { if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; } if (name !== 'weaponLights' && name !== 'setupLights') return false; lightSw[name] = !!on; return true; },
+  // perf/indoor-shadow-skip: the switch (on by default in DreamWeave) and the frames it held the sun pass off.
+  let indoorSkipOn = true; let indoorSkipped = 0;
+  const indoorSkipNow = (): boolean => spec.indoorShadowSkip === true && indoorSkipOn;
+  const gfxDebug = spec.lights || spec.indoorShadowSkip !== undefined ? {
+    set: (name: string, on: boolean | number): boolean => {
+      if (name === 'shadowIndoorSkip' && spec.indoorShadowSkip !== undefined) { indoorSkipOn = !!on; return true; }
+      if (name === 'fillerSkip') { setFillerSkipEnabled(!!on); return true; }
+      if (!spec.lights || (name !== 'weaponLights' && name !== 'setupLights')) return false;
+      lightSw[name] = !!on; return true;
+    },
     info: () => ({
-      lights: {
-        live: 3 + (lightSw.weaponLights ? spec.lights!.weapons : 0), weapons: lightSw.weaponLights ? spec.lights!.weapons : 0, setup: lightSw.setupLights ? spec.lights!.setup : 0,
-        weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
-      },
+      ...(spec.lights ? {
+        lights: {
+          live: 3 + (lightSw.weaponLights ? spec.lights.weapons : 0), weapons: lightSw.weaponLights ? spec.lights.weapons : 0, setup: lightSw.setupLights ? spec.lights.setup : 0,
+          weaponsEnabled: lightSw.weaponLights, setupEnabled: lightSw.setupLights, fillerSkipEnabled: fillerSkipEnabled(),
+        },
+      } : {}),
+      ...(spec.indoorShadowSkip !== undefined ? { shadows: { indoorSkip: indoorSkipOn, indoorSkipped } } : {}),
     }),
   } : undefined;
   const framePhases = new FramePhaseTimer(() => clock, true);

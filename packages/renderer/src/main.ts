@@ -533,7 +533,7 @@ import { WorldHoverFind } from './controllers/WorldHoverFind.js';
 import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken, castRoute, isMagicMode } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
-import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
+import { PHYSICS_STATE_KEY, warmVariantHooks } from './models/ObjectTranslucency.js';
 import { resolveUseAction, type UseSubjectSources } from './input/UseSubjectFor.js';
 import { BF_VENDOR, USAGE_CONFIRMATION_TEXT, COMPONENT_PACKS_DID_MAPPER_ID } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
@@ -2910,20 +2910,10 @@ async function main() {
     rendererWarmup = new RendererWarmup(sceneManager.renderer, sceneManager.scene, sceneManager.camera, {
       isCovered: () => gameUI.portalSpaceCovering,
       contentVersion: () => landblockObjects.totalModelsPlaced + sceneManager.scene.children.length,
-      // PERF.firefox-cover-compile-stall — a server object's parts draw a faded
-      // copy of their surfaces whenever it fades (materialize, death, cloak):
-      // compiled under the cover too, once per surface.
-      variantFor: (object, material) => {
-        if (!(material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial)) return null;
-        let server = false;
-        for (let o: THREE.Object3D | null = object; o; o = o.parent) {
-          if (o.userData[PHYSICS_STATE_KEY] !== undefined) { server = true; break; }
-        }
-        if (!server) return null;
-        let v = fadedVariants.get(material);
-        if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
-        return v;
-      },
+      // PERF.firefox-cover-compile-stall - a server object's parts draw a faded copy of their surfaces whenever it fades (materialize, death, cloak), and a transparent or clip-map
+      // part draws an in-cell material of its own once it walks into a building (perf/indoor-shadow-skip: the sun-shadow receiver is left out of its program at the High preset):
+      // both compiled under the cover too, once per surface (ObjectTranslucency warmVariantHooks builds the two hooks).
+      ...warmVariantHooks(fadedVariants),
       // DreamWeave W1 (?warmslice=, on by default in DreamWeave; =0 turns it off): the cover warm compiles in budgeted batches.
       coverBatches: isDreamWeave() && warmSliceOn(),
     });

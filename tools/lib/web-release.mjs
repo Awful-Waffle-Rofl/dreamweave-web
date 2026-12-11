@@ -89,6 +89,8 @@ export function buildConfig(env) {
       ...(env.doorwayPlanes === false ? { doorwayPlanes: false } : {}),
       // The indoor backdrop clip is on by default: the kill switch key exists only when the env file says `"backdropClip": false` (RuntimeConfig.ts backdropClip).
       ...(env.backdropClip === false ? { backdropClip: false } : {}),
+      // The indoor sun-shadow skip is on by default: the kill switch key exists only when the env file says `"shadowIndoorSkip": false` (RuntimeConfig.ts shadowIndoorSkip).
+      ...(env.shadowIndoorSkip === false ? { shadowIndoorSkip: false } : {}),
       // World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (RuntimeConfig.ts telemetry).
       ...(env.telemetry === true ? { telemetry: true } : {}),
     };

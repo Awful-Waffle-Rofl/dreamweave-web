@@ -41,7 +41,7 @@
 
 import * as THREE from 'three';
 import { partMeshes } from '../models/ObjectTranslucency.js';
-import { applyRetailLighting, retailLightingKindOf, setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
+import { applyRetailLighting, isCellDelayedVariant, retailLightingKindOf, setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
 
 /** `SearchReason` (acclient.pdb): why the SmartBox looked for an object. */
 export const enum SearchReason {
@@ -202,7 +202,9 @@ function isLitMaterial(m: THREE.Material): m is THREE.MeshLambertMaterial {
 export function copyLitMaterial(m: THREE.Material): THREE.Material {
   // CORE.17.q.b — the copy stays in the pass its part is drawn in (a
   // creature inside a cell keeps the no-sun `cellobject` set while selected).
-  return applyRetailLighting(m.clone(), retailLightingKindOf(m) ?? 'object');
+  // A cell-delayed variant keeps its own program: the selection copy must not take the sun shadow back.
+  const kind = retailLightingKindOf(m) ?? 'object';
+  return applyRetailLighting(m.clone(), kind, undefined, kind === 'object' && isCellDelayedVariant(m) ? { cellDelayed: true } : undefined);
 }
 
 /**

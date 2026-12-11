@@ -68,9 +68,10 @@ import * as THREE from 'three';
 import {
   applySamplerBias, markSamplerBias, patchSamplerBias, mipBiasUniform, MIP_BIAS_UNIFORM, SAMPLER_BIAS_CACHE_KEY,
 } from './TextureSamplerPrefs.js';
+import { isSharedMaterial } from './MaterialOwnership.js';
 import {
   detailTexturing, markDetail, patchDetailFragment, patchDetailVertex, RETAIL_OUTGOING_LINE,
-  DETAIL_MAP_UNIFORM, DETAIL_TILING_UNIFORM, DETAIL_ON_UNIFORM, DETAIL_CACHE_KEY, type DetailKind,
+  DETAIL_MAP_UNIFORM, DETAIL_TILING_UNIFORM, DETAIL_ON_UNIFORM, DETAIL_CACHE_KEY, detailKindOf, type DetailKind,
   patchLandscapeDetailFragment, patchLandscapeDetailVertex, LAND_DETAIL_CACHE_KEY,
   LAND_DETAIL_MAP_UNIFORM, LAND_DETAIL_ON_UNIFORM, LAND_DETAIL_SCALE_UNIFORM, LAND_DETAIL_ORIGIN_UNIFORM,
   LAND_DETAIL_FADE_UNIFORM,
@@ -821,7 +822,18 @@ export function patchLambertFragment(fragmentShader: string, kind: RetailLightin
  * cache key exactly as without the hook. Setting or clearing it suffixes every retail material's
  * cache key with `cacheKey` and marks each one for a program lookup, so the two never share a program.
  */
-export type RetailShaderExtension = (shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind) => void;
+export type RetailShaderExtension = ((shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind, flags?: RetailMaterialFlags) => void) & {
+  /**
+   * True while a compiled step would be left out of a `cellDelayed` material's program (shaderRegistry: a compiled `skipsCellDelayed` step that applies to the `object` kind). Only then does
+   * the in-cell variant get its own program key; otherwise it shares the base's program (Classic, the upstream edition, Low and Medium compile nothing it would skip).
+   */
+  skipsCellDelayed?: () => boolean;
+};
+/**
+ * What a material tells the extension beyond its kind. `cellDelayed`: a delayed-list (transparent or clip-map) material drawn inside a cell (cellObjectVariantOf). It keeps the
+ * `object` kind's light set (sun and ambient, no pool lights) but no step marked `skipsCellDelayed` (the sun-shadow receiver) is compiled into it.
+ */
+export interface RetailMaterialFlags { readonly cellDelayed?: boolean }
 let retailShaderExtension: RetailShaderExtension | null = null;
 let retailShaderExtensionKey = '';
 /**
@@ -870,10 +882,12 @@ export function setRetailShaderExtension(fn: RetailShaderExtension | null, cache
   }
 }
 
+const CELL_DELAYED_FLAGS: RetailMaterialFlags = Object.freeze({ cellDelayed: true });
+
 export function applyRetailLighting<T extends THREE.Material>(
   material: T, kind: RetailLightingKind, detail?: DetailKind,
   // DreamWeave horizon ring: `landscapeDetail: false` leaves the webac#23 landscape pass out of a far-only landscape material.
-  opts?: { landscapeDetail?: boolean },
+  opts?: { landscapeDetail?: boolean; cellDelayed?: boolean },
 ): T {
   // PERF (2026-09-30): three draws a transparent DoubleSide material in two
   // passes (back faces, then front), setting needsUpdate before each, which
@@ -895,6 +909,7 @@ export function applyRetailLighting<T extends THREE.Material>(
     ? detailTexturing.landscapeUniformsFor() : null;
   const skyDiffuse = kind === 'sky' ? skyDiffuseUniform(material) : null;
   const partSphere = kind === 'cellobject' ? installPartSphere(material) : null;
+  const cellDelayed = opts?.cellDelayed === true;
   // The era's point-light rule (set at boot, before the first material) is fixed per material.
   const points = pointLightRule.value;
   material.onBeforeCompile = (shader) => {
@@ -920,13 +935,17 @@ export function applyRetailLighting<T extends THREE.Material>(
       shader.vertexShader = patchLandscapeDetailVertex(shader.vertexShader);
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
-    retailShaderExtension?.(shader, kind);
+    // Two arguments for every ordinary material: a delayed-list cell variant is the only caller of the flags.
+    if (cellDelayed) retailShaderExtension?.(shader, kind, CELL_DELAYED_FLAGS); else retailShaderExtension?.(shader, kind);
     if (extensionTracking) carryCompiledUniforms(material, shader.uniforms);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
     + (detail ? `|${DETAIL_CACHE_KEY}:${detail}` : '')
     + (landDetail ? `|${LAND_DETAIL_CACHE_KEY}` : '');
-  material.customProgramCacheKey = () => cacheKey + retailShaderExtensionKey;
+  // A cell-delayed variant's own program only while the extension would skip a step for it: evaluated at every program lookup, so a preset change follows.
+  material.customProgramCacheKey = cellDelayed
+    ? () => cacheKey + retailShaderExtensionKey + (retailShaderExtension?.skipsCellDelayed?.() === true ? '|celldelayed' : '')
+    : () => cacheKey + retailShaderExtensionKey;
   material.needsUpdate = true;
   patched.set(material, kind);
   trackPatched(material);
@@ -1077,7 +1096,7 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
   if (Array.isArray(material)) return material.map(m => cellObjectVariantOf(m, geometry)) as T;
   const mat = material as THREE.Material;
   if (!(mat instanceof THREE.MeshLambertMaterial)) return material;
-  if (drawsFromDelayedList(mat)) return material;
+  if (drawsFromDelayedList(mat)) return cellDelayedVariantOf(mat) as T;
   const kind = patched.get(mat);
   if (kind !== undefined && isCellLightingKind(kind)) return material;
   const sphere = geometry?.userData?.[DRAWING_SPHERE_KEY] as readonly number[] | undefined;
@@ -1095,6 +1114,46 @@ export function cellObjectVariantOf<T extends THREE.Material | THREE.Material[]>
     cellObjectBases.set(variant, mat);
   }
   return variant as T;
+}
+
+/** base delayed-list material -> its in-cell variant (`object` kind, no sun-shadow receiver). */
+const cellDelayedVariants = new WeakMap<THREE.Material, THREE.Material>();
+/** The in-cell variants themselves (isCellDelayedVariant). */
+const cellDelayedMade = new WeakSet<THREE.Material>();
+
+/** True for a material cellObjectVariantOf made for a delayed-list batch inside a cell. */
+export function isCellDelayedVariant(material: THREE.Material): boolean {
+  return cellDelayedMade.has(material);
+}
+
+/**
+ * The in-cell variant of a delayed-list Lambert material. Retail draws these after DrawCells restored the sun (drawsFromDelayedList), so they keep the `object` kind's light set
+ * (sun and ambient, no pool lights). The variant is the same program but for the sun-shadow receiver: a clone patched with `cellDelayed`, which compiles out every step marked
+ * `skipsCellDelayed`. Sun shadows are a DreamWeave extra (retail has no shadow maps) and a cell's shadow is the outdoor casters' (the building shell, a tree), so an object inside a cell
+ * never takes one: it is unshadowed sun in every frame, whether the sun pass runs or is skipped (perf/indoor-shadow-skip, dreamweave/gfx/shadows/indoorSkip.ts). A material not patched
+ * as `object` (unlit, already a cell kind, landscape) comes back unchanged.
+ */
+function cellDelayedVariantOf(mat: THREE.MeshLambertMaterial): THREE.Material {
+  if (patched.get(mat) !== 'object' || cellDelayedMade.has(mat)) return mat; // a variant asked again (a forced re-swap while in a cell) is its own answer, never a variant of a variant
+  let variant = cellDelayedVariants.get(mat);
+  if (!variant) {
+    variant = applyRetailLighting(mat.clone(), 'object', detailKindOf(mat) ?? undefined, { cellDelayed: true });
+    cellDelayedVariants.set(mat, variant);
+    cellDelayedMade.add(variant);
+    cellObjectBases.set(variant, mat);
+  }
+  return variant;
+}
+
+/**
+ * The in-cell variant the cover warm should compile for `material` (RendererWarmupOptions.cellVariantFor), or null when entering a cell would not draw a program of its own: only a delayed-list
+ * `object` material has a variant, and the variant is a program of its own only while a compiled step skips cell-delayed materials (the sun-shadow receiver at the High preset). Without the
+ * warm the first transparent or clip-map part to walk into a cell compiles that program in the frame it enters. The variant is made here, once, the same instance setCellLighting will swap in.
+ */
+export function cellDelayedVariantForWarmup(material: THREE.Material): THREE.Material | null {
+  if (!(material instanceof THREE.MeshLambertMaterial) || !drawsFromDelayedList(material) || cellDelayedMade.has(material)) return null;
+  if (patched.get(material) !== 'object' || retailShaderExtension?.skipsCellDelayed?.() !== true) return null;
+  return cellDelayedVariantOf(material);
 }
 
 /** userData key on a material: its batch is in retail's clip list (MaterialFactory tags it, prepareSurfaceMesh orders it). */
@@ -1145,10 +1204,44 @@ export function setCellLighting(root: THREE.Object3D, inCell: boolean, force = f
     const cur = mesh.material;
     const next = inCell ? cellObjectVariantOf(cur, mesh.geometry) : cellObjectBaseOf(cur);
     if (next === cur) return;
-    if (Array.isArray(cur)) cur.forEach((m, i) => carryScriptMaterial(m, (next as THREE.Material[])[i]));
-    else carryScriptMaterial(cur, next as THREE.Material);
+    if (Array.isArray(cur)) cur.forEach((m, i) => { carryScriptMaterial(m, (next as THREE.Material[])[i]); syncDelayedState(m, (next as THREE.Material[])[i]); });
+    else { carryScriptMaterial(cur, next as THREE.Material); syncDelayedState(cur, next as THREE.Material); }
     mesh.material = next;
   });
+}
+
+/**
+ * Material userData key of the fade's bookkeeping record (ObjectTranslucency authoredOf: the authored opacity, transparent, depthWrite, alphaTest and blending a restore puts back).
+ * Lives here, a leaf of the import graph, because syncDelayedState carries it across a cell swap and ObjectTranslucency imports MaterialOwnership which imports this module.
+ */
+export const AUTHORED_KEY = 'acAuthoredAlpha';
+
+/** The per-object state a fade, a hit flash or a script writes to a delayed-list part's material (ObjectTranslucency, PartMaterialState). */
+const DELAYED_STATE_NUMBERS = ['opacity', 'emissiveIntensity', 'alphaTest', 'blendSrc', 'blendDst', 'blendEquation', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha'] as const;
+const DELAYED_STATE_FLAGS = ['transparent', 'depthWrite', 'alphaToCoverage', 'premultipliedAlpha'] as const;
+type DelayedStateBag = Record<string, number | boolean | null> & { blending: THREE.Blending; color: THREE.Color; emissive: THREE.Color };
+
+/**
+ * A delayed-list part's cell variant is a separate clone (cellDelayedVariantOf), so the state a fade, a flash or a script wrote to the material the part was drawing must follow the part
+ * across the swap, in both directions and on every swap (the cached variant of an owned base would otherwise come back stale, and leaving the cell would drop the fade). Only a swap with a
+ * cell-delayed variant on either side does anything; only a field that differs is written (a shared pair holds equal values, so it is not written), and a change that can alter the
+ * program (`transparent`, `alphaTest`, `blending`, `alphaToCoverage`) marks the target for a program lookup.
+ */
+function syncDelayedState(from: THREE.Material, to: THREE.Material | undefined): void {
+  // A shared material is never written (MaterialOwnership): only a part's own copy takes the state.
+  if (!to || to === from || !(isCellDelayedVariant(from) || isCellDelayedVariant(to)) || isSharedMaterial(to)) return;
+  const a = from as unknown as DelayedStateBag, b = to as unknown as DelayedStateBag;
+  let program = false;
+  for (const k of DELAYED_STATE_NUMBERS) if (k in a && b[k] !== a[k]) { b[k] = a[k]; if (k === 'alphaTest') program = true; }
+  for (const k of DELAYED_STATE_FLAGS) if (k in a && b[k] !== a[k]) { b[k] = a[k]; if (k !== 'depthWrite') program = true; }
+  if (b.blending !== a.blending) { b.blending = a.blending; program = true; }
+  if (a.color && b.color && !b.color.equals(a.color)) b.color.copy(a.color);
+  if (a.emissive && b.emissive && !b.emissive.equals(a.emissive)) b.emissive.copy(a.emissive);
+  // The fade's restore record travels with the fade: a part that leaves (or enters) a cell mid-fade must still find what to restore. Copied, never shared, so the two materials cannot alias one record.
+  const rec = from.userData?.[AUTHORED_KEY] as object | undefined;
+  if (rec) to.userData[AUTHORED_KEY] = { ...rec };
+  else if (to.userData && AUTHORED_KEY in to.userData) delete to.userData[AUTHORED_KEY];
+  if (program) to.needsUpdate = true;
 }
 
 /**

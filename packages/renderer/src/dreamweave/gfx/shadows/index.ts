@@ -24,6 +24,7 @@ import { ShadowFrame, type ShadowFrameOptions } from './pass.js';
 import { createShadowsStep } from './receiver.js';
 import { addSunAimHook, SUN_AIM_DEBUG_SWITCH } from './sunAim.js';
 import { sunShadowsLive } from './live.js';
+import { SHADOW_INDOOR_SKIP_DEBUG_SWITCH } from './indoorSkip.js';
 
 const anyEffect = (e: Readonly<GfxEffects>): boolean => Object.values(e).some((v) => v === true);
 
@@ -109,6 +110,7 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after() });
   rt.onEffects((e) => phase.effects(e));
   rt.debugSwitch('shadowAlphaCasters', (on) => { casterSwitches.alphaCasters = on; });
+  rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { phase.frame.indoorSkipDebug = on; });
   rt.debugInfo('shadows', () => phase.frame.report());
 };
 
