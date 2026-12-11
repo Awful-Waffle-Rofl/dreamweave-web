@@ -269,6 +269,11 @@ export class DungeonRenderer {
     });
   }
 
+  /** The streamed cell groups by full cell id (dreamweave/perf/dungeonCellFlood.ts sets their draw visibility per frame). */
+  get cellGroups(): ReadonlyMap<number, THREE.Group> {
+    return this.loadedCellMeshes;
+  }
+
   /** Number of currently loaded cells in the stream. */
   get streamCellCount(): number {
     return this.loadedCellMeshes.size;

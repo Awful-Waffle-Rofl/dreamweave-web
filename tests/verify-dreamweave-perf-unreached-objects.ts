@@ -21,6 +21,7 @@ import { offscreenHoldsLight } from '../packages/renderer/src/dreamweave/perf/of
 import {
   GRAPH_CACHE_MAX, HOLD_CAMERA_CELL_FRAMES, RETRY_FRAMES, UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn,
 } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
+import { objectFloodCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 
@@ -270,7 +271,7 @@ describe('offscreen objects with a dungeon flood', () => {
   afterEach(() => { setOffscreenObjectsOverride(null); });
 
   /** Every root stands 10 m in front of the camera (inside the frustum), `cell` is the env cell it stands in. */
-  function rig(reached: () => ReadonlySet<number> | null) {
+  function rig(reached: () => ReadonlySet<number> | null, cellOf: (root: THREE.Object3D) => number = envCellOf) {
     setOffscreenObjectsOverride(true);
     const scene = new THREE.Scene();
     installHiddenSubtreeMatrixSkip(scene);
@@ -284,7 +285,7 @@ describe('offscreen objects with a dungeon flood', () => {
     };
     const off = new OffscreenObjects({
       scene, objects: () => list, hooks: HOOKS, holdsLight: offscreenHoldsLight,
-      floodCells: reached, cellOf: envCellOf,
+      floodCells: reached, cellOf,
     });
     return { scene, cam, list, add, off };
   }
@@ -310,6 +311,26 @@ describe('offscreen objects with a dungeon flood', () => {
     const stats = r.off.readStats();
     expect(stats.unreached).toBe(1);
     expect(stats.skipped).toBe(1);
+  });
+
+  it('the player\'s own cell is never judged by the flood: an object in it draws although the camera flood does not reach it, an object in another unreached cell does not', () => {
+    const playerCell = 0x00070000 | B; // the page's live cell id carries the landblock; the helper compares the cell index
+    const r = rig(() => new Set([A]), (root) => objectFloodCell(envCellOf(root), playerCell));
+    const reached = r.add(A, -3), own = r.add(B, 0), other = r.add(C, 3);
+    r.scene.updateMatrixWorld();
+    r.off.decide(r.cam);
+    expect(isOffscreenSuppressed(own)).toBe(false);
+    expect(isOffscreenSuppressed(other)).toBe(true);
+    expect(drawn(r.off, r.cam, [reached, own, other])).toEqual([reached, own]);
+    expect(r.off.readStats().unreached).toBe(1);
+  });
+
+  it('objectFloodCell: the player\'s cell (full id or index) becomes 0, any other cell and the not-in-a-dungeon case (0) keep their value', () => {
+    expect(objectFloodCell(B, 0x00070000 | B)).toBe(0);
+    expect(objectFloodCell(0x00070000 | B, B)).toBe(0);
+    expect(objectFloodCell(C, 0x00070000 | B)).toBe(C);
+    expect(objectFloodCell(B, 0)).toBe(B);
+    expect(objectFloodCell(0, 0x00070000 | B)).toBe(0);
   });
 
   it('no flood answer (null) leaves the frustum rule alone: the in-view unreached root is drawn', () => {

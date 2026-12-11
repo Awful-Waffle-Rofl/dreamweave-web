@@ -22,7 +22,8 @@
     ],
     "drift-hub": [
       "drift-hub-wall",
-      "drift-hub-east"
+      "drift-hub-east",
+      "tower-5950"
     ],
     "tent-poses": [
       "tent-a1a4-h96",
@@ -84,6 +85,26 @@
       "ml-density-100-combat-r113",
       "ml-density-100-combat-r114",
       "ml-density-100-combat-r115"
+    ],
+    "particle-sweep": [
+      "particles-n0-face",
+      "particles-n0-away",
+      "particles-spiral-n10-face",
+      "particles-spiral-n10-away",
+      "particles-spiral-n25-face",
+      "particles-spiral-n25-away",
+      "particles-spiral-n50-face",
+      "particles-spiral-n50-away",
+      "particles-spiral-n100-face",
+      "particles-spiral-n100-away",
+      "particles-portal-n100-face",
+      "particles-portal-n100-away",
+      "particles-moarsman-n100-face",
+      "particles-moarsman-n100-away",
+      "particles-legionary-n100-face",
+      "particles-legionary-n100-away",
+      "particles-eclipse-n100-face",
+      "particles-eclipse-n100-away"
     ],
     "realm-scenes": [
       "crowd-npcs-realm",

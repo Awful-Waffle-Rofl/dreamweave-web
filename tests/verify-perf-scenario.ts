@@ -29,17 +29,20 @@ import { snapshotCrowdTask, resetFixedCrowdMemory } from '../tools/lib/crowd-spa
 import { judgeCombat } from '../tools/lib/combat-gate.ts';
 import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
+import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
 const DENSITY = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120].map((n) => `ml-density-${n}`);
 const DENSITY_COMBAT = [50, 100, 120].map((n) => `ml-density-${n}-combat`);
 const DENSITY_DUP_COMBAT = [113, 114, 115].map((r) => `ml-density-100-combat-r${r}`);
+/** The eighteen particle-sweep scenarios tools/gen-particle-sweep.ts writes (tests/verify-perf-particle-sweep.ts pins them). */
+const PARTICLE_SWEEP = sweepNames();
 /** The twelve realm-baked twins tools/gen-realm-scenes.ts writes, and the prep-only scenario that makes the server read their realms (tests/verify-perf-realm-scenes.ts pins them). */
 const REALM_SCENES_FILES = ['crowd-npcs', 'autoplay-fight', 'crowd-exc-n20', 'crowd-exc-n40', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat'].map((n) => `${n}-realm`).concat('realm-reload');
-const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES].sort();
+const ALL = [...SEEDS, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -65,7 +68,7 @@ describe('seeds', () => {
     expect(loadSet('classic')).toEqual(['far-interior-hill-classic']);
     expect(loadSet('nightly')).not.toContain('far-interior-hill-classic');
     // the Drift hub pair (indoor hidden-object investigation 2026-12-10): wall = facing the NPC niches, east = facing the empty wall; in no nightly set (realm 1 on the local server, restored after)
-    expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east']);
+    expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east', 'tower-5950']);
     // the four tent headings the indoor backdrop work prices (2026-12-10): same cell and position as tent-a1a4, run by name, in no nightly set
     expect(loadSet('tent-poses')).toEqual(['tent-a1a4-h96', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'inn-a9b4']);
     expect(loadSet('nightly')).not.toContain('tent-a1a4');
@@ -83,7 +86,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -275,8 +278,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // sixteen sets: smoke, town, crowd, pinned, classic, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(16);
+    // seventeen sets: smoke, town, crowd, pinned, classic, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(17);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

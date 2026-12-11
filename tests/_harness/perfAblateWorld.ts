@@ -267,6 +267,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let unreachedOverride: boolean | null = null;
   let offscreenUnreached = 0;
   const unreachedLive = (): boolean => unreachedOverride ?? true;
+  // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
+  let dungeonCellFloodOverride: boolean | null = null;
+  let dungeonCellFloodTotal = 0;
+  const dungeonCellFloodLive = (): boolean => dungeonCellFloodOverride ?? true;
   const offscreenLive = (): boolean => offscreenOverride ?? true;
   // acDebug.setLodFast (main.ts, dreamweave/perf/lodFast.ts): the DreamWeave page default is on; `skipped` counts two parts per visible server
   // root per frame while on (their object could not change level), reset by each report.
@@ -278,6 +282,14 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let animLodOverride: number | null = null;
   const animLodLever = (): number => animLodOverride ?? 80;
   let animLodFrozen = 0;
+  // acDebug.setParticleCull / setParticleViewFreeze (main.ts, dreamweave/perf/particleCull.ts): both DreamWeave page defaults are on. `bounded` counts one mesh per visible emitter
+  // per frame while the draw cull is on; `frozenView` counts every other visible emitter per frame while the freeze is on (the fake camera sees half of them). Each report resets its counter.
+  let particleCullOverride: boolean | null = null;
+  let particleBounded = 0;
+  const particleCullLive = (): boolean => particleCullOverride ?? true;
+  let particleFreezeOverride: boolean | null = null;
+  let particleFrozenView = 0;
+  const particleFreezeLive = (): boolean => particleFreezeOverride ?? true;
   let creatureWalks = 0;
   const creatureWalkLive = (): boolean => creatureWalkOverride ?? true;
   // acDebug.setCutoutBatch (main.ts, dreamweave/perf/cutoutBatch.ts): the DreamWeave page default is on; `clipInstances` counts three clip parts per
@@ -615,6 +627,10 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const unreached = offscreenUnreached; offscreenUnreached = 0;
         return { on: offscreenLive(), override: offscreenOverride, skipped, unreached };
       },
+      setDungeonCellFlood: (on?: boolean | null) => {
+        if (on !== undefined) dungeonCellFloodOverride = on === null ? null : !!on;
+        return { on: dungeonCellFloodLive(), override: dungeonCellFloodOverride, applied: 0, hiddenTotal: dungeonCellFloodTotal, shownTotal: 0, hiddenLast: 0, shownLast: 0, blackGuard: 0 };
+      },
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) unreachedOverride = on === null ? null : !!on;
         return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
@@ -632,6 +648,16 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
         const clipInstances = cutoutClipInstances, frames = cutoutFrames; cutoutClipInstances = 0; cutoutFrames = 0;
         return { on: cutoutBatchLive(), override: cutoutBatchOverride, wired: true, exact: true, instances: clipInstances, clipInstances, plainInstances: 0, frames,
           clipDrawingFraction: frames > 0 ? (clipInstances > 0 ? 1 : 0) : null, stats: null };
+      },
+      setParticleCull: (on?: boolean | null) => {
+        if (on !== undefined) particleCullOverride = on === null ? null : !!on;
+        const bounded = particleBounded; particleBounded = 0;
+        return { on: particleCullLive(), override: particleCullOverride, bounded, emitters: 0 };
+      },
+      setParticleViewFreeze: (on?: boolean | null) => {
+        if (on !== undefined) particleFreezeOverride = on === null ? null : !!on;
+        const frozenView = particleFrozenView; particleFrozenView = 0;
+        return { on: particleFreezeLive(), override: particleFreezeOverride, frozenView, frozenDistance: 0, updates: 0, emitters: 0 };
       },
       setLodFast: (on?: boolean | null) => {
         if (on !== undefined) lodFastOverride = on === null ? null : !!on;
@@ -759,9 +785,12 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     animLodFrozen = 0;
     if (animLodLever() > 0) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) animLodFrozen++;
     if (lodFastLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) lodFastSkipped += 2;
+    if (particleCullLive()) for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible) particleBounded++;
+    if (particleFreezeLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('particles_') && c.visible && (k++ & 1) === 1) particleFrozenView++; }
     cutoutFrames++;
     if (cutoutBatchLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) cutoutClipInstances += 3;
     if (offscreenLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ & 1) === 1) offscreenSkipped++; }
+    if (dungeonCellFloodLive()) dungeonCellFloodTotal += 2;
     if (offscreenLive() && unreachedLive()) { let k = 0; for (const c of scene.children) if (c.name.startsWith('server_') && c.visible && (k++ % 3) === 2) offscreenUnreached++; }
     for (const m of floodHidden) m.visible = true;
     for (const m of queryHidden) m.visible = true;

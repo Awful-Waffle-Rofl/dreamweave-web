@@ -18,6 +18,9 @@ import { fallbackParticleGfx, particleMaxDegradeDistance, type ParticleGfx, type
 import { applyRetailLighting, CULL_NONE_DEFINE, type RetailLightingKind } from '../models/RetailLighting.js';
 import { applySurfaceMaterialState, surfaceMaterialState } from '../models/MaterialFactory.js';
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
+import {
+  BLOCK_M, BoundsAccumulator, geometryReach, landCellInView, particleCullStats, particleDrawCullOn, particleViewFreezeOn,
+} from '../dreamweave/perf/particleCull.js';
 
 interface Particle {
   /** Emitter-elapsed time at spawn. */
@@ -85,6 +88,17 @@ export interface ParticleView {
   forceLevel?: number;
   /** degrades_disabled. */
   disabled?: boolean;
+  /**
+   * The world camera's frustum for this frame (three.js world space), refreshed by the owner before update(). Read by the in-view half
+   * of ShouldDrawParticles (dreamweave/perf/particleCull.ts); absent, every emitter counts as in view.
+   */
+  frustum?: THREE.Frustum;
+  /**
+   * One landblock's terrain z range (m), or null while that block is not known (not loaded): the cell box the in-view test clips over
+   * (retail clips the cell prism over its block's [min_zval, max_zval]). Absent, every cell gets the loose fallback box. Block (bx, by) is
+   * three.js world (floor(x / 192), floor(z / 192)).
+   */
+  blockZRange?(blockX: number, blockY: number): { min: number; max: number } | null;
 }
 
 /**
@@ -278,7 +292,17 @@ interface ParticleDraw {
   cell: THREE.MeshLambertMaterial | null;
   /** Retail draws it from the alpha list (particleDrawsFromDelayedList): the landscape light set even inside a cell. */
   delayed: boolean;
+  /** The geometry's reach from its origin (centre offset + radius): what one instance of scale s adds around its centre is s * reach. */
+  reach: number;
+  /** The bounds of the instances written this pass (dreamweave/perf/particleCull.ts). */
+  bounds: BoundsAccumulator;
+  /** The sphere (mesh-local) that bounds this pass's instances; read by the mesh's intersectsFrustum while `bounded`. */
+  sphere: THREE.Sphere;
+  /** The mesh is frustum-culled against `sphere` (frustumCulled is on): cleared when the cull is switched off or the draw has no instance. */
+  bounded: boolean;
 }
+
+const cullSphere = new THREE.Sphere();
 
 /** The GR particle types — Particle::Update copies the frame and spins it by C·t. */
 function isSpinningType(t: number): boolean {
@@ -417,8 +441,12 @@ export class ParticleSystem {
         mesh.frustumCulled = false;
         mesh.name = `particle_gfx${gfxIndex}`;
         this.drawsByGfx[gfxIndex].push(this.draws.length);
-        this.draws.push({ mesh, alpha, surface: surf, landscape: material, cell: null,
-          delayed: particleDrawsFromDelayedList(surf, this.fades) });
+        const draw: ParticleDraw = { mesh, alpha, surface: surf, landscape: material, cell: null,
+          delayed: particleDrawsFromDelayedList(surf, this.fades), reach: geometryReach(geometry), bounds: new BoundsAccumulator(), sphere: new THREE.Sphere(), bounded: false };
+        // The draw-time cull (dreamweave/perf/particleCull.ts) tests `draw.sphere`, NOT mesh.boundingSphere: three.js also reads boundingSphere.center as the
+        // transparent sort key, so leaving it null keeps the draw order exactly as it was.
+        mesh.intersectsFrustum = (frustum: THREE.Frustum): boolean => frustum.intersectsSphere(cullSphere.copy(draw.sphere).applyMatrix4(mesh.matrixWorld));
+        this.draws.push(draw);
         this.drawRoot.add(mesh);
       }
     });
@@ -660,7 +688,11 @@ export class ParticleSystem {
       this.syncLightingPass();
     }
 
-    if (!this.shouldDrawParticles()) {
+    const frozen = this.freezeReason();
+    particleCullStats.updates++;
+    this.tagFrozen(frozen);
+    if (frozen !== null) {
+      if (frozen === 'view') particleCullStats.frozenView++; else particleCullStats.frozenDistance++;
       this.updateDegradedOut(deltaTime);
       return;
     }
@@ -685,7 +717,6 @@ export class ParticleSystem {
    *    grow, last emit time/offset move), then StopEmitter.
    */
   private updateDegradedOut(deltaTime: number): void {
-    const info = this.emitterInfo;
     this.drawRoot.visible = false;
     // FX.relog-leak — the parent is gone: retail destroyed this emitter with
     // its object (~CPhysicsObj → ParticleManager), and the live particles we
@@ -698,7 +729,7 @@ export class ParticleSystem {
       this.particles.length = 0;
       return;
     }
-    if (info.totalParticles <= 0 && info.totalSeconds <= 0) {
+    if (this.isPersistent()) {
       for (const p of this.particles) p.birth += deltaTime;
       return;
     }
@@ -1077,18 +1108,48 @@ export class ParticleSystem {
   }
 
   /**
-   * CPhysicsObj::ShouldDrawParticles @ 0050fe60: the particle object's
-   * viewer distance (its land cell's 2-D distance beyond
-   * MAX_CELL_2D_DEGRADE_DISTANCE outdoors) within the emitter's degrade
-   * distance. Always true without a view.
+   * CPhysicsObj::ShouldDrawParticles @ 0050fe60, as the reason it says no (null = draw): the particle object's viewer distance (its land
+   * cell's 2-D distance beyond MAX_CELL_2D_DEGRADE_DISTANCE outdoors) must be within the emitter's degrade distance ('distance'), AND its
+   * cell must be in view ('view': CLandCell::IsInView @ 00532cb0, dreamweave/perf/particleCull.ts; persistent emitters only). Always null without a view.
    */
-  private shouldDrawParticles(): boolean {
+  private freezeReason(): 'distance' | 'view' | null {
     const viewer = this.viewerInSystem();
-    if (!viewer) return true;
+    if (!viewer) return null;
     const emitter = this.emitterPosition();
-    const cellDist = this.frameSource?.inLandCell?.() ? landCellViewerDistance(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
+    const landCell = this.frameSource?.inLandCell?.() === true;
+    const cellDist = landCell ? landCellViewerDistance(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
     const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : emitter.distanceTo(viewer);
-    return cyPt <= this.maxDegradeDistance;
+    if (cyPt > this.maxDegradeDistance) return 'distance';
+    // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its
+    // lifespan still shows it (particleCull.ts, the retail deviation). The distance half above is retail's, for both kinds.
+    return landCell && this.isPersistent() && !this.parentCellInView() ? 'view' : null;
+  }
+
+  /** No time or count bound: the emitter lives until its owner stops it (UpdateParticles' freeze case, as against the bounded ageing case). */
+  private isPersistent(): boolean {
+    return this.emitterInfo.totalParticles <= 0 && this.emitterInfo.totalSeconds <= 0;
+  }
+
+  /**
+   * The second half of ShouldDrawParticles for an outdoor emitter: is its parent's 24 m land cell in view (CLandCell::IsInView)? An attached
+   * emitter's cell is its parent's (CPhysicsObj::set_parent @ 00515b50: change_cell(this, parent->cell)). Env cells always answer yes (their
+   * vtable slot 0x68 is a stub returning 1), and so does an emitter with no frustum to test against, no parent frame or the switch off.
+   */
+  private parentCellInView(): boolean {
+    const frustum = this.view?.frustum;
+    if (!frustum || !this.frameValid || !particleViewFreezeOn()) return true;
+    const o = this.frameOrigin, c = this.frameCell;
+    // AC axes (x, y, z up) -> three.js world (x, up, z).
+    const x = o.x + c.x, y = o.z + c.z, z = o.y + c.y;
+    return landCellInView(frustum, x, y, z, this.view?.blockZRange?.(Math.floor(x / BLOCK_M), Math.floor(z / BLOCK_M)) ?? null);
+  }
+
+  /** What froze this emitter on its last update (the scene census reads it: PARTICLE_CENSUS_JS). */
+  private frozenBy: 'distance' | 'view' | null = null;
+  private tagFrozen(reason: 'distance' | 'view' | null): void {
+    if (reason === this.frozenBy) return;
+    this.frozenBy = reason;
+    if (reason === null) delete this.root.userData.frozenBy; else this.root.userData.frozenBy = reason;
   }
 
   /**
@@ -1112,6 +1173,9 @@ export class ParticleSystem {
     const degrades = gfx.degrades;
     const counts = this.drawCounts;
     counts.fill(0);
+    // Draw-time frustum cull (dreamweave/perf/particleCull.ts): every mesh gets the sphere of the instances written below. A sky-pass emitter keeps frustumCulled off.
+    const cull = this.skyPass === null && particleDrawCullOn();
+    if (cull) for (const d of this.draws) d.bounds.reset();
 
     const viewer = this.viewerInSystem();
     const emitter = this.emitterPosition();
@@ -1198,6 +1262,7 @@ export class ParticleSystem {
           const n = counts[di]++;
           d.mesh.setMatrixAt(n, m);
           d.alpha.setX(n, alpha);
+          if (cull) d.bounds.add(pos.x, pos.y, pos.z, s * d.reach);
         }
       }
     }
@@ -1207,6 +1272,13 @@ export class ParticleSystem {
       d.mesh.count = counts[di];
       d.mesh.instanceMatrix.needsUpdate = true;
       d.alpha.needsUpdate = true;
+      if (cull && counts[di] > 0 && d.bounds.fill(d.sphere)) {
+        if (!d.bounded) { d.bounded = true; d.mesh.frustumCulled = true; }
+        particleCullStats.bounded++;
+      } else if (d.bounded) {
+        d.bounded = false;
+        d.mesh.frustumCulled = false;
+      }
     }
   }
 

@@ -35,7 +35,7 @@ const twinCompare = new Function(`${COMPARE_JS}; return twinCompare;`)() as (a: 
 }
 
 // ---- the fake page -------------------------------------------------------------------------------------------------------------
-type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'filler-darkens';
+type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift' | 'control-blind' | 'camera-ease' | 'visibility-reset' | 'pcull-hides' | 'pfreeze-hides' | 'filler-darkens';
 interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
@@ -49,9 +49,9 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const creatures = [mk(1, 0.5, [20, 8, 36, 24]), mk(2, -1.5, [60, 40, 80, 56]), mk(3, 1.5, [100, 4, 120, 18])];
   creatures[0].mesh.matrixWorld.elements[14] = opts.behind ? 4 : -4;
   const fb = new Uint8Array(W * H * 4);
-  const sw: Record<'walk' | 'off' | 'lod' | 'cut' | 'fill', boolean | null> = { walk: null, off: null, lod: null, cut: null, fill: null };
-  const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0 };
-  const on = (k: 'walk' | 'off' | 'lod' | 'cut' | 'fill'): boolean => sw[k] ?? true;
+  const sw: Record<'walk' | 'off' | 'lod' | 'cut' | 'fill' | 'pcull' | 'pfrz', boolean | null> = { walk: null, off: null, lod: null, cut: null, fill: null, pcull: null, pfrz: null };
+  const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0, bounded: 0, frozen: 0 };
+  const on = (k: 'walk' | 'off' | 'lod' | 'cut' | 'fill' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
   let drawn = 0;
   let M: Math = Math;
@@ -80,6 +80,8 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
         const [x0, y0, x1, y1] = c.rect;
         // An inexact batch: the cut-out switch changes one creature's colour by one level.
         const tint = bug === 'cut-recolours' && on('cut') && c === creatures[2] ? 1 : 0;
+        // A wrong particle bound / a wrongly frozen emitter hides creature 2's rectangle (a stand-in for an emitter drawn in view).
+        if ((bug === 'pcull-hides' && on('pcull') || bug === 'pfreeze-hides' && on('pfrz')) && c === creatures[1]) continue;
         for (let y = y0; y < y1; y++) for (let x = x0 + shift; x < x1 + shift; x++) { const i = (y * W + x) * 4; fb[i] = 40 * c.guid; fb[i + 1] = 90 + tint; fb[i + 2] = 255 - 30 * c.guid; }
       }
       // The filler skip: an inexact skip would shift one creature pixel by one level (the filler lights' term must contribute exactly nothing).
@@ -96,6 +98,8 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     (g.window as { requestAnimationFrame(cb: (t: number) => void): number }).requestAnimationFrame(animate);
     if (on('lod')) counters.skipped += 2; else counters.evaluated += 2;
     if (on('cut')) { counters.clip += 4; counters.plain += 2; }
+    if (on('pcull')) counters.bounded += 3;   // three emitter meshes given a draw-time sphere
+    if (on('pfrz')) counters.frozen += 2;     // two emitters out of view
     if (bug === 'camera-ease') sm.camera.position.v[0] += 1e-9; // the viewer frame still easing at dt 0
     if (bug === 'visibility-reset') for (const c of creatures) c.mesh.visible = true; // the frame step re-derives every root's visible (applyVisibility)
     if (bug === 'offscreen-hides' && on('off')) sm.hideForDraw = creatures[0];
@@ -106,6 +110,8 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setOffscreenObjects: (v?: boolean | null) => { if (v !== undefined && g.__throwSetOff) throw new Error('setOffscreenObjects threw'); if (v !== undefined) sw.off = v; return { on: on('off'), failed: false, override: sw.off, suppressedNow: on('off') ? 1 : 0 }; },
     setLodFast: (v?: boolean | null) => { if (v !== undefined) sw.lod = v; const r = { on: on('lod'), override: sw.lod, skipped: counters.skipped, evaluated: counters.evaluated }; counters.skipped = 0; counters.evaluated = 0; return r; },
     setCutoutBatch: (v?: boolean | null) => { if (v !== undefined) sw.cut = v; const r = { on: on('cut'), override: sw.cut, wired: true, clipInstances: counters.clip, plainInstances: counters.plain, instances: counters.clip + counters.plain }; counters.clip = 0; counters.plain = 0; return r; },
+    setParticleCull: (v?: boolean | null) => { if (v !== undefined) sw.pcull = v; const r = { on: on('pcull'), override: sw.pcull, bounded: counters.bounded, emitters: 5 }; counters.bounded = 0; return r; },
+    setParticleViewFreeze: (v?: boolean | null) => { if (v !== undefined) sw.pfrz = v; const r = { on: on('pfrz'), override: sw.pfrz, frozenView: counters.frozen, frozenDistance: 0, updates: 5, emitters: 5 }; counters.frozen = 0; return r; },
     setPlayerYaw: () => 0,
   };
   // __ac.gfxDebug.set('fillerSkip') / info().lights.fillerSkipEnabled and __ac.datLightBudget.fillerSkippedCount (13 fillers while the skip is on).
@@ -151,7 +157,7 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const realNow = p.perf.now, realRandom = p.M().random, renderBefore = p.sm.render;
   const s = p.run<SampleResult>(task);
   const j = judgeSample(s);
-  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'fillVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
+  check('honest switches: every comparison is 0 and the sample is identical', s.ok && j.verdict === 'identical' && ['allVsOff', 'walkVsOff', 'offscreenVsOff', 'lodVsOff', 'cutVsOff', 'fillVsOff', 'pcullVsOff', 'pfreezeVsOff', 'repeat'].every((k) => s.cmp[k as 'repeat']!.n === 0), JSON.stringify({ cmp: s.cmp, why: s.why, j }));
   const c1 = p.creatures[0];
   const areaOf = (c: Creature): number => (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]);
   check('honest switches: the positive control hid the on-screen creatures (nearest first, all three here) and saw exactly their pixels',
@@ -160,8 +166,10 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   check('honest switches: the arms took their switch states and the work counters read the capture frame only', s.arms.ALL!.walks === 3 && s.arms.OFF!.walks === 0 && s.arms.LOD!.lodSkipped === 2 && s.arms.LOD!.lodEvaluated === 0 && s.arms.OFF!.lodEvaluated === 2 && s.arms.OFFSCREEN!.suppressed === 1
     && s.arms.CUT!.cutClipInstances === 4 && s.arms.CUT!.cutPlainInstances === 2 && s.arms.OFF!.cutClipInstances === 0 && s.arms.OFF!.cutPlainInstances === 0 && s.arms.CUT!.cutOn && !s.arms.LOD!.cutOn
     && s.arms.FILL!.fillOn && s.arms.FILL!.fillSkipped === 13 && s.arms.ALL!.fillSkipped === 13 && s.arms.OFF!.fillOn === false && s.arms.OFF!.fillSkipped === 0 && !s.arms.WALK!.fillOn, JSON.stringify(s.arms));
+  check('honest switches: the particle arms took their switch states and report the capture frame\'s own work', s.arms.PCULL!.pcullOn && !s.arms.PFREEZE!.pcullOn && s.arms.PCULL!.pcullBounded === 3 && s.arms.OFF!.pcullBounded === 0
+    && s.arms.PFREEZE!.pfreezeOn && !s.arms.PCULL!.pfreezeOn && s.arms.PFREEZE!.pfreezeFrozen === 2 && s.arms.OFF!.pfreezeFrozen === 0 && s.arms.PFREEZE!.pfreezeEmitters === 5, JSON.stringify(s.arms));
   check('the sample swallowed the loop\'s own re-registrations (still exactly one pending loop callback)', p.raf.length === queued, `${queued} -> ${p.raf.length}`);
-  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.sw.fill === true && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
+  check('the sample put back the clock, the random stream, the switches and the hidden creature', p.perf.now === realNow && p.M().random === realRandom && p.sw.walk === null && p.sw.off === null && p.sw.lod === null && p.sw.fill === true && p.sw.pcull === null && p.sw.pfrz === null && p.creatures.every((c) => c.mesh.visible) && p.sm.render === renderBefore && p.g.requestAnimationFrame === p.realRaf);
   check('judgeRun: identical samples with the control observed exit 0', judgeRun([s, s]).exitCode === 0, judgeRun([s, s]).summary);
   check('formatSampleRow names the verdict', /IDENTICAL$/.test(formatSampleRow(0, 12, s)), formatSampleRow(0, 12, s));
   p.run(UNINSTALL_TWIN_JS);
@@ -235,6 +243,44 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   check('a cut-out batch that changes a creature by one level is caught in cutVsOff and allVsOff only, with its box',
     s.cmp.cutVsOff!.n === area && s.cmp.allVsOff!.n === area && s.cmp.cutVsOff!.maxD === 1 && JSON.stringify(s.cmp.cutVsOff!.bbox) === JSON.stringify(rect(c3))
       && s.cmp.walkVsOff!.n === 0 && s.cmp.offscreenVsOff!.n === 0 && s.cmp.lodVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+}
+
+{
+  // The PCULL arm (acDebug.setParticleCull): a draw-time sphere that is too small drops an emitter that is on screen.
+  const p = installed('pcull-hides');
+  const s = p.run<SampleResult>(task);
+  const c2 = p.creatures[1], area = (c2.rect[2] - c2.rect[0]) * (c2.rect[3] - c2.rect[1]);
+  check('a particle draw cull that drops something on screen is caught in pcullVsOff and allVsOff only, with its box',
+    s.cmp.pcullVsOff!.n === area && s.cmp.allVsOff!.n === area && JSON.stringify(s.cmp.pcullVsOff!.bbox) === JSON.stringify(rect(c2))
+      && s.cmp.pfreezeVsOff!.n === 0 && s.cmp.walkVsOff!.n === 0 && s.cmp.cutVsOff!.n === 0 && judgeSample(s).verdict === 'differs', JSON.stringify(s.cmp));
+}
+
+{
+  // The PFREEZE arm (acDebug.setParticleViewFreeze): freezing an emitter that is in view hides it.
+  const p = installed('pfreeze-hides');
+  const s = p.run<SampleResult>(task);
+  const c2 = p.creatures[1], area = (c2.rect[2] - c2.rect[0]) * (c2.rect[3] - c2.rect[1]);
+  check('a particle freeze that hides something in view is caught in pfreezeVsOff and allVsOff only, with its box, and the run exits 4',
+    s.cmp.pfreezeVsOff!.n === area && s.cmp.allVsOff!.n === area && JSON.stringify(s.cmp.pfreezeVsOff!.bbox) === JSON.stringify(rect(c2))
+      && s.cmp.pcullVsOff!.n === 0 && judgeSample(s).verdict === 'differs' && judgeRun([s]).exitCode === 4, JSON.stringify(s.cmp));
+}
+
+{
+  // A PCULL arm that bounded no mesh (no emitter drawing, or ?particlecull=0) cannot differ: untrusted.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setParticleCull: (v?: boolean | null) => Record<string, unknown> }).setParticleCull;
+  (p.g.acDebug as { setParticleCull: (v?: boolean | null) => Record<string, unknown> }).setParticleCull = (v?: boolean | null) => ({ ...real(v), bounded: 0 });
+  const j = judgeSample(p.run<SampleResult>(task));
+  check('a PCULL arm that bounded no emitter mesh is untrusted, naming it', j.verdict === 'untrusted' && /PCULL arm bounded no emitter mesh/.test(j.reasons.join(' ')), JSON.stringify(j));
+}
+
+{
+  // A run in which no sample had an emitter out of view proves nothing about the freeze: exit 3, though every sample is identical.
+  const p = installed('none');
+  const real = (p.g.acDebug as { setParticleViewFreeze: (v?: boolean | null) => Record<string, unknown> }).setParticleViewFreeze;
+  (p.g.acDebug as { setParticleViewFreeze: (v?: boolean | null) => Record<string, unknown> }).setParticleViewFreeze = (v?: boolean | null) => ({ ...real(v), frozenView: 0 });
+  const s = p.run<SampleResult>(task);
+  check('a run whose freeze arm never had an emitter out of view exits 3, though every sample is identical', judgeSample(s).verdict === 'identical' && judgeRun([s]).exitCode === 3 && judgeRun([s]).freezeObserved === 0, JSON.stringify(judgeRun([s])));
 }
 
 {

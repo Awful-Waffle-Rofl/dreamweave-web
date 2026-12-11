@@ -410,10 +410,32 @@ const renderNull: Ablation = {
   control: { quantity: 'draws per frame, whole scene', observe: observeDrawsJs(`() => [${SCENE}]`), expect: { kind: 'dropBy', frac: 0.95 } },
 };
 
+/**
+ * The emitter census, as a page expression: how many live emitters (`particles_<id>` roots, effects/SpellEffects.ts) there are and what state each is in, read from the scene. An emitter's
+ * `drawRoot` (the root's first child, effects/ParticleSystem.ts) is hidden while the emitter is on the frozen path (degraded out beyond its degrade distance, or - in a build that has the
+ * in-view rule - its cell out of view), so `frozen` counts hidden draw roots, `frozenView` those a build tagged `userData.frozenBy === 'view'`, `idle` visible ones with no instance to draw,
+ * and `drawing` visible ones with at least one. `instances` and `draws` are the instances and the draws (meshes with a nonzero count) of the drawing emitters. Counts are context, never cost.
+ */
+export const PARTICLE_CENSUS_JS = `(() => {
+  const scene = window.__ac.sceneManager.scene;
+  const c = { total: 0, drawing: 0, frozen: 0, frozenView: 0, idle: 0, rootHidden: 0, instances: 0, draws: 0 };
+  scene.traverse((o) => {
+    if (!/^particles_/.test(o.name)) return;
+    c.total++;
+    const dr = o.children[0];
+    if (!o.visible) { c.rootHidden++; return; }
+    if (dr && dr.visible === false) { c.frozen++; if (o.userData && o.userData.frozenBy === 'view') c.frozenView++; return; }
+    let inst = 0, draws = 0;
+    if (dr) for (const m of dr.children) if (m.count > 0) { inst += m.count; draws++; }
+    if (inst > 0) { c.drawing++; c.instances += inst; c.draws += draws; } else c.idle++;
+  });
+  return c;
+})()`;
+
 const particlesHidden: Ablation = {
   name: 'particles.hidden',
-  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes); they are nested, so only their draw submission is shed, and revert shows them all again',
-  apply: `(() => { const hidden = (${hideParticlesTask()}); return { hidden, touched: [...(window.__abParticlesHidden || [])].map((o) => o.uuid) }; })()`,
+  describe: 'hides every particle object (inline-ab hideParticlesTask: particles_<id> emitter groups and particle_gfx<n> meshes); they are nested, so only their draw submission is shed, and revert shows them all again; its apply info carries the emitter census of the base state (PARTICLE_CENSUS_JS: total, drawing, frozen, frozenView, idle)',
+  apply: `(() => { const census = (${PARTICLE_CENSUS_JS}); const hidden = (${hideParticlesTask()}); return { hidden, census, touched: [...(window.__abParticlesHidden || [])].map((o) => o.uuid) }; })()`,
   revert: `(() => ({ restored: (${restoreParticlesTask()}), gameOwned: [] }))()`,
   control: { quantity: 'draws per frame under the particle objects', observe: observeDrawsJs(PARTICLE_ROOTS_JS), expect: { kind: 'zero' } },
 };
@@ -1623,6 +1645,49 @@ const unreachedCullOff: Ablation = {
 };
 
 /**
+ * dungeoncells.flood.off: the A/B for perf/dungeon-cell-flood (dreamweave/perf/dungeonCellFlood.ts, `?dungeoncellflood=`). It ADDS work: with the switch on (the DreamWeave
+ * default) the dungeon's streamed cell groups draw only when the portal flood from the camera's cell reaches them (plus the player's own cell), so the rooms behind a wall
+ * and their baked furniture are not submitted; a cell the player's PVS lacks but the camera sees is drawn. The row turns the rule off through
+ * `acDebug.setDungeonCellFlood(false)` (the draw falls back to the player cell's PVS), so its delta is the rule's saving. Apply remembers the override it found and revert
+ * puts it back. The control counts the cell groups the rule hid or showed, per frame (the report's hiddenTotal + shownTotal): above 0 on, 0 off. A pose where every
+ * streamed cell is reached, or a page outside a dungeon, reads 0 in base and the row is refused as vacuous.
+ */
+const DUNGEON_CELLS_FLOOD_NAME = 'dungeoncells.flood.off';
+
+const dungeonCellsFloodOff: Ablation = {
+  name: DUNGEON_CELLS_FLOOD_NAME,
+  addsWork: true,
+  describe: 'draws the dungeon cell groups of the player cell\'s PVS again (acDebug.setDungeonCellFlood(false)) in place of only the cells the portal flood from the camera cell reaches (dreamweave/perf/dungeonCellFlood.ts), so the rooms behind a wall and their baked furniture are submitted and depth-tested away again; the delta is the rule\'s saving',
+  apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.setDungeonCellFlood !== 'function') throw new Error(${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)} + ': acDebug.setDungeonCellFlood is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}]) return { already: true, touched: [] };
+    const cur = d.setDungeonCellFlood();
+    S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}] = { was: cur.override };
+    const r = d.setDungeonCellFlood(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+  revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.setDungeonCellFlood === 'function' ? d.setDungeonCellFlood(rec.was) : null;
+    delete S[${JSON.stringify(DUNGEON_CELLS_FLOOD_NAME)}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+  control: {
+    quantity: 'dungeon cell groups the flood rule hid or showed, per frame (acDebug.setDungeonCellFlood().hiddenTotal + shownTotal)',
+    observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.setDungeonCellFlood !== 'function') throw new Error('observe: acDebug.setDungeonCellFlood is missing');
+      const t = () => { const r = d.setDungeonCellFlood(); return r.hiddenTotal + r.shownTotal; };
+      const before = t();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return (t() - before) / ran(start);
+    })()`,
+    expect: { kind: 'zero' },
+  },
+};
+
+/**
  * lod.fast.off: the A/B for perf-lab lead 4 (packages/renderer/src/dreamweave/perf/lodFast.ts, `?lodfast=`). It ADDS work: with the switch on
  * (the DreamWeave default) DegradeLod.updateParts tests each server object once per frame against the range of its distance over which none
  * of its parts can change degrade level, and evaluates the parts only when it left that range (or a degrade parameter changed); the row puts
@@ -1720,6 +1785,60 @@ const animLodOff: Ablation = {
     expect: { kind: 'zero' },
   },
 };
+
+/**
+ * particles.cull.off and particles.freeze.off: the A/Bs for the particle cull (packages/renderer/src/dreamweave/perf/particleCull.ts), one row per switch. Both ADD work: with
+ * the switch on (the DreamWeave default) the candidate saves, and the row puts the old behaviour back through acDebug, so its delta is the candidate's saving.
+ *  - particles.cull.off (`?particlecull=`, acDebug.setParticleCull): every emitter mesh is frustum-culled against the sphere of its own instances at draw time; off, every emitter
+ *    draw is submitted every frame again. The control counts meshes given a draw-time sphere per frame (the report's `bounded`): above 0 on, 0 off. Reads 0 in base and is refused as
+ *    vacuous when no emitter has an instance to draw.
+ *  - particles.freeze.off (`?particlefreeze=`, acDebug.setParticleViewFreeze): an outdoor emitter whose parent's 24 m land cell is outside the camera frustum takes retail's frozen
+ *    path (CPhysicsObj::ShouldDrawParticles @ 0050fe60 + CLandCell::IsInView @ 00532cb0): no particle update, no instance write, no draw; off, it updates and writes as before. The
+ *    control counts emitter updates that took the frozen path for the view per frame (`frozenView`): above 0 on, 0 off. It reads 0 in base and is refused as vacuous when every
+ *    emitter's cell is in view (a pose facing the crowd): run it with the emitters behind the camera.
+ * Both flips are safe live: no scene graph is rebuilt, a frozen emitter resumes where it stopped, and the apply remembers the override it found (revert puts it back).
+ */
+function particleLeverOff(name: string, setter: 'setParticleCull' | 'setParticleViewFreeze', stat: 'bounded' | 'frozenView', describe: string, quantity: string): Ablation {
+  const N = JSON.stringify(name);
+  return {
+    name,
+    addsWork: true,
+    describe,
+    apply: `(() => {
+    const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error(${N} + ': acDebug.${setter} is missing (renamed, or the page predates the candidate)');
+    const S = (window.__perfAbl ||= {}); if (S[${N}]) return { already: true, touched: [] };
+    const cur = d.${setter}();
+    S[${N}] = { was: cur.override };
+    const r = d.${setter}(false);
+    return { was: cur.override, wasOn: cur.on, on: r.on, touched: [] };
+  })()`,
+    revert: `(() => {
+    const S = window.__perfAbl; const rec = S && S[${N}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+    const d = (${AC_DEBUG}); const r = d && typeof d.${setter} === 'function' ? d.${setter}(rec.was) : null;
+    delete S[${N}];
+    return { restored: !!r && r.override === rec.was, replacedByGame: false, gameOwned: [] };
+  })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+      ${FRAMES_JS}
+      const d = (${AC_DEBUG}); if (!d || typeof d.${setter} !== 'function') throw new Error('observe: acDebug.${setter} is missing');
+      d.${setter}();
+      const start = f0();
+      await frames(${CONTROL_FRAMES});
+      return d.${setter}().${stat} / ran(start);
+    })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+}
+
+const particlesCullOff = particleLeverOff('particles.cull.off', 'setParticleCull', 'bounded',
+  'submits every emitter draw every frame again (acDebug.setParticleCull(false)): the instanced meshes of the particle emitters lose their draw-time sphere and frustumCulled goes back to false (dreamweave/perf/particleCull.ts), so the renderer no longer skips the draws of emitters outside the camera; nothing drawn changes; the row\'s delta is what the draw-time cull saves',
+  'emitter meshes given a draw-time sphere per frame (acDebug.setParticleCull().bounded)');
+const particlesFreezeOff = particleLeverOff('particles.freeze.off', 'setParticleViewFreeze', 'frozenView',
+  'turns retail\'s in-view freeze of outdoor emitters off (acDebug.setParticleViewFreeze(false)): an emitter whose parent\'s land cell is outside the camera frustum updates, simulates and writes its instances again instead of taking the frozen path (CPhysicsObj::ShouldDrawParticles @ 0050fe60, CLandCell::IsInView @ 00532cb0); nothing in view changes; the row\'s delta is what the freeze saves, and it needs emitters behind the camera (a facing-the-crowd pose reads 0 and is refused as vacuous)',
+  'emitter updates that took the frozen path because their cell was out of view, per frame (acDebug.setParticleViewFreeze().frozenView)');
 
 /**
  * cutout.batch.off: the A/B for perf-lab candidate cutout-batch (packages/renderer/src/dreamweave/perf/cutoutBatch.ts, `?cutoutbatch=`). It ADDS
@@ -2278,6 +2397,7 @@ export const ABLATIONS: readonly Ablation[] = [
   creatureWalkOff,
   creatureOffscreenOff,
   unreachedCullOff,
+  dungeonCellsFloodOff,
   lodFastOff,
   animLodOff,
   cutoutBatchOff,
@@ -2287,6 +2407,8 @@ export const ABLATIONS: readonly Ablation[] = [
   objectsUnreachedAnimOff,
   particlesUnreachedHidden,
   particlesUnreachedUpdateOff,
+  particlesCullOff,
+  particlesFreezeOff,
   ...SHADOW_ROWS,
 ];
 
@@ -2335,9 +2457,12 @@ export function fingerprintTask(): string {
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
+      'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.cutoutBatch': dbg && typeof dbg.setCutoutBatch === 'function' ? String(dbg.setCutoutBatch().override) : 'none',
+      'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',
+      'acDebug.particleViewFreeze': dbg && typeof dbg.setParticleViewFreeze === 'function' ? String(dbg.setParticleViewFreeze().override) : 'none',
       // perf/draw-merge: the overlay array merge and the opaque program sort (terrain.overlayarray, draw.opaquesort).
       'acDebug.overlayArray': dbg && typeof dbg.setOverlayArray === 'function' ? String(dbg.setOverlayArray().override) : 'none',
       'acDebug.opaqueSort': dbg && typeof dbg.setOpaqueProgramSort === 'function' ? String(dbg.setOpaqueProgramSort().override) : 'none',
