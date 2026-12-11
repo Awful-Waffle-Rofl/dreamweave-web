@@ -20,6 +20,17 @@
  *  - EVERY failure path awaits `page.close()` (which sends `session.end`) before it throws or exits; a refusal that ends the process does
  *    `await close(); exit(code)`. The `exit` event send of bidi-page.ts is a best-effort backstop only (bidi-page review F3), never the plan.
  *
+ * DIFFERENCES FROM THE EDGE `enterWorld` a caller porting from it must know:
+ *  1. `onPoll`: Edge's explicit `onPoll` REPLACES character creation (`opts.onPoll ?? create`). Here character creation (`createCharacter`, or the
+ *     perf account's default) runs first and the caller's `onPoll` runs after it, every poll. A caller that passes its own
+ *     `createCharacterIfNeeded(...)` as `onPoll` AND sets `createCharacter` would create twice; pass one or the other.
+ *  2. The phantom-session reload is always `goto(url)`, never `page.reload()`. The same when the URL is unchanged; it differs if the client
+ *     rewrites `location` after login (a reload would keep the rewritten URL, this one starts from the login URL again).
+ *  3. The first-run Continue button is an UNTRUSTED DOM `.click()` inside an evaluate (this client has no pointer actions), where Edge does a real
+ *     `page.click`. If the page's handler needs user activation (for `navigator.storage.persist()`), the click does nothing and the stall guard
+ *     (progress line unchanged 180 s) ends the import loudly. Unverified live.
+ *  4. A dead socket (BidiClosedError) ends every poll at once (`evalOr`); Edge's polls swallow any error and run to their timeout.
+ *
  * Exit codes (nothing new). This function calls `exit` only for 75 / 73 / 64 (the account lock, in `claimAccountOrExit`, before any page exists) and 78
  * (a login or staff refusal inside a queue job, and a staff refusal outside one, exactly as the Edge path does; closed first). Every other failure
  * THROWS: a `FirefoxEnterError` carries the lab's exit code for the caller (3 = the lab Firefox does not answer, 10 = another client holds its one
@@ -119,11 +130,20 @@ const realFiles: NonNullable<EnterFirefoxDeps['files']> = {
 /** A page error caused by the document navigating away or reloading mid-poll (retried next poll, like the Edge path's filter). */
 const NAVIGATION_ERROR_RE = /Execution context was destroyed|navigat|Target (page, context or browser )?closed|frame was detached|no such frame|no such (node|realm)|discarded|context (was )?(destroyed|gone)|realm .*(destroyed|gone)/i;
 
+/**
+ * `page.evaluate` for a poll: a rejection means "not yet" (a navigation in flight rejects an evaluate on Firefox), EXCEPT a dead socket
+ * (BidiClosedError: Firefox crashed or the link dropped), which no retry can fix. That one is rethrown so the run fails at once, closes and
+ * releases the claim, instead of spinning to its timeout (up to 30 min in the import). The Edge path keeps its swallow-everything polls.
+ */
+async function evalOr<T>(page: FirefoxPage, js: string, fallback: T): Promise<unknown> {
+  try { return await page.evaluate(js); } catch (e) { if (e instanceof BidiClosedError) throw e; return fallback; }
+}
+
 /** Evaluates `js` until it is truthy or `timeoutMs` passes; an evaluate error (a navigation in flight) counts as "not yet". */
 async function pollTruthy(page: FirefoxPage, js: string, o: { timeoutMs: number; pollMs: number; now: () => number }): Promise<boolean> {
   const end = o.now() + o.timeoutMs;
   for (;;) {
-    if (await page.evaluate(js).catch(() => false)) return true;
+    if (await evalOr(page, js, false)) return true;
     if (o.now() >= end) return false;
     await page.waitForTimeout(o.pollMs);
   }
@@ -159,7 +179,7 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
   let lastLine = '', lastLogAt = 0, stall = newStallState(now());
   for (;;) {
     if (now() - t0 > timeoutMs) throw new Error(`the first-run import did not finish within ${Math.round(timeoutMs / 1000)} s (last: ${lastLine || 'no progress line'}); raise AC_DW_IMPORT_TIMEOUT_MS`);
-    const snap = await page.evaluate(FIRST_RUN_SNAPSHOT_JS).catch(() => null) as FirstRunSnapshot | null;
+    const snap = await evalOr(page, FIRST_RUN_SNAPSHOT_JS, null) as FirstRunSnapshot | null;
     if (snap) {
       if (snap.progressLine && snap.progressLine !== lastLine && now() - lastLogAt >= 5000) { log(snap.progressLine); lastLine = snap.progressLine; lastLogAt = now(); }
       const sc = stallCheck(stall, snap, now());
@@ -228,8 +248,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
       if (refusedLine === null && LOGIN_REFUSED_RE.test(t)) refusedLine = t;
       if (opts.consoleFilter?.test(t)) console.log(`  [page] ${t.slice(0, 200)}`);
     });
-    const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url), env);
-    const createCharacter = opts.createCharacter ?? makeCharacter;
+    const createCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url), env); // the explicit name wins inside
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs }, deps);
     const t0 = now(); // after the import: `ms` is the login, not the minutes-long file copy
@@ -252,8 +271,8 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
     let ok = false;
     while (now() - start < timeoutMs) {
       // A poll interrupted by a navigation is retried next time; any other error (a refused character, a choice that does not exist) ends the wait.
-      await onPoll(page).catch((e) => { if (e instanceof Exited || !NAVIGATION_ERROR_RE.test(String((e as Error)?.message ?? e))) throw e; });
-      if (await page.evaluate(IN_WORLD_JS).catch(() => false)) { ok = true; break; }
+      await onPoll(page).catch((e) => { if (e instanceof Exited || e instanceof BidiClosedError || !NAVIGATION_ERROR_RE.test(String((e as Error)?.message ?? e))) throw e; });
+      if (await evalOr(page, IN_WORLD_JS, false)) { ok = true; break; }
       if (reloadEvery > 0 && now() - lastReload > reloadEvery) {
         log('still waiting - reloading (phantom-session retry)');
         await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
@@ -261,7 +280,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
       }
       await page.waitForTimeout(pollMs);
     }
-    if (!ok) ok = !!(await page.evaluate(IN_WORLD_JS).catch(() => false));
+    if (!ok) ok = !!(await evalOr(page, IN_WORLD_JS, false));
     if (!ok) {
       const snap = await page.evaluate(LOGIN_SNAPSHOT_JS).catch(() => null);
       throw new Error(`never entered world within ${Math.round(timeoutMs / 1000)} s (${redactSecrets(url)})${loginStallDiagnostic(snap, stallLines)}`);
@@ -278,7 +297,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
 
 /** assertStaffAccount for the BiDi page: refuse a plain-player account (exit 78 after the close); say once when the page cannot tell. */
 async function assertStaffFirefox(page: FirefoxPage, account: string, io: { queue: () => ReturnType<typeof queueContext>; error: (s: string) => void; bail: (code: number) => Promise<never> }): Promise<void> {
-  const staff = await page.evaluate(STAFF_CHECK_JS).catch(() => null) as boolean | null;
+  const staff = await evalOr(page, STAFF_CHECK_JS, null) as boolean | null;
   const q = staff === true ? null : io.queue();
   // Inside a queue job an unreadable flag is a refusal too (the run would otherwise end 0 on an account whose admin commands may all be ignored).
   if (staff === null && !q) { io.error(staffUnknownLine(account)); return; }

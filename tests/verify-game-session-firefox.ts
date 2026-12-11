@@ -15,7 +15,7 @@ import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, importGameFi
 import { BidiClosedError, BidiSessionBusyError, type BidiConsoleMessage } from '../tools/lib/bidi-page.ts';
 import { FIRST_RUN_SNAPSHOT_JS, type FirstRunSnapshot } from '../tools/lib/dw-game-files.ts';
 import { IN_WORLD_JS, LOGIN_SNAPSHOT_JS } from '../tools/lib/game-session.ts';
-import { STAFF_CHECK_JS, type AccountClaim } from '../tools/lib/account-lock.ts';
+import { PERF_ACCOUNT, PERF_CHARACTER, STAFF_CHECK_JS, type AccountClaim } from '../tools/lib/account-lock.ts';
 import { ALL_ROLES, DAT_FILE_NAMES, REQUIRED_ROLES } from '../packages/renderer/src/dreamweave/files/pins.ts';
 import type { QueueContext } from '../tools/lib/queue-context.ts';
 
@@ -45,13 +45,26 @@ class FakePage {
   closes = 0;
   closeMs = 5;
 
+  /** Expressions nobody scripted: recorded, and the afterEach below fails the test, so a forgotten script cannot pass vacuously (createCharacterIfNeeded swallows evaluate errors). */
+  readonly unscripted: string[] = [];
+  /** The character-create expressions createCharacterIfNeeded sent (they contain onCharacterCreated). */
+  readonly creates: string[] = [];
+  /** Called first in every evaluate with the 1-based count of calls for that expression: throw to inject a failure. */
+  evalHook: (js: string, count: number) => void = () => undefined;
+  private readonly evalCounts = new Map<string, number>();
+
   async evaluate(js: string): Promise<unknown> {
+    const n = (this.evalCounts.get(js) ?? 0) + 1;
+    this.evalCounts.set(js, n);
+    this.evalHook(js, n);
+    if (js.includes('onCharacterCreated')) { this.creates.push(js); return true; }
     if (js === IN_WORLD_JS) return this.inWorld(this.clock);
     if (js === APPEAR_JS) return true;
     if (js === FIRST_RUN_SNAPSHOT_JS) return this.firstRun(this.clock, this.setAt === null ? null : this.clock - this.setAt);
     if (js === LOGIN_SNAPSHOT_JS) return { screen: 'connecting', hasAc: true };
     if (js === STAFF_CHECK_JS) return this.staff;
     if (js.includes('.first-run-continue')) { this.continueClicks++; return true; }
+    this.unscripted.push(js);
     throw new Error(`FakePage: unscripted evaluate ${js.slice(0, 80)}`);
   }
   async waitForTimeout(ms: number): Promise<void> { this.clock += ms; }
@@ -64,9 +77,15 @@ class FakePage {
 }
 
 interface Rig { page: FakePage; deps: EnterFirefoxDeps; exits: number[]; errors: string[]; logs: string[]; claimed: string[]; released: number; connects: Array<Record<string, unknown>> }
+const rigs: Rig[] = [];
+afterEach(() => {
+  const bad = rigs.splice(0).flatMap((r) => r.page.unscripted);
+  expect(bad, 'the test left an expression the FakePage does not script').toEqual([]);
+});
 function rig(env: Record<string, string | undefined> = {}, over: Partial<EnterFirefoxDeps> = {}): Rig {
   const page = new FakePage();
   const r: Rig = { page, deps: {}, exits: [], errors: [], logs: [], claimed: [], released: 0, connects: [] };
+  rigs.push(r);
   const claim: AccountClaim = { path: '/x', account: 'jdoe', target: 't', release: () => { r.released++; } };
   r.deps = {
     env: { AC_ACCOUNT: 'jdoe', ...env },
@@ -342,6 +361,164 @@ describe('connecting to the lab Firefox', () => {
       r.exits.forEach((c) => codes.add(c));
     }
     expect([...codes]).toEqual([78]);
+  });
+});
+
+describe('character creation and the caller onPoll', () => {
+  const NAMED = 'http://localhost:3000/?ace&account=jdoe&password=pw';
+
+  it('createCharacter sends the create expression for that name, once, and the world is only reached because it ran', async () => {
+    const r = rig();
+    r.page.inWorld = () => r.page.creates.length >= 1; // the account has no character until the create went out
+    await enterWorldFirefox({ url: NAMED, createCharacter: 'Tester' }, r.deps);
+    expect(r.page.creates).toHaveLength(1);
+    expect(r.page.creates[0]).toContain('ui.wizard.name = "Tester"');
+  });
+
+  it("role 'perf' on the perf account creates PERF_CHARACTER; on any other account it creates nothing", async () => {
+    const perf = rig({ AC_ACCOUNT: PERF_ACCOUNT });
+    perf.page.inWorld = () => perf.page.creates.length >= 1;
+    await enterWorldFirefox({ url: `http://localhost:3000/?ace&account=${encodeURIComponent(PERF_ACCOUNT)}&password=pw`, role: 'perf' }, perf.deps);
+    expect(perf.page.creates).toHaveLength(1);
+    expect(perf.page.creates[0]).toContain(`ui.wizard.name = ${JSON.stringify(PERF_CHARACTER)}`);
+    const other = rig();
+    await enterWorldFirefox({ url: NAMED, role: 'perf' }, other.deps);
+    expect(other.page.creates).toEqual([]);
+  });
+
+  it('the caller onPoll runs on every poll AND after character creation (Edge would have replaced creation with it)', async () => {
+    const r = rig();
+    r.page.inWorld = (t) => t >= 4000;
+    const order: string[] = [];
+    const base = r.page.evaluate.bind(r.page);
+    r.page.evaluate = async (js: string) => { if (js.includes('onCharacterCreated')) order.push('create'); return base(js); };
+    await enterWorldFirefox({ url: NAMED, createCharacter: 'Tester', pollMs: 2000, onPoll: async () => { order.push('caller'); } }, r.deps);
+    expect(order.filter((o) => o === 'caller')).toHaveLength(3); // polls at t=0, 2000, 4000
+    expect(order.slice(0, 2)).toEqual(['create', 'caller']);
+    expect(r.page.creates.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('closing and the claim', () => {
+  it('a close() that throws still releases the claim, and the ORIGINAL failure is what rejects', async () => {
+    const r = rig();
+    r.page.close = async () => { r.page.events.push('close-threw'); throw new Error('socket gone'); };
+    r.page.inWorld = () => false;
+    await expect(enterWorldFirefox({ url: URL_, timeoutMs: 10_000, reloadEveryMs: 0 }, r.deps)).rejects.toThrow(/never entered world/);
+    expect(r.released).toBe(1);
+  });
+
+  it('a close() that throws on the exit-78 path still releases the claim, and the exit follows the attempted close', async () => {
+    const r = rig();
+    r.page.close = async () => { r.page.events.push('close-threw'); throw new Error('socket gone'); };
+    r.page.staff = false;
+    await expect(enterWorldFirefox({ url: URL_, needsStaff: true }, r.deps)).rejects.toThrow(/exited 78/);
+    expect(r.released).toBe(1);
+    expect(r.page.events.indexOf('close-threw')).toBeLessThan(r.page.events.indexOf('exit-78'));
+  });
+
+  it('settleMs waits after entry (and is not part of `ms`)', async () => {
+    const r = rig();
+    const w = await enterWorldFirefox({ url: URL_, settleMs: 7000 }, r.deps);
+    expect(r.page.clock).toBe(7000);
+    expect(w.ms).toBe(0);
+  });
+
+  it('the world is re-checked once after the last poll: a world that arrives exactly at the deadline is still entered', async () => {
+    const r = rig();
+    r.page.inWorld = (t) => t >= 10_000;
+    const w = await enterWorldFirefox({ url: URL_, timeoutMs: 10_000, pollMs: 2000, reloadEveryMs: 0 }, r.deps);
+    expect(w.page).toBe(r.page);
+    expect(r.page.clock).toBe(10_000);
+  });
+});
+
+describe('a navigation in flight is retried, not fatal', () => {
+  const NAV = 'Execution context was destroyed, most likely because of a navigation';
+  const envFiles = { AC_DW_FILES_DIR: '/home/jdoe/dw-files', AC_DW_FILES_DIR_BROWSER: 'C:\\Users\\jdoe\\dw-files' };
+
+  it('an evaluate that rejects during the appear poll is retried', async () => {
+    const r = rig(envFiles);
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    r.page.evalHook = (js, n) => { if (js === APPEAR_JS && n === 1) throw new Error(NAV); };
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    expect(r.page.setFilesCalls).toHaveLength(1);
+  });
+
+  it('an evaluate that rejects inside the import loop is retried', async () => {
+    const r = rig(envFiles);
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    r.page.evalHook = (js, n) => { if (js === FIRST_RUN_SNAPSHOT_JS && n === 2) throw new Error(NAV); }; // call 1 = the screen check, call 2 = the first loop poll
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    expect(r.logs.some((l) => /first-run screen closed/.test(l))).toBe(true);
+  });
+
+  it('an evaluate that rejects in the world poll is retried', async () => {
+    const r = rig();
+    r.page.evalHook = (js, n) => { if (js === IN_WORLD_JS && n === 1) throw new Error('no such frame'); };
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    expect(r.page.clock).toBeGreaterThan(0); // the first poll failed, the second one succeeded
+  });
+
+  it.each(['Execution context was destroyed', 'frame was detached', 'no such frame', 'Target page, context or browser closed', 'the navigation was discarded'])('an onPoll that rejects with "%s" is retried', async (msg) => {
+    const r = rig();
+    let n = 0;
+    r.page.inWorld = () => n >= 2; // only a SECOND poll can enter: the first one threw
+    await enterWorldFirefox({ url: URL_, onPoll: async () => { if (++n === 1) throw new Error(msg); } }, r.deps);
+    expect(n).toBe(2);
+  });
+
+  it('any other onPoll error ends the wait (closed first), instead of being retried', async () => {
+    const r = rig();
+    r.page.inWorld = () => false;
+    await expect(enterWorldFirefox({ url: URL_, onPoll: async () => { throw new Error('no such template: Wizard'); }, timeoutMs: 30_000 }, r.deps)).rejects.toThrow(/no such template/);
+    expect(r.page.closes).toBe(1);
+    expect(r.released).toBe(1);
+  });
+});
+
+describe('a dead socket ends the run at once (BidiClosedError is never "not yet")', () => {
+  const dead = (): Error => new BidiClosedError('script.evaluate: the socket is closed');
+  const envFiles = { AC_DW_FILES_DIR: '/home/jdoe/dw-files', AC_DW_FILES_DIR_BROWSER: 'C:\\Users\\jdoe\\dw-files' };
+
+  it('in the world poll: rejects with the socket error within a poll, not after the 360 s timeout; closed and claim released', async () => {
+    const r = rig();
+    r.page.inWorld = () => false;
+    r.page.evalHook = (js, n) => { if (js === IN_WORLD_JS && n >= 2) throw dead(); };
+    await expect(enterWorldFirefox({ url: URL_ }, r.deps)).rejects.toBeInstanceOf(BidiClosedError);
+    expect(r.page.clock).toBeLessThanOrEqual(2000);
+    expect(r.page.closes).toBe(1);
+    expect(r.released).toBe(1);
+  });
+
+  it('in the import loop: rejects at once, not after AC_DW_IMPORT_TIMEOUT_MS', async () => {
+    const r = rig(envFiles);
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap();
+    r.page.evalHook = (js, n) => { if (js === FIRST_RUN_SNAPSHOT_JS && n >= 3) throw dead(); };
+    await expect(enterWorldFirefox({ url: URL_ }, r.deps)).rejects.toBeInstanceOf(BidiClosedError);
+    expect(r.page.clock).toBeLessThanOrEqual(5000);
+    expect(r.page.closes).toBe(1);
+    expect(r.released).toBe(1);
+  });
+
+  it('in the appear poll: rejects at once', async () => {
+    const r = rig(envFiles);
+    r.page.evalHook = (js) => { if (js === APPEAR_JS) throw dead(); };
+    await expect(enterWorldFirefox({ url: URL_ }, r.deps)).rejects.toBeInstanceOf(BidiClosedError);
+    expect(r.page.clock).toBe(0);
+    expect(r.page.closes).toBe(1);
+    expect(r.released).toBe(1);
+  });
+});
+
+describe('an unmappable game-files directory', () => {
+  it('under WSL with no wslpath result and no AC_DW_FILES_DIR_BROWSER, throws before any file is set; closed, claim released', async () => {
+    const r = rig({ AC_DW_FILES_DIR: '/home/jdoe/dw-files', WSL_DISTRO_NAME: 'Ubuntu' }, { toWindows: () => null });
+    r.page.firstRun = () => snap();
+    await expect(enterWorldFirefox({ url: URL_ }, r.deps)).rejects.toThrow(/AC_DW_FILES_DIR_BROWSER/);
+    expect(r.page.setFilesCalls).toEqual([]);
+    expect(r.page.closes).toBe(1);
+    expect(r.released).toBe(1);
   });
 });
 
