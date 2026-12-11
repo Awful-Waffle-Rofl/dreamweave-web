@@ -9,7 +9,7 @@
  *   "C:\Program Files\Mozilla Firefox\firefox.exe" --headless --no-remote --new-instance --profile <dir> --remote-debugging-port <port> about:blank
  * with a PERSISTENT named profile folder (`%USERPROFILE%\perf-lab-ff\<profile>`, never %TEMP%) whose user.js this tool rewrites on every start from FIREFOX_PREFS.
  *
- * FIREFOX_PREFS is the ONE definition of the lab's prefs; other tools import it and never copy it. App-update prefs are deliberately NOT in it: app.update.auto and
+ * firefoxPrefs() is the ONE definition of the lab's prefs; other tools import it and never copy it. App-update prefs are deliberately NOT in it: app.update.auto and
  * friends exist as strings in Firefox 162's omni.ja, but their effect was not tested, and app.update.auto is held in the install's update settings, not in profile
  * prefs. The browser version is recorded by every run through session.new's browserVersion, which is what the floor key needs.
  *
@@ -84,6 +84,7 @@ export function parseFirefoxArgs(argv: readonly string[]): FirefoxOptions {
   };
   const profile = vals.get('profile') ?? DEFAULT_FIREFOX_PROFILE;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) throw new Error(`--profile must be letters, digits, . _ - only, got ${JSON.stringify(profile)}`);
+  if (profile.toLowerCase() === 'downloads') throw new Error('--profile downloads is reserved: it is the lab downloads folder');
   return { command: cmd, port: int('port', DEFAULT_FIREFOX_PORT, 1024, 65535), profile, waitS: int('wait-s', DEFAULT_WAIT_S, 1, 600) };
 }
 
@@ -97,7 +98,7 @@ export function firefoxArgs(port: number, profileWin: string): string[] {
   return ['--headless', '--no-remote', '--new-instance', '--profile', profileWin, '--remote-debugging-port', String(port), 'about:blank'];
 }
 
-/** What `start` records so `stop` can prove the process is the one this tool started. */
+/** What `start` records so `stop` can find the process: pid, port and profile folder are what `stop` checks (against the live process and the computed lab path); `commandLine` is informational only. */
 export interface FirefoxRecord { pid: number; port: number; profileWin: string; commandLine: string; startedAt: string }
 
 /** Win32_Process facts about one pid; null when no such process. `parentCommandLine` is null when the parent is gone or unreadable. */
@@ -120,7 +121,8 @@ export type StopDecision = { action: 'gone' } | { action: 'kill' } | { action: '
  * The stop decision for the recorded pid, from facts only (pure). Dead pid: gone. Alive: the command line must name this port and profile, and the parent must NOT
  * (the recorded pid is the lab's main process, not the child that repeats its arguments). The pid reappearing as someone else's process is a mismatch, never a kill.
  */
-export function decideStop(rec: FirefoxRecord, port: number, profile: string, info: ProcInfo | null): StopDecision {
+export function decideStop(rec: FirefoxRecord, port: number, profile: string, info: ProcInfo | null, expectedProfileWin?: string): StopDecision {
+  if (expectedProfileWin !== undefined && rec.profileWin.replace(/\\+$/, '').toLowerCase() !== expectedProfileWin.replace(/\\+$/, '').toLowerCase()) return { action: 'refuse', why: `the launch record's profile ${rec.profileWin} is not the lab path ${expectedProfileWin}` };
   if (rec.port !== port) return { action: 'refuse', why: `the launch record is for port ${rec.port}` };
   if (!rec.profileWin.toLowerCase().endsWith(`\\${profile}`.toLowerCase())) return { action: 'refuse', why: `the launch record's profile ${rec.profileWin} is not ${profile}` };
   if (info === null) return { action: 'gone' };
@@ -148,8 +150,11 @@ export interface FirefoxDeps {
   prepareProfile(profileWin: string, downloadsWin: string, userJs: string): void;
   /** Start-Process -PassThru: the Windows pid. */
   launch(exeWin: string, args: string[]): number;
-  processInfo(pid: number): ProcInfo | null;
-  killWindowsPid(pid: number): void;
+  /** null: no such process. 'unknown': the process table could not be read (timeout, PowerShell failure, unparseable output): never read that as gone. */
+  processInfo(pid: number): ProcInfo | null | 'unknown';
+  /** Verify AND kill in one PowerShell call: re-reads the pid, applies the lab test (port, profile, parent not lab) and only then taskkill /F /PID (no /T). */
+  killVerified(pid: number, port: number, profileWin: string): 'killed' | 'absent' | 'mismatch' | 'unknown';
+  now(): number;
   readRecord(port: number): FirefoxRecord | null;
   writeRecord(rec: FirefoxRecord): void;
   removeRecord(port: number): void;
@@ -161,6 +166,8 @@ export interface FirefoxResult { code: number; pid?: number; profileWin?: string
 
 const STUCK_HINT = (port: number): string => `a detached BiDi session holds the Firefox on port ${port} (session.status ready:false; a dropped socket does not free it): run \`restart\``;
 
+const isAscii = (s: string): boolean => /^[\x20-\x7E]*$/.test(s);
+
 export async function startFirefox(o: FirefoxOptions, d: FirefoxDeps): Promise<FirefoxResult> {
   const answer = await d.status(o.port);
   if (answer) {
@@ -170,23 +177,41 @@ export async function startFirefox(o: FirefoxOptions, d: FirefoxDeps): Promise<F
   if (!d.exeExists(FIREFOX_EXE_WSL)) return { code: EXIT_START_FAILED, message: `Firefox not found at ${FIREFOX_EXE_WSL}` };
   const home = d.userProfile();
   if (!home) return { code: EXIT_START_FAILED, message: 'cannot read the Windows user profile folder (cmd.exe unavailable)' };
+  if (!isAscii(home)) return { code: EXIT_START_FAILED, message: `the Windows user profile folder ${JSON.stringify(home)} is not plain ASCII: the cmd.exe output cannot be trusted as a path` };
   const profileWin = profileWinPath(home, o.profile);
   const downloadsWin = downloadsWinPath(home);
+  // A live record is never overwritten: a Firefox of ours that is still starting (or held) must be stopped, not orphaned by a second launch.
+  const old = d.readRecord(o.port);
+  if (old) {
+    const oi = old.pid > 0 ? d.processInfo(old.pid) : null;
+    if (oi === 'unknown') return { code: EXIT_NO_ANSWER, message: `the launch record names pid ${old.pid} but the process table could not be read: nothing started, record kept` };
+    if (oi !== null && decideStop(old, o.port, o.profile, oi, profileWin).action === 'kill') {
+      return { code: EXIT_BUSY, message: `a lab Firefox (pid ${old.pid}) from an earlier start is still alive on port ${o.port} (starting or held): nothing started. Wait and retry, or \`stop\` / \`restart\`` };
+    }
+    d.removeRecord(o.port); // dead pid, or the pid now belongs to another process: the record is stale
+  }
   d.prepareProfile(profileWin, downloadsWin, renderUserJs(firefoxPrefs(downloadsWin)));
   const args = firefoxArgs(o.port, profileWin);
   const pid = d.launch(FIREFOX_EXE_WIN, args);
-  const info = d.processInfo(pid);
-  d.writeRecord({ pid, port: o.port, profileWin, commandLine: info?.commandLine ?? '', startedAt: new Date().toISOString() });
+  const first = d.processInfo(pid);
+  try {
+    d.writeRecord({ pid, port: o.port, profileWin, commandLine: first !== null && first !== 'unknown' ? first.commandLine : '', startedAt: new Date().toISOString() });
+  } catch (e) {
+    // An unrecorded Firefox could never be stopped by this tool: end the one just launched (verified in the same call) before failing.
+    const k = d.killVerified(pid, o.port, profileWin);
+    return { code: EXIT_START_FAILED, message: `could not write the launch record (${(e as Error).message}); the just-launched pid ${pid} was ${k === 'killed' ? 'ended' : `not ended (${k}): end it by hand`}` };
+  }
   d.log(`perf-firefox: pid ${pid}, waiting up to ${o.waitS} s for BiDi on port ${o.port}`);
-  for (let waited = 0; ; waited += 2) {
+  const end = d.now() + o.waitS * 1000;
+  for (;;) {
     const s = await d.status(o.port);
     if (s) return { code: EXIT_OK, pid, profileWin, stuck: !s.ready, message: `up on ws://127.0.0.1:${o.port}/session (profile ${profileWin}, session.status ready:${s.ready})` };
-    // A second Firefox on a locked profile hands over / exits silently: a dead pid with no answer will never answer.
+    // A second Firefox on a locked profile hands over / exits silently: a dead pid with no answer will never answer. 'unknown' keeps waiting.
     if (d.processInfo(pid) === null) {
-      d.removeRecord(o.port);
+      if (d.readRecord(o.port)?.pid === pid) d.removeRecord(o.port);
       return { code: EXIT_NO_ANSWER, message: `the Firefox (pid ${pid}) exited before port ${o.port} answered (is another Firefox using profile ${profileWin}?)` };
     }
-    if (waited >= o.waitS) break;
+    if (d.now() >= end) break;
     await d.sleep(2000);
   }
   return { code: EXIT_NO_ANSWER, message: `port ${o.port} did not answer BiDi within ${o.waitS} s; the launch record is kept: \`stop --port ${o.port} --profile ${o.profile}\` ends pid ${pid} once verified` };
@@ -194,33 +219,78 @@ export async function startFirefox(o: FirefoxOptions, d: FirefoxDeps): Promise<F
 
 export async function stopFirefox(port: number, profile: string, d: FirefoxDeps): Promise<FirefoxResult> {
   const refuse = (why: string): FirefoxResult => ({ code: EXIT_BUSY, message: `the Firefox on port ${port} is not provably the one perf-firefox started (${why}): nothing was closed or killed` });
+  const unreadable = (what: string): FirefoxResult => ({ code: EXIT_NO_ANSWER, message: `${what}: nothing was closed or killed, the launch record is kept` });
   const rec = d.readRecord(port);
   const answer = await d.status(port);
   if (!rec) return answer ? refuse('no launch record for this port') : { code: EXIT_OK, message: `nothing answers on port ${port} and there is no record: already stopped` };
+  const home = d.userProfile();
+  if (!home || !isAscii(home)) return unreadable('cannot read a plain-ASCII Windows user profile folder to compute the lab profile path');
+  const expected = profileWinPath(home, profile);
   const info = rec.pid > 0 ? d.processInfo(rec.pid) : null;
-  const dec = decideStop(rec, port, profile, info);
+  if (info === 'unknown') return unreadable(`could not read the process table for pid ${rec.pid}`);
+  const dec = decideStop(rec, port, profile, info, expected);
   if (dec.action === 'refuse') return refuse(dec.why);
   if (dec.action === 'gone') {
     if (answer) return refuse(`recorded pid ${rec.pid} is gone but something else answers on the port`);
     d.removeRecord(port);
     return { code: EXIT_OK, message: `recorded pid ${rec.pid} is gone: already stopped` };
   }
+  // "Gone" = absent, or no longer the lab Firefox (a reused pid is not ours to wait on or kill). 'unknown' is not gone.
   const gone = async (secs: number): Promise<boolean> => {
-    for (let i = 0; i < secs; i++) { await d.sleep(1000); if (d.processInfo(rec.pid) === null) return true; }
+    for (let i = 0; i < secs; i++) {
+      await d.sleep(1000);
+      const i2 = d.processInfo(rec.pid);
+      if (i2 === null) return true;
+      if (i2 !== 'unknown' && decideStop(rec, port, profile, i2, expected).action !== 'kill') return true;
+    }
     return false;
   };
   if (answer?.ready) {
     try { await d.closeBrowser(port); } catch (e) { d.log(`perf-firefox: browser.close: ${(e as Error).message}`); }
     if (await gone(8)) { d.removeRecord(port); return { code: EXIT_OK, pid: rec.pid, message: 'stopped (browser.close)' }; }
   } else if (answer) d.log(`perf-firefox: ${STUCK_HINT(port)}; ending the verified pid`);
+  // The verdict above is old (the close wait took seconds): re-read and re-decide immediately before the kill, and let the kill call verify once more in the same PowerShell run.
+  const fresh = d.processInfo(rec.pid);
+  if (fresh === 'unknown') return unreadable(`could not re-read the process table for pid ${rec.pid} before the kill`);
+  if (fresh === null) { d.removeRecord(port); return { code: EXIT_OK, pid: rec.pid, message: 'stopped (process gone before the kill)' }; }
+  const dec2 = decideStop(rec, port, profile, fresh, expected);
+  if (dec2.action === 'refuse') { d.removeRecord(port); return { code: EXIT_BUSY, message: `pid ${rec.pid} is no longer the lab Firefox (${dec2.why}): nothing was killed` }; }
   d.log(`perf-firefox: ending verified pid ${rec.pid}`);
-  d.killWindowsPid(rec.pid);
-  if (await gone(8)) { d.removeRecord(port); return { code: EXIT_OK, pid: rec.pid, message: `stopped (pid ${rec.pid} ended)` }; }
+  const k = d.killVerified(rec.pid, port, rec.profileWin);
+  if (k === 'mismatch') return refuse(`pid ${rec.pid} stopped matching at the moment of the kill`);
+  if (k === 'unknown') return unreadable(`the verified kill of pid ${rec.pid} could not run`);
+  if (k === 'absent' || (await gone(8))) { d.removeRecord(port); return { code: EXIT_OK, pid: rec.pid, message: `stopped (pid ${rec.pid} ended)` }; }
   return { code: EXIT_NO_ANSWER, message: `pid ${rec.pid} is still alive after browser.close and taskkill` };
 }
 
 /** taskkill.exe arguments for the one verified pid: forced, never `/T`. */
 export function taskkillArgs(pid: number): string[] { return ['/PID', String(pid), '/F']; }
+
+/** PowerShell single-quoted literal (the values passed here are ASCII-checked or numeric). */
+export const psq = (v: string | number): string => `'${String(v).replace(/'/g, "''")}'`;
+
+/** The PowerShell that reads one pid: `ABSENT` when there is no such process, else one compact JSON line. Numeric pid only. */
+export function procInfoScript(pid: number): string {
+  if (!Number.isInteger(pid) || pid < 1) throw new Error(`bad pid ${pid}`);
+  return `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); [pscustomobject]@{ commandLine = [string]$p.CommandLine; parentPid = [int]$p.ParentProcessId; parentCommandLine = $(if ($q) { [string]$q.CommandLine } else { $null }) } | ConvertTo-Json -Compress`;
+}
+
+/**
+ * Verify and kill in ONE PowerShell run: re-read the pid, require --remote-debugging-port <port> and --profile <profileWin> on its command line and NOT on its parent's
+ * (the lab child), and only then `taskkill /PID n /F` (never /T). Prints KILLED, ABSENT or MISMATCH. The same test as decideStop, kept short by design.
+ */
+export function verifyKillScript(pid: number, port: number, profileWin: string): string {
+  if (!Number.isInteger(pid) || pid < 1 || !Number.isInteger(port)) throw new Error(`bad pid/port ${pid}/${port}`);
+  return [
+    `$prof = ${psq(profileWin.replace(/\\+$/, ''))}; $port = ${port}`,
+    `$re = '(^|\\s)--remote-debugging-port(=|\\s+)' + $port + '(\\s|$)'; $rp = '(^|\\s)--profile(=|\\s+)"?' + [regex]::Escape($prof) + '\\\\?"?(\\s|$)'`,
+    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }`,
+    `$cl = [string]$p.CommandLine; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); $pcl = if ($q) { [string]$q.CommandLine } else { '' }`,
+    `$ours = ($cl -imatch $re) -and ($cl -imatch $rp); $childOfLab = ($pcl -imatch $re) -and ($pcl -imatch $rp)`,
+    `if (-not $ours -or $childOfLab) { 'MISMATCH'; exit 0 }`,
+    `& taskkill.exe ${taskkillArgs(pid).join(' ')} | Out-Null; 'KILLED'`,
+  ].join('\n');
+}
 
 /** Windows PowerShell -EncodedCommand argument for a script (UTF-16LE base64), so no quoting survives the WSL -> Windows hop. */
 export function encodePs(script: string): string[] { return ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]; }
@@ -282,12 +352,17 @@ export function realFirefoxDeps(recordDir: string = FIREFOX_RECORD_DIR): Firefox
       return pid;
     },
     processInfo(pid) {
-      const r = ps(`$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p) { $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); [pscustomobject]@{ commandLine = [string]$p.CommandLine; parentPid = [int]$p.ParentProcessId; parentCommandLine = $(if ($q) { [string]$q.CommandLine } else { $null }) } | ConvertTo-Json -Compress }`);
+      const r = ps(procInfoScript(pid));
       const t = r.stdout.trim();
-      if (r.status !== 0 || t === '') return null;
-      try { const j = JSON.parse(t); return { commandLine: String(j.commandLine ?? ''), parentPid: Number(j.parentPid), parentCommandLine: j.parentCommandLine === null ? null : String(j.parentCommandLine) }; } catch { return null; }
+      if (r.status !== 0) return 'unknown';
+      if (t === 'ABSENT') return null;
+      try { const j = JSON.parse(t); return { commandLine: String(j.commandLine ?? ''), parentPid: Number(j.parentPid), parentCommandLine: j.parentCommandLine === null ? null : String(j.parentCommandLine) }; } catch { return 'unknown'; }
     },
-    killWindowsPid(pid) { spawnSync('taskkill.exe', taskkillArgs(pid), { timeout: 15_000, cwd: '/mnt/c', stdio: 'ignore' }); },
+    killVerified(pid, port, profileWin) {
+      const t = ps(verifyKillScript(pid, port, profileWin)).stdout.trim().split('\n').pop() ?? '';
+      return t === 'KILLED' ? 'killed' : t === 'ABSENT' ? 'absent' : t === 'MISMATCH' ? 'mismatch' : 'unknown';
+    },
+    now: () => Date.now(),
     readRecord(port) {
       try {
         const r = JSON.parse(readFileSync(recordPath(port), 'utf8')) as Partial<FirefoxRecord>;

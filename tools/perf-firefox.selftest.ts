@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  decideStop, downloadsWinPath, encodePs, firefoxArgs, firefoxPrefs, main, parseFirefoxArgs, profileWinPath, realFirefoxDeps, renderUserJs, startFirefox, stopFirefox, winToWsl,
+  decideStop, downloadsWinPath, encodePs, firefoxArgs, procInfoScript, verifyKillScript, taskkillArgs, firefoxPrefs, main, parseFirefoxArgs, profileWinPath, realFirefoxDeps, renderUserJs, startFirefox, stopFirefox, winToWsl,
   type BidiStatus, type FirefoxDeps, type FirefoxRecord, type ProcInfo,
 } from './perf-firefox.ts';
 
@@ -74,12 +74,21 @@ check('decide: record profile differs from --profile -> refuse', decideStop(rec,
 check('decide: = form of the flags is read too', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: `firefox.exe --profile="${PROFILE}" --remote-debugging-port=9346` }).action === 'kill');
 check('decide: profile name as a prefix of another folder is not a match', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: LAB_CL.replace(PROFILE, PROFILE + '2') }).action === 'refuse');
 
+// --- taskkill never /T, and the PowerShell scripts
+check('taskkill: PID + /F, never /T', taskkillArgs(4242).join(' ') === '/PID 4242 /F');
+const vk = verifyKillScript(4242, 9346, PROFILE);
+check('verify+kill script: one run checks port, profile, parent, then taskkill /PID n /F (no /T)', vk.includes('taskkill.exe /PID 4242 /F') && !/\/T\b/.test(vk) && vk.includes("ProcessId=4242") && vk.includes('$port = 9346') && vk.includes('perf-lab-ff') && vk.indexOf('MISMATCH') < vk.indexOf('taskkill'), vk);
+check('procInfoScript: numeric pid only, ABSENT sentinel', procInfoScript(77).includes("ProcessId=77") && procInfoScript(77).includes("'ABSENT'") && throws(() => procInfoScript(NaN)) && throws(() => verifyKillScript(1, 9346.5, PROFILE)));
+check('verify script escapes an apostrophe in the profile path', verifyKillScript(5, 9346, "C:\\Users\\O'Neil\\perf-lab-ff\\x").includes("O''Neil"));
+check('decide: lab main process with a null parent (parent already exited) -> kill', decideStop(rec0(), 9346, 'dw-perf-ff', { commandLine: LAB_CL, parentPid: 1, parentCommandLine: null }).action === 'kill');
+function rec0(): FirefoxRecord { return { pid: 4242, port: 9346, profileWin: PROFILE, commandLine: LAB_CL, startedAt: '' }; }
+
 // --- flows with a fake machine
-interface World { answers: BidiStatus | null; procs: Map<number, ProcInfo>; record: FirefoxRecord | null; launched: string[][]; killed: number[]; closed: number; closeKills: boolean; launchDies: boolean; userJs: string[]; nextPid: number; log: string[] }
+interface World { clock: number; statusCost: number; unknown: boolean; writeFails: boolean; swapAfterClose: boolean; procCalls: number; answers: BidiStatus | null; procs: Map<number, ProcInfo>; record: FirefoxRecord | null; launched: string[][]; killed: number[]; closed: number; closeKills: boolean; launchDies: boolean; userJs: string[]; nextPid: number; log: string[] }
 function fake(w: World): FirefoxDeps {
   return {
-    status: async () => w.answers,
-    closeBrowser: async () => { w.closed++; if (w.closeKills) { for (const k of [...w.procs.keys()]) w.procs.delete(k); w.answers = null; } },
+    status: async () => { w.clock += w.statusCost; return w.answers; },
+    closeBrowser: async () => { w.closed++; if (w.swapAfterClose) w.procs.set(4242, { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null }); else if (w.closeKills) { for (const k of [...w.procs.keys()]) w.procs.delete(k); w.answers = null; } },
     userProfile: () => HOME,
     exeExists: () => true,
     prepareProfile: (_p, _d, js) => { w.userJs.push(js); },
@@ -89,16 +98,22 @@ function fake(w: World): FirefoxDeps {
       if (!w.launchDies) { w.procs.set(pid, { commandLine: `"firefox.exe" ${args.join(' ')} `, parentPid: 100, parentCommandLine: 'explorer.exe' }); w.answers = { ready: true, message: '' }; }
       return pid;
     },
-    processInfo: (pid) => w.procs.get(pid) ?? null,
-    killWindowsPid: (pid) => { w.killed.push(pid); w.procs.delete(pid); w.answers = null; },
+    processInfo: (pid) => { w.procCalls++; w.clock += 1500; return w.unknown ? 'unknown' : (w.procs.get(pid) ?? null); },
+    killVerified: (pid, port, profileWin) => {
+      const i = w.procs.get(pid) ?? null;
+      if (i === null) return 'absent';
+      if (decideStop({ pid, port, profileWin, commandLine: '', startedAt: '' }, port, 'dw-perf-ff', i).action !== 'kill') return 'mismatch';
+      w.killed.push(pid); w.procs.delete(pid); w.answers = null; return 'killed';
+    },
+    now: () => w.clock,
     readRecord: () => w.record,
-    writeRecord: (r) => { w.record = r; },
+    writeRecord: (r) => { if (w.writeFails) throw new Error('disk full'); w.record = r; },
     removeRecord: () => { w.record = null; },
-    sleep: async () => {},
+    sleep: async (ms) => { w.clock += ms; },
     log: (l) => { w.log.push(l); },
   };
 }
-const world = (over: Partial<World> = {}): World => ({ answers: null, procs: new Map(), record: null, launched: [], killed: [], closed: 0, closeKills: true, launchDies: false, userJs: [], nextPid: 5000, log: [], ...over });
+const world = (over: Partial<World> = {}): World => ({ clock: 0, statusCost: 0, unknown: false, writeFails: false, swapAfterClose: false, procCalls: 0, answers: null, procs: new Map(), record: null, launched: [], killed: [], closed: 0, closeKills: true, launchDies: false, userJs: [], nextPid: 5000, log: [], ...over });
 const O = parseFirefoxArgs(['start', '--wait-s', '4']);
 
 async function flows(): Promise<void> {
@@ -179,9 +194,81 @@ async function flows(): Promise<void> {
   // stop: kill that does not take -> exit 3
   w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]), closeKills: false });
   const stubborn = fake(w);
-  stubborn.killWindowsPid = (pid) => { w.killed.push(pid); };
+  stubborn.killVerified = (pid) => { w.killed.push(pid); return 'killed'; };
   r = await stopFirefox(9346, 'dw-perf-ff', stubborn);
   check('stop: pid survives taskkill -> exit 3', r.code === 3);
+
+    // F1: the process changes between the first check and the kill (pid reused by the owner Firefox during the close wait)
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]), closeKills: false, swapAfterClose: true });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: pid reused during the close wait -> no kill, record dropped as stale', w.killed.length === 0 && r.code !== 3 && w.procs.get(4242)?.commandLine === OWNER_CL, JSON.stringify(r));
+  // F1: command line changes between the decision and the fresh re-read right before the kill
+  w = world({ answers: { ready: false, message: 'x' }, record: rec, procs: new Map([[4242, labProc]]) });
+  const flip = fake(w);
+  let reads = 0;
+  flip.processInfo = () => (++reads <= 1 ? labProc : { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null });
+  r = await stopFirefox(9346, 'dw-perf-ff', flip);
+  check('stop: command line changes before the kill -> exit 10, nothing killed', r.code === 10 && w.killed.length === 0, JSON.stringify(r));
+  // F1: the in-PowerShell verify says mismatch at the instant of the kill
+  w = world({ answers: { ready: false, message: 'x' }, record: rec, procs: new Map([[4242, labProc]]) });
+  const late = fake(w);
+  late.killVerified = () => 'mismatch';
+  r = await stopFirefox(9346, 'dw-perf-ff', late);
+  check('stop: killVerified mismatch -> exit 10, record kept', r.code === 10 && w.record !== null);
+  // F5: record profile differs from the computed lab path
+  w = world({ answers: { ready: true, message: '' }, record: { ...rec, profileWin: 'C:\\Users\\jdoe\\Elsewhere\\dw-perf-ff' }, procs: new Map([[4242, { ...labProc, commandLine: LAB_CL.replace(PROFILE, 'C:\\Users\\jdoe\\Elsewhere\\dw-perf-ff') }]]) });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: record path is not the computed lab path -> exit 10, no kill', r.code === 10 && w.killed.length === 0 && w.closed === 0, JSON.stringify(r));
+  // F3: process table unreadable
+  w = world({ record: rec, unknown: true, answers: { ready: true, message: '' } });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: process table unreadable -> exit 3, record kept, nothing closed or killed', r.code === 3 && w.record !== null && w.closed === 0 && w.killed.length === 0, JSON.stringify(r));
+  w = world({ record: rec, unknown: true });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: unreadable and port quiet is NOT "already stopped"', r.code === 3 && w.record !== null);
+  w = world({ unknown: true, record: rec });
+  r = await startFirefox(O, fake(w));
+  check('start: record exists and the process table is unreadable -> exit 3, nothing launched, record kept', r.code === 3 && w.launched.length === 0 && w.record !== null);
+  w = world({ unknown: true });
+  const unk = fake(w);
+  unk.launch = () => w.nextPid++;
+  const waitU = await startFirefox(O, unk);
+  check('start: unreadable table while waiting never removes the record', waitU.code === 3 && w.record !== null && /did not answer/.test(waitU.message), JSON.stringify(waitU));
+  // F2: a live record is never overwritten
+  w = world();
+  const slow = fake(w);
+  slow.launch = (_e, args) => { const pid = w.nextPid++; w.launched.push(args); w.procs.set(pid, { commandLine: `"firefox.exe" ${args.join(' ')} `, parentPid: 1, parentCommandLine: 'explorer.exe' }); return pid; };
+  r = await startFirefox(O, slow);
+  const first = w.record?.pid;
+  const r2 = await startFirefox(O, slow);
+  check('start: first start times out, second start refuses (exit 10), one launch, record still names the first pid', r.code === 3 && r2.code === 10 && w.launched.length === 1 && w.record?.pid === first && /still alive/.test(r2.message), JSON.stringify([r, r2]));
+  w = world({ record: rec });
+  r = await startFirefox(O, fake(w));
+  check('start: a dead-pid record is replaced', r.code === 0 && w.record?.pid === 5000);
+  w = world({ record: rec, procs: new Map([[4242, { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null }]]) });
+  r = await startFirefox(O, fake(w));
+  check('start: a record whose pid now belongs to another process is stale and replaced', r.code === 0 && w.record?.pid === 5000 && w.killed.length === 0);
+  // F2: early death only removes its own record
+  w = world({ launchDies: true });
+  const racy = fake(w);
+  const origStatus = racy.status;
+  racy.status = async (p) => { w.record = { ...rec, pid: 777 }; return origStatus(p); };
+  r = await startFirefox(O, racy);
+  check('start: early death leaves a record that names another pid alone', r.code === 3 && w.record?.pid === 777);
+  // F4: wall-clock deadline
+  w = world({ statusCost: 4000 });
+  const wd = fake(w);
+  wd.launch = (_e, args) => { const pid = w.nextPid++; w.procs.set(pid, { commandLine: `"firefox.exe" ${args.join(' ')} `, parentPid: 1, parentCommandLine: null }); return pid; };
+  r = await startFirefox(parseFirefoxArgs(['start', '--wait-s', '10']), wd);
+  check('start: --wait-s is wall-clock (slow probes do not stretch it)', r.code === 3 && w.clock >= 10_000 && w.clock <= 10_000 + 2000 + 4000 + 1500 * 2 + 2000, `clock=${w.clock}`);
+  // F5: record write failure kills the just-launched pid
+  w = world({ writeFails: true });
+  r = await startFirefox(O, fake(w));
+  check('start: record write fails -> exit 2 and the launched pid is ended', r.code === 2 && w.killed.join() === '5000' && /ended/.test(r.message), JSON.stringify(r));
+  // F5: reserved and non-ASCII
+  check('--profile downloads is reserved', throws(() => parseFirefoxArgs(['start', '--profile', 'Downloads'])));
+  const nonAscii = fake(world()); nonAscii.userProfile = () => 'C:\\Users\\j\u00f6e';
+  check('start: non-ASCII user profile -> exit 2', (await startFirefox(O, nonAscii)).code === 2);
 
   // main(): restart ends a stuck browser then starts a new one
   w = world({ answers: { ready: false, message: 'Session already started' }, record: rec, procs: new Map([[4242, labProc]]) });
