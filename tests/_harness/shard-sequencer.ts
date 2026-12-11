@@ -11,7 +11,7 @@
  * lands somewhere sensible and never breaks the split. Regenerate with tools/ci-shard-timings.mjs (its header
  * says how). Files that are listed in the timings but no longer exist are ignored.
  */
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaseSequencer } from 'vitest/node';
@@ -62,7 +62,15 @@ export function assignShards(items: { key: string; seconds: number }[], count: n
 export default class ShardTimingSequencer extends BaseSequencer {
   async shard(files: Parameters<BaseSequencer['shard']>[0]): ReturnType<BaseSequencer['shard']> {
     const { root, shard } = this.ctx.config;
-    if (!shard) return [...files];
+    // On CI a missing --shard would silently run the whole suite in every shard job (or none of the split's guarantees):
+    // fail loudly instead of returning the full list.
+    if (!shard) {
+      if (process.env.CI) throw new Error('shard-sequencer: shard() called without a --shard value on CI');
+      return [...files];
+    }
+    for (const spec of files) {
+      if (typeof (spec as { moduleId?: unknown }).moduleId !== 'string') throw new Error('shard-sequencer: a test specification has no string moduleId');
+    }
     const timings = loadTimings();
     const fallback = median(Object.values(timings));
     const keyOf = (spec: { moduleId: string }) => relative(root, spec.moduleId).replace(/\\/g, '/');
@@ -70,6 +78,13 @@ export default class ShardTimingSequencer extends BaseSequencer {
       files.map((spec) => ({ key: keyOf(spec), seconds: timings[keyOf(spec)] ?? fallback })),
       shard.count,
     );
-    return files.filter((spec) => assignment.get(keyOf(spec)) === shard.index - 1);
+    const mine = files.filter((spec) => assignment.get(keyOf(spec)) === shard.index - 1);
+    // tools/ci-report.mjs compares what each shard actually ran with this plan (total files listed, files assigned here).
+    const plan = process.env.ACJS_SHARD_PLAN_FILE;
+    if (plan) {
+      mkdirSync(dirname(plan), { recursive: true });
+      writeFileSync(plan, JSON.stringify({ index: shard.index, count: shard.count, total: files.length, mine: mine.length }));
+    }
+    return mine;
   }
 }

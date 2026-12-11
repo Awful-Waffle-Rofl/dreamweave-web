@@ -7,8 +7,10 @@ name: Perf-lab selftests
 #     one of its inputs (the PATHS list below); otherwise the job ends green after a path check;
 #   - nightly against main (schedule) and on demand (workflow_dispatch), with no path check, so a drift in an
 #     input the path list does not name (a transitive import) is caught within a day.
-# Keep PATHS in step with what the selftests import: tools/** (they and tools/lib/**), the renderer files named
-# below, tests/_harness/perfRecorderRig.ts, and the dependency/tooling files that change how tsx/vitest run.
+# PATHS covers tools/, packages/ and services/ wholesale (the selftests' esbuild closure reaches packages/shared,
+# renderer dreamweave/gfx|perf|files, scene and era files), tests/_harness/perfRecorderRig.ts and the dependency and
+# tooling files that change how tsx/vitest run. tests/verify-perf-selftests-gate.ts bundles the selftests and fails
+# when an input is not matched, so PATHS cannot drift behind an import. On push the base is origin/ci-green.
 on:
   workflow_call:
     inputs:
@@ -22,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   perf-selftests:
@@ -49,14 +52,20 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
           EVENT: ${{ github.event_name }}
         run: |
-          PATHS='^(tools/|tests/verify-perf-lab-selftests\.ts$|tests/_harness/perfRecorderRig\.ts$|packages/renderer/src/telemetry/|packages/renderer/src/dreamweave/autoplay/apSpans\.ts$|package\.json$|package-lock\.json$|tsconfig\.json$|vitest\.config\.ts$|\.github/workflows/perf-selftests\.yml$|\.github/actions/setup-deps/)'
+          PATHS='^(tools/|packages/|services/|tests/verify-perf-lab-selftests\.ts$|tests/_harness/perfRecorderRig\.ts$|package\.json$|package-lock\.json$|tsconfig\.json$|vitest\.config\.ts$|\.github/workflows/perf-selftests\.yml$|\.github/actions/setup-deps/)'
           if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "Scheduled or manual run: running the selftests."; exit 0
+          fi
+          if [ "$EVENT" = "push" ]; then
+            # Not github.event.before: cancel-in-progress can cancel run A, and run B's before..after then omits A's files.
+            # origin/ci-green is the last commit whose whole CI passed (build-and-test moves it), so diffing against it
+            # covers everything not yet proven green. Unresolvable means fail closed (run).
+            BASE_SHA="$(git ls-remote origin refs/heads/ci-green | cut -f1)"
           fi
           if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "No usable base commit: running the selftests."; exit 0
           fi
-          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
           HITS="$(printf '%s\n' "$CHANGED" | grep -E "$PATHS" || true)"
           if [ -n "$HITS" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "Selftest inputs changed, running:"; echo "$HITS" | head -20
@@ -72,4 +81,21 @@ jobs:
         name: Run perf-lab selftests
         env:
           CI: 'true'
+          # ci.yml sets this to 1 for the shards; here the file must run.
+          ACJS_SKIP_PERF_SELFTESTS: ''
         run: npx vitest run tests/verify-perf-lab-selftests.ts
+
+      # A nightly failure has no PR to show red on: open (or add to) one tracking issue.
+      - if: failure() && github.event_name == 'schedule'
+        name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE='Nightly perf-lab selftests failing'
+          N="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$N" ]; then
+            gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "The nightly perf-lab selftests run on main failed: $RUN_URL"
+          fi

@@ -40,7 +40,30 @@ export function fileRows(report, shard, root) {
   });
 }
 
-export function analyse({ reports, jobs, shards, budget, top = 15, root }) {
+/**
+ * Dropped-file check. Each shard's sequencer writes shard-<i>.plan.json ({ total: files listed before the split,
+ * mine: files assigned to this shard }); compare that with what the shard's JSON report says it ran. A file lost
+ * inside a shard, a shard that disagrees about the file list, or an assignment that is not a partition all show up here.
+ */
+export function planProblems(reports, plans, shards) {
+  const out = [];
+  const totals = new Set();
+  let assigned = 0;
+  for (let i = 1; i <= shards; i++) {
+    if (!reports[i]) continue; // reported separately as a missing shard
+    const plan = plans?.[i];
+    if (!plan) { out.push(`shard ${i} has no plan file`); continue; }
+    totals.add(plan.total);
+    assigned += plan.mine;
+    const ran = reports[i].testResults.length;
+    if (ran !== plan.mine) out.push(`shard ${i} was assigned ${plan.mine} files but its report lists ${ran}`);
+  }
+  if (totals.size > 1) out.push(`shards disagree on the file list size (${[...totals].join(' vs ')})`);
+  if (!out.length && totals.size === 1 && Object.keys(reports).length === shards && assigned !== [...totals][0]) out.push(`shards were assigned ${assigned} files in total, the list has ${[...totals][0]}`);
+  return out;
+}
+
+export function analyse({ reports, plans, jobs, shards, budget, top = 15, root }) {
   const present = Object.keys(reports).map(Number).sort((a, b) => a - b);
   const expected = Array.from({ length: shards }, (_, i) => i + 1);
   const missing = expected.filter((i) => !present.includes(i));
@@ -83,7 +106,7 @@ export function analyse({ reports, jobs, shards, budget, top = 15, root }) {
   const totalTests = Object.values(reports).reduce((n, r) => n + (r.numTotalTests ?? 0), 0);
 
   const slowest = shardRows.filter((r) => r.testStep != null).sort((a, b) => b.testStep - a.testStep)[0];
-  return { shardRows, typecheck, critical, over: critical != null && critical > budget, slowest, topFiles: all.slice(0, top), fileCount: all.length, skippedFiles, skippedTests, totalTests, duplicates, missing, extra, jobMissing, jobExtra, budget };
+  return { shardRows, typecheck, critical, over: critical != null && critical > budget, slowest, topFiles: all.slice(0, top), fileCount: all.length, skippedFiles, skippedTests, totalTests, duplicates, planProblems: planProblems(reports, plans, shards), missing, extra, jobMissing, jobExtra, budget };
 }
 
 export function render(a) {
@@ -146,9 +169,14 @@ async function main() {
     const f = join(dir, `shard-${i}.json`);
     if (existsSync(f)) reports[i] = JSON.parse(readFileSync(f, 'utf8'));
   }
+  const plans = {};
+  for (let i = 1; i <= shards; i++) {
+    const f = join(dir, `shard-${i}.plan.json`);
+    if (existsSync(f)) plans[i] = JSON.parse(readFileSync(f, 'utf8'));
+  }
   let jobs = [];
   try { jobs = await loadJobs(); } catch (e) { console.log(`::warning::could not read job timings: ${e.message}`); }
-  const a = analyse({ reports, jobs, shards, budget, top: Number(arg('top', 15)), root: process.env.GITHUB_WORKSPACE });
+  const a = analyse({ reports, plans, jobs, shards, budget, top: Number(arg('top', 15)), root: process.env.GITHUB_WORKSPACE });
   const md = render(a);
   console.log(md);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
@@ -168,6 +196,7 @@ async function main() {
   if (a.missing.length) bad.push(`no report for shard(s) ${a.missing.join(',')}`);
   if (a.extra.length) bad.push(`unexpected report shard(s) ${a.extra.join(',')}`);
   if (a.duplicates.length) bad.push(`file(s) ran in more than one shard: ${a.duplicates.slice(0, 5).join(', ')} (the duration split is not a partition)`);
+  for (const p of a.planProblems) bad.push(p);
   if (jobs.length && a.jobMissing.length) bad.push(`matrix has no job for shard(s) ${a.jobMissing.join(',')} (SHARD_TOTAL and the matrix list disagree)`);
   if (jobs.length && a.jobExtra.length) bad.push(`matrix has job(s) for shard(s) ${a.jobExtra.join(',')} beyond SHARD_TOTAL`);
   if (bad.length) {

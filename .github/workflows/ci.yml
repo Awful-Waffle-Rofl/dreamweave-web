@@ -180,6 +180,8 @@ jobs:
       - name: Run tests
         env:
           ACJS_SKIP_PERF_SELFTESTS: '1'
+          # Each shard's sequencer writes its plan here; tools/ci-report.mjs checks it against what the shard ran.
+          ACJS_SHARD_PLAN_FILE: vitest-report/shard-${{ matrix.shard }}.plan.json
         run: |
           set -o pipefail
           mkdir -p vitest-report
@@ -201,9 +203,10 @@ jobs:
   perf-selftests:
     uses: ./.github/workflows/perf-selftests.yml
     with:
-      base_sha: ${{ github.event.pull_request.base.sha || github.event.before }}
+      base_sha: ${{ github.event.pull_request.base.sha }}
     permissions:
       contents: read
+      issues: write
 
   # Per-shard times, the critical path against the budget, the slowest files, skip visibility.
   # Never fails on time; fails only if the shard set is wrong (see tools/ci-report.mjs).
