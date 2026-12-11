@@ -1258,7 +1258,7 @@ describe('perf-ablate CLI', () => {
   function opts(over: Partial<AblateOptions> = {}): AblateOptions {
     const dir = mkdtempSync(join(tmpdir(), 'perf-ablate-test-'));
     tmp.push(dir);
-    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 500, settleMs: 100, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, refusalDrop: false, attended: false, ...over };
+    return { scenario: 'fake-view', ablate: ['objects.anim', 'buildings.hidden'], slices: CYCLES, sliceMs: 150, settleMs: 50, seed: 11, label: 'unit', runsDir: dir, json: false, settlePopulation: false, refusalDrop: false, attended: false, ...over };
   }
 
   it('a preflight skip returns 10 and opens no session', async () => {
