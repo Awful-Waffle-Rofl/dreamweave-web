@@ -109,3 +109,19 @@ npx tsx tools/perf-edge.ts stop --port 9345
 ```
 
 The lab's own rules apply unchanged (own worktree, a time budget, never `flock` around a perf tool, floors first). Floors are per machine: build them on the alt PC before comparing a candidate there, and never compare an alt-PC number with a main-PC one. What this section could not verify: the alt PC itself was not contacted when it was written, so the probe path, the `netstat.exe` and `nvidia-smi.exe` readings under the standard user, the Edge wait times and `Browser.close` there are taken from the spike's report until the first live run.
+
+## 7. The reality ladder (`tools/perf-ladder.ts`)
+
+The lab is a headless Edge with an emulated 1568x775 canvas, DPR 1 and no UI panels. A player's browser is a window at some size and device pixel ratio with panels open. On a fast GPU the lab can read 60 fps where the player sees 35, so the ladder moves ONE lab condition at a time toward the player and reports, at each rung, effective fps, slow-frame %, CPU work ms and GPU ms.
+
+```
+npx tsx tools/perf-ladder.ts --scenario <name> --target <W>x<H>@<dpr> [--panels F12,F8] [--arms headless,headed,headed-dsf] [--per-arm 3] [--slices 4] --runs-dir <d> --label <l>
+```
+
+`--target` is required (the real window is not known; nothing is assumed). Rungs are cumulative inside one browser launch and share its base slices: canvas, then canvas + DPR, then canvas + DPR + panels. A step's cost is the difference between neighbouring rungs. Each rung is a `perf-ablate` row with node-side hooks (`Ablation.node`) and an `equals` control: the drawing buffer must reach the target size times the pixel ratio the rung sets (and the panels window must be up for the panels rung) or the rung is refused, and a revert that leaves the window or pixel ratio changed refuses it too.
+
+Launch arms need a browser restart each, requested through the sim manager's browser-control directory (`tools/lib/browser-ctl.ts`; `SIM_BROWSER_CTL`, `SIM_BROWSER_CAPS`): A headless at DPR 1, B headed at DPR 1, C headed at the target's device scale factor, in the balanced order A B C C B A A B C. Each launch is one session (its base slices' median); arms are compared across launches, in ms as well as fps because fps does not compare across refresh rates. Three launches per arm is the minimum for a confidence interval; `--per-arm 2` gives medians and spreads only and the report says so. The slow-frame threshold is 1.5 x the refresh interval read on a blank page before the world loads. A headed arm whose window is not visible is refused (`hidden window`).
+
+Without `SIM_BROWSER_CTL` (an older manager, a hand run) only the browser the job was given exists: the arm it is runs once, and every other arm or repeat launch is refused with `no browser control (SIM_BROWSER_CTL unset)`. Nothing is skipped or downgraded: every refusal is in `ladder.json` and `ladder.md` with its reason, and the exit code is 3 when there is any. Output: `<runs-dir>/<label>/ladder.json`, `ladder.md`, and per launch `launch-<n>-<arm>/` (`records.json`, `ablate.json`).
+
+Not verified live when this was written: the panels window selector (`[data-panels-window-frame]`, the same element `tools/probe-settings-persistence.ts` reads) as the "panels are open" control, and the headed arms (they need a manager with browser control).

@@ -83,6 +83,8 @@ export interface SliceRecord {
   meters?: Record<string, Record<string, unknown> | null>;
   /** What RunOptions.sliceProbe answered at the end of the slice (perf-ablate's combat engagement read). Absent without a probe. */
   probe?: unknown;
+  /** What the row's node-side hooks answered (Ablation.node): `apply`, `settled` (evidence read after the settle) and `revert`. Absent for a row without hooks. */
+  nodeInfo?: { apply?: unknown; settled?: unknown; revert?: unknown };
   /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
   restore: RestoreCheck;
   /** Every scene node that differs between before-apply and after-revert (tolerant of nodes that came or went). INFORMATIONAL: never refuses. */
@@ -122,12 +124,23 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let before: SceneFingerprint | null = null;
   let applyInfo: unknown;
   let appliedAgain: unknown;
-  if (abl) {
-    before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
-    applyInfo = await page.evaluate(abl.apply);
+  const nodeInfo: NonNullable<SliceRecord['nodeInfo']> = {};
+  const hooks = abl?.node;
+  try {
+    if (abl) {
+      before = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
+      // The node hooks go first (a window or emulation change), then the page task; the run's settle wait (or the row's longer one) lets both land before anything is measured.
+      if (hooks) nodeInfo.apply = await hooks.apply(page);
+      applyInfo = await page.evaluate(abl.apply);
+    }
+    await page.waitForTimeout(Math.max(opts.settleMs, abl?.settleMs ?? 0));
+    if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
+    if (hooks?.settled) nodeInfo.settled = await hooks.settled(page);
+  } catch (e) {
+    // The node hooks already changed the browser outside the page: put them back before the throw leaves this slice (runStep reverts the page side).
+    if (hooks) { try { await hooks.revert(page); } catch { /* the page or the browser may be gone */ } }
+    throw e;
   }
-  await page.waitForTimeout(opts.settleMs);
-  if (abl) appliedAgain = await page.evaluate(abl.apply); // spawns during the settle; the second answer lists every touched root
   const meters = metersFor(ablations, opts.meters);
   const installed: PageMeter[] = [];
   let meterReads: Record<string, Record<string, unknown> | null> | undefined;
@@ -154,11 +167,15 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   let sceneDiff: string[] = [];
   if (abl && before) {
     revertInfo = await page.evaluate(abl.revert);
+    if (hooks) nodeInfo.revert = await hooks.revert(page);
     const after = (await page.evaluate(fingerprintTask())) as SceneFingerprint;
     restore = restoreCheck(before, after, (appliedAgain as { touched?: string[] } | undefined)?.touched ? appliedAgain : applyInfo, revertInfo);
+    // A node hook that checked its own revert (the window and pixel ratio are back where they were) reports what is still different as `mismatched`: the row is refused like any unrestored scene.
+    const nodeMismatch = (nodeInfo.revert as { mismatched?: unknown } | null | undefined)?.mismatched;
+    if (Array.isArray(nodeMismatch) && nodeMismatch.length) restore = { touched: restore.touched, mismatched: [...restore.mismatched, ...nodeMismatch.map(String)] };
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
-  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(hooks ? { nodeInfo } : {}), ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
 }
 
 /** One slice of a run: look up the row, run it, log it; a throw reverts the active ablation first and carries the slices so far. */
@@ -174,7 +191,10 @@ async function runStep(
     log(`slice ${step.index + 1}/${total} ${step.kind === 'base' ? 'base' : step.ablation} frames ${r.frames.length}`);
   } catch (e) {
     // Whatever threw, the active ablation must not be left in force on the page.
-    if (abl) { try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ } }
+    if (abl) {
+      try { await page.evaluate(abl.revert); } catch { /* the page may be gone; nothing more to do */ }
+      if (abl.node) { try { await abl.node.revert(page); } catch { /* the browser may be gone; nothing more to do */ } }
+    }
     throw new ScheduleError(`slice ${step.index} (${step.kind === 'base' ? 'base' : step.ablation}) failed: ${(e as Error).message}`, out, step.index, e);
   }
 }
@@ -441,6 +461,8 @@ export interface AnalyzeOptions {
   /** The configured cycle count: the slices per arm of a row that ran the whole schedule. */
   cycles: number;
   seed: number;
+  /** The refresh interval (ms) the slow-frame threshold is derived from, when the caller measured it (the reality ladder reads it on a blank page, before the world loads). Absent = derived from the session's own rAF intervals (FRAME_RATE_REFRESH_PCT). */
+  refreshMs?: number;
   /**
    * Rows dropped early (RowDrop.cycles = the complete cycles they were measured for). Such a row is analysed on the first `cycles` cycles only: its base arm, its noise floor (arms of that many slices)
    * and its control all come from those cycles, which is exactly what the stop decision saw. A row not listed here must have `cycles` ablation slices or it is refused.
@@ -523,7 +545,7 @@ function frSeries(recs: readonly SliceRecord[], slowMs: number, key: FrameRateKe
 
 function frameRateOf(records: readonly SliceRecord[], rows: Record<string, AblationRow>, ablations: readonly Ablation[], opts: AnalyzeOptions): BaseFrameRate {
   const allBase = records.filter((r) => r.step.kind === 'base');
-  const refreshMs = refreshIntervalMs(records);
+  const refreshMs = opts.refreshMs ?? refreshIntervalMs(records);
   const none: BaseFrameRate = { refreshMs: null, slowThresholdMs: null, frames: 0, fps: null, slowPct: null, floors: { fps: null, slowPct: null } };
   if (refreshMs === null) return none;
   const slowMs = refreshMs * SLOW_FRAME_FACTOR;
@@ -601,6 +623,7 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     const first = mine[0];
     const context: Record<string, unknown> = {
       apply: first?.applyInfo ?? null,
+      ...(first?.nodeInfo ? { node: first.nodeInfo } : {}),
       recorderContext: first?.context ?? {},
       drawCalls: { base: ctxMedian(baseFrames, 'drawCalls'), ablated: ctxMedian(ablFrames, 'drawCalls') },
       triangles: { base: ctxMedian(baseFrames, 'triangles'), ablated: ctxMedian(ablFrames, 'triangles') },

@@ -83,6 +83,12 @@ export interface AblateOptions {
   gpuFlushAfterShadow?: boolean;
   /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
   stepSession?: StepSessionMarker;
+  /** A tool that builds its own rows (the reality ladder, tools/perf-ladder.ts) hands them here instead of catalog names; `ablate` then only names them (it is what the summary and the slice count print). */
+  rows?: readonly Ablation[];
+  /** The refresh interval (ms) the slow-frame threshold derives from, measured by the caller; absent = derived from the session's own rAF intervals. */
+  refreshMs?: number;
+  /** A node-side read at the end of every slice of a non-combat run (the ladder reads document.visibilityState); its answers ride in records.json under `probe`. */
+  sliceProbe?: (page: PerfPage) => Promise<unknown>;
 }
 
 export const EXIT_USAGE = 64;
@@ -322,7 +328,7 @@ export async function ablateOnSession(
   opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession,
   prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>,
 ): Promise<RunOutcome> {
-  const ablations: Ablation[] = opts.ablate.map(ablationByName);
+  const ablations: Ablation[] = opts.rows ? [...opts.rows] : opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
   const refuseSoftware = (r: RendererRecord): boolean => {
     if (!r.software) return false;
@@ -379,7 +385,7 @@ export async function ablateOnSession(
   const combatOpts = combatRun ? {
     meters: [CHAT_METER],
     sliceProbe: async (pg: PerfPage): Promise<unknown> => probeCombat(deps.crowdSnapshot ? await deps.crowdSnapshot(pg, scenario) : null, { wx: scenarioOrigin(scenario).wx, wz: scenarioOrigin(scenario).wz }),
-  } : {};
+  } : (opts.sliceProbe ? { sliceProbe: opts.sliceProbe } : {});
   const plannedSlices = opts.slices * (2 * opts.ablate.length + 1);
   deps.log(`[perf-ablate] up to ${plannedSlices} slices of ${opts.sliceMs} ms (about ${Math.round((plannedSlices * (opts.sliceMs + opts.settleMs)) / 1000)} s${opts.refusalDrop ? ', fewer when refused rows are dropped' : ', refusal drop off'}), ablations ${opts.ablate.join(', ')}`);
   let records;
@@ -404,7 +410,7 @@ export async function ablateOnSession(
   const crowd = crowdStart ? judgeStationarity(crowdStart, crowdEnd ?? { members: [], posHash: 'none' }) : null;
   const expectedCrowd = scenario.population?.expect ? Object.values(scenario.population.expect.byWcid).reduce((a, b) => a + b, 0) : undefined;
   const combat = combatRun ? judgeCombat(records, crowd, COMBAT_ENGAGE_M, expectedCrowd) : null;
-  const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed, stops });
+  const analysis = analyze(records, ablations, { cycles: opts.slices, seed: opts.seed, stops, ...(opts.refreshMs !== undefined ? { refreshMs: opts.refreshMs } : {}) });
   const rows: AblateResult['ablations'] = {};
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
@@ -599,7 +605,7 @@ export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = 
 
 export async function main(argv: string[], deps?: PerfAblateDeps): Promise<number> {
   if (argv.includes('--list')) {
-    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : `drop by ${a.control.expect.frac * 100}%`}`);
+    for (const a of ABLATIONS) console.log(`${a.name.padEnd(18)} ${a.describe}\n${' '.repeat(18)} control: ${a.control.quantity}, must ${a.control.expect.kind === 'zero' ? 'reach 0' : a.control.expect.kind === 'equals' ? `equal ${a.control.expect.value} (tol ${a.control.expect.tol})` : `drop by ${a.control.expect.frac * 100}%`}`);
     return 0;
   }
   const log = (s: string): void => { console.error(s); };
