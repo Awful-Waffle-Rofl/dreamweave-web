@@ -202,6 +202,7 @@ import {
   offscreenObjectsOn, offscreenObjectsOverride, setOffscreenObjectsOverride,
 } from './dreamweave/perf/offscreenObjects.js';
 import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, dungeonCellFloodOn, dungeonCellFloodOverride, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from './dreamweave/perf/dungeonCellFlood.js';
+import { UnreachedEmitters, setUnreachedEmittersOverride, unreachedEmittersOn, unreachedEmittersOverride } from './dreamweave/perf/unreachedEmitters.js';
 import { UnreachedFlood, createDungeonCameraCell, envCellOf, setUnreachedObjectsOverride, unreachedObjectsOn, unreachedObjectsOverride } from './dreamweave/perf/unreachedCells.js';
 import { offscreenHoldsLight } from './dreamweave/perf/offscreenLightKeep.js';
 import { createOffscreenWiring } from './dreamweave/perf/offscreenWiring.js';
@@ -3565,7 +3566,7 @@ async function main() {
     visibleCells: (cell) => envCellRenderer.loadEnvCell(cell)?.visibleCells ?? null,
     cellData: (id) => envCellRenderer.getCellCollisionData(id),
     // One flood serves two consumers (the suppressed server objects and the dungeon cell groups): it runs when either switch is on.
-    enabled: () => unreachedObjectsOn() || dungeonCellFloodOn(),
+    enabled: () => unreachedObjectsOn() || dungeonCellFloodOn() || unreachedEmittersOn(),
   });
   /** The flood answer is taken once per frame: both consumers call it and the retry / hold counters count frames. `tick()` once per frame, just before the draw-time decisions. */
   const floodFrame = new OncePerFrame<ReadonlySet<number> | null>();
@@ -3592,8 +3593,26 @@ async function main() {
     nearCasterRecord,
     nearCasterHook,
   });
+  /**
+   * Whether the cell renderers draw an env cell this frame, as a server object in it sees it (updateInteriorVisibility): the dungeon stream's PVS (a cell the PVS hid that last frame's camera
+   * flood reached draws too, one frame late) or the surface building-cell rule; undefined when no renderer holds the cell. One answer for the objects and their emitters.
+   */
+  const dungeonCellDrawnForObjects = (cellId: number): boolean | undefined => cellDrawnWithFlood(dungeonRenderer.isCellDrawn(cellId), dungeonCellFlood.lastReached(cellId));
+  const objectCellDrawnNow = (cellId: number): boolean | undefined =>
+    objectCellDrawn(cellId, playerInDungeon && activeDungeonGroup ? dungeonCellDrawnForObjects : null, surfaceCellRegistry);
+  // DreamWeave perf (perf/cull-unreached-emitters, dreamweave/perf/unreachedEmitters.ts, `?unreachedemitters=0` off): an emitter draws only with its parent's cell (retail PView::DrawCells draws the
+  // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
+  const unreachedEmitters = new UnreachedEmitters({
+    emitters: () => spellEffects,
+    floodCells: (cam) => floodOncePerFrame(cam),
+    cellDrawn: objectCellDrawnNow,
+    playerCell: () => playerCellForFlood(playerInDungeon, dungeonLandblockId),
+    setVisibleQuiet,
+  });
   /** The world draw, made once (offscreenObjects.draw runs it between the hide and the show). */
   const renderWorld = (): void => { sceneManager.render(); };
+  /** The world draw with the emitters of undrawn cells hidden for it (inside offscreenObjects.draw's hide). */
+  const renderWorldGated = (): void => { unreachedEmitters.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld); };
   /** Bumped when the player's parts are rebuilt in place (same playerModel instance): the combat overlay re-measures the body height. */
   let playerModelRebuilds = 0;
   /** CORE.17.q.b — the light set the player model was last switched to (true = in a cell). */
@@ -18568,6 +18587,16 @@ async function main() {
         return { on: unreachedObjectsOn(), override: unreachedObjectsOverride(), floods: unreachedFlood.floods, graphBuilds: unreachedFlood.graphBuilds, buildMs: unreachedFlood.buildMs, maxBuildMs: unreachedFlood.maxBuildMs, pvsCells: unreachedFlood.lastPvsCells, portalVerts: unreachedFlood.portalVerts };
       },
       /**
+       * DreamWeave perf - A/B: a particle emitter whose parent object stands in an env cell the frame does not draw (PVS) or the camera's portal flood does not reach is left out of
+       * the world draw (dreamweave/perf/unreachedEmitters.ts; `?unreachedemitters=0` is the page switch). true / false force it, null hands it back to the page switch, no argument
+       * reports only. `hiddenLast` / `examinedLast` are the last gated frame's emitter nodes hidden and examined; `hidden` runs since the page loaded.
+       */
+      setUnreachedEmitters: (on?: boolean | null) => {
+        if (on !== undefined) setUnreachedEmittersOverride(on === null ? null : !!on);
+        const st = unreachedEmitters.stats;
+        return { on: unreachedEmittersOn(), override: unreachedEmittersOverride(), frames: st.frames, hidden: st.hidden, hiddenLast: st.hiddenLast, examinedLast: st.examinedLast, emitters: spellEffects.activeCount };
+      },
+      /**
        * DreamWeave perf - A/B: in a dungeon, the cell groups the camera's portal flood does not reach are hidden for the draw (dreamweave/perf/dungeonCellFlood.ts;
        * `?dungeoncellflood=0` is the page switch). true / false force it, null hands it back to the page switch, no argument reports only. `hiddenLast` /
        * `shownLast` are the cells the last applied frame hid (PVS-visible, unreached) and showed (PVS-hidden, reached); the totals run since the page loaded.
@@ -23770,14 +23799,8 @@ async function main() {
       // DECOMP.interior-objects-culled — an env-cell object draws with its
       // cell (PView::DrawCells), so it follows the cell passes just run.
       if (serverObjectManager) {
-        const dungeonDrawn = playerInDungeon && activeDungeonGroup
-          ? (cellId: number) => {
-            // A cell the PVS hid but last frame's camera flood showed (the camera in a neighbouring cell) draws with its objects, one frame late.
-            const drawn = dungeonRenderer.isCellDrawn(cellId);
-            return cellDrawnWithFlood(drawn, dungeonCellFlood.lastReached(cellId));
-          } : null;
-        serverObjectManager.updateInteriorVisibility(
-          (cellId) => objectCellDrawn(cellId, dungeonDrawn, surfaceCellRegistry));
+        // A cell the PVS hid but last frame's camera flood showed (the camera in a neighbouring cell) draws with its objects, one frame late (dungeonCellDrawnForObjects).
+        serverObjectManager.updateInteriorVisibility(objectCellDrawnNow);
       }
 
       framePhases.mark(PHASE.stream);
@@ -24007,7 +24030,7 @@ async function main() {
       const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
       const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       // DreamWeave perf (offscreenObjects): the suppressed roots are hidden for this draw only.
-      offscreenObjects.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorld);
+      offscreenObjects.draw(sceneManager.camera, sceneManager.indoorView != null, renderWorldGated);
       if (isDreamWeave()) doorwayRectCull.afterRender();
       if (mem && firstDrawUploads) {
         firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },

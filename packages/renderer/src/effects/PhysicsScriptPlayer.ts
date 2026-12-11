@@ -186,6 +186,15 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       }
       return false;
     },
+    // The cell the owner object's emitters are judged by: ServerObjectManager.updateInteriorVisibility stamps `emitterCellId` on the object's root every frame
+    // (its cell, or 0 for a projectile, whose cell is stale in flight).
+    ownerCell() {
+      for (let n: THREE.Object3D | null = node; n; n = n.parent) {
+        const v = n.userData.emitterCellId;
+        if (typeof v === 'number') return v >>> 0;
+      }
+      return 0;
+    },
     // The particle object shares its parent's cell: an outdoor (land-cell)
     // owner is tagged DegradeLod.LAND_CELL_KEY by the object streamers.
     inLandCell() {

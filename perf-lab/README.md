@@ -60,7 +60,7 @@ timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts sc
 timeout -k 30 2520 sim run --class exclusive $(npx tsx tools/perf-scenario.ts scene drift-hub-wall) --source commit:$SHA --repo dreamweave-web \
   --budget 25m --max-wait 15m --label shots-hub --pull runs-out -- \
   npx tsx tools/perf-with-restore.ts --budget-s 1500 --crowd drift-hub-wall -- \
-  npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true)" --off "window.acDebug.setUnreachedObjects(false)" --out runs-out --label shots-hub
+  npx tsx tools/probe-indoor-shots.ts --scenario drift-hub-wall --on "window.acDebug.setUnreachedObjects(true), window.acDebug.setUnreachedEmitters(true)" --off "window.acDebug.setUnreachedObjects(false), window.acDebug.setUnreachedEmitters(false)" --out runs-out --label shots-hub
 
 # Restore alone (normally unnecessary: perf-with-restore did it). The ledger of a crowd lives on the machine that spawned it,
 # so this only helps when the queue happens to give you the same machine; a spawned object expires after its 3600 s lifespan anyway.
@@ -89,7 +89,7 @@ A step is a tool, a scenario and the tool's own arguments:
 ```
 [
   { "tool": "ablate",       "scenario": "drift-hub-wall", "args": ["--ablate", "objects.anim", "--slices", "8"], "estS": 300 },
-  { "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true)", "--off", "window.acDebug.setUnreachedObjects(false)"] },
+  { "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true), window.acDebug.setUnreachedEmitters(true)", "--off", "window.acDebug.setUnreachedObjects(false), window.acDebug.setUnreachedEmitters(false)"] },
   { "tool": "pixel-twin",   "scenario": "drift-hub-wall", "args": ["--frames", "24", "--time-of-day", "0.5"], "id": "twin-noon" }
 ]
 ```

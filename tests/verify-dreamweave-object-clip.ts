@@ -127,6 +127,8 @@ describe('object clip: per-draw stencil on shared materials, following the live 
     const som = Object.create(ServerObjectManager.prototype) as ServerObjectManager;
     const entry = { guid: 7, mesh: o.mesh, objCellId: (LB << 16 | 0x0031) >>> 0, physicsState: 0, physics: { inCell: true, cell: (LB << 16 | 0x100) >>> 0 } };
     (som as unknown as { objects: Map<number, unknown> }).objects = new Map([[7, entry]]);
+    // updateInteriorVisibility also reads the missile map (a missile's emitters are not judged by its stale cell): a prototype-only `this` carries it too.
+    (som as unknown as { projectiles: Map<number, unknown> }).projectiles = new Map();
     som.updateInteriorVisibility(() => true);
     syncObjectClip(true, som.getAllObjects().values() as Iterable<ObjectClipObject>, reg, []);
     expect(objectPartClipped(o.parts[0])).toBe(true);

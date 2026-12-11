@@ -178,6 +178,8 @@ describe('planTransition', () => {
     expect(handleLeaks({ a: '1', 'terrainPool.frustumCulled': 'on' }, { a: '1', 'terrainPool.frustumCulled': 'off' })).toEqual([]);
     expect(handleLeaks({ 'acDebug.unreachedObjects': 'null' }, { 'acDebug.unreachedObjects': 'false' })).toEqual(['acDebug.unreachedObjects: null -> false']);
     expect(handleResetJs('acDebug.unreachedObjects', 'null')).toContain('d.setUnreachedObjects(null)');
+    expect(handleLeaks({ 'acDebug.unreachedEmitters': 'null' }, { 'acDebug.unreachedEmitters': 'false' })).toEqual(['acDebug.unreachedEmitters: null -> false']);
+    expect(handleResetJs('acDebug.unreachedEmitters', 'null')).toContain('d.setUnreachedEmitters(null)');
     expect(handleResetJs('acDebug.doorwayQuery', 'true/false')).toContain('d.setDoorwayQuery(true, false)');
     expect(handleResetJs('renderer.render', 'proto')).toBeNull();
     expect(Object.keys(OVERRIDE_SETTERS).every((k) => k.startsWith('acDebug.'))).toBe(true);
