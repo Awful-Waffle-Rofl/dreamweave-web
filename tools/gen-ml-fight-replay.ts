@@ -646,8 +646,8 @@ export function densityDupSql(points: readonly ReplayPoint[], player: { x: numbe
 export const DEFAULT_DENSITY_SQL = join('verification', 'density', 'ml-density-realms.sql');
 
 export function main(): number {
-  // Refused before the (slow) scenario files are built: nothing else about the run matters once a guid flag is on --density-dup-sql.
-  if (process.argv.includes('--density-dup-sql')) {
+  // Refused before the (slow) scenario files are built, but only where the --density-dup-sql branch below would be reached: --density-spawncheck comes first there and takes the guid flags.
+  if (process.argv.includes('--density-dup-sql') && !process.argv.includes('--density-spawncheck')) {
     const rejected = ['--guid-base', '--guid-dir', '--guid-scope'].filter((f) => process.argv.includes(f));
     if (rejected.length) { console.error(`[gen-ml-fight-replay] --density-dup-sql has a fixed guid block; ${rejected.join(', ')} not accepted`); return 2; }
   }

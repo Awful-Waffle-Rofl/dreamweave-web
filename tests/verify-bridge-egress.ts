@@ -1871,20 +1871,20 @@ describe('readiness proves the round trip to the world server (path probe: the A
     }
   }, 10_000);
 
-  it('paces itself: every 250 ms for 2 s, then every 1 s (a 6 s run with no reply sends 12, not 24; run here to 3.5 s: 10, not 14)', async () => {
+  it('paces itself: every 250 ms for 2 s, then every 1 s (a 6 s run with no reply sends 12, not 24; run here to 5 s: 11, not 20)', async () => {
     expect([0, 1_750, 1_999, 2_000, 5_000].map(pathProbePollMs)).toEqual([250, 250, 250, 1_000, 1_000]);
     const server = await pathServer(Infinity);
     try {
-      // 3.5 s of the 6 s window is enough to see both rates (a poll that stayed at 250 ms would send 14 by then) and keeps the test off the deadline edge.
-      const r = await pathProbeFor('ac1999', { host: '127.0.0.1', port: server.port })!.run('127.0.0.1', 3_500);
+      // 5 s of the 6 s window: the last send (4 s) keeps the old 1 s margin before the deadline, and two 1 s gaps are checked. A poll that stayed at 250 ms would send 20 by then.
+      const r = await pathProbeFor('ac1999', { host: '127.0.0.1', port: server.port })!.run('127.0.0.1', 5_000);
       expect(r.ok).toBe(false);
-      // Sends at 0, 0.25 ... 1.75, 2, 3 s.
-      expect(r.attempts).toBe(10);
-      expect(server.msgs).toHaveLength(10);
+      // Sends at 0, 0.25 ... 1.75, 2, 3, 4 s.
+      expect(r.attempts).toBe(11);
+      expect(server.msgs).toHaveLength(11);
       const t0 = server.msgs[0].at;
       const offsets = server.msgs.map((x) => x.at - t0);
       expect(offsets[7]).toBeLessThan(2_000);
-      for (let i = 9; i < 10; i++) expect(offsets[i] - offsets[i - 1]).toBeGreaterThanOrEqual(1_000 - 20);
+      for (let i = 9; i < 11; i++) expect(offsets[i] - offsets[i - 1]).toBeGreaterThanOrEqual(1_000 - 20);
     } finally {
       server.close();
     }
