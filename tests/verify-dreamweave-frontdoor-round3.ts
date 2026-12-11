@@ -131,7 +131,7 @@ describe('FilesFlow: the folder', () => {
     expect(fallback).toHaveBeenCalledTimes(1);
     next = { kind: 'missing', missing: ['client_cell_1.dat', 'client_portal.dat'] };
     await f2.chooseFolder(fallback);
-    expect(s2.get().files).toEqual({ kind: 'choose', consent: false, error: fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' }) });
+    expect(s2.get().files).toEqual({ kind: 'choose', consent: true, error: fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' }) });
     expect(route.saved).toHaveLength(1);
     next = { kind: 'cancelled' };
     client.start.mockClear();

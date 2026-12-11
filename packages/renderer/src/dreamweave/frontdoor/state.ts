@@ -54,7 +54,7 @@ export function filesPlayable(f: FilesState): boolean {
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
   | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice;
-      /** The last download ended on a mega fault with no switch: offer "Try archive.org" (the consent box must be ticked again). */
+      /** The last download ended on a mega fault with no switch: offer "Try archive.org" (the consent box is ticked again by default). */
       archiveOffer?: boolean }
   | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[];
       /** Smoothed bytes per second (shown when > 0). */
@@ -126,12 +126,15 @@ export interface FrontDoorState {
   server?: ServerStatus;
 }
 
+/** The download-consent box starts ticked, and every return to the choice ticks it again (owner, 2026-12-10). */
+export const CONSENT_DEFAULT = true;
+
 export function initialState(): FrontDoorState {
   return {
     view: 'start',
     account: { name: '', password: '', remember: true, busy: false, result: { kind: 'none' } },
     session: null,
-    files: { kind: 'choose', consent: false, error: null },
+    files: { kind: 'choose', consent: CONSENT_DEFAULT, error: null },
     play: null,
     server: 'checking',
   };

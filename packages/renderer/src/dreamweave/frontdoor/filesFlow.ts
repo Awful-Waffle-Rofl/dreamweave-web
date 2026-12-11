@@ -24,6 +24,7 @@ import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportR
 import { TODO_COPY, fill } from './copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
 import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
+import { CONSENT_DEFAULT } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
 export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'ownerId' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
@@ -274,11 +275,11 @@ export class FilesFlow {
     if (f.kind === 'choose') this.set({ ...f, consent });
   }
 
-  /** Back to the choice (design: "Use different files"; consent is cleared). */
+  /** Back to the choice (design: "Use different files"; consent goes back to its default). */
   reset(): void {
     if (this.busy) return;
     this.stopPoll();
-    this.set({ kind: 'choose', consent: false, error: null });
+    this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: null });
   }
 
   /** Whether "Start download" saves into a folder the player picks (the browser has a directory picker). */
@@ -366,7 +367,7 @@ export class FilesFlow {
       const outcome = await useFolderFiles(handle, this.deps.route);
       if (outcome.kind === 'bound') { this.downloadFolder = null; this.reconnect = null; this.becomeReady(false); return; }
       const now = this.store.get().files;
-      this.set({ kind: 'choose', consent: now.kind === 'choose' ? now.consent : false, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
+      this.set({ kind: 'choose', consent: now.kind === 'choose' ? now.consent : CONSENT_DEFAULT, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
     } finally { this.busy = false; }
   }
 
@@ -414,7 +415,7 @@ export class FilesFlow {
       if (outcome.kind === 'bound') { this.reconnect = null; this.becomeReady(false); return; }
       const f = this.store.get().files;
       this.reconnect = null;
-      this.set({ kind: 'choose', consent: f.kind === 'choose' ? f.consent : false, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
+      this.set({ kind: 'choose', consent: f.kind === 'choose' ? f.consent : CONSENT_DEFAULT, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
     } finally { this.busy = false; }
   }
 
@@ -447,7 +448,7 @@ export class FilesFlow {
     if (f.kind !== 'downloading' || this.stopping || this.restarting) return;
     this.restartAbandoned = true; // a restart loop in progress must not start another attempt
     if (this.restartRetrying) { // between restart attempts: no run to stop
-      this.set({ kind: 'choose', consent: false, error: null });
+      this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: null });
       return;
     }
     this.stopping = true;
@@ -573,12 +574,12 @@ export class FilesFlow {
   private finish(r: AcquisitionResult, error: string | null): void {
     if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
     if (this.forced === 'restart') return; // the run is started again at once
-    if (this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.set({ kind: 'choose', consent: false, error: null }); return; } // Cancel pressed meanwhile
+    if (this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: null }); return; } // Cancel pressed meanwhile
     if (this.retryable && !this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.retryNeeded = true; return; }
-    if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: false, error: null }); return; } // the player asked to stop
+    if (this.forced === 'cancel') { this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: null }); return; } // the player asked to stop
     // Mega stopped working and nothing moved to archive.org (autoSwitch off, say): offer it by hand.
     const offer = r.mirrorFault === true && r.mirror !== 'archive';
-    this.set({ kind: 'choose', consent: false, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed, ...(offer ? { archiveOffer: true } : {}) });
+    this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed, ...(offer ? { archiveOffer: true } : {}) });
     if (r.busy) this.startPoll();
   }
 
