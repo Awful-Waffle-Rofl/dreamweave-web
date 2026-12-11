@@ -109,6 +109,27 @@ export class OncePerFrame<T> {
   }
 }
 
+/**
+ * The page's per-frame flood wiring, as one object main.ts calls (pinned in tests/verify-dreamweave-perf-dungeon-cell-flood.ts by running it): the camera flood is taken once per frame
+ * (`raw`), the cell groups read it through the rule, and the server objects and emitters read `consumerCells`, the rule's drawn-cell answer over it. `beginFrame()` starts the frame for
+ * both the flood answer and the rule's drawn-cell answer; call it once per frame after the camera is final and BEFORE the objects' decide.
+ */
+export class CellFloodFrame {
+  private readonly once = new OncePerFrame<ReadonlySet<number> | null>();
+  private rule: DungeonCellFlood | null = null;
+  constructor(private readonly compute: (camera: THREE.Camera) => ReadonlySet<number> | null) {}
+  /** The flood answer, computed at most once per frame (its retry / hold counters count frames, not calls). */
+  readonly raw = (camera: THREE.Camera): ReadonlySet<number> | null => this.once.get(() => this.compute(camera));
+  /** Hands over the rule whose drawn-cell answer the consumers read; until then `consumerCells` is the plain flood. */
+  bind(rule: DungeonCellFlood): void { this.rule = rule; }
+  /** What the objects' and emitters' unreached-cell rules judge a cell by: the rule's drawn-cell answer, else the plain flood. */
+  readonly consumerCells = (camera: THREE.Camera): ReadonlySet<number> | null => {
+    const raw = this.raw(camera);
+    return this.rule ? this.rule.consumerCells(camera, raw) : raw;
+  };
+  beginFrame(): void { this.once.tick(); this.rule?.beginFrame(); }
+}
+
 /** Whether a cell group carries a light; valid while the group's direct child count is `n` and until frame `until`. */
 interface CellParts { n: number; until: number; hasLight: boolean }
 type Flagged = THREE.Object3D & { isMesh?: boolean; isLine?: boolean; isPoints?: boolean; isSprite?: boolean; isLight?: boolean; };

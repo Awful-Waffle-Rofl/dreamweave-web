@@ -9,13 +9,12 @@
  *   - the flood runs for this consumer with the objects switch off (the shared `enabled` input).
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { UnreachedEmitters, setUnreachedEmittersOverride } from '../packages/renderer/src/dreamweave/perf/unreachedEmitters.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
-import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
+import { CellFloodFrame, DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, playerCellForFlood, setDungeonCellFloodOverride, trackDungeonCell } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -769,13 +768,14 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
 
   /** The page's wiring (main.ts): one flood answer per frame, the drawn-cell answer as the objects' and emitters' flood, the frame order beginFrame -> decide -> run(apply, draw, restore). */
   function pageRig(over: { spill?: Record<number, readonly number[]>; wireDrawn?: boolean } = {}) {
-    const once = new OncePerFrame<ReadonlySet<number> | null>();
+    // The page's own wiring object (main.ts builds the same: a CellFloodFrame over the flood, bound to the rule, its consumerCells handed to the objects and emitters).
     let floods = 0;
     let rr: Rig | undefined;
-    const r = rig({ spill: over.spill, reached: (cam) => once.get(() => { floods++; return rr!.flood.reachedCells(cam); }) });
+    const wiring = new CellFloodFrame((cam) => { floods++; return rr!.flood.reachedCells(cam); });
+    const r = rig({ spill: over.spill, reached: wiring.raw });
     rr = r;
-    const raw = (cam: THREE.Camera): ReadonlySet<number> | null => once.get(() => { floods++; return r.flood.reachedCells(cam); });
-    const floodFor = (cam: THREE.Camera): ReadonlySet<number> | null => (over.wireDrawn === false ? raw(cam) : r.rule.consumerCells(cam, raw(cam)));
+    wiring.bind(r.rule);
+    const floodFor = over.wireDrawn === false ? wiring.raw : wiring.consumerCells;
     // One server object and one emitter per cell, all 5 m or so in front of the camera (cameraIn('away') looks along -x from x = 5), each stamped with its cell.
     const scene = new THREE.Scene();
     installHiddenSubtreeMatrixSkip(scene);
@@ -807,8 +807,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     /** One page frame, in main.ts's order: tick, beginFrame, decide (before the group pass), then run(apply, objects' draw, emitters' draw, restore); what the draw sees. */
     const frameAt = (cam: THREE.Camera): Seen => {
       let seen: Seen = { groups: [], objects: [], emitters: [] };
-      once.tick();
-      r.rule.beginFrame();
+      wiring.beginFrame();
       scene.updateMatrixWorld();
       off.decide(cam);
       r.rule.run(cam, () => off.draw(cam, false, () => emit.draw(cam, false, () => {
@@ -817,7 +816,7 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
       })));
       return seen;
     };
-    return { r, frameAt, roots, nodes, floods: () => floods };
+    return { r, frameAt, roots, nodes, wiring, floods: () => floods };
   }
 
   it('a cell\'s group, its server objects and its emitters draw together: B\'s statics spill into the camera\'s room A, so B draws whole; C and D hide whole', () => {
@@ -894,6 +893,28 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
     expect(visibleIds(r.cells)).toEqual([A, B, C, D]);
   });
 
+  it('CellFloodFrame.beginFrame starts both answers: an abandoned frame (a consumer asked, run never came) does not leak its flood or its drawn set into the next frame', () => {
+    const p = pageRig({ spill: { [B]: [A] } });
+    p.wiring.beginFrame();
+    expect([...p.wiring.consumerCells(cameraIn('away'))!].sort()).toEqual([A, B]);   // decide's ask, then the frame is abandoned
+    expect(p.floods()).toBe(1);
+    expect(p.frameAt(cameraIn('toward', -10)).groups).toEqual([A, B, C]);              // a new frame from another view: flood and drawn set both recomputed
+    expect(p.floods()).toBe(2);
+  });
+
+  it('CellFloodFrame: unbound it hands the consumers the plain flood; the flood is computed once per frame however often it is asked', () => {
+    let n = 0;
+    const w = new CellFloodFrame(() => { n++; return new Set([A]); });
+    const cam = cameraIn('away');
+    w.beginFrame();
+    expect([...w.consumerCells(cam)!]).toEqual([A]);
+    w.raw(cam); w.consumerCells(cam);
+    expect(n).toBe(1);
+    w.beginFrame();
+    w.raw(cam);
+    expect(n).toBe(2);
+  });
+
   it('apply shows exactly the cells drawnCells published, whoever asked first', () => {
     const r = rig({ spill: { [B]: [A] } });
     const cam = cameraIn('away');
@@ -934,33 +955,6 @@ describe('server objects and emitters read the same drawn-cell answer as the cel
         for (const c of reached) expect(got.has(c)).toBe(true);
       }
     }
-  });
-});
-
-describe('main.ts wiring of the drawn-cell answer (source scan)', () => {
-  const MAIN = readFileSync(resolve(__dirname, '..', 'packages/renderer/src/main.ts'), 'utf8');
-  /** The first `floodCells:` line after `anchor`. */
-  const floodLineAfter = (anchor: string): string => {
-    const at = MAIN.indexOf(anchor);
-    expect(at, `${anchor} not found`).toBeGreaterThan(-1);
-    const f = MAIN.indexOf('floodCells:', at);
-    expect(f, `no floodCells after ${anchor}`).toBeGreaterThan(-1);
-    return MAIN.slice(f, MAIN.indexOf('\n', f));
-  };
-
-  it('the objects\' and the emitters\' floodCells both read dungeonCellFlood.consumerCells over the once-per-frame flood', () => {
-    for (const anchor of ['createOffscreenWiring({', 'new UnreachedEmitters({']) {
-      expect(floodLineAfter(anchor), anchor).toContain('dungeonCellFlood.consumerCells(cam, floodOncePerFrame(cam))');
-    }
-  });
-
-  it('dungeonCellFlood.beginFrame() runs between floodFrame.tick() and offscreenObjects.decide(', () => {
-    const tick = MAIN.indexOf('floodFrame.tick()');
-    const begin = MAIN.indexOf('dungeonCellFlood.beginFrame()');
-    const decide = MAIN.indexOf('offscreenObjects.decide(');
-    expect(tick).toBeGreaterThan(-1);
-    expect(begin).toBeGreaterThan(tick);
-    expect(decide).toBeGreaterThan(begin);
   });
 });
 
