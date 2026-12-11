@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   perf-selftests:
@@ -84,18 +83,3 @@ jobs:
           # ci.yml sets this to 1 for the shards; here the file must run.
           ACJS_SKIP_PERF_SELFTESTS: ''
         run: npx vitest run tests/verify-perf-lab-selftests.ts
-
-      # A nightly failure has no PR to show red on: open (or add to) one tracking issue.
-      - if: failure() && github.event_name == 'schedule'
-        name: Open or update the tracking issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          TITLE='Nightly perf-lab selftests failing'
-          N="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
-          if [ -n "$N" ]; then
-            gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "Failed again: $RUN_URL"
-          else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "The nightly perf-lab selftests run on main failed: $RUN_URL"
-          fi

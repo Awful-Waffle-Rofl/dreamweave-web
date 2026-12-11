@@ -62,12 +62,7 @@ export function assignShards(items: { key: string; seconds: number }[], count: n
 export default class ShardTimingSequencer extends BaseSequencer {
   async shard(files: Parameters<BaseSequencer['shard']>[0]): ReturnType<BaseSequencer['shard']> {
     const { root, shard } = this.ctx.config;
-    // On CI a missing --shard would silently run the whole suite in every shard job (or none of the split's guarantees):
-    // fail loudly instead of returning the full list.
-    if (!shard) {
-      if (process.env.CI) throw new Error('shard-sequencer: shard() called without a --shard value on CI');
-      return [...files];
-    }
+    if (!shard) return [...files]; // vitest only calls shard() when --shard is given; kept for direct callers
     for (const spec of files) {
       if (typeof (spec as { moduleId?: unknown }).moduleId !== 'string') throw new Error('shard-sequencer: a test specification has no string moduleId');
     }

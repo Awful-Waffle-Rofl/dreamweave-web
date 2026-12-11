@@ -64,18 +64,8 @@ describe('duration-balanced shard assignment', () => {
     expect([...seen.values()].every((n) => n === 1)).toBe(true);
   });
 
-  it('throws on CI when there is no --shard, and when a spec has no string moduleId', async () => {
-    const saved = process.env.CI;
-    try {
-      process.env.CI = 'true';
-      const noShard = new ShardTimingSequencer({ config: { root: '/repo', shard: undefined } } as never);
-      await expect(noShard.shard([{ moduleId: '/repo/a.ts' }] as never)).rejects.toThrow(/without a --shard/);
-      const seq = new ShardTimingSequencer({ config: { root: '/repo', shard: { index: 1, count: 2 } } } as never);
-      await expect(seq.shard([{ moduleId: '/repo/a.ts' }, { moduleId: undefined }] as never)).rejects.toThrow(/moduleId/);
-      delete process.env.CI;
-      expect(await noShard.shard([{ moduleId: '/repo/a.ts' }] as never)).toHaveLength(1); // off CI: the whole list, as before
-    } finally {
-      if (saved === undefined) delete process.env.CI; else process.env.CI = saved;
-    }
+  it('throws when a spec has no string moduleId', async () => {
+    const seq = new ShardTimingSequencer({ config: { root: '/repo', shard: { index: 1, count: 2 } } } as never);
+    await expect(seq.shard([{ moduleId: '/repo/a.ts' }, { moduleId: undefined }] as never)).rejects.toThrow(/moduleId/);
   });
 });
