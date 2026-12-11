@@ -64,14 +64,16 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# The test run is split into SHARD_TOTAL parallel jobs (vitest --shard=i/N). Vitest shards by
-# file, not by duration, so the slowest shard sets the wall time; the report job prints every
-# shard's time each run. To add capacity: raise SHARD_TOTAL here AND extend the matrix list
-# in the `test` job (the report job fails if the two disagree, so a shard cannot go missing).
+# The test run is split into SHARD_TOTAL parallel jobs (vitest --shard=i/N). The split is by
+# DURATION, not file count: tests/_harness/shard-sequencer.ts assigns files greedily from the
+# committed tests/_harness/shard-timings.json (regenerate with tools/ci-shard-timings.mjs; its header
+# says how), so the shards finish together; the report job prints every shard's time each run.
+# To add capacity: raise SHARD_TOTAL here AND extend the matrix list in the `test` job (the report
+# job fails if the two disagree, so a shard cannot go missing).
 # CI_BUDGET_SECONDS is the critical-path budget (first test/type-check job start to last end):
 # above it the report job emits a ::warning:: annotation and a summary line, but never fails.
 env:
-  SHARD_TOTAL: 10
+  SHARD_TOTAL: 5
   CI_BUDGET_SECONDS: 300
 
 jobs:
@@ -98,12 +100,20 @@ jobs:
             !/verification/**/*.webm
             !/verification/**/*.gif
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
+      # node_modules from the Actions cache (key: node version + package-lock.json); npm ci only on a miss.
+      - uses: ./.github/actions/setup-deps
 
-      - run: npm ci
+      # Incremental tsc: `tsc -b` (composite, noEmit) writes only dist/tsconfig.tsbuildinfo (1.4 MB). Restoring the latest
+      # one lets tsc re-check only what changed (measured 1 s vs 84 s cold with every source file touched, nothing edited;
+      # a real edit re-checks its dependents). The sha in the key makes each run save a fresh one; restore-keys take the
+      # newest. A miss, or a different TypeScript version (recorded inside the file), simply builds cold.
+      - uses: actions/cache@v4
+        with:
+          path: dist/tsconfig.tsbuildinfo
+          key: tsbuildinfo-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ hashFiles('package-lock.json') }}-
+            tsbuildinfo-${{ runner.os }}-
 
       - name: Type check
         # tsc -b ran out of Node 20's default heap on the runner from 2026-11-08 (exit 134, every main
@@ -122,7 +132,7 @@ jobs:
       # Let every shard finish: a red shard must not hide the others' failures or timings.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,16 +170,18 @@ jobs:
           git -C reference/ACE fetch -q --depth=1 origin "$ACE_REF"
           git -C reference/ACE checkout -q FETCH_HEAD
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
-      - run: npm ci
+      # node_modules from the Actions cache (key: node version + package-lock.json); npm ci only on a miss.
+      - uses: ./.github/actions/setup-deps
 
       # CI=true (set by Actions) makes tests/_harness/suite-guard.ts skip its machine-wide lock
       # and free-memory gate: each shard has its own VM, so there is nothing to serialize.
+      # ACJS_SKIP_PERF_SELFTESTS=1 leaves tests/verify-perf-lab-selftests.ts (~150 s of spawned tsx runs) to the
+      # perf-selftests job below, which runs it when its inputs change and nightly.
       - name: Run tests
+        env:
+          ACJS_SKIP_PERF_SELFTESTS: '1'
+          # Each shard's sequencer writes its plan here; tools/ci-report.mjs checks it against what the shard ran.
+          ACJS_SHARD_PLAN_FILE: vitest-report/shard-${{ matrix.shard }}.plan.json
         run: |
           set -o pipefail
           mkdir -p vitest-report
@@ -185,6 +197,15 @@ jobs:
           retention-days: 14
           overwrite: true
           if-no-files-found: warn
+
+  # The perf-lab selftests, out of the shards above. Runs the selftests only when the change touches their
+  # inputs (path check inside perf-selftests.yml, which also runs nightly on main); otherwise it ends green fast.
+  perf-selftests:
+    uses: ./.github/workflows/perf-selftests.yml
+    with:
+      base_sha: ${{ github.event.pull_request.base.sha }}
+    permissions:
+      contents: read
 
   # Per-shard times, the critical path against the budget, the slowest files, skip visibility.
   # Never fails on time; fails only if the shard set is wrong (see tools/ci-report.mjs).
@@ -213,7 +234,7 @@ jobs:
       - name: Report
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node tools/ci-report.mjs --reports reports --shards "$SHARD_TOTAL" --budget "$CI_BUDGET_SECONDS" --profile-out ci-profile.json
+        run: node tools/ci-report.mjs --reports reports --shards "$SHARD_TOTAL" --budget "$CI_BUDGET_SECONDS" --top 15 --profile-out ci-profile.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -227,7 +248,7 @@ jobs:
   # shard set is wrong, so a SHARD_TOTAL/matrix mismatch blocks the push; budget overruns only warn), then does what the old
   # job did after its tests: push images, then move ci-green. Same conditions, same secrets.
   build-and-test:
-    needs: [typecheck, test, report]
+    needs: [typecheck, test, report, perf-selftests]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 40

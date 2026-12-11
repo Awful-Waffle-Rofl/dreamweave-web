@@ -2,6 +2,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { cpus } from 'os';
 import { resolve } from 'path';
 import { publicTreeExcludes } from './tests/_harness/dreamweave-public-tree';
+import ShardTimingSequencer from './tests/_harness/shard-sequencer';
 
 /**
  * Memory budget (2026-09-30: eight concurrent full runs crashed a 36 GB Mac).
@@ -12,6 +13,13 @@ import { publicTreeExcludes } from './tests/_harness/dreamweave-public-tree';
  * capped at 1.5 GB (the heaviest file needs ~1 GB), and
  * tests/_harness/suite-guard.ts allows one run per machine at a time.
  */
+/**
+ * CI's per-PR test shards set ACJS_SKIP_PERF_SELFTESTS=1: tests/verify-perf-lab-selftests.ts spawns the perf-lab tsx selftests
+ * (about 150 s, a third of the whole suite's test time) and runs in its own CI job only when perf-lab inputs change, plus nightly.
+ * Unset (npm test, a plain `vitest run`) it stays in the suite.
+ */
+const SKIP_PERF_SELFTESTS = process.env.ACJS_SKIP_PERF_SELFTESTS === '1';
+
 const WORKERS = Number(process.env.ACJS_TEST_WORKERS) || Math.max(1, Math.min(4, cpus().length - 1));
 
 export default defineConfig({
@@ -33,7 +41,9 @@ export default defineConfig({
     include: ['tests/**/*.ts', '**/*.{test,spec}.?(c|m)[jt]s?(x)'],
     // tests/_harness/ holds shared helpers imported BY tests (e.g. the
     // happy-dom loader) — never collect them as test files.
-    exclude: [...configDefaults.exclude, 'tests/_harness/**', ...publicTreeExcludes(__dirname)],
+    exclude: [...configDefaults.exclude, 'tests/_harness/**', ...publicTreeExcludes(__dirname), ...(SKIP_PERF_SELFTESTS ? ['tests/verify-perf-lab-selftests.ts'] : [])],
+    // --shard=i/N splits by measured duration (tests/_harness/shard-timings.json), not by file count.
+    sequence: { sequencer: ShardTimingSequencer },
     globalSetup: ['tests/_harness/suite-guard.ts'],
     maxWorkers: WORKERS,
     execArgv: ['--max-old-space-size=1536'],

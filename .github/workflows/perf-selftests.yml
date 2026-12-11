@@ -1,0 +1,85 @@
+name: Perf-lab selftests
+
+# tests/verify-perf-lab-selftests.ts spawns every tools/perf-*.selftest.ts (three of them as "must fail" mutation
+# runs) and takes ~150 s, a third of the whole suite's test time, so it is out of the per-PR test shards
+# (ci.yml sets ACJS_SKIP_PERF_SELFTESTS=1 there) and runs here instead:
+#   - from ci.yml (workflow_call) on every PR/push, but it only RUNS the selftests when the change touches
+#     one of its inputs (the PATHS list below); otherwise the job ends green after a path check;
+#   - nightly against main (schedule) and on demand (workflow_dispatch), with no path check, so a drift in an
+#     input the path list does not name (a transitive import) is caught within a day.
+# PATHS covers tools/, packages/ and services/ wholesale (the selftests' esbuild closure reaches packages/shared,
+# renderer dreamweave/gfx|perf|files, scene and era files), tests/_harness/perfRecorderRig.ts and the dependency and
+# tooling files that change how tsx/vitest run. tests/verify-perf-selftests-gate.ts bundles the selftests and fails
+# when an input is not matched, so PATHS cannot drift behind an import. On push the base is origin/ci-green.
+on:
+  workflow_call:
+    inputs:
+      base_sha:
+        description: Commit to diff against; an empty value or one that cannot be fetched runs the selftests
+        type: string
+        default: ''
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  perf-selftests:
+    name: perf-lab selftests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/verification/**/*.png
+            !/verification/**/*.jpg
+            !/verification/**/*.jpeg
+            !/verification/**/*.html
+            !/verification/**/*.webm
+            !/verification/**/*.gif
+
+      # Only a workflow_call with a base_sha filters by path; schedule and dispatch always run.
+      - name: Did this change touch the selftests' inputs?
+        id: gate
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          PATHS='^(tools/|packages/|services/|tests/verify-perf-lab-selftests\.ts$|tests/_harness/perfRecorderRig\.ts$|package\.json$|package-lock\.json$|tsconfig\.json$|vitest\.config\.ts$|\.github/workflows/perf-selftests\.yml$|\.github/actions/setup-deps/)'
+          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Scheduled or manual run: running the selftests."; exit 0
+          fi
+          if [ "$EVENT" = "push" ]; then
+            # Not github.event.before: cancel-in-progress can cancel run A, and run B's before..after then omits A's files.
+            # origin/ci-green is the last commit whose whole CI passed (build-and-test moves it), so diffing against it
+            # covers everything not yet proven green. Unresolvable means fail closed (run).
+            BASE_SHA="$(git ls-remote origin refs/heads/ci-green | cut -f1)"
+          fi
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE_SHA" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "No usable base commit: running the selftests."; exit 0
+          fi
+          CHANGED="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"
+          HITS="$(printf '%s\n' "$CHANGED" | grep -E "$PATHS" || true)"
+          if [ -n "$HITS" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo "Selftest inputs changed, running:"; echo "$HITS" | head -20
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "No selftest input changed ($(printf '%s\n' "$CHANGED" | grep -c .) files in the change): skipping."
+            echo "perf-lab selftests skipped: no input changed. They also run nightly on main." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.gate.outputs.run == 'true'
+        uses: ./.github/actions/setup-deps
+
+      - if: steps.gate.outputs.run == 'true'
+        name: Run perf-lab selftests
+        env:
+          CI: 'true'
+          # ci.yml sets this to 1 for the shards; here the file must run.
+          ACJS_SKIP_PERF_SELFTESTS: ''
+        run: npx vitest run tests/verify-perf-lab-selftests.ts
