@@ -162,6 +162,28 @@ export function traceGroundAlongPath(
   return floor;
 }
 
+/**
+ * BUG.skyward-summit-fall-through - the ground of a body outdoors after the move (fromX, fromZ) -> (toX, toZ):
+ * the terrain and the outdoor collision world's floors traced along the move (outdoorGroundY through
+ * traceGroundAlongPath), with the server objects near the move that can supply a floor (floorObjectRegistrar:
+ * HasPhysicsBSP) registered in `collider` for the query (withObjectsNearMove). Retail's step down is part of
+ * the same transition as the move (CTransition::step_down -> CheckOtherCells), so the top of a server object's
+ * part BSP is a floor outdoors exactly as in a dungeon. The movement step registers these objects for its own
+ * sweep only (OutdoorMovement withCreatures) and takes them out again, so a floor follow that left them out
+ * landed the body on the terrain under the Test Your Might Jump course's floating slabs (Setup 0x02000DB3, 2 x 2 x
+ * 0.4 m, PhysicsState 0x10018; the summit at scale 3) and dropped it through them. `objects` null: none known.
+ */
+export function outdoorBodyGroundY(
+  src: OutdoorGroundSources, objects: MovementCreatureObstacles | null, collider: MovementCollider, sphereRadius: number,
+  fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number,
+): number | null {
+  return withObjectsNearMove(objects, collider, fromX, fromZ, toX, toZ, sphereRadius, () => traceGroundAlongPath(
+    // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
+    (x, z, fromY) => outdoorGroundY(src, x, z, fromY, { fallbackY: lastGroundY }),
+    fromX, fromZ, toX, toZ, floorFromY, sphereRadius,
+  ));
+}
+
 /** The interior (dungeon) collision world, as interiorGroundY reads it. */
 export interface InteriorGroundSources {
   /** Walkable floor nearest `fromY`, searching at most `maxDrop` below (DungeonCollision.getFloorHeight). */

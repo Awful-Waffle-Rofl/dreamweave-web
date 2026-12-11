@@ -5,7 +5,7 @@
  * Loads DAT files, presents character creation / selection,
  * then runs the game with HUD, terrain, models, and game logic.
  */
-import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGroundY, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
+import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGroundY, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
@@ -4475,11 +4475,11 @@ async function main() {
     // Outdoors: use terrain heightmap, but also check BSP floor from building
     // interior cells (stairs, elevated floors in surface buildings).
     const terrainY = terrainCollision.getHeightAt(toX, toZ);
-    let ground = traceGroundAlongPath(
-      // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
-      (x, z, fromY) => outdoorGroundY(playerGroundSources, x, z, fromY, { fallbackY: lastGroundY }),
-      fromX, fromZ, toX, toZ,
-      floorFromY, outdoorCollision.transitionSphereRadius,
+    // BUG.skyward-summit-fall-through - the server objects near the move that can supply a floor join the
+    // search outdoors too (floorObjectRegistrar), as in the dungeon branch above.
+    let ground = outdoorBodyGroundY(
+      playerGroundSources, serverObjectManager ? floorObjects : null, outdoorCollision, outdoorCollision.transitionSphereRadius,
+      fromX, fromZ, toX, toZ, floorFromY, lastGroundY,
     );
     // GAP.6 — wading: on water-textured terrain the resting plane sits
     // waterDepth BELOW the water surface (ACE ObjectInfo.cs:124 adds
