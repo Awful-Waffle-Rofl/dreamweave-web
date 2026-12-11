@@ -68,6 +68,26 @@ export function isServerObjectNode(node: THREE.Object3D): boolean {
 export function warmCellVariantFor(object: THREE.Object3D, material: THREE.Material): THREE.Material | null {
   return isServerObjectNode(object) ? cellDelayedVariantForWarmup(material) : null;
 }
+
+/**
+ * Both variant hooks the cover warm takes (RendererWarmupOptions.variantFor and cellVariantFor), built in one place so main.ts hands the warm exactly what the tests drive: a server object's
+ * faded copy of each lit surface (PERF.firefox-cover-compile-stall; one per base material, kept in `faded`) and its in-cell variant (warmCellVariantFor).
+ */
+export function warmVariantHooks(faded: WeakMap<THREE.Material, THREE.Material> = new WeakMap()): {
+  variantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  cellVariantFor: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+} {
+  return {
+    variantFor: (object, material) => {
+      if (!(material instanceof THREE.MeshLambertMaterial || material instanceof THREE.MeshBasicMaterial)) return null;
+      if (!isServerObjectNode(object)) return null;
+      let v = faded.get(material);
+      if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); faded.set(material, v); }
+      return v;
+    },
+    cellVariantFor: warmCellVariantFor,
+  };
+}
 /** PhysicsState.Cloaked. */
 const STATE_CLOAKED = 0x100000;
 

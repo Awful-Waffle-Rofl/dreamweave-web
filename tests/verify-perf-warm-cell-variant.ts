@@ -15,7 +15,7 @@ import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { applyRetailLighting, cellDelayedVariantForWarmup, cellObjectVariantOf, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { fadedMaterialVariant, isServerObjectNode, PHYSICS_STATE_KEY, setPartTranslucency, warmCellVariantFor } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { isServerObjectNode, PHYSICS_STATE_KEY, setPartTranslucency, warmCellVariantFor, warmVariantHooks } from '../packages/renderer/src/models/ObjectTranslucency.js';
 
 const FRAME_MS = 16;
 const settle = () => new Promise<void>((res) => setImmediate(res));
@@ -39,7 +39,7 @@ function tex(): THREE.DataTexture {
 interface Built { scene: THREE.Scene; camera: THREE.PerspectiveCamera; players: THREE.Group[]; glass: THREE.MeshLambertMaterial; foliage: THREE.MeshLambertMaterial; opaque: THREE.MeshLambertMaterial }
 
 /** A small lit world and `n` server objects (creatures) sharing one glass surface (transparent) and one foliage surface (clip-map); `opaque` is only for the helper's own test. */
-function build(n: number): Built {
+function build(n: number, arrayMaterials = false): Built {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x808080, 10, 500);
   const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 2000);
@@ -59,7 +59,7 @@ function build(n: number): Built {
     // The creature wears the two delayed-list surfaces only: an opaque part gets its own `cellobject` clone on entry, a separate program the cover warm does not queue and this suite does not measure.
     [glass, foliage].forEach((m, i) => {
       const part = new THREE.Group(); part.name = `part_${i}`;
-      part.add(new THREE.Mesh(new THREE.BoxGeometry(), m));
+      part.add(new THREE.Mesh(new THREE.BoxGeometry(), arrayMaterials ? [m] : m)); // a mesh with several surfaces holds a material array
       root.add(part);
     });
     root.position.set(k * 2, 0, 0);
@@ -71,24 +71,16 @@ function build(n: number): Built {
 
 
 /** Warm under the cover with the main.ts hooks, lift it, draw once, then walk every creature into a cell and draw: what the walk-in frame creates. */
-async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number; fadeOutside?: boolean }) {
+async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number; fadeOutside?: boolean; arrayMaterials?: boolean }) {
   install(opts.preset);
   const clock = { ms: 0 };
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: opts.khr ? [PARALLEL_COMPILE_EXT] : [] });
-  const w = build(opts.creatures ?? 2);
+  const w = build(opts.creatures ?? 2, opts.arrayMaterials === true);
   const env = { covered: true };
-  const faded = new WeakMap<THREE.Material, THREE.Material>();
   const warm = new RendererWarmup(renderer, w.scene, w.camera, {
     isCovered: () => env.covered, contentVersion: () => 1, clock: () => clock.ms,
-    ...(opts.fadedHook ? {
-      variantFor: (o: THREE.Object3D, m: THREE.Material) => {
-        if (!isServerObjectNode(o) || !(m instanceof THREE.MeshLambertMaterial)) return null;
-        let v = faded.get(m);
-        if (!v) { v = fadedMaterialVariant(m, (o as THREE.Mesh).geometry); faded.set(m, v); }
-        return v;
-      },
-    } : {}),
-    ...(opts.cellHook ? { cellVariantFor: warmCellVariantFor } : {}),
+    // The hooks main.ts spreads into the warm, from the one function that builds them; a case drops the one it does not exercise.
+    ...(() => { const h = warmVariantHooks(); return { ...(opts.fadedHook ? { variantFor: h.variantFor } : {}), ...(opts.cellHook ? { cellVariantFor: h.cellVariantFor } : {}) }; })(),
     coverBatches: opts.khr,
   });
   for (let i = 0; i < 800; i++) {
@@ -150,6 +142,14 @@ for (const khr of [false, true]) {
       expect(noFaded.fadeCreated).toBeGreaterThan(0);
     });
 
+    it('a mesh holding a material ARRAY with both a faded and an in-cell variant of the same slot gets both compiled', async () => {
+      const both = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: true, fadeOutside: true, arrayMaterials: true });
+      expect(both.created).toBe(0);
+      expect(both.fadeCreated).toBe(0);
+      const cellOnly = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: false, arrayMaterials: true });
+      expect(cellOnly.created).toBe(0);
+    });
+
     it('Medium (the receiver is not compiled): no in-cell program of its own, so nothing to warm and nothing created on entry', async () => {
       const r = await warmThenEnterCell({ khr, preset: 'medium', cellHook: true });
       expect(r.warm.stats.variantsCompiled).toBe(0);
@@ -163,6 +163,23 @@ for (const khr of [false, true]) {
     });
   });
 }
+
+describe('warmVariantHooks (what main.ts spreads into the warm)', () => {
+  it('returns both hooks: the faded copy and the in-cell variant, server objects only, one faded copy per base material', () => {
+    install('high');
+    const w = build(1);
+    const part = w.players[0].children[0].children[0] as THREE.Mesh;
+    const h = warmVariantHooks();
+    expect(Object.keys(h).sort()).toEqual(['cellVariantFor', 'variantFor']);
+    const faded = h.variantFor(part, w.glass);
+    expect(faded).not.toBeNull();
+    expect(h.variantFor(part, w.glass)).toBe(faded);
+    expect(h.cellVariantFor(part, w.glass)).not.toBeNull();
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), w.glass);
+    w.scene.add(prop);
+    expect([h.variantFor(prop, w.glass), h.cellVariantFor(prop, w.glass)]).toEqual([null, null]);
+  });
+});
 
 describe('warmCellVariantFor (the hook main.ts hands the warm)', () => {
   it('only a server object has an in-cell variant to warm; static content (built with its in-cell material already) has none', () => {

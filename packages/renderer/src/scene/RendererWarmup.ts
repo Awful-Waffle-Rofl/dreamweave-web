@@ -1414,8 +1414,10 @@ export class RendererWarmup {
         // Despawned before its batch: the next material with its signature queues it again.
         if (!attachedTo(unit.object, this.scene)) { this.variantSignatureDropped(unit.signature); continue; }
         const m = unit.object as THREE.Mesh;
-        // One variant per mesh per batch: a mesh with both a faded and an in-cell variant waits its second unit for the next batch (swapping it now would replace the first, uncompiled).
-        if (originals.has(m) && !Array.isArray(m.material)) { this.pendingExtras.unshift(unit); break; }
+        // One variant per material slot per batch: a mesh with both a faded and an in-cell variant of the same slot waits its second unit for the next batch (swapping it now would replace the first, uncompiled).
+        // An array-material mesh composes a second swap only while it still holds the unit's material: a faded and an in-cell variant of the SAME slot would find it already replaced.
+        const slots = Array.isArray(m.material) ? m.material : null;
+        if (originals.has(m) && !(slots && slots.includes(unit.material))) { this.pendingExtras.unshift(unit); break; }
         if (!originals.has(m)) originals.set(m, m.material);
         const cur = m.material;
         m.material = Array.isArray(cur) ? cur.map(x => (x === unit.material ? unit.variant : x)) : unit.variant;
