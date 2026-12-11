@@ -4,7 +4,7 @@
  * the real GameUI: VTank's tabs and controls, its option names and units, its
  * Meta list and Edit Meta Rule, its Route tab, and live changes to the run.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
@@ -25,6 +25,9 @@ beforeAll(async () => {
   W = await import('../packages/renderer/src/ui/automation/VTankWindow.js');
 });
 afterAll(() => H.teardown());
+// The window saves through a real 400 ms debounce; fake only setTimeout/clearTimeout so `flush` advances it instead of waiting 450 ms (29 flushes were ~13 s).
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+afterEach(() => { vi.useRealTimers(); });
 
 let lastMenu: { items: MenuItem[]; pick: (v: string) => void } | null = null;
 /** The files the window handed the player (its exported VirindiTank files). */
@@ -131,7 +134,7 @@ const meta = (): RoutineProfile => ({
 });
 const docWith = (...profiles: RoutineProfile[]): RoutineDoc => ({ ...emptyRoutineDoc('local-eor', 'agentclaude'), profiles });
 const texts = (root: Element) => Array.from(root.querySelectorAll('[data-text]')).map((e) => (e as HTMLElement).dataset.text);
-const flush = () => new Promise((r) => setTimeout(r, 450));
+const flush = () => vi.advanceTimersByTimeAsync(450);
 
 async function open(doc = docWith(meta())) {
   const f = fakeSource(doc);
@@ -757,7 +760,7 @@ describe('GameUI hosts the VirindiTank window', () => {
     const win = H.container.querySelector('[data-vtank-window]') as HTMLElement;
     // The title is VVS's text (a canvas run, vvsText.ts).
     expect(win.querySelector('[data-ac-run-text="Automation"]')).not.toBeNull();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.advanceTimersByTimeAsync(0);
     expect(win.querySelector('[data-vtank="window"]')).not.toBeNull();
     (win.querySelector('[data-vtank-tab="meta"]') as HTMLElement).click();
     (win.querySelector('[data-vtank="create-rule"]') as HTMLElement).click();
@@ -781,7 +784,7 @@ describe('GameUI hosts the VirindiTank window', () => {
     try {
       ui.setAutomationSource(fakeSource(docWith({ ...meta(), loot: [{ label: 'Café', action: 'keep', match: { name: 'Café' } }] })).source);
       ui.toggleAutomationWindow();
-      await new Promise((r) => setTimeout(r, 0));
+      await vi.advanceTimersByTimeAsync(0);
       const win = H.container.querySelector('[data-vtank-window]') as HTMLElement;
       (win.querySelector('[data-vtank-tab="profiles"]') as HTMLElement).click();
       (win.querySelector('[data-vtank="copy-loot"]') as HTMLElement).click();

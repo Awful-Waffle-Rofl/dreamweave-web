@@ -2,7 +2,7 @@
  * perf-lab density realms (tools/gen-ml-fight-replay.ts densityOrder / buildDensityScenario / densitySql, population.fixed in tools/lib/perf-scenario.ts,
  * fixedCrowdMembers in tools/lib/crowd-spawn.ts, perf-lab/scenarios/ml-density-*.json). No browser, no server, no database.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -17,6 +17,7 @@ import {
 import { SCENARIO_DIR, loadScenario, loadSet, needsLocalOnly, parseTeleport, quatForCompass, validateScenario, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { COMBAT_PREP, combatMaxMissing, judgeCombat } from '../tools/lib/combat-gate.ts';
 import { maxMissingPlanned, fixedSnapshotFor, resetFixedCrowdMemory, FIXED_MATCH_M, NEW_OBJECT_MATCH_M, crowdSnapshotOf, fixedCrowdMembers, fixedCrowdSnapshotOf, hasCrowd, hasFixedCrowd, judgeStationarity, planSpawns, scenarioOrigin } from '../tools/lib/crowd-spawn.ts';
+import { main as genMain } from '../tools/gen-ml-fight-replay.ts';
 import { groundZ } from '../tools/lib/ml-fight-terrain.ts';
 import type { PopObject } from '../tools/lib/population.ts';
 
@@ -602,11 +603,21 @@ describe('the duplicate density-100 realms (113-115, for rotating combat runs)',
     expect(text).toContain("disjoint from --density-sql's 0x715B34F4-0x715B37FF");
   });
   it('the CLI accepts no guid flags for --density-dup-sql (exit 2, nothing written)', () => {
-    for (const f of ['--guid-dir up', '--guid-base 0x715B3000', '--guid-scope shared']) {
-      const r = spawnSync(process.execPath, ['--import', 'tsx', 'tools/gen-ml-fight-replay.ts', '--density-dup-sql', ...f.split(' ')], { encoding: 'utf8' });
-      expect(r.status, f).toBe(2);
-      expect(r.stderr, f).toContain('not accepted');
-    }
+    // One real process proves the exit code reaches the shell; the other flags run main() in-process on a swapped argv (each spawn cost ~4 s of tsx start-up).
+    const r = spawnSync(process.execPath, ['--import', 'tsx', 'tools/gen-ml-fight-replay.ts', '--density-dup-sql', '--guid-dir', 'up'], { encoding: 'utf8' });
+    expect(r.status, '--guid-dir up').toBe(2);
+    expect(r.stderr, '--guid-dir up').toContain('not accepted');
+    const argv = process.argv;
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      for (const f of ['--guid-dir up', '--guid-base 0x715B3000', '--guid-scope shared']) {
+        errs.length = 0;
+        process.argv = [argv[0], 'tools/gen-ml-fight-replay.ts', '--density-dup-sql', ...f.split(' ')];
+        expect(genMain(), f).toBe(2);
+        expect(errs.join('\n'), f).toContain('not accepted');
+      }
+    } finally { process.argv = argv; spy.mockRestore(); }
   });
   it('combat scenario files are byte-identical to the generator, and are ml-density-100-combat with only name, realm and notes changed', () => {
     const o = loadScenario(densityCombatName(DENSITY_DUP_N));

@@ -28,6 +28,15 @@ import { MemoryStore, fakeMega, sha256Hex, syntheticArchive, syntheticDat, type 
 
 afterEach(() => { vi.useRealTimers(); });
 
+/** Building an archive (4 MB of data, deflate, AES, three sha256) costs a few hundred ms and no test here edits it (they copy before changing bytes), so build once per size. */
+const archiveCache = new Map<string, SyntheticArchive>();
+function cachedArchive(sizes?: Parameters<typeof syntheticArchive>[0]): SyntheticArchive {
+  const key = JSON.stringify(sizes ?? null);
+  let a = archiveCache.get(key);
+  if (!a) { a = syntheticArchive(sizes); archiveCache.set(key, a); }
+  return a;
+}
+
 const RANGE = 64 * 1024;
 const BATCH = 256 * 1024;
 const dat = (name: string) => [...OPFS_DATS_DIR, name].join('/');
@@ -54,10 +63,13 @@ function deps(a: SyntheticArchive, store: MemoryStore, mega: FakeMega, extra: Pa
 }
 
 function setup(sizes?: Parameters<typeof syntheticArchive>[0]) {
-  const a = syntheticArchive(sizes);
+  const a = cachedArchive(sizes);
   sidecarPins = a.config.pins;
   return { a, store: new MemoryStore(), folder: fakeFolder() };
 }
+
+/** A small archive for the tests that make the folder session hash a file: the app hashes with its own pure-JS SHA-256, so the default 4 MB archive cost 4 to 6 s per test that makes it hash a file (measured). The behaviour under test (hash mismatch, refusal) does not depend on the size. */
+const SMALL = { cell: 150_000, local: 60_000, portal: 260_000 };
 
 const folderTarget = (f: ReturnType<typeof fakeFolder>) => ({ kind: 'folder' as const, handle: f.handle });
 const stateOf = (store: MemoryStore, a: SyntheticArchive, pins = a.config.pins): DatStateV1 | null => {
@@ -164,7 +176,7 @@ describe('MegaDownload into a folder: success', () => {
   });
 
   it('a vouched file whose bytes changed since is refused, and downloaded again only with overwrite', async () => {
-    const { a, store, folder } = setup();
+    const { a, store, folder } = setup(SMALL);
     await new MegaDownload(deps(a, store, fakeMega(a.cipher)).d, { consent: true, rangeSize: RANGE, target: folderTarget(folder) }).run(new AbortController().signal);
     const cell = folder.entries.get(NAMES.cell)!;
     const edited = cell.bytes.slice();
@@ -390,7 +402,7 @@ describe('MegaDownload into a folder: failures leave nothing half done', () => {
   });
 
   it('control: an unvouched file of the pinned size but other bytes is still the player\'s file and is refused', async () => {
-    const { a, store } = setup();
+    const { a, store } = setup(SMALL);
     const other = syntheticDat('portal', a.dats.portal.length, 999);
     expect(sha256Hex(other)).not.toBe(sha256Hex(a.dats.portal));
     const folder = fakeFolder({ [NAMES.portal]: { bytes: other, lastModified: 7 } });
@@ -670,7 +682,7 @@ describe('MegaDownload into a folder: heartbeat', () => {
   it('folderDownloadInProgress: fresh -> true, stale after SIDECAR_STALE_MS -> false (fake clock)', async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000 });
     const folder = fakeFolder();
-    sidecarPins = syntheticArchive().config.pins;
+    sidecarPins = cachedArchive().config.pins;
     const t0 = Date.now();
     const s: FolderSidecarV1 = { v: 1, updatedAt: new Date(t0).toISOString(), files: {}, inProgress: { startedAt: t0 - 5_000, heartbeatAt: t0 } };
     folder.entries.set(SIDECAR_FILE_NAME, { bytes: new TextEncoder().encode(serializeFolderSidecar(s)), lastModified: t0 });
