@@ -5,7 +5,7 @@
  * Mega is the synthetic archive behind fakeMega (ranged GETs); archive.org is the same bytes behind fakeArchiveOrg
  * (one full GET). The worker gets one fetch that tells them apart by URL.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, afterEach, beforeEach, vi } from 'vitest';
 import { createWorkerCore, type LockManagerLike } from '../packages/renderer/src/dreamweave/files/workerCore.js';
 import { OPFS_DATS_DIR, OPFS_WORK_DIR, spoolNameFor } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { MIRROR_COPY } from '../packages/renderer/src/dreamweave/files/mirrorCopy.js';
@@ -19,12 +19,35 @@ import {
   type FakeArchiveOrg, type FakeMega, type FakeMegaOptions, type SyntheticArchive,
 } from './_harness/dreamweave-files-fixtures.js';
 
+/** Building an archive (4 MB of data, deflate, AES, three sha256) costs a few hundred ms and no test here edits it (they copy before changing bytes), so build once per size. */
+const archiveCache = new Map<string, SyntheticArchive>();
+function cachedArchive(sizes?: Parameters<typeof syntheticArchive>[0]): SyntheticArchive {
+  const key = JSON.stringify(sizes ?? null);
+  let a = archiveCache.get(key);
+  if (!a) { a = syntheticArchive(sizes); archiveCache.set(key, a); }
+  return a;
+}
+
 const RANGE = 64 * 1024;
 const ORG = 'https://archive.test/cors/ac-updates/ac-updates.zip';
 const dat = (name: string) => [...OPFS_DATS_DIR, name].join('/');
 const work = (name: string) => [...OPFS_WORK_DIR, name].join('/');
 const NAMES = { local: 'client_local_English.dat', cell: 'client_cell_1.dat', portal: 'client_portal.dat' } as const;
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+// Virtual time: the fakes' chunk delays, the policy windows and the probe all run on the fake clock, so a 6 s scenario takes milliseconds.
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+/** Await `p` while advancing the fake clock (5 ms steps) until it settles; gives up after 120 s of virtual time. */
+async function drive<T>(p: Promise<T>): Promise<T> {
+  let done = false;
+  const q = p.finally(() => { done = true; });
+  q.catch(() => undefined);
+  for (let i = 0; !done; i++) {
+    if (i > 24_000) throw new Error('drive: still pending after 120 s of virtual time');
+    await vi.advanceTimersByTimeAsync(5);
+  }
+  return q;
+}
 /** Wait for something that has to happen (polled every 2 ms), instead of a fixed sleep that a loaded runner can overrun. */
 async function until(cond: () => boolean, what: string, ms = 20_000): Promise<void> {
   const t0 = Date.now();
@@ -54,7 +77,7 @@ function rig(o: {
   workerMega?: Partial<NonNullable<Parameters<typeof createWorkerCore>[0]['mega']>>;
   a?: SyntheticArchive;
 } = {}): Rig {
-  const a = o.a ?? syntheticArchive();
+  const a = o.a ?? cachedArchive();
   const store = o.store ?? new RecordingStore();
   const mega = fakeMega(a.cipher, o.mega);
   const out: FromWorker[] = [];
@@ -75,7 +98,7 @@ function rig(o: {
     get lockRequests() { return r.lockRequests; },
     handle,
     async start(options = {}, id = 1) {
-      await handle({ type: 'start-mega', id, options: { consent: true, rangeSize: RANGE, ...options }, storagePersisted: true });
+      await drive(handle({ type: 'start-mega', id, options: { consent: true, rangeSize: RANGE, ...options }, storagePersisted: true }));
       const res = out.find((m) => m.type === 'result' && m.id === id);
       if (!res || res.type !== 'result') throw new Error('no result');
       return res.result as AcquisitionResult;
@@ -97,7 +120,7 @@ function expectFiles(rg: Rig) {
 
 describe('mirror fallback: on a mega fault', () => {
   it('moves to archive.org inside ONE lock request, finishes there, and never rewrites what mega finished', async () => {
-    const a = syntheticArchive();
+    const a = cachedArchive();
     // As an earlier mega run left it: language and world files finished; the portal is what is left, and mega refuses it.
     const rg = rig({ a, store: seedStore(a, { done: ['local', 'cell'] }, RANGE), mega: { failWith: () => 509 } });
     rg.store.writes.length = 0;
@@ -123,7 +146,7 @@ describe('mirror fallback: on a mega fault', () => {
   });
 
   it('a fault in the middle of the portal keeps the ranges mega wrote and fills the rest from archive.org', async () => {
-    const a = syntheticArchive();
+    const a = cachedArchive();
     const portalStart = a.dataStarts[NAMES.portal];
     const refuseAfter = portalStart + 6 * RANGE;
     const rg = rig({ a, store: seedStore(a, { done: ['local', 'cell'] }, RANGE), mega: { failWith: (start) => (start >= refuseAfter ? 509 : null) } });
@@ -142,7 +165,7 @@ describe('mirror fallback: on a mega fault', () => {
   });
 
   it('a fault in the middle of the portal at the default concurrency (six in flight) still finishes on archive.org', async () => {
-    const a = syntheticArchive();
+    const a = cachedArchive();
     const refuseAfter = a.dataStarts[NAMES.portal] + 6 * RANGE;
     const rg = rig({ a, store: seedStore(a, { done: ['local', 'cell'] }, RANGE), mega: { failWith: (start) => (start >= refuseAfter ? 509 : null) } });
     const r = await rg.start();
@@ -174,7 +197,7 @@ describe('mirror fallback: on a mega fault', () => {
     const p = startBg(rg);
     await until(() => rg.mega.served > 0, 'mega to serve a byte');
     await rg.handle({ type: 'cancel', id: 2, discard: false });
-    await p;
+    await drive(p);
     const r = resultOf(rg)!;
     expect(r.status).toBe('cancelled');
     expect(rg.org.requests).toHaveLength(0);
@@ -237,7 +260,7 @@ describe('mirror fallback: the player picks a mirror', () => {
     // It stalls after 700 kB; wait until it has written something to a spool, then cancel.
     await until(() => rg.store.writes.some((w) => w.path.endsWith('.deflate')) && rg.org.pulled[0] >= 700_000, 'the archive run to reach its stall');
     await rg.handle({ type: 'cancel', id: 2, discard: false });
-    await p;
+    await drive(p);
     expect(rg.store.writes.some((w) => w.path.endsWith('.deflate'))).toBe(true);
     const before = rg.store.writes.length;
     const r = await rg.start({ mirror: 'mega' }, 3);
@@ -313,7 +336,7 @@ describe('mirror fallback: during the probe', () => {
     const atEnd = rg.mega.served;
     // Six reads in flight can each deliver a chunk or two after the hold; unheld, mega moves about 600 kB/s, so 400 ms is ~240 kB.
     expect(atEnd - atStart).toBeLessThan(60_000);
-    await p;
+    await drive(p);
     expect(resultOf(rg)!.ok).toBe(true);
     expect(resultOf(rg)!.mirror).toBe('mega');
   });
@@ -323,7 +346,7 @@ describe('mirror fallback: during the probe', () => {
     const p = startBg(rg);
     await until(() => rg.progress().some((q) => q.probing === true), 'the probe to start');
     await rg.handle({ type: 'cancel', id: 2, discard: false });
-    await p;
+    await drive(p);
     expect(resultOf(rg)!.status).toBe('cancelled');
     expect(rg.org.requests).toHaveLength(1);
     expect(rg.org.cancelledAt[0]).not.toBeNull();
@@ -356,7 +379,7 @@ describe('mirror fallback: during the probe', () => {
     // The switch flag is set by the policy just before it aborts mega; if mega is failing for its own reasons at that
     // instant (a full disk), that failure is what ends the job. The flag is set directly here because the instant is not reachable
     // from outside.
-    const a = syntheticArchive();
+    const a = cachedArchive();
     const store = new RecordingStore();
     store.hooks = { failWrite: (path) => (path.endsWith('.deflate') ? new DOMException('full', 'QuotaExceededError') : null) };
     const mega = fakeMega(a.cipher);
@@ -387,7 +410,7 @@ describe('mirror fallback: pause and throttle reach the active run', () => {
     expect(rg.org.pulled[0] - frozen).toBeLessThanOrEqual(8192);
     expect(rg.progress().at(-1)?.status).toBe('paused');
     await rg.handle({ type: 'resume' });
-    await p;
+    await drive(p);
     expect(resultOf(rg)!.ok).toBe(true);
     expectFiles(rg);
   });
@@ -406,7 +429,7 @@ describe('mirror fallback: pause and throttle reach the active run', () => {
     expect(resultOf(rg)).toBeUndefined();
     expect(rg.progress().at(-1)).toMatchObject({ mirror: 'archive', status: 'paused' });
     await rg.handle({ type: 'resume' });
-    await p;
+    await drive(p);
     expect(rg.org.requests).toHaveLength(1);
     expect(resultOf(rg)!.ok).toBe(true);
     expect(resultOf(rg)!.mirror).toBe('archive');
@@ -426,7 +449,7 @@ describe('mirror fallback: pause and throttle reach the active run', () => {
     expect(gained).toBeLessThan(150_000);
     expect(resultOf(rg)).toBeUndefined();
     await rg.handle({ type: 'cancel', id: 2, discard: false });
-    await p;
+    await drive(p);
     expect(resultOf(rg)!.status).toBe('cancelled');
   });
 });
