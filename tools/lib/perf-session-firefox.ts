@@ -1,0 +1,65 @@
+/**
+ * perf-session-firefox - the ONE way perf-ablate, perf-ab and gl-call-census open a session in the lab Firefox (Firefox lane design, Step 4).
+ *
+ * `enterWorldFirefox` (game-session-firefox.ts) logs the lab Firefox into the world over BiDi; this adds what the perf tools need on top, once, so the three tools cannot differ:
+ *  - the failure mapping: `FirefoxEnterError` (3 = the lab Firefox does not answer, 10 = another client holds its one BiDi session, 2 = anything else) becomes a
+ *    `BrowserSessionError` carrying the perf-lab exit code (the page, if any, is already closed);
+ *  - the TIMER CHECK, right after the world is entered and on the game's own page: a ~150 ms spin reads performance.now() and the smallest step must be at most 100 us.
+ *    Over that means the lab profile lost `privacy.reduceTimerPrecision=false` (players' Firefox rounds to 1 ms, and the median estimator cannot see an effect under the
+ *    clock step), so the session is CLOSED and refused with exit 3. The measured step is returned for the result (`timerStepUs`);
+ *  - the identity `{name: 'firefox', version}` from `session.new`.
+ *
+ * The page it returns is a BiDi `PerfPage`: `evaluate` and `waitForTimeout` only. It has no CDP, so there is no throttle and no CPU profile in this lane (perf-browser.ts).
+ */
+import { FirefoxEnterError, enterWorldFirefox, type EnterFirefoxDeps, type EnterFirefoxOptions, type FirefoxWorld } from './game-session-firefox.ts';
+import { BrowserSessionError, judgeTimerStep, measureTimerStep, type BrowserIdentity } from './perf-browser.ts';
+import type { PerfPage } from './perf-scenario.ts';
+
+export interface FirefoxPerfSession {
+  page: PerfPage;
+  browser: BrowserIdentity;
+  /** The smallest step of performance.now() seen in the check, in microseconds (at most TIMER_STEP_MAX_US, or the session would have been refused). */
+  timerStepUs: number;
+  /** Ends the BiDi session (the one thing that frees the lab Firefox for the next client) and releases the account claim. Idempotent. */
+  close(): Promise<void>;
+}
+
+export interface OpenFirefoxPerfOptions {
+  url: string;
+  /** Cache-buster tag, one per tool (`perf-ablate`, `perf-ab`, `gl-census`). */
+  cb: string;
+  viewport: { width: number; height: number };
+  /** The lab Firefox's BiDi endpoint (`--attach-bidi` / AC_ATTACH_BIDI); absent = enterWorldFirefox's own default. */
+  attach?: string | null;
+}
+
+/** Test seams: the world entry (default enterWorldFirefox) and its own deps. */
+export interface OpenFirefoxPerfDeps {
+  enter?: (opts: EnterFirefoxOptions, deps?: EnterFirefoxDeps) => Promise<FirefoxWorld>;
+  enterDeps?: EnterFirefoxDeps;
+  /** The timer check's page spin, ms (default TIMER_SPIN_MS). */
+  spinMs?: number;
+}
+
+/** The shape the tools call (and a test replaces): `openFirefoxPerfSession`'s own. */
+export type OpenFirefoxPerfSession = (o: OpenFirefoxPerfOptions, d?: OpenFirefoxPerfDeps) => Promise<FirefoxPerfSession>;
+
+export async function openFirefoxPerfSession(o: OpenFirefoxPerfOptions, d: OpenFirefoxPerfDeps = {}): Promise<FirefoxPerfSession> {
+  const enter = d.enter ?? enterWorldFirefox;
+  let world: FirefoxWorld;
+  try {
+    world = await enter({ url: o.url, cb: o.cb, role: 'perf', needsStaff: true, viewport: o.viewport, ...(o.attach ? { attach: o.attach } : {}) }, d.enterDeps);
+  } catch (e) {
+    if (e instanceof FirefoxEnterError) throw new BrowserSessionError(e.message, e.exitCode);
+    throw e;
+  }
+  const refuse = async (why: string): Promise<never> => { await world.close().catch(() => undefined); throw new BrowserSessionError(why, 3); };
+  let step;
+  try { step = await measureTimerStep(world.page, d.spinMs); } catch (e) {
+    await world.close().catch(() => undefined); // a failed check still ends the session first (Firefox allows one)
+    throw e;
+  }
+  const verdict = judgeTimerStep(step);
+  if (!verdict.ok || step.stepUs === null) return refuse(verdict.why ?? 'timer check failed');
+  return { page: world.page, browser: { name: 'firefox', version: world.browser.version }, timerStepUs: step.stepUs, close: () => world.close() };
+}

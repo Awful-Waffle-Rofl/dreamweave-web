@@ -127,8 +127,8 @@ export interface SessionScenarioData {
   populationDrift?: string[];
   /** Counts: never cost. */
   context: Record<string, unknown>;
-  /** selfMsPerFrame by symbolicated function key, present only when the request asked for a profile. */
-  profile?: Record<string, number>;
+  /** selfMsPerFrame by symbolicated function key, present only when the request asked for a profile. A browser that cannot take one (the Firefox lane: no CDP) answers the reason string instead, `unavailable (firefox)`, recorded in the result and never diffed. */
+  profile?: Record<string, number> | string;
   /** The frozen, masked capture, present only when the request asked for pixels. */
   pixels?: { png: Buffer; maskedPct: number };
 }
@@ -397,6 +397,8 @@ export interface AbScenarioResult {
   phases?: Record<string, PhaseDelta>;
   /** One capture per arm: indicative, not a statistic. */
   profileMovers?: ProfileMover[];
+  /** Why there is no CPU profile (`unavailable (firefox)`); absent when one was taken (an Edge run's result is unchanged). */
+  profile?: string;
   pixels?: { diffPct: number; aaFloorPct: number | null; maskedPct: { base: number; cand: number } };
   screen?: { ablation: string; costMs: number; costCi95: [number, number]; minTargetMs: number; source: string };
   floor?: { key: string; value: number; pairs: number; sessionsPerArm: number; startedAt: string; origin: string | null };
@@ -513,6 +515,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
   const refFp = new Map<string, Fingerprint | null>();
   const pixelEv: Record<string, { baseAt: Buffer; candAt: Buffer; masked: { base: number; cand: number } } | undefined> = {};
   const profiles: Record<string, { base?: Record<string, number>; cand?: Record<string, number> }> = {};
+  const profileWhy: Record<string, string> = {};
   // The first estimate of one session's wall: the caller's, else the slowest MEASURED A/A session mean stored in the floors, else the constants' estimate.
   const measured = [...floors.values()].map((f) => f.file.sessionWallMs).filter((x): x is number => typeof x === 'number' && x > 0);
   let maxSessionMs = cfg.estimateSessionMs ?? (measured.length ? Math.max(...measured) : sessionWallEstimateS(sc, {}) * 1000);
@@ -623,7 +626,8 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
               const cmp = comparable(refFp.get(name)!, fp, popTol(s), DEFAULT_MIN_ABS, expectWcids(s));
               if (!cmp.comparable) { drop(name, `population drift in ${side} session ${arm.length - 1}: ${cmp.reasons.join('; ')}`); continue; }
             }
-            if (first && data.profile) (profiles[name] ??= {})[side] = data.profile;
+            if (first && typeof data.profile === 'string') profileWhy[name] = data.profile;
+            else if (first && data.profile && typeof data.profile === 'object') (profiles[name] ??= {})[side] = data.profile;
             if (first && data.pixels) {
               const e = (pixelEv[name] ??= { baseAt: Buffer.alloc(0), candAt: Buffer.alloc(0), masked: { base: 0, cand: 0 } });
               if (side === 'base') { e.baseAt = data.pixels.png; e.masked.base = data.pixels.maskedPct; } else { e.candAt = data.pixels.png; e.masked.cand = data.pixels.maskedPct; }
@@ -700,6 +704,7 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
       if (pe && pe.baseAt.length && pe.candAt.length) {
         d.pixels = { diffPct: deps.comparePixels(pe.baseAt, pe.candAt), aaFloorPct: floors.get(s.name)!.file.pixelAaFloorPct, maskedPct: pe.masked };
       }
+      if (profileWhy[s.name]) d.profile = profileWhy[s.name];
       const pr = profiles[s.name];
       if (pr?.base && pr?.cand) {
         d.profileMovers = profileDiff([new Map(Object.entries(pr.base))], [new Map(Object.entries(pr.cand))], 0).slice(0, 12)
@@ -913,6 +918,7 @@ export function formatReport(r: AbResult): string[] {
     if (s.pixels) L.push(`    pixels: ${f3(s.pixels.diffPct)} % differ, A/A floor (p99) ${s.pixels.aaFloorPct === null ? 'none (undecidable)' : f3(s.pixels.aaFloorPct) + ' %'}, masked ${f3(s.pixels.maskedPct.base)} % / ${f3(s.pixels.maskedPct.cand)} %`);
     if (s.screen) L.push(`    screen ${s.screen.ablation}: cost ${f3(s.screen.costMs)} ms/frame, CI [${f3(s.screen.costCi95[0])}, ${f3(s.screen.costCi95[1])}], threshold ${s.screen.minTargetMs}`);
     for (const m of (s.profileMovers ?? []).slice(0, 3)) L.push(`    profile (one capture per arm) ${m.fn}: ${f3(m.deltaMsPerFrame)} ms/frame`);
+    if (s.profile) L.push(`    profile: ${s.profile}`);
   }
   return L;
 }

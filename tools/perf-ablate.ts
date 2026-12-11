@@ -5,6 +5,10 @@
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json] [--no-refusal-drop]
  *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
+ *   --browser edge|firefox (env AC_BROWSER, default edge) and --attach-bidi <ws url> (env AC_ATTACH_BIDI): `firefox` runs in the lab Firefox (tools/perf-firefox.ts start) over BiDi
+ *                                (tools/lib/perf-session-firefox.ts). The Firefox lane has no CPU throttle (a scenario with measure.throttle > 1 exits 64), no CPU profile and no GPU timer
+ *                                (gpuMs stays absent), and refuses a page whose performance.now() step is over 100 us (exit 3: the lab profile lost its timer pref). ablate.json then carries
+ *                                `browser: {name, version}` and `timerStepUs`; an Edge run's ablate.json is unchanged.
  *
  * One login, `gotoScenarioTask` (the scenario's pins), then ONE standing-still session of interleaved slices: base, ablation, base, ablation ...
  * (tools/lib/perf-ablate-lib.ts). Ablation is the only evidence that attributes a shared code path (matrix walk, draw submission) to an object kind;
@@ -50,6 +54,8 @@ import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowd
 import { COMBAT_CHAT_RULE_TEXT, COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
 import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
+import { BrowserArgError, BrowserSessionError, attachBidiFrom, browserFrom, firefoxScenarioProblem, ownBidiPort, type BrowserIdentity, type BrowserName } from './lib/perf-browser.ts';
+import type { OpenFirefoxPerfSession } from './lib/perf-session-firefox.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -83,12 +89,20 @@ export interface AblateOptions {
   gpuFlushAfterShadow?: boolean;
   /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
   stepSession?: StepSessionMarker;
+  /** `--browser` / AC_BROWSER (parseArgs always sets it, default edge; absent in a hand-built options object means edge). */
+  browser?: BrowserName;
 }
 
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 
-export interface LiveSession { page: PerfPage; close(): Promise<void> }
+export interface LiveSession {
+  page: PerfPage;
+  close(): Promise<void>;
+  /** Set by a Firefox session only (the Edge session leaves it out, so an Edge run's ablate.json is unchanged): who measured, and the performance.now() step the timer check saw (us). */
+  browser?: BrowserIdentity;
+  timerStepUs?: number;
+}
 
 /** Runs `fn` under the live-stack lock after a clean preflight, returning the process exit code (perf-preflight's `runLive`: 10 on a skip, 2 on an error, `fn`'s code otherwise). */
 export type LiveRunner = (fn: (pf: PreflightResult) => Promise<number>) => Promise<number>;
@@ -126,12 +140,16 @@ function portOf(url: string): number | null {
 
 /**
  * The ports this run itself needs pre-started: the game server's (AC_BASE, default http://localhost:3000/, the way game-session's gameUrl reads it) and
- * the attached Edge's debugging endpoint (`--attach [endpoint]` in argv, else AC_ATTACH; a bare --attach means game-session's default http://localhost:9222).
+ * the attached Edge's debugging endpoint (`--attach [endpoint]` in argv, else AC_ATTACH; a bare --attach means game-session's default http://localhost:9222), and in a
+ * `--browser firefox` run the lab Firefox's BiDi port (`--attach-bidi`, AC_ATTACH_BIDI, else 9346).
  */
 export function ownPorts(argv: string[] = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): number[] {
   const i = argv.indexOf('--attach');
   const attach = i > -1 ? (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : 'http://localhost:9222') : env.AC_ATTACH || undefined;
-  return [portOf(env.AC_BASE ?? 'http://localhost:3000/'), attach ? portOf(attach) : null].filter((p): p is number => p !== null);
+  // A Firefox run also owns the lab Firefox it attaches to (--attach-bidi, AC_ATTACH_BIDI, else the lab default port). A mistyped value is parseArgs's problem; here it just owns nothing.
+  let lab: number | null = null;
+  try { lab = ownBidiPort(argv, env); } catch { lab = null; }
+  return [portOf(env.AC_BASE ?? 'http://localhost:3000/'), attach ? portOf(attach) : null, lab].filter((p): p is number => p !== null);
 }
 
 /**
@@ -151,7 +169,7 @@ export function preflightPortsFlag(argv: string[]): number[] | null {
 }
 
 /**
- * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345) minus the ports the run itself needs
+ * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345, lab Firefox BiDi 9346) minus the ports the run itself needs
  * (CLAUDE.md "Live gfx-ab": the stack is started BEFORE the tool, so those ports are listening by design). Another session on the stack is still
  * caught by the live-stack flock and the bridge session count.
  */
@@ -166,20 +184,20 @@ export const SETTLE_TIMEOUT_MS = 120_000;
 export const SETTLE_DEFAULT_RADIUS_M = 60;
 
 /** Parse argv. Throws a one-line message on bad input (exit 2). */
-export function parseArgs(argv: string[], now: () => Date = () => new Date()): AblateOptions {
+export function parseArgs(argv: string[], now: () => Date = () => new Date(), env: NodeJS.ProcessEnv = process.env): AblateOptions {
   const flags = new Map<string, string | true>();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (['json', 'list', 'settle-population', 'attended', 'no-refusal-drop', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
-    if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'ablate', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'attach-bidi', 'browser', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
-    if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
+    if (key === 'attach' || key === 'attach-bidi') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
     i++;
-    if (key === 'param' || key === 'preflight-ports') continue; // read by game-session's paramArgs / preflightPorts
+    if (key === 'param' || key === 'preflight-ports' || key === 'browser') continue; // read by game-session's paramArgs / preflightPorts / perf-browser's browserFrom
     flags.set(key, v);
   }
   const int = (k: string, dflt: number, min: number): number => {
@@ -190,6 +208,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     return n;
   };
   preflightPortsFlag(argv); // a malformed list stops here, before any lock
+  let browser: BrowserName;
+  try { browser = browserFrom(argv, env); attachBidiFrom(argv, env); } catch (e) { if (e instanceof BrowserArgError) throw new Error(e.message); throw e; }
   const scenario = flags.get('scenario');
   if (typeof scenario !== 'string') throw new Error('--scenario <name> is required');
   const ablateRaw = flags.get('ablate');
@@ -213,6 +233,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
     json: flags.get('json') === true,
     settlePopulation: flags.get('settle-population') === true,
     attended: flags.get('attended') === true,
+    browser,
     refusalDrop: flags.get('no-refusal-drop') !== true,
     ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
     ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
@@ -230,6 +251,9 @@ export interface AblateResult {
   options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; refusalDrop: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
+  /** A Firefox-lane run only (absent for Edge, so an Edge ablate.json is unchanged): the browser and its version from `session.new`, and the performance.now() step the timer check measured, in microseconds (at most 100). */
+  browser?: BrowserIdentity;
+  timerStepUs?: number;
   /** The WebGL renderer, canvas size and DPR read AFTER the teleport, the pins and the tier settle: the state the slices ran in (a software renderer is refused before any slice). */
   renderer: RendererRecord;
   /** The same read taken right after login, before the teleport (the software check runs on it first). A change between the two is logged as a warning. */
@@ -281,6 +305,9 @@ export async function runAblate(opts: AblateOptions, deps: PerfAblateDeps): Prom
   let scenario: PerfScenario;
   // A bad scenario name fails before the lock and the preflight.
   try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[perf-ablate] ${(e as Error).message}`); return { result: null, exitCode: EXIT_USAGE }; }
+  // The Firefox lane has no CPU throttle: refuse before the lock and the preflight (exit 64).
+  const laneProblem = opts.browser === 'firefox' ? firefoxScenarioProblem([scenario]) : null;
+  if (laneProblem) { deps.log(`[perf-ablate] ${laneProblem}`); return { result: null, exitCode: EXIT_USAGE }; }
   let outcome: RunOutcome = { result: null, exitCode: EXIT_PREFLIGHT_SKIP };
   // The lock is taken first, then the preflight, then this body (so the session opens only after both); a skip (10) or an error (2) never reaches it.
   const code = await deps.runLive(async (pre) => { outcome = await liveBody(opts, deps, scenario, pre); return outcome.exitCode; });
@@ -299,6 +326,8 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
     return await ablateOnSession(opts, deps, scenario, pre, session);
   } catch (e) {
     if (e instanceof CrowdTargetError) { deps.log(`[perf-ablate] ${scenario.name}: refused: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
+    // The lab Firefox did not answer or its session is held (the session is closed already), or the timer check refused the page: the perf-lab code the session error carries.
+    if (e instanceof BrowserSessionError) { deps.log(`[perf-ablate] ${scenario.name}: ${e.message}`); return { result: null, exitCode: e.exitCode }; }
     throw e;
   } finally {
     try {
@@ -321,6 +350,7 @@ export async function ablateOnSession(
 ): Promise<RunOutcome> {
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
+  if (session.browser) deps.log(`[perf-ablate] browser ${session.browser.name} ${session.browser.version ?? '(version unknown)'}${session.timerStepUs !== undefined ? `, performance.now() step ${session.timerStepUs.toFixed(0)} us` : ''}; the Firefox lane has no CPU profile and no gpuMs`);
   const refuseSoftware = (r: RendererRecord): boolean => {
     if (!r.software) return false;
     deps.log(`[perf-ablate] the page renders on a software rasteriser (${r.gpu}): frame times say nothing about a real GPU, so the run is refused (attach a hardware-GPU browser)`);
@@ -407,7 +437,7 @@ export async function ablateOnSession(
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, refusalDrop: opts.refusalDrop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
-    attended: opts.attended, ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
+    attended: opts.attended, ...(session.browser ? { browser: session.browser } : {}), ...(session.timerStepUs !== undefined ? { timerStepUs: session.timerStepUs } : {}), ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     refusalDrop: { enabled: opts.refusalDrop, plannedSlices, runSlices: records.length, rows: stops },
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
@@ -560,6 +590,15 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
+/** The Firefox lane's session: the lab Firefox over BiDi (perf-session-firefox: the timer check and the exit-code mapping live there), the same URL and viewport as the Edge one. */
+async function openFirefoxLiveSession(s: PerfScenario, attach: string | null, open: OpenFirefoxPerfSession | undefined, env: NodeJS.ProcessEnv, argv: string[]): Promise<LiveSession> {
+  const url = await ablateGameUrl(s.pins, env, argv);
+  if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
+  const openFirefoxPerfSession = open ?? (await import('./lib/perf-session-firefox.ts')).openFirefoxPerfSession;
+  const ff = await openFirefoxPerfSession({ url, cb: 'perf-ablate', viewport: LIVE_VIEWPORT, attach });
+  return { page: ff.page, close: ff.close, browser: ff.browser, timerStepUs: ff.timerStepUs };
+}
+
 export interface DefaultDepsContext {
   argv?: string[];
   env?: NodeJS.ProcessEnv;
@@ -567,14 +606,19 @@ export interface DefaultDepsContext {
   live?: PreflightOpts & LockOpts;
   /** --attended: the preflight's idle minimum is 0; every other check stays. */
   attended?: boolean;
+  /** Test seam: the Firefox lane's session opener (default perf-session-firefox's openFirefoxPerfSession). */
+  openFirefox?: OpenFirefoxPerfSession;
 }
 
 export function defaultDeps(log: (s: string) => void, ctx: DefaultDepsContext = {}): PerfAblateDeps {
   const ports = ctx.live?.ports ?? preflightPorts(ctx.argv, ctx.env);
+  const argv = ctx.argv ?? process.argv.slice(2), env = ctx.env ?? process.env;
+  const firefox = browserFrom(argv, env) === 'firefox';
+  const attachBidi = firefox ? attachBidiFrom(argv, env) : null;
   return {
-    runLive: liveRunner({ ...ctx.live, ports, ...(ctx.attended ? { idleMinSecs: 0 } : {}) }),
+    runLive: liveRunner({ ...ctx.live, ports, ...(ctx.attended ? { idleMinSecs: 0 } : {}), ...(firefox ? { recordFirefoxProcesses: true } : {}) }),
     closeOwnPages: async () => { const { closeOwnPages } = await import('./lib/game-session.ts'); await closeOwnPages(); },
-    openSession: openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
+    openSession: firefox ? (s) => openFirefoxLiveSession(s, attachBidi, ctx.openFirefox, env, argv) : openLiveSession, loadScenario: (n) => loadScenario(n), goto: (p, s) => gotoScenarioTask(p, s),
     settle: (p, s) => settleAndGate(p, s.population.expect, { radiusM: s.population.expect?.radiusM ?? SETTLE_DEFAULT_RADIUS_M, timeoutMs: SETTLE_TIMEOUT_MS }),
     readPins: (p, s) => readPinsTask(p, s), now: () => new Date(), log,
     cleanup: (p, s) => cleanupCrowdIfAny(p, s, (m) => log(`[perf-ablate] ${m}`)),
@@ -589,7 +633,7 @@ export async function main(argv: string[], deps?: PerfAblateDeps): Promise<numbe
   }
   const log = (s: string): void => { console.error(s); };
   let opts: AblateOptions;
-  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] [--no-refusal-drop] | --list'); return EXIT_USAGE; }
+  try { opts = parseArgs(argv); } catch (e) { log(`[perf-ablate] ${(e as Error).message}`); log('usage: perf-ablate --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-population] [--attended] [--json] [--no-refusal-drop] [--browser edge|firefox] [--attach-bidi ws://...] | --list'); return EXIT_USAGE; }
   if (!opts.attended) { const bad = idleOverrideProblem(); if (bad) { log(`[perf-ablate] ${bad}`); return EXIT_USAGE; } } // --attended sets its own minimum, so the variable is never read
   const { result, exitCode } = await runAblate(opts, deps ?? defaultDeps(log, { argv, attended: opts.attended }));
   if (result) {

@@ -3,6 +3,9 @@
  *
  *   AC_ATTACH=http://127.0.0.1:9345 npx tsx tools/gl-call-census.ts --scenario town-40fps [--frames 120] [--param objbatch=0] [--attended] [--out-dir D] [--json]
  *   npx tsx tools/gl-call-census.ts --help
+ *   --browser edge|firefox (env AC_BROWSER, default edge) and --attach-bidi <ws url> (env AC_ATTACH_BIDI): `firefox` takes the census in the lab Firefox over BiDi
+ *   (tools/perf-firefox.ts start; tools/lib/perf-session-firefox.ts). A page whose performance.now() step is over 100 us is refused (exit 3). The census file then carries
+ *   `browser: {name, version}` and `timerStepUs`; an Edge run's file is unchanged.
  *
  * Attaches to a running game the way perf-ablate does (game-session's enterWorld, AC_ATTACH or --attach), reaches the scenario spot through
  * perf-scenario's gotoScenarioTask (the one pin implementation), injects the page instrument (tools/lib/gl-call-census.ts), records --frames frames,
@@ -20,6 +23,8 @@ import { formatCensus, glCensusTask, type GlCensusResult } from './lib/gl-call-c
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from './lib/perf-preflight.ts';
 import { liveRunner, preflightPorts, preflightPortsFlag } from './perf-ablate.ts';
 import { formatRenderer, readRenderer, type RendererRecord } from './lib/perf-renderer.ts';
+import type { OpenFirefoxPerfSession } from './lib/perf-session-firefox.ts';
+import { BrowserArgError, BrowserSessionError, attachBidiFrom, browserFrom, firefoxScenarioProblem, type BrowserIdentity, type BrowserName } from './lib/perf-browser.ts';
 import { gotoScenarioTask, loadScenario, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
 
 export const DEFAULT_OUT_DIR = join(homedir(), 'perf-lab', 'probes');
@@ -27,21 +32,23 @@ export const DEFAULT_FRAMES = 120;
 export const EXIT_USAGE = 64;
 export const EXIT_REFUSED = 3;
 
-export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[] }
+export interface CensusOptions { scenario: string; frames: number; outDir: string; json: boolean; attended: boolean; params: string[]; /** `--browser` / AC_BROWSER (parseArgs always sets it; absent in a hand-built object means edge). */ browser?: BrowserName }
 
 export const USAGE = [
-  'usage: gl-call-census --scenario <name> [--frames 120] [--param k=v]... [--attach [endpoint]] [--attended] [--out-dir D] [--json] | --help',
+  'usage: gl-call-census --scenario <name> [--frames 120] [--param k=v]... [--attach [endpoint]] [--browser edge|firefox] [--attach-bidi ws://...] [--attended] [--out-dir D] [--json] | --help',
   '  --scenario   a perf-lab/scenarios name (the spot the census is taken at)',
   '  --frames     frames to record (default 120)',
   '  --param      URL parameter passed to the game page (repeatable), for example --param objbatch=0',
   '  --attach     attach to a running Edge (default: AC_ATTACH), like perf-ablate',
+  '  --browser    edge (default, env AC_BROWSER) or firefox: the lab Firefox from tools/perf-firefox.ts, over BiDi',
+  '  --attach-bidi the lab Firefox\'s BiDi endpoint (default: AC_ATTACH_BIDI, else ws://127.0.0.1:9346/session)',
   '  --attended   the owner is at the machine: the preflight idle minimum is 0',
   '  --out-dir    where gl-census-<utc>.json goes (default ~/perf-lab/probes)',
   '  --json       print the result JSON instead of the table',
 ];
 
 /** Parse argv. Throws a one-line message on bad input. `--param` and `--attach` are also read by game-session (paramArgs / sessionArgs). */
-export function parseArgs(argv: string[]): CensusOptions {
+export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CensusOptions {
   const flags = new Map<string, string | true>();
   const params: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -49,23 +56,25 @@ export function parseArgs(argv: string[]): CensusOptions {
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
     if (['json', 'attended', 'help'].includes(key)) { flags.set(key, true); continue; }
-    if (!['scenario', 'frames', 'out-dir', 'param', 'attach', 'gpu', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
+    if (!['scenario', 'frames', 'out-dir', 'param', 'attach', 'attach-bidi', 'browser', 'gpu', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') continue;
-    if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
+    if (key === 'attach' || key === 'attach-bidi') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
     if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value`);
     i++;
     if (key === 'param') { params.push(v); continue; }
-    if (key === 'preflight-ports') continue;
+    if (key === 'preflight-ports' || key === 'browser') continue;
     flags.set(key, v);
   }
   preflightPortsFlag(argv);
+  let browser: BrowserName;
+  try { browser = browserFrom(argv, env); attachBidiFrom(argv, env); } catch (e) { if (e instanceof BrowserArgError) throw new Error(e.message); throw e; }
   const scenario = flags.get('scenario');
   if (typeof scenario !== 'string') throw new Error('--scenario <name> is required');
   const raw = flags.get('frames');
   const frames = raw === undefined ? DEFAULT_FRAMES : Number(raw);
   if (!Number.isInteger(frames) || frames < 1 || frames > 3600) throw new Error(`--frames must be an integer from 1 to 3600, got '${String(raw)}'`);
-  return { scenario, frames, outDir: typeof flags.get('out-dir') === 'string' ? resolve(flags.get('out-dir') as string) : DEFAULT_OUT_DIR, json: flags.get('json') === true, attended: flags.get('attended') === true, params };
+  return { scenario, frames, outDir: typeof flags.get('out-dir') === 'string' ? resolve(flags.get('out-dir') as string) : DEFAULT_OUT_DIR, json: flags.get('json') === true, attended: flags.get('attended') === true, params, browser };
 }
 
 export interface CensusFile {
@@ -78,6 +87,9 @@ export interface CensusFile {
   renderer: RendererRecord;
   notes: string[];
   result: GlCensusResult;
+  /** A Firefox-lane run only (absent for Edge, so an Edge census file is unchanged): the browser and its version, and the performance.now() step the timer check measured (us). */
+  browser?: BrowserIdentity;
+  timerStepUs?: number;
 }
 
 export const NOTES = [
@@ -99,13 +111,20 @@ export async function censusGameUrl(pins: PerfScenario['pins'], env: NodeJS.Proc
 }
 
 export interface CensusDeps {
-  openSession: (s: PerfScenario) => Promise<{ page: PerfPage; close(): Promise<void> }>;
+  openSession: (s: PerfScenario) => Promise<{ page: PerfPage; close(): Promise<void>; browser?: BrowserIdentity; timerStepUs?: number }>;
   closeOwnPages: () => Promise<void>;
   loadScenario: (name: string) => PerfScenario;
   goto: typeof gotoScenarioTask;
   runLive: ReturnType<typeof liveRunner>;
   now: () => Date;
   log: (s: string) => void;
+}
+
+async function openFirefoxSession(s: PerfScenario, attach: string | null, open: OpenFirefoxPerfSession | undefined, env: NodeJS.ProcessEnv, argv: string[]): Promise<Awaited<ReturnType<CensusDeps['openSession']>>> {
+  const url = await censusGameUrl(s.pins, env, argv);
+  const openFirefoxPerfSession = open ?? (await import('./lib/perf-session-firefox.ts')).openFirefoxPerfSession;
+  const ff = await openFirefoxPerfSession({ url, cb: 'gl-census', viewport: { width: 1568, height: 775 }, attach });
+  return { page: ff.page, close: ff.close, browser: ff.browser, timerStepUs: ff.timerStepUs };
 }
 
 async function openLiveSession(s: PerfScenario): Promise<{ page: PerfPage; close(): Promise<void> }> {
@@ -116,12 +135,14 @@ async function openLiveSession(s: PerfScenario): Promise<{ page: PerfPage; close
   return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
-export function defaultDeps(log: (s: string) => void, argv: string[], attended: boolean): CensusDeps {
+export function defaultDeps(log: (s: string) => void, argv: string[], attended: boolean, env: NodeJS.ProcessEnv = process.env, openFirefox?: OpenFirefoxPerfSession): CensusDeps {
+  const firefox = browserFrom(argv, env) === 'firefox';
+  const attachBidi = firefox ? attachBidiFrom(argv, env) : null;
   return {
-    openSession: openLiveSession,
+    openSession: firefox ? (s) => openFirefoxSession(s, attachBidi, openFirefox, env, argv) : openLiveSession,
     closeOwnPages: async () => { const { closeOwnPages } = await import('./lib/game-session.ts'); await closeOwnPages(); },
     loadScenario: (n) => loadScenario(n), goto: gotoScenarioTask,
-    runLive: liveRunner({ ports: preflightPorts(argv), ...(attended ? { idleMinSecs: 0 } : {}) }),
+    runLive: liveRunner({ ports: preflightPorts(argv, env), ...(attended ? { idleMinSecs: 0 } : {}), ...(firefox ? { recordFirefoxProcesses: true } : {}) }),
     now: () => new Date(), log,
   };
 }
@@ -131,6 +152,9 @@ export interface CensusOutcome { file: CensusFile | null; path: string | null; e
 export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<CensusOutcome> {
   let scenario: PerfScenario;
   try { scenario = deps.loadScenario(opts.scenario); } catch (e) { deps.log(`[gl-census] ${(e as Error).message}`); return { file: null, path: null, exitCode: EXIT_USAGE }; }
+  // The Firefox lane has no CPU throttle: refuse before the lock and the preflight (exit 64).
+  const laneProblem = opts.browser === 'firefox' ? firefoxScenarioProblem([scenario]) : null;
+  if (laneProblem) { deps.log(`[gl-census] ${laneProblem}`); return { file: null, path: null, exitCode: EXIT_USAGE }; }
   let out = null as { file: CensusFile; path: string } | null; // assigned inside the callback below
   const code = await deps.runLive(async () => {
     let session: Awaited<ReturnType<CensusDeps['openSession']>> | null = null;
@@ -144,13 +168,20 @@ export async function runCensus(opts: CensusOptions, deps: CensusDeps): Promise<
       deps.log(`[gl-census] renderer ${formatRenderer(renderer)}; recording ${opts.frames} frames`);
       const result = (await session.page.evaluate(glCensusTask(opts.frames))) as GlCensusResult;
       const at = deps.now();
-      const file: CensusFile = { schema: 1, kind: 'gl-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, frames: opts.frames, renderer, notes: NOTES, result };
+      const file: CensusFile = {
+        schema: 1, kind: 'gl-census', at: at.toISOString(), scenario: scenario.name, params: opts.params, frames: opts.frames, renderer, notes: NOTES, result,
+        ...(session.browser ? { browser: session.browser } : {}), ...(session.timerStepUs !== undefined ? { timerStepUs: session.timerStepUs } : {}),
+      };
       mkdirSync(opts.outDir, { recursive: true });
       const path = join(opts.outDir, `gl-census-${utcStamp(at)}.json`);
       writeFileSync(path, JSON.stringify(file, null, 2) + '\n');
       deps.log(`[gl-census] wrote ${path}`);
       out = { file, path };
       return 0;
+    } catch (e) {
+      // The lab Firefox did not answer or its session is held (closed already), or the timer check refused the page: the perf-lab code the session error carries.
+      if (e instanceof BrowserSessionError) { deps.log(`[gl-census] ${scenario.name}: ${e.message}`); return e.exitCode; }
+      throw e;
     } finally {
       try { await session?.close(); } finally { await deps.closeOwnPages(); }
     }

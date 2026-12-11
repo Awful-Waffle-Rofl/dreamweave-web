@@ -105,6 +105,26 @@ describe('recorded data is not trivial', () => {
   });
 });
 
+describe('a browser with no CPU profile (the Firefox lane)', () => {
+  it('records `profile: "unavailable (firefox)"` on the scenario, shows it in the report, and diffs no profile', async () => {
+    const f = fake([0, 0]);
+    const runner: SessionRunner = async (req) => {
+      const run = await f.runner(req);
+      for (const d of Object.values(run.scenarios)) if (d.profile) d.profile = 'unavailable (firefox)';
+      return run;
+    };
+    const { result } = await runAb(CFG, deps({ requests: f.requests, runner }));
+    const r = result.scenarios[SC[0].name];
+    expect(r.profile).toBe('unavailable (firefox)');
+    expect(r.profileMovers).toBeUndefined();
+    expect(formatReport(result).join('\n')).toContain('profile: unavailable (firefox)');
+    // the control: an Edge run (an object profile) has movers and no `profile` note, so its result is unchanged
+    const edge = await runAb(CFG, deps(fake([0, 0])));
+    expect(edge.result.scenarios[SC[0].name].profile).toBeUndefined();
+    expect(edge.result.scenarios[SC[0].name].profileMovers).toBeDefined();
+  });
+});
+
 describe('order and the early stops', () => {
   it('runs the ABBA sequence in pairs: base,cand / cand,base / base,cand ...', async () => {
     const f = fake([FLOOR_VALUE * 1.8, FLOOR_VALUE * 1.8]); // undecided until the last look: see the extension test
@@ -1087,16 +1107,16 @@ describe('F12: the population gate applies to A/A sessions', () => {
 
 describe('F2: the preflight ignores the ports this run owns', () => {
   it('drops the attached Edge debugging port, the game server port and the run\'s own static server from the busy-port list', () => {
-    // defaults: Vite 3215 and Edge 9345 are busy-checked
-    expect(liveOptsFor([], null, {}).ports).toEqual([3215, 9345]);
+    // defaults: Vite 3215, Edge 9345 and the lab Firefox's BiDi port 9346 are busy-checked
+    expect(liveOptsFor([], null, {}).ports).toEqual([3215, 9345, 9346]);
     // an attached Edge on 9345 is the run's own, not a stranger
-    expect(liveOptsFor(['--attach', 'http://localhost:9345'], null, {}).ports).toEqual([3215]);
+    expect(liveOptsFor(['--attach', 'http://localhost:9345'], null, {}).ports).toEqual([3215, 9346]);
     // AC_BASE on the Vite port is the game server this run needs
-    expect(liveOptsFor([], null, { AC_BASE: 'http://localhost:3215/' }).ports).toEqual([9345]);
+    expect(liveOptsFor([], null, { AC_BASE: 'http://localhost:3215/' }).ports).toEqual([9345, 9346]);
     // the static server this tool started, on a default port
-    expect(liveOptsFor([], 'http://127.0.0.1:3215/', {}).ports).toEqual([9345]);
+    expect(liveOptsFor([], 'http://127.0.0.1:3215/', {}).ports).toEqual([9345, 9346]);
     // a static server elsewhere changes nothing
-    expect(liveOptsFor([], 'http://127.0.0.1:3290/', {}).ports).toEqual([3215, 9345]);
+    expect(liveOptsFor([], 'http://127.0.0.1:3290/', {}).ports).toEqual([3215, 9345, 9346]);
   });
 });
 
@@ -1122,8 +1142,8 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
       expect(process.env.AC_BASE).toBe(STACK);
       await runner({ ...req, index: 1 });
       expect(process.env.AC_BASE).toBe(STACK);
-      // Vite 3215 is the stack the run needs (its own, excluded); Edge 9345 is a stranger's if listening
-      expect(ports).toEqual([[9345], [9345]]);
+      // Vite 3215 is the stack the run needs (its own, excluded); Edge 9345 and the lab Firefox 9346 are a stranger's if listening
+      expect(ports).toEqual([[9345, 9346], [9345, 9346]]);
       expect(insideBase).toEqual([SERVER, SERVER]);
     } finally { if (saved === undefined) delete process.env.AC_BASE; else process.env.AC_BASE = saved; }
   });
@@ -1364,15 +1384,16 @@ describe('N5: the screening wiring (build, serve, spawn) and its budget', () => 
   it('F3: the child keeps the caller\'s AC_BASE port exemption: the sessions\' list is passed explicitly, and without it the child would flag the caller\'s own stack', () => {
     const caller = { AC_BASE: 'http://localhost:3215/' } as NodeJS.ProcessEnv; // a pre-started stack on a default-listed port
     const ports = liveOptsFor([], STATIC, caller).ports;
-    expect(ports).toEqual([9345]);
+    expect(ports).toEqual([9345, 9346]);
     const c = screenChild('town-40fps', 'objects.anim', 4, 'screen-x', '/r', [], STATIC, ports, caller);
-    expect(preflightPorts(c.args.slice(2), c.env)).toEqual([9345]);
+    expect(preflightPorts(c.args.slice(2), c.env)).toEqual([9345, 9346]);
     // control: the failure is reachable (the child's AC_BASE is the static server, so 3215 looks foreign) when the list is not passed
     const noList = c.args.filter((_, i, a) => a[i] !== '--preflight-ports' && a[i - 1] !== '--preflight-ports');
-    expect(preflightPorts(noList.slice(2), c.env)).toEqual([3215, 9345]);
-    // an attach exemption survives the same way, and "none" is an empty list
+    expect(preflightPorts(noList.slice(2), c.env)).toEqual([3215, 9345, 9346]);
+    // an attach exemption survives the same way (only the lab Firefox's port is left to check), and "none" is an empty list
     const attached = { AC_BASE: 'http://localhost:3215/', AC_ATTACH: 'http://127.0.0.1:9345' } as NodeJS.ProcessEnv;
-    expect(screenChild('s', 'a', 4, 'l', '/r', [], STATIC, liveOptsFor([], STATIC, attached).ports, attached).args).toContain('none');
+    expect(screenChild('s', 'a', 4, 'l', '/r', [], STATIC, liveOptsFor([], STATIC, attached).ports, attached).args).toContain('9346');
+    expect(screenChild('s', 'a', 4, 'l', '/r', [], STATIC, [], attached).args).toContain('none');
   });
 
   it('--preflight-ports: parsed, validated, and accepted by perf-ablate\'s argument parser', () => {

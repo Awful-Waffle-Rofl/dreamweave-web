@@ -1817,9 +1817,10 @@ describe('perf-ablate CLI', () => {
     expect(ownPorts([], { AC_BASE: 'http://localhost:3215/', AC_ATTACH: 'http://127.0.0.1:9345' })).toEqual([3215, 9345]);
     expect(ownPorts(['--attach'], {})).toEqual([3000, 9222]); // game-session's defaults
     expect(ownPorts([], { AC_BASE: 'not a url' })).toEqual([]);
-    expect(preflightPorts(['--attach', 'http://127.0.0.1:9345'], { AC_BASE: 'http://localhost:3215/' })).toEqual([]);
-    expect(preflightPorts([], { AC_BASE: 'http://localhost:3215/' })).toEqual([9345]);
-    expect(preflightPorts([], {})).toEqual([3215, 9345]);
+    // the lab Firefox's BiDi port 9346 is busy-checked in every run that does not attach to it (an Edge run is not the owner of a lab Firefox)
+    expect(preflightPorts(['--attach', 'http://127.0.0.1:9345'], { AC_BASE: 'http://localhost:3215/' })).toEqual([9346]);
+    expect(preflightPorts([], { AC_BASE: 'http://localhost:3215/' })).toEqual([9345, 9346]);
+    expect(preflightPorts([], {})).toEqual([3215, 9345, 9346]);
   });
   it('F1: AC_BASE on 3215 plus attach on 9345, with ss listing both, does not skip', async () => {
     const w = createFakeWorld(FULL_WORLD);
