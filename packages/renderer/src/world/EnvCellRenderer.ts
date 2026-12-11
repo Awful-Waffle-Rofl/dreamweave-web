@@ -17,6 +17,8 @@ import type { DegradeLod } from '../models/DegradeLod.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import { landblockX, landblockY } from '@ac/shared';
+import { cellStaticSpill, type Box, type SpillSources } from './cellStaticSpill.js';
+import { placementFrameOf } from '../models/SetupModelGroup.js';
 
 /** One surface batch of a cell's geometry: the merged mesh, its group's material and index range. */
 export interface CellSurfaceBatch {
@@ -86,6 +88,9 @@ export function finishHoleBoxes(boxes: number[]): Float32Array {
   return new Float32Array(u);
 }
 
+/** Calls of staticSpillCells a cell whose data was not loaded waits before it is computed again. */
+export const SPILL_RETRY_CALLS = 120;
+
 export class EnvCellRenderer {
   private portalDb: DatDatabase;
   private cellDb: DatDatabase;
@@ -101,6 +106,9 @@ export class EnvCellRenderer {
   private degradeLod: DegradeLod | null = null;
   /** Live per-cell furniture pools, pruned as their cells leave the scene. */
   private furniture = new Set<CellFurniture>();
+  /** staticSpillCells' answers by full cell id; a number is the calls left before a cell whose data was not loaded is asked again. */
+  private readonly spillCache = new Map<number, readonly number[] | number>();
+  private readonly gfxBoxCache = new Map<number, Box | null>();
 
   constructor(
     portalDb: DatDatabase,
@@ -179,6 +187,86 @@ export class EnvCellRenderer {
     const data = this.cellDb.getFileData(cellId);
     if (!data) return null;
     return new EnvCell(new DatReader(data));
+  }
+
+  /**
+   * The other env cells (low 16 bits) that cell `cellId`'s static objects reach into (world/cellStaticSpill.ts): retail draws an object in every cell it overlaps, so
+   * the dungeon cell flood (dreamweave/perf/dungeonCellFlood.ts) also draws this cell's group when one of them is reached. Computed once per cell and cached; an
+   * empty array for nearly every cell, and null (asked again after SPILL_RETRY_CALLS calls) while any file the answer needs is not loaded. Cheap per call: a Map lookup.
+   */
+  staticSpillCells(cellId: number): readonly number[] | null {
+    const key = cellId >>> 0;
+    const hit = this.spillCache.get(key);
+    if (hit !== undefined) {
+      if (typeof hit !== 'number') return hit;
+      if (hit > 0) { this.spillCache.set(key, hit - 1); return null; }
+    }
+    const answer = cellStaticSpill(key, this.spillSources());
+    if (answer) { this.spillCache.set(key, answer); return answer; }
+    this.spillCache.set(key, SPILL_RETRY_CALLS);
+    return null;
+  }
+
+  private spillSourcesCache: SpillSources | null = null;
+  private spillSources(): SpillSources {
+    if (this.spillSourcesCache) return this.spillSourcesCache;
+    const rot = (q: { w: number; x: number; y: number; z: number }, p: { x: number; y: number; z: number }) => {
+      const { w, x, y, z } = q;
+      const ix = w * p.x + y * p.z - z * p.y, iy = w * p.y + z * p.x - x * p.z, iz = w * p.z + x * p.y - y * p.x, iw = -x * p.x - y * p.y - z * p.z;
+      return { x: ix * w - iw * x - iy * z + iz * y, y: iy * w - iw * y - iz * x + ix * z, z: iz * w - iw * z - ix * y + iy * x };
+    };
+    const gfxBox = (gfxId: number): Box | null => {
+      if (this.gfxBoxCache.has(gfxId)) return this.gfxBoxCache.get(gfxId) ?? null;
+      const g = this.modelRenderer?.loadGfxObj(gfxId);
+      let box: Box | null = null;
+      if (g?.vertexArray && g.vertexArray.vertices.size > 0) {
+        box = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+        for (const v of g.vertexArray.vertices.values()) {
+          const o = v.origin;
+          if (o.x < box.minX) box.minX = o.x; if (o.x > box.maxX) box.maxX = o.x;
+          if (o.y < box.minY) box.minY = o.y; if (o.y > box.maxY) box.maxY = o.y;
+          if (o.z < box.minZ) box.minZ = o.z; if (o.z > box.maxZ) box.maxZ = o.z;
+        }
+      }
+      // A GfxObj that is not loaded yet is not cached: the answer waits for it (null), a loaded one never changes.
+      if (g) this.gfxBoxCache.set(gfxId, box);
+      return box;
+    };
+    this.spillSourcesCache = {
+      envCell: (id) => this.loadEnvCell(id),
+      cellBox: (id) => {
+        const d = this.getCellCollisionData(id);
+        if (!d) return null;
+        const b: Box = { minX: Infinity, minY: Infinity, minZ: Infinity, maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity };
+        for (const v of d.cellStruct.vertexArray.vertices.values()) {
+          const r = rot(d.position.orientation, v.origin);
+          const x = d.position.origin.x + r.x, y = d.position.origin.y + r.y, z = d.position.origin.z + r.z;
+          if (x < b.minX) b.minX = x; if (x > b.maxX) b.maxX = x;
+          if (y < b.minY) b.minY = y; if (y > b.maxY) b.maxY = y;
+          if (z < b.minZ) b.minZ = z; if (z > b.maxZ) b.maxZ = z;
+        }
+        return b.minX <= b.maxX ? b : null;
+      },
+      staticParts: (stabId) => {
+        const highByte = (stabId >>> 24) & 0xff;
+        if (highByte === PortalFileType.GraphicsObject) {
+          const box = gfxBox(stabId);
+          return box ? [{ box, frame: null, scale: null }] : null;
+        }
+        if (highByte !== PortalFileType.Setup || !this.setupModelRenderer) return [];
+        const setup = this.setupModelRenderer.loadSetupModel(stabId);
+        if (!setup) return null;
+        const placement = placementFrameOf(setup);
+        const out: { box: Box; frame: Frame | null; scale: { x: number; y: number; z: number } | null }[] = [];
+        for (let gi = 0; gi < setup.parts.length; gi++) {
+          const box = gfxBox(setup.parts[gi]);
+          if (!box) return null;
+          out.push({ box, frame: placement?.frames[gi] ?? null, scale: setup.defaultScale[gi] ?? null });
+        }
+        return out;
+      },
+    };
+    return this.spillSourcesCache;
   }
 
   /**
