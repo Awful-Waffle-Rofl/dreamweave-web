@@ -149,6 +149,28 @@ export function addObjectCollision(
   options: GfxObjCollisionOptions = {},
 ): CollisionKey[] {
   const keys: CollisionKey[] = [];
+  try {
+    registerShapes(collision, keyFor, model, origin, quat, scale, blockOffsetX, blockOffsetY, options, keys);
+  } catch (e) {
+    // A part that throws after earlier ones registered: the caller never gets `keys`, so take them out here.
+    for (const k of keys) collision.removeKey(k);
+    throw e;
+  }
+  return keys;
+}
+
+function registerShapes(
+  collision: DungeonCollision,
+  keyFor: (kind: 'p' | 'c' | 's', index: number) => CollisionKey,
+  model: ObjectPhysicsModel,
+  origin: AcVec3,
+  quat: AcQuat,
+  scale: number,
+  blockOffsetX: number,
+  blockOffsetY: number,
+  options: GfxObjCollisionOptions,
+  keys: CollisionKey[],
+): void {
   if (model.hasPhysicsBSP) {
     for (let i = 0; i < model.parts.length; i++) {
       const part = model.parts[i];
@@ -164,7 +186,7 @@ export function addObjectCollision(
       collision.addGfxObjCollision(key, gfx, partOrigin, partQuat, blockOffsetX, blockOffsetY, partScale, options);
       keys.push(key);
     }
-    return keys;
+    return;
   }
   if (model.cylSpheres.length > 0) {
     model.cylSpheres.forEach((cs, i) => {
@@ -173,7 +195,7 @@ export function addObjectCollision(
       collision.addCylinderObstacle(key, blockOffsetX + low.x, blockOffsetY + low.y, cs.radius * scale, low.z, low.z + cs.height * scale);
       keys.push(key);
     });
-    return keys;
+    return;
   }
   if (model.spheres.length > 0) {
     model.spheres.forEach((sp, i) => {
@@ -183,9 +205,8 @@ export function addObjectCollision(
       collision.addSphereObstacle(key, blockOffsetX + c.x, c.z, blockOffsetY + c.y, sp.radius * scale);
       keys.push(key);
     });
-    return keys;
+    return;
   }
-  return keys;
 }
 
 const modelReachCache = new WeakMap<ObjectPhysicsModel, number>();

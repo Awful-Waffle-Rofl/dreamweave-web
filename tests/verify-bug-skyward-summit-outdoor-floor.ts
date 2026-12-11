@@ -17,20 +17,20 @@
  * own sweep (OutdoorMovement withCreatures) and takes it out again, and the
  * floor follow outdoors (main.ts bodyGroundY) searched only the terrain and the
  * outdoor collision world, so a body that jumped onto a slab landed on the
- * terrain below it: it fell through. outdoorBodyGroundY registers the objects
+ * terrain below it: it fell through. outdoorBodyGround (the outdoor branch of bodyGroundY) registers the objects
  * that can supply a floor for the query, as the dungeon branch already did for
  * the Loom's plates (BUG.loom-invisible-floor).
  *
  * The first block drives a slab created by the real ServerObjectManager with a
  * synthetic box; the second builds the real Setup from the DAT files.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { makePlane, PhysicsState } from '@ac/shared';
 import type { PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '@ac/renderer/world/DungeonCollision.js';
-import { outdoorBodyGroundY, floorObjectRegistrar, type OutdoorGroundSources } from '@ac/renderer/world/outdoorGround.js';
+import { outdoorBodyGround, floorObjectRegistrar, type OutdoorGroundSources, type OutdoorBodyGroundServices } from '@ac/renderer/world/outdoorGround.js';
 import { ServerObjectManager } from '@ac/renderer/world/ServerObjectManager.js';
 import type { ObjectPhysicsModel } from '@ac/renderer/world/ObjectCollision.js';
 import { resolveObjectPhysics } from '@ac/renderer/world/ObjectCollision.js';
@@ -66,6 +66,7 @@ function gfx(polys: PhysicsPolygon[]) {
 
 const IDENTITY = { w: 1, x: 0, y: 0, z: 0 };
 const PAD_SETUP = 0x02000db3;
+const CREATURE_SETUP = 0x02000001;
 /** The state the server sends a pad: 24 from the weenie rows, plus HasPhysicsBSP (see the header). */
 const PAD_STATE = PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions;
 /** The Setup 0x02000DB3 box: x, y -1..1, z 0..0.4 (the top and the bottom are what the floor follow reads). */
@@ -94,25 +95,43 @@ function sourcesOf(oc: DungeonCollision): OutdoorGroundSources {
   };
 }
 
-/** A pad created the way the server sends it, through the real ServerObjectManager: scale `s`, origin at height `height`. */
-function rig(physics: (id: number) => ObjectPhysicsModel | null, s: number, height = 5) {
+/** The services main.ts's bodyGroundY outdoor branch passes outdoorBodyGround (outdoorBodyGroundServices), over flat terrain. */
+function servicesOf(oc: DungeonCollision, objects: OutdoorBodyGroundServices['objects'], waterDepth = 0): OutdoorBodyGroundServices {
+  return { ground: sourcesOf(oc), objects, collider: oc, sphereRadius: oc.transitionSphereRadius, waterDepthAt: () => waterDepth };
+}
+
+/**
+ * A pad created the way the server sends it, through the real ServerObjectManager: scale `s`, origin at height
+ * `height`, PhysicsState `state`. `floors` is the registrar main.ts hands the floor follow
+ * (getFloorBlockersNear); `creatures` extra creatures stand around it.
+ */
+function rig(physics: (id: number) => ObjectPhysicsModel | null, s: number, height = 5, state = PAD_STATE, creatures = 0) {
   const smr = {
     createSetupMeshWithOverrides: () => { const g = new THREE.Group(); const p = new THREE.Group(); p.name = 'part_0'; g.add(p); return g; },
-    loadSetupModel: () => ({ defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
+    loadSetupModel: (id: number) => (id === CREATURE_SETUP
+      ? { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.5, height: 1.8 }], spheres: [], radius: 0.5, height: 1.8 }
+      : { defaultAnimation: 0, defaultMotionTable: 0, cylSpheres: [], spheres: [], radius: 0, height: 0 }),
   };
   const som = new ServerObjectManager(smr as never, { loadPaletteColors: () => null } as never, new THREE.Scene());
   som.setPlayerGuid(0x50000001);
   const obj = som.createObject(objectData({
     guid: 0x7a000001, name: 'Skyward Platform', weenieClassId: 1007961, itemType: 0x80,
     position: { landblock: 0xa9b40001, x: 50, y: 50, z: height, rw: 1, rx: 0, ry: 0, rz: 0 },
-    setupId: PAD_SETUP, physicsState: PAD_STATE, objectDescFlags: 0, objScale: s,
+    setupId: PAD_SETUP, physicsState: state, objectDescFlags: 0, objScale: s,
   }));
   if (!obj) throw new Error('pad not created');
+  for (let i = 0; i < creatures; i++) {
+    som.createObject(objectData({
+      guid: 0x7b000000 + i, name: 'Drudge', weenieClassId: 1, itemType: 0x10,
+      position: { landblock: 0xa9b40001, x: 40 + (i % 20), y: 45 + Math.floor(i / 20), z: 0, rw: 1, rx: 0, ry: 0, rz: 0 },
+      setupId: CREATURE_SETUP, physicsState: PhysicsState.ReportCollisions | PhysicsState.Gravity, objectDescFlags: 0,
+    }));
+  }
   const oc = new DungeonCollision();
-  const objects = floorObjectRegistrar((x, z, range) => som.getBlockersNear(x, z, range), physics);
-  /** The ground a body dropping onto (dx, dz) from the pad's origin, from `fromY`, finds. */
-  const groundAt = (dx: number, dz: number, fromY: number, withObjects = true) => outdoorBodyGroundY(
-    sourcesOf(oc), withObjects ? objects : null, oc, oc.transitionSphereRadius,
+  const objects = floorObjectRegistrar((x, z, range) => som.getFloorBlockersNear(x, z, range), physics);
+  /** The ground a body dropping onto (dx, dz) from the pad's origin, from `fromY`, finds (lastGroundY = the terrain: no fallback to `fromY`). */
+  const groundAt = (dx: number, dz: number, fromY: number, withObjects = true, waterDepth = 0) => outdoorBodyGround(
+    servicesOf(oc, withObjects ? objects : null, waterDepth),
     obj.worldX + dx, obj.worldZ + dz, obj.worldX + dx, obj.worldZ + dz, fromY, TERRAIN);
   return { som, obj, oc, objects, groundAt };
 }
@@ -147,8 +166,8 @@ describe('BUG.skyward-summit-fall-through - a pad is a floor outdoors (synthetic
 
   it('a body standing on the top keeps it frame after frame, and past the edge the ground is the terrain again', () => {
     const { obj, oc, objects } = rig(physics, 1);
-    const step = (dx: number, y: number) => outdoorBodyGroundY(sourcesOf(oc), objects, oc, oc.transitionSphereRadius,
-      obj.worldX + dx, obj.worldZ, obj.worldX + dx + 0.1, obj.worldZ, y, y) as number;
+    const step = (dx: number, y: number) => outdoorBodyGround(servicesOf(oc, objects),
+      obj.worldX + dx, obj.worldZ, obj.worldX + dx + 0.1, obj.worldZ, y, TERRAIN) as number;
     let y = 5.4;
     for (let dx = -0.9; dx < 0.85; dx += 0.1) {
       y = step(dx, y);
@@ -156,6 +175,58 @@ describe('BUG.skyward-summit-fall-through - a pad is a floor outdoors (synthetic
     }
     expect(step(1.4, y)).toBe(TERRAIN);
     // The pad is registered only for the query.
+    expect(oc.hasCells).toBe(false);
+  });
+
+  it('an Ethereal slab is not a floor: a ghost platform (or an open door) is walked through', () => {
+    const { som, obj, groundAt } = rig(physics, 1, 5, PAD_STATE | PhysicsState.Ethereal);
+    expect(som.getFloorBlockersNear(obj.worldX, obj.worldZ, 5)).toEqual([]);
+    expect(groundAt(0, 0, 5.9)).toBe(TERRAIN);
+  });
+
+  it('an object without HasPhysicsBSP is not a floor, whatever its shape (a creature collides by its cylinders)', () => {
+    const { som, obj, groundAt } = rig(physics, 1, 5, PhysicsState.ReportCollisions | PhysicsState.IgnoreCollisions);
+    expect(som.getBlockersNear(obj.worldX, obj.worldZ, 5).map((b) => b.guid)).toEqual([0x7a000001]);
+    expect(som.getFloorBlockersNear(obj.worldX, obj.worldZ, 5)).toEqual([]);
+    expect(groundAt(0, 0, 5.9)).toBe(TERRAIN);
+  });
+
+  it('the wade belongs to the terrain only: on the slab the ground is the slab\'s top, off it the terrain sinks by the depth', () => {
+    const { groundAt } = rig(physics, 1);
+    expect(groundAt(0, 0, 5.9, true, 0.3)).toBeCloseTo(5.4, 3);
+    expect(groundAt(3, 0, 5.9, true, 0.3)).toBeCloseTo(TERRAIN - 0.3, 3);
+  });
+
+  it('the floor follow builds a blocker only for the objects that can be a floor: 200 creatures and one pad, one blocker', () => {
+    const { som, obj, objects, oc } = rig(physics, 1, 5, PAD_STATE, 200);
+    const built = vi.spyOn(som as unknown as { blockerOf(o: unknown): unknown }, 'blockerOf');
+    const found = som.getFloorBlockersNear(obj.worldX, obj.worldZ, 15);
+    expect(found.map((b) => b.guid)).toEqual([0x7a000001]);
+    expect(built).toHaveBeenCalledTimes(1);
+    built.mockClear();
+    // The movement step's own set is every blocker in range: the reason the floor follow has its own.
+    expect(som.getBlockersNear(obj.worldX, obj.worldZ, 15).length).toBe(201);
+    expect(built).toHaveBeenCalledTimes(201);
+    built.mockClear();
+    outdoorBodyGround(servicesOf(oc, objects), obj.worldX, obj.worldZ, obj.worldX, obj.worldZ, 5.9, TERRAIN);
+    expect(built).toHaveBeenCalledTimes(1);
+  });
+
+  it('a registration that throws part-way leaves nothing in the shared world', () => {
+    // Two slabs; the second one's model throws when its collision is built.
+    const { obj, oc } = rig(physics, 1);
+    const blockers = [
+      { guid: 1, worldX: obj.worldX, worldY: obj.worldY, worldZ: obj.worldZ, collisionRadius: 0, setupId: PAD_SETUP, quat: IDENTITY, scale: 1, physicsState: PAD_STATE },
+      { guid: 2, worldX: obj.worldX + 10, worldY: obj.worldY, worldZ: obj.worldZ, collisionRadius: 0, setupId: 0x02000bad, quat: IDENTITY, scale: 1, physicsState: PAD_STATE },
+    ];
+    const throwing = (id: number): ObjectPhysicsModel | null => {
+      if (id === PAD_SETUP) return boxModel();
+      const good = boxModel();
+      // Two parts: the first registers, the second throws inside addGfxObjCollision.
+      return { ...good, parts: [good.parts[0], { gfx: { physicsBSP: {}, vertexArray: {}, get physicsPolygons(): never { throw new Error('bad gfx'); } } as never, frame: good.parts[0].frame }] };
+    };
+    const registrar = floorObjectRegistrar(() => blockers, throwing);
+    expect(() => registrar(oc, obj.worldX, obj.worldZ, 15)).toThrow('bad gfx');
     expect(oc.hasCells).toBe(false);
   });
 });
