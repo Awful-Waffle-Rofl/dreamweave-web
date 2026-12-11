@@ -2838,6 +2838,9 @@ export class ServerObjectManager {
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
       // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
       obj.mesh.userData.objCellId = objCellId;
+      // The cell its particle emitters are judged by (dreamweave/perf/unreachedEmitters.ts). A missile's cell is its launch cell for the whole flight (syncMissileMesh moves the mesh
+      // and never re-finds the cell), so judging its emitter by it would hide a bolt flying through a drawn room, or show a monster's bolt never: a projectile's emitters are not judged.
+      obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
         && cellDrawn(objCellId) === false;
       // Combine with the physicsState hide bits (Hidden | NoDraw).

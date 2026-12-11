@@ -2459,6 +2459,7 @@ export function fingerprintTask(): string {
       'acDebug.creatureWalk': dbg && typeof dbg.setCreatureWalk === 'function' ? String(dbg.setCreatureWalk().override) : 'none',
       'acDebug.offscreenObjects': dbg && typeof dbg.setOffscreenObjects === 'function' ? String(dbg.setOffscreenObjects().override) : 'none',
       'acDebug.unreachedObjects': dbg && typeof dbg.setUnreachedObjects === 'function' ? String(dbg.setUnreachedObjects().override) : 'none',
+      'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',

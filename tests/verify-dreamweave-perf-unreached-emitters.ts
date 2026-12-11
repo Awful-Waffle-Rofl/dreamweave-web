@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
+import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { ParticleSystem, type ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
@@ -55,7 +56,7 @@ function world(viewer: THREE.Vector3) {
   const add = (at: THREE.Vector3, cell?: number, part = false): { owner: THREE.Object3D; system: ParticleSystem } => {
     const owner = new THREE.Object3D();
     owner.position.copy(at);
-    if (cell !== undefined) owner.userData.objCellId = cell;
+    if (cell !== undefined) owner.userData.emitterCellId = cell;
     scene.add(owner);
     owner.updateMatrixWorld(true);
     let parent: THREE.Object3D = owner;
@@ -263,7 +264,7 @@ describe('the draw census with a camera inside a cell (case a)', () => {
 
   it('an emitter with no stamped cell (the player, a static) and an outdoor one are never hidden', () => {
     const w = world(new THREE.Vector3(5, 1, 0));
-    w.add(new THREE.Vector3(25, 1, 0)); // no objCellId
+    w.add(new THREE.Vector3(25, 1, 0)); // no emitterCellId
     w.add(new THREE.Vector3(26, 1, 0), 0x00070000 | 0x3f); // an outdoor land cell
     w.add(new THREE.Vector3(27, 1, 0), 0); // stamped, none
     expect(censusDuring(gateFor(w), w.scene, camera())).toMatchObject({ nodes: 3, draws: 3 });
@@ -278,6 +279,46 @@ describe('the draw census with a camera inside a cell (case a)', () => {
     expect(w.c.system.object3D.visible).toBe(false);
     expect(w.a.system.object3D.visible).toBe(false);
     expect(gate.stats.hiddenLast).toBe(0);
+  });
+});
+
+describe('a projectile\'s emitter (a bolt in flight)', () => {
+  const GUID = 0x50000001;
+  /** A real ServerObjectManager holding one object with a mesh in unreached room C, optionally a missile; its emitter rides the mesh. */
+  function somWith(missile: boolean) {
+    const w = world(new THREE.Vector3(5, 1, 0));
+    const som = new ServerObjectManager({} as never, {} as never, { add: () => {}, remove: () => {} } as never);
+    const mesh = new THREE.Group();
+    mesh.position.set(25, 1, 0);
+    w.scene.add(mesh);
+    mesh.updateMatrixWorld(true);
+    (som as unknown as { objects: Map<number, unknown> }).objects.set(GUID, { guid: GUID, mesh, objCellId: C, physicsState: 0, cellId: C });
+    if (missile) (som as unknown as { projectiles: Map<number, unknown> }).projectiles.set(GUID, {});
+    w.effects.spawnParticleEffect(emitterInfo(), mesh.position, 0xffffff, sprite(), undefined, { frameSource: makeEmitterFrameSource(mesh, { x: 0, y: 0, z: 0 }) });
+    som.updateInteriorVisibility(() => undefined);
+    return { ...w, som, mesh };
+  }
+
+  it('ServerObjectManager stamps a missile with cell 0 for its emitters and leaves the object\'s own cell alone', () => {
+    const m = somWith(true);
+    expect(m.mesh.userData.emitterCellId).toBe(0);
+    expect(m.mesh.userData.objCellId).toBe(C);
+    const o = somWith(false);
+    expect(o.mesh.userData.emitterCellId).toBe(C);
+  });
+
+  it('the bolt\'s emitter is drawn although its launch cell is unreached; a non-missile emitter in the same cell is hidden', () => {
+    const bolt = somWith(true);
+    expect(censusDuring(gateFor(bolt), bolt.scene, camera()).nodes).toBe(1);
+    const prop = somWith(false);
+    expect(censusDuring(gateFor(prop), prop.scene, camera()).nodes).toBe(0);
+  });
+
+  it('an owner stamped emitterCellId 0 is never judged whatever its objCellId says', () => {
+    const w = world(new THREE.Vector3(5, 1, 0));
+    const { owner } = w.add(new THREE.Vector3(25, 1, 0), 0);
+    owner.userData.objCellId = C;
+    expect(censusDuring(gateFor(w), w.scene, camera()).nodes).toBe(1);
   });
 });
 

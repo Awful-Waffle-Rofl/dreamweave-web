@@ -1,6 +1,6 @@
 {
   "steps": [
-    { "id": "shots-hub", "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true)", "--off", "window.acDebug.setUnreachedObjects(false)", "--headings", "0,90,180,270"], "estS": 90 },
+    { "id": "shots-hub", "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true), window.acDebug.setUnreachedEmitters(true)", "--off", "window.acDebug.setUnreachedObjects(false), window.acDebug.setUnreachedEmitters(false)", "--headings", "0,90,180,270"], "estS": 90 },
     { "id": "abl-tent", "tool": "ablate", "scenario": "tent-a1a4-h96", "args": ["--ablate", "objects.anim", "--slices", "8", "--slice-ms", "3000"], "estS": 150 }
   ]
 }

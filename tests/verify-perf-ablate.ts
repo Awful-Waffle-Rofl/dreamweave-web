@@ -661,6 +661,16 @@ describe('controls', () => {
     expect(dbg.setFarInterior().override).toBe(false);
     expect(((await w.page.evaluate(a.revert)) as { restored: boolean }).restored).toBe(false);
   });
+  it('the fingerprint carries acDebug.unreachedEmitters as one scalar handle, so a run that left the emitter gate forced is caught', async () => {
+    const w = rowWorld('interiors.far');
+    const before = await fp(w);
+    expect(before.handles['acDebug.unreachedEmitters']).toBe('null');
+    w.page.win.acDebug.setUnreachedEmitters(false);
+    const during = await fp(w);
+    expect(during.handles['acDebug.unreachedEmitters']).toBe('false');
+    w.page.win.acDebug.setUnreachedEmitters(null);
+    expect((await fp(w)).handles['acDebug.unreachedEmitters']).toBe('null');
+  });
   it('interiors.far: the fingerprint carries the switch as one scalar handle, so an apply the revert did not undo fails the restore check', async () => {
     const a = ablationByName('interiors.far');
     const w = rowWorld('interiors.far');

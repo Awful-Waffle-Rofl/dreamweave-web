@@ -129,7 +129,7 @@ export interface ParticleFrameSource {
    */
   inCell?(): boolean;
   /**
-   * The full cell id (landblock << 16 | cell index) the parent object stands in this frame, 0 when unknown (an object the page does not
+   * The full cell id (landblock << 16 | cell index) the parent object's emitters are judged by this frame, 0 when unknown or never judged (a projectile) (an object the page does not
    * track a cell for, a bare frame). The particle object is in its parent's cell (CPhysicsObj::set_parent @ 00515b50), so PView::DrawCells
    * draws its parts only when it draws that cell (DrawObjCell @ 005a1a40); dreamweave/perf/unreachedEmitters.ts reads this for that rule.
    */

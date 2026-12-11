@@ -265,6 +265,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
   let offscreenSkipped = 0;
   // acDebug.setUnreachedObjects (main.ts, dreamweave/perf/unreachedCells.ts): the DreamWeave page default is on; the fake dungeon has unreached objects while it is.
   let unreachedOverride: boolean | null = null;
+  let unreachedEmittersOverride: boolean | null = null;
   let offscreenUnreached = 0;
   const unreachedLive = (): boolean => unreachedOverride ?? true;
   // acDebug.setDungeonCellFlood (main.ts, dreamweave/perf/dungeonCellFlood.ts): the DreamWeave page default is on; the fake dungeon has two cell groups the rule hides per render while it is.
@@ -634,6 +635,11 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       setUnreachedObjects: (on?: boolean | null) => {
         if (on !== undefined) unreachedOverride = on === null ? null : !!on;
         return { on: unreachedLive(), override: unreachedOverride, floods: 0, graphBuilds: 0 };
+      },
+      // acDebug.setUnreachedEmitters (main.ts, dreamweave/perf/unreachedEmitters.ts): an override-only fake; the fingerprint records it (tools/lib/ablations.ts).
+      setUnreachedEmitters: (on?: boolean | null) => {
+        if (on !== undefined) unreachedEmittersOverride = on === null ? null : !!on;
+        return { on: unreachedEmittersOverride ?? true, override: unreachedEmittersOverride, frames: 0, hidden: 0, hiddenLast: 0, examinedLast: 0, emitters: 0 };
       },
       setOverlayArray: (on?: boolean | null) => {
         if (on !== undefined) overlayArrayOverride = on === null ? null : !!on;

@@ -23,12 +23,22 @@
  * cell is reached again. Nothing is hidden while the surface indoor view is up (it draws the scene several times with top-level children toggled), for an
  * emitter whose owner cell is unknown or outdoors (a land cell is never judged here), or when the draw node was already hidden by someone else.
  *
+ * Evaluated at draw time, not with the objects. The object rule reads its cell answer in `updateInteriorVisibility`, before `dungeonCellFlood.apply` and before the
+ * surface indoor view shows its PVS cells; this gate reads the same predicate right before the world draw, after both. So the two can differ for a frame, and only ever
+ * toward drawing MORE: a cell this frame's cell-group flood shows is drawn by the emitter a frame before its object (the object follows last frame's flood); a surface cell the
+ * indoor view shows after the object pass draws its emitters while the object stays culled that frame; a lit group the flood hides keeps `visible` true, so its emitters are judged
+ * by the flood alone. Never assume the emitter and its object got frame-identical answers.
+ *
+ * A projectile's emitters are never judged: `ServerObjectManager.updateInteriorVisibility` stamps `emitterCellId` (what `ownerCell` reads) as 0 for a missile, because a missile's
+ * cell stays its launch cell for the whole flight (syncMissileMesh moves the mesh and never re-finds the cell), so a bolt would vanish in a drawn room, or never show.
+ *
  * Safe by construction: every missing input answers "draw", exactly as before: the switch off, a flood that answered null (the camera in no cell for longer than
  * its hold, a cell's data not loaded, outdoors), an owner with no cell. The hide is a quiet visibility write around the draw (scene/HiddenSubtreeMatrixSkip.ts
  * setVisibleQuiet) restored in a finally, so no code outside the draw ever reads `visible === false` for it.
  */
 import type * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
+import { isInteriorCellIndex } from '@ac/shared';
 import { objectFloodCell } from './dungeonCellFlood.js';
 
 /** DreamWeave default: on. `?unreachedemitters=0` turns it off on every build. */
@@ -41,9 +51,6 @@ export function setUnreachedEmittersOverride(on: boolean | null): void { overrid
 export function unreachedEmittersOverride(): boolean | null { return override; }
 export function unreachedEmittersOn(): boolean { return override ?? unreachedEmittersPage(); }
 
-/** Env cells have an index of 0x100 or more; below it is an outdoor land cell, which this rule never judges. */
-const FIRST_ENV_CELL = 0x100;
-
 /**
  * Whether an emitter whose parent stands in `ownerCell` (full cell id, 0 unknown) is left out of this frame's draw.
  * `flood`: the cells (low 16 bits) the camera's flood reaches, or null for "no answer". `cellDrawn`: the page's per-cell answer for objects (true / false, or
@@ -55,11 +62,11 @@ export function emitterCellHidden(
   cellDrawn: ((cellId: number) => boolean | undefined) | null,
   playerCell: number,
 ): boolean {
-  if (ownerCell === 0 || (ownerCell & 0xffff) < FIRST_ENV_CELL) return false;
+  if (ownerCell === 0 || !isInteriorCellIndex(ownerCell & 0xffff)) return false;
   if (cellDrawn !== null && cellDrawn(ownerCell) === false) return true;
   if (flood === null) return false;
   const judged = objectFloodCell(ownerCell & 0xffff, playerCell);
-  return judged >= FIRST_ENV_CELL && !flood.has(judged);
+  return isInteriorCellIndex(judged) && !flood.has(judged);
 }
 
 /** What the gate reads of a live emitter (SpellEffects.forEachSystem hands the system and its scene node). */
