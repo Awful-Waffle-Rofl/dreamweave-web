@@ -2,7 +2,9 @@
  * perf-ablate-replay - re-analyse STORED perf-ablate runs as if the refusal drop had been on, with the code the live run uses (tools/lib/perf-ablate-lib.ts: decideDrops, simulateRefusalDrop, analyze).
  * No browser, no live run: it reads <runs-dir>/<label>/{ablate.json,records.json}.
  *
- *   npx tsx tools/perf-ablate-replay.ts [--runs-dir D] [--run <label regex>] [--list-changes] [--json out.json]
+ *   npx tsx tools/perf-ablate-replay.ts [--runs-dir D] [--run <label regex>] [--list-changes] [--json out.json] [--frame-rate]
+ *
+ * `--frame-rate` skips the refusal-drop replay and prints what the player saw (effective fps and slow-frame %, base and every row, with delta, ci95 and floor) rebuilt from records.json with the code the live run uses, so a run stored before perf-ablate reported them still answers.
  *
  * For each run it analyses the full stored slices (today's verdicts, which must reproduce ablate.json: a run that does not is counted and left out), replays the cycles dropping each row whose refusal is settled,
  * and compares row by row. Two claims are checked:
@@ -14,6 +16,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { frameRateHeader, frameRateRowLine } from './perf-ablate.ts';
 import { ablationByName, type Ablation } from './lib/ablations.ts';
 import { analyze, simulateRefusalDrop, type AblationRow, type SliceRecord } from './lib/perf-ablate-lib.ts';
 
@@ -58,11 +61,31 @@ export function replayRun(label: string, stored: Stored, records: SliceRecord[])
   return { ...base, earlySlices: sim.records.length, rowReplays };
 }
 
+/** The frame-rate lines of one stored run, rebuilt from its records (works on an ablate.json written before the fields existed). */
+export function frameRateReport(label: string, stored: Stored, records: SliceRecord[]): string[] {
+  const ablations: Ablation[] = stored.options.ablate.map((n) => {
+    try { return ablationByName(n); } catch { return { name: n, control: { expect: { kind: 'zero' }, quantity: 'stub', observe: '' } } as unknown as Ablation; }
+  });
+  let a;
+  try { a = analyze(records, ablations, { cycles: stored.options.slices, seed: stored.options.seed }); } catch (e) { return [`${label}: analysis failed: ${String((e as Error).message).slice(0, 120)}`]; }
+  const lines = [`${label}: ${frameRateHeader(a.baseFrameRate)}`];
+  for (const [name, row] of Object.entries(a.ablations)) lines.push(`  ${name.padEnd(18)} ${row.refused ? `REFUSED: ${row.reason}` : frameRateRowLine(row.frameRate)}`);
+  return lines;
+}
+
 export function main(argv: string[]): number {
   const get = (k: string): string | undefined => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : undefined; };
   const runsDir = resolve(get('runs-dir') ?? join(homedir(), 'perf-lab', 'runs'));
   const only = get('run') ? new RegExp(get('run') as string) : null;
   const labels = readdirSync(runsDir).sort().filter((d) => (!only || only.test(d)) && existsSync(join(runsDir, d, 'ablate.json')) && existsSync(join(runsDir, d, 'records.json')));
+  if (argv.includes('--frame-rate')) {
+    for (const d of labels) {
+      const stored = JSON.parse(readFileSync(join(runsDir, d, 'ablate.json'), 'utf8')) as Stored;
+      const records = JSON.parse(readFileSync(join(runsDir, d, 'records.json'), 'utf8')) as SliceRecord[];
+      for (const l of frameRateReport(d, stored, records)) console.log(l);
+    }
+    return 0;
+  }
   const rs: RunReplay[] = [];
   for (const d of labels) {
     const stored = JSON.parse(readFileSync(join(runsDir, d, 'ablate.json'), 'utf8')) as Stored;

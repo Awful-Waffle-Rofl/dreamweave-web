@@ -39,7 +39,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ABLATIONS, ABLATION_NAMES, ablationBaseParams, ablationByName, type Ablation } from './lib/ablations.ts';
 import {
-  ABLATE_SCHEMA, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, runAdaptive,
+  ABLATE_SCHEMA, FRAME_RATE_NOTE, PRIMARY_METRIC, ScheduleError, analyze, assertFloorSupport, runAdaptive,
   type AblateAnalysis, type AblationRow, type RowDrop,
 } from './lib/perf-ablate-lib.ts';
 import { DEFAULT_PORTS, EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, runLive, type LockOpts, type PreflightOpts, type PreflightResult } from './lib/perf-preflight.ts';
@@ -251,6 +251,8 @@ export interface AblateResult {
   baseSlices: number;
   /** Base work ms per frame: the median over the base slices of each slice's median work (perf-stats). The scale the deltas sit against. */
   baseWorkMs: number;
+  /** What the player sees, beside work: effective fps and slow-frame % of the base, the derived refresh interval, their floors. Absent in an ablate.json written before this field; `perf-ablate-replay --frame-rate` rebuilds it from records.json. Each row carries `frameRate` too. */
+  baseFrameRate?: AblateAnalysis['baseFrameRate'];
   /** The crowd stationarity gate (a scenario with a crowd): the verdict over the start and end snapshots. `stationary: false` makes the run untrusted (exit 3). Null for a scenario with no crowd. */
   crowd: StationarityVerdict | null;
   /** Only for a COMBAT scenario (population.combat): the fight gate that replaces the stationarity refusal. Absent for every standing scenario, so their ablate.json is unchanged. */
@@ -259,6 +261,7 @@ export interface AblateResult {
 }
 
 const NOTES = [
+  FRAME_RATE_NOTE,
   'deltaMs is ablated minus base in ms per frame of the primary metric (work = the frame phases summed): NEGATIVE means the ablated work cost that much.',
   'verdict is perf-stats with the ablated arm as the candidate: improved = ablated frames faster than base by more than the floor and a CI excluding 0 (the kind costs measurable time); neutral = not distinguishable from the within-session noise floor, NOT zero cost.',
   'the CI and the floor cover slice-to-slice variation inside this ONE session only; they say nothing about session-to-session variation. Use perf-ab for any cross-session claim.',
@@ -409,7 +412,7 @@ export async function ablateOnSession(
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, refusalDrop: opts.refusalDrop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
     attended: opts.attended, ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     refusalDrop: { enabled: opts.refusalDrop, plannedSlices, runSlices: records.length, rows: stops },
-    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
+    noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, baseFrameRate: analysis.baseFrameRate, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
   writeFileSync(join(dir, 'ablate.json'), JSON.stringify(result, null, 2) + '\n');
   deps.log(`[perf-ablate] wrote ${join(dir, 'ablate.json')} (raw slices in records.json)`);
@@ -499,13 +502,24 @@ export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): str
   return null;
 }
 
+/** The header's frame-rate part: base fps and slow-frame %, n/a when no frame had a usable interval (never 0). */
+export function frameRateHeader(b: AblateResult['baseFrameRate']): string {
+  if (!b || b.fps === null || b.slowPct === null) return 'base fps n/a, slow n/a (no usable frame intervals)';
+  return `base ${b.fps.toFixed(1)} fps, ${b.slowPct.toFixed(1)}% slow frames (> ${(b.slowThresholdMs as number).toFixed(1)} ms; refresh ${(b.refreshMs as number).toFixed(1)} ms)`;
+}
+
+export function frameRateRowLine(fr: AblationRow['frameRate']): string {
+  const part = (label: string, unit: string, m: NonNullable<AblationRow['frameRate']>['fps']): string => (m ? `${label} ${m.base.toFixed(1)} -> ${m.ablated.toFixed(1)} (delta ${m.delta >= 0 ? '+' : ''}${(m.delta + 0).toFixed(1).replace(/^-0\.0$/, '0.0')}${unit} ci95 [${m.ci95[0].toFixed(1)}, ${m.ci95[1].toFixed(1)}] floor ${m.floor.toFixed(1)}${m.significant ? ' SIGNIFICANT' : ''}${m.lowPower ? ' low power' : ''})` : `${label} n/a`);
+  return `player sees: ${part('fps', '', fr?.fps ?? null)}; ${part('slow%', ' pts', fr?.slowPct ?? null)}`;
+}
+
 /** One line per ablation (and the work-time floor), for the terminal. */
 export function formatSummary(r: AblateResult): string[] {
   const f = r.noiseFloors[PRIMARY_METRIC];
   const lines = [
     `perf-ablate ${r.scenario} (${r.label})${r.attended ? ' ATTENDED (the owner was at the machine; preflight idle minimum 0)' : ''}: ${r.options.slices} slices per arm${Object.keys(r.refusalDrop?.rows ?? {}).length ? ` (${r.refusalDrop.runSlices} of ${r.refusalDrop.plannedSlices} planned slices run, rows dropped once refused: ${Object.entries(r.refusalDrop.rows).map(([n, st]) => `${n} after cycle ${st.cycles}`).join(', ')})` : ''}, primary metric ${r.primaryMetric}, within-session floor ${f ? f.value.toFixed(3) : '?'} ms`,
     `  renderer ${formatRenderer(r.renderer)}`,
-    `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians)`,
+    `  base work ${r.baseWorkMs.toFixed(3)} ms/frame (median of the ${r.baseSlices} base slices' medians); ${frameRateHeader(r.baseFrameRate)}`,
   ];
   if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   const splitOff = gpuSplitUnavailableLine(r);
@@ -521,6 +535,7 @@ export function formatSummary(r: AblateResult): string[] {
       lines.push(`  ${name.padEnd(18)} OUTSIDE THE FRAME LOOP (work cannot see it): lines/s base ${f(k.linesPerSec?.base)} ablated ${f(k.linesPerSec?.ablated)}, ms inside the call per s base ${f(k.appendMsPerSec?.base)}, long frames (LoAF ms) base ${f(k.loafMs?.base)} ablated ${f(k.loafMs?.ablated)}, frame interval p50/p95 base ${f(iv.base.p50)}/${f(iv.base.p95)} ablated ${f(iv.ablated.p50)}/${f(iv.ablated.p95)} ms`);
     }
     lines.push(`  ${name.padEnd(18)} delta ${w.deltaMs.toFixed(3)} ms  ci95 [${w.ci95[0].toFixed(3)}, ${w.ci95[1].toFixed(3)}]  floor ${w.floorMs.toFixed(3)}  ${w.verdict}${w.lowPower ? ' (low power)' : ''}  control ${row.control.reason}`);
+    lines.push(`  ${''.padEnd(18)} ${frameRateRowLine(row.frameRate)}`);
     const gl = gpuLine(row.context);
     if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
     const sl = gpuSplitLine(row.context);

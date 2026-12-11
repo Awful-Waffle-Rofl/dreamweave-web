@@ -11,7 +11,7 @@
  * autocorrelated), the same role a session plays in perf-ab: perf-stats resamples whole slices.
  *
  * Primary metric: per-frame WORK time, the sum of the frame's FRAME_PHASES ms (frameStep total), plus each phase and render.matrix / render.submit.
- * The rAF interval is not a metric here: medians of vsync-quantised intervals are blind to sub-16.7 ms effects.
+ * The rAF interval is not a WORK metric here: medians of vsync-quantised intervals are blind to sub-16.7 ms effects. What the player sees is reported separately (effective fps and slow-frame %, per slice, `frameRate`), because work cannot show a GPU- or present-limited frame.
  *
  * Scope of the statistics (F9): the CI and the floor cover SLICE-TO-SLICE variation inside ONE session. They say nothing about run-to-run or
  * session-to-session variation (GPU clocks, background load, a different spawn population); a claim across sessions belongs to perf-ab.
@@ -344,6 +344,8 @@ export interface AblationRow {
   droppedEarly?: { cycles: number };
   /** Primary metric (work), present unless refused. */
   work?: MetricRow;
+  /** Effective fps and slow-frame % (what the player sees), present unless refused. A metric is null when a slice of either arm had no usable frame interval. */
+  frameRate?: RowFrameRate;
   /** Every other metric: phases and the render split. */
   phases?: Record<string, MetricRow>;
   attribution?: Attribution;
@@ -366,7 +368,25 @@ export interface MeterRow {
   intervals: Record<'rafIntervalMs' | 'frameIntervalMs', { base: IntervalRow; ablated: IntervalRow }>;
 }
 
+/** One frame-rate metric of one row (what the player sees), computed exactly as the work metric: per-slice values, perf-stats session-level bootstrap, base/base floor. Higher fps is better, lower slowPct is better: `delta` is ablated minus base, so for fps POSITIVE means the ablation raised the frame rate. `significant`: the CI excludes 0 and |delta| exceeds the floor (perf-stats' verdict is not reported: its improved/regressed wording assumes lower is better). */
+export interface FrameRateMetricRow { base: number; ablated: number; delta: number; ci95: [number, number]; floor: number; lowPower: boolean; significant: boolean }
+export interface RowFrameRate { fps: FrameRateMetricRow | null; slowPct: FrameRateMetricRow | null }
+export interface BaseFrameRate {
+  /** The refresh interval the slow-frame threshold is derived from (ms): FRAME_RATE_REFRESH_PCT percentile of every recorded rAF interval in the session, all arms. Null when no frame has a usable interval. */
+  refreshMs: number | null;
+  slowThresholdMs: number | null;
+  /** Frames with a usable rAF interval (> 0), all slices. */
+  frames: number;
+  /** Median over the base slices of each slice's fps / slowPct; null = no usable frames (never 0). */
+  fps: number | null;
+  slowPct: number | null;
+  /** Base/base noise floors (same procedure as noiseFloors.work); null when unavailable. */
+  floors: { fps: number | null; slowPct: number | null };
+}
+
 export interface AblateAnalysis {
+  /** What the player sees: effective fps and slow-frame %, beside the work metric. Additive; see FRAME_RATE_NOTE. */
+  baseFrameRate: BaseFrameRate;
   noiseFloors: Record<string, { value: number; pairs: number; sessionsPerArm: number }>;
   ablations: Record<string, AblationRow>;
   baseSlices: number;
@@ -459,6 +479,80 @@ function rowEvidence(abl: Ablation, mine: SliceRecord[], baseRecords: readonly S
   return { mine, baseObs, ablObs, judged, restore, sceneDiff, mergedKeys, replacedByGame, refusal };
 }
 
+// Frame rate: what the player sees. Work is main-thread CPU time and cannot show a GPU-, present- or compositor-limited frame.
+
+/** Which recorded cost key is the interval: `rafIntervalMs` is rAF-callback to rAF-callback (the display cadence); `frameIntervalMs` is begin-to-begin of the recorder's own cuts. */
+export const FRAME_RATE_KEY = 'rafIntervalMs';
+/** The refresh interval is this percentile of every positive rAF interval in the session (all arms): the lower mode, so a mostly-slow base still finds the refresh from its fast frames. */
+export const FRAME_RATE_REFRESH_PCT = 10;
+/** A frame is slow when its interval exceeds this many refresh intervals (it spans 2 or more refreshes). */
+export const SLOW_FRAME_FACTOR = 1.5;
+/** A delta below this (fps or percentage points, the summary's print resolution) is never `significant`: with a floor of 0 (a flat 60 fps run) float noise would otherwise pass. */
+export const FRAME_RATE_MIN_DELTA = 0.05;
+export const FRAME_RATE_NOTE = 'fps = 1000 / mean rAF interval and slowPct = % of frames whose rAF interval exceeds 1.5 x the derived refresh interval (baseFrameRate.refreshMs), per slice; each row\'s frameRate has delta (ablated minus base: POSITIVE fps = the ablation raised the frame rate), a session-level bootstrap ci95 and a base/base floor, computed like the work metric. Work is main-thread CPU time and cannot show a GPU-, present- or compositor-limited frame: a frame-rate complaint is compared against fps and slowPct, never against work alone.';
+
+/** A slice's usable intervals (ms): finite and > 0 (the first frame of a recording has 0). */
+export function usableIntervals(frames: readonly RecordedFrame[]): number[] {
+  const out: number[] = [];
+  for (const f of frames) { const v = costOf(f)[FRAME_RATE_KEY]; if (typeof v === 'number' && Number.isFinite(v) && v > 0) out.push(v); }
+  return out;
+}
+
+/** The session's refresh interval: the FRAME_RATE_REFRESH_PCT percentile of the pooled intervals; null when there are none. Not hard-coded: a 120/144 Hz display derives 8.3/6.9 ms. */
+export function refreshIntervalMs(records: readonly SliceRecord[]): number | null {
+  const all = records.flatMap((r) => usableIntervals(r.frames)).sort((a, b) => a - b);
+  return all.length ? quantile(all, FRAME_RATE_REFRESH_PCT / 100) : null;
+}
+
+/** One slice's effective fps (1000 / mean interval) and slow-frame % (frames above `slowMs`); null when it has no usable interval. */
+export function sliceFrameRate(frames: readonly RecordedFrame[], slowMs: number): { fps: number; slowPct: number } | null {
+  const v = usableIntervals(frames);
+  if (v.length === 0) return null;
+  return { fps: 1000 / (v.reduce((a, b) => a + b, 0) / v.length), slowPct: (100 * v.filter((x) => x > slowMs).length) / v.length };
+}
+
+type FrameRateKey = 'fps' | 'slowPct';
+const FR_KEYS: readonly FrameRateKey[] = ['fps', 'slowPct'];
+
+/** Per-slice scalars as perf-stats' unit-of-replication shape (one value per slice, so its session median is the value); null when any slice has none. */
+function frSeries(recs: readonly SliceRecord[], slowMs: number, key: FrameRateKey): number[][] | null {
+  const out: number[][] = [];
+  for (const r of recs) { const x = sliceFrameRate(r.frames, slowMs); if (!x) return null; out.push([x[key]]); }
+  return out;
+}
+
+function frameRateOf(records: readonly SliceRecord[], rows: Record<string, AblationRow>, ablations: readonly Ablation[], opts: AnalyzeOptions): BaseFrameRate {
+  const allBase = records.filter((r) => r.step.kind === 'base');
+  const refreshMs = refreshIntervalMs(records);
+  const none: BaseFrameRate = { refreshMs: null, slowThresholdMs: null, frames: 0, fps: null, slowPct: null, floors: { fps: null, slowPct: null } };
+  if (refreshMs === null) return none;
+  const slowMs = refreshMs * SLOW_FRAME_FACTOR;
+  const baseOf = (key: FrameRateKey): number | null => { const s = frSeries(allBase, slowMs, key); return s ? median(sessionMedians(s)) : null; };
+  const floors: Record<FrameRateKey, NoiseFloor | null> = { fps: null, slowPct: null };
+  for (const key of FR_KEYS) {
+    const s = frSeries(allBase, slowMs, key);
+    if (!s) continue;
+    try { floors[key] = floorOf(s, opts.cycles, opts.seed + 90_000 + FR_KEYS.indexOf(key) * 1009); } catch { floors[key] = null; }
+  }
+  const prev = new Map<SliceRecord, SliceRecord>();
+  for (let i = 1; i < records.length; i++) prev.set(records[i], records[i - 1]);
+  for (const a of ablations) {
+    const row = rows[a.name];
+    if (row.refused) continue;
+    const mine = records.filter((r) => r.step.ablation === a.name);
+    const paired = mine.map((r) => prev.get(r) as SliceRecord);
+    const fr: RowFrameRate = { fps: null, slowPct: null };
+    for (const key of FR_KEYS) {
+      const b = frSeries(paired, slowMs, key); const c = frSeries(mine, slowMs, key); const fl = floors[key];
+      if (!b || !c || !fl) continue;
+      const res = compareArms(b, c, fl, { seed: opts.seed + 70_000 + FR_KEYS.indexOf(key) });
+      fr[key] = { base: median(sessionMedians(b)), ablated: median(sessionMedians(c)), delta: res.deltaMs, ci95: res.ci95, floor: res.noiseFloorMs, lowPower: res.lowPower, significant: (res.verdict === 'improved' || res.verdict === 'regressed') && Math.abs(res.deltaMs) >= FRAME_RATE_MIN_DELTA };
+    }
+    row.frameRate = fr;
+  }
+  return { refreshMs, slowThresholdMs: slowMs, frames: records.reduce((n, r) => n + usableIntervals(r.frames).length, 0), fps: baseOf('fps'), slowPct: baseOf('slowPct'), floors: { fps: floors.fps ? floors.fps.value : null, slowPct: floors.slowPct ? floors.slowPct.value : null } };
+}
+
 /**
  * Turn the recorded slices into one row per ablation. Throws when a slice recorded no frames (the page was not rendering: nothing to compare).
  * A failed control or an unrestored scene refuses the row: it carries the control and restore evidence but no deltas.
@@ -546,7 +640,8 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
     rows[abl.name] = row;
   }
   const baseWorkMs = median(sessionMedians(allBase.map((r) => metricSeries(r.frames, PRIMARY_METRIC))));
-  return { noiseFloors: cache.made ? cache.made.reported : {}, ablations: rows, baseSlices: allBase.length, baseWorkMs };
+  const baseFrameRate = frameRateOf(records, rows, ablations, opts);
+  return { baseFrameRate, noiseFloors: cache.made ? cache.made.reported : {}, ablations: rows, baseSlices: allBase.length, baseWorkMs };
 }
 
 /** A vacuous refusal (a base quantity of 0) needs this many complete cycles before the row is dropped: the first cycle's base slices can read 0 while the scene is still settling, and a second cycle shows whether the 0 is the place or the warm-up. */
