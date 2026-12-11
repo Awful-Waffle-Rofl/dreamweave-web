@@ -11,7 +11,7 @@
  * lands somewhere sensible and never breaks the split. Regenerate with tools/ci-shard-timings.mjs (its header
  * says how). Files that are listed in the timings but no longer exist are ignored.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaseSequencer } from 'vitest/node';
@@ -81,7 +81,10 @@ export default class ShardTimingSequencer extends BaseSequencer {
     const mine = files.filter((spec) => assignment.get(keyOf(spec)) === shard.index - 1);
     // tools/ci-report.mjs compares what each shard actually ran with this plan (total files listed, files assigned here).
     const plan = process.env.ACJS_SHARD_PLAN_FILE;
-    if (plan) {
+    // Written once and the variable then removed: a test that spawns its own `vitest --shard` would otherwise inherit
+    // it and overwrite this shard's plan (seen on CI: shard 3's plan was a child run's 5/5 with 2027 files).
+    if (plan && !existsSync(plan)) {
+      delete process.env.ACJS_SHARD_PLAN_FILE;
       mkdirSync(dirname(plan), { recursive: true });
       writeFileSync(plan, JSON.stringify({ index: shard.index, count: shard.count, total: files.length, mine: mine.length }));
     }
