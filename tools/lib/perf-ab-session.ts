@@ -26,7 +26,7 @@ import { gotoFailureText, gotoScenarioTask, needsLocalOnly, type GotoResult, typ
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, spawnCrowdTask, type CrowdCleanupResult, type CrowdSpawnResult } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
 import type { OpenFirefoxPerfSession } from './perf-session-firefox.ts';
-import { BrowserSessionError, PROFILE_UNAVAILABLE_FIREFOX, type BrowserName } from './perf-browser.ts';
+import { BrowserSessionError, PROFILE_UNAVAILABLE_FIREFOX, sameFirefoxMajor, type BrowserName } from './perf-browser.ts';
 import {
   DEFAULT_POP_RADIUS_M, DEFAULT_POP_TOLERANCE_PCT, PROFILE_WINDOW_S, RunStop, seriesOfFrames,
   type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
@@ -47,6 +47,8 @@ export interface LiveRunnerDeps {
   browser?: BrowserName;
   /** The lab Firefox's BiDi endpoint (`--attach-bidi` / AC_ATTACH_BIDI); absent = the lab default. Only read in a Firefox run. */
   attachBidi?: string;
+  /** The installed firefox.exe's version the floor key was built from (perf-ab machineInfo). A Firefox session whose lab Firefox has a different MAJOR version stops the run with exit 3. Absent = no check. */
+  expectFirefoxVersion?: string;
   /** Test seam: the Firefox lane's session opener (default perf-session-firefox's openFirefoxPerfSession). */
   openFirefox?: OpenFirefoxPerfSession;
   /** Test seams: the browser part of a session, and the lock-then-preflight wrapper (default perf-preflight runLive). */
@@ -209,14 +211,13 @@ export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Prom
   const t0 = Date.now();
   const url = await sessionGameUrl(req.scenarios[0]);
   guardCrowdSession(req.scenarios, url);
-  let perfPage: PerfPage, closeSession: () => Promise<void>, hooks: CdpHooks | undefined, extras: SessionExtras = {};
+  let perfPage: PerfPage, closeSession: () => Promise<void>, hooks: CdpHooks | undefined, extras: SessionExtras = {}, firefox: { version: string | undefined } | null = null;
   if (deps.browser === 'firefox') {
     // The lab Firefox over BiDi: no Playwright page, no CDP (no throttle, no profile). A refused session (the timer check, a held or silent lab Firefox) stops the run with its perf-lab code.
     const openFirefoxPerfSession = deps.openFirefox ?? (await import('./perf-session-firefox.ts')).openFirefoxPerfSession;
     try {
       const ff = await openFirefoxPerfSession({ url, cb: 'perf-ab', viewport: { width: 1568, height: 775 }, attach: deps.attachBidi });
-      perfPage = ff.page; closeSession = ff.close; extras = { timerStepUs: ff.timerStepUs };
-      deps.log(`[perf-ab] browser firefox ${ff.browser.version ?? '(version unknown)'}, performance.now() step ${ff.timerStepUs.toFixed(0)} us`);
+      perfPage = ff.page; closeSession = ff.close; extras = { timerStepUs: ff.timerStepUs }; firefox = { version: ff.browser.version };
     } catch (e) {
       if (e instanceof BrowserSessionError) throw new RunStop(e.exitCode, e.message);
       throw e;
@@ -228,6 +229,15 @@ export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Prom
     perfPage = asPerfPage(page); hooks = edgeHooks(page); closeSession = async () => { await browser.close().catch(() => undefined); };
   }
   try {
+    // Everything that can throw after the session opened is inside this try, so the finally below always ends it (a throwing `log` used to leak the one BiDi session).
+    if (firefox) {
+      deps.log(`[perf-ab] browser firefox ${firefox.version ?? '(version unknown)'}, performance.now() step ${extras.timerStepUs?.toFixed(0)} us`);
+      // The floor key carries the INSTALLED firefox.exe's version (read before the lock, perf-ab machineInfo). The lab Firefox that answered must be that install: a lab Firefox
+      // started before an update still runs the old build, and its numbers would land in the new version's floor.
+      if (deps.expectFirefoxVersion && !sameFirefoxMajor(firefox.version, deps.expectFirefoxVersion)) {
+        throw new RunStop(3, `the lab Firefox reports version ${firefox.version ?? '(none)'} but the installed firefox.exe is ${deps.expectFirefoxVersion} (major versions differ): the floor key would name a browser that did not measure. Restart the lab Firefox (perf-firefox.ts restart) and rerun`);
+      }
+    }
     const symbolicator = Symbolicator.fromDir(dir);
     const scenarios: Record<string, SessionScenarioData> = {};
     for (const s of req.scenarios) {

@@ -16,14 +16,16 @@ import { WebSocket as WsClient, WebSocketServer } from 'ws';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { floorKey, machineFingerprint } from '../tools/lib/perf-floor.ts';
 import {
-  ATTACH_BIDI_ENV, BROWSER_ENV, BrowserArgError, BrowserSessionError, DEFAULT_ATTACH_BIDI_URL, PROFILE_UNAVAILABLE_FIREFOX, TIMER_STEP_MAX_US, attachBidiFrom, bidiBrowserVersion,
-  browserFrom, firefoxScenarioProblem, judgeTimerStep, measureTimerStep, ownBidiPort, portOfUrl, timerStepJs,
+  ATTACH_BIDI_ENV, BROWSER_ENV, BrowserArgError, BrowserSessionError, DEFAULT_ATTACH_BIDI_URL, PROFILE_UNAVAILABLE_FIREFOX, TIMER_STEP_MAX_US, attachBidiFrom,
+  browserFrom, firefoxMajor, firefoxScenarioProblem, sameFirefoxMajor, judgeTimerStep, measureTimerStep, ownBidiPort, portOfUrl, timerStepJs,
 } from '../tools/lib/perf-browser.ts';
 import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, type FirefoxWorld } from '../tools/lib/game-session-firefox.ts';
-import { openFirefoxPerfSession, type OpenFirefoxPerfSession } from '../tools/lib/perf-session-firefox.ts';
+import { BidiGamePage } from '../tools/lib/bidi-page.ts';
+import { EventEmitter } from 'node:events';
+import { openFirefoxPerfSession, type OpenFirefoxPerfSession, type SignalProc } from '../tools/lib/perf-session-firefox.ts';
 import { DEFAULT_FIREFOX_PORT } from '../tools/perf-firefox.ts';
 import { DEFAULT_PORTS, FIREFOX_COUNT_PS, preflight, type PreflightOpts } from '../tools/lib/perf-preflight.ts';
-import { MACHINE_PS, MACHINE_PS_FIREFOX, machineInfo, parseArgs as parseAbArgs, parseMachineQuery, passthroughArgs, liveOptsFor, type ScenarioSource } from '../tools/perf-ab.ts';
+import { MACHINE_PS, MACHINE_PS_FIREFOX, laneRefusal, liveOptsFor, machineInfo, main as perfAbMain, parseArgs as parseAbArgs, parseMachineQuery, passthroughArgs, resultFile, type ScenarioSource } from '../tools/perf-ab.ts';
 import { NoEdgeError, NoFirefoxError } from '../tools/lib/machine-gpu.ts';
 import {
   defaultDeps as ablateDefaultDeps, ownPorts, parseArgs as parseAblateArgs, preflightPorts, runAblate, type AblateOptions, type LiveRunner, type PerfAblateDeps,
@@ -37,11 +39,19 @@ import { RunStop, type SessionRequest } from '../tools/lib/perf-ab-lib.ts';
 import { FULL_WORLD, createFakeWorld } from './_harness/perfAblateWorld.ts';
 
 // The measureScenario tests below run the REAL session code against a fake page: the teleport is the one thing replaced.
-vi.mock('../tools/lib/perf-scenario.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../tools/lib/perf-scenario.ts')>()),
-  gotoScenarioTask: async () => ({ arrived: true, report: { held: true, checks: [], state: {} } }),
-}));
-const { measureScenario } = await import('../tools/lib/perf-ab-session.ts');
+vi.mock('../tools/lib/perf-scenario.ts', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../tools/lib/perf-scenario.ts')>();
+  return {
+    ...orig,
+    gotoScenarioTask: async () => ({ arrived: true, report: { held: true, checks: [], state: {} } }),
+    // `throttled-fixture` exists only here: perf-ab's main() is run on it to prove the Firefox lane's throttle refusal is wired (no shipped scenario has throttle > 1).
+    listScenarioNames: (...a: Parameters<typeof orig.listScenarioNames>) => [...orig.listScenarioNames(...a), 'throttled-fixture'],
+    loadScenario: (name: string, ...rest: [string?]) => (name === 'throttled-fixture'
+      ? { name, pins: { degmul: 1, renderAdapt: 0 }, measure: { settleMs: 0, secs: 1, throttle: 4, motion: 'still' }, population: { mode: 'live' } }
+      : orig.loadScenario(name, ...rest)),
+  };
+});
+const { liveSessionBody, measureScenario } = await import('../tools/lib/perf-ab-session.ts');
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 // THE GOLDEN: Edge floor keys do not change
@@ -112,7 +122,7 @@ describe('--browser / AC_BROWSER and --attach-bidi / AC_ATTACH_BIDI', () => {
     expect(DEFAULT_FIREFOX_PORT).toBe(9346);
     expect(DEFAULT_ATTACH_BIDI_URL).toBe(DEFAULT_ATTACH_BIDI);
     expect(DEFAULT_ATTACH_BIDI_URL).toBe('ws://127.0.0.1:9346/session');
-    expect(DEFAULT_PORTS).toContain(9346);
+    expect(DEFAULT_PORTS).toEqual([3215, 9345]); // the EDGE list: an idle lab Firefox must not make an Edge run skip
     expect(portOfUrl('ws://127.0.0.1:9346/session')).toBe(9346);
   });
   it('ownBidiPort: only a Firefox run owns a lab port: the attach endpoint\'s, else the lab default', () => {
@@ -121,16 +131,24 @@ describe('--browser / AC_BROWSER and --attach-bidi / AC_ATTACH_BIDI', () => {
     expect(ownBidiPort(['--browser', 'firefox'], {})).toBe(9346);
     expect(ownBidiPort(['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], {})).toBe(9400);
     expect(ownBidiPort([], { [BROWSER_ENV]: 'firefox', [ATTACH_BIDI_ENV]: 'ws://127.0.0.1:9401/session' })).toBe(9401);
+    expect(ownBidiPort(['--browser', 'firefox', '--attach-bidi', 'ws://localhost:9402/session'], {})).toBe(9402);
   });
-  it('the preflight\'s busy-port list: 9346 is busy for everyone except the Firefox run that owns it', () => {
+  it('ownBidiPort: an endpoint on ANOTHER host owns no local port (a local listener on that number is somebody else\'s)', () => {
+    expect(ownBidiPort(['--browser', 'firefox', '--attach-bidi', 'ws://other-host:9346/session'], {})).toBeNull();
+    expect(ownBidiPort(['--browser', 'firefox', '--attach-bidi', 'ws://192.168.1.50:9346/session'], {})).toBeNull();
+    expect(preflightPorts(['--browser', 'firefox', '--attach-bidi', 'ws://other-host:9346/session'], { AC_BASE: 'http://localhost:3215/' })).toEqual([9345, 9346]);
+  });
+  it('the preflight\'s busy-port list: an Edge run never checks 9346; a Firefox run checks it unless it is its own attach endpoint', () => {
     const env = { AC_BASE: 'http://localhost:3215/' };
-    expect(preflightPorts([], env)).toEqual([9345, 9346]); // an Edge run: a lab Firefox left up by someone else skips it
+    expect(preflightPorts([], env)).toEqual([9345]); // an Edge run: origin/main's list, a lab Firefox left up does not skip it
+    expect(preflightPorts([], {})).toEqual([3215, 9345]);
+    expect(preflightPorts(['--attach', 'http://127.0.0.1:9345'], env)).toEqual([]);
     expect(preflightPorts(['--browser', 'firefox'], env)).toEqual([9345]); // its own lab Firefox is exempt, the Edge port still is not
-    expect(preflightPorts(['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], env)).toEqual([9345, 9346]); // another port is the run's own: 9346 is a stranger's again
+    expect(preflightPorts(['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], env)).toEqual([9345, 9346]); // attached elsewhere: a lab Firefox on 9346 is a stranger's
     expect(ownPorts(['--browser', 'firefox'], env)).toEqual([3215, 9346]);
     expect(preflightPorts(['--browser', 'firefox', '--attach', 'http://127.0.0.1:9345'], env)).toEqual([]);
     expect(liveOptsFor(['--browser', 'firefox'], null, env)).toEqual({ ports: [9345], recordFirefoxProcesses: true });
-    expect(liveOptsFor([], null, env)).toEqual({ ports: [9345, 9346] }); // no extra key: an Edge run's preflight options are unchanged
+    expect(liveOptsFor([], null, env)).toEqual({ ports: [9345] }); // no extra key: an Edge run's preflight options are unchanged
   });
 });
 
@@ -375,7 +393,7 @@ describe('perf-ablate in the Firefox lane', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('the REAL runLive over fake commands: the Firefox run owns port 9346 (listening is not a skip), an Edge run does not (it skips, exit 10), and the Firefox run records the other-firefox count', async () => {
+  it('the REAL runLive over fake commands: a listener on 9346 is no skip for the Firefox run that owns it nor for an Edge run, and skips a Firefox run attached elsewhere (exit 10); the Firefox run records the other-firefox count', async () => {
     const lockDir = mkdtempSync(join(tmpdir(), 'perf-ablate-ff-locks-'));
     tmp.push(lockDir);
     const SS = (ports: number[]): string => `State  Recv-Q Send-Q  Local Address:Port Peer Address:Port\n${[7717, 53, ...ports].map((p) => `LISTEN 0      511         127.0.0.1:${p}      0.0.0.0:*   \n`).join('')}`;
@@ -404,8 +422,13 @@ describe('perf-ablate in the Firefox lane', () => {
       const edgeRun = deps();
       const eo = opts({ label: 'edge-live' });
       const er = await runAblate(eo, { ...edgeRun.d, runLive: ablateDefaultDeps(() => undefined, { argv: [], env, live: live([3215, 9346]) }).runLive });
-      expect(er.exitCode).toBe(10); // the control: the same listener on 9346 skips a run that did not attach to it
-      expect(edgeRun.events).not.toContain('open');
+      expect(er.exitCode).toBe(0); // an idle lab Firefox does not skip an Edge run
+      const other = deps();
+      other.d.openSession = async () => ({ page: other.world.page, close: async () => undefined, browser: { name: 'firefox', version: '162.0' }, timerStepUs: 20 });
+      const oo = opts({ browser: 'firefox', label: 'ff-elsewhere' });
+      const orun = await runAblate(oo, { ...other.d, runLive: ablateDefaultDeps(() => undefined, { argv: ['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], env, live: live([3215, 9346]) }).runLive });
+      expect(orun.exitCode).toBe(10); // the control: the same listener skips a Firefox run whose own lab Firefox is elsewhere
+      expect(other.events).not.toContain('open');
     } finally { console.error = quiet; }
   });
 });
@@ -450,12 +473,26 @@ describe('the preflight records the other Firefox browsers as a fact', () => {
     expect(FIREFOX_COUNT_PS).toContain('ParentProcessId');
     expect(FIREFOX_COUNT_PS).toContain("Name='firefox.exe'");
   });
-  it('a listener on the lab Firefox port still skips a run that does not own it (the default list carries 9346)', async () => {
+  it('a listener on 9346 skips only when the list carries it: the Edge default list does not, a Firefox run\'s list does', async () => {
     const base = mk({ code: 0, stdout: '0\r\n' });
-    const r = await preflight({ ...base, ports: [...DEFAULT_PORTS], run: async (cmd, args, t) => (cmd === 'ss' ? { code: 0, stdout: SS + 'LISTEN 0      511         127.0.0.1:9346      0.0.0.0:*   \n' } : base.run!(cmd, args, t)) });
-    expect(r.ok).toBe(false);
-    expect(r.facts.busyPorts).toEqual([9346]);
-    expect(r.reasons.join(' ')).toMatch(/9346/);
+    const run = async (cmd: string, args: string[], t: number) => (cmd === 'ss' ? { code: 0, stdout: SS + 'LISTEN 0      511         127.0.0.1:9346      0.0.0.0:*   \n' } : base.run!(cmd, args, t));
+    const edge = await preflight({ ...base, ports: [...DEFAULT_PORTS], run });
+    expect(edge.ok).toBe(true);
+    expect(edge.facts.busyPorts).toEqual([]);
+    const ff = await preflight({ ...base, ports: [...DEFAULT_PORTS, 9346], run });
+    expect(ff.ok).toBe(false);
+    expect(ff.facts.busyPorts).toEqual([9346]);
+    expect(ff.reasons.join(' ')).toMatch(/9346/);
+  });
+  it('PERF_HOST=alt: the firefox.exe count is not taken (it would count the main PC\'s browsers); the fact stays null and nothing is skipped or errored', async () => {
+    let asked = 0;
+    const base = mk({ code: 0, stdout: '3\r\n' });
+    const r = await preflight({ ...base, recordFirefoxProcesses: true, host: 'alt', run: async (cmd, args, t) => { if ((args[2] ?? '') === FIREFOX_COUNT_PS) asked++; return base.run!(cmd, args, t); } });
+    expect(asked).toBe(0);
+    expect(r.facts.otherFirefoxProcesses).toBeNull();
+    expect(r.facts.host).toBe('alt');
+    const main = await preflight({ ...base, recordFirefoxProcesses: true });
+    expect(main.facts.otherFirefoxProcesses).toBe(3); // the control: the main PC does count
   });
 });
 
@@ -587,60 +624,178 @@ describe('the Firefox floor key comes from the Firefox version', () => {
     const two = await machineInfo([], { host: 'bench-pc', cim: async () => ({ gpus: [...MAIN.gpus], drivers: [...MAIN.drivers], edge: MAIN.edge }), env: {} });
     expect(two.fingerprint).toBe(GOLDEN.edgeMain);
   });
-  it('Firefox: the version comes from the lab Firefox (session.new), else firefox.exe; no version is NoFirefoxError (a NoEdgeError: exit 2) and no floor key', async () => {
-    const viaBidi = await machineInfo(['--browser', 'firefox'], { ...common, firefoxVersion: async (u) => { expect(u).toBe(DEFAULT_ATTACH_BIDI_URL); return '162.0'; } });
-    expect(viaBidi.browser).toEqual({ name: 'firefox', version: '162.0' });
-    expect(viaBidi.edge).toBeNull();
-    expect(viaBidi.fingerprint).toBe(machineFingerprint({ host: 'bench-pc', gpus: CIM.gpus, drivers: CIM.drivers, browser: { name: 'firefox', version: '162.0' } }));
-    const viaExe = await machineInfo(['--browser', 'firefox'], { ...common, cim: async () => ({ ...CIM, firefox: '161.0.1' }), firefoxVersion: async () => null });
-    expect(viaExe.browser.version).toBe('161.0.1');
-    expect(viaExe.fingerprint).not.toBe(viaBidi.fingerprint);
-    const withUrl = await machineInfo(['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], { ...common, firefoxVersion: async (u) => (u === 'ws://127.0.0.1:9400/session' ? '163.0' : null) });
-    expect(withUrl.browser.version).toBe('163.0');
-    const none = machineInfo(['--browser', 'firefox'], { ...common, firefoxVersion: async () => null });
+  it('Firefox: the version is the installed firefox.exe\'s, and NO BiDi session is opened to read it (a session before the lock could take the lab Firefox from a run in progress)', async () => {
+    const opened: string[] = [];
+    const m = await machineInfo(['--browser', 'firefox'], { ...common, cim: async () => ({ ...CIM, firefox: '162.0.0.8957' }) });
+    expect(m.browser).toEqual({ name: 'firefox', version: '162.0.0.8957' });
+    expect(m.edge).toBeNull();
+    expect(m.fingerprint).toBe(machineFingerprint({ host: 'bench-pc', gpus: CIM.gpus, drivers: CIM.drivers, browser: { name: 'firefox', version: '162.0.0.8957' } }));
+    expect((await machineInfo(['--browser', 'firefox', '--attach-bidi', 'ws://127.0.0.1:9400/session'], { ...common, cim: async () => ({ ...CIM, firefox: '163.0' }) })).browser.version).toBe('163.0');
+    // consumer pin: the module that made the BiDi version read is gone, and machineInfo takes no seam for one
+    expect(Object.keys(await import('../tools/lib/perf-browser.ts'))).not.toContain('bidiBrowserVersion');
+    expect(opened).toEqual([]);
+    const none = machineInfo(['--browser', 'firefox'], { ...common });
     await expect(none).rejects.toBeInstanceOf(NoFirefoxError);
-    await expect(none).rejects.toBeInstanceOf(NoEdgeError);
-    await expect(machineInfo(['--browser', 'firefox'], { ...common, firefoxVersion: async () => { throw new Error('socket'); } })).rejects.toBeInstanceOf(NoFirefoxError);
+    await expect(none).rejects.toBeInstanceOf(NoEdgeError); // exit 2 through the existing catch: no version, no floor
   });
   it('Firefox never asks an Edge: --attach and AC_ATTACH are ignored, and the Edge version is not in the key', async () => {
     let asked = 0;
-    const m = await machineInfo(['--browser', 'firefox', '--attach', 'http://127.0.0.1:9345'], { ...common, env: { AC_ATTACH: 'http://127.0.0.1:9345' } as NodeJS.ProcessEnv, browserVersion: async () => { asked++; return 'Edg/999'; }, firefoxVersion: async () => '162.0' });
+    const withFf = (edge: string) => async () => ({ ...CIM, edge, firefox: '162.0' });
+    const m = await machineInfo(['--browser', 'firefox', '--attach', 'http://127.0.0.1:9345'], { ...common, cim: withFf('Edg/158'), env: { AC_ATTACH: 'http://127.0.0.1:9345' } as NodeJS.ProcessEnv, browserVersion: async () => { asked++; return 'Edg/999'; } });
     expect(asked).toBe(0);
-    expect(m.fingerprint).toBe((await machineInfo(['--browser', 'firefox'], { ...common, cim: async () => ({ ...CIM, edge: 'Edg/1.0' }), firefoxVersion: async () => '162.0' })).fingerprint);
+    expect(m.fingerprint).toBe((await machineInfo(['--browser', 'firefox'], { ...common, cim: withFf('Edg/1.0') })).fingerprint);
+  });
+});
+
+describe('the lab Firefox must be the installed one (checked in the first locked session)', () => {
+  it('firefoxMajor / sameFirefoxMajor compare the leading integer, whatever the rest of the format', () => {
+    expect(firefoxMajor('162.0')).toBe(162);
+    expect(firefoxMajor('162.0.0.8957')).toBe(162);
+    expect(firefoxMajor('nonsense')).toBeNull();
+    expect(firefoxMajor(undefined)).toBeNull();
+    expect(sameFirefoxMajor('162.0', '162.0.0.8957')).toBe(true);
+    expect(sameFirefoxMajor('161.0.1', '162.0.0.8957')).toBe(false);
+    expect(sameFirefoxMajor(undefined, '162.0')).toBe(false); // unreadable is a mismatch, never a pass
+    expect(sameFirefoxMajor('162.0', '')).toBe(false);
+  });
+  const SCN = { name: 'holtburg-town-view', pins: { degmul: 1, renderAdapt: 0 }, measure: { settleMs: 0, secs: 1, throttle: 1, motion: 'still' }, population: { mode: 'live' } } as unknown as PerfScenario;
+  const req = { side: 'base', sha: 'x', index: 0, scenarios: [SCN], profile: false, pixels: false, lockWaitSecs: 5 } as SessionRequest;
+  const body = (over: Record<string, unknown>, ver: string | undefined) => {
+    const closes: number[] = [];
+    const logs: string[] = [];
+    const openFirefox: OpenFirefoxPerfSession = async () => ({ page: { evaluate: async () => null, waitForTimeout: async () => undefined }, browser: { name: 'firefox', version: ver }, timerStepUs: 20, close: async () => { closes.push(1); } });
+    const deps = { browser: 'firefox', openFirefox, log: (m: string) => logs.push(m), ...over } as never;
+    return { closes, logs, run: () => liveSessionBody({ req, dir: join(tmpdir(), 'ffflag-no-such-dir'), deps }) };
+  };
+  it('a lab Firefox of another major version than the key was built from stops the run with exit 3, after closing the session', async () => {
+    const b = body({ expectFirefoxVersion: '162.0.0.8957' }, '161.0.1');
+    const err = await b.run().then(() => null, (e: unknown) => e);
+    expect(err).toBeInstanceOf(RunStop);
+    expect((err as RunStop).exitCode).toBe(3);
+    expect((err as RunStop).message).toMatch(/161\.0\.1.*162\.0\.0\.8957.*perf-firefox\.ts restart/);
+    expect(b.closes).toEqual([1]);
+  });
+  it('the same major passes the check (the run goes on to the scenarios: here to a missing build dir, which is NOT the version stop), and the session is closed once', async () => {
+    const b = body({ expectFirefoxVersion: '162.0.0.8957' }, '162.0');
+    const err = await b.run().then(() => null, (e: unknown) => e);
+    expect(err).not.toBeInstanceOf(RunStop);
+    expect(b.closes).toEqual([1]);
+    expect(b.logs.join('\n')).toMatch(/browser firefox 162\.0, performance\.now\(\) step 20 us/);
+    const none = body({}, '161.0'); // no expected version given (not a perf-ab key run): no comparison
+    const e2 = await none.run().then(() => null, (e: unknown) => e);
+    expect(e2).not.toBeInstanceOf(RunStop);
+  });
+  it('a log that throws still closes the session (the one BiDi session must not leak)', async () => {
+    const b = body({ log: () => { throw new Error('log sink broke'); } }, '162.0');
+    await expect(b.run()).rejects.toThrow('log sink broke');
+    expect(b.closes).toEqual([1]);
+  });
+});
+
+describe('perf-ab: the Firefox throttle refusal is wired into main, and an Edge result.json keeps its shape', () => {
+  const thr = (n: number) => ({ name: 'x', measure: { throttle: n } }) as unknown as PerfScenario;
+  it('laneRefusal: Firefox + throttle 4 is 64 with a line naming the scenario; Edge and an unthrottled Firefox scenario are null', () => {
+    const logs: string[] = [];
+    expect(laneRefusal({ browser: 'firefox' }, [thr(4)], (l) => logs.push(l))).toBe(64);
+    expect(logs.join('\n')).toMatch(/x \(throttle 4\)/);
+    expect(laneRefusal({ browser: 'edge' }, [thr(4)], () => undefined)).toBeNull();
+    expect(laneRefusal({ browser: 'firefox' }, [thr(1)], () => undefined)).toBeNull();
+  });
+  it('CONSUMER PIN: main() itself returns 64 for --browser firefox on a throttled scenario, before the machine query, any build or any lock', async () => {
+    const lines: string[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => { lines.push(a.join(' ')); };
+    try {
+      const code = await perfAbMain(['--base', 'a', '--cand', 'b', '--scenarios', 'throttled-fixture', '--browser', 'firefox', '--runs-dir', join(tmpdir(), 'ffflag-never-written')]);
+      expect(code).toBe(64);
+    } finally { console.error = orig; }
+    expect(lines.join('\n')).toMatch(/throttled-fixture \(throttle 4\)/);
+    expect(lines.join('\n')).not.toMatch(/machine /);
+  });
+  it('resultFile: an Edge run\'s result.json has no `browser` key (origin/main\'s shape); a Firefox run\'s names the browser', () => {
+    const m = { host: 'jdoe-pc', gpus: ['G'], drivers: ['1'], edge: 'Edg/1' as string | null, fingerprint: 'abc', browser: { name: 'edge' as const, version: 'Edg/1' } };
+    expect(Object.keys(resultFile({ verdict: 'neutral' }, m))).toEqual(['verdict', 'machine']);
+    expect(resultFile({ verdict: 'neutral' }, m).machine).toEqual({ host: 'jdoe-pc', gpus: ['G'], drivers: ['1'], edge: 'Edg/1', fingerprint: 'abc' });
+    const f = resultFile({ verdict: 'neutral' }, { ...m, edge: null, browser: { name: 'firefox' as const, version: '162.0.0.1' } });
+    expect(f.browser).toEqual({ name: 'firefox', version: '162.0.0.1' });
   });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------
-// the version read over a real BiDi client
+// signals: the real bidi-page.ts against a fake WebSocket server
 
-describe('bidiBrowserVersion', () => {
+describe('SIGINT / SIGTERM during a Firefox session end the BiDi session before the process exits', () => {
   let wss: WebSocketServer | undefined;
   afterEach(async () => { for (const c of wss?.clients ?? []) c.terminate(); await new Promise<void>((r) => (wss ? wss.close(() => r()) : r())); wss = undefined; });
-  async function server(busy: boolean): Promise<{ url: string; received: string[] }> {
+  async function server(): Promise<{ url: string; received: string[] }> {
     const received: string[] = [];
     wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     await new Promise<void>((r) => wss!.once('listening', () => r()));
     wss.on('connection', (sock) => sock.on('message', (raw) => {
       const m = JSON.parse(raw.toString()) as { id: number; method: string };
       received.push(m.method);
-      if (m.method === 'session.new') {
-        if (busy) { sock.send(JSON.stringify({ type: 'error', id: m.id, error: 'session not created', message: 'Maximum number of active sessions' })); return; }
-        sock.send(JSON.stringify({ type: 'success', id: m.id, result: { sessionId: 's1', capabilities: { browserName: 'firefox', browserVersion: '162.0', platformName: 'windows' } } }));
-        return;
-      }
-      sock.send(JSON.stringify({ type: 'success', id: m.id, result: {} }));
+      const result = m.method === 'session.new' ? { sessionId: 's1', capabilities: { browserName: 'firefox', browserVersion: '162.0', platformName: 'windows' } }
+        : m.method === 'browsingContext.getTree' ? { contexts: [{ context: 'ctx1' }] } : {};
+      sock.send(JSON.stringify({ type: 'success', id: m.id, result }));
     }));
     return { url: `ws://127.0.0.1:${(wss.address() as { port: number }).port}/session`, received };
   }
-  const opts = { webSocket: (u: string) => new WsClient(u) as never, exitGuards: false };
-  it('reads browserVersion from session.new and ENDS the session (Firefox allows one; only session.end frees it)', async () => {
-    const s = await server(false);
-    expect(await bidiBrowserVersion(s.url, opts)).toBe('162.0');
-    expect(s.received).toEqual(['session.new', 'session.end']);
-  });
-  it('a held session or no listener is null (the caller falls back to firefox.exe), never a throw', async () => {
-    const s = await server(true);
-    expect(await bidiBrowserVersion(s.url, opts)).toBeNull();
-    expect(await bidiBrowserVersion('ws://127.0.0.1:1/session', { ...opts, connectTimeoutMs: 500 })).toBeNull();
+  /** A `process` stand-in. `exit` records the code and the commands the server had seen at that moment. The two host handlers are the REAL ones' re-raise rules (perf-preflight onSignal: re-raise when it is the last listener; account-lock: when it is the only one), installed BEFORE the session as in a live run. */
+  function fakeProc(received: string[]) {
+    const ee = new EventEmitter() as EventEmitter & { exit(code?: number): void; exited?: { code: number; seen: string[] }; reraised: string[]; order: string[] };
+    ee.setMaxListeners(50);
+    ee.reraised = [];
+    ee.order = [];
+    ee.exit = (code?: number) => { ee.exited = { code: code ?? 0, seen: [...received] }; };
+    for (const sig of ['SIGINT', 'SIGTERM']) {
+      // perf-preflight onSignal: counts the OTHER listeners, uninstalls itself, re-raises only when none remain.
+      const pf = (): void => { ee.order.push('preflight'); const others = ee.listenerCount(sig) - 1; ee.off(sig, pf); if (others <= 0) ee.reraised.push(`preflight ${sig}`); };
+      // account-lock onSig: re-raises when it is the only listener left.
+      const al = (): void => { ee.order.push('account-lock'); if (ee.listenerCount(sig) === 1) { ee.off(sig, al); ee.reraised.push(`account-lock ${sig}`); } };
+      ee.on(sig, pf);
+      ee.on(sig, al);
+    }
+    return ee;
+  }
+  const until = async (f: () => boolean, ms = 1500): Promise<void> => { const end = Date.now() + ms; while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); };
+  async function open(s: { url: string; received: string[] }, proc: ReturnType<typeof fakeProc>) {
+    const page = await BidiGamePage.connect({ url: s.url, webSocket: (u: string) => new WsClient(u) as never, proc: proc as never, hostSignalGraceMs: 60_000 });
+    const world = { page: { evaluate: async () => ({ stepUs: 20, transitions: 5 }), waitForTimeout: async () => undefined }, url: 'u', ms: 1, profileMode: 'attached', browser: { name: 'firefox', version: '162.0' }, close: () => { proc.order.push('close'); return page.close(); } } as unknown as FirefoxWorld;
+    return openFirefoxPerfSession({ url: 'u', cb: 'c', viewport: { width: 1, height: 1 }, attach: null }, { enter: async () => world, spinMs: 5, proc: proc as unknown as SignalProc });
+  }
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    it(`${sig}: session.end is sent BEFORE exit(${code}), and neither the live-lock nor the account-lock handler re-raises the signal first`, async () => {
+      const s = await server();
+      const proc = fakeProc(s.received);
+      await open(s, proc);
+      expect(s.received).toContain('session.new');
+      proc.emit(sig);
+      await until(() => proc.exited !== undefined);
+      expect(proc.exited?.code).toBe(code);
+      expect(proc.exited?.seen).toContain('session.end'); // ended first
+      expect(proc.reraised).toEqual([]); // our listener stayed counted, so the others left the exit to it
+      expect(proc.order[0]).toBe('close'); // and, prepended, the close was STARTED before the lock handlers ran (they release the live lock and the account claim)
+    });
+  }
+  it('the session\'s close() removes the listeners (a later signal is not ours) and the refusal paths remove them too', async () => {
+    const s = await server();
+    const proc = fakeProc(s.received);
+    const base = proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM');
+    const session = await open(s, proc);
+    expect(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM')).toBeGreaterThan(base + 1); // ours (and bidi's guard) are in
+    await session.close();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(proc.listenerCount('SIGINT') + proc.listenerCount('SIGTERM')).toBe(base);
+    proc.emit('SIGTERM');
+    expect(proc.exited).toBeUndefined();
+    // refusal: a too-coarse clock
+    const s2 = await server();
+    const proc2 = fakeProc(s2.received);
+    const base2 = proc2.listenerCount('SIGINT');
+    const page = await BidiGamePage.connect({ url: s2.url, webSocket: (u: string) => new WsClient(u) as never, proc: proc2 as never });
+    const world = { page: { evaluate: async () => ({ stepUs: 1000, transitions: 5 }), waitForTimeout: async () => undefined }, browser: { name: 'firefox', version: '162.0' }, close: () => page.close() } as unknown as FirefoxWorld;
+    await expect(openFirefoxPerfSession({ url: 'u', cb: 'c', viewport: { width: 1, height: 1 } }, { enter: async () => world, spinMs: 5, proc: proc2 as unknown as SignalProc })).rejects.toMatchObject({ exitCode: 3 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(proc2.listenerCount('SIGINT')).toBe(base2);
   });
 });

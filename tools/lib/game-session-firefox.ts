@@ -46,12 +46,12 @@ import { ACCOUNT_SETUP_EXIT, STAFF_CHECK_JS, accountOf, staffSetupProblem, staff
 import { LOGIN_REFUSED_RE, queueContext, queueStaffRefusal } from './queue-context.ts';
 import { FIRST_RUN_SNAPSHOT_JS, browserDirFor, browserFilePaths, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { BidiClosedError, BidiGamePage, BidiSessionBusyError, type BidiGamePageOptions } from './bidi-page.ts';
-import { DEFAULT_FIREFOX_PORT } from '../perf-firefox.ts';
+import { DEFAULT_LAB_BIDI_URL } from '../perf-firefox.ts';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The BiDi endpoint of the lab Firefox on its default port; `AC_ATTACH_BIDI` or `opts.attach` override it. */
-export const DEFAULT_ATTACH_BIDI = `ws://127.0.0.1:${DEFAULT_FIREFOX_PORT}/session`;
+export const DEFAULT_ATTACH_BIDI = DEFAULT_LAB_BIDI_URL;
 
 /** The slice of `BidiGamePage` this file uses (a fake page implements exactly this). */
 export type FirefoxPage = Pick<BidiGamePage, 'evaluate' | 'waitForTimeout' | 'goto' | 'setViewport' | 'setFiles' | 'onConsole' | 'close' | 'screenshot' | 'browserName' | 'browserVersion'>;

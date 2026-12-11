@@ -54,6 +54,7 @@ import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowd
 import { COMBAT_CHAT_RULE_TEXT, COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
 import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
+import { DEFAULT_FIREFOX_PORT } from './perf-firefox.ts';
 import { BrowserArgError, BrowserSessionError, attachBidiFrom, browserFrom, firefoxScenarioProblem, ownBidiPort, type BrowserIdentity, type BrowserName } from './lib/perf-browser.ts';
 import type { OpenFirefoxPerfSession } from './lib/perf-session-firefox.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
@@ -169,7 +170,7 @@ export function preflightPortsFlag(argv: string[]): number[] | null {
 }
 
 /**
- * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345, lab Firefox BiDi 9346) minus the ports the run itself needs
+ * The preflight's busy-port list for THIS run: perf-preflight's DEFAULT_PORTS (Vite 3215, Edge debugging 9345; plus the lab Firefox BiDi 9346 in a Firefox run) minus the ports the run itself needs
  * (CLAUDE.md "Live gfx-ab": the stack is started BEFORE the tool, so those ports are listening by design). Another session on the stack is still
  * caught by the live-stack flock and the bridge session count.
  */
@@ -177,7 +178,11 @@ export function preflightPorts(argv: string[] = process.argv.slice(2), env: Node
   const given = preflightPortsFlag(argv);
   if (given) return given;
   const own = new Set(ownPorts(argv, env));
-  return DEFAULT_PORTS.filter((p) => !own.has(p));
+  // The lab Firefox's BiDi port is busy-checked only in a Firefox run (an Edge run is not disturbed by an idle lab Firefox, and must not skip because one is up); there it is
+  // exempt when it is the run's own attach endpoint (ownPorts), and busy when it is not (a Firefox run attached elsewhere, with a stranger's lab Firefox on 9346).
+  let firefoxRun = false;
+  try { firefoxRun = browserFrom(argv, env) === 'firefox'; } catch { firefoxRun = false; }
+  return [...DEFAULT_PORTS, ...(firefoxRun ? [DEFAULT_FIREFOX_PORT] : [])].filter((p) => !own.has(p));
 }
 
 export const SETTLE_TIMEOUT_MS = 120_000;

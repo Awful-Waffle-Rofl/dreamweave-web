@@ -25,7 +25,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { grantHoldsLiveLocks, readSchedulerGrant, type GrantDeps } from './scheduler-grant.ts';
-import { DEFAULT_FIREFOX_PORT, LAB_ROOT_DIRNAME } from '../perf-firefox.ts';
+import { LAB_ROOT_DIRNAME } from '../perf-firefox.ts';
 import { ALT_PROBE_ARGS, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem, type PerfHost } from './perf-host.ts';
 
 export interface RunResult { code: number; stdout: string }
@@ -64,10 +64,11 @@ export function idleMinSecsFrom(env: NodeJS.ProcessEnv = process.env): number {
   return n;
 }
 /**
- * The ports a live run needs free: Vite 3215, the lab Edge's debugging port 9345 and the lab Firefox's BiDi port 9346 (perf-firefox.ts). Every tool drops the ones its own run uses
- * (perf-ablate `preflightPorts`: the game server, the attached Edge, and in a Firefox run the attached lab Firefox), so a lab Firefox left up by someone else still skips the run.
+ * The ports an EDGE live run needs free: Vite 3215 and the lab Edge's debugging port 9345. Every tool drops the ones its own run uses (perf-ablate `preflightPorts`: the game
+ * server and the attached Edge). The lab Firefox's BiDi port 9346 is NOT here: an idle lab Firefox does not disturb an Edge run, so an Edge run must not skip because one is up;
+ * a Firefox run adds it (perf-ablate `preflightPorts`) unless it is the run's own attach endpoint.
  */
-export const DEFAULT_PORTS = [3215, 9345, DEFAULT_FIREFOX_PORT];
+export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
 export const VITEST_LOCK_DIR = '/tmp/acjs-vitest.lock';
 export const ACCOUNT_WAIT_SECS = 600;
@@ -447,8 +448,10 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
     facts.otherFirefoxProcesses = n;
   };
   if (opts.recordFirefoxProcesses) facts.otherFirefoxProcesses = null;
-  const checks = [...(host === 'alt' ? altChecks : mainChecks), ...(opts.recordFirefoxProcesses ? [firefoxFactCheck] : [])];
-  const checkNames: readonly string[] = [...(host === 'alt' ? ALT_CHECK_NAMES : CHECK_NAMES), ...(opts.recordFirefoxProcesses ? [FIREFOX_CHECK_NAME] : [])];
+  // The count runs powershell.exe on THIS machine: under PERF_HOST=alt the browser runs on the alt PC, so it would count the main PC's Firefoxes. There the fact stays null (not measured here).
+  const countFirefox = opts.recordFirefoxProcesses && host !== 'alt';
+  const checks = [...(host === 'alt' ? altChecks : mainChecks), ...(countFirefox ? [firefoxFactCheck] : [])];
+  const checkNames: readonly string[] = [...(host === 'alt' ? ALT_CHECK_NAMES : CHECK_NAMES), ...(countFirefox ? [FIREFOX_CHECK_NAME] : [])];
   if (host === 'alt') {
     facts.host = 'alt'; facts.gpuBusyPct = null; facts.freeRamGb = null;
     log(`preflight: host alt (PERF_HOST): idle from the altpc probe, ports from netstat.exe, GPU busy gate; acclient and console-session checks skipped`);

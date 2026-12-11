@@ -31,7 +31,7 @@ export class NoGpuError extends Error {
 export class NoEdgeError extends Error {
   constructor(message: string) { super(message); this.name = 'NoEdgeError'; }
 }
-/** The same refusal for a Firefox run (the Firefox lane): no version from `session.new` or from firefox.exe, so no floor key. A NoEdgeError, so every caller that maps it to exit 2 maps this one too. */
+/** The same refusal for a Firefox run (the Firefox lane): no version from the installed firefox.exe, so no floor key. A NoEdgeError, so every caller that maps it to exit 2 maps this one too. */
 export class NoFirefoxError extends NoEdgeError {
   constructor(message: string) { super(message); this.name = 'NoFirefoxError'; }
 }

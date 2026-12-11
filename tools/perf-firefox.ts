@@ -31,6 +31,8 @@ import { join } from 'node:path';
 export const FIREFOX_EXE_WSL = '/mnt/c/Program Files/Mozilla Firefox/firefox.exe';
 export const FIREFOX_EXE_WIN = 'C:\\Program Files\\Mozilla Firefox\\firefox.exe';
 export const DEFAULT_FIREFOX_PORT = 9346;
+/** The lab Firefox's BiDi endpoint on its default port. The ONE definition: game-session-firefox (DEFAULT_ATTACH_BIDI) and perf-browser (DEFAULT_ATTACH_BIDI_URL) re-export it. */
+export const DEFAULT_LAB_BIDI_URL = `ws://127.0.0.1:${DEFAULT_FIREFOX_PORT}/session`;
 export const DEFAULT_FIREFOX_PROFILE = 'dw-perf-ff';
 /** The folder (under the Windows user profile) that holds every lab Firefox profile; a command line that names it is a lab process, never the owner's. */
 export const LAB_ROOT_DIRNAME = 'perf-lab-ff';

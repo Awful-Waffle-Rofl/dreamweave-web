@@ -9,13 +9,13 @@
  *  - the timer check: the lab profile turns `privacy.reduceTimerPrecision` off (perf-firefox.ts is the only place the pref list is defined), and a page
  *    whose `performance.now()` step is over 100 us means the profile lost it, so the run is refused (exit 3) instead of measuring with a 1 ms clock.
  *
- * Nothing here opens a browser, except `bidiBrowserVersion` (one short BiDi session to read the version for the floor key).
+ * Nothing here opens a browser. (The floor key's Firefox version is the installed firefox.exe's, read before the lock; a BiDi session before the lock could steal the
+ * one session from a run in progress, so the lab Firefox's own version is only compared with it inside the first locked session: `sameFirefoxMajor`.)
  *
  * Exit codes are the perf-lab ones and nothing new: 64 a bad flag, an unusable environment value or a scenario the lane cannot run; 3 the timer is too
  * coarse or the lab Firefox does not answer; 10 its one BiDi session is held by another client; 2 anything else.
  */
-import { BidiClient, type BidiClientOptions } from './bidi-page.ts';
-import { DEFAULT_FIREFOX_PORT } from '../perf-firefox.ts';
+import { DEFAULT_LAB_BIDI_URL } from '../perf-firefox.ts';
 import type { PerfPage, PerfScenario } from './perf-scenario.ts';
 
 export const BROWSER_NAMES = ['edge', 'firefox'] as const;
@@ -23,8 +23,8 @@ export type BrowserName = (typeof BROWSER_NAMES)[number];
 export const DEFAULT_BROWSER: BrowserName = 'edge';
 export const BROWSER_ENV = 'AC_BROWSER';
 export const ATTACH_BIDI_ENV = 'AC_ATTACH_BIDI';
-/** The lab Firefox's BiDi endpoint (the same string as game-session-firefox's DEFAULT_ATTACH_BIDI; a test pins that they agree). */
-export const DEFAULT_ATTACH_BIDI_URL = `ws://127.0.0.1:${DEFAULT_FIREFOX_PORT}/session`;
+/** The lab Firefox's BiDi endpoint: perf-firefox.ts's DEFAULT_LAB_BIDI_URL, defined once there (game-session-firefox re-exports the same value as DEFAULT_ATTACH_BIDI). */
+export const DEFAULT_ATTACH_BIDI_URL = DEFAULT_LAB_BIDI_URL;
 
 /** The browser a result was measured in. `version` is undefined only when nothing could say (no floor is then written). */
 export interface BrowserIdentity { name: BrowserName; version: string | undefined }
@@ -83,10 +83,35 @@ export function portOfUrl(url: string): number | null {
   } catch { return null; }
 }
 
-/** The lab Firefox port this run owns (exempt from the preflight's busy-port list): its attach endpoint's port, the default lab port when nothing is given. Null in an Edge run. */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * The lab Firefox port this run owns (exempt from the preflight's busy-port list): its attach endpoint's port, the default lab port when nothing is given. Null in an Edge
+ * run, and null when the endpoint is not on this machine (`ws://other-host:9346/` must not exempt a local 9346: a local listener there is somebody else's).
+ */
 export function ownBidiPort(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): number | null {
   if (browserFrom(argv, env) !== 'firefox') return null;
-  return portOfUrl(attachBidiFrom(argv, env) ?? DEFAULT_ATTACH_BIDI_URL);
+  const url = attachBidiFrom(argv, env) ?? DEFAULT_ATTACH_BIDI_URL;
+  let host: string;
+  try { host = new URL(url).hostname; } catch { return null; }
+  if (!LOOPBACK_HOSTS.has(host)) return null;
+  return portOfUrl(url);
+}
+
+/** The leading integer of a Firefox version string ("162.0", "162.0.0.8957", "162.0.1"), or null. */
+export function firefoxMajor(version: string | undefined | null): number | null {
+  const m = /^\s*(\d+)\./.exec(version ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Whether the lab Firefox that answered `session.new` (`running`) is the install the floor key was built from (`installed`, firefox.exe's ProductVersion): compared by MAJOR
+ * version only, because the two strings are not shown to share a format ([?] unobserved live). Unreadable on either side is a mismatch: a floor must not be keyed on a
+ * browser that cannot be told from the one that measured.
+ */
+export function sameFirefoxMajor(running: string | undefined | null, installed: string | undefined | null): boolean {
+  const a = firefoxMajor(running), b = firefoxMajor(installed);
+  return a !== null && b !== null && a === b;
 }
 
 /** Why a scenario cannot run in the Firefox lane, or null. CDP's CPU throttle has no Firefox counterpart, so a scenario asking for one is refused up front (exit 64), never run unthrottled. */
@@ -140,23 +165,4 @@ export function judgeTimerStep(t: TimerStep, maxUs: number = TIMER_STEP_MAX_US):
  */
 export class BrowserSessionError extends Error {
   constructor(message: string, readonly exitCode: 2 | 3 | 10) { super(message); this.name = 'BrowserSessionError'; }
-}
-
-// -- the version for the floor key -----------------------------------------------------------------------------------
-
-/**
- * Firefox's version from a short BiDi session (`session.new` capabilities `browserVersion`), then `session.end`. Null when the socket does not answer or another client holds the
- * one session (the caller falls back to firefox.exe's ProductVersion). It never throws: a floor key gets no version, and so no floor, only from the caller's own check.
- */
-export async function bidiBrowserVersion(url: string, opts: BidiClientOptions = {}): Promise<string | null> {
-  let client: BidiClient;
-  try { client = await BidiClient.connect(url, { connectTimeoutMs: 5_000, commandTimeoutMs: 10_000, ...opts }); } catch { return null; }
-  try {
-    const s = await client.newSession();
-    return s.browserVersion ?? null;
-  } catch {
-    return null; // a held session (BidiSessionBusyError) or any other refusal: the caller falls back
-  } finally {
-    await client.end().catch(() => undefined);
-  }
 }

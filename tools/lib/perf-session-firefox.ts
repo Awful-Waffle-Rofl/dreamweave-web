@@ -33,16 +33,50 @@ export interface OpenFirefoxPerfOptions {
   attach?: string | null;
 }
 
+/** The slice of `process` the signal hooks use (a test passes an EventEmitter-backed fake). `prependListener` makes ours run BEFORE the other handlers. */
+export interface SignalProc {
+  on(event: string, handler: (...args: any[]) => void): unknown;
+  prependListener?(event: string, handler: (...args: any[]) => void): unknown;
+  off(event: string, handler: (...args: any[]) => void): unknown;
+  exit(code?: number): unknown;
+}
+
 /** Test seams: the world entry (default enterWorldFirefox) and its own deps. */
 export interface OpenFirefoxPerfDeps {
   enter?: (opts: EnterFirefoxOptions, deps?: EnterFirefoxDeps) => Promise<FirefoxWorld>;
   enterDeps?: EnterFirefoxDeps;
   /** The timer check's page spin, ms (default TIMER_SPIN_MS). */
   spinMs?: number;
+  /** Default: the real `process`. */
+  proc?: SignalProc;
 }
 
 /** The shape the tools call (and a test replaces): `openFirefoxPerfSession`'s own. */
 export type OpenFirefoxPerfSession = (o: OpenFirefoxPerfOptions, d?: OpenFirefoxPerfDeps) => Promise<FirefoxPerfSession>;
+
+/**
+ * SIGINT / SIGTERM while a session is open (Ctrl-C, `sim cancel`, a `timeout` kill): end the BiDi session, THEN exit 130 / 143. Without this the process dies with
+ * the socket open and the lab Firefox keeps its one session, so the next run is refused as "held" until someone restarts it (bidi-page.ts: a dropped socket does not free it).
+ *
+ * Why this file owns it, and why the listener is a persistent PREPENDED one (not `once`): the live-lock handler (perf-preflight's `onSignal`) and the account-lock handler
+ * each re-raise the signal, killing the process, when no OTHER listener for it remains. A once-listener is removed before they run, so they would see none and kill the process
+ * mid-close; a persistent one stays counted until it exits, so they leave the exit to it. Prepended so it starts first. bidi-page's own guard also sees a host listener and only
+ * arms a fallback timer. Removed again by the returned `close()` and on every refusal path.
+ */
+function hookSignals(proc: SignalProc, closeWorld: () => Promise<void>): () => void {
+  let fired = false;
+  const hooks: Array<[string, () => void]> = [];
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    const fn = (): void => {
+      if (fired) return;
+      fired = true;
+      void closeWorld().catch(() => undefined).finally(() => proc.exit(code));
+    };
+    (proc.prependListener ?? proc.on).call(proc, sig, fn);
+    hooks.push([sig, fn]);
+  }
+  return () => { for (const [sig, fn] of hooks) proc.off(sig, fn); hooks.length = 0; };
+}
 
 export async function openFirefoxPerfSession(o: OpenFirefoxPerfOptions, d: OpenFirefoxPerfDeps = {}): Promise<FirefoxPerfSession> {
   const enter = d.enter ?? enterWorldFirefox;
@@ -53,13 +87,17 @@ export async function openFirefoxPerfSession(o: OpenFirefoxPerfOptions, d: OpenF
     if (e instanceof FirefoxEnterError) throw new BrowserSessionError(e.message, e.exitCode);
     throw e;
   }
-  const refuse = async (why: string): Promise<never> => { await world.close().catch(() => undefined); throw new BrowserSessionError(why, 3); };
+  const proc = d.proc ?? (process as unknown as SignalProc);
+  const closeWorld = (): Promise<void> => world.close();
+  const unhook = hookSignals(proc, closeWorld);
+  const refuse = async (why: string): Promise<never> => { unhook(); await world.close().catch(() => undefined); throw new BrowserSessionError(why, 3); };
   let step;
   try { step = await measureTimerStep(world.page, d.spinMs); } catch (e) {
+    unhook();
     await world.close().catch(() => undefined); // a failed check still ends the session first (Firefox allows one)
     throw e;
   }
   const verdict = judgeTimerStep(step);
   if (!verdict.ok || step.stepUs === null) return refuse(verdict.why ?? 'timer check failed');
-  return { page: world.page, browser: { name: 'firefox', version: world.browser.version }, timerStepUs: step.stepUs, close: () => world.close() };
+  return { page: world.page, browser: { name: 'firefox', version: world.browser.version }, timerStepUs: step.stepUs, close: async () => { unhook(); await world.close(); } };
 }

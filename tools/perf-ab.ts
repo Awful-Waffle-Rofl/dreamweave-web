@@ -34,7 +34,7 @@ import {
 } from './lib/perf-ab-lib.ts';
 import { defaultRun, idleOverrideProblem } from './lib/perf-preflight.ts';
 import { NoEdgeError, NoFirefoxError, NoGpuError, cdpSystemInfo, parseCdpGpuInfo, parseNvidiaSmiIdentity, resolveGpus, type GpuSource, type GpuSourceDef } from './lib/machine-gpu.ts';
-import { BrowserArgError, DEFAULT_ATTACH_BIDI_URL, attachBidiFrom, bidiBrowserVersion, browserFrom, firefoxScenarioProblem, type BrowserIdentity, type BrowserName } from './lib/perf-browser.ts';
+import { BrowserArgError, attachBidiFrom, browserFrom, firefoxScenarioProblem, type BrowserIdentity, type BrowserName } from './lib/perf-browser.ts';
 import { FIREFOX_EXE_WIN } from './perf-firefox.ts';
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { listScenarioNames, loadScenario, loadSet, readSets, type PerfScenario } from './lib/perf-scenario.ts';
@@ -168,7 +168,7 @@ export const MACHINE_PS = [
   "if ($e) { 'EDGE=' + (Get-Item $e).VersionInfo.ProductVersion }",
 ].join('; ');
 
-/** `MACHINE_PS` plus the installed firefox.exe's ProductVersion on a line of its own after `FIREFOX=` (the Firefox lane's fallback when the lab Firefox's BiDi `session.new` gives none). Only a Firefox run asks for it, so an Edge run's command is unchanged. */
+/** `MACHINE_PS` plus the installed firefox.exe's ProductVersion on a line of its own after `FIREFOX=` (the Firefox lane's floor-key version: never a BiDi session before the lock). Only a Firefox run asks for it, so an Edge run's command is unchanged. */
 export const MACHINE_PS_FIREFOX = `${MACHINE_PS}; $f = '${FIREFOX_EXE_WIN}'; if (Test-Path $f) { 'FIREFOX=' + (Get-Item $f).VersionInfo.ProductVersion }`;
 
 /** `firefox` is present (a string or null) only when the answer carried a FIREFOX= line, so an Edge-shaped answer parses to exactly what it always did. */
@@ -201,13 +201,13 @@ export function attachEndpoint(argv: string[], env: NodeJS.ProcessEnv = process.
 
 /**
  * Host, the real GPU(s) with their driver versions, and the browser version (an Edge run: the attached Edge's own answer when --attach is given, else the installed msedge.exe;
- * a Firefox run: the lab Firefox's `session.new` `browserVersion` over BiDi, else the installed firefox.exe's ProductVersion). The GPU comes from CIM first (the main PC's key stays
+ * a Firefox run: the installed firefox.exe's ProductVersion, never a BiDi session before the lock). The GPU comes from CIM first (the main PC's key stays
  * what it was), then, in an Edge run, the attached browser's CDP SystemInfo.getInfo, then nvidia-smi.exe; with none of them it throws NoGpuError instead of writing `unknown-gpu`
  * into a floor key (lib/machine-gpu.ts). A run with no browser version throws NoEdgeError (NoFirefoxError for Firefox): no version, no floor. `sources` replaces the live ones (a test passes fakes).
  *
  * `edge` is the Edge version, or null in a Firefox run (an Edge update must not change a Firefox floor key); `browser` is the identity the key was built from.
  */
-export async function machineInfo(argv: string[], deps: { cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; browserVersion?: (endpoint: string) => Promise<string | null>; firefoxVersion?: (url: string) => Promise<string | null>; browser?: BrowserName; env?: NodeJS.ProcessEnv; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string | null; browser: BrowserIdentity; fingerprint: string; gpuSource: GpuSource }> {
+export async function machineInfo(argv: string[], deps: { cim?: () => Promise<MachineQuery>; cdp?: (endpoint: string) => Promise<unknown>; smi?: () => Promise<string>; browserVersion?: (endpoint: string) => Promise<string | null>; browser?: BrowserName; env?: NodeJS.ProcessEnv; host?: string; log?: (line: string) => void } = {}): Promise<{ host: string; gpus: string[]; drivers: string[]; edge: string | null; browser: BrowserIdentity; fingerprint: string; gpuSource: GpuSource }> {
   const env = deps.env ?? process.env;
   const browserName = deps.browser ?? browserFrom(argv, env);
   const firefox = browserName === 'firefox';
@@ -242,13 +242,12 @@ export async function machineInfo(argv: string[], deps: { cim?: () => Promise<Ma
   const gpu = await resolveGpus(sources, deps.log);
   const host = deps.host ?? hostname();
   if (firefox) {
-    const url = attachBidiFrom(argv, env) ?? DEFAULT_ATTACH_BIDI_URL;
-    let version: string | null = null;
-    try { version = await (deps.firefoxVersion ?? ((u: string) => bidiBrowserVersion(u)))(url); } catch { /* the installed firefox.exe's version is next */ }
-    const how = version ? `the lab Firefox at ${url} (session.new)` : 'the installed firefox.exe';
-    if (!version) version = q.firefox ?? null;
-    if (!version) throw new NoFirefoxError(`no Firefox version could be read for the floor key (the lab Firefox at ${url} gave none through session.new, and the installed ${FIREFOX_EXE_WIN} gave none through powershell). A key with an unknown browser would not change on a browser update, so no floor is written`);
-    deps.log?.(`browser version: Firefox ${version} (from ${how})`);
+    // The version is the INSTALLED firefox.exe's ProductVersion, read here before the lock. Asking the lab Firefox over BiDi would need a session, and between two sessions of a
+    // run already holding the lock a second perf-ab's `session.new` could take the one session and make that run's next open exit 10. The first locked session instead
+    // compares the lab Firefox's own `session.new` version with this one (major version, `sameFirefoxMajor`) and stops the run with exit 3 if they differ.
+    const version = q.firefox ?? null;
+    if (!version) throw new NoFirefoxError(`no Firefox version could be read for the floor key (the installed ${FIREFOX_EXE_WIN} gave none through powershell). A key with an unknown browser would not change on a browser update, so no floor is written`);
+    deps.log?.(`browser version: Firefox ${version} (installed firefox.exe ProductVersion; the lab Firefox is checked against it in the first session)`);
     const browser: BrowserIdentity = { name: 'firefox', version };
     return { host, gpus: gpu.gpus, drivers: gpu.drivers, edge: null, browser, fingerprint: machineFingerprint({ host, gpus: gpu.gpus, drivers: gpu.drivers, browser: { name: 'firefox', version } }), gpuSource: gpu.source };
   }
@@ -370,6 +369,26 @@ function aaStore(dir: string): AaStore {
   };
 }
 
+/**
+ * The result.json body: the run's result plus the machine it ran on. An Edge run's file is exactly what it was before the Firefox lane (no `browser` key); a Firefox run adds
+ * `browser: {name, version}` (its floor key is built from that identity, so the file names it).
+ */
+export function resultFile(result: object, m: { host: string; gpus: string[]; drivers: string[]; edge: string | null; fingerprint: string; browser: BrowserIdentity }): Record<string, unknown> {
+  return { ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint }, ...(m.browser.name === 'edge' ? {} : { browser: m.browser }) };
+}
+
+/**
+ * The Firefox lane has no CPU throttle: a scenario asking for one is refused (exit 64, one logged line) before any lock, build or login, never run unthrottled. Null when the
+ * run may go on (an Edge run, or a Firefox run with no throttled scenario). `main` calls it right after the scenarios are loaded; tests/verify-perf-browser-flag.ts pins both the
+ * function and that `main` returns its code.
+ */
+export function laneRefusal(o: Pick<AbOptions, 'browser'>, scenarios: ReadonlyArray<Pick<PerfScenario, 'name' | 'measure'>>, log: (s: string) => void): number | null {
+  const problem = o.browser === 'firefox' ? firefoxScenarioProblem(scenarios) : null;
+  if (!problem) return null;
+  log(`[perf-ab] ${problem}`);
+  return EXIT_USAGE;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   let o: AbOptions;
@@ -378,9 +397,8 @@ export async function main(argv: string[]): Promise<number> {
   if (idleBad) { log(`[perf-ab] ${idleBad}`); return EXIT_USAGE; }
   const repoRoot = resolve(import.meta.dirname, '..');
   const scenarios: PerfScenario[] = o.scenarios.map((n) => loadScenario(n));
-  // The Firefox lane has no CPU throttle: refuse before any lock, build or login (exit 64), never run a throttled scenario unthrottled.
-  const laneProblem = o.browser === 'firefox' ? firefoxScenarioProblem(scenarios) : null;
-  if (laneProblem) { log(`[perf-ab] ${laneProblem}`); return EXIT_USAGE; }
+  const refused = laneRefusal(o, scenarios, log);
+  if (refused !== null) return refused;
   const dir = join(o.runsDir, o.label);
   let m: Awaited<ReturnType<typeof machineInfo>>;
   try { m = await machineInfo(argv, { log }); } catch (e) {
@@ -415,7 +433,7 @@ export async function main(argv: string[]): Promise<number> {
     ports: () => liveOptsFor(argv, server.url).ports,
   };
   const { makeLiveSessionRunner } = await import('./lib/perf-ab-session.ts');
-  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url), browser: o.browser, attachBidi: attachBidiFrom(argv) ?? undefined });
+  const live = makeLiveSessionRunner({ buildDirOf: (sha) => buildDirOf(sha, o.buildsDir), setServerRoot: (d) => server.setRoot(d), serverUrl: () => server.url, log, live: () => liveOptsFor(argv, server.url), browser: o.browser, attachBidi: attachBidiFrom(argv) ?? undefined, ...(m.browser.name === 'firefox' && m.browser.version ? { expectFirefoxVersion: m.browser.version } : {}) });
   // Save the pixel captures next to the result as they arrive.
   const runSession: SessionRunner = async (req) => {
     const run = await live(req);
@@ -443,7 +461,7 @@ export async function main(argv: string[]): Promise<number> {
     };
     const deps: AbDeps = { ...common, floors: dirFloorStore(o.floorsDir) as FloorStore, screen: o.screen ? screenDeps(o, passthroughArgs(argv), log, screenTarget) : undefined };
     const { result, exitCode } = await runAb(cfg, deps);
-    writeFileSync(join(dir, 'result.json'), JSON.stringify({ ...result, machine: { host: m.host, gpus: m.gpus, drivers: m.drivers, edge: m.edge, fingerprint: m.fingerprint }, browser: m.browser }, null, 2) + '\n');
+    writeFileSync(join(dir, 'result.json'), JSON.stringify(resultFile(result, m), null, 2) + '\n');
     const report = formatReport(result);
     writeFileSync(join(dir, 'report.md'), report.map((l) => (l.startsWith('perf-ab') ? `# ${l}` : l)).join('\n') + '\n');
     if (o.json) console.log(JSON.stringify(result, null, 2)); else for (const l of report) console.log(l);
