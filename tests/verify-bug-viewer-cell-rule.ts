@@ -575,7 +575,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
     const d = surfaceViewerDistance(c.world, cell, pivot, bx, UP, bz, len);
     expect(d).toBeLessThanOrEqual(shellAndCells + 1e-9);
     expect(d).toBeLessThan(cellsOnly - 1);
-    expect(d).toBeGreaterThan(shellAndCells - 0.5);
+    // Measured 2026-12-11: the ray stops at 1.0045, the sphere at 0.8436 (its 0.3 m off the shell's surface, not along the ray).
+    expect(d).toBeCloseTo(0.8436, 2);
   });
 });
 

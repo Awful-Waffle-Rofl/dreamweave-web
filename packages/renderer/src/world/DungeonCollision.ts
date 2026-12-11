@@ -1795,7 +1795,8 @@ export class DungeonCollision {
     // The viewer's scope (viewerSphereContact `surface`): once the sphere has reached the land cells everything counts, before
     // that only the env cells of the pivot's group do (getCameraDistance's landFrom / apart rule).
     const inScope = (src: ScopedSource): boolean => {
-      if (!scoped(src)) return true;
+      // An unscoped source is a building's CylSphere / Sphere (key bl:): a land object, so for the viewer it counts from landFrom.
+      if (!scoped(src)) return this.vScope ? this.vLandReached : true;
       const vs = this.vScope;
       if (vs) return this.vLandReached || (!src.landCell && this.inScope(src, vs));
       return this.inScope(src, scope ??= this.scopeFor([{ x, y: z, z: y }], radius));

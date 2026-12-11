@@ -61,7 +61,7 @@ export function surfaceViewerDistance(
   const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
   if (!(len > 0.001) || !(ray > 0)) return ray;
   const sphere = world.collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray, { landFrom });
-  return sphere < ray ? Math.max(sphere, CAMERA_MIN_BOOM) : ray;
+  return sphere < ray ? Math.min(ray, Math.max(sphere, CAMERA_MIN_BOOM)) : ray;
 }
 
 /**
@@ -80,10 +80,11 @@ export function dungeonViewerDistance(
   const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
   if (!(len > 0.001) || !(ray > 0)) return ray;
   const sphere = collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray);
-  // No 0.5 m floor here (getCameraDistance's floor is for a ray): a player standing 0.48 m off a wall with the boom
+  // The ray and the sphere share the CAMERA_MIN_BOOM floor (no 0.5 m): a player standing 0.48 m off a wall with the boom
   // running into it has a sphere contact at 0.2 m, and the viewer sits there - the retail answer, the player fading
   // out as the viewer closes (CameraSet::UpdateCamera) - where a 0.5 m boom puts the eye 0.1 m inside the wall.
-  return sphere < ray ? Math.max(sphere, CAMERA_MIN_BOOM) : ray;
+  // Never longer than the ray: a contact nearer than the floor does not lift the boom past an earlier clip.
+  return sphere < ray ? Math.min(ray, Math.max(sphere, CAMERA_MIN_BOOM)) : ray;
 }
 
 /**

@@ -182,6 +182,18 @@ describe('surface: the viewer sphere meets a building shell, a doorway jamb and 
     expect(dist(world(dc))).toBeCloseTo(CAMERA_MIN_BOOM, 6);
   });
 
+  it('a sphere contact nearer than the minimum boom never lifts the boom past an earlier (terrain) clip', () => {
+    const stub = {
+      collision: { getCameraDistance: () => 3, findCellContaining: () => 0, viewerReachesLand: () => true, viewerReachesLandFrom: () => true, viewerSphereContact: () => 0.01 },
+      terrain: { getCameraDistance: () => 0.02 },
+      seenOutside: () => true,
+    } as unknown as SurfaceViewerWorld;
+    expect(surfaceViewerDistance(stub, OUTDOOR, pivot, B.x, B.y, B.z, B.len)).toBeLessThanOrEqual(0.02);
+    // ...while a contact under the floor with a longer ray still floors at the minimum boom.
+    const longer = { ...stub, terrain: { getCameraDistance: () => 3 } } as unknown as SurfaceViewerWorld;
+    expect(surfaceViewerDistance(longer, OUTDOOR, pivot, B.x, B.y, B.z, B.len)).toBeCloseTo(CAMERA_MIN_BOOM, 9);
+  });
+
   describe('the terrain composes with the sphere: the nearer of the two', () => {
     const down = boom(0, 1, 2.75, -1.5); // a boom running down into the ground
     const downPivot = new THREE.Vector3(50, 1.5, 20);
@@ -278,6 +290,15 @@ describe('surface: the cell rule (landFrom / beganIndoors / outside portal) hold
     const outdoors = cellWorld(-50);
     landStatic(outdoors.dc, 18.5, 20, 0, 0.1, 1.9, 3);
     expect(run(outdoors.w, OUTDOOR, 20, west)).toBeCloseTo((20 - 18.6 - R) * (west.len / 2.75), 1);
+  });
+
+  it('a building\'s CylSphere (an unscoped land object) counts from landFrom too: not from deep in the cell, a wall from outdoors', () => {
+    const inCell = cellWorld();
+    inCell.dc.addCylinderObstacle(collisionKey.building(0, n++, 'c', 0), 18.5, 20, 0.4, 0, 3);
+    expect(run(inCell.w, CELL, 20, west)).toBeCloseTo(west.len, 6);
+    const outdoors = cellWorld();
+    outdoors.dc.addCylinderObstacle(collisionKey.building(0, n++, 'c', 0), 18.5, 20, 0.4, 0, 3);
+    expect(run(outdoors.w, OUTDOOR, 20, west)).toBeLessThan(west.len - 0.3);
   });
 
   it('...but a cell\'s own static counts from the pivot', () => {
@@ -381,7 +402,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
 
   it('over a grid of outdoor pivots and 16 headings the sphere stage keeps every eye off the shells it can see', () => {
     // Pivots 1.5 m over the ground on a 1 m grid (110 x 110 m of town), every one in the open and at least 0.45 m clear of a shell.
-    let ray = 0, fixed = 0, samples = 0, sweepMs = 0;
+    let ray = 0, fixed = 0, samples = 0;
+    const clipMs: number[] = [];
     const eyeNear = 0.238; // the near-plane corners' farthest reach from the eye (0.14 - 0.25 m over FOV 10 - 160)
     const dir = new THREE.Vector3();
     for (let gx = 40; gx <= 150; gx += 1) for (let gy = 40; gy <= 150; gy += 1) {
@@ -398,7 +420,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
           w.terrain.getCameraDistance(pivot.x, pivot.y, pivot.z, b.x, b.z, b.len, b.y));
         const t0 = performance.now();
         const s = surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
-        sweepMs += performance.now() - t0;
+        clipMs.push(performance.now() - t0);
         dir.set(b.x, b.y, b.z).normalize();
         const eyeRay = pivot.clone().addScaledVector(dir, r), eyeFix = pivot.clone().addScaledVector(dir, s);
         samples++;
@@ -406,13 +428,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
         if (wallDist(eyeFix) < eyeNear) fixed++;
       }
     }
-    const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; ${(sweepMs / samples).toFixed(3)} ms per clip`;
+    const sorted = clipMs.slice().sort((a, b) => a - b);
+    const meanMs = clipMs.reduce((a, b) => a + b, 0) / clipMs.length, p99Ms = sorted[Math.floor(sorted.length * 0.99)];
+    const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
+    process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);
     expect(samples, stats).toBeGreaterThan(100_000);
     // The defect is real on this block...
     expect(ray, stats).toBeGreaterThan(500);
     // ...and the sphere stage removes nearly all of it. What is left is a building's visual trim that sticks out of its physics
     // shell by up to ~0.3 m (a render mesh the retail client does not collide with either); measured 2026-12-11: 42 of 184624.
     expect(fixed, stats).toBeLessThan(ray / 10);
-    expect(sweepMs / samples, stats).toBeLessThan(5);
+    expect(meanMs, stats).toBeLessThan(1); // measured 0.1 ms outdoors (review of #406), so a 10x regression fails
   }, 600_000);
 });
