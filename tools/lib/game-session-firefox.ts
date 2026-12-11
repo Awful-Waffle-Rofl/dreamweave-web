@@ -62,6 +62,11 @@ export class FirefoxEnterError extends Error {
 }
 
 export interface EnterFirefoxOptions {
+  /**
+   * Called once, right after the BiDi session exists and `page.close` is the closer that ends it (session.end, then the claim release): BEFORE the login wait, which can run
+   * up to 360 s. A caller that must end the session on SIGINT / SIGTERM (perf-session-firefox) installs its hook here, so a signal during the login is covered too.
+   */
+  onPage?: (close: () => Promise<void>) => void;
   url?: string;
   /** Cache-buster tag (`cb=`), one per script so server logs are attributable. */
   cb?: string;
@@ -235,6 +240,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
   let closeP: Promise<void> | null = null;
   const close = (): Promise<void> => closeP ??= (async () => { try { await baseClose(); } finally { releaseClaim(); } })();
   page.close = close;
+  opts.onPage?.(close);
   /** Close (session.end first), then exit: the only way this file leaves the process. */
   const bail = async (code: number): Promise<never> => { await close().catch(() => undefined); exit(code); throw new Exited(code); };
 

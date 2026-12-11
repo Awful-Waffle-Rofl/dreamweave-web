@@ -80,16 +80,19 @@ function hookSignals(proc: SignalProc, closeWorld: () => Promise<void>): () => v
 
 export async function openFirefoxPerfSession(o: OpenFirefoxPerfOptions, d: OpenFirefoxPerfDeps = {}): Promise<FirefoxPerfSession> {
   const enter = d.enter ?? enterWorldFirefox;
+  const proc = d.proc ?? (process as unknown as SignalProc);
+  // The signal hook goes in as soon as the BiDi page exists (enterWorldFirefox's `onPage`), not after the login: the login wait is up to 360 s of a session that is already open.
+  let unhook: () => void = () => undefined;
+  let hooked = false;
   let world: FirefoxWorld;
   try {
-    world = await enter({ url: o.url, cb: o.cb, role: 'perf', needsStaff: true, viewport: o.viewport, ...(o.attach ? { attach: o.attach } : {}) }, d.enterDeps);
+    world = await enter({ url: o.url, cb: o.cb, role: 'perf', needsStaff: true, viewport: o.viewport, ...(o.attach ? { attach: o.attach } : {}), onPage: (close) => { hooked = true; unhook = hookSignals(proc, close); } }, d.enterDeps);
   } catch (e) {
+    unhook(); // enter closed the session itself on a failure
     if (e instanceof FirefoxEnterError) throw new BrowserSessionError(e.message, e.exitCode);
     throw e;
   }
-  const proc = d.proc ?? (process as unknown as SignalProc);
-  const closeWorld = (): Promise<void> => world.close();
-  const unhook = hookSignals(proc, closeWorld);
+  if (!hooked) unhook = hookSignals(proc, () => world.close()); // an `enter` that never calls onPage (a test's fake): hook after the login, the old window
   const refuse = async (why: string): Promise<never> => { unhook(); await world.close().catch(() => undefined); throw new BrowserSessionError(why, 3); };
   let step;
   try { step = await measureTimerStep(world.page, d.spinMs); } catch (e) {

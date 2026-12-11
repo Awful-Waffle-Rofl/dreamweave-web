@@ -19,7 +19,7 @@ import {
   ATTACH_BIDI_ENV, BROWSER_ENV, BrowserArgError, BrowserSessionError, DEFAULT_ATTACH_BIDI_URL, PROFILE_UNAVAILABLE_FIREFOX, TIMER_STEP_MAX_US, attachBidiFrom,
   browserFrom, firefoxMajor, firefoxScenarioProblem, sameFirefoxMajor, judgeTimerStep, measureTimerStep, ownBidiPort, portOfUrl, timerStepJs,
 } from '../tools/lib/perf-browser.ts';
-import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, type FirefoxWorld } from '../tools/lib/game-session-firefox.ts';
+import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, type FirefoxWorld } from '../tools/lib/game-session-firefox.ts';
 import { BidiGamePage } from '../tools/lib/bidi-page.ts';
 import { EventEmitter } from 'node:events';
 import { openFirefoxPerfSession, type OpenFirefoxPerfSession, type SignalProc } from '../tools/lib/perf-session-firefox.ts';
@@ -735,7 +735,8 @@ describe('SIGINT / SIGTERM during a Firefox session end the BiDi session before 
       const m = JSON.parse(raw.toString()) as { id: number; method: string };
       received.push(m.method);
       const result = m.method === 'session.new' ? { sessionId: 's1', capabilities: { browserName: 'firefox', browserVersion: '162.0', platformName: 'windows' } }
-        : m.method === 'browsingContext.getTree' ? { contexts: [{ context: 'ctx1' }] } : {};
+        : m.method === 'browsingContext.getTree' ? { contexts: [{ context: 'ctx1' }] }
+        : m.method === 'script.evaluate' ? { type: 'success', realm: 'r1', result: { type: 'string', value: 'false' } } : {}; // every page read answers false: the world is never entered
       sock.send(JSON.stringify({ type: 'success', id: m.id, result }));
     }));
     return { url: `ws://127.0.0.1:${(wss.address() as { port: number }).port}/session`, received };
@@ -775,6 +776,34 @@ describe('SIGINT / SIGTERM during a Firefox session end the BiDi session before 
       expect(proc.exited?.seen).toContain('session.end'); // ended first
       expect(proc.reraised).toEqual([]); // our listener stayed counted, so the others left the exit to it
       expect(proc.order[0]).toBe('close'); // and, prepended, the close was STARTED before the lock handlers ran (they release the live lock and the account claim)
+    });
+  }
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    it(`${sig} DURING THE LOGIN (the real enterWorldFirefox polling for the world): session.end before exit(${code})`, async () => {
+      const s = await server();
+      const proc = fakeProc(s.received);
+      const enter: NonNullable<Parameters<typeof openFirefoxPerfSession>[1]>['enter'] = (opts) => enterWorldFirefox({ ...opts, attach: s.url, timeoutMs: 20_000, pollMs: 20 }, {
+        env: {} as NodeJS.ProcessEnv, claim: async () => null, log: () => undefined, error: () => undefined, exit: () => undefined,
+        connect: async (o) => {
+          const page = await BidiGamePage.connect({ ...o, webSocket: (u: string) => new WsClient(u) as never, proc: proc as never, hostSignalGraceMs: 60_000 });
+          const baseClose = page.close.bind(page);
+          page.close = () => { proc.order.push('close'); return baseClose(); }; // enterWorldFirefox wraps this: the order shows when the session's close STARTED
+          return page;
+        },
+      });
+      const opening = openFirefoxPerfSession({ url: 'http://localhost:3000/?ace&account=jdoe', cb: 'c', viewport: { width: 1, height: 1 }, attach: null }, { enter, spinMs: 5, proc: proc as unknown as SignalProc });
+      const settled = opening.then(() => 'returned', (e: Error) => `threw ${e.message}`);
+      await until(() => s.received.filter((m) => m === 'script.evaluate').length >= 2); // inside the world poll: the login is under way
+      const early = await Promise.race([settled, new Promise<string>((r) => setTimeout(() => r('still logging in'), 50))]);
+      expect(early, `received: ${s.received.join(',')}`).toBe('still logging in');
+      expect(proc.exited).toBeUndefined();
+      proc.emit(sig);
+      await until(() => proc.exited !== undefined);
+      expect(proc.exited?.code).toBe(code);
+      expect(proc.exited?.seen).toContain('session.end');
+      expect(proc.reraised).toEqual([]);
+      expect(proc.order[0]).toBe('close');
+      await settled; // the interrupted login ends (its session is gone); it must not hang or leave an unhandled rejection
     });
   }
   it('the session\'s close() removes the listeners (a later signal is not ours) and the refusal paths remove them too', async () => {
