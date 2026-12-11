@@ -15,7 +15,7 @@ import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { applyRetailLighting, cellDelayedVariantForWarmup, cellObjectVariantOf, setCellLighting, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.js';
-import { fadedMaterialVariant, isServerObjectNode, PHYSICS_STATE_KEY, warmCellVariantFor } from '../packages/renderer/src/models/ObjectTranslucency.js';
+import { fadedMaterialVariant, isServerObjectNode, PHYSICS_STATE_KEY, setPartTranslucency, warmCellVariantFor } from '../packages/renderer/src/models/ObjectTranslucency.js';
 
 const FRAME_MS = 16;
 const settle = () => new Promise<void>((res) => setImmediate(res));
@@ -71,7 +71,7 @@ function build(n: number): Built {
 
 
 /** Warm under the cover with the main.ts hooks, lift it, draw once, then walk every creature into a cell and draw: what the walk-in frame creates. */
-async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number }) {
+async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high' | null; cellHook: boolean; fadedHook?: boolean; creatures?: number; fadeOutside?: boolean }) {
   install(opts.preset);
   const clock = { ms: 0 };
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: opts.khr ? [PARALLEL_COMPILE_EXT] : [] });
@@ -99,10 +99,19 @@ async function warmThenEnterCell(opts: { khr: boolean; preset: 'medium' | 'high'
   }
   env.covered = false;
   renderer.render(w.scene, w.camera); // the world draws outdoors
+  let fadeCreated = 0;
+  if (opts.fadeOutside) { // the creatures materialize outdoors first: the faded copies' programs, then back to authored
+    const f0 = stub.log.programsCreated;
+    for (const p of w.players) for (const part of p.children) setPartTranslucency(part, 0.5);
+    renderer.render(w.scene, w.camera);
+    fadeCreated = stub.log.programsCreated - f0;
+    for (const p of w.players) for (const part of p.children) setPartTranslucency(part, 0);
+    renderer.render(w.scene, w.camera);
+  }
   const created0 = stub.log.programsCreated, links0 = stub.log.linkWaits;
   for (const p of w.players) setCellLighting(p, true);
   renderer.render(w.scene, w.camera); // the first in-cell frame
-  return { warm, w, created: stub.log.programsCreated - created0, links: stub.log.linkWaits - links0 };
+  return { warm, w, created: stub.log.programsCreated - created0, links: stub.log.linkWaits - links0, fadeCreated };
 }
 
 for (const khr of [false, true]) {
@@ -126,14 +135,19 @@ for (const khr of [false, true]) {
       const many = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, creatures: 5 });
       expect(many.warm.stats.variantsCompiled).toBe(few.warm.stats.variantsCompiled);
       expect(many.created).toBe(0);
+      expect(many.warm.stats.variantsSkippedBySignature).toBe(0); // a surface the five creatures share is looked at once, not once a creature
     });
 
     it('a creature with both a faded and an in-cell variant gets both compiled', async () => {
-      const both = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: true });
+      const both = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: true, fadeOutside: true });
       const faded = await warmThenEnterCell({ khr, preset: 'high', cellHook: false, fadedHook: true });
       const cell = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: false });
       expect(both.warm.stats.variantsCompiled).toBe(faded.warm.stats.variantsCompiled + cell.warm.stats.variantsCompiled);
-      expect(both.created).toBe(0);
+      expect(both.created).toBe(0); // the in-cell programs are there...
+      expect(both.fadeCreated).toBe(0); // ...and so are the faded ones (a mesh with two variants must not lose the first to the second)
+      // control: the fade outdoors does create programs when the faded hook is absent
+      const noFaded = await warmThenEnterCell({ khr, preset: 'high', cellHook: true, fadedHook: false, fadeOutside: true });
+      expect(noFaded.fadeCreated).toBeGreaterThan(0);
     });
 
     it('Medium (the receiver is not compiled): no in-cell program of its own, so nothing to warm and nothing created on entry', async () => {
