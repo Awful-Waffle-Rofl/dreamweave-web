@@ -32,6 +32,14 @@ describe('duration-balanced shard assignment', () => {
     expect([...a.entries()].filter(([, s]) => s === bigShard).map(([k]) => k)).toEqual(['big']);
   });
 
+  it('spreads files that report 0 s evenly (the per-file overhead is not free)', () => {
+    const zeros = Array.from({ length: 1000 }, (_, i) => ({ key: `z${i}.ts`, seconds: 0 }));
+    const a = assignShards(zeros, 5);
+    const counts = new Array<number>(5).fill(0);
+    for (const v of a.values()) counts[v]++;
+    expect(counts).toEqual([200, 200, 200, 200, 200]);
+  });
+
   it('median of nothing is a harmless 1 and of an even list is the midpoint', () => {
     expect(median([])).toBe(1);
     expect(median([1, 3])).toBe(2);

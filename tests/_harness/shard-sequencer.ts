@@ -34,6 +34,15 @@ export function median(values: number[]): number {
 }
 
 /**
+ * Fixed cost of simply having a file in a shard (transform + import + worker hand-off), in the same units as the
+ * timings (the JSON reporter's per-file seconds). The reporter's per-file time leaves it out, so without it the ~1200
+ * files that report ~0 s all looked free and piled onto ONE shard (first CI run: 1368 files and 280 s there against
+ * 164 files and 89-154 s on the others). Fit from that run: a shard's test step is about 0.5 x its summed file seconds
+ * + 0.15 s per file, i.e. 0.3 file-seconds per file.
+ */
+export const PER_FILE_OVERHEAD_SECONDS = 0.3;
+
+/**
  * Greedy longest-processing-time split of `items` into `count` bins. Returns the bin (0-based) of each item's index.
  * Ties break on the file key so the result is deterministic whatever order vitest lists the files in.
  */
@@ -44,7 +53,7 @@ export function assignShards(items: { key: string; seconds: number }[], count: n
   for (const it of order) {
     let best = 0;
     for (let i = 1; i < count; i++) if (load[i] < load[best]) best = i;
-    load[best] += it.seconds;
+    load[best] += it.seconds + PER_FILE_OVERHEAD_SECONDS;
     out.set(it.key, best);
   }
   return out;
