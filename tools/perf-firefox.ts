@@ -84,6 +84,7 @@ export function parseFirefoxArgs(argv: readonly string[]): FirefoxOptions {
   };
   const profile = vals.get('profile') ?? DEFAULT_FIREFOX_PROFILE;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(profile)) throw new Error(`--profile must be letters, digits, . _ - only, got ${JSON.stringify(profile)}`);
+  if (/[. ]$/.test(profile) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(profile)) throw new Error(`--profile ${JSON.stringify(profile)} is a reserved Windows name or ends in a dot or space`);
   if (profile.toLowerCase() === 'downloads') throw new Error('--profile downloads is reserved: it is the lab downloads folder');
   return { command: cmd, port: int('port', DEFAULT_FIREFOX_PORT, 1024, 65535), profile, waitS: int('wait-s', DEFAULT_WAIT_S, 1, 600) };
 }
@@ -272,7 +273,7 @@ export const psq = (v: string | number): string => `'${String(v).replace(/'/g, "
 /** The PowerShell that reads one pid: `ABSENT` when there is no such process, else one compact JSON line. Numeric pid only. */
 export function procInfoScript(pid: number): string {
   if (!Number.isInteger(pid) || pid < 1) throw new Error(`bad pid ${pid}`);
-  return `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); [pscustomobject]@{ commandLine = [string]$p.CommandLine; parentPid = [int]$p.ParentProcessId; parentCommandLine = $(if ($q) { [string]$q.CommandLine } else { $null }) } | ConvertTo-Json -Compress`;
+  return `$ErrorActionPreference = 'Stop'; $p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); [pscustomobject]@{ commandLine = [string]$p.CommandLine; parentPid = [int]$p.ParentProcessId; parentCommandLine = $(if ($q) { [string]$q.CommandLine } else { $null }) } | ConvertTo-Json -Compress`;
 }
 
 /**
@@ -282,7 +283,7 @@ export function procInfoScript(pid: number): string {
 export function verifyKillScript(pid: number, port: number, profileWin: string): string {
   if (!Number.isInteger(pid) || pid < 1 || !Number.isInteger(port)) throw new Error(`bad pid/port ${pid}/${port}`);
   return [
-    `$prof = ${psq(profileWin.replace(/\\+$/, ''))}; $port = ${port}`,
+    `$ErrorActionPreference = 'Stop'; $prof = ${psq(profileWin.replace(/\\+$/, ''))}; $port = ${port}`,
     `$re = '(^|\\s)--remote-debugging-port(=|\\s+)' + $port + '(\\s|$)'; $rp = '(^|\\s)--profile(=|\\s+)"?' + [regex]::Escape($prof) + '\\\\?"?(\\s|$)'`,
     `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if (-not $p) { 'ABSENT'; exit 0 }`,
     `$cl = [string]$p.CommandLine; $q = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId); $pcl = if ($q) { [string]$q.CommandLine } else { '' }`,

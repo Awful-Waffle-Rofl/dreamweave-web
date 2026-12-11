@@ -75,6 +75,7 @@ check('decide: = form of the flags is read too', decideStop(rec, 9346, 'dw-perf-
 check('decide: profile name as a prefix of another folder is not a match', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: LAB_CL.replace(PROFILE, PROFILE + '2') }).action === 'refuse');
 
 // --- taskkill never /T, and the PowerShell scripts
+check('both PowerShell scripts stop on error (a CIM failure must not read as ABSENT)', procInfoScript(7).startsWith("$ErrorActionPreference = 'Stop'") && verifyKillScript(7, 9346, PROFILE).startsWith("$ErrorActionPreference = 'Stop'"));
 check('taskkill: PID + /F, never /T', taskkillArgs(4242).join(' ') === '/PID 4242 /F');
 const vk = verifyKillScript(4242, 9346, PROFILE);
 check('verify+kill script: one run checks port, profile, parent, then taskkill /PID n /F (no /T)', vk.includes('taskkill.exe /PID 4242 /F') && !/\/T\b/.test(vk) && vk.includes("ProcessId=4242") && vk.includes('$port = 9346') && vk.includes('perf-lab-ff') && vk.indexOf('MISMATCH') < vk.indexOf('taskkill'), vk);
@@ -219,6 +220,18 @@ async function flows(): Promise<void> {
   w = world({ answers: { ready: true, message: '' }, record: { ...rec, profileWin: 'C:\\Users\\jdoe\\Elsewhere\\dw-perf-ff' }, procs: new Map([[4242, { ...labProc, commandLine: LAB_CL.replace(PROFILE, 'C:\\Users\\jdoe\\Elsewhere\\dw-perf-ff') }]]) });
   r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
   check('stop: record path is not the computed lab path -> exit 10, no kill', r.code === 10 && w.killed.length === 0 && w.closed === 0, JSON.stringify(r));
+  // R1-adjacent: the fresh re-read right before the kill is unreadable -> exit 3, no kill, record kept
+  w = world({ answers: { ready: false, message: 'x' }, record: rec, procs: new Map([[4242, labProc]]) });
+  const dark = fake(w);
+  let rd = 0;
+  dark.processInfo = () => (++rd <= 1 ? labProc : 'unknown');
+  r = await stopFirefox(9346, 'dw-perf-ff', dark);
+  check('stop: process table unreadable right before the kill -> exit 3, no kill, record kept', r.code === 3 && w.killed.length === 0 && w.record !== null, JSON.stringify(r));
+  // stop-side non-ASCII user folder
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]) });
+  const na = fake(w); na.userProfile = () => 'C:\\Users\\j\u00f6e';
+  r = await stopFirefox(9346, 'dw-perf-ff', na);
+  check('stop: non-ASCII user profile -> exit 3, nothing closed or killed, record kept', r.code === 3 && w.closed === 0 && w.killed.length === 0 && w.record !== null, JSON.stringify(r));
   // F3: process table unreadable
   w = world({ record: rec, unknown: true, answers: { ready: true, message: '' } });
   r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
@@ -266,7 +279,9 @@ async function flows(): Promise<void> {
   r = await startFirefox(O, fake(w));
   check('start: record write fails -> exit 2 and the launched pid is ended', r.code === 2 && w.killed.join() === '5000' && /ended/.test(r.message), JSON.stringify(r));
   // F5: reserved and non-ASCII
-  check('--profile downloads is reserved', throws(() => parseFirefoxArgs(['start', '--profile', 'Downloads'])));
+  for (const bad of ['con', 'NUL', 'aux', 'prn', 'com1', 'lpt9', 'con.txt', 'x.', 'x ']) check(`--profile ${JSON.stringify(bad)} is refused (reserved Windows name, trailing dot or space)`, throws(() => parseFirefoxArgs(['start', '--profile', bad])));
+check('--profile names that merely contain a device name are fine', parseFirefoxArgs(['start', '--profile', 'console']).profile === 'console' && parseFirefoxArgs(['start', '--profile', 'com10']).profile === 'com10');
+check('--profile downloads is reserved', throws(() => parseFirefoxArgs(['start', '--profile', 'Downloads'])));
   const nonAscii = fake(world()); nonAscii.userProfile = () => 'C:\\Users\\j\u00f6e';
   check('start: non-ASCII user profile -> exit 2', (await startFirefox(O, nonAscii)).code === 2);
 
