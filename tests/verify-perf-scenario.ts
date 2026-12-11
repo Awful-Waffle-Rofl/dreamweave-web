@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -86,7 +86,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
