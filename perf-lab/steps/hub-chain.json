@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "id": "abl-anim", "tool": "ablate", "scenario": "drift-hub-wall", "args": ["--ablate", "objects.anim", "--slices", "8", "--slice-ms", "3000"], "estS": 150 },
+    { "id": "shots", "tool": "indoor-shots", "scenario": "drift-hub-wall", "args": ["--on", "window.acDebug.setUnreachedObjects(true)", "--off", "window.acDebug.setUnreachedObjects(false)", "--headings", "0,60,120,180,240,300"], "estS": 90 }
+  ]
+}

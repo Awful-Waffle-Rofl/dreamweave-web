@@ -49,6 +49,7 @@ import { settleAndGate, type Fingerprint, type SettleGateResult } from './lib/po
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, judgeStationarity, describeEmptySpots, maxMissingPlanned, scenarioOrigin, snapshotCrowdTask, type CrowdSnapshot, type StationarityVerdict } from './lib/crowd-spawn.ts';
 import { COMBAT_CHAT_RULE_TEXT, COMBAT_ENGAGE_M, judgeCombat, probeCombat, type CombatVerdict } from './lib/combat-gate.ts';
 import { CHAT_METER } from './lib/ablations.ts';
+import type { PreparedScenario, StepSessionMarker } from './lib/perf-step-prep.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, loadScenario, readPinsTask, type GotoResult, type PerfPage, type PerfScenario, type PinCheck, type PinReport } from './lib/perf-scenario.ts';
 
 export const DEFAULT_RUNS_DIR = join(homedir(), 'perf-lab', 'runs');
@@ -57,6 +58,8 @@ export const DEFAULT_SLICE_MS = 4000;
 export const DEFAULT_SETTLE_MS = 400;
 export const DEFAULT_SEED = 20261204;
 export const MIN_SLICE_MS = 500;
+/** The window perf-ablate (and the pixel twin, through its session) opens; the step runner sets it before such a step. */
+export const LIVE_VIEWPORT = { width: 1568, height: 775 };
 
 export interface AblateOptions {
   scenario: string;
@@ -78,6 +81,8 @@ export interface AblateOptions {
   gpuFlushAtBegin?: boolean;
   /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
   gpuFlushAfterShadow?: boolean;
+  /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
+  stepSession?: StepSessionMarker;
 }
 
 export const EXIT_USAGE = 64;
@@ -215,6 +220,8 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): A
 }
 
 export interface AblateResult {
+  /** Present only when the tool ran as a perf-steps step: whether the page and scenario were warm from an earlier step. */
+  stepSession?: StepSessionMarker;
   schema: typeof ABLATE_SCHEMA;
   kind: 'ablate';
   label: string;
@@ -289,7 +296,7 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
   let session: LiveSession | null = null;
   try {
     session = await deps.openSession(scenario);
-    return await sessionBody(opts, deps, scenario, pre, session);
+    return await ablateOnSession(opts, deps, scenario, pre, session);
   } catch (e) {
     if (e instanceof CrowdTargetError) { deps.log(`[perf-ablate] ${scenario.name}: refused: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
     throw e;
@@ -303,29 +310,48 @@ async function liveBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: Per
   }
 }
 
-async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession): Promise<RunOutcome> {
+/**
+ * The measurement on a session that is already in the world (liveBody's, and tools/perf-steps.ts's for a step). With `prepared` the scenario is already in place
+ * (the step runner re-applied and asserted its pins): the login renderer read and the goto are skipped and the run starts from the renderer read after it. Without it
+ * the tool prepares the scenario itself and hands what it established to `onPrepared`, so the next step on the same scenario can skip it.
+ */
+export async function ablateOnSession(
+  opts: AblateOptions, deps: PerfAblateDeps, scenario: PerfScenario, pre: PreflightResult, session: LiveSession,
+  prepared?: PreparedScenario, onPrepared?: (p: PreparedScenario) => void | Promise<void>,
+): Promise<RunOutcome> {
   const ablations: Ablation[] = opts.ablate.map(ablationByName);
   const dir = join(opts.runsDir, opts.label);
-  // The page is in the world after the login: read the renderer FIRST, so a software rasteriser is refused before the teleport and the tier settle.
-  const rendererAtLogin = await readRenderer(session.page);
-  deps.log(`[perf-ablate] renderer ${formatRenderer(rendererAtLogin)}`);
   const refuseSoftware = (r: RendererRecord): boolean => {
     if (!r.software) return false;
     deps.log(`[perf-ablate] the page renders on a software rasteriser (${r.gpu}): frame times say nothing about a real GPU, so the run is refused (attach a hardware-GPU browser)`);
     return true;
   };
-  if (refuseSoftware(rendererAtLogin)) return { result: null, exitCode: EXIT_REFUSED };
-  if (rendererAtLogin.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified (a masked renderer is recorded, not refused)');
-  if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
-  let went: GotoResult;
-  try { went = await deps.goto(session.page, scenario); } catch (e) {
-    if (e instanceof CrowdSpawnError) { deps.log(`[perf-ablate] ${scenario.name}: the spawn step failed: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
-    throw e;
+  let rendererAtLogin: RendererRecord;
+  let report: PinReport;
+  if (prepared) {
+    rendererAtLogin = prepared.rendererAtLogin;
+    report = prepared.report;
+    deps.log(`[perf-ablate] ${scenario.name}: already prepared by the step runner (pins re-applied and held); no login read, no goto`);
+    if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
+  } else {
+    // The page is in the world after the login: read the renderer FIRST, so a software rasteriser is refused before the teleport and the tier settle.
+    rendererAtLogin = await readRenderer(session.page);
+    deps.log(`[perf-ablate] renderer ${formatRenderer(rendererAtLogin)}`);
+    if (refuseSoftware(rendererAtLogin)) return { result: null, exitCode: EXIT_REFUSED };
+    if (rendererAtLogin.gpu === 'unknown') deps.log('[perf-ablate] warning: the context exposes no WEBGL_debug_renderer_info, so the renderer is unverified (a masked renderer is recorded, not refused)');
+    if (opts.attended) deps.log('[perf-ablate] ATTENDED: the preflight idle minimum is 0 (the owner is at the machine); every other check still ran');
+    let went: GotoResult;
+    try { went = await deps.goto(session.page, scenario); } catch (e) {
+      if (e instanceof CrowdSpawnError) { deps.log(`[perf-ablate] ${scenario.name}: the spawn step failed: ${e.message}`); return { result: null, exitCode: EXIT_REFUSED }; }
+      throw e;
+    }
+    const { arrived } = went;
+    if (!arrived || !went.report) { deps.log(`[perf-ablate] ${scenario.name}: ${gotoFailureText(went)}`); return { result: null, exitCode: EXIT_REFUSED }; }
+    report = went.report;
+    for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
+    if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
+    if (onPrepared) await onPrepared({ rendererAtLogin, report });
   }
-  const { arrived, report } = went;
-  if (!arrived || !report) { deps.log(`[perf-ablate] ${scenario.name}: ${gotoFailureText(went)}`); return { result: null, exitCode: EXIT_REFUSED }; }
-  for (const c of report.checks.filter((x) => !x.ok)) deps.log(`[perf-ablate] pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);
-  if (!report.held) { deps.log(`[perf-ablate] ${scenario.name}: a pin did not hold`); return { result: null, exitCode: EXIT_REFUSED }; }
   // Read again now that the teleport, the pins and the tier settle are done: the canvas size and pixel ratio can change with them (the tier rows, a resize).
   const renderer = await readRenderer(session.page);
   if (refuseSoftware(renderer)) return { result: null, exitCode: EXIT_REFUSED };
@@ -381,7 +407,7 @@ async function sessionBody(opts: AblateOptions, deps: PerfAblateDeps, scenario: 
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
     options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, refusalDrop: opts.refusalDrop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
-    attended: opts.attended, renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
+    attended: opts.attended, ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     refusalDrop: { enabled: opts.refusalDrop, plannedSlices, runSlices: records.length, rows: stops },
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, crowd, ...(combat ? { combat } : {}), ablations: rows,
   };
@@ -528,7 +554,7 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const url = await ablateGameUrl(s.pins);
   // A scenario with population.spawn sends @createliveops / @teleloc / @delete: local server only, no override (throws CrowdTargetError before any login; the page's own connection is judged after it, before the first command).
   if (needsLocalOnly(s)) assertLocalCrowdTarget(url);
-  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
+  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.
   return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
