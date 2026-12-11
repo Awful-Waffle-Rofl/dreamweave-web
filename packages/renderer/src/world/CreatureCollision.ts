@@ -138,6 +138,23 @@ export function addCreatureObstacles(
   physics: (setupId: number) => ObjectPhysicsModel | null,
 ): CollisionKey[] {
   const keys: CollisionKey[] = [];
+  // A throw part-way (a bad Setup or GfxObj) must not leave the first objects' shapes in the shared world: the
+  // caller never gets the keys to remove, and outdoors the collider is the player's real ground (a phantom floor).
+  try {
+    registerBlockers(collision, blockers, physics, keys);
+  } catch (e) {
+    for (const k of keys) collision.removeKey(k);
+    throw e;
+  }
+  return keys;
+}
+
+function registerBlockers(
+  collision: DungeonCollision,
+  blockers: Iterable<CreatureBlocker>,
+  physics: (setupId: number) => ObjectPhysicsModel | null,
+  keys: CollisionKey[],
+): void {
   for (const b of blockers) {
     const model = physics(b.setupId);
     if (!model) continue;
@@ -153,8 +170,9 @@ export function addCreatureObstacles(
     const shapes: ObjectPhysicsModel = frames
       ? { ...model, hasPhysicsBSP, parts: model.parts.map((p, i) => (frames[i] ? { ...p, frame: frames[i]! } : p)) }
       : { ...model, hasPhysicsBSP };
-    keys.push(...addObjectCollision(collision, (kind, i) => `creature:${b.guid}:${kind}${i}`, shapes,
-      { x: b.worldX, y: b.worldZ, z: b.worldY }, b.quat, b.scale || 1, 0, 0));
+    // Pushed one key at a time through the shared array: addObjectCollision hands back its keys only on success.
+    const objectKeys = addObjectCollision(collision, (kind, i) => `creature:${b.guid}:${kind}${i}`, shapes,
+      { x: b.worldX, y: b.worldZ, z: b.worldY }, b.quat, b.scale || 1, 0, 0);
+    for (const k of objectKeys) keys.push(k);
   }
-  return keys;
 }

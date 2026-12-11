@@ -5,7 +5,7 @@
  * Loads DAT files, presents character creation / selection,
  * then runs the game with HUD, terrain, models, and game logic.
  */
-import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGroundY, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
+import { outdoorGroundY, floorSearchFromY, dungeonBodyGroundY, outdoorBodyGround, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type OutdoorBodyGroundServices, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
@@ -4173,7 +4173,7 @@ async function main() {
     return () => { for (const k of keys) collision.removeKey(k); };
   };
   /** BUG.loom-invisible-floor - the floor follow's objects: only those that can supply a floor (HasPhysicsBSP). */
-  const floorObjects = floorObjectRegistrar((x, z, range) => serverObjectManager!.getBlockersNear(x, z, range), objectPhysics);
+  const floorObjects = floorObjectRegistrar((x, z, range) => serverObjectManager!.getFloorBlockersNear(x, z, range), objectPhysics);
   const movementServices: MovementServices = {
     get dungeonCollision() { return dungeonCollision; },
     outdoorCollision,
@@ -4455,8 +4455,10 @@ async function main() {
   /**
    * The frame's ground under the body that moved from (fromX, fromZ) to (toX, toZ) this frame, searching from
    * `floorFromY` (floorSearchFromY), `lastGroundY` the frame before's: in a dungeon its cells' walkables
-   * (interiorGroundY), outdoors the terrain and the buildings' floors traced along the move (traceGroundAlongPath),
-   * the wade below the water surface on water-textured terrain (GAP.6). Null outdoors where nothing is under it.
+   * (interiorGroundY) and the floor-capable server objects near the move (dungeonBodyGroundY), outdoors the terrain,
+   * the buildings' floors and those same objects (HasPhysicsBSP, not Ethereal: a slab, a closed door) traced along the
+   * move (outdoorBodyGround), the wade below the water surface on water-textured terrain (GAP.6). Null outdoors where
+   * nothing is under it.
    * The frame loop and the agent's jump planner (navFlight, BUG.planner-live-jump-gap) both call it.
    */
   const bodyGroundY = (inDungeon: boolean, fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number): number | null => {
@@ -4472,26 +4474,17 @@ async function main() {
         fromX, fromZ, toX, toZ, floorFromY, lastGroundY);
     }
     if (inDungeon) return dungeonFloorY;
-    // Outdoors: use terrain heightmap, but also check BSP floor from building
-    // interior cells (stairs, elevated floors in surface buildings).
-    const terrainY = terrainCollision.getHeightAt(toX, toZ);
-    let ground = traceGroundAlongPath(
-      // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
-      (x, z, fromY) => outdoorGroundY(playerGroundSources, x, z, fromY, { fallbackY: lastGroundY }),
-      fromX, fromZ, toX, toZ,
-      floorFromY, outdoorCollision.transitionSphereRadius,
-    );
-    // GAP.6 — wading: on water-textured terrain the resting plane sits
-    // waterDepth BELOW the water surface (ACE ObjectInfo.cs:124 adds
-    // waterDepth to the contact-plane distance; depth per
-    // ObjCell.get_water_depth: 0.45 nearest-vertex-water / 0.1 dry
-    // vertex of a partially-flooded cell). Only when standing on the
-    // terrain itself — building floors (bridges, docks) stay dry.
-    if (ground !== null && terrainY !== null && standsOnTerrain(outdoorGroundSources, toX, toZ, ground)) {
-      const wadeDepth = waterMap.waterDepthAt(toX, toZ);
-      if (wadeDepth > 0) ground = terrainY - wadeDepth;
-    }
-    return ground;
+    // Outdoors: the terrain, the BSP floors of building interior cells (stairs, elevated floors in surface
+    // buildings) and the floor-capable server objects near the move (outdoorBodyGround), then the GAP.6 wade.
+    return outdoorBodyGround(outdoorBodyGroundServices, fromX, fromZ, toX, toZ, floorFromY, lastGroundY);
+  };
+  /** BUG.skyward-summit-fall-through - what bodyGroundY's outdoor branch reads; the objects join the floor search outdoors too. */
+  const outdoorBodyGroundServices: OutdoorBodyGroundServices = {
+    ground: playerGroundSources,
+    get objects() { return serverObjectManager ? floorObjects : null; },
+    collider: outdoorCollision,
+    sphereRadius: outdoorCollision.transitionSphereRadius,
+    waterDepthAt: (x, z) => waterMap.waterDepthAt(x, z),
   };
 
   // ── Jump physics state ──

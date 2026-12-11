@@ -1317,6 +1317,30 @@ export class ServerObjectManager {
   }
 
   /**
+   * BUG.skyward-summit-fall-through - {@link getBlockersNear} for the floor follow, which keeps only the objects
+   * whose PhysicsState carries HasPhysicsBSP (floorObjectRegistrar): a slab, a closed door, a plate. The state is
+   * tested before anything else and before the blocker (a quaternion, animation frames) is built, and the
+   * candidates come from objectsNear's per-frame grid rather than every object, because the floor follow runs per
+   * frame and, for the agent's probe and flight planner, per sub-step of a walk. The same filters and distance test
+   * as getBlockersNear otherwise, so the two agree on which objects count.
+   */
+  getFloorBlockersNear(wx: number, wz: number, range: number): CreatureBlocker[] {
+    const result: CreatureBlocker[] = [];
+    const r2 = range * range;
+    for (const obj of this.objectsNear(wx, wz, range)) {
+      if ((obj.physicsState & PhysicsState.HasPhysicsBSP) === 0) continue;
+      if (!obj.mesh || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
+      if (this.projectiles.has(obj.guid)) continue;
+      if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
+      if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
+      const dx = obj.worldX - wx, dz = obj.worldZ - wz;
+      if (dx * dx + dz * dz > r2) continue;
+      result.push(this.blockerOf(obj));
+    }
+    return result;
+  }
+
+  /**
    * BUG.camera-through-server-objects - the objects the third-person viewer sphere meets, posed for
    * collision (scene/ViewerObjectSweep.ts). CPhysicsObj::FindObjCollisions @ 0050f050 returns OK before
    * any shape test when the mover's object_info has IsViewer (0x4, set by SmartBox::update_viewer

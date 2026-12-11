@@ -162,6 +162,62 @@ export function traceGroundAlongPath(
   return floor;
 }
 
+/**
+ * BUG.skyward-summit-fall-through - the ground of a body outdoors after the move (fromX, fromZ) -> (toX, toZ):
+ * the terrain and the outdoor collision world's floors traced along the move (outdoorGroundY through
+ * traceGroundAlongPath), with the server objects near the move that can supply a floor (floorObjectRegistrar:
+ * HasPhysicsBSP) registered in `collider` for the query (withObjectsNearMove). Retail's step down is part of
+ * the same transition as the move (CTransition::step_down -> CheckOtherCells), so the top of a server object's
+ * part BSP is a floor outdoors exactly as in a dungeon. The movement step registers these objects for its own
+ * sweep only (OutdoorMovement withCreatures) and takes them out again, so a floor follow that left them out
+ * landed the body on the terrain under the Test Your Might Jump course's floating slabs (Setup 0x02000DB3, 2 x 2 x
+ * 0.4 m, PhysicsState 0x10018; the summit at scale 3) and dropped it through them. `objects` null: none known.
+ */
+export function outdoorBodyGroundY(
+  src: OutdoorGroundSources, objects: MovementCreatureObstacles | null, collider: MovementCollider, sphereRadius: number,
+  fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number,
+): number | null {
+  return withObjectsNearMove(objects, collider, fromX, fromZ, toX, toZ, sphereRadius, () => traceGroundAlongPath(
+    // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
+    (x, z, fromY) => outdoorGroundY(src, x, z, fromY, { fallbackY: lastGroundY }),
+    fromX, fromZ, toX, toZ, floorFromY, sphereRadius,
+  ));
+}
+
+/** What outdoorBodyGround reads (main.ts builds it once; tests build their own). */
+export interface OutdoorBodyGroundServices {
+  /** The player's outdoor ground sources (terrain + the outdoor collision world's body floors). */
+  ground: OutdoorGroundSources;
+  /** floorObjectRegistrar's registrar (null: no server objects known). */
+  objects: MovementCreatureObstacles | null;
+  /** The outdoor collision world the floor search reads and the objects are registered in. */
+  collider: MovementCollider;
+  /** The body sphere's radius (m): the step of the trace and of the registered range. */
+  sphereRadius: number;
+  /** ObjCell.get_water_depth at (x, z): 0 when dry. */
+  waterDepthAt(worldX: number, worldZ: number): number;
+}
+
+/**
+ * The frame's ground outdoors (main.ts bodyGroundY, outdoor branch): outdoorBodyGroundY, then GAP.6 wading: on
+ * water-textured terrain the resting plane sits waterDepth BELOW the water surface (ACE ObjectInfo.cs:124 adds
+ * waterDepth to the contact-plane distance; depth per ObjCell.get_water_depth: 0.45 nearest-vertex-water / 0.1 dry
+ * vertex of a partially-flooded cell). Only when standing on the terrain itself: building floors (bridges, docks)
+ * and server-object floors (a slab) stay dry. Null where nothing is under the body.
+ */
+export function outdoorBodyGround(
+  svc: OutdoorBodyGroundServices,
+  fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number,
+): number | null {
+  const terrainY = svc.ground.terrainHeight(toX, toZ);
+  let ground = outdoorBodyGroundY(svc.ground, svc.objects, svc.collider, svc.sphereRadius, fromX, fromZ, toX, toZ, floorFromY, lastGroundY);
+  if (ground !== null && terrainY !== null && standsOnTerrain(svc.ground, toX, toZ, ground)) {
+    const wadeDepth = svc.waterDepthAt(toX, toZ);
+    if (wadeDepth > 0) ground = terrainY - wadeDepth;
+  }
+  return ground;
+}
+
 /** The interior (dungeon) collision world, as interiorGroundY reads it. */
 export interface InteriorGroundSources {
   /** Walkable floor nearest `fromY`, searching at most `maxDrop` below (DungeonCollision.getFloorHeight). */
@@ -256,6 +312,7 @@ export function floorObjectRegistrar(
   return (collider, x, z, range) => {
     const collision = collider as DungeonCollision;
     const floors = [...blockersNear(x, z, range)].filter((b) => (b.physicsState & PhysicsState.HasPhysicsBSP) !== 0);
+    // addCreatureObstacles removes what it registered when it throws part-way, so nothing leaks into the shared world.
     const keys: CollisionKey[] = floors.length ? addCreatureObstacles(collision, floors, physics) : [];
     return () => { for (const k of keys) collision.removeKey(k); };
   };
