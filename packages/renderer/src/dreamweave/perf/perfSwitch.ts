@@ -41,6 +41,12 @@ export function perfSwitchOn(name: string, i: PerfSwitchInputs): boolean {
   return i.dreamWeave ? i.dreamWeaveDefault : false;
 }
 
+/** Whether the URL names this switch with an ON value and URL overrides are honoured (a page that forces the switch on, whatever else decides). */
+export function perfSwitchExplicitOn(name: string, search: string, urlOverrides: boolean): boolean {
+  const raw = new URLSearchParams(search).get(name);
+  return raw !== null && SWITCH_ON.has(raw.toLowerCase()) && urlOverrides;
+}
+
 /** A page's switch: read from the URL and edition on the first call, then cached. */
 export function pagePerfSwitch(name: string, dreamWeaveDefault: boolean): () => boolean {
   let on: boolean | null = null;
