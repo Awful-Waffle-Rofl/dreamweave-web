@@ -33,6 +33,7 @@
  * query was issued: tools/visibility-census.ts wraps every draw in its own `ANY_SAMPLES_PASSED` query.
  */
 import * as THREE from 'three';
+import { perfSwitchExplicitOn } from '../perf/perfSwitch.js';
 
 /** Zero results in a row before a doorway counts as hidden. */
 export const HIDE_AFTER_ZEROS = 2;
@@ -466,6 +467,111 @@ export class DoorwayQueries {
     for (const s of this.slots.values()) { s.dead = true; this.freeSlot(s); }
     this.slots.clear();
   }
+}
+
+/** Probe: trials, calls per trial, and the dearest read (microseconds per call, best trial) at which the query rule still pays. */
+export const READ_PROBE_TRIALS = 3;
+export const READ_PROBE_CALLS = 20;
+export const READ_COST_LIMIT_US = 25;
+
+/**
+ * Whether reading a query's state is cheap in this browser (Firefox: it is not). Chromium answers `getQueryParameter` from shared memory
+ * (about 0.1 us a call); Firefox 162 on Windows makes a synchronous round trip to its graphics process for each one (about 110 us, measured
+ * on the real DoorwayQueries class: 2 ms a frame at 10 doorways, 3 ms at 20, 6 ms at 40, against 0 in Edge), while the rule saves about 0.5 ms
+ * at the town view. The probe times READ_PROBE_CALLS reads of a fresh, ended query, READ_PROBE_TRIALS times, and keeps the BEST trial, so one
+ * late frame or garbage collection cannot turn the rule off. Unknown means on: a throw, or a clock too coarse to see the cost (a hardened
+ * Firefox rounds to 100 ms), leaves the rule as it was.
+ *
+ * Resolution: the best trial is READ_PROBE_CALLS reads read off a clock with some quantum, so the smallest cost per read it can tell is
+ * quantum / READ_PROBE_CALLS. Firefox's default clock rounds to 1 ms, which is 50 us per read at 20 calls: under that clock a read below
+ * about 30 us is always called cheap, one of 30 to 50 us flips from page load to page load, and one above 50 us is called dear, so the
+ * limit is effectively 30 to 50 us there, not READ_COST_LIMIT_US. The measured Firefox read (110 us) is far above that band and Chromium
+ * (0.1 us) far below it; a browser inside the band can go either way. More calls per trial would narrow the band but cost a 7-8 ms one-time
+ * hitch per 20 calls in Firefox, so the numbers stay. A read of a query ended in the same task is what is timed, which may differ from a
+ * finished query's read in a browser other than Firefox and Chromium (unchecked there).
+ *
+ * Returns null when the probe could not run (no query could be made, another query was open, the context is lost, a call threw): the
+ * caller treats that as cheap and must not remember it.
+ */
+export function probeQueryReadCost(gl: QueryGL, now: () => number = () => performance.now()): boolean | null {
+  let q: unknown = null;
+  try {
+    if ((gl as { isContextLost?: () => boolean }).isContextLost?.() === true) return null;
+    // Another tool's occlusion query holds the slot: a begin would only set a GL error. Not between frames today; the manager's own guard.
+    if (gl.getQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, gl.CURRENT_QUERY) || gl.getQuery(gl.ANY_SAMPLES_PASSED, gl.CURRENT_QUERY)) return null;
+    q = gl.createQuery();
+    if (q === null || q === undefined) return null;
+    gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q);
+    gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+    let best = Infinity;
+    for (let t = 0; t < READ_PROBE_TRIALS; t++) {
+      const t0 = now();
+      for (let i = 0; i < READ_PROBE_CALLS; i++) gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+      best = Math.min(best, now() - t0);
+    }
+    return (best * 1000) / READ_PROBE_CALLS <= READ_COST_LIMIT_US;
+  } catch {
+    return null;
+  } finally {
+    try { if (q !== null && q !== undefined) gl.deleteQuery(q); } catch { /* gone */ }
+  }
+}
+
+/** probeQueryReadCost with unknown read as cheap (the rule stays as it was). */
+export function queryReadsAreCheap(gl: QueryGL, now?: () => number): boolean {
+  return probeQueryReadCost(gl, now) ?? true;
+}
+
+const readsCheapByContext = new WeakMap<object, boolean>();
+/** queryReadsAreCheap, run until it gives an answer, then once per context: a probe that could not run (lost context, no query) is not remembered. */
+export function doorwayQueryReadsCheap(gl: QueryGL & object, now?: () => number): boolean {
+  const known = readsCheapByContext.get(gl);
+  if (known !== undefined) return known;
+  const v = probeQueryReadCost(gl, now);
+  if (v === null) return true;
+  readsCheapByContext.set(gl, v);
+  return v;
+}
+
+/**
+ * Whether the page forces the doorway query rule on whatever the probe says: `acDebug.setDoorwayQuery(true)` (the debug override), or
+ * `?doorwayquery=1` where URL overrides are honoured (a dev server, or a VITE_ACJS_URL_OVERRIDES=1 build; a deployed page ignores `=1`,
+ * perfSwitch.ts). `=0` is not handled here: it turns the rule off in the cull itself.
+ */
+export function queryRuleForced(search: string, urlOverrides: boolean, debugOverride: boolean | null): boolean {
+  return debugOverride === true || perfSwitchExplicitOn('doorwayquery', search, urlOverrides);
+}
+
+/** The manager main.ts holds and what it was built from. */
+export interface QueryManagerState {
+  queries: DoorwayQueries;
+  /** Built with the context (issues and reads queries); false: built with none (a browser where a read is dear), so it does nothing. */
+  usesGl: boolean;
+}
+
+export interface QueryManagerPick extends QueryManagerState {
+  /** A new manager was built this call (the caller applies its suspension and logs). */
+  rebuilt: boolean;
+  /** The new manager has no context because reading a query is dear here. */
+  dear: boolean;
+}
+
+/**
+ * The decision main.ts makes every world frame, as a pure function: which manager the cull gets.
+ *  - Forced (queryRuleForced): a manager with the context, whatever the probe says. A manager that was built without one is replaced.
+ *  - Not forced: the context when a read is cheap, none when it is dear. A manager built with the context under a force is replaced by a
+ *    context-less one when the force goes away in a browser where a read is dear.
+ * Replacing disposes the old manager (its open query ended, its slots freed); the cull attaches its doorways to the new one on its next
+ * pass. The probe runs at most once per context (doorwayQueryReadsCheap), so asking every frame is a map lookup.
+ */
+export function chooseDoorwayQueries(
+  current: QueryManagerState | null, gl: QueryGL & object, mainCamera: () => THREE.Camera | null, forced: boolean,
+  probe: (gl: QueryGL & object) => boolean = doorwayQueryReadsCheap,
+): QueryManagerPick {
+  const wantGl = forced || probe(gl);
+  if (current && current.usesGl === wantGl) return { ...current, rebuilt: false, dear: false };
+  current?.queries.dispose();
+  return { queries: new DoorwayQueries(wantGl ? gl : null, mainCamera), usesGl: wantGl, rebuilt: true, dear: !wantGl };
 }
 
 /** A preset change (or any change the settings controller announces) re-keys the render path: every doorway answer is about the old one. Returns the unsubscribe function. */

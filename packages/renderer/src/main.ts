@@ -173,7 +173,7 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
-import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
+import { DoorwayQueries, applyQuerySuspension, chooseDoorwayQueries, queryRuleForced, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
@@ -3134,13 +3134,26 @@ async function main() {
   let doorwayQueryProxyDebug: boolean | null = null;
   let doorwayQuerySuspendDebug: boolean | null = null;
   let doorwayQueries: DoorwayQueries | null = null;
+  /** The manager was built with the context (see chooseDoorwayQueries). */
+  let doorwayQueriesUsesGl = false;
+  /** `?doorwayquery=1` where URL overrides are honoured, read once. */
+  let doorwayQueryUrlForce: boolean | null = null;
   function doorwayQueriesNow(): DoorwayQueries | null {
-    if (doorwayQueries) return doorwayQueries;
     const r = sceneManager.renderer;
     const gl = r?.getContext() as unknown as (QueryGL & { createQuery?: unknown }) | null | undefined;
-    if (!gl || typeof gl.createQuery !== 'function') return null; // not a WebGL2 context: rule 2 stays off
-    doorwayQueries = new DoorwayQueries(gl, () => sceneManager.camera);
-    applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn());
+    if (!gl || typeof gl.createQuery !== 'function') return doorwayQueries; // not a WebGL2 context: rule 2 stays off
+    doorwayQueryUrlForce ??= queryRuleForced(typeof location !== 'undefined' ? location.search : '', urlOverridesEnabled(), null);
+    // The decision (probe, override, rebuild) is chooseDoorwayQueries; a browser where a query read is a round trip (Firefox) gets a manager with no context.
+    const pick = chooseDoorwayQueries(
+      doorwayQueries ? { queries: doorwayQueries, usesGl: doorwayQueriesUsesGl } : null, gl as QueryGL & object, () => sceneManager.camera,
+      doorwayQueryUrlForce || doorwayQueryDebug === true,
+    );
+    doorwayQueries = pick.queries;
+    doorwayQueriesUsesGl = pick.usesGl;
+    if (pick.rebuilt) {
+      applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn());
+      if (pick.dear) console.info('[AC] doorway occlusion queries off: reading a query result costs a round trip in this browser (PERF.firefox-query-read-cost)');
+    }
     return doorwayQueries;
   }
   function applyDoorwayRectCull(): void {
