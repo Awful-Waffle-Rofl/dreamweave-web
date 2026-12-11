@@ -10,13 +10,27 @@
  * the Step 0 spike, item (b)). A client that dies without `session.end` wedges that Firefox until it is closed. So `BidiClient` sends `session.end`
  * on `end()` / `BidiGamePage.close()`, on SIGINT, on SIGTERM and on an uncaught exception (an unhandled rejection arrives as one), and never sends it
  * for a session it did not create (a refused `session.new` closes only its own socket). The process `exit` event gets a best-effort synchronous send
- * for a tool that calls `process.exit()` without closing; delivery there is not guaranteed (nothing can be awaited in an `exit` handler).
+ * for a tool that calls `process.exit()` without closing; delivery there is not guaranteed (nothing can be awaited in an `exit` handler; it worked
+ * in the live smoke, which is a measurement, not a guarantee).
+ *
+ * WHO OWNS A SIGNAL. The signal guards mirror `closeOwnPageWithBrowser` (game-session.ts): each is a PREPENDED once-listener, so it runs while a
+ * host's own listener (a tool's `process.once` cleanup, which removes itself as it starts) is still registered, and it decides ownership right then,
+ * before awaiting anything. With NO host listener this client ends every session of the process, then exits 130 / 143 (1 for an uncaught exception).
+ * With a host listener the host owns the exit and the step in flight (perf-steps.ts: "the step in flight runs on"): this client does NOT end the
+ * session and does NOT exit. RULE: if the host handles the signal, the host closes the page (`BidiGamePage.close()`, which perf-steps and perf-ablate
+ * do in their `finally`). The backstops are the `exit` event send and a bounded fallback that ends the session `hostSignalGraceMs` (default 20 s)
+ * after the signal if the process is still alive and nobody closed it.
+ *
+ * A `session.new` that times out client-side may still have been created by Firefox. The client then waits (up to `endTimeoutMs`) for the late reply in
+ * `end()` and ends that session; if it never arrives the Firefox may be wedged, and the error text says so (the launcher's restart is the recovery).
  *
  * Wire facts (all observed in the spike against Firefox 162.0): command `{id, method, params}`; reply `{type:'success', id, result}` or
  * `{type:'error', id, error, message}`; event `{type:'event', method, params}`. `script.evaluate` is sent with `awaitPromise` and the expression
  * wrapped so the PAGE does the serialising: `(async () => JSON.stringify(await (EXPR)))()`, the reply is a BiDi string, and we JSON.parse it, so no
- * RemoteValue deserializer is needed. That means a result is plain JSON data: `undefined` stays `undefined`, NaN and Infinity become `null`, and a
- * DOM node or a function does not round-trip (Playwright's `evaluate` would return handles or throw; the perf tasks all return plain data).
+ * RemoteValue deserializer is needed. That means a result is plain JSON data: `undefined` stays `undefined`, NaN and Infinity become `null` (a consumer
+ * that casts the result `as number` then sees null, not NaN: validate with Number.isFinite), `-0` becomes 0, properties holding `undefined` vanish, and a
+ * DOM node or a function does not round-trip (Playwright's `evaluate` would return handles or throw; the perf tasks all return plain data). A trailing `;`
+ * on the expression is stripped before wrapping (Playwright accepts one); a statement list is still a syntax error.
  *
  * No dependency: the WebSocket is Node's global one (Node 22+, same as the Windows node 26 the lane runs on); `webSocket` in the options swaps it
  * (tests hand in the `ws` package's client, which has the same on* surface).
@@ -37,6 +51,9 @@ export interface WebSocketLike {
 /** The slice of `process` the exit guards use; tests hand in an EventEmitter-backed fake so no real signal is raised. */
 export interface ProcessLike {
   on(event: string, handler: (...args: any[]) => void): unknown;
+  once(event: string, handler: (...args: any[]) => void): unknown;
+  /** Node's process has it: the listener runs BEFORE those already registered. */
+  prependOnceListener?(event: string, handler: (...args: any[]) => void): unknown;
   off(event: string, handler: (...args: any[]) => void): unknown;
   listenerCount(event: string): number;
   exit(code?: number): unknown;
@@ -84,6 +101,8 @@ export interface BidiClientOptions {
   connectTimeoutMs?: number;
   /** How long `session.end` may take before the socket is dropped anyway (ms). Default 3000. */
   endTimeoutMs?: number;
+  /** After a signal a HOST listener owns, how long before this client ends the session itself if nobody closed it (ms). Default 20000. */
+  hostSignalGraceMs?: number;
   /** Install the SIGINT / SIGTERM / uncaughtException / exit guards that send `session.end`. Default true. */
   exitGuards?: boolean;
   /** Default: the real `process`. */
@@ -101,6 +120,11 @@ export interface BidiSessionInfo {
 
 type Pending = { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 type EventHandler = (params: any) => void;
+
+/** Per process: every client with guards up, OUR handlers per signal (so another client's handler is not mistaken for the host's), and whether one already took the exit. */
+interface GuardState { bySig: Record<string, Set<(arg?: unknown) => void>>; exiting: boolean; clients: Set<BidiClient> }
+const guardStates = new WeakMap<object, GuardState>();
+const guardStateOf = (proc: object): GuardState => guardStates.get(proc) ?? guardStates.set(proc, { bySig: {}, exiting: false, clients: new Set() }).get(proc)!;
 
 const defaultWebSocket = (url: string): WebSocketLike => {
   const Ctor = (globalThis as { WebSocket?: new (url: string) => unknown }).WebSocket;
@@ -124,6 +148,11 @@ export class BidiClient {
   private resolveClosed!: () => void;
   private starting: Promise<unknown> | null = null;
   private endP: Promise<boolean> | null = null;
+  private fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The id of a `session.new` that timed out client-side: a late reply with this id is a session nobody owns yet. */
+  private lateNewId: number | undefined;
+  private lateNew: Promise<void> | undefined;
+  private lateNewDone: (() => void) | undefined;
   private guardsOn: Array<[string, (...args: any[]) => void]> = [];
   /** Set when `session.new` succeeded and `session.end` has not been sent. This client owns that session. */
   sessionId: string | undefined;
@@ -178,7 +207,25 @@ export class BidiClient {
       for (const h of [...(this.handlers.get(d.method) ?? [])]) { try { h(d.params); } catch (e) { this.log(`bidi: an ${d.method} handler threw: ${(e as Error).message}`); } }
       return;
     }
+    if (d && d.type === 'error' && (d.id === null || d.id === undefined)) {
+      // A reply to a command the server could not even attribute (malformed): nothing pending can be answered by it, so fail them now instead of at their deadline.
+      const err = new BidiCommandError('(unattributed)', String(d.error), String(d.message ?? ''));
+      this.log(`bidi: ${err.message}`);
+      for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(err); this.pending.delete(id); }
+      return;
+    }
     const p = typeof d?.id === 'number' ? this.pending.get(d.id) : undefined;
+    if (!p && d && d.id !== undefined && d.id === this.lateNewId) {
+      this.lateNewId = undefined;
+      if (d.type === 'success' && typeof d.result?.sessionId === 'string') {
+        const caps = (d.result.capabilities ?? {}) as Record<string, unknown>;
+        this.sessionId = d.result.sessionId;
+        this.session = { sessionId: d.result.sessionId, capabilities: caps, browserName: caps.browserName as string | undefined, browserVersion: caps.browserVersion as string | undefined, platformName: caps.platformName as string | undefined };
+        this.log(`bidi: a session.new that timed out was answered late (session ${d.result.sessionId}); it will be ended`);
+      }
+      this.lateNewDone?.();
+      return;
+    }
     if (!p) { this.log(`bidi: a reply with no waiting command: ${text.slice(0, 160)}`); return; }
     this.pending.delete(d.id);
     clearTimeout(p.timer);
@@ -191,6 +238,7 @@ export class BidiClient {
   private onSocketClosed(): void {
     this.socketClosed = true;
     for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new BidiClosedError(`${p.method}: the socket closed before a reply`)); this.pending.delete(id); }
+    this.lateNewDone?.();
     this.resolveClosed();
   }
 
@@ -198,11 +246,20 @@ export class BidiClient {
   newSession(capabilities: Record<string, unknown> = {}): Promise<BidiSessionInfo> {
     if (this.sessionId || this.starting) return Promise.reject(new Error('bidi: this client already has a session'));
     if (this.opts.exitGuards !== false) this.installGuards();
+    const newId = this.nextId + 1; // send() takes this id synchronously
     const p = this.send<{ sessionId: string; capabilities?: Record<string, unknown> }>('session.new', { capabilities }).then((r) => {
       const caps = r.capabilities ?? {};
       this.sessionId = r.sessionId;
       this.session = { sessionId: r.sessionId, capabilities: caps, browserName: caps.browserName as string | undefined, browserVersion: caps.browserVersion as string | undefined, platformName: caps.platformName as string | undefined };
       return this.session;
+    }, (e) => {
+      if (e instanceof BidiTimeoutError) {
+        // Firefox may still create the session after our deadline: keep listening for the reply so end() can end it.
+        this.lateNewId = newId;
+        this.lateNew = new Promise<void>((r) => { this.lateNewDone = r; });
+        e.message += ' (Firefox may still have created the session: end() waits for a late reply and ends it; if the next session.new is refused, the Firefox is wedged: restart it)';
+      }
+      throw e;
     });
     this.starting = p;
     return p.finally(() => { this.starting = null; });
@@ -221,6 +278,11 @@ export class BidiClient {
   private async doEnd(): Promise<boolean> {
     this.removeGuards();
     if (this.starting) await this.starting.catch(() => undefined);
+    if (this.lateNewId !== undefined && this.isOpen && this.lateNew) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([this.lateNew, new Promise<void>((r) => { t = setTimeout(r, this.opts.endTimeoutMs ?? 3000); t.unref?.(); })]);
+      if (t) clearTimeout(t);
+    }
     let ended = false;
     if (this.sessionId && this.isOpen) {
       try { await this.send('session.end', {}, this.opts.endTimeoutMs ?? 3000); ended = true; }
@@ -238,20 +300,43 @@ export class BidiClient {
 
   private installGuards(): void {
     const proc = this.proc;
-    const add = (ev: string, h: (...args: any[]) => void) => { proc.on(ev, h); this.guardsOn.push([ev, h]); };
-    // A signal or uncaught error: end the session, then let the process die the way it would have (exit only when nobody else listens).
-    const afterEnd = (ev: string, code: number) => { if (proc.listenerCount(ev) === 0) proc.exit(code); };
-    add('SIGINT', () => { void this.end().then(() => afterEnd('SIGINT', 130)); });  
-    add('SIGTERM', () => { void this.end().then(() => afterEnd('SIGTERM', 143)); }); 
-    add('uncaughtException', (err: unknown) => {
-      void this.end().then(() => { if (proc.listenerCount('uncaughtException') === 0) { console.error(err instanceof Error ? err.stack ?? err.message : err); proc.exit(1); } });
-    });
+    const state = guardStateOf(proc);
+    state.clients.add(this);
+    const sigs: Array<[string, number]> = [['SIGINT', 130], ['SIGTERM', 143], ['uncaughtException', 1]];
+    for (const [sig, code] of sigs) {
+      const fn = (arg?: unknown): void => {
+        // Drop ourselves first (a once-listener is already gone from listenerCount), so what is left of the count beyond OUR other clients' handlers is the host's.
+        state.bySig[sig]?.delete(fn);
+        const hostOwns = proc.listenerCount(sig) - (state.bySig[sig]?.size ?? 0) > 0;
+        if (hostOwns) { this.armHostFallback(sig); return; }
+        if (state.exiting) return; // another client's handler already took the exit: it ends every client and exits once
+        state.exiting = true;
+        if (sig === 'uncaughtException') console.error(arg instanceof Error ? arg.stack ?? arg.message : arg);
+        void Promise.all([...state.clients].map((c) => c.end())).finally(() => proc.exit(code));
+      };
+      (proc.prependOnceListener ?? proc.once).call(proc, sig, fn);
+      (state.bySig[sig] ??= new Set()).add(fn);
+      this.guardsOn.push([sig, fn]);
+    }
     // `exit` handlers run synchronously, so nothing can be awaited: send the command and hope it is flushed. Best effort only.
-    add('exit', () => { if (this.sessionId && this.isOpen && !this.endP) { try { this.ws.send(JSON.stringify({ id: ++this.nextId, method: 'session.end', params: {} })); } catch { /* nothing more to do */ } } });
+    const onExit = (): void => { if (this.sessionId && this.isOpen && !this.endP) { try { this.ws.send(JSON.stringify({ id: ++this.nextId, method: 'session.end', params: {} })); } catch { /* nothing more to do */ } } };
+    proc.on('exit', onExit);
+    this.guardsOn.push(['exit', onExit]);
+  }
+
+  /** A host listener owns this signal, so the host closes the page; if nobody has after the grace, end the session anyway (the process is evidently still alive). */
+  private armHostFallback(sig: string): void {
+    if (this.fallbackTimer || this.endP) return;
+    const ms = this.opts.hostSignalGraceMs ?? 20_000;
+    this.fallbackTimer = setTimeout(() => { this.log(`bidi: ${sig} was handled by the host and the page was not closed within ${ms} ms: ending the session`); void this.end(); }, ms);
+    this.fallbackTimer.unref?.();
   }
 
   private removeGuards(): void {
-    for (const [ev, h] of this.guardsOn) this.proc.off(ev, h);
+    if (this.fallbackTimer) { clearTimeout(this.fallbackTimer); this.fallbackTimer = undefined; }
+    const state = guardStates.get(this.proc);
+    for (const [ev, h] of this.guardsOn) { this.proc.off(ev, h); state?.bySig[ev]?.delete(h as (arg?: unknown) => void); }
+    state?.clients.delete(this);
     this.guardsOn = [];
   }
 }
@@ -302,7 +387,7 @@ export function pageErrorMessage(details: any): string {
 
 /** Satisfies the perf tools' `PerfPage` over one BiDi session and one browsing context. */
 export class BidiGamePage implements PerfPage {
-  private consoleUnsub: (() => void) | null = null;
+  private consoleReady: Promise<void> | null = null;
   private readonly consoleHandlers = new Set<(m: BidiConsoleMessage) => void>();
   private closeP: Promise<void> | null = null;
 
@@ -338,7 +423,7 @@ export class BidiGamePage implements PerfPage {
   async evaluate(js: string): Promise<unknown> {
     const r = await this.client.send<any>('script.evaluate', {
       // The newline before the closing paren keeps a trailing line comment in `js` from swallowing it.
-      expression: `(async () => JSON.stringify(await (${js}\n)))()`,
+      expression: `(async () => JSON.stringify(await (${js.replace(/[\s;]+$/, '')}\n)))()`,
       target: { context: this.context },
       awaitPromise: true,
       resultOwnership: 'none',
@@ -397,24 +482,30 @@ export class BidiGamePage implements PerfPage {
 
   /** Console and uncaught-error entries of this page. Returns the unsubscribe function; the BiDi subscription itself is made once, on the first handler. */
   async onConsole(handler: (m: BidiConsoleMessage) => void): Promise<() => void> {
-    if (!this.consoleUnsub) {
-      this.consoleUnsub = this.client.on('log.entryAdded', (p: any) => {
+    // One subscription, made once; a rejected subscribe leaves nothing behind, so the next call retries it.
+    this.consoleReady ??= (async () => {
+      const off = this.client.on('log.entryAdded', (p: any) => {
         if (p?.source?.context !== this.context) return;
         const m: BidiConsoleMessage = { level: String(p.level), type: String(p.type), method: p.method, text: String(p.text ?? ''), timestamp: Number(p.timestamp) };
         for (const h of [...this.consoleHandlers]) h(m);
       });
-      await this.client.send('session.subscribe', { events: ['log.entryAdded'], contexts: [this.context] });
-    }
+      try { await this.client.send('session.subscribe', { events: ['log.entryAdded'], contexts: [this.context] }); } catch (e) { off(); throw e; }
+    })();
+    try { await this.consoleReady; } catch (e) { this.consoleReady = null; throw e; }
     this.consoleHandlers.add(handler);
     return () => { this.consoleHandlers.delete(handler); };
   }
 
-  /** Ends the BiDi session (the one thing that frees Firefox for the next client), then drops the socket. A tab this page opened is closed first. Idempotent. */
+  /** Ends the BiDi session (the one thing that frees Firefox for the next client), then drops the socket. A tab this page opened is closed first; a borrowed one is parked on about:blank. Idempotent. */
   close(): Promise<void> {
     if (!this.closeP) {
       this.closeP = (async () => {
         try {
-          if (this.ownsContext && this.client.isOpen) await this.client.send('browsingContext.close', { context: this.context }, 5000).catch(() => undefined);
+          if (this.client.isOpen) {
+            // A tab this page opened is closed; a borrowed one (Firefox's own first tab) is parked on about:blank so the game stops rendering after the tool exits.
+            if (this.ownsContext) await this.client.send('browsingContext.close', { context: this.context }, 5000).catch(() => undefined);
+            else await this.client.send('browsingContext.navigate', { context: this.context, url: 'about:blank', wait: 'complete' }, 3000).catch(() => undefined);
+          }
         } finally {
           await this.client.end();
         }

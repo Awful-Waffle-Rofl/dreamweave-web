@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   BidiClient, BidiClosedError, BidiCommandError, BidiGamePage, BidiPageError, BidiSessionBusyError, BidiTimeoutError, bidiSessionStatus, type ProcessLike,
 } from '../tools/lib/bidi-page.ts';
+import { LONG_FRAME_OBSERVERS_JS } from '../tools/lib/perf-measure-lib.ts';
 import type { PerfPage } from '../tools/lib/perf-scenario.ts';
 
 type Msg = { id: number; method: string; params: any };
@@ -264,16 +265,75 @@ describe('session.end on every exit path (the tested core)', () => {
     expect(proc.exits).toEqual([1]);
   });
 
-  it('does not exit the process when another listener owns that signal (it only ends the session)', async () => {
+  it('a host process.once cleanup (gfx-ab style) runs to the end: no exit while it is in flight, and the session is ended by the host closing the page', async () => {
     await server();
     const proc = new FakeProc();
-    proc.on('SIGINT', () => undefined); // e.g. the live-lock cleanup
-    const c = await client(proc);
+    let cleanupDone = false;
+    let page!: BidiGamePage;
+    proc.once('SIGTERM', () => { // registered BEFORE the session, removes itself as it fires
+      void (async () => { await new Promise((r) => setTimeout(r, 150)); await page.close(); cleanupDone = true; })();
+    });
+    page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    proc.emit('SIGTERM');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(proc.exits).toEqual([]);          // the guard did not exit under the host's cleanup (Node had already dropped the once listener)
+    expect(cleanupDone).toBe(false);
+    expect(fake.count('session.end')).toBe(0); // and did not tear the session down under it either
+    await until(() => cleanupDone, 3000, 'host cleanup');
+    expect(proc.exits).toEqual([]);
+    expect(fake.count('session.end')).toBe(1);
+    expect(fake.active).toBe(false);
+  });
+
+  it('a persistent host SIGTERM listener (perf-steps installStopSignal): the in-flight evaluate is still answered, and session.end waits for the host close()', async () => {
+    await server();
+    fake.on('script.evaluate', async () => { await new Promise((r) => setTimeout(r, 120)); return { result: { type: 'success', result: { type: 'string', value: '"step finished"' }, realm: 'r' } }; });
+    const proc = new FakeProc();
+    proc.on('SIGTERM', () => undefined);
+    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    const inFlight = page.evaluate('window.step()');
+    await until(() => fake.count('script.evaluate') === 1);
+    proc.emit('SIGTERM');
+    expect(await inFlight).toBe('step finished');
+    expect(proc.exits).toEqual([]);
+    expect(fake.count('session.end')).toBe(0);
+    await page.close(); // the host's finally
+    expect(fake.count('session.end')).toBe(1);
+    expect(fake.active).toBe(false);
+  });
+
+  it('a host that handles the signal but never closes: the bounded fallback ends the session', async () => {
+    await server();
+    const proc = new FakeProc();
+    proc.on('SIGINT', () => undefined);
+    const c = await client(proc, { hostSignalGraceMs: 120 });
     await c.newSession();
     proc.emit('SIGINT');
-    await until(() => fake.count('session.end') === 1, 3000, 'session.end after SIGINT');
-    await until(() => !c.isOpen);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fake.count('session.end')).toBe(0);
+    await until(() => fake.count('session.end') === 1, 3000, 'fallback end');
     expect(proc.exits).toEqual([]);
+    expect(fake.active).toBe(false);
+  });
+
+  it('two clients in one process and no host listener: both sessions are ended and the process exits once', async () => {
+    await server();
+    const proc = new FakeProc();
+    const a = await client(proc);
+    await a.newSession();
+    // Firefox allows one session, so give the second client its own server.
+    const first = fake;
+    const second = await FakeBidi.start();
+    const b = await BidiClient.connect(second.url, { proc: asProc(proc) });
+    opened.push(b);
+    await b.newSession();
+    proc.emit('SIGINT');
+    await until(() => proc.exits.length >= 1, 3000, 'exit');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(proc.exits).toEqual([130]);
+    expect(first.count('session.end')).toBe(1);
+    expect(second.count('session.end')).toBe(1);
+    await second.stop();
   });
 
   it('the process exit event sends session.end best-effort (a tool that calls process.exit without closing)', async () => {
@@ -323,6 +383,44 @@ describe('session.end on every exit path (the tested core)', () => {
     expect(fake.active).toBe(false);
   });
 
+  it('a session.new that times out client-side but is created late is ended by end() (F4), and the error says the Firefox may be wedged', async () => {
+    await server();
+    fake.on('session.new', async () => { await new Promise((r) => setTimeout(r, 150)); fake.active = true; return { result: { sessionId: 'late-1', capabilities: { browserVersion: '162.0' } } }; });
+    fake.on('session.end', () => { fake.active = false; return { result: {} }; });
+    const c = await client(new FakeProc(), { commandTimeoutMs: 50 });
+    const err = await c.newSession().catch((e) => e);
+    expect(err).toBeInstanceOf(BidiTimeoutError);
+    expect(err.message).toMatch(/may still have created the session/);
+    expect(fake.active).toBe(false); // not created yet when we gave up
+    await expect(c.end()).resolves.toBe(true);
+    expect(fake.count('session.end')).toBe(1);
+    expect(fake.active).toBe(false);
+  });
+
+  it('a session.new that times out and is never answered: end() gives up after the end timeout, sends no session.end and still closes the socket', async () => {
+    await server();
+    fake.on('session.new', () => undefined);
+    const c = await client(new FakeProc(), { commandTimeoutMs: 40, endTimeoutMs: 100 });
+    await expect(c.newSession()).rejects.toBeInstanceOf(BidiTimeoutError);
+    await expect(c.end()).resolves.toBe(false);
+    expect(fake.count('session.end')).toBe(0);
+    expect(c.isOpen).toBe(false);
+  });
+
+  it('an error reply with id null (a command the server could not attribute) rejects every pending command at once instead of at its deadline (F8)', async () => {
+    await server();
+    fake.on('test.a', (_m, sock) => { sock.send(JSON.stringify({ type: 'error', id: null, error: 'invalid argument', message: 'bad frame', stacktrace: '' })); return undefined; });
+    fake.on('test.b', () => undefined);
+    const c = await client(new FakeProc());
+    const b = c.send('test.b', {}, 20_000).catch((e) => e);
+    await until(() => fake.count('test.b') === 1);
+    const a = await c.send('test.a', {}, 20_000).catch((e) => e);
+    expect(a).toBeInstanceOf(BidiCommandError);
+    expect(a.code).toBe('invalid argument');
+    expect(await b).toBeInstanceOf(BidiCommandError);
+    await expect(c.send('session.status')).resolves.toBeDefined(); // the client stays usable
+  });
+
   it('end() still closes the socket and resolves false when session.end is never answered', async () => {
     await server();
     fake.on('session.end', () => undefined);
@@ -361,10 +459,10 @@ describe('session.end on every exit path (the tested core)', () => {
 });
 
 /** A fake whose script.evaluate really runs the expression (in a node:vm context), so the wrapper is proven to be valid JS around real tool-shaped expressions. */
-function vmEvaluate(): Handler {
+function vmEvaluate(sandbox: Record<string, unknown> = {}): Handler {
   return async (m) => {
     try {
-      const value = await runInNewContext(m.params.expression, { Promise, setTimeout, JSON, Math });
+      const value = await runInNewContext(m.params.expression, { Promise, setTimeout, JSON, Math, ...sandbox });
       return value === undefined ? { result: { type: 'success', result: { type: 'undefined' }, realm: 'r' } } : { result: { type: 'success', result: { type: 'string', value }, realm: 'r' } };
     } catch (e) {
       return { result: { type: 'exception', realm: 'r', exceptionDetails: { text: `Error: ${(e as Error).message}`, exception: { type: 'error' }, lineNumber: 1, columnNumber: 1 } } };
@@ -394,6 +492,28 @@ describe('BidiGamePage.evaluate', () => {
     expect(await page.evaluate('false')).toBe(false);
     expect(await page.evaluate('(() => {})()')).toBeUndefined();
     expect(await page.evaluate('7 // a trailing comment would eat the closing paren without the newline')).toBe(7);
+    await page.close();
+  });
+
+  it('strips a trailing semicolon and whitespace before wrapping (Playwright accepts them; LONG_FRAME_OBSERVERS_JS ends with "})();")', async () => {
+    await server();
+    const window: Record<string, unknown> = {};
+    class FakeObserver { constructor(_cb: unknown) {} observe(): void {} }
+    fake.on('script.evaluate', vmEvaluate({ window, PerformanceObserver: FakeObserver }));
+    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    expect(await page.evaluate('(() => 5)();')).toBe(5);
+    expect(await page.evaluate('(() => 6)() ;  \n\n')).toBe(6);
+    expect(await page.evaluate(LONG_FRAME_OBSERVERS_JS)).toBeUndefined();
+    expect(window.__loaf).toEqual([]); // the observer IIFE really ran inside the wrapper
+    await page.close();
+  });
+
+  it('pins the JSON round trip: NaN and Infinity become null, -0 becomes 0, undefined properties vanish', async () => {
+    await server();
+    fake.on('script.evaluate', vmEvaluate());
+    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    expect(await page.evaluate('NaN')).toBeNull();
+    expect(await page.evaluate('({ a: Infinity, b: undefined, c: -0, d: [NaN] })')).toEqual({ a: null, c: 0, d: [null] });
     await page.close();
   });
 
@@ -439,6 +559,40 @@ describe('BidiGamePage commands', () => {
     await own.close();
     expect(fake.received.find((m) => m.method === 'browsingContext.close')!.params).toEqual({ context: 'ctx-new' });
     expect(fake.methods().lastIndexOf('browsingContext.close')).toBeLessThan(fake.methods().lastIndexOf('session.end'));
+  });
+
+  it('close() parks a BORROWED tab on about:blank before ending the session, and a failing navigate still ends it (F7)', async () => {
+    await server();
+    const p = await page();
+    await p.close();
+    const nav = fake.received.filter((m) => m.method === 'browsingContext.navigate');
+    expect(nav.map((m) => m.params)).toEqual([{ context: 'ctx-1', url: 'about:blank', wait: 'complete' }]);
+    expect(fake.methods().indexOf('browsingContext.navigate')).toBeLessThan(fake.methods().indexOf('session.end'));
+    fake.on('browsingContext.navigate', () => ({ error: { error: 'unknown error', message: 'navigate broke' } }));
+    const q = await page();
+    await q.close();
+    expect(fake.active).toBe(false);
+    // an owned tab is closed, never navigated
+    const before = fake.count('browsingContext.navigate');
+    const own = await page({ newTab: true });
+    await own.close();
+    expect(fake.count('browsingContext.navigate')).toBe(before);
+  });
+
+  it('a rejected session.subscribe leaves nothing behind: the next onConsole retries it (F8)', async () => {
+    await server();
+    let first = true;
+    fake.on('session.subscribe', () => { if (first) { first = false; return { error: { error: 'unknown error', message: 'nope' } }; } return { result: {} }; });
+    const p = await page();
+    await expect(p.onConsole(() => undefined)).rejects.toThrow(/nope/);
+    const seen: string[] = [];
+    await p.onConsole((m) => seen.push(m.text));
+    expect(fake.count('session.subscribe')).toBe(2);
+    fake.event('log.entryAdded', { type: 'console', method: 'log', level: 'info', text: 'once', timestamp: 1, source: { realm: 'r', context: 'ctx-1' } });
+    await until(() => seen.length >= 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seen).toEqual(['once']); // the failed attempt's listener was removed, so no duplicate delivery
+    await p.close();
   });
 
   it('creates a tab when Firefox reports no context', async () => {
