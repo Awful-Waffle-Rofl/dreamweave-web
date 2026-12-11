@@ -918,6 +918,23 @@ describe('the budget guard (F4)', () => {
     expect(s.steps.map((x) => x.status)).toEqual(['failed', 'ok']);
   });
 
+  it('a quick finished step does not shrink the estimate below the default floor for a step with no estS', async () => {
+    const clock = { t: 0 };
+    const log: string[] = [];
+    const host = fakeHost(log);
+    const b = [fakeParsed(log, { scenario: hub }, 's1'), fakeParsed(log, { scenario: hub, code: 3 }, 's2'), fakeParsed(log, { scenario: hub }, 's3')];
+    const o1 = b[0]!.parsed.run;
+    const o2 = b[1]!.parsed.run;
+    // step 1 ends ok after 10 s; step 2 fails after 480 s (kept out of the estimate); step 3 has no estS at 490 s of 600 s:
+    // a 10 s estimate would fit (500 <= 570) but the default floor (120 s) does not (610 > 570)
+    b[0]!.parsed.run = async (ctx) => { clock.t += 10_000; return o1(ctx); };
+    b[1]!.parsed.run = async (ctx) => { clock.t += 480_000; return o2(ctx); };
+    const steps = b.map((x) => x.spec);
+    const s = await runSteps(steps, b.map((x) => x.parsed), stepLabels(steps), host, NOT_MEASURED, { label: 'fl2', outRoot: tmp(), attended: false, deadlineMs: 600_000, now: () => clock.t, sleep: async () => undefined, log: () => undefined });
+    expect(s.steps.map((x) => x.status)).toEqual(['ok', 'failed', 'skipped']);
+    expect(s.steps[2]!.note).toMatch(/no estS: assumed/);
+  });
+
   it('the step in flight is on disk as `running` before it runs, so a killed run names where it died', async () => {
     const out = tmp();
     const log: string[] = [];
