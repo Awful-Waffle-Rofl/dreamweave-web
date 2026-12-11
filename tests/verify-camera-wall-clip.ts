@@ -150,18 +150,94 @@ describe('synthetic dungeon: the camera boom meets a cell\'s static object and k
   });
 });
 
+describe('synthetic dungeon: the sphere stage is direction-aware at the pivot (BUG.camera-wall-clip, review F1/F2)', () => {
+  // The pivot is at AC (0, 0, 1.5) = THREE (0, 1.5, 0); the boom runs back along +y AC (THREE +z) and up, retail's 2.75 / 0.825.
+  const pivot = new THREE.Vector3(0, 1.5, 0);
+  const B = boom(0, 1);
+  const PER_METRE = B.len / 2.75; // boom metres per horizontal metre
+  let n = 0;
+  /** A solid slab (physics BSP only, no render mesh: a cell static the ray never sees) centred at AC (cx, cy), floor z0, size 2hx x 2hy x h. */
+  const slab = (c: DungeonCollision, cx: number, cy: number, z0: number, hx: number, hy: number, h: number): void =>
+    c.addGfxObjCollision(collisionKey.cellStatic(0x8a020100, n++, 'p', 0), boxGfx(hx, hy, h), { x: cx, y: cy, z: z0 }, IDQ, 0, 0);
+  /** A wall slab whose face toward the pivot is `d` m behind it (AC y = d). */
+  const wallAt = (c: DungeonCollision, d: number): void => slab(c, 0, d + 0.1, -1, 6, 0.1, 8);
+  const dist = (c: DungeonCollision, max = 4): number => dungeonViewerDistance(c, pivot, B.x, B.y, B.z, max);
+
+  it('a ceiling 0.2 m over the pivot, which the rising boom moves into, blocks it at once - the wall behind it does not matter', () => {
+    const c = new DungeonCollision();
+    slab(c, 0, 0, 1.7, 6, 6, 1); // the ceiling: bottom face 0.2 m over the pivot
+    wallAt(c, 3);
+    expect(dist(c)).toBeCloseTo(0.05, 6); // the minimum boom, not the 4 m request
+  });
+
+  it('...and the answer is continuous as the ceiling crosses 0.3 m from the pivot (no pop from the minimum to the whole boom)', () => {
+    const out: number[] = [];
+    for (let k = 0; k <= 20; k++) {
+      const c = new DungeonCollision();
+      slab(c, 0, 0, 1.5 + 0.25 + k * 0.01, 6, 6, 1);
+      wallAt(c, 3);
+      out.push(dist(c));
+    }
+    for (let k = 1; k < out.length; k++) expect(Math.abs(out[k] - out[k - 1]), `clearance ${(0.25 + k * 0.01).toFixed(2)}`).toBeLessThan(0.06);
+    expect(Math.max(...out)).toBeLessThan(1); // never the ray's whole 4 m
+    expect(out[0]).toBeCloseTo(0.05, 6);
+  });
+
+  it('a wall 0.48 m behind (the body\'s radius) puts the viewer (0.48 - 0.3) m back, not at the old 0.5 m floor inside the wall\'s reach', () => {
+    const c = new DungeonCollision();
+    wallAt(c, 0.48);
+    expect(dist(c)).toBeCloseTo(0.18 * PER_METRE, 2);
+    // With the cell's render mesh in too (the ray floors at 0.5): the nearer answer stands.
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial());
+    plane.position.set(0, 1.5, 0.48);
+    c.setMeshes([plane]);
+    expect(dist(c)).toBeCloseTo(0.18 * PER_METRE, 2);
+  });
+
+  it('a wall 0.33 m behind leaves the 0.05 m minimum boom, never less', () => {
+    const c = new DungeonCollision();
+    wallAt(c, 0.33);
+    expect(dist(c)).toBeCloseTo(0.05, 6);
+  });
+
+  it('a cylinder static the boom moves AWAY from does not stop it: the wall behind is met', () => {
+    const c = new DungeonCollision();
+    c.addCylinderObstacle(collisionKey.cellStatic(0x8a020100, 99, 'c', 0), 0, -0.2, 0.2, -1, 4); // 0.2 m behind the player, inside the 0.5 m reach
+    wallAt(c, 3);
+    expect(dist(c)).toBeCloseTo((3 - 0.3) * PER_METRE, 1);
+  });
+
+  it('a Sphere static the boom moves away from does not stop it either', () => {
+    const c = new DungeonCollision();
+    c.addSphereObstacle(collisionKey.cellStatic(0x8a020100, 98, 's', 0), 0, 1.5, -0.2, 0.2);
+    wallAt(c, 3);
+    expect(dist(c)).toBeCloseTo((3 - 0.3) * PER_METRE, 1);
+  });
+
+  it('a BSP face the sphere overlaps at the pivot but is leaving does not stop it either (a floor 0.2 m under a rising boom)', () => {
+    const c = new DungeonCollision();
+    slab(c, 0, 0, 0.9, 6, 6, 0.4); // a table top: its top face is 0.2 m under the pivot
+    wallAt(c, 3);
+    expect(dist(c)).toBeCloseTo((3 - 0.3) * PER_METRE, 1);
+  });
+});
+
 // -- the Facility Hub (landblock 0x8A02) -------------------------------------------------------------
 
 const HUB = 0x8a020000;
 
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the Facility Hub\'s real cells (end-of-retail DATs)', () => {
   let col: DungeonCollision;
+  /** The same landblock's collision with its cells' static objects left out: what the clip sees without them. */
+  let colBare: DungeonCollision;
   let group: THREE.Group;
   /** Every wall triangle of the cells' render meshes (the drawn surfaces), in the world, hashed by 2 m cell for the clearance measure. */
   const grid = new Map<string, THREE.Triangle[]>();
   const GRID = 2;
   const gkey = (x: number, y: number, z: number): string => `${Math.floor(x / GRID)}:${Math.floor(y / GRID)}:${Math.floor(z / GRID)}`;
   const pivots: THREE.Vector3[] = [];
+  /** Pivots on rings around the cells' static objects (the standard sample is thin there). */
+  const nearStatics: THREE.Vector3[] = [];
 
   beforeAll(async () => {
     const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
@@ -184,20 +260,26 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     const cellIds: number[] = [];
     const n = info(HUB)?.numCells ?? 0;
     for (let i = 0; i < n; i++) { const id = (HUB | (0x100 + i)) >>> 0; if (cellDb.hasFile(id)) cellIds.push(id); }
-    col = new DungeonCollision();
-    populateDungeonCollision(col, (HUB | 0xffff) >>> 0, {
-      findInteriorCells: () => cellIds,
-      getCellCollisionData: (id) => env.getCellCollisionData(id),
-      loadEnvCell: (id) => env.loadEnvCell(id),
-      loadSetupModel: (id) => sr.loadSetupModel(id),
-      loadGfxObj: (id) => mr.loadGfxObj(id),
-      loadLandblockInfo: info,
-    });
+    const build = (statics: boolean): DungeonCollision => {
+      const c = new DungeonCollision();
+      populateDungeonCollision(c, (HUB | 0xffff) >>> 0, {
+        findInteriorCells: () => cellIds,
+        getCellCollisionData: (id) => env.getCellCollisionData(id),
+        loadEnvCell: (id) => (statics ? env.loadEnvCell(id) : { staticObjects: [] }),
+        loadSetupModel: (id) => sr.loadSetupModel(id),
+        loadGfxObj: (id) => mr.loadGfxObj(id),
+        loadLandblockInfo: info,
+      });
+      return c;
+    };
+    col = build(true);
+    colBare = build(false);
     // The dungeon group the camera's ray sees: each cell's geometry meshes, as main.ts hands them to setDungeonGroup.
     group = new THREE.Group();
     for (const id of cellIds) { const g = env.createCellMesh(id); if (g) group.add(g); }
     group.updateMatrixWorld(true);
     col.setDungeonGroup(group);
+    colBare.setDungeonGroup(group);
 
     // The drawn wall surfaces, for a clearance measure that shares no code with the collision.
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
@@ -226,24 +308,50 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     });
 
     // Standable pivots: a half-metre grid over the landblock, every walkable floor under a point that lies in a cell, 1.5 m up
-    // (CAMERA_DEFAULT_PIVOT_Z), the pivot itself in a cell too, with the body's radius clear of the walls all round.
+    // (CAMERA_DEFAULT_PIVOT_Z), the pivot itself in a cell too, with 0.35 m (or more) of clearance from every wall and static
+    // (a tiny move toward each of 8 headings: a polygon is met only when the move opposes its face). The body's own radius is
+    // 0.48 m; the tighter poses are the ones a static or a corner decides.
     const offX = ((HUB >>> 24) & 0xff) * 192, offY = ((HUB >>> 16) & 0xff) * 192;
+    const pivotOk = (p: THREE.Vector3): boolean => {
+      if (col.findCellContaining(p.x, p.z, p.y - 0.6) === 0 || col.findCellContaining(p.x, p.z, p.y) === 0) return false;
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        if (col.sweepSphere(p, new THREE.Vector3(p.x + Math.sin(a) * 1e-3, p.y, p.z + Math.cos(a) * 1e-3), 0.35) !== null) return false;
+      }
+      return true;
+    };
     for (let gx = 0; gx < 192; gx += 0.5) {
       for (let gy = 0; gy < 192; gy += 0.5) {
         for (const f of col.floorPlanesAt(offX + gx, offY + gy, 0.99)) {
           const p = new THREE.Vector3(offX + gx, f.y + 1.5, offY + gy);
-          if (col.findCellContaining(p.x, p.z, p.y - 0.6) === 0 || col.findCellContaining(p.x, p.z, p.y) === 0) continue;
-          // The body's 0.48 m radius clear of every wall (a tiny move toward each of 8 headings: a polygon is met only when the move opposes its face).
-          let clear = true;
-          for (let k = 0; k < 8 && clear; k++) {
-            const a = (k / 8) * Math.PI * 2;
-            clear = col.sweepSphere(p, new THREE.Vector3(p.x + Math.sin(a) * 1e-3, p.y, p.z + Math.cos(a) * 1e-3), 0.48) === null;
-          }
-          if (!clear) continue;
-          pivots.push(p);
+          if (pivotOk(p)) pivots.push(p);
         }
       }
     }
+    // Pivots beside the cells' statics: a ring of 8 around each static's origin at 1.0 m and 1.6 m, on the floor under it, with the same clearance.
+    let stabs = 0, withBsp = 0;
+    const seen = new Set<string>();
+    for (const id of cellIds) {
+      for (const st of env.loadEnvCell(id)?.staticObjects ?? []) {
+        stabs++;
+        const hb = (st.id >>> 24) & 0xff;
+        const gfxs = hb === 0x02 ? (sr.loadSetupModel(st.id)?.parts ?? []).map((g) => mr.loadGfxObj(g)) : [mr.loadGfxObj(st.id)];
+        if (gfxs.some((g) => !!g?.physicsBSP && g.physicsPolygons.size > 0)) withBsp++;
+        const o = st.frame.origin;
+        for (const rad of [1.0, 1.6]) for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          const gx = o.x + Math.sin(a) * rad, gy = o.y + Math.cos(a) * rad;
+          const floors = col.floorPlanesAt(offX + gx, offY + gy, 0.99).filter((f) => f.y <= o.z + 0.5 && f.y > o.z - 6);
+          if (floors.length === 0) continue;
+          const p = new THREE.Vector3(offX + gx, floors[0].y + 1.5, offY + gy);
+          const key = `${p.x.toFixed(2)}:${p.y.toFixed(2)}:${p.z.toFixed(2)}`;
+          if (seen.has(key) || !pivotOk(p)) continue;
+          seen.add(key);
+          nearStatics.push(p);
+        }
+      }
+    }
+    console.log(`[camera-wall-clip] ${stabs} static placements, ${withBsp} with a physics BSP, ${nearStatics.length} pivots beside them`);
     // Every nth, so the 16-heading sweep stays a few thousand eyes.
     const keep = Math.max(1, Math.floor(pivots.length / 400));
     for (let i = pivots.length - 1; i >= 0; i--) if (i % keep !== 0) pivots.splice(i, 1);
@@ -299,6 +407,33 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     console.log(`[camera-wall-clip] fixed (${perCall.toFixed(3)} ms per clip): ${fixed.length} eyes, ${outside} outside every cell, ${tooClose} within ${NEAR_CORNER.toFixed(3)} m of a wall`);
     expect(outside).toBe(0);
     expect(tooClose).toBe(0);
+  });
+
+  it('the cells\' static objects change the clip on the real geometry, and no eye ends inside a wall or a static', () => {
+    let differ = 0, calls = 0;
+    const eyesFixed: THREE.Vector3[] = [];
+    for (const pivot of [...pivots, ...nearStatics]) {
+      for (let k = 0; k < 16; k++) {
+        const yaw = (k / 16) * Math.PI * 2;
+        const b = boom(Math.sin(yaw), Math.cos(yaw));
+        const withStatics = dungeonViewerDistance(col, pivot, b.x, b.y, b.z, 2.9);
+        const bare = dungeonViewerDistance(colBare, pivot, b.x, b.y, b.z, 2.9);
+        calls++;
+        if (Math.abs(withStatics - bare) > 0.01) differ++;
+        eyesFixed.push(new THREE.Vector3(pivot.x + (b.x / b.len) * withStatics, pivot.y + (b.y / b.len) * withStatics, pivot.z + (b.z / b.len) * withStatics));
+      }
+    }
+    // A sphere 0.2 m around the eye meets no face it could move into, whichever way (6 axes and 4 diagonals).
+    const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [0.7, 0, 0.7], [-0.7, 0, 0.7], [0.7, 0, -0.7], [-0.7, 0, -0.7]];
+    let inSolid = 0;
+    for (const e of eyesFixed) {
+      for (const d of dirs) {
+        if (col.sweepSphere(e, new THREE.Vector3(e.x + d[0] * 1e-3, e.y + d[1] * 1e-3, e.z + d[2] * 1e-3), 0.2, true) !== null) { inSolid++; break; }
+      }
+    }
+    console.log(`[camera-wall-clip] statics change ${differ} of ${calls} clips; ${inSolid} eyes within 0.2 m of a face`);
+    expect(differ).toBeGreaterThan(0);
+    expect(inSolid).toBe(0);
   });
 
   it('the mesh ray alone left eyes outside the cells and inside the near-plane corner distance (the defect, on the real cells)', () => {
