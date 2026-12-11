@@ -95,6 +95,9 @@ import * as THREE from 'three';
 import { debugGlobalsEnabled } from '../utils/debugGlobals.js';
 import { WarmupTimeline, WHY, SERVER_OBJECT_KEY, type TimelineRecord, type StepName } from './WarmupTimeline.js';
 
+/** The queue key suffix of each variant kind (variantFor, cellVariantFor, cellFadedVariantFor): one compile per programSignature per kind. */
+const VARIANT_KEY_SUFFIX = ['', '|cell', '|cellfaded'] as const;
+
 /** The subset of THREE.WebGLRenderer the warmup drives (fakeable in tests). */
 export interface WarmupRenderer {
   /** Synchronous program creation (three.js queues compile + link; nothing waits for them). */
@@ -149,6 +152,12 @@ export interface RendererWarmupOptions {
    * (one per programSignature, on the object, after the scene itself), so the first in-cell frame links nothing.
    */
   cellVariantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  /**
+   * The material `object` will draw with when it FADES while inside a building cell, for `material` (ObjectTranslucency warmVariantHooks: the faded copy of the in-cell variant, a
+   * program shape of its own at the High preset), or null. Queued and compiled like the other two kinds (one per programSignature, key suffixed `|cellfaded`), so a creature that
+   * materializes, dies or cloaks inside a building links nothing in that frame.
+   */
+  cellFadedVariantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
   /**
    * DreamWeave W1 (`?warmslice=`, dreamweave/perf/perfSwitch.ts warmSliceOn): with KHR_parallel_shader_compile,
    * the cover warm's start frame only queues the scene's drawables and textures (phase 'batching', not
@@ -1224,9 +1233,9 @@ export class RendererWarmup {
    * skipped: the same faded program serves it).
    */
   private queueVariants(objects: readonly THREE.Object3D[]): void {
-    // Two kinds of variant, each queued once per programSignature: the faded copy (key = signature) and the in-cell copy (key = signature + '|cell').
-    const fns = [this.opts.variantFor, this.opts.cellVariantFor];
-    if (!fns[0] && !fns[1]) return;
+    // Three kinds of variant, each queued once per programSignature: the faded copy (key = signature), the in-cell copy (+ '|cell') and the faded in-cell copy (+ '|cellfaded').
+    const fns = [this.opts.variantFor, this.opts.cellVariantFor, this.opts.cellFadedVariantFor];
+    if (!fns[0] && !fns[1] && !fns[2]) return;
     for (const o of objects) {
       // A material is queued once, by the first object that has a variant
       // for it (a static prop sharing it has none).
@@ -1245,7 +1254,7 @@ export class RendererWarmup {
         for (let i = 0; i < fns.length; i++) {
           const fn = fns[i];
           if (!fn) continue;
-          const key = i === 0 ? signature : signature + '|cell';
+          const key = signature + VARIANT_KEY_SUFFIX[i];
           if (this.variantSignatures.has(key)) {
             queued = true;
             this.stats.variantsSkippedBySignature++;
