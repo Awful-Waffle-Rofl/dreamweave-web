@@ -124,8 +124,9 @@ describe('switchMirror', () => {
     expect(lastStart(r.client)).toEqual({ source: 'mega', consent: true, target: { kind: 'folder', handle }, mirror: 'archive' });
   });
 
-  it('posts nothing without the consent tick: not a start, not a start on archive.org, not a switch', async () => {
+  it('posts nothing with the consent box unticked: not a start, not a start on archive.org, not a switch', async () => {
     const r = rig();
+    r.flow.setConsent(false); // the box starts ticked
     await r.flow.startDownload();
     await r.flow.startDownload('archive');
     await r.flow.startBrowserDownload('archive');
@@ -186,11 +187,13 @@ describe('the choose card after a mega fault', () => {
     return { ...r, panel, btn };
   }
 
-  it('a mega fault the worker did not answer offers "Try archive.org", disabled until consent; it starts archive.org only', async () => {
+  it('a mega fault the worker did not answer offers "Try archive.org", ticked again, disabled when unticked; it starts archive.org only', async () => {
     const { client, store, flow, btn } = await faulted({ mirrorFault: true, mirror: 'mega' });
-    expect(store.get().files).toMatchObject({ kind: 'choose', consent: false, archiveOffer: true });
+    expect(store.get().files).toMatchObject({ kind: 'choose', consent: true, archiveOffer: true });
     const b = btn(MIRROR_COPY.archiveRetryButton)!;
     expect(b.hidden).toBe(false);
+    expect(b.disabled).toBe(false);
+    flow.setConsent(false);
     expect(b.disabled).toBe(true);
     flow.setConsent(true);
     expect(b.disabled).toBe(false);

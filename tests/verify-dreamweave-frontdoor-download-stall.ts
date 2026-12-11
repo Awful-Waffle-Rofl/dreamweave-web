@@ -98,7 +98,7 @@ describe('Cancel escalates to a force-stop', () => {
     expect(store.get().files.kind).toBe('downloading');
     await advance(200);
     expect(client.forceStop).toHaveBeenCalledTimes(1);
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
   });
 
   it('a healthy cancel (the start resolves as cancelled at once) never force-stops', async () => {
@@ -108,7 +108,7 @@ describe('Cancel escalates to a force-stop', () => {
     await advance(0);
     await flow.cancel();
     await advance(0);
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
     await advance(GRACE_MS * 3);
     expect(client.forceStop).not.toHaveBeenCalled();
   });
@@ -383,7 +383,7 @@ describe('local import force-stopped', () => {
     void flow.cancel();
     await advance(GRACE_MS + 100);
     expect(client.forceStop).toHaveBeenCalledTimes(1);
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
   });
 });
 
@@ -654,7 +654,7 @@ describe('flow edge cases', () => {
     await advance(0);
     await advance(0);
     await flow.cancel();
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
     await advance(2000);
     expect(client.start).toHaveBeenCalledTimes(2);
   });
@@ -733,7 +733,7 @@ describe('Restart retry: Cancel and dispose', () => {
     answer();
     await advance(0);
     await advance(0);
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
     await advance(5000);
     expect(client.start).toHaveBeenCalledTimes(2);
     expect(store.get().files.kind).toBe('choose');
@@ -852,7 +852,7 @@ describe('E: Cancel during a restart attempt answered storage-locked', () => {
     answer();
     await advance(0);
     await advance(0);
-    expect(r.store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(r.store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
     await advance(5000);
     expect(r.client.start).toHaveBeenCalledTimes(2);
   });

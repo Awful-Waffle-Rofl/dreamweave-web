@@ -493,11 +493,14 @@ const pinnedFile = (role: DatRole): DatFileStateV1 => {
 const OK: AcquisitionResult = { ok: true, status: 'complete', perFile: [], state: null };
 
 describe('FilesFlow: consent gate and states', () => {
-  it('sends NOTHING to the client before the box is ticked and Start is pressed', async () => {
+  it('the box starts ticked; untick it and NOTHING reaches the client until it is ticked and Start is pressed', async () => {
     const client = fakeClient();
     const factory = vi.fn(() => client as unknown as FilesClientLike);
     const store = createStore();
     const flow = new FilesFlow(store, { client: factory, pick: async () => [] });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null }); // ticked by default
+    expect(client.start).not.toHaveBeenCalled(); // the default tick alone requests nothing
+    flow.setConsent(false);
     await flow.startDownload(); // no consent
     expect(client.start).not.toHaveBeenCalled();
     flow.setConsent(true);
@@ -531,7 +534,7 @@ describe('FilesFlow: consent gate and states', () => {
     expect(client.listenerCount()).toBe(0);
   });
 
-  it('cancel: the choice returns with consent cleared and no error', async () => {
+  it('cancel: the choice returns with the box ticked again and no error', async () => {
     const client = fakeClient();
     const store = createStore();
     const flow = new FilesFlow(store, { client: () => client as unknown as FilesClientLike, pick: async () => [] });
@@ -541,7 +544,7 @@ describe('FilesFlow: consent gate and states', () => {
     await flow.cancel();
     await done;
     expect(client.cancel).toHaveBeenCalledTimes(1);
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: null });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: null });
   });
 
   it('a failed download returns to the choice with the worker\'s message', async () => {
@@ -553,7 +556,7 @@ describe('FilesFlow: consent gate and states', () => {
     await tick();
     client.finish({ ok: false, status: 'error', error: 'Not enough free space.', perFile: [], state: null });
     await done;
-    expect(store.get().files).toEqual({ kind: 'choose', consent: false, error: 'Not enough free space.' });
+    expect(store.get().files).toEqual({ kind: 'choose', consent: true, error: 'Not enough free space.' });
   });
 
   it('persistent storage refused: ready carries the warning', async () => {
@@ -963,11 +966,16 @@ describe('noteSignedIn: letting the browser see a sign-in', () => {
 });
 
 describe('the game files card, each state', () => {
-  it('choose: Start download is disabled until the consent box is ticked, and ticking alone sends nothing', async () => {
+  it('choose: the consent box starts ticked; unticked, Start download is disabled, and ticking alone sends nothing', async () => {
     const r = await rig();
     const consent = q<HTMLInputElement>(r, '.dwfd-option[data-primary] input');
     const start = q<HTMLButtonElement>(r, '.dwfd-option[data-primary] button');
     expect(start.textContent).toBe(START_COPY.startDownload);
+    expect(consent.checked).toBe(true);
+    expect(start.disabled).toBe(false);
+    expect(r.client.start).not.toHaveBeenCalled();
+    consent.checked = false;
+    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
     expect(start.disabled).toBe(true);
     start.click();
     expect(r.client.start).not.toHaveBeenCalled();
@@ -1008,7 +1016,7 @@ describe('the game files card, each state', () => {
     expect(text(r)).toContain(START_COPY.startDownload); // back to the choice
   });
 
-  it('ready: the green card; "Use different files" returns to the choice with consent cleared', async () => {
+  it('ready: the green card; "Use different files" returns to the choice with the box ticked again', async () => {
     const r = await rig();
     r.door.markFilesReady();
     expect(text(r)).toContain(START_COPY.filesReadyTitle);
@@ -1017,7 +1025,8 @@ describe('the game files card, each state', () => {
     const reset = [...r.doc.querySelectorAll('.dwfd-files button')].find((b) => b.textContent === START_COPY.useDifferent) as HTMLButtonElement;
     reset.click();
     expect(text(r)).toContain(START_COPY.downloadHeading);
-    expect(q<HTMLButtonElement>(r, '.dwfd-option[data-primary] button').disabled).toBe(true);
+    expect(q<HTMLInputElement>(r, '.dwfd-option[data-primary] input').checked).toBe(true);
+    expect(q<HTMLButtonElement>(r, '.dwfd-option[data-primary] button').disabled).toBe(false);
   });
 
   it('opens with no request at all: mounting alone never touches the client', async () => {

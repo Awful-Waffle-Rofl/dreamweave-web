@@ -131,7 +131,7 @@ describe('FilesFlow: the folder', () => {
     expect(fallback).toHaveBeenCalledTimes(1);
     next = { kind: 'missing', missing: ['client_cell_1.dat', 'client_portal.dat'] };
     await f2.chooseFolder(fallback);
-    expect(s2.get().files).toEqual({ kind: 'choose', consent: false, error: fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' }) });
+    expect(s2.get().files).toEqual({ kind: 'choose', consent: true, error: fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' }) });
     expect(route.saved).toHaveLength(1);
     next = { kind: 'cancelled' };
     client.start.mockClear();
@@ -552,8 +552,7 @@ describe('focus, Escape and the header while the panel opens and closes', () => 
     expect(entry.getAttribute('aria-pressed')).toBe('true');
     // start a download from the panel and feed progress
     const consent = r.q<HTMLInputElement>('.dwfd-files-screen .dwfd-option[data-primary] input');
-    consent.checked = true;
-    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    expect(consent.checked).toBe(true); // ticked by default
     r.q<HTMLButtonElement>('.dwfd-files-screen .dwfd-option[data-primary] button').click();
     await ticks();
     const progress = (done: number) => ({ source: 'mega', status: 'downloading', bytesDone: done, bytesTotal: 100, perFile: [], rateBps: 0, etaSeconds: 30, networkBytes: 0, resumedBytes: 0 });
@@ -617,8 +616,7 @@ describe('Play and the Game files screen', () => {
     expect(link().hidden).toBe(false);
     filesEntry(r).click();
     const consent = r.q<HTMLInputElement>('.dwfd-files-screen .dwfd-option[data-primary] input');
-    consent.checked = true;
-    consent.dispatchEvent(new r.win.Event('change', { bubbles: true }));
+    expect(consent.checked).toBe(true); // ticked by default
     r.q<HTMLButtonElement>('.dwfd-files-screen .dwfd-option[data-primary] button').click();
     await ticks();
     expect(link().hidden).toBe(true);
