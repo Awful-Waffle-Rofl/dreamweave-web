@@ -173,7 +173,7 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
-import { DoorwayQueries, applyQuerySuspension, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
+import { DoorwayQueries, applyQuerySuspension, doorwayQueryReadsCheap, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
@@ -3139,7 +3139,10 @@ async function main() {
     const r = sceneManager.renderer;
     const gl = r?.getContext() as unknown as (QueryGL & { createQuery?: unknown }) | null | undefined;
     if (!gl || typeof gl.createQuery !== 'function') return null; // not a WebGL2 context: rule 2 stays off
-    doorwayQueries = new DoorwayQueries(gl, () => sceneManager.camera);
+    // A browser that makes each query read a round trip (Firefox) pays more than the rule saves: the manager gets no context there, so it issues and reads nothing and every doorway stays open. acDebug.setDoorwayQuery(true) bypasses the probe for a tool that measures the rule.
+    const cheapReads = doorwayQueryDebug === true || doorwayQueryReadsCheap(gl as QueryGL & object);
+    if (!cheapReads) console.info('[AC] doorway occlusion queries off: reading a query result costs a round trip in this browser (PERF.firefox-query-read-cost)');
+    doorwayQueries = new DoorwayQueries(cheapReads ? gl : null, () => sceneManager.camera);
     applyQuerySuspension(doorwayQueries, doorwayQuerySuspendDebug, doorwayQuerySuspendOn());
     return doorwayQueries;
   }

@@ -468,6 +468,47 @@ export class DoorwayQueries {
   }
 }
 
+/** Probe: trials, calls per trial, and the dearest read (microseconds per call, best trial) at which the query rule still pays. */
+export const READ_PROBE_TRIALS = 3;
+export const READ_PROBE_CALLS = 20;
+export const READ_COST_LIMIT_US = 25;
+
+/**
+ * Whether reading a query's state is cheap in this browser (Firefox: it is not). Chromium answers `getQueryParameter` from shared memory
+ * (about 0.1 us a call); Firefox 162 on Windows makes a synchronous round trip to its graphics process for each one (about 110 us, measured
+ * on the real DoorwayQueries class: 2 ms a frame at 10 doorways, 3 ms at 20, 6 ms at 40, against 0 in Edge), while the rule saves about 0.5 ms
+ * at the town view. The probe times READ_PROBE_CALLS reads of a fresh, ended query, READ_PROBE_TRIALS times, and keeps the BEST trial, so one
+ * late frame or garbage collection cannot turn the rule off. Unknown means on: a throw, or a clock too coarse to see the cost (a hardened
+ * Firefox rounds to 100 ms), leaves the rule as it was.
+ */
+export function queryReadsAreCheap(gl: QueryGL, now: () => number = () => performance.now()): boolean {
+  let q: unknown = null;
+  try {
+    q = gl.createQuery();
+    gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, q);
+    gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+    let best = Infinity;
+    for (let t = 0; t < READ_PROBE_TRIALS; t++) {
+      const t0 = now();
+      for (let i = 0; i < READ_PROBE_CALLS; i++) gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+      best = Math.min(best, now() - t0);
+    }
+    return (best * 1000) / READ_PROBE_CALLS <= READ_COST_LIMIT_US;
+  } catch {
+    return true;
+  } finally {
+    try { if (q !== null) gl.deleteQuery(q); } catch { /* gone */ }
+  }
+}
+
+const readsCheapByContext = new WeakMap<object, boolean>();
+/** queryReadsAreCheap, run once per context. The result is the first answer for the page's life. */
+export function doorwayQueryReadsCheap(gl: QueryGL & object, now?: () => number): boolean {
+  let v = readsCheapByContext.get(gl);
+  if (v === undefined) { v = queryReadsAreCheap(gl, now); readsCheapByContext.set(gl, v); }
+  return v;
+}
+
 /** A preset change (or any change the settings controller announces) re-keys the render path: every doorway answer is about the old one. Returns the unsubscribe function. */
 export function wireQueryResets(subscribe: (fn: () => void) => () => void, queries: () => DoorwayQueries | null): () => void {
   return subscribe(() => { queries()?.reset(); });
