@@ -143,6 +143,12 @@ export class SpellEffects {
     return this.activeParticleSystems.map((ps) => ps.parent);
   }
 
+  /** Visits every live system with its scene node, allocation-free (the per-frame draw gates read it). */
+  forEachSystem(visit: (system: ParticleSystem, node: THREE.Object3D) => void): void {
+    const list = this.activeParticleSystems;
+    for (let i = 0; i < list.length; i++) visit(list[i].system, list[i].parent);
+  }
+
   /** Live particle systems. */
   get activeCount(): number {
     return this.activeParticleSystems.length;

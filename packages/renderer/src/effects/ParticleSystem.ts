@@ -129,6 +129,12 @@ export interface ParticleFrameSource {
    */
   inCell?(): boolean;
   /**
+   * The full cell id (landblock << 16 | cell index) the parent object stands in this frame, 0 when unknown (an object the page does not
+   * track a cell for, a bare frame). The particle object is in its parent's cell (CPhysicsObj::set_parent @ 00515b50), so PView::DrawCells
+   * draws its parts only when it draws that cell (DrawObjCell @ 005a1a40); dreamweave/perf/unreachedEmitters.ts reads this for that rule.
+   */
+  ownerCell?(): number;
+  /**
    * The world origin (three.js) of the landblock the frame is expressed in;
    * when present, getFrame returns the frame LOCAL to that landblock.
    * VISUAL.night-sky-vs-retail.a — a particle part keeps the cell its object
@@ -524,6 +530,11 @@ export class ParticleSystem {
   /** The sky pass this emitter draws in (null = the world pass). */
   get skyPassState(): Readonly<ParticleSkyPass> | null {
     return this.skyPass;
+  }
+
+  /** The full cell id of the cell the emitter's parent object stands in (ParticleFrameSource.ownerCell); 0 when unknown or this is no attached emitter. */
+  get ownerCellId(): number {
+    return this.frameSource?.ownerCell?.() ?? 0;
   }
 
   /** The draw node's transform (the sky pass's view scale about the viewer). */
