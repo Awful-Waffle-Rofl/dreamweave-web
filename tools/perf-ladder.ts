@@ -28,8 +28,8 @@ import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem, type Pr
 import { MIN_SESSIONS_PER_ARM } from './lib/perf-stats.ts';
 import { BrowserCtl, CtlError, ctlEnv, launchRefusal, type CtlEnv, type CtlReply } from './lib/browser-ctl.ts';
 import {
-  ARM_IDS, LADDER_NOTES, LADDER_SCHEMA, analyzeLadder, armDefs, armOfObserved, buildRungRows, buildSteps, compareAllArms, formatLadderMd, parseArms, parseTarget, planLaunches, readState,
-  refreshFromIntervals, refreshProbeJs, stepsNotApplicable, summarizeArm, targetText,
+  ARM_IDS, LADDER_NOTES, LADDER_SCHEMA, analyzeLadder, armDefs, armOfObserved, blankRefusal, buildRungRows, buildSteps, compareAllArms, formatLadderMd, hiddenSliceRefusal, parseArms, parseTarget,
+  pinRefusal, planLaunches, readState, refreshFromIntervals, refreshProbeJs, scheduleFailureReason, stepsNotApplicable, summarizeArm, targetText, worldRefusal,
   type ArmDef, type ArmId, type BaseState, type LadderBrowser, type LadderResult, type LaunchResult, type ObservedLaunch, type PlannedLaunch, type Refusal, type Target,
 } from './lib/ladder-lib.ts';
 import { assertFloorSupport, type SliceRecord } from './lib/perf-ablate-lib.ts';
@@ -169,7 +169,7 @@ async function ladderBody(opts: LadderOptions, deps: LadderDeps, scenario: PerfS
       if (why) { refuse(why); continue; }
       try {
         const reply = await deps.requestLaunch(arm.launch);
-        restart = { pid: reply.pid, renderer: reply.renderer, flags: reply.flags };
+        restart = { pid: reply.pid, renderer: reply.renderer, flags: reply.flags, wiped: typeof reply.wiped === 'boolean' ? reply.wiped : null };
         deps.log(`[perf-ladder] launch ${p.index + 1} (arm ${arm.letter} ${arm.id}): the manager started ${JSON.stringify(reply.launch)} (pid ${reply.pid}, ${reply.renderer})`);
       } catch (e) {
         refuse(e instanceof CtlError ? `the manager did not start the launch (${e.kind}): ${e.message}` : `the restart request failed: ${(e as Error).message}`);
@@ -188,10 +188,12 @@ async function ladderBody(opts: LadderOptions, deps: LadderDeps, scenario: PerfS
   }
   for (const id of opts.arms) if (!launches.some((l) => l.arm === id && l.status === 'ok')) refusals.push({ scope: 'arm', arm: id, reason: `no launch of arm ${arms[id].letter} ${id} produced numbers` });
   const summaries = opts.arms.map((id) => summarizeArm(id, launches));
+  // From the launches that completed, not from --per-arm: an arm that lost a launch to a refusal has fewer than the plan said, and its comparisons have no CI.
+  const spreadsOnly = summaries.some((s) => s.launches > 0 && s.launches < MIN_SESSIONS_PER_ARM);
   const result: LadderResult = {
     schema: LADDER_SCHEMA, kind: 'ladder', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(), target: opts.target, panels: opts.panels,
     options: { arms: opts.arms, perArm: opts.perArm, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed },
-    spreadsOnly: opts.perArm < MIN_SESSIONS_PER_ARM, browserControl: { available: env.dir !== null, caps: [...env.caps] },
+    spreadsOnly, browserControl: { available: env.dir !== null, caps: [...env.caps] },
     launches, arms: summaries, comparisons: compareAllArms(summaries.filter((s) => s.launches > 0), opts.seed), refusals, notes: LADDER_NOTES,
   };
   const dir = join(opts.runsDir, opts.label);
@@ -235,10 +237,8 @@ async function runRealLaunch(ctx: RealCtx, p: PlannedLaunch, arm: ArmDef, pre: P
   // 1. A blank page first: the display's refresh interval, before the world loads and before any rung touches the window.
   const blank = await probeBlank(arm.launch.mode);
   const observed = blank.observed;
-  if (observed.mode !== arm.launch.mode) return fail('refused', `the browser is ${observed.mode}, arm ${arm.id} needs ${arm.launch.mode}`, { observed });
-  if (Math.abs(observed.dpr - arm.wantDpr) > 1e-6) return fail('refused', `the ${observed.mode} browser reports devicePixelRatio ${observed.dpr}, arm ${arm.id} needs ${arm.wantDpr}${arm.launch.dsf === null && observed.mode === 'headed' ? ' (the machine has no dsf capability, so the launch could not be set to 1)' : ''}`, { observed });
-  if (observed.mode === 'headed' && blank.visibility !== 'visible') return fail('refused', `hidden window: document.visibilityState was '${blank.visibility}' on the blank page`, { observed });
-  if (blank.refreshMs === null) return fail('refused', 'the blank page produced too few rAF intervals to read a refresh rate (a throttled or hidden page)', { observed });
+  const blankWhy = blankRefusal(arm, observed, blank.visibility, blank.refreshMs);
+  if (blankWhy !== null || blank.refreshMs === null) return fail('refused', blankWhy ?? 'no refresh read', { observed });
   const refreshMs = blank.refreshMs;
   log(`[perf-ladder] launch ${p.index + 1}: ${observed.mode} at DPR ${observed.dpr}, refresh ${refreshMs.toFixed(2)} ms (${(1000 / refreshMs).toFixed(1)} Hz) on a blank page`);
   // 2. The world.
@@ -254,11 +254,13 @@ async function runRealLaunch(ctx: RealCtx, p: PlannedLaunch, arm: ArmDef, pre: P
     const perfPage: PerfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
     const rendererAtLogin = await readRenderer(perfPage);
     log(`[perf-ladder] renderer ${rendererAtLogin.gpu} (${rendererAtLogin.software ? 'SOFTWARE' : 'hardware'}), canvas ${rendererAtLogin.canvas.width}x${rendererAtLogin.canvas.height}, dpr ${rendererAtLogin.dpr}`);
-    if (rendererAtLogin.software) return fail('refused', `the page renders on a software rasteriser (${rendererAtLogin.gpu}): frame times say nothing about a real GPU`, { observed });
+    const softWhy = worldRefusal({ mode: observed.mode, visibility: 'visible', software: rendererAtLogin.software, gpu: rendererAtLogin.gpu });
+    if (softWhy) return fail('refused', softWhy, { observed });
     let went;
     try { went = await deps.goto(perfPage, scenario); } catch (e) { if (e instanceof CrowdSpawnError) return fail('refused', `the scenario's spawn step failed: ${e.message}`, { observed }); throw e; }
     if (!went.arrived || !went.report) return fail('refused', gotoFailureText(went), { observed });
-    if (!went.report.held) return fail('refused', `a scenario pin did not hold: ${went.report.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ')}`, { observed });
+    const pinWhy = pinRefusal(went.report);
+    if (pinWhy) return fail('refused', pinWhy, { observed });
     // 3. The base state every rung reverts to, read in the settled scenario; the rows are built from it.
     const cdp = await page.context().newCDPSession(page);
     const browserApi: LadderBrowser = {
@@ -266,11 +268,15 @@ async function runRealLaunch(ctx: RealCtx, p: PlannedLaunch, arm: ArmDef, pre: P
       cdp: async (method, params) => (await cdp.send(method as never, params as never)) as unknown as Record<string, unknown>,
       press: (key) => page.keyboard.press(key),
       wait: (ms) => page.waitForTimeout(ms),
+      // The launch's own viewport is Playwright's (openSession set it): a rung's override is cleared on the ladder's session and this puts the launch's back.
+      ...(observed.mode === 'headless' ? { restoreViewport: (width: number, height: number) => page.setViewportSize({ width, height }) } : {}),
     };
     const st = await readState(perfPage);
-    if (observed.mode === 'headed' && st.visibility !== 'visible') return fail('refused', `hidden window: document.visibilityState was '${st.visibility}' in the world`, { observed });
+    const hiddenWhy = worldRefusal({ mode: observed.mode, visibility: st.visibility, software: false, gpu: rendererAtLogin.gpu });
+    if (hiddenWhy) return fail('refused', hiddenWhy, { observed });
     const renderer = await readRenderer(perfPage);
-    const baseState: BaseState = { innerWidth: st.innerWidth, innerHeight: st.innerHeight, dpr: st.dpr, ratio: renderer.pixelRatio ?? st.dpr };
+    const baseState: BaseState = { innerWidth: st.innerWidth, innerHeight: st.innerHeight, dpr: st.dpr, ratio: renderer.pixelRatio ?? st.dpr, panelsOpen: st.panelsOpen, panelIds: st.panelIds };
+    const shownBase = { innerWidth: baseState.innerWidth, innerHeight: baseState.innerHeight, dpr: baseState.dpr, ratio: baseState.ratio, panelsOpen: baseState.panelsOpen, panelIds: baseState.panelIds };
     if (observed.mode === 'headed') {
       const win = (await browserApi.cdp('Browser.getWindowForTarget')) as { bounds: BaseState['bounds'] };
       baseState.bounds = win.bounds;
@@ -285,19 +291,25 @@ async function runRealLaunch(ctx: RealCtx, p: PlannedLaunch, arm: ArmDef, pre: P
       settlePopulation: false, refusalDrop: true, attended: opts.attended, rows, refreshMs,
       sliceProbe: async (pg: PerfPage) => pg.evaluate('document.visibilityState'),
     };
-    const out = await ablateOnSession(aopts, deps, scenario, pre, { page: perfPage, close: async () => undefined }, { rendererAtLogin, report: went.report });
+    // perf-ablate logs why a run stopped (a rung's revert that left the browser changed ends the run); keep those lines to put the reason on the launch.
+    const lines: string[] = [];
+    const ablateDeps: PerfAblateDeps = { ...deps, log: (s: string) => { lines.push(s); deps.log(s); } };
+    const out = await ablateOnSession(aopts, ablateDeps, scenario, pre, { page: perfPage, close: async () => undefined }, { rendererAtLogin, report: went.report });
     const recFile = join(dir, launchLabel, 'records.json');
-    if (!out.result || !existsSync(recFile)) return fail('failed', `the measurement ended without a result (exit ${out.exitCode})`, { observed, exitCode: out.exitCode });
+    if (!out.result || !existsSync(recFile)) {
+      const why = scheduleFailureReason(lines);
+      return fail('failed', `the measurement ended without a result (exit ${out.exitCode})${why ? `: ${why}` : ''}`, { observed, baseState: shownBase, exitCode: out.exitCode });
+    }
     const records = JSON.parse(readFileSync(recFile, 'utf8')) as SliceRecord[];
-    const hidden = observed.mode === 'headed' ? records.filter((r) => r.probe !== 'visible').length : 0;
-    if (hidden > 0) return fail('refused', `hidden window: document.visibilityState was not 'visible' at the end of ${hidden} of ${records.length} slices; the frames of a hidden window are throttled and are not reported`, { observed, exitCode: out.exitCode });
+    const hiddenWhy2 = hiddenSliceRefusal(observed.mode, records);
+    if (hiddenWhy2) return fail('refused', hiddenWhy2, { observed, baseState: shownBase, exitCode: out.exitCode });
     const refused: Record<string, { reason?: string }> = {};
     for (const [n, r] of Object.entries(out.result.ablations)) if (r.refused) refused[n] = { reason: `${r.reason ?? 'refused'}` };
     const analysis = analyzeLadder(records, rows, refused, { cycles: opts.slices, refreshMs, seed: opts.seed });
     const crowdBad = out.result.crowd && !out.result.crowd.stationary ? `the crowd was not stationary: ${out.result.crowd.reasons.join('; ')}` : null;
-    if (!out.result.pinsHeldAtEnd) return fail('failed', 'a scenario pin no longer held at the end of the launch: the numbers are not trustworthy', { observed, analysis, exitCode: out.exitCode });
-    if (crowdBad) return fail('failed', crowdBad, { observed, analysis, exitCode: out.exitCode });
-    return { ...base, observed, analysis, exitCode: out.exitCode };
+    if (!out.result.pinsHeldAtEnd) return fail('failed', 'a scenario pin no longer held at the end of the launch: the numbers are not trustworthy', { observed, baseState: shownBase, analysis, exitCode: out.exitCode });
+    if (crowdBad) return fail('failed', crowdBad, { observed, baseState: shownBase, analysis, exitCode: out.exitCode });
+    return { ...base, observed, baseState: shownBase, analysis, exitCode: out.exitCode };
   } finally {
     try { if (deps.cleanup && entered) { const pg = entered.page; await deps.cleanup({ evaluate: (js: string) => pg.evaluate(js), waitForTimeout: (ms: number) => pg.waitForTimeout(ms) }, scenario); } } catch (e) { log(`[perf-ladder] cleanup failed: ${(e as Error).message}`); }
     try { await entered?.browser.close().catch(() => undefined); } finally { await deps.closeOwnPages(); }

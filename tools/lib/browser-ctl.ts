@@ -8,7 +8,7 @@
  *
  * Request  `<ctl>/request-<n>.json`  {"v":1,"n":<n>,"launch":{"mode":"headless"|"headed","dsf":<number>|null}}
  *   written atomically (a temp file in the same directory, then rename), `n` strictly increasing, one request outstanding at a time.
- * Reply    `<ctl>/reply-<n>.json`    {"v":1,"n","ok","refused"?,"error"?,"launch","pid","renderer","flags":[]}
+ * Reply    `<ctl>/reply-<n>.json`    {"v":1,"n","ok","refused"?,"error"?,"launch","pid","renderer","flags":[],"wiped"?}
  *   `ok: false` carries `refused` (the machine will not do it: a mode it lacks) or `error` (it tried and the browser did not come up).
  * The debugging port, the attach endpoint and the browser profile are unchanged across a restart: the caller reconnects over CDP and logs in again.
  *
@@ -31,6 +31,8 @@ export interface CtlReply {
   pid: number;
   renderer: string;
   flags: string[];
+  /** True when the manager wiped the browser profile for this launch: the next login re-imports the game files, which changes that launch's timing. Absent = not reported. */
+  wiped?: boolean;
 }
 
 export const DEFAULT_REPLY_WAIT_S = 120;
@@ -55,8 +57,25 @@ export function launchRefusal(spec: LaunchSpec, env: CtlEnv): string | null {
   return null;
 }
 
+/** `outstanding`: an earlier request timed out and has still not been answered, so no new request was written (one outstanding at a time). */
 export class CtlError extends Error {
-  constructor(message: string, readonly kind: 'refused' | 'error' | 'timeout' | 'protocol') { super(message); this.name = 'CtlError'; }
+  constructor(message: string, readonly kind: 'refused' | 'error' | 'timeout' | 'protocol' | 'outstanding') { super(message); this.name = 'CtlError'; }
+}
+
+/**
+ * Check a parsed reply file against request `n` and return it. Every fault is a `protocol` CtlError: a reply that is not a JSON object, one that is not v1 or answers another request, an `ok`
+ * that is not a boolean, and an `ok: true` reply with no launch (the caller has nothing to compare with what it asked for).
+ */
+export function checkReply(raw: unknown, n: number): CtlReply {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new CtlError(`malformed reply: reply-${n}.json is not a JSON object (${raw === null ? 'null' : Array.isArray(raw) ? 'an array' : typeof raw})`, 'protocol');
+  const r = raw as Partial<CtlReply>;
+  if (r.v !== 1 || r.n !== n) throw new CtlError(`reply-${n}.json is not a v1 reply to request ${n} (v ${String(r.v)}, n ${String(r.n)})`, 'protocol');
+  if (typeof r.ok !== 'boolean') throw new CtlError(`malformed reply: reply-${n}.json has no boolean ok`, 'protocol');
+  if (r.ok) {
+    const l = r.launch as Partial<LaunchSpec> | undefined;
+    if (typeof l !== 'object' || l === null || (l.mode !== 'headless' && l.mode !== 'headed') || (l.dsf !== null && typeof l.dsf !== 'number')) throw new CtlError(`malformed reply: reply-${n}.json is ok with no usable launch (${JSON.stringify(r.launch ?? null)})`, 'protocol');
+  }
+  return r as CtlReply;
 }
 
 export interface CtlClientOptions {
@@ -73,6 +92,8 @@ const REQUEST_RE = /^(?:request|reply)-(\d+)\.json$/;
 /** The request side of the protocol over one directory. */
 export class BrowserCtl {
   private n: number;
+  /** A request that timed out with no reply yet. */
+  private unanswered: number | null = null;
   private readonly pollMs: number;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -93,9 +114,17 @@ export class BrowserCtl {
 
   /**
    * Ask for a launch and wait for the reply. Resolves with the reply when `ok`; rejects with CtlError: `refused` (reply.refused), `error` (reply.error, or ok false with neither),
-   * `timeout` (no reply in `waitS`), `protocol` (a reply that is not v1, or whose n or launch is not the request's). One outstanding request: callers await this before the next.
+   * `timeout` (no reply in `waitS`), `protocol` (a reply that is malformed, not v1, or whose n or launch is not the request's), `outstanding` (an earlier request timed out and is still
+   * unanswered: nothing was written). One outstanding request: callers await this before the next, and after a timeout nothing is written until the old request is answered or `abandon()`ed.
    */
   async request(launch: LaunchSpec): Promise<CtlReply> {
+    if (this.unanswered !== null) {
+      // The protocol allows one outstanding request. After a timeout the manager may still be acting on it, so a new one is written only once the old one has been answered (a late reply
+      // counts: its launch is over) or the caller has abandoned it. Until then this fails at once, so a hung manager costs one wait, not one per launch.
+      const old = this.unanswered;
+      if (existsSync(join(this.dir, `reply-${old}.json`))) this.unanswered = null;
+      else throw new CtlError(`request ${old} timed out and is still unanswered: request ${this.n + 1} was not written (one outstanding request at a time)`, 'outstanding');
+    }
     const n = ++this.n;
     const file = join(this.dir, `request-${n}.json`);
     const tmp = join(this.dir, `.request-${n}.json.tmp`);
@@ -105,15 +134,22 @@ export class BrowserCtl {
     const deadline = this.now() + this.opts.waitS * 1000;
     for (;;) {
       if (existsSync(replyFile)) {
-        let reply: CtlReply;
-        try { reply = JSON.parse(readFileSync(replyFile, 'utf8')) as CtlReply; } catch { await this.sleep(this.pollMs); continue; } // a half-written reply: the manager renames, so this is a race only on a non-atomic writer
-        if (reply.v !== 1 || reply.n !== n) throw new CtlError(`reply-${n}.json is not a v1 reply to request ${n} (v ${String(reply.v)}, n ${String(reply.n)})`, 'protocol');
+        // The manager writes a reply with a temp file and a rename, so a file that is there is whole: one that does not parse is a fault, not a race, and waiting for it would only turn it into a timeout.
+        let raw: unknown;
+        try { raw = JSON.parse(readFileSync(replyFile, 'utf8')); } catch (e) { throw new CtlError(`malformed reply: reply-${n}.json is not valid JSON (${(e as Error).message})`, 'protocol'); }
+        const reply = checkReply(raw, n);
         if (!reply.ok) throw new CtlError(reply.refused ?? reply.error ?? 'the manager answered ok: false with no reason', reply.refused !== undefined ? 'refused' : 'error');
         if (reply.launch.mode !== launch.mode || (launch.dsf !== null && reply.launch.dsf !== launch.dsf)) throw new CtlError(`the manager launched ${JSON.stringify(reply.launch)} for a request of ${JSON.stringify(launch)}`, 'protocol');
         return reply;
       }
-      if (this.now() >= deadline) throw new CtlError(`no reply to request ${n} within ${this.opts.waitS} s`, 'timeout');
+      if (this.now() >= deadline) { this.unanswered = n; throw new CtlError(`no reply to request ${n} within ${this.opts.waitS} s`, 'timeout'); }
       await this.sleep(this.pollMs);
     }
   }
+
+  /** The number of a request that timed out and has not been answered since, or null. */
+  get outstanding(): number | null { return this.unanswered; }
+
+  /** Give up on a timed-out request explicitly (the caller knows the manager will not act on it): the next request may then be written. */
+  abandon(): void { this.unanswered = null; }
 }

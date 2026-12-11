@@ -83,6 +83,8 @@ export interface SliceRecord {
   meters?: Record<string, Record<string, unknown> | null>;
   /** What RunOptions.sliceProbe answered at the end of the slice (perf-ablate's combat engagement read). Absent without a probe. */
   probe?: unknown;
+  /** What RunOptions.extraProbe answered at the end of the slice (the reality ladder's document.visibilityState read). Kept apart from `probe` so a combat run's own probe and a caller's read coexist. Absent without one. */
+  extra?: unknown;
   /** What the row's node-side hooks answered (Ablation.node): `apply`, `settled` (evidence read after the settle) and `revert`. Absent for a row without hooks. */
   nodeInfo?: { apply?: unknown; settled?: unknown; revert?: unknown };
   /** Touched nodes and patched handles, before apply against after revert: a mismatch refuses the row. */
@@ -105,6 +107,8 @@ export interface RunOptions {
   meters?: readonly PageMeter[];
   /** A node-side read taken at the end of every slice (after the recorder is read, before the controls): its answer rides in `SliceRecord.probe`. */
   sliceProbe?: (page: PerfPage) => Promise<unknown>;
+  /** A second node-side read at the end of every slice, independent of `sliceProbe` (a combat run owns that one): its answer rides in `SliceRecord.extra`. */
+  extraProbe?: (page: PerfPage) => Promise<unknown>;
   /** Recorder options (perf-frame-recorder.ts): the GPU-timer flush discriminators, off by default. */
   recorder?: FrameRecorderOptions;
 }
@@ -160,6 +164,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
   }
   if (!rec) throw new Error('the frame recorder vanished from the page during a slice');
   const probe = opts.sliceProbe ? await opts.sliceProbe(page) : undefined;
+  const extra = opts.extraProbe ? await opts.extraProbe(page) : undefined;
   const observations: Record<string, number> = {};
   for (const a of abl ? [abl] : observe) observations[a.name] = (await page.evaluate(a.control.observe)) as number;
   let revertInfo: unknown;
@@ -175,7 +180,7 @@ async function runSlice(page: PerfPage, step: SliceStep, abl: Ablation | undefin
     if (Array.isArray(nodeMismatch) && nodeMismatch.length) restore = { touched: restore.touched, mismatched: [...restore.mismatched, ...nodeMismatch.map(String)] };
     sceneDiff = diffFingerprints(before, after, { tolerant: opts.tolerantFingerprint });
   }
-  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(hooks ? { nodeInfo } : {}), ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}) };
+  return { step, frames: rec.frames, context: rec.context, observations, applyInfo, revertInfo, restore, sceneDiff, ...(hooks ? { nodeInfo } : {}), ...(meterReads ? { meters: meterReads } : {}), ...(opts.sliceProbe ? { probe } : {}), ...(opts.extraProbe ? { extra } : {}) };
 }
 
 /** One slice of a run: look up the row, run it, log it; a throw reverts the active ablation first and carries the slices so far. */

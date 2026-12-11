@@ -46,7 +46,7 @@ export type ControlExpect =
    * every ablated observation is within `tol` of `value` (a condition the row SETS, such as a canvas size, rather than work it removes). The base observations are not judged: the base
    * slice is by definition in the other state, and the "base quantity was 0" vacuity rule does not apply (there is nothing to remove).
    */
-  | { kind: 'equals'; value: number; tol: number };
+  | { kind: 'equals'; value: number; tol: number; /** How a reading is written in the verdict (a row whose number encodes a state, such as the ladder's drawing-buffer code, decodes it here); default: the number. Not serialised. */ show?: (v: number) => string };
 
 export interface AblationControl {
   /** What `observe` measures, per frame (for the report). */
@@ -140,9 +140,11 @@ export function judgeControl(expect: ControlExpect, base: readonly number[], abl
     if (ablated.length === 0) return { ok: false, reason: 'no observation (ablated 0)' };
     for (const v of ablated) if (typeof v !== 'number' || !Number.isFinite(v)) return { ok: false, reason: `non-finite observation ${String(v)}` };
     const off = ablated.filter((v) => Math.abs(v - expect.value) > expect.tol);
+    const show = expect.show ?? String;
+    const seen = [...new Set(ablated)].map(show).join('/');
     return off.length === 0
-      ? { ok: true, reason: `ablated ${[...new Set(ablated)].join('/')} = ${expect.value} (tol ${expect.tol})` }
-      : { ok: false, reason: `the condition did not take effect: wanted ${expect.value} (tol ${expect.tol}), observed ${[...new Set(ablated)].join('/')}` };
+      ? { ok: true, reason: `ablated ${seen} = ${show(expect.value)} (tol ${expect.tol})` }
+      : { ok: false, reason: `the condition did not take effect: wanted ${show(expect.value)} (tol ${expect.tol}), observed ${seen}` };
   }
   if (base.length === 0 || ablated.length === 0) return { ok: false, reason: `no observation (base ${base.length}, ablated ${ablated.length})` };
   // A base slice with nothing to remove is DATA (vacuous) even when the ablated arm had no reading either (no live emitter at all); a bad base reading, or an ablated reading

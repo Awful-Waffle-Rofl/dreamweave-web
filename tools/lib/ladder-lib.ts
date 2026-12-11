@@ -112,6 +112,11 @@ export interface LadderBrowser {
   /** A key press on the page (the retail panel keys). */
   press(key: string): Promise<void>;
   wait(ms: number): Promise<void>;
+  /**
+   * Headless only: put the launch's own viewport back (Playwright's setViewportSize on the page). A rung's CDP override lives on the ladder's own session, so its revert clears that override and
+   * lets this restore what the launch had, instead of leaving a second override of equal size in force on the side. Absent (the tests' fakes): the revert re-applies the base size itself.
+   */
+  restoreViewport?(width: number, height: number): Promise<void>;
 }
 
 /** The base state every rung is reverted to, read once at the start of the launch before any rung. */
@@ -121,6 +126,9 @@ export interface BaseState {
   dpr: number;
   /** The renderer's own pixel ratio (three's getPixelRatio). */
   ratio: number;
+  /** Whether the panels window was up at base, and which panels (their layout ids, sorted): a revert puts back exactly this, never closing what the player had open. */
+  panelsOpen: boolean;
+  panelIds: string[];
   /** Headed only: the window's bounds to put back. */
   bounds?: { left?: number; top?: number; width: number; height: number; windowState?: string };
 }
@@ -142,18 +150,22 @@ export const PANEL_SETTLE_MS = 1800;
 /** One read of the state a rung sets, as JSON: the window, the pixel ratio, the drawing buffer, visibility, and whether the panels window is up. */
 export const READ_STATE_JS = `(() => {
   const ac = window.__ac; const r = ac && ac.sceneManager && ac.sceneManager.renderer; const gl = r && r.getContext ? r.getContext() : null; const c = r && r.domElement;
+  const shown = (el) => { const b = el.getBoundingClientRect(); const cs = getComputedStyle(el); return b.width > 0 && b.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
   const pw = document.querySelector('[data-panels-window-frame]'); const pe = pw && pw.parentElement;
-  let panels = false;
-  if (pe) { const b = pe.getBoundingClientRect(); const cs = getComputedStyle(pe); panels = b.width > 0 && b.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; }
+  const panels = !!pe && shown(pe);
+  const all = [...document.querySelectorAll('[data-panel]')];
   return { innerWidth: window.innerWidth, innerHeight: window.innerHeight, outerWidth: window.outerWidth, outerHeight: window.outerHeight, dpr: window.devicePixelRatio,
     ratio: r && r.getPixelRatio ? r.getPixelRatio() : null, buffer: gl ? [gl.drawingBufferWidth, gl.drawingBufferHeight] : null,
     canvasClient: c ? [c.clientWidth, c.clientHeight] : null, visibility: document.visibilityState, panelsOpen: panels,
-    panelElements: document.querySelectorAll('[data-panel]').length, dynamicResolution: !!(ac && ac.sceneManager && ac.sceneManager.dynamicResolution) };
+    panelElements: all.length, panelIds: all.filter(shown).map((e) => String(e.dataset.panel)).sort(), dynamicResolution: !!(ac && ac.sceneManager && ac.sceneManager.dynamicResolution) };
 })()`;
 
 export interface PageState {
   innerWidth: number; innerHeight: number; outerWidth: number; outerHeight: number; dpr: number; ratio: number | null;
-  buffer: [number, number] | null; canvasClient: [number, number] | null; visibility: string; panelsOpen: boolean; panelElements: number; dynamicResolution: boolean;
+  buffer: [number, number] | null; canvasClient: [number, number] | null; visibility: string; panelsOpen: boolean; panelElements: number;
+  /** The layout ids (`data-panel`) of the panels that are showing, sorted. */
+  panelIds: string[];
+  dynamicResolution: boolean;
 }
 
 export const readState = async (page: PerfPage): Promise<PageState> => (await page.evaluate(READ_STATE_JS)) as PageState;
@@ -185,6 +197,42 @@ export interface StepContext {
   base: BaseState;
   /** The retail panel keys the panels step presses (empty = no panels step). */
   panelKeys: readonly string[];
+}
+
+/** How long a rung waits for the page to follow a change of the window: STATE_POLLS reads STATE_POLL_MS apart (2.5 s of waiting, more with the reads). The game resizes on a window `resize` event, which arrives after the CDP command returned. */
+export const STATE_POLL_MS = 100;
+export const STATE_POLLS = 25;
+
+/** Read the state until `wanted` returns no complaint or the polls run out; answers the last state, the last complaints (empty = converged) and how many reads it took. */
+export async function pollState(page: PerfPage, wanted: (s: PageState) => string[], polls = STATE_POLLS): Promise<{ state: PageState; mismatched: string[]; reads: number }> {
+  let state = await readState(page);
+  let mismatched = wanted(state);
+  let reads = 1;
+  while (mismatched.length > 0 && reads < polls) {
+    await page.waitForTimeout(STATE_POLL_MS);
+    state = await readState(page); mismatched = wanted(state); reads++;
+  }
+  return { state, mismatched, reads };
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+
+/** What differs between the page now and the base state of the launch (empty = restored): the window, the pixel ratios, the drawing buffer, and exactly the panels that were up at base. */
+export function revertMismatches(st: PageState, base: BaseState, baseBuffer: readonly [number, number]): string[] {
+  const out: string[] = [];
+  if (st.innerWidth !== base.innerWidth || st.innerHeight !== base.innerHeight) out.push(`viewport ${st.innerWidth}x${st.innerHeight} after revert, base was ${base.innerWidth}x${base.innerHeight}`);
+  if (Math.abs(st.dpr - base.dpr) > 1e-6) out.push(`devicePixelRatio ${st.dpr} after revert, base was ${base.dpr}`);
+  if (st.ratio !== null && Math.abs(st.ratio - base.ratio) > 1e-6) out.push(`renderer pixel ratio ${st.ratio} after revert, base was ${base.ratio}`);
+  if (st.buffer && (st.buffer[0] !== baseBuffer[0] || st.buffer[1] !== baseBuffer[1])) out.push(`drawing buffer ${st.buffer[0]}x${st.buffer[1]} after revert, base was ${baseBuffer[0]}x${baseBuffer[1]}`);
+  if (st.panelsOpen && !base.panelsOpen) out.push('the panels window is still up after revert');
+  else if (!st.panelsOpen && base.panelsOpen) out.push('the panels window that was up at base is closed after revert');
+  else if (!sameIds(st.panelIds, base.panelIds)) out.push(`panels showing after revert [${st.panelIds.join(', ')}], at base [${base.panelIds.join(', ')}]`);
+  return out;
+}
+
+/** A rung's revert that did not put the browser back to the launch's base state. It is thrown, not reported: the base slices that follow would be measured in the wrong state and feed the launch's base, floor and arm summary. */
+export class RungRevertError extends Error {
+  constructor(readonly mismatched: string[], readonly after: PageState | null) { super(`revert did not restore base: ${mismatched.join('; ')}`); this.name = 'RungRevertError'; }
 }
 
 /** The window or emulation size, headless: one CDP override (what the lab's own viewport is). */
@@ -223,8 +271,24 @@ export function buildSteps(ctx: StepContext): RungStep[] {
     page: { apply: NO_PAGE_APPLY, revert: NO_PAGE_REVERT },
     node: browser.mode === 'headless'
       ? {
-        apply: async () => { await setEmulation(browser, target.width, target.height, base.dpr); return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: base.dpr }; },
-        revert: async () => { await setEmulation(browser, base.innerWidth, base.innerHeight, base.dpr); return { how: 'Emulation.setDeviceMetricsOverride', size: [base.innerWidth, base.innerHeight], dsf: base.dpr }; },
+        apply: async (page) => {
+          await setEmulation(browser, target.width, target.height, base.dpr);
+          // The CDP command returns before the page has seen it: wait for the window, the pixel ratio and the drawing buffer (the game resizes it on the window's resize event).
+          const wantBuffer: [number, number] = [Math.floor(target.width * base.ratio), Math.floor(target.height * base.ratio)];
+          const seen = await pollState(page, (s) => [
+            ...(s.innerWidth === target.width && s.innerHeight === target.height ? [] : [`viewport ${s.innerWidth}x${s.innerHeight}`]),
+            ...(Math.abs(s.dpr - base.dpr) < 1e-6 ? [] : [`devicePixelRatio ${s.dpr}`]),
+            ...(!s.buffer || (s.buffer[0] === wantBuffer[0] && s.buffer[1] === wantBuffer[1]) ? [] : [`drawing buffer ${s.buffer[0]}x${s.buffer[1]}`]),
+          ]);
+          return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: base.dpr, converged: seen.mismatched.length === 0, reads: seen.reads };
+        },
+        revert: async () => {
+          // Clear the override this session set and let the launch's own viewport stand again; the row's revert then waits for the page to follow and checks it against the base.
+          await browser.cdp('Emulation.clearDeviceMetricsOverride');
+          if (browser.restoreViewport) await browser.restoreViewport(base.innerWidth, base.innerHeight);
+          else await setEmulation(browser, base.innerWidth, base.innerHeight, base.dpr);
+          return { how: browser.restoreViewport ? 'Emulation.clearDeviceMetricsOverride + setViewportSize' : 'Emulation.setDeviceMetricsOverride', size: [base.innerWidth, base.innerHeight], dsf: base.dpr };
+        },
       }
       : {
         apply: async (page) => ({ how: 'Browser.setWindowBounds', ...(await setWindowViewport(browser, page, target.width, target.height) as object) }),
@@ -244,28 +308,50 @@ export function buildSteps(ctx: StepContext): RungStep[] {
       id: 'dpr', settleMs: RUNG_SETTLE_MS,
       page: { apply: PIN_RATIO_JS, revert: UNPIN_RATIO_JS },
       node: {
-        apply: async () => { await setEmulation(browser, target.width, target.height, target.dpr); await browser.wait(300); return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: target.dpr }; },
+        apply: async (page) => {
+          await setEmulation(browser, target.width, target.height, target.dpr);
+          // The page task that pins the renderer's ratio runs after this hook, so only the window and the devicePixelRatio are waited for here.
+          const seen = await pollState(page, (s) => [
+            ...(s.innerWidth === target.width && s.innerHeight === target.height ? [] : [`viewport ${s.innerWidth}x${s.innerHeight}`]),
+            ...(Math.abs(s.dpr - target.dpr) < 1e-6 ? [] : [`devicePixelRatio ${s.dpr}`]),
+          ]);
+          return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: target.dpr, converged: seen.mismatched.length === 0, reads: seen.reads };
+        },
         revert: async () => { await setEmulation(browser, target.width, target.height, base.dpr); return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: base.dpr }; },
       },
     });
   }
   if (ctx.panelKeys.length > 0) {
     const keys = [...ctx.panelKeys];
+    // The keys this step's apply opened something with (in order), so its revert closes exactly those and nothing the player had open at base.
+    let opened: string[] = [];
     steps.push({
       id: 'panels', settleMs: PANEL_SETTLE_MS,
       page: { apply: NO_PAGE_APPLY, revert: NO_PAGE_REVERT },
       node: {
         apply: async (page) => {
-          const before = await readState(page);
-          if (before.panelsOpen) return { pressed: [], alreadyOpen: true };
-          for (const k of keys) { await browser.press(k); await browser.wait(600); }
-          return { pressed: keys, alreadyOpen: false };
+          opened = [];
+          const added: Array<{ key: string; panels: string[] }> = []; const restoredAtOnce: Array<{ key: string; panels: string[] }> = []; const noEffect: string[] = [];
+          for (const k of keys) {
+            const before = await readState(page);
+            await browser.press(k); await browser.wait(600);
+            const after = await readState(page);
+            const gained = after.panelIds.filter((id) => !before.panelIds.includes(id));
+            const lost = before.panelIds.filter((id) => !after.panelIds.includes(id));
+            if (lost.length > 0) {
+              // The key closed a panel that was already open: put it back at once, it is part of the base.
+              await browser.press(k); await browser.wait(600);
+              restoredAtOnce.push({ key: k, panels: lost });
+            } else if (gained.length > 0 || (!before.panelsOpen && after.panelsOpen)) { opened.push(k); added.push({ key: k, panels: gained }); }
+            else noEffect.push(k);
+          }
+          return { panelsAtBase: [...base.panelIds], panelsOpenAtBase: base.panelsOpen, added, restoredAtOnce, noEffect, alreadyOpen: base.panelsOpen };
         },
-        revert: async (page) => {
-          const before = await readState(page);
-          if (!before.panelsOpen) return { pressed: [], alreadyClosed: true };
-          for (const k of [...keys].reverse()) { await browser.press(k); await browser.wait(250); }
-          return { pressed: [...keys].reverse(), alreadyClosed: false };
+        revert: async () => {
+          const pressed: string[] = [];
+          for (const k of [...opened].reverse()) { await browser.press(k); await browser.wait(250); pressed.push(k); }
+          opened = [];
+          return { pressed, panelsAtBase: [...base.panelIds] };
         },
       },
     });
@@ -303,7 +389,12 @@ export function controlObserveJs(wantPanels: boolean): string {
 }
 
 /** The names of the cumulative rows, one per step: `canvas`, `canvas+dpr`, `canvas+dpr+panels`. */
-export const rungName = (steps: readonly RungStep[], upTo: number): string => steps.slice(0, upTo + 1).map((s) => s.id).join('+');
+export function rungName(steps: readonly RungStep[], upTo: number): string {
+  const ids: StepId[] = steps.slice(0, upTo + 1).map((s) => s.id);
+  // The panels rung has one name in every arm, so arms compare on it: a headed arm has no DPR step (its ratio is the launch's, arm C), but its panels rung is still `canvas+dpr+panels`.
+  if (ids.includes('panels') && !ids.includes('dpr')) ids.splice(ids.indexOf('panels'), 0, 'dpr');
+  return ids.join('+');
+}
 
 /**
  * The ablation rows of one launch: row k applies steps 0..k in order and reverts them in reverse order, so every rung is measured against the same base slices. Its control is that the
@@ -331,23 +422,22 @@ export function buildRungRows(steps: readonly RungStep[], target: Target, base: 
         for (const s of [...mine].reverse()) {
           try { infos.push({ step: s.id, ...(await s.node.revert(page) as object) }); } catch (e) { errors.push(`${s.id}: ${(e as Error).message}`); }
         }
-        const st = await readState(page);
-        const mismatched = [...errors.map((e) => `revert threw ${e}`)];
-        if (st.innerWidth !== base.innerWidth || st.innerHeight !== base.innerHeight) mismatched.push(`viewport ${st.innerWidth}x${st.innerHeight} after revert, base was ${base.innerWidth}x${base.innerHeight}`);
-        if (Math.abs(st.dpr - base.dpr) > 1e-6) mismatched.push(`devicePixelRatio ${st.dpr} after revert, base was ${base.dpr}`);
-        if (st.ratio !== null && Math.abs(st.ratio - base.ratio) > 1e-6) mismatched.push(`renderer pixel ratio ${st.ratio} after revert, base was ${base.ratio}`);
-        if (st.buffer && (st.buffer[0] !== baseBuffer[0] || st.buffer[1] !== baseBuffer[1])) mismatched.push(`drawing buffer ${st.buffer[0]}x${st.buffer[1]} after revert, base was ${baseBuffer[0]}x${baseBuffer[1]}`);
-        if (mine.some((s) => s.id === 'panels') && st.panelsOpen) mismatched.push('the panels window is still up after revert');
-        return { steps: infos, mismatched, after: st };
+        // The page follows a window change a moment after the command returned: wait for it to reach the base before judging.
+        const seen = await pollState(page, (s) => revertMismatches(s, base, baseBuffer));
+        const mismatched = [...errors.map((e) => `revert threw ${e}`), ...seen.mismatched];
+        // A browser that is not back at the base is fatal to the launch, not just to this row: the base slice that follows every ablation slice would be measured in the wrong state and feed
+        // the launch's base, its noise floor and the arm summary. runStep reverts once more and ends the run; the launch is reported failed.
+        if (mismatched.length > 0) throw new RungRevertError(mismatched, seen.state);
+        return { steps: infos, mismatched, after: seen.state, reads: seen.reads };
       },
       settled: async (page) => readState(page),
     };
     rows.push({
       name,
-      describe: `the lab moved to ${mine.map((s) => ({ canvas: `canvas ${target.width}x${target.height}`, dpr: `DPR ${target.dpr}`, panels: 'panels open' }[s.id])).join(', then ')} (cumulative; the cost of this rung alone is its difference from the rung before)`,
+      describe: `the lab moved to ${mine.map((s) => ({ canvas: `canvas ${target.width}x${target.height}`, dpr: `DPR ${target.dpr}`, panels: 'panels open' }[s.id])).join(', then ')}${wantPanels && !setsDpr ? ' (no DPR step in this arm: the pixel ratio is the launch\'s own)' : ''} (cumulative; the cost of this rung alone is its difference from the rung before)`,
       apply: combine(mine.map((s) => s.page.apply)),
       revert: combine([...mine].reverse().map((s) => s.page.revert)),
-      control: { quantity: `drawing buffer width*${BUFFER_CODE_BASE}+height${wantPanels ? ' (+1e10 while the panels window is down)' : ''}`, observe: controlObserveJs(wantPanels), expect: { kind: 'equals', value: expected, tol: 0 } },
+      control: { quantity: `drawing buffer width*${BUFFER_CODE_BASE}+height${wantPanels ? ' (+1e10 while the panels window is down)' : ''}`, observe: controlObserveJs(wantPanels), expect: { kind: 'equals', value: expected, tol: 0, show: describeCode } },
       node,
       settleMs: Math.max(...mine.map((s) => s.settleMs)),
     });
@@ -430,6 +520,17 @@ export interface RungResult {
   evidence?: unknown;
 }
 
+/**
+ * A panels rung whose keys opened no panel measures the rung before it, not panels: every key either did nothing visible or closed a panel that was already open (and was pressed back). The reason
+ * to refuse that rung, from the node apply's answer; null when the rung has no panels step or a key did open something.
+ */
+export function panelsAddedNothing(apply: unknown): string | null {
+  const steps = (apply as { steps?: Array<{ step?: string; added?: unknown[]; panelsAtBase?: string[]; restoredAtOnce?: unknown[]; noEffect?: string[] }> } | null | undefined)?.steps;
+  const p = steps?.find((s) => s.step === 'panels');
+  if (!p || !Array.isArray(p.added) || p.added.length > 0) return null;
+  return `no panel key opened anything (panels already open at base: ${(p.panelsAtBase ?? []).join(', ') || 'none'}; ${(p.restoredAtOnce ?? []).length} key(s) closed a panel that was open at base and were pressed back; ${(p.noEffect ?? []).length} key(s) had no visible effect): this rung would measure the rung before it`;
+}
+
 export interface LadderAnalysis {
   refreshMs: number;
   slowThresholdMs: number;
@@ -471,7 +572,8 @@ export function analyzeLadder(
   for (const [idx, row] of rows.entries()) {
     const steps = row.name.split('+') as StepId[];
     const mine = records.filter((r) => r.step.ablation === row.name);
-    const refusal = refused[row.name];
+    const nothingOpened = panelsAddedNothing(mine[0]?.nodeInfo?.apply);
+    const refusal = refused[row.name] ?? (nothingOpened ? { reason: nothingOpened } : undefined);
     if (refusal) { rungs.push({ name: row.name, steps, refused: true, reason: refusal.reason ?? 'refused' }); continue; }
     const paired = mine.map((r) => prevOf.get(r) as SliceRecord);
     rungs.push({
@@ -506,6 +608,46 @@ export function refreshFromIntervals(intervals: readonly number[]): number | nul
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Why a launch is refused (pure: tools/perf-ladder.ts reads the browser, these decide)
+
+/** The refusal after the blank-page read, before any world: the wrong mode, the wrong DPR, a hidden headed window, or too few rAF intervals for a refresh. Null = go on. */
+export function blankRefusal(arm: ArmDef, observed: ObservedLaunch, visibility: string, refreshMs: number | null): string | null {
+  if (observed.mode !== arm.launch.mode) return `the browser is ${observed.mode}, arm ${arm.id} needs ${arm.launch.mode}`;
+  if (Math.abs(observed.dpr - arm.wantDpr) > 1e-6) return `the ${observed.mode} browser reports devicePixelRatio ${observed.dpr}, arm ${arm.id} needs ${arm.wantDpr}${arm.launch.dsf === null && observed.mode === 'headed' ? ' (the machine has no dsf capability, so the launch could not be set to 1)' : ''}`;
+  if (observed.mode === 'headed' && visibility !== 'visible') return `hidden window: document.visibilityState was '${visibility}' on the blank page`;
+  if (refreshMs === null) return 'the blank page produced too few rAF intervals to read a refresh rate (a throttled or hidden page)';
+  return null;
+}
+
+/** The refusal in the world, before the rungs: a software rasteriser, or a hidden headed window. Null = go on. */
+export function worldRefusal(i: { mode: LaunchMode; visibility: string; software: boolean; gpu: string }): string | null {
+  if (i.software) return `the page renders on a software rasteriser (${i.gpu}): frame times say nothing about a real GPU`;
+  if (i.mode === 'headed' && i.visibility !== 'visible') return `hidden window: document.visibilityState was '${i.visibility}' in the world`;
+  return null;
+}
+
+/** The refusal when a scenario pin did not hold after the goto. Null = held. */
+export function pinRefusal(report: { held: boolean; checks: ReadonlyArray<{ pin: string; ok: boolean }> }): string | null {
+  return report.held ? null : `a scenario pin did not hold: ${report.checks.filter((c) => !c.ok).map((c) => c.pin).join(', ')}`;
+}
+
+/** The refusal after the slices: a headed launch whose window was not visible at the end of some slice (`SliceRecord.extra` is the visibility read). Null = visible throughout. */
+export function hiddenSliceRefusal(mode: LaunchMode, records: ReadonlyArray<{ extra?: unknown }>): string | null {
+  if (mode !== 'headed') return null;
+  const hidden = records.filter((r) => r.extra !== 'visible').length;
+  return hidden > 0 ? `hidden window: document.visibilityState was not 'visible' at the end of ${hidden} of ${records.length} slices; the frames of a hidden window are throttled and are not reported` : null;
+}
+
+/** The reason a measurement stopped, from the log lines perf-ablate wrote ("... slice N (rung) failed: <why>; the active ablation was reverted ..."); null when none says. */
+export function scheduleFailureReason(lines: readonly string[]): string | null {
+  for (const l of [...lines].reverse()) {
+    const m = /slice \d+ \([^)]*\) failed: (.*?)(?:; the active ablation was reverted|$)/.exec(l);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Cross-launch comparison
 
 export interface LaunchResult {
@@ -515,8 +657,10 @@ export interface LaunchResult {
   status: 'ok' | 'refused' | 'failed';
   reason?: string;
   /** What the manager answered for the restart (absent without browser control). */
-  restart?: { pid: number; renderer: string; flags: string[] } | null;
+  restart?: { pid: number; renderer: string; flags: string[]; /** The manager wiped the browser profile for this launch (its reply's `wiped`; null = not reported): the login re-imported the game files, which changes this launch's timing. */ wiped: boolean | null } | null;
   observed?: ObservedLaunch;
+  /** The browser state every rung of this launch was reverted to, including which panels were already open at base. */
+  baseState?: Omit<BaseState, 'bounds'>;
   analysis?: LadderAnalysis;
   /** Exit code of the measurement for a failed launch. */
   exitCode?: number;
@@ -531,7 +675,14 @@ export interface ArmSummary {
   rungs: Record<string, Record<StatKey, { values: number[]; median: number | null }>>;
   /** The within-arm spread of launch base values (pooled over arms is in `crossArm`): null with fewer than 2 launches. */
   spread: Record<StatKey, number | null>;
+  /** The blank-page refresh interval (ms) of each ok launch and its median: fps and slow % across arms are comparable only where these agree. */
+  refreshValues: number[];
+  refreshMs: number | null;
 }
+
+/** fps and slow % are read against a launch's own refresh interval: arms whose refresh differs by more than this share are not compared on them. */
+export const REFRESH_COMPARABLE_SHARE = 0.05;
+export const REFRESH_DEPENDENT: readonly StatKey[] = ['fps', 'slowPct'];
 
 const pick = (s: RungStats, k: StatKey): number | null => s[k];
 
@@ -555,7 +706,8 @@ export function summarizeArm(arm: ArmId, launches: readonly LaunchResult[]): Arm
   fin(base); for (const m of Object.values(rungs)) fin(m);
   const spread = {} as Record<StatKey, number | null>;
   for (const k of STAT_KEYS) spread[k] = base[k].values.length >= 2 ? pooledArmSpread([base[k].values.map((v) => [v])]) : null;
-  return { arm, launches: ok.length, base, rungs, spread };
+  const refreshValues = ok.map((l) => (l.analysis as LadderAnalysis).refreshMs);
+  return { arm, launches: ok.length, base, rungs, spread, refreshValues, refreshMs: refreshValues.length ? median(refreshValues) : null };
 }
 
 export interface ArmComparison {
@@ -565,41 +717,67 @@ export interface ArmComparison {
   delta: number;
   /** Bootstrap CI over launches; null with fewer than 3 launches in an arm (perf-stats refuses below MIN_SESSIONS_PER_ARM). */
   ci95: [number, number] | null;
-  /** Pooled within-arm spread of the launch values (the noise scale of this run); null with a single launch in an arm. */
+  /** Pooled within-arm spread (sd) of the launch values (the noise scale of this run); null with a single launch in an arm. */
   spread: number | null;
-  /** 'differs' = the CI excludes 0 and |delta| exceeds the spread; 'not-distinguishable' otherwise; 'no-ci' when there are too few launches for a CI (medians only). */
-  verdict: 'differs' | 'not-distinguishable' | 'no-ci';
+  /** The floor the verdict used: ARM_FLOOR_SPREADS x `spread`; null where there was no verdict from a CI. */
+  floor: number | null;
+  /**
+   * 'differs' = the CI excludes 0 and |delta| exceeds the floor; 'not-distinguishable' otherwise; 'no-ci' when there are too few launches for a CI (medians only); 'not-comparable' for fps and
+   * slow % between arms whose refresh intervals differ (see `note`): those two are read against each launch's own refresh, so they say nothing across refresh rates.
+   */
+  verdict: 'differs' | 'not-distinguishable' | 'no-ci' | 'not-comparable';
+  /** Why the verdict is 'not-comparable'. */
+  note?: string;
   lowPower: boolean;
 }
 
 /**
- * Compare two arms on one stat across launches: each launch is one session (its base slices' median), so the unit of replication is the launch (perf-stats' rule). The floor is the pooled
- * within-arm spread of those launch values, not an A/A floor: there are no A/A launch pairs inside one arm at 3 launches, so the run's own spread says how much launches differ by themselves.
- * Fewer than 3 launches in an arm gives the medians and the spread only (`no-ci`), and the report says so.
+ * The cross-launch floor is this many pooled launch standard deviations. At 1 x the rule (bootstrap CI excludes 0 AND |delta| > floor) called two identical arms different 9.1% of the time at 3
+ * launches per arm (reviewer Monte Carlo, normal A/A draws); 3 x brings it to about 2.5%, inside the perf-stats.ts header's own target of at most about 3.5% for its A/A floor. The seeded
+ * simulation in tests/verify-perf-ladder.ts pins it at or below 4% and shows 1 x does not.
  */
-export function compareLaunchArms(a: ArmId, b: ArmId, stat: StatKey, at: string, aValues: readonly number[], bValues: readonly number[], seed: number): ArmComparison {
+export const ARM_FLOOR_SPREADS = 3;
+
+/**
+ * Compare two arms on one stat across launches: each launch is one session (its base slices' median), so the unit of replication is the launch (perf-stats' rule). The floor is
+ * ARM_FLOOR_SPREADS x the pooled within-arm spread of those launch values, not an A/A floor: there are no A/A launch pairs inside one arm at 3 launches, so the run's own spread says how much
+ * launches differ by themselves. Fewer than 3 launches in an arm gives the medians and the spread only (`no-ci`), and the report says so.
+ */
+export function compareLaunchArms(a: ArmId, b: ArmId, stat: StatKey, at: string, aValues: readonly number[], bValues: readonly number[], seed: number, floorSpreads = ARM_FLOOR_SPREADS, iters?: number): ArmComparison {
   const A = aValues.map((v) => [v]), B = bValues.map((v) => [v]);
   const delta = median(bValues) - median(aValues);
   const spread = aValues.length >= 2 && bValues.length >= 2 ? pooledArmSpread([A, B]) : null;
   if (aValues.length < 3 || bValues.length < 3) {
-    return { a, b, stat, at, aValues: [...aValues], bValues: [...bValues], delta, ci95: null, spread, verdict: 'no-ci', lowPower: true };
+    return { a, b, stat, at, aValues: [...aValues], bValues: [...bValues], delta, ci95: null, spread, floor: null, verdict: 'no-ci', lowPower: true };
   }
-  const d = diffOfMedians(A, B, { seed });
-  const v = verdict({ deltaMs: d.deltaMs, ci95: d.ci95, noiseFloorMs: spread ?? 0 });
-  return { a, b, stat, at, aValues: [...aValues], bValues: [...bValues], delta: d.deltaMs, ci95: d.ci95, spread, verdict: v === 'neutral' ? 'not-distinguishable' : 'differs', lowPower: d.lowPower };
+  const d = diffOfMedians(A, B, { seed, ...(iters !== undefined ? { iters } : {}) });
+  const floor = floorSpreads * (spread ?? 0);
+  const v = verdict({ deltaMs: d.deltaMs, ci95: d.ci95, noiseFloorMs: floor });
+  return { a, b, stat, at, aValues: [...aValues], bValues: [...bValues], delta: d.deltaMs, ci95: d.ci95, spread, floor, verdict: v === 'neutral' ? 'not-distinguishable' : 'differs', lowPower: d.lowPower };
 }
 
-/** Every arm pair on every stat at the base, and at each rung present in both. */
+/** Whether two refresh intervals (ms) agree to within REFRESH_COMPARABLE_SHARE; an unknown one is not comparable. */
+export const refreshAgrees = (a: number | null, b: number | null): boolean => a !== null && b !== null && Math.abs(a - b) <= REFRESH_COMPARABLE_SHARE * Math.min(a, b);
+
+/** Every arm pair on every stat at the base, and at each rung present in both. fps and slow % between arms of different refresh are recorded as not comparable, with the two refresh intervals. */
 export function compareAllArms(summaries: readonly ArmSummary[], seed: number): ArmComparison[] {
   const out: ArmComparison[] = [];
+  const one = (A: ArmSummary, B: ArmSummary, k: StatKey, at: string, x: readonly number[], y: readonly number[]): void => {
+    if ((REFRESH_DEPENDENT as readonly StatKey[]).includes(k) && !refreshAgrees(A.refreshMs, B.refreshMs)) {
+      out.push({ a: A.arm, b: B.arm, stat: k, at, aValues: [...x], bValues: [...y], delta: median(y) - median(x), ci95: null, spread: null, floor: null, verdict: 'not-comparable', lowPower: true,
+        note: `refresh ${A.refreshMs === null ? 'unknown' : A.refreshMs.toFixed(2)} ms vs ${B.refreshMs === null ? 'unknown' : B.refreshMs.toFixed(2)} ms differ by more than ${REFRESH_COMPARABLE_SHARE * 100}%: compare the ms stats` });
+      return;
+    }
+    out.push(compareLaunchArms(A.arm, B.arm, k, at, x, y, seed + out.length));
+  };
   for (let i = 0; i < summaries.length; i++) {
     for (let j = i + 1; j < summaries.length; j++) {
       const A = summaries[i], B = summaries[j];
       for (const k of STAT_KEYS) {
-        if (A.base[k].values.length && B.base[k].values.length) out.push(compareLaunchArms(A.arm, B.arm, k, 'base', A.base[k].values, B.base[k].values, seed + out.length));
+        if (A.base[k].values.length && B.base[k].values.length) one(A, B, k, 'base', A.base[k].values, B.base[k].values);
         for (const name of Object.keys(A.rungs)) {
           const x = A.rungs[name]?.[k], y = B.rungs[name]?.[k];
-          if (x?.values.length && y?.values.length) out.push(compareLaunchArms(A.arm, B.arm, k, name, x.values, y.values, seed + out.length));
+          if (x?.values.length && y?.values.length) one(A, B, k, name, x.values, y.values);
         }
       }
     }
@@ -621,7 +799,7 @@ export interface LadderResult {
   target: Target;
   panels: string[];
   options: { arms: ArmId[]; perArm: number; slices: number; sliceMs: number; settleMs: number; seed: number };
-  /** True when fewer than 3 launches ran per arm: arm comparisons carry no CI. Stated in the report. */
+  /** True when any arm that produced numbers completed fewer than 3 launches (decided from the launches that completed, not from --per-arm): that arm's comparisons carry no CI. Stated in the report. */
   spreadsOnly: boolean;
   browserControl: { available: boolean; caps: string[] };
   launches: LaunchResult[];
@@ -645,13 +823,13 @@ export function formatLadderMd(r: LadderResult): string {
   const L: string[] = [];
   L.push(`# Reality ladder: ${r.scenario} (${r.label})`, '');
   L.push(`Target ${targetText(r.target)}${r.panels.length ? `, panels ${r.panels.join(' ')}` : ', no panels'}. Arms ${r.options.arms.join(', ')}, ${r.options.perArm} launch(es) per arm, ${r.options.slices} slices of ${r.options.sliceMs} ms per arm of each launch.`);
-  if (r.spreadsOnly) L.push('', `**Fewer than 3 launches per arm: arm comparisons are medians and spreads only, with no confidence interval.** (--per-arm ${r.options.perArm}; 3 is the perf-stats minimum for a CI.)`);
+  if (r.spreadsOnly) L.push('', `**Fewer than 3 completed launches in an arm: comparisons with it are medians and spreads only, with no confidence interval.** (completed launches per arm: ${r.arms.map((s) => `${s.arm} ${s.launches}`).join(', ')}; --per-arm ${r.options.perArm}; 3 is the perf-stats minimum for a CI.)`);
   L.push('', `Browser control: ${r.browserControl.available ? `yes (caps ${r.browserControl.caps.join(', ') || 'none'})` : 'no (SIM_BROWSER_CTL unset): only the browser this job was given could run'}.`, '');
   for (const l of r.launches) {
     const head = `## Launch ${l.index + 1}: arm ${l.arm}${l.seq > 0 || r.options.perArm > 1 ? ` #${l.seq + 1}` : ''}`;
     if (l.status !== 'ok' || !l.analysis) { L.push(head, '', `${l.status.toUpperCase()}: ${l.reason ?? 'no reason recorded'}`, ''); continue; }
     const a = l.analysis;
-    L.push(head, '', `Observed ${l.observed?.mode ?? '?'} at DPR ${l.observed?.dpr ?? '?'}${l.restart ? `, renderer ${l.restart.renderer}` : ''}. Refresh ${a.refreshMs.toFixed(2)} ms (blank page), slow frame > ${a.slowThresholdMs.toFixed(2)} ms.`, '');
+    L.push(head, '', `Observed ${l.observed?.mode ?? '?'} at DPR ${l.observed?.dpr ?? '?'}${l.restart ? `, renderer ${l.restart.renderer}` : ''}. Refresh ${a.refreshMs.toFixed(2)} ms (blank page), slow frame > ${a.slowThresholdMs.toFixed(2)} ms.${l.restart?.wiped ? ' The manager wiped the browser profile for this launch: its login re-imported the game files, which changes its timing.' : ''}${l.baseState?.panelsOpen ? ` Panels already open at base: ${l.baseState.panelIds.join(', ') || 'the panels window (no panel ids read)'}; each rung restores exactly that.` : ''}`, '');
     L.push('| rung | fps | slow % | work ms | gpu ms | frame p50 ms | frame p95 ms | step delta fps [CI] | step delta work ms [CI] | step delta gpu ms [CI] |', '|---|---|---|---|---|---|---|---|---|---|');
     L.push(`| base | ${fx(a.base.fps)} | ${fx(a.base.slowPct)} | ${fx(a.base.workMs, 2)} | ${fx(a.base.gpuMs, 2)} | ${fx(a.base.frameP50Ms)} | ${fx(a.base.frameP95Ms)} | | | |`);
     for (const g of a.rungs) {
@@ -662,8 +840,8 @@ export function formatLadderMd(r: LadderResult): string {
     L.push('', '`*` = the CI excludes 0 and the delta exceeds the base/base noise floor of this launch. Each step delta is against the previous measured rung (the first against the base slices before each of its slices).', '');
   }
   L.push('## Arms', '');
-  L.push('| arm | launches | base fps | base slow % | base work ms | base gpu ms | base frame p50 ms | base frame p95 ms |', '|---|---|---|---|---|---|---|---|');
-  for (const s of r.arms) L.push(`| ${s.arm} | ${s.launches} | ${fx(s.base.fps.median)} | ${fx(s.base.slowPct.median)} | ${fx(s.base.workMs.median, 2)} | ${fx(s.base.gpuMs.median, 2)} | ${fx(s.base.frameP50Ms.median)} | ${fx(s.base.frameP95Ms.median)} |`);
+  L.push('| arm | launches | refresh ms (per launch) | base fps | base slow % | base work ms | base gpu ms | base frame p50 ms | base frame p95 ms |', '|---|---|---|---|---|---|---|---|---|');
+  for (const s of r.arms) L.push(`| ${s.arm} | ${s.launches} | ${s.refreshValues.length ? s.refreshValues.map((v) => v.toFixed(2)).join(', ') : 'n/a'} | ${fx(s.base.fps.median)} | ${fx(s.base.slowPct.median)} | ${fx(s.base.workMs.median, 2)} | ${fx(s.base.gpuMs.median, 2)} | ${fx(s.base.frameP50Ms.median)} | ${fx(s.base.frameP95Ms.median)} |`);
   L.push('');
   for (const s of r.arms) {
     const names = Object.keys(s.rungs);
@@ -674,8 +852,8 @@ export function formatLadderMd(r: LadderResult): string {
     L.push('');
   }
   if (r.comparisons.length) {
-    L.push('## Arm comparisons (across launches; ms stats compare across refresh rates, fps does not)', '', '| at | stat | arm a -> arm b | a median | b median | delta (b - a) | CI | spread | verdict |', '|---|---|---|---|---|---|---|---|---|');
-    for (const c of r.comparisons) L.push(`| ${c.at} | ${c.stat} | ${c.a} -> ${c.b} | ${fx(median(c.aValues), 2)} | ${fx(median(c.bValues), 2)} | ${sgn(c.delta, 2)} | ${c.ci95 ? `[${c.ci95[0].toFixed(2)}, ${c.ci95[1].toFixed(2)}]` : 'none (fewer than 3 launches)'} | ${fx(c.spread, 2)} | ${c.verdict}${c.lowPower ? ' (low power)' : ''} |`);
+    L.push(`## Arm comparisons (across launches; ms stats compare across refresh rates, fps and slow % only between arms whose refresh agrees within ${REFRESH_COMPARABLE_SHARE * 100}%)`, '', `| at | stat | arm a -> arm b | a median | b median | delta (b - a) | CI | spread (pooled launch sd) | floor (${ARM_FLOOR_SPREADS} x spread) | verdict |`, '|---|---|---|---|---|---|---|---|---|---|');
+    for (const c of r.comparisons) L.push(`| ${c.at} | ${c.stat} | ${c.a} -> ${c.b} | ${fx(median(c.aValues), 2)} | ${fx(median(c.bValues), 2)} | ${sgn(c.delta, 2)} | ${c.ci95 ? `[${c.ci95[0].toFixed(2)}, ${c.ci95[1].toFixed(2)}]` : 'none (fewer than 3 launches)'} | ${fx(c.spread, 2)} | ${fx(c.floor, 2)} | ${c.verdict}${c.note ? ` (${c.note})` : ''}${c.lowPower && c.verdict !== 'not-comparable' ? ' (low power)' : ''} |`);
     L.push('');
   }
   L.push('## Refusals', '');
@@ -691,7 +869,9 @@ export const LADDER_NOTES = [
   'fps = 1000 / mean rAF interval and slow % = frames above 1.5 x the refresh interval read on a blank page before the world loaded (not derived from the run, so a mostly-slow rung cannot move its own threshold). fps does not compare across refresh rates: compare the frame interval percentiles in ms.',
   'work is main-thread CPU time per frame (frameStep); gpu ms is the whole-frame GPU timer query (null when the extension or its results are unavailable, never 0).',
   'A rung is refused when its control did not see the condition (the drawing buffer did not reach the target size times the pixel ratio, or the panels window is not up) or when reverting did not restore the base window and pixel ratio. A refused rung has no numbers.',
-  'Arm comparisons treat each launch as one session. The floor is the pooled within-arm spread of launch values, not an A/A floor. Below 3 launches per arm there is no CI.',
+  `Arm comparisons treat each launch as one session. The floor is ${ARM_FLOOR_SPREADS} x the pooled within-arm sd of launch values, not an A/A floor (at 1 x two identical arms came out different 9% of the time at 3 launches per arm; at ${ARM_FLOOR_SPREADS} x about 2.5%). Below 3 completed launches in an arm there is no CI. 3 to 5 launches are indicative only (low power).`,
+  `fps and slow % are read against each launch's own refresh interval, so they are compared between arms only when the refresh intervals agree within ${REFRESH_COMPARABLE_SHARE * 100}%; the ms stats are always compared.`,
+  'Panels that were already open at base stay open in every slice of the launch: a rung closes only what its own keys opened, and a rung whose keys opened nothing is refused.',
   `A headed launch whose window is not visible (document.visibilityState) is refused: a hidden window's frames are throttled and say nothing about a player's.`,
   'The tool never patches or substitutes a condition it cannot set: an arm or rung the machine cannot do is refused with its reason.',
 ];
