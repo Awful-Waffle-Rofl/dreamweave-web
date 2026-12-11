@@ -865,7 +865,7 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
 export type DwImportResult = 'disabled' | 'not-needed' | 'imported';
 
 /** `wslpath -w`: the Windows spelling of a WSL path, or null when it is unavailable or fails. */
-function wslWindowsPath(p: string): string | null {
+export function wslWindowsPath(p: string): string | null {
   try { return execFileSync('wslpath', ['-w', p], { encoding: 'utf8', timeout: 10_000 }).trim() || null; } catch { return null; }
 }
 
@@ -964,7 +964,7 @@ export const LOGIN_SNAPSHOT_JS = "(() => { const ui = window.__ac && window.__ac
   + " collision: c ? { x: c.x, loginComplete: c.loginComplete } : null, hasAc: !!window.__ac }; })()";
 
 /** Console lines worth keeping when a login stalls: errors, refusals, drops and auth words (the last few only). */
-const LOGIN_NOISE_RE = /error|fail|refus|denied|reject|auth|login|connect|disconnect|closed|timeout|account|password|bridge|character/i;
+export const LOGIN_NOISE_RE = /error|fail|refus|denied|reject|auth|login|connect|disconnect|closed|timeout|account|password|bridge|character/i;
 
 /** Format the stall diagnostic appended to "never entered world": the snapshot and the last console lines, secrets redacted, one line. */
 export function loginStallDiagnostic(snapshot: unknown, lines: readonly string[]): string {
