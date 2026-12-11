@@ -48,6 +48,12 @@ export interface DungeonCellFloodDeps {
   active: () => boolean;
   /** The player's own cell (full id or low 16 bits; 0 = unknown): it always draws, even when the camera's flood does not reach it. */
   playerCell: () => number;
+  /**
+   * The other env cells (low 16 bits) the cell's static objects reach into (EnvCellRenderer.staticSpillCells; null = unknown, treated as none). Retail draws an object
+   * in every cell it overlaps, so a cell is also wanted when a cell its statics reach into is reached or is the player's (a staircase that is a stab of the room
+   * behind the camera but runs down into the camera's room). Required, so a page that builds the rule without it fails the type check.
+   */
+  spill: (cellId: number) => readonly number[] | null;
   /** Frames after which a group's cached "carries a light" answer is rebuilt even when its direct child count is unchanged; default DEFAULT_REFRESH_FRAMES. */
   refreshFrames?: number;
   /** Milliseconds clock for the phase-2 cost counters; default performance.now. */
@@ -133,6 +139,7 @@ export class DungeonCellFlood {
   // Per-apply state read by the cell visitors (members, so the visitors are allocated once and the forEach passes allocate nothing).
   private curReached: ReadonlySet<number> | null = null;
   private curKeep = 0;
+  private lastKeep = 0;
   private wanted = 0;
   private hidden = 0;
   private shown = 0;
@@ -140,8 +147,22 @@ export class DungeonCellFlood {
 
   constructor(private readonly d: DungeonCellFloodDeps) {}
 
-  /** Whether `cell` (low 16 bits) was drawn by the last applied frame's flood (false when none applied): server objects follow it for cells the PVS hid. */
-  lastReached(cell: number): boolean { return this.lastReachedValid && !!this.lastReachedSet && this.lastReachedSet.has(cell & 0xffff); }
+  /** Whether `cell` (the full id; only its low 16 bits matter to the flood) was drawn by the last applied frame's flood (false when none applied): server objects follow it for cells the PVS hid. */
+  lastReached(cell: number): boolean {
+    if (!this.lastReachedValid || !this.lastReachedSet) return false;
+    const idx = cell & 0xffff;
+    if (this.lastReachedSet.has(idx)) return true;
+    // A cell drawn only because its statics reach a reached cell draws its objects too.
+    return this.reachesBySpill(cell >>> 0, this.lastReachedSet, this.lastKeep);
+  }
+
+  /** Whether a static of cell `id` (full id) reaches into a cell in `reached` or into `keep` (the player's cell, low 16 bits; 0 = none). */
+  private reachesBySpill(id: number, reached: ReadonlySet<number>, keep: number): boolean {
+    const sp = this.d.spill(id);
+    if (!sp) return false;
+    for (let i = 0; i < sp.length; i++) if (reached.has(sp[i]) || sp[i] === keep) return true;
+    return false;
+  }
 
   private record(o: THREE.Object3D, was: boolean): void {
     this.objs[this.count] = o; this.was[this.count] = was; this.count++;
@@ -161,14 +182,18 @@ export class DungeonCellFlood {
     return p.hasLight;
   }
 
+  /** The cell's group draws this frame: reached, the player's own, or holding a static that reaches into one of those (retail draws an object in every cell it overlaps). */
+  private isWanted(idx: number, id: number): boolean {
+    return this.curReached!.has(idx) || idx === this.curKeep || this.reachesBySpill(id, this.curReached!, this.curKeep);
+  }
+
   private readonly countWanted = (_g: THREE.Object3D, id: number): void => {
-    const idx = id & 0xffff;
-    if (this.curReached!.has(idx) || idx === this.curKeep) this.wanted++;
+    if (this.isWanted(id & 0xffff, id)) this.wanted++;
   };
 
   private readonly visit = (g: THREE.Object3D, id: number): void => {
     const idx = id & 0xffff;
-    if (this.curReached!.has(idx) || idx === this.curKeep) {
+    if (this.isWanted(idx, id)) {
       if (!g.visible) { this.record(g, false); g.visible = true; this.shown++; }
       return;
     }
@@ -208,6 +233,7 @@ export class DungeonCellFlood {
     cells.forEach(this.visit);
     this.curReached = null;
     this.lastReachedSet = reached;
+    this.lastKeep = this.curKeep;
     this.lastReachedValid = true;
     this.applied++;
     this.hiddenTotal += this.hidden; this.shownTotal += this.shown;

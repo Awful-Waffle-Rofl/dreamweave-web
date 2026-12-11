@@ -3578,6 +3578,8 @@ async function main() {
     reached: (cam) => (dungeonCellFloodOn() ? floodOncePerFrame(cam) : null),
     active: () => playerInDungeon && !!activeDungeonGroup,
     playerCell: () => dungeonLandblockId,
+    // Retail draws an object in every cell it overlaps: a cell whose statics reach into a reached cell (the grand staircase of 0x8A02, a stab of the room behind the camera) draws too.
+    spill: (id) => envCellRenderer.staticSpillCells(id),
   });
   const offscreenObjects = createOffscreenWiring({
     scene: sceneManager.scene,

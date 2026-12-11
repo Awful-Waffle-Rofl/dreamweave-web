@@ -15,6 +15,7 @@ import { DungeonCellFlood, OncePerFrame, cellDrawnWithFlood, objectFloodCell, pl
 import { HOLD_CAMERA_CELL_FRAMES, UnreachedFlood, createDungeonCameraCell, setUnreachedObjectsOverride } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import type { CellPortalData } from '../packages/renderer/src/scene/IndoorView.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { OVERLAP_EPSILON, boxesOverlap, cellStaticSpill, worldBoxOfPart, type Box, type SpillSources } from '../packages/renderer/src/world/cellStaticSpill.js';
 import { DegradeLod, INVALID_DID, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { SceneryInstancer } from '../packages/renderer/src/terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../packages/renderer/src/terrain/SceneryInstancePool.js';
@@ -65,7 +66,7 @@ function cellGroups(pvsHidden: number[] = [], ids: number[] = [A, B, C, D]): Map
 const visibleIds = (m: Map<number, THREE.Group>): number[] => [...m].filter(([, g]) => g.visible).map(([id]) => id & 0xffff).sort();
 
 interface Rig { rule: DungeonCellFlood; cells: Map<number, THREE.Group>; flood: UnreachedFlood; state: { camCell: number; player: number; active: boolean }; drawn: number[][] }
-function rig(over: { pvsHidden?: number[]; ids?: number[]; reached?: () => ReadonlySet<number> | null } = {}): Rig {
+function rig(over: { pvsHidden?: number[]; ids?: number[]; reached?: () => ReadonlySet<number> | null; spill?: Record<number, readonly number[]> } = {}): Rig {
   const cells = cellGroups(over.pvsHidden, over.ids);
   const state = { camCell: A, player: LB | A, active: true };
   const flood = new UnreachedFlood({ cameraCell: () => LB | state.camCell, visibleCells: () => [A, B, C], cellData, enabled: () => true });
@@ -74,6 +75,7 @@ function rig(over: { pvsHidden?: number[]; ids?: number[]; reached?: () => Reado
     reached: over.reached ? over.reached : (cam) => flood.reachedCells(cam),
     active: () => state.active,
     playerCell: () => state.player,
+    spill: (c) => over.spill?.[c & 0xffff] ?? null,
   });
   return { rule, cells, flood, state, drawn: [] };
 }
@@ -229,7 +231,7 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
     const cells = cellGroups();
     stab(cells.get(LB | D)!, 'lamp', true);
     const ticks: number[] = [];
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, now: () => ticks.shift()! });
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: () => null, now: () => ticks.shift()! });
     expect([rule.hideFrames, rule.hideMsLast, rule.hideMsTotal, rule.hideMsMax]).toEqual([0, 0, 0, 0]);
     ticks.push(10, 12.5);                                    // phase 2 of frame 1 takes 2.5 ms
     rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
@@ -341,7 +343,7 @@ describe('DungeonCellFlood: lights in hidden cells', () => {
   it('a lamp added UNDER an existing stab object of a cell cached as unlit is noticed within refreshFrames: the group is then kept visible, not hidden whole', () => {
     const cells = cellGroups();
     const hallStab = stab(cells.get(LB | D)!, 'crate', false);
-    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, refreshFrames: 3 });
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: () => null, refreshFrames: 3 });
     rule.apply(cameraIn('away')); rule.hideLitDrawables(); rule.restore();
     expect(cells.get(LB | D)!.visible).toBe(true);
     const deep = new THREE.PointLight(0xffffff, 1, 10); hallStab.obj.add(deep);   // deeper than the group's direct children: its child count is unchanged
@@ -629,7 +631,7 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real dungeon 0x5950', () => {
         // The rule over the PVS cells as streamed groups: the camera cell draws, nothing outside the flood and the player cell does.
         const groups = new Map<number, THREE.Group>();
         for (const c of pvs) { const g = new THREE.Group(); g.visible = true; groups.set(((id & 0xffff0000) | c) >>> 0, g); }
-        const rule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => id });
+        const rule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => id, spill: () => null });
         rule.apply(cam);
         const drawn = [...groups].filter(([, g]) => g.visible).map(([k]) => k & 0xffff);
         if (!drawn.includes(id & 0xffff)) bad.push(`${id.toString(16)} yaw ${yaw}: camera cell not drawn`);
@@ -643,4 +645,208 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real dungeon 0x5950', () => {
     // The rule does something on real data: far fewer cells than the PVS draw on average.
     expect(drawnTotal / pvsTotal).toBeLessThan(0.5);
   }, 300_000);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Statics that reach into another cell (stairs blink, 2026-12-11): retail draws an object in every cell it overlaps (CObjCell::add_shadow_part ->
+// PView::DrawCells -> DrawObjCell), our group per cell drew a stab only with its owner's group.
+
+describe('DungeonCellFlood: a cell whose statics reach into a reached cell draws', () => {
+  it('the owner of a stair that runs into the camera\'s room draws, though the flood from the camera cell (looking away) never reaches it', () => {
+    // Cells A | B | C in a row; the camera in A looks away from B. B's statics reach into A (a staircase that is a stab of B and runs down into A).
+    const r = rig({ spill: { [B]: [A] } });
+    frame(r, cameraIn('away'));
+    expect(r.drawn[0]).toEqual([A, B]);
+    expect(visibleIds(r.cells)).toEqual([A, B, C, D]);                 // restored
+    expect([r.rule.lastReached(LB | A), r.rule.lastReached(LB | B), r.rule.lastReached(LB | C)]).toEqual([true, true, false]);
+  });
+
+  it('control: without the spill, the same frame hides B', () => {
+    const r = rig();
+    frame(r, cameraIn('away'));
+    expect(r.drawn[0]).toEqual([A]);
+  });
+
+  it('statics that reach into the PLAYER\'s cell count too (the boom stands in a cell the flood does not tie to it), and one that reaches an unreached cell does not', () => {
+    const r = rig({ spill: { [C]: [A], [D]: [C] } });
+    r.state.player = LB | A;
+    frame(r, cameraIn('away'));
+    expect(r.drawn[0]).toEqual([A, C]);                                  // C reaches the player's / camera's A; D only reaches C, which is not drawn by the flood
+  });
+
+  it('a spill into a cell the PVS hid shows the owner, and restore puts the PVS answer back', () => {
+    const r = rig({ pvsHidden: [B], spill: { [B]: [A] } });
+    frame(r, cameraIn('away'));
+    expect(r.drawn[0]).toEqual([A, B]);
+    expect(visibleIds(r.cells)).toEqual([A, C, D]);
+  });
+});
+
+describe('cellStaticSpill: the cells a cell\'s statics overlap, walked out through the portals', () => {
+  const ID = (n: number): number => (0x8a020000 | n) >>> 0;
+  const box = (x0: number, x1: number, y0 = 0, y1 = 10, z0 = 0, z1 = 6): Box => ({ minX: x0, maxX: x1, minY: y0, maxY: y1, minZ: z0, maxZ: z1 });
+  const identity = { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+  /** Rooms 0x100 | 0x101 | 0x102 in a row along x, 10 m each, joined by portals; the statics are given per room as world boxes. */
+  function sources(statics: Record<number, Box[]>, missing: { cell?: number; box?: number } = {}): SpillSources {
+    const rooms: Record<number, Box> = { 0x100: box(0, 10), 0x101: box(10, 20), 0x102: box(20, 30) };
+    const portals: Record<number, number[]> = { 0x100: [0x101], 0x101: [0x100, 0x102], 0x102: [0x101] };
+    return {
+      envCell: (id) => (id & 0xffff) === missing.cell ? null : { staticObjects: (statics[id & 0xffff] ?? []).map((_, i) => ({ id: 0x02000000 + i, frame: identity })), cellPortals: (portals[id & 0xffff] ?? []).map((o) => ({ otherCellId: o })) },
+      cellBox: (id) => (id & 0xffff) === missing.box ? null : rooms[id & 0xffff] ?? null,
+      staticParts: (stabId) => [{ box: statics[0x100]?.[stabId & 0xffff] ?? statics[0x101]?.[stabId & 0xffff] ?? box(0, 1), frame: null, scale: null }],
+    };
+  }
+
+  it('a part that runs into the next room spills there; one inside its own room spills nowhere', () => {
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 14)] }))).toEqual([0x101]);
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(2, 8)] }))).toEqual([]);
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [] }))).toEqual([]);
+  });
+
+  it('touching or grazing a seam is not an overlap: it needs more than OVERLAP_EPSILON of penetration on every axis', () => {
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 10)] }))).toEqual([]);
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 10 + OVERLAP_EPSILON / 2)] }))).toEqual([]);
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 10 + 2 * OVERLAP_EPSILON)] }))).toEqual([0x101]);
+    expect(boxesOverlap(box(0, 5, 0, 10, 0, 6), box(0, 5, 0, 10, 6, 12))).toBe(false);   // stacked rooms: the floor above is not the room
+  });
+
+  it('the walk goes on only through cells a part overlaps: a long part reaches the second room, a short one does not', () => {
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 25)] }))).toEqual([0x101, 0x102]);
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 15)] }))).toEqual([0x101]);
+  });
+
+  it('answers null while the owner, a neighbour\'s box or a static\'s model is not loaded (never a partial answer to cache)', () => {
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 14)] }, { cell: 0x100 }))).toBeNull();
+    expect(cellStaticSpill(ID(0x100), sources({ 0x100: [box(5, 14)] }, { box: 0x101 }))).toBeNull();
+    const src = sources({ 0x100: [box(5, 14)] });
+    expect(cellStaticSpill(ID(0x100), { ...src, staticParts: () => null })).toBeNull();
+  });
+
+  it('worldBoxOfPart carries a part box through its scale, its placement frame and the object frame (a quarter turn about z swaps the extents)', () => {
+    const q = Math.SQRT1_2;
+    const b = worldBoxOfPart(box(0, 4, 0, 2, 0, 1), { frame: null, scale: { x: 2, y: 1, z: 1 } }, { origin: { x: 10, y: 20, z: 3 }, orientation: { w: q, x: 0, y: 0, z: q } });
+    expect([b.minX, b.maxX, b.minY, b.maxY, b.minZ, b.maxZ].map((v) => Math.round(v * 1000) / 1000)).toEqual([8, 10, 20, 28, 3, 4]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// The real grand staircase of 0x8A02 (Glenden Wood dungeon, end-of-retail dats). Stair = Setup 0x02000623, a stab of cell 0x01C9 whose parts run 5.8 m into the
+// next room 0x01C8 (world AABB x[55,65] y[-85,-69.2] z[0,6], cell 0x01C9 spans y[-85,-75]). The player walks it north from 0x01C9 into 0x01C8 and the third-person
+// camera trails behind and above: once the camera is in 0x01C8, the flood looks away from 0x01C9, the group (and with it the stairs) was hidden, and the stone floor of
+// the room below drew in their place. Owner's pose on stage: 0x8A0201C8 [60.022 -71.222 1.096] heading north.
+
+describe.skipIf(!haveDat)('DungeonCellFlood on the real grand staircase of 0x8A02', () => {
+  type Ecr = import('../packages/renderer/src/world/EnvCellRenderer').EnvCellRenderer;
+  type Dc = import('../packages/renderer/src/world/DungeonCollision').DungeonCollision;
+  let ecr: Ecr;
+  let dc: Dc;
+  let ids: number[];
+  let dungeonViewerDistance: typeof import('../packages/renderer/src/scene/ViewerBoom').dungeonViewerDistance;
+  const LB8A = 0x8a020000;
+  const OX = 0x8a * 192, OY = 0x02 * 192;
+  const STAIR_OWNER = (LB8A | 0x1c9) >>> 0, STAIR_ROOM = (LB8A | 0x1c8) >>> 0;   // unsigned, as the page's ids are: findCellContaining's preferred-cell path is a Map lookup by the exact number
+  /** The stair's world box (AC landblock-local), as the probe of the Setup's parts at the stab's frame measured it. */
+  const STAIR_BOX = { x0: 55, x1: 65, y0: -85, y1: -69.2, z0: 0, z1: 6 };
+
+  beforeAll(async () => {
+    const { EnvCellRenderer } = await import('../packages/renderer/src/world/EnvCellRenderer.js');
+    const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
+    const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
+    const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
+    const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
+    const { SceneryInstancer } = await import('../packages/renderer/src/terrain/SceneryInstancer.js');
+    const { DungeonRenderer } = await import('../packages/renderer/src/world/DungeonRenderer.js');
+    const { DungeonCollision } = await import('../packages/renderer/src/world/DungeonCollision.js');
+    const { populateDungeonCollision } = await import('../packages/renderer/src/world/DungeonCollisionBuild.js');
+    ({ dungeonViewerDistance } = await import('../packages/renderer/src/scene/ViewerBoom.js'));
+    const portalDb = openDat(DAT_PATHS.portal);
+    const cellDb = openDat(DAT_PATHS.cell);
+    const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
+    const mr = new ModelRenderer(portalDb, mf);
+    const sr = new SetupModelRenderer(portalDb, mr);
+    ecr = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
+    ecr.setInstancer(new SceneryInstancer(mr, sr));
+    const dr = new DungeonRenderer(cellDb, ecr);
+    const geo = ((0x8a02 << 16) | 0xffff) >>> 0;
+    dr.initStream(geo);
+    ids = dr.findInteriorCells(geo);
+    dc = new DungeonCollision();
+    populateDungeonCollision(dc, geo, {
+      findInteriorCells: (lb) => dr.findInteriorCells(lb),
+      getCellCollisionData: (id) => ecr.getCellCollisionData(id),
+      loadEnvCell: (id) => ecr.loadEnvCell(id),
+      loadSetupModel: (id) => sr.loadSetupModel(id),
+      loadGfxObj: (id) => mr.loadGfxObj(id),
+      loadLandblockInfo: (lb) => dr.loadLandblockInfo(lb),
+    });
+  }, 300_000);
+
+  it('the stair\'s owner cell 0x01C9 reaches into the room 0x01C8 (and not the cells above it or the corridor): staticSpillCells', () => {
+    const spill = ecr.staticSpillCells(STAIR_OWNER);
+    expect(spill).not.toBeNull();
+    expect(spill).toContain(0x1c8);
+    expect(spill).not.toContain(0x211);   // the floor above (z 6..12) only touches the stair's top
+    // The room's own statics (torches, pillars) stay inside it; its pillars flush against the walls spill nowhere.
+    expect(ecr.staticSpillCells(STAIR_ROOM)).toEqual([]);
+  });
+
+  interface Pose { y: number; back: number; cameraCell: number; playerCell: number; stairInView: boolean; owner: { without: boolean; with: boolean } }
+
+  /** The player on the stair at AC y (feet on the stair's physics surface), the camera on the boom behind and above (dungeonViewerDistance sweep, 0.3 m viewer sphere), the flood from the camera's cell. */
+  function pose(y: number, back: number): Pose {
+    const wx = OX + 60.022, wz = OY + y;
+    const feet = dc.getFloorHeight(wx, wz, 6.6, 7)!;
+    const pivot = new THREE.Vector3(wx, feet + 1.5, wz);
+    const up = back * 0.3;
+    const dist = Math.hypot(back, up);
+    const clipped = dungeonViewerDistance(dc, pivot, 0, up, -back, dist);   // the player faces north (+AC y = +three z): the boom runs south
+    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    cam.position.set(pivot.x, pivot.y + (up / dist) * clipped, pivot.z - (back / dist) * clipped);
+    cam.lookAt(pivot);
+    cam.updateMatrixWorld();
+    cam.updateProjectionMatrix();
+    // Cells as the page tracks them: the player's from a probe at its body, the camera's from findCellContaining at the camera (the player's cell as the preferred one).
+    const playerCell = dc.findCellContaining(wx, wz, feet + 0.5, STAIR_ROOM) >>> 0;
+    const cameraCellOf = createDungeonCameraCell({ inDungeon: () => true, findCell: (a, b, c, lb) => dc.findCellContaining(a, b, c, lb), landblockId: () => playerCell || STAIR_ROOM });
+    const cameraCell = cameraCellOf(cam) >>> 0;
+    const flood = new UnreachedFlood({ cameraCell: () => cameraCell, visibleCells: (c) => ecr.loadEnvCell(c)?.visibleCells ?? null, cellData: (c) => ecr.getCellCollisionData(c), enabled: () => true });
+    const reached = flood.reachedCells(cam);
+    const stairBox = new THREE.Box3(new THREE.Vector3(OX + STAIR_BOX.x0, STAIR_BOX.z0, OY + STAIR_BOX.y0), new THREE.Vector3(OX + STAIR_BOX.x1, STAIR_BOX.z1, OY + STAIR_BOX.y1));
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    const pvs = new Set<number>([playerCell & 0xffff, ...(ecr.loadEnvCell(playerCell)?.visibleCells ?? [])]);
+    const drawsOwner = (spill: boolean): boolean => {
+      const groups = new Map<number, THREE.Group>();
+      for (const c of pvs) { const g = new THREE.Group(); g.visible = true; groups.set((LB8A | c) >>> 0, g); }
+      const rule = new DungeonCellFlood({ cells: () => groups, reached: () => reached, active: () => true, playerCell: () => playerCell, spill: spill ? (c) => ecr.staticSpillCells(c) : () => null });
+      rule.apply(cam);
+      const on = groups.get(STAIR_OWNER)!.visible;
+      rule.restore();
+      return on;
+    };
+    return { y, back, cameraCell, playerCell, stairInView: frustum.intersectsBox(stairBox), owner: { without: drawsOwner(false), with: drawsOwner(true) } };
+  }
+
+  const POSES: Pose[] = [];
+  const poses = (): Pose[] => {
+    if (POSES.length === 0) for (const back of [2.5, 4, 6]) for (let y = -82; y <= -68; y += 0.5) POSES.push(pose(y, back));
+    return POSES;
+  };
+
+  it('the owner\'s pose on stage (0x01C8, y -71.2, heading north) resolves to 0x01C8 for the player and the stair is on screen', () => {
+    const p = pose(-71.222, 4);
+    expect(p.playerCell & 0xffff).toBe(0x1c8);
+    expect(p.stairInView).toBe(true);
+  });
+
+  it('the bug: along the descent there are poses with the stair in view, the camera NOT in its owner cell and the camera flood not reaching the owner (plain rule hides the stairs)', () => {
+    const hidden = poses().filter((p) => p.stairInView && (p.cameraCell & 0xffff) !== 0x1c9 && !p.owner.without);
+    expect(hidden.length).toBeGreaterThan(0);
+    for (const p of hidden) expect(p.cameraCell & 0xffff, `y ${p.y} back ${p.back}`).toBe(0x1c8);   // the camera stands in the stair's other room
+  });
+
+  it('the fix: in every pose where the stair is in view and the camera or the player stands in a cell it reaches into, its owner group draws', () => {
+    const bad = poses().filter((p) => p.stairInView && [p.cameraCell & 0xffff, p.playerCell & 0xffff].includes(0x1c8) && !p.owner.with)
+      .map((p) => `y ${p.y} back ${p.back} camera ${(p.cameraCell & 0xffff).toString(16)} player ${(p.playerCell & 0xffff).toString(16)}`);
+    expect(bad).toEqual([]);
+  });
 });
