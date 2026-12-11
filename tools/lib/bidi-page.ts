@@ -166,7 +166,8 @@ export class BidiClient {
 
   /** Opens the socket (no session yet: `newSession()` creates one). `session.status` works on a bare socket. */
   static connect(url: string, opts: BidiClientOptions = {}): Promise<BidiClient> {
-    const ws = (opts.webSocket ?? defaultWebSocket)(url);
+    let ws: WebSocketLike;
+    try { ws = (opts.webSocket ?? defaultWebSocket)(url); } catch (e) { return Promise.reject(e); } // a missing global is a rejection, not a synchronous throw
     return new Promise<BidiClient>((resolve, reject) => {
       const ms = opts.connectTimeoutMs ?? 10_000;
       const timer = setTimeout(() => { try { ws.close(); } catch { /* already gone */ } reject(new BidiClosedError(`${url}: socket did not open within ${ms} ms (is Firefox up with --remote-debugging-port, and is the profile not locked by another Firefox?)`)); }, ms);

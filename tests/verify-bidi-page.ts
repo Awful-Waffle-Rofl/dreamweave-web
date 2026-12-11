@@ -8,10 +8,10 @@
  */
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
-import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
-import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket as WsClient, WebSocketServer, type WebSocket as ServerSocket } from 'ws';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BidiClient, BidiClosedError, BidiCommandError, BidiGamePage, BidiPageError, BidiSessionBusyError, BidiTimeoutError, bidiSessionStatus, type ProcessLike,
+  BidiClient, BidiClosedError, BidiCommandError, BidiGamePage, BidiPageError, BidiSessionBusyError, BidiTimeoutError, bidiSessionStatus, type ProcessLike, type WebSocketLike,
 } from '../tools/lib/bidi-page.ts';
 import { LONG_FRAME_OBSERVERS_JS } from '../tools/lib/perf-measure-lib.ts';
 import type { PerfPage } from '../tools/lib/perf-scenario.ts';
@@ -70,6 +70,12 @@ class FakeBidi {
   async stop(): Promise<void> { for (const s of this.sockets) s.terminate(); await new Promise<void>((r) => this.wss.close(() => r())); }
 }
 
+/**
+ * The tests reach the fake server through the `ws` package's client, injected as the client's WebSocket factory: Node's global WebSocket is
+ * experimental before Node 22 (CI runs Node 20) and a test must not depend on the runtime having one. One test below covers the default path.
+ */
+const WS = (url: string): WebSocketLike => new WsClient(url) as unknown as WebSocketLike;
+
 class FakeProc extends EventEmitter {
   readonly exits: number[] = [];
   exit(code?: number): void { this.exits.push(code ?? 0); }
@@ -90,7 +96,7 @@ afterEach(async () => {
   await fake?.stop();
 });
 async function client(proc?: FakeProc, extra: Record<string, unknown> = {}): Promise<BidiClient> {
-  const c = await BidiClient.connect(fake.url, { proc: proc ? asProc(proc) : undefined, ...extra });
+  const c = await BidiClient.connect(fake.url, { webSocket: WS, proc: proc ? asProc(proc) : undefined, ...extra });
   opened.push(c);
   return c;
 }
@@ -103,7 +109,7 @@ describe('the fake server models Firefox: a dropped socket leaves the session we
     fake.dropAllSockets();
     await until(() => !c.isOpen, 3000, 'socket close');
     expect(fake.active).toBe(true);
-    await expect(bidiSessionStatus(fake.url)).resolves.toMatchObject({ ready: false });
+    await expect(bidiSessionStatus(fake.url, { webSocket: WS })).resolves.toMatchObject({ ready: false });
     const c2 = await client(new FakeProc());
     await expect(c2.newSession()).rejects.toBeInstanceOf(BidiSessionBusyError);
   });
@@ -183,7 +189,7 @@ describe('BidiClient commands, replies and events', () => {
   it('connect rejects with a clear error when nothing listens', async () => {
     await server();
     const dead = fake.url.replace(String(fake.port), '1');
-    await expect(BidiClient.connect(dead, { connectTimeoutMs: 2000 })).rejects.toBeInstanceOf(BidiClosedError);
+    await expect(BidiClient.connect(dead, { webSocket: WS, connectTimeoutMs: 2000 })).rejects.toBeInstanceOf(BidiClosedError);
   });
 
   it('newSession returns and keeps the browser identity from the capabilities', async () => {
@@ -207,19 +213,19 @@ describe('session.end on every exit path (the tested core)', () => {
     expect(fake.count('session.end')).toBe(1);
     expect(fake.active).toBe(false);
     expect(c.isOpen).toBe(false);
-    await expect(bidiSessionStatus(fake.url)).resolves.toMatchObject({ ready: true });
+    await expect(bidiSessionStatus(fake.url, { webSocket: WS })).resolves.toMatchObject({ ready: true });
   });
 
   it('BidiGamePage.close() ends the session so the NEXT client can create one (and a second close is a no-op)', async () => {
     await server();
     const proc = new FakeProc();
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) });
     expect(fake.active).toBe(true);
     await page.close();
     await page.close();
     expect(fake.count('session.end')).toBe(1);
     expect(fake.active).toBe(false);
-    const again = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    const again = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) });
     expect(again.browserVersion).toBe('162.0');
     await again.close();
   });
@@ -273,7 +279,7 @@ describe('session.end on every exit path (the tested core)', () => {
     proc.once('SIGTERM', () => { // registered BEFORE the session, removes itself as it fires
       void (async () => { await new Promise((r) => setTimeout(r, 150)); await page.close(); cleanupDone = true; })();
     });
-    page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) });
     proc.emit('SIGTERM');
     await new Promise((r) => setTimeout(r, 60));
     expect(proc.exits).toEqual([]);          // the guard did not exit under the host's cleanup (Node had already dropped the once listener)
@@ -290,7 +296,7 @@ describe('session.end on every exit path (the tested core)', () => {
     fake.on('script.evaluate', async () => { await new Promise((r) => setTimeout(r, 120)); return { result: { type: 'success', result: { type: 'string', value: '"step finished"' }, realm: 'r' } }; });
     const proc = new FakeProc();
     proc.on('SIGTERM', () => undefined);
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) });
     const inFlight = page.evaluate('window.step()');
     await until(() => fake.count('script.evaluate') === 1);
     proc.emit('SIGTERM');
@@ -316,6 +322,20 @@ describe('session.end on every exit path (the tested core)', () => {
     expect(fake.active).toBe(false);
   });
 
+  it('the fallback does not fire after a clean close: nothing is logged and no second session.end goes out (N3)', async () => {
+    await server();
+    const proc = new FakeProc();
+    proc.on('SIGINT', () => undefined);
+    const logs: string[] = [];
+    const c = await client(proc, { hostSignalGraceMs: 80, log: (m: string) => logs.push(m) });
+    await c.newSession();
+    proc.emit('SIGINT');
+    await c.end(); // the host closed in time
+    await new Promise((r) => setTimeout(r, 250));
+    expect(fake.count('session.end')).toBe(1);
+    expect(logs.filter((m) => /was not closed within/.test(m))).toEqual([]); // end() is idempotent, so a stray timer is only visible in its log line
+  });
+
   it('two clients in one process and no host listener: both sessions are ended and the process exits once', async () => {
     await server();
     const proc = new FakeProc();
@@ -324,7 +344,7 @@ describe('session.end on every exit path (the tested core)', () => {
     // Firefox allows one session, so give the second client its own server.
     const first = fake;
     const second = await FakeBidi.start();
-    const b = await BidiClient.connect(second.url, { proc: asProc(proc) });
+    const b = await BidiClient.connect(second.url, { webSocket: WS, proc: asProc(proc) });
     opened.push(b);
     await b.newSession();
     proc.emit('SIGINT');
@@ -351,7 +371,7 @@ describe('session.end on every exit path (the tested core)', () => {
     await server();
     fake.on('browsingContext.getTree', () => ({ error: { error: 'unknown error', message: 'tree broke' } }));
     const proc = new FakeProc();
-    await expect(BidiGamePage.connect({ url: fake.url, proc: asProc(proc) })).rejects.toThrow(/tree broke/);
+    await expect(BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) })).rejects.toThrow(/tree broke/);
     await until(() => !fake.active, 3000, 'session freed');
     expect(fake.count('session.end')).toBe(1);
     for (const ev of GUARD_EVENTS) expect(proc.listenerCount(ev)).toBe(0);
@@ -362,7 +382,7 @@ describe('session.end on every exit path (the tested core)', () => {
     const a = await client(new FakeProc());
     await a.newSession();
     const proc = new FakeProc();
-    await expect(BidiGamePage.connect({ url: fake.url, proc: asProc(proc) })).rejects.toBeInstanceOf(BidiSessionBusyError);
+    await expect(BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(proc) })).rejects.toBeInstanceOf(BidiSessionBusyError);
     expect(fake.count('session.end')).toBe(0);
     expect(fake.active).toBe(true);
     for (const ev of GUARD_EVENTS) expect(proc.listenerCount(ev)).toBe(0);
@@ -474,7 +494,7 @@ describe('BidiGamePage.evaluate', () => {
   it('sends the wrapped expression with awaitPromise, no ownership, the page context, and parses the string result', async () => {
     await server();
     fake.on('script.evaluate', () => ({ result: { type: 'success', result: { type: 'string', value: '{"a":[1,2],"b":"x"}' }, realm: 'r' } }));
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     expect(await page.evaluate('window.thing')).toEqual({ a: [1, 2], b: 'x' });
     const sent = fake.received.find((m) => m.method === 'script.evaluate')!;
     expect(sent.params.expression).toBe('(async () => JSON.stringify(await (window.thing\n)))()');
@@ -485,7 +505,7 @@ describe('BidiGamePage.evaluate', () => {
   it('round trips real expressions: sync value, promise, nested data, null, undefined, a trailing line comment', async () => {
     await server();
     fake.on('script.evaluate', vmEvaluate());
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     expect(await page.evaluate('(() => ({ n: 1.5, s: "x", list: [1, { k: null }] }))()')).toEqual({ n: 1.5, s: 'x', list: [1, { k: null }] });
     expect(await page.evaluate('new Promise((r) => setTimeout(() => r(42), 20))')).toBe(42);
     expect(await page.evaluate('null')).toBeNull();
@@ -500,7 +520,7 @@ describe('BidiGamePage.evaluate', () => {
     const window: Record<string, unknown> = {};
     class FakeObserver { constructor(_cb: unknown) {} observe(): void {} }
     fake.on('script.evaluate', vmEvaluate({ window, PerformanceObserver: FakeObserver }));
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     expect(await page.evaluate('(() => 5)();')).toBe(5);
     expect(await page.evaluate('(() => 6)() ;  \n\n')).toBe(6);
     expect(await page.evaluate(LONG_FRAME_OBSERVERS_JS)).toBeUndefined();
@@ -511,7 +531,7 @@ describe('BidiGamePage.evaluate', () => {
   it('pins the JSON round trip: NaN and Infinity become null, -0 becomes 0, undefined properties vanish', async () => {
     await server();
     fake.on('script.evaluate', vmEvaluate());
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     expect(await page.evaluate('NaN')).toBeNull();
     expect(await page.evaluate('({ a: Infinity, b: undefined, c: -0, d: [NaN] })')).toEqual({ a: null, c: 0, d: [null] });
     await page.close();
@@ -520,7 +540,7 @@ describe('BidiGamePage.evaluate', () => {
   it('throws a BidiPageError carrying the page message when the expression throws or the promise rejects', async () => {
     await server();
     fake.on('script.evaluate', vmEvaluate());
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     const sync: any = await page.evaluate('(() => { throw new Error("perf-frame-recorder: FramePhaseTimer is disabled"); })()').catch((e) => e);
     expect(sync).toBeInstanceOf(BidiPageError);
     expect(sync.message).toContain('FramePhaseTimer is disabled');
@@ -536,7 +556,7 @@ describe('BidiGamePage.evaluate', () => {
   it('a malformed exception reply still yields a readable message', async () => {
     await server();
     fake.on('script.evaluate', () => ({ result: { type: 'exception', realm: 'r', exceptionDetails: { exception: { type: 'string', value: 'plain throw' } } } }));
-    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const page = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     await expect(page.evaluate('1')).rejects.toThrow(/plain throw/);
     await page.close();
   });
@@ -544,7 +564,7 @@ describe('BidiGamePage.evaluate', () => {
 
 describe('BidiGamePage commands', () => {
   async function page(extra: Record<string, unknown> = {}): Promise<BidiGamePage> {
-    return BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()), ...extra });
+    return BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()), ...extra });
   }
 
   it('uses the first existing context, or creates and owns a tab when asked (and closes only what it owns)', async () => {
@@ -702,11 +722,28 @@ describe('BidiGamePage commands', () => {
   });
 });
 
+describe('the default WebSocket (Node global)', () => {
+  it('connect rejects with a clear error when the runtime has no global WebSocket (Node 20)', async () => {
+    await server();
+    vi.stubGlobal('WebSocket', undefined);
+    try { await expect(BidiClient.connect(fake.url)).rejects.toThrow(/no global WebSocket/); } finally { vi.unstubAllGlobals(); }
+  });
+  // Runs only where the runtime has the global (the lab's Node 26, Node 22 here); CI's Node 20 skips it and covers the factory path above.
+  it.skipIf(typeof (globalThis as { WebSocket?: unknown }).WebSocket === 'undefined')('works against the fake server with the global WebSocket and no factory', async () => {
+    await server();
+    const proc = new FakeProc();
+    const page = await BidiGamePage.connect({ url: fake.url, proc: asProc(proc) });
+    expect(page.browserVersion).toBe('162.0');
+    await page.close();
+    expect(fake.active).toBe(false);
+  });
+});
+
 describe('PerfPage compatibility', () => {
   it('is assignable to PerfPage (compile-time) and usable through that type', async () => {
     await server();
     fake.on('script.evaluate', () => ({ result: { type: 'success', result: { type: 'string', value: '3' }, realm: 'r' } }));
-    const real = await BidiGamePage.connect({ url: fake.url, proc: asProc(new FakeProc()) });
+    const real = await BidiGamePage.connect({ url: fake.url, webSocket: WS, proc: asProc(new FakeProc()) });
     const asPerf: PerfPage = real; // tsc fails here if the shape drifts
     expect(await asPerf.evaluate('1 + 2')).toBe(3);
     await asPerf.waitForTimeout(1);
