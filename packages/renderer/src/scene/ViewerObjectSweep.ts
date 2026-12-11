@@ -193,6 +193,21 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
     return e;
   }
 
+  /** contact's scratch points (the sweep's ends, and a probe's): a clip never nests, so one set is enough. */
+  const sweepFrom = { x: 0, y: 0, z: 0 };
+  const sweepTo = { x: 0, y: 0, z: 0 };
+  const probeFrom = { x: 0, y: 0, z: 0 };
+  const probeTo = { x: 0, y: 0, z: 0 };
+  /** The viewer sphere `s` m along the boom from `p`, moved a millimetre further, meets something it moves into. */
+  function touchedAt(
+    coll: DungeonCollision, p: { x: number; y: number; z: number }, dx: number, dy: number, dz: number, s: number,
+  ): boolean {
+    const c = probeFrom, e = probeTo;
+    c.x = p.x + dx * s; c.y = p.y + dy * s; c.z = p.z + dz * s;
+    e.x = c.x + dx * PROBE_STEP; e.y = c.y + dy * PROBE_STEP; e.z = c.z + dz * PROBE_STEP;
+    return coll.sweepSphereScratch(c, e, r) !== null;
+  }
+
   /**
    * Metres along the boom (unit `d` from `p`, both in the collision's frame) to the sphere's first contact with `coll`,
    * within [0, limit], or `limit` when clear. `bound` is the radius around (cx, cy, cz) holding all the collision.
@@ -214,24 +229,24 @@ export function createViewerObjectSweep(physics: (setupId: number) => ObjectPhys
       s1 = Math.min(limit, -bq + root);
       if (s1 <= s0) return limit;
     }
-    const from = { x: p.x + dx * s0, y: p.y + dy * s0, z: p.z + dz * s0 };
-    const hit = coll.sweepSphere(from, { x: p.x + dx * s1, y: p.y + dy * s1, z: p.z + dz * s1 }, r);
+    const from = sweepFrom, to = sweepTo;
+    from.x = p.x + dx * s0; from.y = p.y + dy * s0; from.z = p.z + dz * s0;
+    to.x = p.x + dx * s1; to.y = p.y + dy * s1; to.z = p.z + dz * s1;
+    // The sweep's result is the collision's scratch, overwritten by the next sweep (touchedAt's): read `t` now.
+    const hit = coll.sweepSphereScratch(from, to, r);
     if (!hit) return limit;
-    const touchedAt = (s: number): boolean => {
-      const c = { x: p.x + dx * s, y: p.y + dy * s, z: p.z + dz * s };
-      return coll.sweepSphere(c, { x: c.x + dx * PROBE_STEP, y: c.y + dy * PROBE_STEP, z: c.z + dz * PROBE_STEP }, r) !== null;
-    };
+    const hitT = hit.t;
     // Already overlapping at the pivot: skip (getCameraDistance's cylinder rule), do not floor the boom.
-    if (s0 === 0 && hit.t === 0 && touchedAt(0)) return limit;
+    if (s0 === 0 && hitT === 0 && touchedAt(coll, p, dx, dy, dz, 0)) return limit;
     // sweepSphere tests at steps of at most the radius and reports the last free step; place the contact inside the next one
     // (retail's PerfectClip finds it exactly), so the camera does not creep in 0.3 m jumps as the player turns.
     const len = s1 - s0;
     const step = len / Math.max(1, Math.ceil(len / r));
-    let lo = s0 + hit.t * len;
+    let lo = s0 + hitT * len;
     let hi = Math.min(limit, lo + step);
     for (let i = 0; i < REFINE_ITERATIONS; i++) {
       const mid = (lo + hi) / 2;
-      if (touchedAt(mid)) hi = mid; else lo = mid;
+      if (touchedAt(coll, p, dx, dy, dz, mid)) hi = mid; else lo = mid;
     }
     return lo;
   }

@@ -28,6 +28,7 @@ import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/D
 import { surfaceViewerDistance, type SurfaceViewerWorld } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { CAMERA_MIN_BOOM } from '../packages/renderer/src/scene/RetailCamera.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { clipStats } from './_harness/clipStats.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -403,7 +404,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
   it('over a grid of outdoor pivots and 16 headings the sphere stage keeps every eye off the shells it can see', () => {
     // Pivots 1.5 m over the ground on a 1 m grid (110 x 110 m of town), every one in the open and at least 0.45 m clear of a shell.
     let ray = 0, fixed = 0, samples = 0;
-    const clipMs: number[] = [];
+    const booms: { pivot: THREE.Vector3; b: ReturnType<typeof boom> }[] = [];
     const eyeNear = 0.238; // the near-plane corners' farthest reach from the eye (0.14 - 0.25 m over FOV 10 - 160)
     const dir = new THREE.Vector3();
     for (let gx = 40; gx <= 150; gx += 1) for (let gy = 40; gy <= 150; gy += 1) {
@@ -418,9 +419,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
         const b = boom(Math.sin(a), Math.cos(a));
         const r = Math.min(dc.getCameraDistance(pivot, b.x, b.z, b.len, b.y, 0, CAMERA_MIN_BOOM),
           w.terrain.getCameraDistance(pivot.x, pivot.y, pivot.z, b.x, b.z, b.len, b.y));
-        const t0 = performance.now();
         const s = surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
-        clipMs.push(performance.now() - t0);
+        booms.push({ pivot, b });
         dir.set(b.x, b.y, b.z).normalize();
         const eyeRay = pivot.clone().addScaledVector(dir, r), eyeFix = pivot.clone().addScaledVector(dir, s);
         samples++;
@@ -428,8 +428,14 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('H
         if (wallDist(eyeFix) < eyeNear) fixed++;
       }
     }
-    const sorted = clipMs.slice().sort((a, b) => a - b);
-    const meanMs = clipMs.reduce((a, b) => a + b, 0) / clipMs.length, p99Ms = sorted[Math.floor(sorted.length * 0.99)];
+    // The same clips again, timed and checksummed (the checksum pins every distance: a refactor of the sweep must not move one).
+    const st = clipStats('holtburg-surface', booms.length, (i) => {
+      const { pivot, b } = booms[i];
+      return surfaceViewerDistance(w, 0xa9b40001, pivot, b.x, b.y, b.z, b.len);
+    });
+    const meanMs = st.meanMs, p99Ms = st.p99Ms;
+    // Golden: sha1 of every distance (9 dp) taken from the sweep before its allocations were trimmed (head 2de4f3e7).
+    expect(st.checksum).toBe('d87ed2ce6c98b53d213ffe2cc8728851100cafef');
     const stats = `samples ${samples}  eyes within ${eyeNear} of a shell triangle: ray ${ray}, swept ${fixed}; per clip mean ${meanMs.toFixed(3)} ms, p99 ${p99Ms.toFixed(3)} ms`;
     process.stderr.write(`[camera-wall-clip-surface] ${stats}\n`);
     expect(samples, stats).toBeGreaterThan(100_000);

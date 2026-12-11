@@ -139,7 +139,7 @@ describe('synthetic door: the boom meets a closed door, not an open leaf out of 
 
   it('a static door keeps one collision, and one that moves or turns every frame builds none', () => {
     const r = mk(OFF);
-    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphere');
+    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphereScratch');
     const adds = vi.spyOn(DungeonCollision.prototype, 'addGfxObjCollision');
     try {
       const s = createViewerObjectSweep(r.physics);
@@ -254,7 +254,7 @@ describe('cylinder and sphere objects block by their shapes', () => {
 
   it('a missile flying every frame constructs no collision: one shared scratch holds each shape for its sweep only', () => {
     const s = createViewerObjectSweep(physics);
-    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphere');
+    const spy = vi.spyOn(DungeonCollision.prototype, 'sweepSphereScratch');
     try {
       const results: number[] = [];
       for (let i = 0; i < 100; i++) {

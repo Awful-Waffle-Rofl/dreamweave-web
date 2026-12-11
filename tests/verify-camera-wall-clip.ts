@@ -26,6 +26,7 @@ import { makePlane, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision.js';
 import { dungeonViewerDistance } from '../packages/renderer/src/scene/ViewerBoom.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { clipStats } from './_harness/clipStats.js';
 
 type V3 = [number, number, number];
 const IDQ = { w: 1, x: 0, y: 0, z: 0 };
@@ -402,6 +403,12 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     const t0 = performance.now();
     const fixed = eyes((p, b) => dungeonViewerDistance(col, p, b.x, b.y, b.z, 2.9));
     const perCall = (performance.now() - t0) / (pivots.length * 16);
+    // The same clips timed and checksummed (a refactor of the sweep must not move one distance).
+    const booms: { pivot: THREE.Vector3; b: ReturnType<typeof boom> }[] = [];
+    for (const pivot of [...pivots, ...nearStatics]) for (let k = 0; k < 16; k++) { const yaw = (k / 16) * Math.PI * 2; booms.push({ pivot, b: boom(Math.sin(yaw), Math.cos(yaw)) }); }
+    const st = clipStats('hub-dungeon', booms.length, (i) => { const { pivot, b } = booms[i]; return dungeonViewerDistance(col, pivot, b.x, b.y, b.z, 2.9); });
+    // Golden: sha1 of every distance (9 dp) taken from the sweep before its allocations were trimmed (head 2de4f3e7).
+    expect(st.checksum).toBe('f74c888c215cedf1ced479358a1a88d15df2d39d');
     const outside = fixed.filter((e) => col.findCellContaining(e.x, e.z, e.y) === 0).length;
     const tooClose = fixed.filter((e) => wallDistance(e) < NEAR_CORNER).length;
     console.log(`[camera-wall-clip] fixed (${perCall.toFixed(3)} ms per clip): ${fixed.length} eyes, ${outside} outside every cell, ${tooClose} within ${NEAR_CORNER.toFixed(3)} m of a wall`);

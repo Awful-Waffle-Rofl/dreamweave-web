@@ -111,7 +111,8 @@ export class StaticRayGrid<T extends THREE.Object3D> {
   private stamp = new Uint32Array(0);
   private epoch = 0;
   private casts = 0;
-  private readonly picked: number[] = [];
+  /** The member indices a cast picks (a typed array: a numeric sort of a subarray allocates nothing, where Array.sort's merge buffers and comparator did). */
+  private picked = new Int32Array(0);
   /** Casts answered from the grid / by the linear fallback (tests, probes). */
   gridCasts = 0;
   linearCasts = 0;
@@ -122,6 +123,7 @@ export class StaticRayGrid<T extends THREE.Object3D> {
     this.always = [];
     this.casts = 0;
     if (this.stamp.length < objects.length) this.stamp = new Uint32Array(objects.length);
+    if (this.picked.length < objects.length) this.picked = new Int32Array(objects.length);
     const C = StaticRayGrid.CELL;
     for (let i = 0; i < objects.length; i++) {
       const o = objects[i];
@@ -168,16 +170,17 @@ export class StaticRayGrid<T extends THREE.Object3D> {
     if (++this.epoch === 0xffffffff) { this.stamp.fill(0); this.epoch = 1; }
     const e = this.epoch;
     const picked = this.picked;
-    picked.length = 0;
-    for (const i of this.always) { this.stamp[i] = e; picked.push(i); }
+    let n = 0;
+    const always = this.always;
+    for (let k = 0; k < always.length; k++) { const i = always[k]; this.stamp[i] = e; picked[n++] = i; }
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
       const list = this.cells.get(cellKey(x, z));
       if (!list) continue;
-      for (const i of list) if (this.stamp[i] !== e) { this.stamp[i] = e; picked.push(i); }
+      for (let k = 0; k < list.length; k++) { const i = list[k]; if (this.stamp[i] !== e) { this.stamp[i] = e; picked[n++] = i; } }
     }
-    picked.sort((a, b) => a - b);
+    picked.subarray(0, n).sort();
     out.length = 0;
-    for (const i of picked) if (rayMayHit(this.objects[i], raycaster)) out.push(this.objects[i]);
+    for (let k = 0; k < n; k++) { const o = this.objects[picked[k]]; if (rayMayHit(o, raycaster)) out.push(o); }
     return out;
   }
 }

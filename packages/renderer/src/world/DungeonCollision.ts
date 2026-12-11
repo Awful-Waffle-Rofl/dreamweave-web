@@ -5,7 +5,7 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { CELL_SPHERE_SLACK, pointInCell, pointInsideCellBsp, sphereIntersectsCell } from './cellContainment.js';
 import {
-  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, sphereIntersectsSolid, findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift, FLOOR_WALKABLE_Z,
+  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, findAnyPolyHit, sphereIntersectsSolid, findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift, FLOOR_WALKABLE_Z,
   landblockX, landblockY,
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
@@ -68,6 +68,39 @@ function globalToLocal(
 ) {
   const offset = { x: point.x - origin.x, y: point.y - origin.y, z: point.z - origin.z };
   return quatRotate(quatConjugate(quat), offset);
+}
+
+/**
+ * quatRotate(quatConjugate(q), v) for v = (vx, vy, vz), written into `out` (not v): the same arithmetic without the
+ * conjugate and result objects, for the per-frame camera sweep.
+ */
+function quatRotateConjInto(
+  q: { w: number; x: number; y: number; z: number }, vx: number, vy: number, vz: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const qw = q.w, qx = -q.x, qy = -q.y, qz = -q.z;
+  const tw = -qx * vx - qy * vy - qz * vz;
+  const tx = qw * vx + qy * vz - qz * vy;
+  const ty = qw * vy + qz * vx - qx * vz;
+  const tz = qw * vz + qx * vy - qy * vx;
+  out.x = tx * qw - tw * qx - ty * qz + tz * qy;
+  out.y = ty * qw - tw * qy - tz * qx + tx * qz;
+  out.z = tz * qw - tw * qz - tx * qy + ty * qx;
+}
+
+/** quatRotate(q, v) written into `out` (not v), no allocation. */
+function quatRotateInto(
+  q: { w: number; x: number; y: number; z: number }, vx: number, vy: number, vz: number,
+  out: { x: number; y: number; z: number },
+): void {
+  const qw = q.w, qx = q.x, qy = q.y, qz = q.z;
+  const tw = -qx * vx - qy * vy - qz * vz;
+  const tx = qw * vx + qy * vz - qz * vy;
+  const ty = qw * vy + qz * vx - qx * vz;
+  const tz = qw * vz + qx * vy - qy * vx;
+  out.x = tx * qw - tw * qx - ty * qz + tz * qy;
+  out.y = ty * qw - tw * qy - tz * qx + tx * qz;
+  out.z = tz * qw - tw * qz - tx * qy + ty * qx;
 }
 
 /** ACE AFrame.LocalToGlobalVec: rotate vector by quaternion */
@@ -913,7 +946,7 @@ export class DungeonCollision {
    * env cell the first centre in one stands in (componentOf), found from the
    * body's cell (setBodyCell) through its portals.
    */
-  private scopeFor(centres: readonly { x: number; y: number; z: number }[], radius: number, homeCell = 0): BodyScope {
+  private scopeFor(centres: readonly { x: number; y: number; z: number }[], radius: number, homeCell = 0, out?: BodyScope): BodyScope {
     const r = radius + PHYSICS_EPSILON;
     let home = -1;
     let inCell = false;
@@ -926,14 +959,19 @@ export class DungeonCollision {
       const cell = this.envCells.get(id)!;
       if (!cell.outsidePlanes) return EVERYTHING;
       for (const cc of centres) {
-        const p = globalToLocal(cell.origin, cell.quat, { x: cc.x - cell.blockOffsetX, y: cc.y - cell.blockOffsetY, z: cc.z });
+        const p = this.scopeLocal;
+        quatRotateConjInto(cell.quat, (cc.x - cell.blockOffsetX) - cell.origin.x, (cc.y - cell.blockOffsetY) - cell.origin.y, cc.z - cell.origin.z, p);
         for (const pl of cell.outsidePlanes) {
           const dist = pl.nx * p.x + pl.ny * p.y + pl.nz * p.z + pl.d;
           if (dist > -r && dist < r) return EVERYTHING;
         }
       }
     }
-    if (inCell) return { land: false, home };
+    if (inCell) {
+      if (!out) return { land: false, home };
+      out.land = false; out.home = home;
+      return out;
+    }
     return homeCell ? this.strayScope(centres, r, homeCell) : EVERYTHING;
   }
 
@@ -1009,6 +1047,8 @@ export class DungeonCollision {
     const centres = this.bodySphereHeights.map((h) => ({ x: gx, y: gy, z: feetY + h }));
     return this.scopeFor(centres, this.bodySphereRadius, prevCell).land ? 0 : prevCell >>> 0;
   }
+  /** scopeFor's cell-local point (scratch: a scope test never nests). */
+  private readonly scopeLocal = { x: 0, y: 0, z: 0 };
   /** scopeFor's preferred cell when no body cell is set: the last one it found a body in. */
   private lastShellCell = 0;
 
@@ -1091,8 +1131,13 @@ export class DungeonCollision {
    * the missile's sphere.
    */
   viewerReachesLand(x: number, y: number, z: number, radius: number): boolean {
-    return this.scopeFor([{ x, y, z }], radius).land;
+    const c = this.oneCentre[0];
+    c.x = x; c.y = y; c.z = z;
+    return this.scopeFor(this.oneCentre, radius, 0, this.reachScope).land;
   }
+  /** One reusable centre for the per-frame scope probes (scopeFor reads it synchronously and keeps nothing). */
+  private readonly oneCentre = [{ x: 0, y: 0, z: 0 }];
+  private readonly reachScope: BodyScope = { land: false, home: -1 };
 
   /**
    * BUG.camera-door-threshold - viewerReachesLand for a sphere at AC landblock-global (x, y, z) whose cell is env
@@ -1117,7 +1162,8 @@ export class DungeonCollision {
     for (let i = 0; i < array.length; i++) {
       const cell = this.envCells.get(array[i])!;
       if (!cell.outsidePlanes) return true;
-      const p = globalToLocal(cell.origin, cell.quat, { x: x - cell.blockOffsetX, y: y - cell.blockOffsetY, z });
+      const p = this.scopeLocal;
+      quatRotateConjInto(cell.quat, (x - cell.blockOffsetX) - cell.origin.x, (y - cell.blockOffsetY) - cell.origin.y, z - cell.origin.z, p);
       for (const pl of cell.outsidePlanes) {
         if (!pl.verts) {
           const dist = pl.nx * p.x + pl.ny * p.y + pl.nz * p.z + pl.d;
@@ -1129,13 +1175,15 @@ export class DungeonCollision {
         if (array.includes(n)) continue;
         const next = this.envCells.get(n);
         if (!next?.cellBspRoot) continue;
-        if (sphereIntersectsCell(next.cellBspRoot, next.origin, next.quat,
-          { x: x - next.blockOffsetX, y: y - next.blockOffsetY, z }, r)) array.push(n);
+        const q = this.reachPoint;
+        q.x = x - next.blockOffsetX; q.y = y - next.blockOffsetY; q.z = z;
+        if (sphereIntersectsCell(next.cellBspRoot, next.origin, next.quat, q, r)) array.push(n);
       }
     }
     return false;
   }
   private readonly landArray: number[] = [];
+  private readonly reachPoint = { x: 0, y: 0, z: 0 };
 
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
   private registerCell(key: CollisionKey, data: Omit<CellCollision, 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
@@ -1482,20 +1530,30 @@ export class DungeonCollision {
     // PERF.ray-grid — and only the meshes under the ray's segment are looked at (StaticRayGrid: the same
     // survivors in the same order).
     const meshes = this.rayGrid.candidates(this.raycaster, this.rayCandidateScratch);
-    const restore: Array<[THREE.Material, THREE.Side]> = [];
+    const flipped = this.rayFlipped, was = this.rayWas;
+    flipped.length = 0; was.length = 0;
     for (const mesh of meshes) {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        if (m.side !== THREE.DoubleSide) { restore.push([m, m.side]); m.side = THREE.DoubleSide; }
-      }
+      const mat = mesh.material;
+      if (Array.isArray(mat)) {
+        for (const m of mat) if (m.side !== THREE.DoubleSide) { flipped.push(m); was.push(m.side); m.side = THREE.DoubleSide; }
+      } else if (mat.side !== THREE.DoubleSide) { flipped.push(mat); was.push(mat.side); mat.side = THREE.DoubleSide; }
     }
     try {
-      return this.raycaster.intersectObjects(meshes, false);
+      // The hits go into one reused array (valid until the next cast; callers read it at once). three allocates each
+      // Intersection it finds (point, face): that stays.
+      const hits = this.rayHits;
+      hits.length = 0;
+      return this.raycaster.intersectObjects(meshes, false, hits);
     } finally {
-      for (const [m, side] of restore) m.side = side;
+      for (let i = 0; i < flipped.length; i++) flipped[i].side = was[i];
+      flipped.length = 0; was.length = 0;
       meshes.length = 0;
     }
   }
+  private readonly rayHits: THREE.Intersection[] = [];
+  /** intersectRenderMeshes' materials made double-sided for the cast, and the sides to put back. */
+  private readonly rayFlipped: THREE.Material[] = [];
+  private readonly rayWas: THREE.Side[] = [];
   private readonly rayCandidateScratch: THREE.Mesh[] = [];
 
   setPhysicsMeshes(_objects: THREE.Object3D[]): void {
@@ -1752,6 +1810,21 @@ export class DungeonCollision {
     radius: number,
     directional = false,
   ): { t: number; normal: { x: number; y: number; z: number } } | null {
+    const hit = this.sweepSphereScoped(from, to, radius, directional, NaN, 0);
+    if (!hit) return null;
+    return { t: hit.t, normal: { x: hit.normal.x, y: hit.normal.y, z: hit.normal.z } };
+  }
+
+  /**
+   * sweepSphere without the copy: the result is this instance's scratch, valid until the next sweep on it (a caller that
+   * needs it longer copies `t` and the normal out). For the per-frame camera clips (ViewerObjectSweep), which allocate nothing.
+   */
+  sweepSphereScratch(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    radius: number,
+    directional = false,
+  ): { t: number; normal: { x: number; y: number; z: number } } | null {
     return this.sweepSphereScoped(from, to, radius, directional, NaN, 0);
   }
 
@@ -1759,6 +1832,9 @@ export class DungeonCollision {
    * sweepSphere; with `landFrom` (not NaN) the sweep is the viewer's over the land cells (viewerSphereContact's
    * `surface`): `s0` is the boom distance of `from`, a step at boom distance s >= landFrom has reached the land cells
    * (this.vLandReached), and this.vScope is the pivot's group of env cells.
+   *
+   * The result is this instance's scratch (`sweepHit`): valid until the next sweep, so a caller that keeps it copies it
+   * (the public sweepSphere does). Nothing here allocates: the per-frame camera sweep runs it about 17 times a frame.
    */
   private sweepSphereScoped(
     from: { x: number; y: number; z: number },
@@ -1773,77 +1849,143 @@ export class DungeonCollision {
     if (!(len > 0) || !(radius > 0)) return null;
     const n = Math.max(1, Math.ceil(len / radius));
     // Step movement in AC axes (Three (x, y, z) → AC (x, z, y)).
-    const acStep = { x: dx / n, y: dz / n, z: dy / n };
+    const acStep = this.sweepStep;
+    acStep.x = dx / n; acStep.y = dz / n; acStep.z = dy / n;
     for (let i = 1; i <= n; i++) {
       const px = from.x + dx * (i / n), py = from.y + dy * (i / n), pz = from.z + dz * (i / n);
       if (landFrom === landFrom) this.vLandReached = s0 + len * (i / n) >= landFrom - 1e-9;
-      const normal = this.sphereContactAt(px, py, pz, radius, acStep, directional);
-      if (normal) return { t: (i - 1) / n, normal };
+      if (this.sphereContactAt(px, py, pz, radius, acStep, directional)) {
+        this.sweepHit.t = (i - 1) / n;
+        return this.sweepHit;
+      }
     }
     return null;
+  }
+  /** sweepSphereScoped's per-step movement (AC axes), scratch. A sweep never nests, so one per instance. */
+  private readonly sweepStep = { x: 0, y: 0, z: 0 };
+  /** The contact normal sphereContactAt leaves (THREE world), scratch. */
+  private readonly contactNormal = { x: 0, y: 0, z: 0 };
+  /** sweepSphereScoped's result, scratch (see there). */
+  private readonly sweepHit = { t: 0, normal: this.contactNormal };
+
+  /** sphereContactAt's scratch: the cell-local centre and movement, the sphere handed to the BSP test, the lazily built body scope. */
+  private readonly scLocal = { x: 0, y: 0, z: 0 };
+  private readonly scMove = { x: 0, y: 0, z: 0 };
+  private readonly scSphere = { center: this.scLocal, radius: 0 };
+  private scMemo: BodyScope | undefined;
+  private scX = 0; private scY = 0; private scZ = 0; private scR = 0;
+  /** The grid queries' result arrays (cleared and filled per query). Only sphereContactAt uses these, and it never nests. */
+  private readonly scCells: CellCollision[] = [];
+  private readonly scCyls: CylinderObstacle[] = [];
+  private readonly scSphs: SphereObstacle[] = [];
+
+  /**
+   * sphereContactAt's scope test: the viewer's (viewerSphereContact `surface`) once the sphere has reached the land cells
+   * everything counts, before that only the env cells of the pivot's group do (getCameraDistance's landFrom / apart rule);
+   * else the sphere's own scope (a missile's), built on first need.
+   */
+  private sphereSourceInScope(src: ScopedSource): boolean {
+    // An unscoped source is a building's CylSphere / Sphere (key bl:): a land object, so for the viewer it counts from landFrom.
+    if (!scoped(src)) return this.vScope ? this.vLandReached : true;
+    const vs = this.vScope;
+    if (vs) return this.vLandReached || (!src.landCell && this.inScope(src, vs));
+    if (!this.scMemo) {
+      const c = this.oneCentre[0];
+      c.x = this.scX; c.y = this.scZ; c.z = this.scY;
+      this.scMemo = this.scopeFor(this.oneCentre, this.scR);
+    }
+    return this.inScope(src, this.scMemo);
+  }
+
+  /** sphereContactAt's test of one BSP source (a cell, building shell or static part); a hit leaves this.contactNormal. */
+  private cellContactAt(
+    cell: CellCollision, x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number },
+  ): boolean {
+    const local = this.scLocal, move = this.scMove, sphere = this.scSphere;
+    // BUG.bunker-sealed-at-ground — a missile in an env cell meets the shells only near its outside portals.
+    if (!this.sphereSourceInScope(cell)) return false;
+    const inv = 1 / cell.scale;
+    quatRotateConjInto(cell.quat, (x - cell.blockOffsetX) - cell.origin.x, (z - cell.blockOffsetY) - cell.origin.y, y - cell.origin.z, local);
+    quatRotateConjInto(cell.quat, acStep.x, acStep.y, acStep.z, move);
+    if (inv !== 1) {
+      local.x = local.x * inv; local.y = local.y * inv; local.z = local.z * inv;
+      move.x = move.x * inv; move.y = move.y * inv; move.z = move.z * inv;
+    }
+    sphere.radius = radius * inv;
+    const poly = findAnyPolyHit(cell.bsp, sphere, move);
+    if (!poly) return false;
+    const pn = poly.plane.normal;
+    // localToGlobalVec into THREE axes: (g.x, g.z, g.y).
+    quatRotateInto(cell.quat, pn.x, pn.y, pn.z, this.scGlobal);
+    this.contactNormal.x = this.scGlobal.x; this.contactNormal.y = this.scGlobal.z; this.contactNormal.z = this.scGlobal.y;
+    return true;
   }
 
   /**
-   * The contact normal (THREE world) of a sphere at (x, y, z) moving by `acStep`, or null. `directional`: a CylSphere or Sphere
-   * the move leads AWAY from is no contact (BSP faces are always met only when the move opposes them), so a sphere that starts
-   * overlapping one it is leaving - the viewer at a pivot beside a pole - is not stopped by it.
+   * Whether a sphere at (x, y, z) moving by `acStep` touches something, its contact normal (THREE world) left in
+   * this.contactNormal. `directional`: a CylSphere or Sphere the move leads AWAY from is no contact (BSP faces are always
+   * met only when the move opposes them), so a sphere that starts overlapping one it is leaving - the viewer at a pivot
+   * beside a pole - is not stopped by it.
+   *
+   * No allocation (the camera sweep runs it every frame): scratch vectors, the grid queries' `into` arrays, findAnyPolyHit.
    */
   private sphereContactAt(
     x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional = false,
-  ): { x: number; y: number; z: number } | null {
-    let scope: BodyScope | undefined;
-    // The viewer's scope (viewerSphereContact `surface`): once the sphere has reached the land cells everything counts, before
-    // that only the env cells of the pivot's group do (getCameraDistance's landFrom / apart rule).
-    const inScope = (src: ScopedSource): boolean => {
-      // An unscoped source is a building's CylSphere / Sphere (key bl:): a land object, so for the viewer it counts from landFrom.
-      if (!scoped(src)) return this.vScope ? this.vLandReached : true;
-      const vs = this.vScope;
-      if (vs) return this.vLandReached || (!src.landCell && this.inScope(src, vs));
-      return this.inScope(src, scope ??= this.scopeFor([{ x, y: z, z: y }], radius));
-    };
-    for (const cell of this.cellsNear(x, z, radius)) {
-      // BUG.bunker-sealed-at-ground — a missile in an env cell meets the shells only near its outside portals.
-      if (!inScope(cell)) continue;
-      const inv = 1 / cell.scale;
-      const local = scaleVec(globalToLocal(cell.origin, cell.quat,
-        { x: x - cell.blockOffsetX, y: z - cell.blockOffsetY, z: y }), inv);
-      const move = scaleVec(quatRotate(quatConjugate(cell.quat), acStep), inv);
-      const hit = sphereIntersectsAnyPoly(cell.bsp, { center: local, radius: radius * inv }, move);
-      if (hit) {
-        const g = localToGlobalVec(cell.quat, hit.polygon.plane.normal);
-        return { x: g.x, y: g.z, z: g.y };
-      }
+  ): boolean {
+    this.scMemo = undefined;
+    this.scX = x; this.scY = y; this.scZ = z; this.scR = radius;
+    if (this.spatialIndex) {
+      const cells = this.cellGrid.queryDisc(x, z, radius, this.scCells);
+      for (let i = 0; i < cells.length; i++) if (this.cellContactAt(cells[i], x, y, z, radius, acStep)) return true;
+    } else {
+      for (const cell of this.cells.values()) if (this.cellContactAt(cell, x, y, z, radius, acStep)) return true;
     }
-    const cyls = this.spatialIndex
-      ? this.cylinderGrid.queryDisc(x, z, radius + this.maxObstacleRadius)
-      : this.cylinders.values();
-    for (const c of cyls) {
-      if (!inScope(c)) continue;
-      if (y < c.bottomY - radius || y > c.topY + radius) continue;
-      const ox = x - c.x, oz = z - c.z;
-      const r = c.radius + radius - PHYSICS_EPSILON;
-      const d2 = ox * ox + oz * oz;
-      if (d2 >= r * r) continue;
-      // AC step (x, y, z) = THREE (x, z, y): the horizontal move is (acStep.x, acStep.y). A purely vertical move keeps the old rule.
-      if (directional && (acStep.x * acStep.x + acStep.y * acStep.y) > 1e-18 && ox * acStep.x + oz * acStep.y >= 0) continue;
-      const d = Math.sqrt(d2) || 1;
-      return { x: ox / d, y: 0, z: oz / d };
+    if (this.spatialIndex) {
+      const cyls = this.cylinderGrid.queryDisc(x, z, radius + this.maxObstacleRadius, this.scCyls);
+      for (let i = 0; i < cyls.length; i++) if (this.cylinderContactAt(cyls[i], x, y, z, radius, acStep, directional)) return true;
+      const sphs = this.sphereGrid.queryDisc(x, z, radius + this.maxObstacleRadius, this.scSphs);
+      for (let i = 0; i < sphs.length; i++) if (this.sphereObstacleContactAt(sphs[i], x, y, z, radius, acStep, directional)) return true;
+      return false;
     }
-    const sphs = this.spatialIndex
-      ? this.sphereGrid.queryDisc(x, z, radius + this.maxObstacleRadius)
-      : this.spheres.values();
-    for (const s of sphs) {
-      if (!inScope(s)) continue;
-      const ox = x - s.x, oy = y - s.y, oz = z - s.z;
-      const r = s.radius + radius - PHYSICS_EPSILON;
-      const d2 = ox * ox + oy * oy + oz * oz;
-      if (d2 >= r * r) continue;
-      if (directional && ox * acStep.x + oy * acStep.z + oz * acStep.y >= 0) continue;
-      const d = Math.sqrt(d2) || 1;
-      return { x: ox / d, y: oy / d, z: oz / d };
-    }
-    return null;
+    for (const c of this.cylinders.values()) if (this.cylinderContactAt(c, x, y, z, radius, acStep, directional)) return true;
+    for (const s of this.spheres.values()) if (this.sphereObstacleContactAt(s, x, y, z, radius, acStep, directional)) return true;
+    return false;
   }
+
+  /** sphereContactAt's test of one CylSphere obstacle; a hit leaves this.contactNormal. */
+  private cylinderContactAt(
+    c: CylinderObstacle, x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional: boolean,
+  ): boolean {
+    if (!this.sphereSourceInScope(c)) return false;
+    if (y < c.bottomY - radius || y > c.topY + radius) return false;
+    const ox = x - c.x, oz = z - c.z;
+    const r = c.radius + radius - PHYSICS_EPSILON;
+    const d2 = ox * ox + oz * oz;
+    if (d2 >= r * r) return false;
+    // AC step (x, y, z) = THREE (x, z, y): the horizontal move is (acStep.x, acStep.y). A purely vertical move keeps the old rule.
+    if (directional && (acStep.x * acStep.x + acStep.y * acStep.y) > 1e-18 && ox * acStep.x + oz * acStep.y >= 0) return false;
+    const d = Math.sqrt(d2) || 1;
+    const normal = this.contactNormal;
+    normal.x = ox / d; normal.y = 0; normal.z = oz / d;
+    return true;
+  }
+
+  /** sphereContactAt's test of one Sphere obstacle; a hit leaves this.contactNormal. */
+  private sphereObstacleContactAt(
+    s: SphereObstacle, x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional: boolean,
+  ): boolean {
+    if (!this.sphereSourceInScope(s)) return false;
+    const ox = x - s.x, oy = y - s.y, oz = z - s.z;
+    const r = s.radius + radius - PHYSICS_EPSILON;
+    const d2 = ox * ox + oy * oy + oz * oz;
+    if (d2 >= r * r) return false;
+    if (directional && ox * acStep.x + oy * acStep.z + oz * acStep.y >= 0) return false;
+    const d = Math.sqrt(d2) || 1;
+    const normal = this.contactNormal;
+    normal.x = ox / d; normal.y = oy / d; normal.z = oz / d;
+    return true;
+  }
+  private readonly scGlobal = { x: 0, y: 0, z: 0 };
 
   /**
    * RECON.transition-stepup-stepdown-port.c — CTransition::step_up
@@ -2879,13 +3021,12 @@ export class DungeonCollision {
     let bestDist = reach;
     // An env cell no portal joins to the pivot's is met like the land cells (inScope): past landFrom, or not at all
     // from a cell with no way out (a dungeon).
-    let scope: BodyScope | undefined;
-    const apart = (envCellId: number): boolean =>
-      !this.inScope({ landCell: false, envCellId }, scope ??= this.scopeFor([{ x: playerPos.x, y: playerPos.z, z: playerPos.y }], DungeonCollision.VIEWER_SPHERE_RADIUS));
+    this.apartScope = undefined;
+    this.apartPivot.x = playerPos.x; this.apartPivot.y = playerPos.y; this.apartPivot.z = playerPos.z;
 
     // Mesh raycaster (BSP cells + buildings + indoor geometry).
     if (this.renderMeshes.length > 0) {
-      const dir = new THREE.Vector3(behindX / len, behindY / len, behindZ / len);
+      const dir = this.rayDir.set(behindX / len, behindY / len, behindZ / len);
       this.raycaster.set(playerPos, dir);
       this.raycaster.far = reach;
       const hits = this.intersectRenderMeshes();
@@ -2894,7 +3035,7 @@ export class DungeonCollision {
         if (landFrom > 0 && this.landCellMeshes.has(hit.object)
           && !landContactCounts(hit.distance, landFrom)) continue;
         const cellId = this.meshCells.get(hit.object);
-        if (cellId !== undefined && apart(cellId) && (landFrom === 0 || !landContactCounts(hit.distance, landFrom))) continue;
+        if (cellId !== undefined && this.apart(cellId) && (landFrom === 0 || !landContactCounts(hit.distance, landFrom))) continue;
         bestDist = hit.distance;
         break;
       }
@@ -2923,7 +3064,7 @@ export class DungeonCollision {
       const ex = px + dirX * reach;
       const ez = pz + dirZ * reach;
       const cyls = this.spatialIndex
-        ? this.cylinderGrid.queryBox(Math.min(px, ex) - pad, Math.max(px, ex) + pad, Math.min(pz, ez) - pad, Math.max(pz, ez) + pad)
+        ? this.cylinderGrid.queryBox(Math.min(px, ex) - pad, Math.max(px, ex) + pad, Math.min(pz, ez) - pad, Math.max(pz, ez) + pad, this.camCyls)
         : this.cylinders.values();
       for (const cyl of cyls) {
         // Skip cylinders entirely above or below the camera's vertical range
@@ -2947,7 +3088,7 @@ export class DungeonCollision {
         // We want the smallest positive s (entry point into the cylinder).
         const t1 = s1 * toBoom;
         if (landFrom > 0 && !cyl.inCell && !landContactCounts(t1, landFrom)) continue;
-        if (cyl.envCellId !== 0 && apart(cyl.envCellId) && (landFrom === 0 || !landContactCounts(t1, landFrom))) continue;
+        if (cyl.envCellId !== 0 && this.apart(cyl.envCellId) && (landFrom === 0 || !landContactCounts(t1, landFrom))) continue;
         if (s1 > 0 && t1 < bestDist) bestDist = t1;
       }
     }
@@ -2955,6 +3096,23 @@ export class DungeonCollision {
     if (bestDist >= reach) return maxDist;
     return Math.min(maxDist, Math.max(bestDist - DungeonCollision.VIEWER_SPHERE_RADIUS, minBoom));
   }
+
+  /** getCameraDistance's scratch: the boom direction, its cylinder candidates, and the lazily built scope of the pivot (see apart). */
+  private readonly rayDir = new THREE.Vector3();
+  private readonly camCyls: CylinderObstacle[] = [];
+  private apartScope: BodyScope | undefined;
+  private readonly apartPivot = { x: 0, y: 0, z: 0 };
+  /** An env cell no portal joins to the pivot's is met like the land cells (inScope): see getCameraDistance. */
+  private apart(envCellId: number): boolean {
+    if (!this.apartScope) {
+      const c = this.oneCentre[0];
+      c.x = this.apartPivot.x; c.y = this.apartPivot.z; c.z = this.apartPivot.y;
+      this.apartScope = this.scopeFor(this.oneCentre, DungeonCollision.VIEWER_SPHERE_RADIUS);
+    }
+    this.apartSrc.envCellId = envCellId;
+    return !this.inScope(this.apartSrc, this.apartScope);
+  }
+  private readonly apartSrc = { landCell: false, envCellId: 0 };
 
   /**
    * BUG.camera-wall-clip - where the 0.3 m viewer sphere, moved from `pivot` along the unit boom (dx, dy, dz) (THREE
@@ -2992,7 +3150,13 @@ export class DungeonCollision {
     const from = this.viewerFrom, to = this.viewerTo;
     try {
       this.vLandFrom = surface ? surface.landFrom : NaN;
-      this.vScope = surface ? this.scopeFor([{ x: pivot.x, y: pivot.z, z: pivot.y }], r) : null;
+      if (surface) {
+        const c = this.oneCentre[0];
+        c.x = pivot.x; c.y = pivot.z; c.z = pivot.y;
+        this.vScope = this.scopeFor(this.oneCentre, r, 0, this.vScopeBuf);
+      } else {
+        this.vScope = null;
+      }
       this.vLandReached = surface ? 0 >= surface.landFrom : false;
       from.x = pivot.x; from.y = pivot.y; from.z = pivot.z;
       to.x = pivot.x + dx * limit; to.y = pivot.y + dy * limit; to.z = pivot.z + dz * limit;
@@ -3025,6 +3189,8 @@ export class DungeonCollision {
   private vLandFrom = NaN;
   /** The pivot's own scope (its env cells' group); null outside a surface sweep. */
   private vScope: BodyScope | null = null;
+  /** vScope's storage (scopeFor writes the pivot's scope here instead of allocating one). */
+  private readonly vScopeBuf: BodyScope = { land: false, home: -1 };
   /** Whether the step being tested has reached the land cells (sweepSphereScoped sets it per step). */
   private vLandReached = false;
   private readonly viewerFrom = { x: 0, y: 0, z: 0 };

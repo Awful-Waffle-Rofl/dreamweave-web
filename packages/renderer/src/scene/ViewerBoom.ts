@@ -26,6 +26,18 @@ export interface SurfaceViewerWorld {
   seenOutside(cellId: number): boolean;
 }
 
+/** surfaceViewerDistance's land probe state: the boom's start and unit direction, read by `reachesLandAt` (a frame never nests). */
+const reach: { collision: Pick<DungeonCollision, 'viewerReachesLand'> | null; px: number; py: number; pz: number; ux: number; uy: number; uz: number; r: number } =
+  { collision: null, px: 0, py: 0, pz: 0, ux: 0, uy: 0, uz: 0, r: 0 };
+function reachesLandAt(t: number): boolean {
+  return reach.collision!.viewerReachesLand(reach.px + reach.ux * t, reach.pz + reach.uz * t, reach.py + reach.uy * t, reach.r);
+}
+function setTerrainViewer(landFrom: number) { terrainViewer.landFrom = landFrom; terrainViewer.beganIndoors = true; return terrainViewer; }
+function setSphereSurface(landFrom: number) { sphereSurface.landFrom = landFrom; return sphereSurface; }
+/** The options objects the terrain and sphere stages take, reused (they read them at once and keep nothing). */
+const terrainViewer = { landFrom: 0, beganIndoors: false };
+const sphereSurface = { landFrom: 0 };
+
 /**
  * The clipped boom length from `pivot` (THREE world) along (behindX, behindY
  * up, behindZ) for a sought length `maxDist`, with the player in
@@ -45,22 +57,25 @@ export function surfaceViewerDistance(
     if (beganIndoors && len > 0.001) {
       const ux = behindX / len, uy = behindY / len, uz = behindZ / len;
       const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
-      landFrom = viewerLandFrom(maxDist, r,
-        (t) => world.collision.viewerReachesLand(pivot.x + ux * t, pivot.z + uz * t, pivot.y + uy * t, r));
+      // One probe function for every frame (its inputs are in `reach`), so the per-frame call allocates no closure.
+      reach.collision = world.collision; reach.px = pivot.x; reach.py = pivot.y; reach.pz = pivot.z;
+      reach.ux = ux; reach.uy = uy; reach.uz = uz; reach.r = r;
+      landFrom = viewerLandFrom(maxDist, r, reachesLandAt);
+      reach.collision = null;
     }
   }
   // The mesh ray (render meshes and cylinders) and the terrain, as before.
   const ray = Math.min(
     world.collision.getCameraDistance(pivot, behindX, behindZ, maxDist, behindY, landFrom, CAMERA_MIN_BOOM),
     world.terrain.getCameraDistance(pivot.x, pivot.y, pivot.z, behindX, behindZ, maxDist, behindY,
-      beganIndoors ? { landFrom, beganIndoors } : undefined),
+      beganIndoors ? setTerrainViewer(landFrom) : undefined),
   );
   // Then the 0.3 m viewer sphere over the physics collision: building shells, env cells and their statics, land
   // objects and scenery (BUG.camera-wall-clip-surface). `landFrom` carries the cell rule into the sweep: from an env
   // cell the land cells (shells, land objects, scenery) count only from the step that reaches them.
   const len = Math.sqrt(behindX * behindX + behindY * behindY + behindZ * behindZ);
   if (!(len > 0.001) || !(ray > 0)) return ray;
-  const sphere = world.collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray, { landFrom });
+  const sphere = world.collision.viewerSphereContact(pivot, behindX / len, behindY / len, behindZ / len, ray, setSphereSurface(landFrom));
   return sphere < ray ? Math.min(ray, Math.max(sphere, CAMERA_MIN_BOOM)) : ray;
 }
 
