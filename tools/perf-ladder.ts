@@ -268,8 +268,6 @@ async function runRealLaunch(ctx: RealCtx, p: PlannedLaunch, arm: ArmDef, pre: P
       cdp: async (method, params) => (await cdp.send(method as never, params as never)) as unknown as Record<string, unknown>,
       press: (key) => page.keyboard.press(key),
       wait: (ms) => page.waitForTimeout(ms),
-      // The launch's own viewport is Playwright's (openSession set it): a rung's override is cleared on the ladder's session and this puts the launch's back.
-      ...(observed.mode === 'headless' ? { restoreViewport: (width: number, height: number) => page.setViewportSize({ width, height }) } : {}),
     };
     const st = await readState(perfPage);
     const hiddenWhy = worldRefusal({ mode: observed.mode, visibility: st.visibility, software: false, gpu: rendererAtLogin.gpu });

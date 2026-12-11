@@ -211,8 +211,8 @@ interface FakeBrowserOptions {
   /** Only the first N viewport overrides take effect; later ones are ignored (a revert that does not take). */
   ignoreSetsAfter?: number;
   stuckPanels?: boolean;
-  /** Offer `restoreViewport` (Playwright's setViewportSize on the page), restoring the launch's own size and DPR 1. */
-  withRestore?: boolean;
+  /** A headless clear of the metrics override lands on the browser's default window (1256x708, DPR 1), as measured live. */
+  clearResetsToDefaultWindow?: boolean;
 }
 
 /** `over` is read at each call, so a test can flip a fault on between an apply and a revert. */
@@ -229,7 +229,7 @@ function fakeBrowser(w: ReturnType<typeof fakeWindow>, mode: 'headless' | 'heade
         sets++;
         if (!over.ignoreResize && (over.ignoreSetsAfter === undefined || sets <= over.ignoreSetsAfter)) { w.st.inner = [params.width as number, params.height as number]; w.st.dpr = params.deviceScaleFactor as number; w.changed(); }
       }
-      if (method === 'Emulation.clearDeviceMetricsOverride') { /* the window keeps its own size */ }
+      if (method === 'Emulation.clearDeviceMetricsOverride') { if (mode === 'headless' && over.clearResetsToDefaultWindow) { w.st.inner = [1256, 708]; w.st.dpr = 1; w.changed(); } /* a headed window keeps its own size */ }
       if (method === 'Browser.getWindowForTarget') return { windowId: 7, bounds: { left: 10, top: 10, width: w.st.outer[0], height: w.st.outer[1], windowState: 'normal' } };
       if (method === 'Browser.setWindowBounds') {
         const b = params.bounds as { width?: number; height?: number };
@@ -244,7 +244,6 @@ function fakeBrowser(w: ReturnType<typeof fakeWindow>, mode: 'headless' | 'heade
       w.st.panels = open.size > 0; w.st.panelIds = [...open].map((x) => `P_${x}`).sort();
     },
     wait: async () => undefined,
-    ...(over.withRestore ? { restoreViewport: async (width: number, height: number) => { calls.push(`restoreViewport ${width}x${height}`); if (!over.ignoreResize) { w.st.inner = [width, height]; w.st.dpr = 1; w.changed(); } } } : {}),
   };
   return { api, calls, over };
 }
@@ -276,7 +275,7 @@ describe('rungs are cumulative rows whose hooks set and restore the browser', ()
     const reverted = (await full.node!.revert(w.page)) as { mismatched: string[] };
     expect(calls.filter((c) => c.startsWith('press'))).toEqual(['press F12', 'press F8', 'press F8', 'press F12']);
     expect(calls.filter((c) => c.startsWith('Emulation.setDeviceMetricsOverride')).map((c) => JSON.parse(c.slice(c.indexOf('{'))).deviceScaleFactor)).toEqual([1, 1.5, 1, 1]); // apply: canvas (1), dpr (1.5); revert in reverse: dpr back to 1 at the target size, canvas back to the base size
-    expect(calls.filter((c) => c.startsWith('Emulation.clearDeviceMetricsOverride')), 'the canvas revert clears the override its own session set').toHaveLength(1);
+    expect(calls.filter((c) => c.startsWith('Emulation.clearDeviceMetricsOverride')), 'a headless revert never clears the override: live, a clear took the launch\'s own viewport with it').toHaveLength(0);
     expect(reverted.mismatched, 'the base viewport, pixel ratio, buffer and closed panels are all back').toEqual([]);
   });
 
@@ -379,17 +378,19 @@ describe('rungs are cumulative rows whose hooks set and restore the browser', ()
     expect(err!.mismatched.join(' ')).toContain('drawing buffer 1890x1060 after revert, base was 1568x775');
   }, 20_000);
 
-  it('the headless canvas revert clears the ladder\'s own override and lets the launch\'s viewport stand, instead of re-applying a second override', async () => {
+  it('the headless canvas revert re-asserts the base size and never clears the override: live (Eastham, headless Edge) a clear + setViewportSize left 1256x708, the unemulated window', async () => {
     const w = fakeWindow();
-    const { api, calls } = fakeBrowser(w, 'headless', { withRestore: true });
+    const { api, calls } = fakeBrowser(w, 'headless', { clearResetsToDefaultWindow: true });
     const base = baseOf(w);
     const [row] = buildRungRows(buildSteps({ browser: api, target: TARGET, base, panelKeys: [] }), TARGET, base, [1568, 775]);
     await row.node!.apply(w.page);
     const reverted = (await row.node!.revert(w.page)) as { mismatched: string[] };
     expect(reverted.mismatched).toEqual([]);
-    const tail = calls.slice(calls.findIndex((c) => c.startsWith('Emulation.clearDeviceMetricsOverride')));
-    expect(tail.map((c) => c.split(' ')[0])).toEqual(['Emulation.clearDeviceMetricsOverride', 'restoreViewport']);
-    expect(tail[1]).toBe('restoreViewport 1568x775');
+    expect(w.st.inner).toEqual([1568, 775]);
+    expect(calls.some((c) => c.startsWith('Emulation.clearDeviceMetricsOverride'))).toBe(false);
+    // The fake does model the live behaviour: a clear lands on the default window.
+    await api.cdp('Emulation.clearDeviceMetricsOverride');
+    expect(w.st.inner).toEqual([1256, 708]);
   });
 
   it('the panels rung has one name in every arm, and a headed arm has no dpr step', () => {

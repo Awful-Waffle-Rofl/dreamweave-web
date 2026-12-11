@@ -112,11 +112,6 @@ export interface LadderBrowser {
   /** A key press on the page (the retail panel keys). */
   press(key: string): Promise<void>;
   wait(ms: number): Promise<void>;
-  /**
-   * Headless only: put the launch's own viewport back (Playwright's setViewportSize on the page). A rung's CDP override lives on the ladder's own session, so its revert clears that override and
-   * lets this restore what the launch had, instead of leaving a second override of equal size in force on the side. Absent (the tests' fakes): the revert re-applies the base size itself.
-   */
-  restoreViewport?(width: number, height: number): Promise<void>;
 }
 
 /** The base state every rung is reverted to, read once at the start of the launch before any rung. */
@@ -283,11 +278,11 @@ export function buildSteps(ctx: StepContext): RungStep[] {
           return { how: 'Emulation.setDeviceMetricsOverride', size: [target.width, target.height], dsf: base.dpr, converged: seen.mismatched.length === 0, reads: seen.reads };
         },
         revert: async () => {
-          // Clear the override this session set and let the launch's own viewport stand again; the row's revert then waits for the page to follow and checks it against the base.
-          await browser.cdp('Emulation.clearDeviceMetricsOverride');
-          if (browser.restoreViewport) await browser.restoreViewport(base.innerWidth, base.innerHeight);
-          else await setEmulation(browser, base.innerWidth, base.innerHeight, base.dpr);
-          return { how: browser.restoreViewport ? 'Emulation.clearDeviceMetricsOverride + setViewportSize' : 'Emulation.setDeviceMetricsOverride', size: [base.innerWidth, base.innerHeight], dsf: base.dpr };
+          // Re-assert the base size on this session. Measured live (job ladder-smoke3, Eastham, headless Edge): clearing the override here and asking Playwright's setViewportSize for the base
+          // size again left the viewport at 1256x708 (the unemulated window), not 1568x775, so the override is one per page and a clear takes the launch's own with it. The row's revert then
+          // waits for the page to follow and checks it against the base; the override of equal size, dsf and mobile flag that stays in force is what the launch had.
+          await setEmulation(browser, base.innerWidth, base.innerHeight, base.dpr);
+          return { how: 'Emulation.setDeviceMetricsOverride', size: [base.innerWidth, base.innerHeight], dsf: base.dpr };
         },
       }
       : {
