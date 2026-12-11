@@ -2,7 +2,7 @@
  * DreamWeave front door: the game-files controller behind the Start screen's second card.
  *
  * The logic is files/firstRun.ts's, without its UI: consent gate (no worker command, so no game-file or dat request,
- * until the box is ticked AND "Start download" is pressed), the mega download and the player's own files through
+ * until the box is ticked AND "Start download" is pressed; the box starts ticked, see CONSENT_DEFAULT), the mega download and the player's own files through
  * GameFilesClient, cancel, and the "another tab holds the files" poll. Own files need no consent (nothing is fetched).
  * Where the browser has a directory picker, "Start download" first asks for the folder to save the files in
  * (files/folderRoute.ts, the same module the first-run screen uses); "Download into this browser instead" is the

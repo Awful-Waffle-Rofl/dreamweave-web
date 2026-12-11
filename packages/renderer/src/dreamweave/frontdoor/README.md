@@ -60,7 +60,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
 ## Behaviour worth knowing
 
 - **Consent.** Nothing is sent to the game-files client (so no game-file or dat request) until the consent box is
-  ticked and Start download is pressed. Mounting alone makes no request. Own files need no consent.
+  ticked and Start download is pressed. The box starts ticked, and returns ticked after cancel, failure or reset
+  (owner, 2026-12-10); unticking it blocks every start. Mounting alone makes no request. Own files need no consent.
 - **Account.** Continue runs `listCharactersHeadless` (onboarding/headlessSession.ts): login, CharacterList, clean
   disconnect. ACE creates an unknown account at its first login, so new and returning players use the same call.
   "Created" is inferred (nothing listed and no stored record of that name), not read from the wire.
