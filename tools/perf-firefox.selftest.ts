@@ -1,0 +1,208 @@
+/**
+ * Self-test for tools/perf-firefox.ts (pure and fakes, no browser).
+ * Usage: npx tsx tools/perf-firefox.selftest.ts   (exit 1 on a failed check)
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  decideStop, downloadsWinPath, encodePs, firefoxArgs, firefoxPrefs, main, parseFirefoxArgs, profileWinPath, realFirefoxDeps, renderUserJs, startFirefox, stopFirefox, winToWsl,
+  type BidiStatus, type FirefoxDeps, type FirefoxRecord, type ProcInfo,
+} from './perf-firefox.ts';
+
+setTimeout(() => { console.error('selftest watchdog: still running after 30 s'); process.exit(1); }, 30_000).unref();
+let fail = 0;
+const check = (name: string, ok: boolean, detail = '') => { if (!ok) { fail++; console.error(`FAIL ${name} ${detail}`); } else console.log(`ok   ${name} ${detail}`); };
+const throws = (f: () => unknown): boolean => { try { f(); return false; } catch { return true; } };
+
+const HOME = 'C:\\Users\\jdoe';
+const PROFILE = profileWinPath(HOME, 'dw-perf-ff');
+const LAB_CL = `"C:\\Program Files\\Mozilla Firefox\\firefox.exe" --headless --no-remote --new-instance --profile ${PROFILE} --remote-debugging-port 9346 about:blank `;
+const OWNER_CL = '"C:\\Program Files\\Mozilla Firefox\\firefox.exe" ';
+
+// --- args
+const d0 = parseFirefoxArgs(['start']);
+check('defaults: port 9346, profile dw-perf-ff', d0.port === 9346 && d0.profile === 'dw-perf-ff' && d0.command === 'start');
+check('explicit flags', parseFirefoxArgs(['restart', '--port', '9400', '--profile', 'x.y', '--wait-s', '5']).port === 9400);
+check('no command is refused', throws(() => parseFirefoxArgs([])));
+check('unknown command refused', throws(() => parseFirefoxArgs(['launch'])));
+check('unknown flag refused', throws(() => parseFirefoxArgs(['start', '--machine', 'main'])));
+check('stop refuses --wait-s', throws(() => parseFirefoxArgs(['stop', '--wait-s', '5'])));
+check('port below 1024 refused', throws(() => parseFirefoxArgs(['start', '--port', '80'])));
+check('non-numeric port refused', throws(() => parseFirefoxArgs(['start', '--port', '93x'])));
+check('profile with a path separator refused', throws(() => parseFirefoxArgs(['start', '--profile', '..\\evil'])));
+check('flag without value refused', throws(() => parseFirefoxArgs(['start', '--port'])));
+check('stray positional refused', throws(() => parseFirefoxArgs(['start', 'oops'])));
+
+// --- paths, launch line, prefs
+check('profile folder is persistent, under the user profile', PROFILE === 'C:\\Users\\jdoe\\perf-lab-ff\\dw-perf-ff' && !/temp/i.test(PROFILE));
+check('launch line (spike)', firefoxArgs(9346, PROFILE).join(' ') === `--headless --no-remote --new-instance --profile ${PROFILE} --remote-debugging-port 9346 about:blank`);
+check('winToWsl', winToWsl('C:\\Users\\jdoe\\x') === '/mnt/c/Users/jdoe/x');
+check('encodePs is UTF-16LE base64', Buffer.from(encodePs('echo 1')[3]!, 'base64').toString('utf16le') === 'echo 1');
+const prefs = firefoxPrefs(downloadsWinPath(HOME));
+const byName = Object.fromEntries(prefs.map((p) => [p.name, p.value]));
+check('pref list is exactly the confirmed five', prefs.length === 5 && byName['privacy.reduceTimerPrecision'] === false && byName['media.volume_scale'] === '0.0' && byName['webgl.sanitize-unmasked-renderer'] === false && byName['browser.download.folderList'] === 2 && byName['browser.download.dir'] === 'C:\\Users\\jdoe\\perf-lab-ff\\downloads', JSON.stringify(byName));
+check('no autoplay and no app-update pref (autoplay stays blocked; update prefs unverified)', !prefs.some((p) => /autoplay|app\.update/.test(p.name)));
+const js = renderUserJs(prefs);
+check('user.js: volume_scale is a string, booleans bare, path escaped', js.includes('user_pref("media.volume_scale", "0.0");') && js.includes('user_pref("privacy.reduceTimerPrecision", false);') && js.includes('user_pref("browser.download.folderList", 2);') && js.includes('"C:\\\\Users\\\\jdoe\\\\perf-lab-ff\\\\downloads"'), js);
+check('user.js: one line per pref', js.trimEnd().split('\n').length === 5);
+
+// --- record read/write (real deps over a temp dir)
+const tmp = mkdtempSync(join(tmpdir(), 'perf-firefox-selftest-'));
+try {
+  const real = realFirefoxDeps(tmp);
+  const rec: FirefoxRecord = { pid: 4242, port: 9346, profileWin: PROFILE, commandLine: LAB_CL, startedAt: '2026-12-11T00:00:00Z' };
+  check('no record before write', real.readRecord(9346) === null);
+  real.writeRecord(rec);
+  check('record round-trips', JSON.stringify(real.readRecord(9346)) === JSON.stringify(rec));
+  check('record is per port', real.readRecord(9347) === null);
+  real.removeRecord(9346);
+  check('record removed', real.readRecord(9346) === null);
+} finally { rmSync(tmp, { recursive: true, force: true }); }
+
+// --- stop decision (pure)
+const rec: FirefoxRecord = { pid: 4242, port: 9346, profileWin: PROFILE, commandLine: LAB_CL, startedAt: '' };
+const mainInfo: ProcInfo = { commandLine: LAB_CL, parentPid: 100, parentCommandLine: 'explorer.exe' };
+check('decide: main process matches -> kill', decideStop(rec, 9346, 'dw-perf-ff', mainInfo).action === 'kill');
+check('decide: dead pid -> gone', decideStop(rec, 9346, 'dw-perf-ff', null).action === 'gone');
+check('decide: pid reused by the owner Firefox -> refuse', decideStop(rec, 9346, 'dw-perf-ff', { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null }).action === 'refuse');
+check('decide: other profile -> refuse', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: LAB_CL.replace('dw-perf-ff', 'other') }).action === 'refuse');
+check('decide: other port -> refuse', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: LAB_CL.replace('9346', '9999') }).action === 'refuse');
+check('decide: the lab child (parent names the lab) -> refuse', decideStop(rec, 9346, 'dw-perf-ff', { commandLine: LAB_CL, parentPid: 4000, parentCommandLine: LAB_CL }).action === 'refuse');
+check('decide: record for another port -> refuse', decideStop({ ...rec, port: 9350 }, 9346, 'dw-perf-ff', mainInfo).action === 'refuse');
+check('decide: record profile differs from --profile -> refuse', decideStop(rec, 9346, 'zzz', mainInfo).action === 'refuse');
+check('decide: = form of the flags is read too', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: `firefox.exe --profile="${PROFILE}" --remote-debugging-port=9346` }).action === 'kill');
+check('decide: profile name as a prefix of another folder is not a match', decideStop(rec, 9346, 'dw-perf-ff', { ...mainInfo, commandLine: LAB_CL.replace(PROFILE, PROFILE + '2') }).action === 'refuse');
+
+// --- flows with a fake machine
+interface World { answers: BidiStatus | null; procs: Map<number, ProcInfo>; record: FirefoxRecord | null; launched: string[][]; killed: number[]; closed: number; closeKills: boolean; launchDies: boolean; userJs: string[]; nextPid: number; log: string[] }
+function fake(w: World): FirefoxDeps {
+  return {
+    status: async () => w.answers,
+    closeBrowser: async () => { w.closed++; if (w.closeKills) { for (const k of [...w.procs.keys()]) w.procs.delete(k); w.answers = null; } },
+    userProfile: () => HOME,
+    exeExists: () => true,
+    prepareProfile: (_p, _d, js) => { w.userJs.push(js); },
+    launch: (_exe, args) => {
+      w.launched.push(args);
+      const pid = w.nextPid++;
+      if (!w.launchDies) { w.procs.set(pid, { commandLine: `"firefox.exe" ${args.join(' ')} `, parentPid: 100, parentCommandLine: 'explorer.exe' }); w.answers = { ready: true, message: '' }; }
+      return pid;
+    },
+    processInfo: (pid) => w.procs.get(pid) ?? null,
+    killWindowsPid: (pid) => { w.killed.push(pid); w.procs.delete(pid); w.answers = null; },
+    readRecord: () => w.record,
+    writeRecord: (r) => { w.record = r; },
+    removeRecord: () => { w.record = null; },
+    sleep: async () => {},
+    log: (l) => { w.log.push(l); },
+  };
+}
+const world = (over: Partial<World> = {}): World => ({ answers: null, procs: new Map(), record: null, launched: [], killed: [], closed: 0, closeKills: true, launchDies: false, userJs: [], nextPid: 5000, log: [], ...over });
+const O = parseFirefoxArgs(['start', '--wait-s', '4']);
+
+async function flows(): Promise<void> {
+  // start: happy path
+  let w = world();
+  let r = await startFirefox(O, fake(w));
+  check('start: up, exit 0', r.code === 0 && r.pid === 5000, JSON.stringify(r));
+  check('start: launch line + user.js written + record kept', w.launched.length === 1 && w.launched[0]!.includes('9346') && w.userJs[0]!.includes('media.volume_scale') && w.record?.pid === 5000 && w.record.profileWin === PROFILE);
+  check('start: the record holds the command line', (w.record?.commandLine ?? '').includes('--remote-debugging-port 9346'));
+
+  // start: port busy and free
+  w = world({ answers: { ready: true, message: '' } });
+  r = await startFirefox(O, fake(w));
+  check('start: port busy (free session) -> 10, nothing started or written', r.code === 10 && w.launched.length === 0 && w.userJs.length === 0 && w.record === null && !r.stuck);
+
+  // start: stuck session reported
+  w = world({ answers: { ready: false, message: 'Session already started' } });
+  r = await startFirefox(O, fake(w));
+  check('start: stuck session -> 10, flagged stuck, says restart, nothing started', r.code === 10 && r.stuck === true && /restart/.test(r.message) && w.launched.length === 0, r.message);
+
+  // start: second Firefox on a locked profile dies silently -> exit 3, not a hang
+  w = world({ launchDies: true });
+  r = await startFirefox(O, fake(w));
+  check('start: launched process dies -> exit 3 and the record is removed', r.code === 3 && w.record === null, JSON.stringify(r));
+
+  // start: alive but never answers -> exit 3 after the timeout, record kept for stop
+  w = world();
+  const d = fake(w);
+  d.launch = (_e, args) => { const pid = w.nextPid++; w.procs.set(pid, { commandLine: `"firefox.exe" ${args.join(' ')} `, parentPid: 1, parentCommandLine: null }); return pid; };
+  r = await startFirefox(O, d);
+  check('start: never answers -> exit 3, record kept', r.code === 3 && w.record !== null && /did not answer/.test(r.message));
+
+  // stop: graceful
+  const labProc: ProcInfo = { commandLine: LAB_CL, parentPid: 100, parentCommandLine: 'explorer.exe' };
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]) });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: browser.close first, no kill, record removed', r.code === 0 && w.closed === 1 && w.killed.length === 0 && w.record === null, JSON.stringify(r));
+
+  // stop: browser.close does not end it -> verified kill
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]), closeKills: false });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: close ignored -> taskkill of the recorded pid only', r.code === 0 && w.killed.join() === '4242' && w.record === null, JSON.stringify(r));
+
+  // stop: stuck session -> straight to the verified kill (no session can be made)
+  w = world({ answers: { ready: false, message: 'Session already started' }, record: rec, procs: new Map([[4242, labProc]]) });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: stuck session -> no browser.close, verified kill', r.code === 0 && w.closed === 0 && w.killed.join() === '4242', JSON.stringify(r));
+
+  // stop: command line mismatch (pid reused by the owner's Firefox)
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null }]]) });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: mismatch -> exit 10, nothing closed or killed, record kept', r.code === 10 && w.closed === 0 && w.killed.length === 0 && w.record !== null && /nothing was closed or killed/.test(r.message));
+
+  // stop: recorded pid is the lab child
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, { commandLine: LAB_CL, parentPid: 4000, parentCommandLine: LAB_CL }]]) });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: recorded pid is the child -> exit 10, no kill', r.code === 10 && w.killed.length === 0 && w.closed === 0);
+
+  // stop: dead pid, port quiet -> already stopped
+  w = world({ record: rec });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: dead pid, quiet port -> exit 0, record removed', r.code === 0 && w.record === null && w.killed.length === 0);
+
+  // stop: dead pid but something else answers
+  w = world({ record: rec, answers: { ready: true, message: '' } });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: dead pid but the port answers -> exit 10, nothing closed', r.code === 10 && w.closed === 0 && w.killed.length === 0);
+
+  // stop: no record, port answers
+  w = world({ answers: { ready: true, message: '' } });
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(w));
+  check('stop: no record, port answers -> exit 10, nothing closed', r.code === 10 && w.closed === 0 && w.killed.length === 0);
+
+  // stop: no record, quiet port
+  r = await stopFirefox(9346, 'dw-perf-ff', fake(world()));
+  check('stop: no record, quiet port -> exit 0', r.code === 0);
+
+  // stop: kill that does not take -> exit 3
+  w = world({ answers: { ready: true, message: '' }, record: rec, procs: new Map([[4242, labProc]]), closeKills: false });
+  const stubborn = fake(w);
+  stubborn.killWindowsPid = (pid) => { w.killed.push(pid); };
+  r = await stopFirefox(9346, 'dw-perf-ff', stubborn);
+  check('stop: pid survives taskkill -> exit 3', r.code === 3);
+
+  // main(): restart ends a stuck browser then starts a new one
+  w = world({ answers: { ready: false, message: 'Session already started' }, record: rec, procs: new Map([[4242, labProc]]) });
+  const out: string[] = [];
+  const log = console.log; console.log = (l: string) => { out.push(l); };
+  const code = await main(['restart', '--wait-s', '4'], fake(w));
+  console.log = log;
+  check('restart: stuck browser killed, a new one started and recorded', code === 0 && w.killed.join() === '4242' && w.launched.length === 1 && out[0] === 'PID=5000' && w.record?.pid === 5000, `${code} ${out.join('|')}`);
+
+  // main(): restart refuses to start over a Firefox it cannot prove is its own
+  w = world({ answers: { ready: false, message: 'x' }, record: rec, procs: new Map([[4242, { commandLine: OWNER_CL, parentPid: 1, parentCommandLine: null }]]) });
+  check('restart: unverifiable Firefox -> exit 10, nothing launched', (await main(['restart'], fake(w))) === 10 && w.launched.length === 0 && w.killed.length === 0);
+
+  // main(): exit codes
+  const quiet = console.error; console.error = () => {};
+  const usage = await main(['start', '--bogus'], fake(world()));
+  console.error = quiet;
+  check('main: bad arguments -> exit 64', usage === 64);
+}
+
+flows().then(() => {
+  if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }
+  console.log('all checks passed');
+}, (e) => { console.error(e); process.exit(1); });

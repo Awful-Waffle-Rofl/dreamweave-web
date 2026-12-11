@@ -84,6 +84,16 @@ npx tsx tools/perf-edge.ts stop --port 9345                                 # CD
 
 Flags: headless=new, `--ignore-gpu-blocklist --use-angle=d3d11` (the real GPU), `--mute-audio`, `--remote-debugging-port`, a throwaway profile under the Windows `%TEMP%` (`--profile-root` when `cmd.exe` is unavailable), `--window-size=1280,800` and the pointer blink settings. `--machine` is required and picks only the wait (main 60 s, alt 180 s; `--wait-s` overrides), because a cold CDP start on the alt PC is slow. A port that already answers is exit 10: it never attaches to an Edge it did not start. Stop it with `stop`, never by killing the WSL launcher: killing the launcher leaves the Edge running (measured 2026-12-07). `start` writes a launch record (`~/perf-lab/edge/<port>.json`: browser pid, port, profile folder) and `stop [--profile <name>]` closes only an Edge it can prove it started: the record must exist for the port, the browser pid CDP reports must equal the record's, and the browser's own command line (CDP `SystemInfo.getInfo`; `Browser.getBrowserCommandLine` needs `--enable-automation`, which the lab's Edge does not carry) must carry `--remote-debugging-port=<port>` and `--user-data-dir=<the recorded profile>`. Anything else (two lab sessions on one port, an Edge the owner started there, no record) is exit 10 with nothing closed or killed. The force-kill fallback ends that one verified pid with `taskkill /F` and never `/T`. `--dry-run` prints the command.
 
+**The Firefox launcher.** `tools/perf-firefox.ts` starts the headless lab Windows Firefox that the Firefox lane will drive over WebDriver BiDi (main PC only):
+
+```
+npx tsx tools/perf-firefox.ts start   [--port 9346] [--profile dw-perf-ff]   # prints PID=<Windows pid>; progress on stderr
+npx tsx tools/perf-firefox.ts stop    [--port 9346] [--profile dw-perf-ff]   # BiDi browser.close, then taskkill /F of the verified recorded pid
+npx tsx tools/perf-firefox.ts restart                                        # stop, then start (the recovery for a held BiDi session)
+```
+
+The launch line is the Step 0 spike's (`--headless --no-remote --new-instance --profile <dir> --remote-debugging-port <port> about:blank`) on a persistent profile folder `%USERPROFILE%\perf-lab-ff\<profile>`, whose `user.js` is rewritten on every start from `FIREFOX_PREFS` (exported from the tool; other tools import it, never copy it). `start` writes `~/perf-lab/firefox/<port>.json` and exits 3 when the port does not answer in `--wait-s` (60) or the launched process dies first (a second Firefox on a locked profile exits silently). A port that already answers is exit 10, nothing started; if a bare BiDi `session.status` says `ready:false`, a detached session holds that Firefox (a dropped socket does not free it), and `restart` ends it. `stop` kills only a recorded pid whose `Win32_Process` CommandLine names this profile and port and whose parent is not itself a lab process (the lab command line shows on the main process and one child); otherwise exit 10 and nothing is closed. App-update prefs are not set: the pref names exist in Firefox 162 but their effect was not tested.
+
 **A run on the alt PC** (inside the alt PC's WSL, with the repo checked out and `npm ci` done):
 
 ```
