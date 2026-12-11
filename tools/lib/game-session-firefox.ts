@@ -148,6 +148,14 @@ export function runsUnderWsl(env: Readonly<Record<string, string | undefined>>, 
 }
 const realProcVersion = (): string => { try { return readFileSync('/proc/version', 'utf8'); } catch { return ''; } };
 
+/**
+ * Page expression: answer `navigator.storage.persist()` with false at once. The game client awaits that call BEFORE it starts the import worker (GameFilesClient.start), and in a
+ * headless Firefox the persistent-storage permission is "prompt" with no UI to answer it, so the promise never settles: the first-run screen sits at "Copying game files: 0%."
+ * forever, with no console error (measured against the lab Firefox 162.0: pending after 10 s, import at 11% 9 s after the override). An honest false makes the client record
+ * storagePersisted=false and show its Continue button, which the loop below clicks. The lab profile is not evicted, so nothing is lost. Instance-level: the override dies with the page.
+ */
+export const ANSWER_PERSIST_JS = "(() => { try { navigator.storage.persist = async () => false; return true; } catch (e) { return false; } })()";
+
 /** A page error caused by the document navigating away or reloading mid-poll (retried next poll, like the Edge path's filter). */
 const NAVIGATION_ERROR_RE = /Execution context was destroyed|navigat|Target (page, context or browser )?closed|frame was detached|no such frame|no such (node|realm)|discarded|context (was )?(destroyed|gone)|realm .*(destroyed|gone)/i;
 
@@ -198,6 +206,7 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
   const wsl = runsUnderWsl(env, platform, deps.procVersion ?? realProcVersion);
   const browserDir = browserDirFor(dir, wsl && !env.WSL_DISTRO_NAME ? { ...env, WSL_DISTRO_NAME: 'wsl' } : env, platform, deps.toWindows ?? wslWindowsPath);
   log(`lab Firefox: it reads the files itself from ${browserDir}`);
+  await page.evaluate(ANSWER_PERSIST_JS).catch(() => undefined); // a dead socket surfaces at setFiles just below
   await page.setFiles('.first-run-file-input', browserFilePaths(plan.chosen, browserDir));
   let lastLine = '', lastLogAt = 0, stall = newStallState(now());
   for (;;) {

@@ -11,7 +11,7 @@
 import { runInNewContext } from 'node:vm';
 import { WebSocket as WsClient, WebSocketServer } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, importGameFilesFirefox, type EnterFirefoxDeps, type FirefoxPage } from '../tools/lib/game-session-firefox.ts';
+import { ANSWER_PERSIST_JS, DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, importGameFilesFirefox, type EnterFirefoxDeps, type FirefoxPage } from '../tools/lib/game-session-firefox.ts';
 import { BidiClosedError, BidiSessionBusyError, type BidiConsoleMessage } from '../tools/lib/bidi-page.ts';
 import { FIRST_RUN_SNAPSHOT_JS, type FirstRunSnapshot } from '../tools/lib/dw-game-files.ts';
 import { IN_WORLD_JS, LOGIN_SNAPSHOT_JS } from '../tools/lib/game-session.ts';
@@ -33,6 +33,7 @@ class FakePage {
   readonly setFilesCalls: Array<{ selector: string; files: string[] }> = [];
   viewport: [number, number] | null = null;
   continueClicks = 0;
+  persistAnswered = 0;
   browserName = 'firefox';
   browserVersion: string | undefined = '162.0';
   /** What the page says for each page-side source. A function sees the virtual clock. */
@@ -60,6 +61,7 @@ class FakePage {
     if (js.includes('onCharacterCreated')) { this.creates.push(js); return true; }
     if (js === IN_WORLD_JS) return this.inWorld(this.clock);
     if (js === APPEAR_JS) return true;
+    if (js === ANSWER_PERSIST_JS) { this.events.push('persist-answered'); this.persistAnswered++; return true; }
     if (js === FIRST_RUN_SNAPSHOT_JS) return this.firstRun(this.clock, this.setAt === null ? null : this.clock - this.setAt);
     if (js === LOGIN_SNAPSHOT_JS) return { screen: 'connecting', hasAc: true };
     if (js === STAFF_CHECK_JS) return this.staff;
@@ -218,6 +220,25 @@ describe('the first-run game-file import', () => {
     expect(r.page.clock).toBeLessThan(90_000);
   });
 
+  it('answers navigator.storage.persist() BEFORE the files are set: the headless lab Firefox never settles that prompt, and the client awaits it before its worker starts (the 0% stall of the second live smoke)', async () => {
+    const r = rig(env);
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    expect(r.page.persistAnswered).toBe(1);
+    expect(r.page.events.indexOf('persist-answered')).toBeGreaterThan(-1);
+    expect(r.page.events.indexOf('persist-answered')).toBeLessThan(r.page.events.indexOf('setFiles'));
+    // no first-run screen: nothing to import, nothing overridden
+    const none = rig(env);
+    none.page.firstRun = () => snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, none.deps);
+    expect(none.page.persistAnswered).toBe(0);
+  });
+  it('the persist() override really settles the call in a page whose persist() never does', async () => {
+    const fake = { storage: { persist: () => new Promise<boolean>(() => undefined) } };
+    const ran = runInNewContext(ANSWER_PERSIST_JS, { navigator: fake });
+    expect(ran).toBe(true);
+    await expect(Promise.race([fake.storage.persist(), new Promise((res) => setTimeout(() => res('pending'), 50))])).resolves.toBe(false);
+  });
   it('skips the import when the page has no first-run screen (files already stored)', async () => {
     const r = rig(env);
     r.page.firstRun = () => snap({ inputPresent: false });
