@@ -554,7 +554,7 @@ describe('terrainCull flag', () => {
       const off = run({ ACJS_ENV: 'dw-off' }, envDirWith('dw-off', { terrainCull: false }));
       expect(off.config.terrainCull).toBe(false);
       expect(off.config).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), terrainCull: false }));
-      expect(off.raw).toMatch(/,"terrainCull":false\}\n$/);
+      expect(off.raw).toMatch(/,"terrainCull":false,"telemetry":true\}\n$/);
       for (const name of ['dreamweave', 'dreamweave-stage']) expect(run({ ACJS_ENV: name }).config, name).not.toHaveProperty('terrainCull');
       expect(run({ ACJS_ENV: 'dreamweave', TERRAIN_CULL: '0', ACJS_TERRAIN_CULL: '0' }).config).not.toHaveProperty('terrainCull');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', TERRAIN_CULL_OFF: '1' }).config).not.toHaveProperty('terrainCull');

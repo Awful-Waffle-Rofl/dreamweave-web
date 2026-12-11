@@ -202,7 +202,7 @@ describe('the DreamWeave CSP', () => {
       const envDir = mkdtempSync(join(dir, 'env-'));
       writeFileSync(join(envDir, 'fps-on.json'), JSON.stringify({ ...readJson('deploy/web/env/dreamweave.json'), showFramerate: true }, null, 2) + '\n');
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).config.showFramerate).toBe(true);
-      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true\}\n$/);
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on' }).raw).toMatch(/,"showFramerate":true,"telemetry":true\}\n$/);
       expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'fps-on', SHOW_FRAMERATE: '0' }).config.showFramerate).toBe(true);
       expect(run({ ACJS_ENV: 'dreamweave-stage' }).config).not.toHaveProperty('showFramerate');
       expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('showFramerate');
@@ -212,17 +212,27 @@ describe('the DreamWeave CSP', () => {
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', SHOW_FRAMERATE: '1' }).config).not.toHaveProperty('showFramerate');
     });
 
-    it('telemetry: written only for an env file saying "telemetry": true; stage yes, prod no, never ambient', () => {
+    it('telemetry: written only for an env file saying "telemetry": true; stage and prod yes, an absent or false key no, never ambient', () => {
       expect(run({ ACJS_ENV: 'dreamweave-stage' }).config.telemetry).toBe(true);
       expect(run({ ACJS_ENV: 'dreamweave-stage' }).raw).toMatch(/,"telemetry":true\}\n$/);
-      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('telemetry');
-      expect(run({ ACJS_ENV: 'dreamweave', TELEMETRY_ON: '1' }).config).not.toHaveProperty('telemetry');
+      expect(run({ ACJS_ENV: 'dreamweave' }).config.telemetry).toBe(true);
+      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toMatch(/,"telemetry":true\}\n$/);
+      // An env file without the key, or with it false, writes nothing.
+      const envDir = mkdtempSync(join(dir, 'env-'));
+      const { telemetry: _t, ...noKey } = readJson('deploy/web/env/dreamweave.json') as Record<string, unknown>;
+      writeFileSync(join(envDir, 'no-key.json'), JSON.stringify(noKey, null, 2) + '\n');
+      writeFileSync(join(envDir, 'off.json'), JSON.stringify({ ...noKey, telemetry: false }, null, 2) + '\n');
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'no-key' }).config).not.toHaveProperty('telemetry');
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'off' }).config).not.toHaveProperty('telemetry');
+      // An ambient variable never reaches a config.json (only the env file sets it).
+      expect(run({ ACJS_ENV_DIR: envDir, ACJS_ENV: 'no-key', TELEMETRY_ON: '1' }).config).not.toHaveProperty('telemetry');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave' }).config).not.toHaveProperty('telemetry');
-      expect(readJson('deploy/web/env/dreamweave.json').telemetry).toBe(false);
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_EDITION: 'dreamweave', TELEMETRY_ON: '1' }).config).not.toHaveProperty('telemetry');
+      expect(readJson('deploy/web/env/dreamweave.json').telemetry).toBe(true);
       expect(buildConfig(readJson('deploy/web/env/dreamweave-stage.json')).telemetry).toBe(true);
-      expect(buildConfig(readJson('deploy/web/env/dreamweave.json'))).not.toHaveProperty('telemetry');
+      expect(buildConfig(readJson('deploy/web/env/dreamweave.json')).telemetry).toBe(true);
       setEdition(resolveRuntimeConfig(buildConfig(readJson('deploy/web/env/dreamweave.json')), '', false));
-      expect(worldTelemetryAllowed()).toBe(false);
+      expect(worldTelemetryAllowed()).toBe(true);
     });
 
     it('the front door flag: absent by default, written when ACJS_FRONT_DOOR=1, identical to the static release; never for the upstream edition', () => {
@@ -235,8 +245,8 @@ describe('the DreamWeave CSP', () => {
     });
 
     it('GOLDEN: the default and the front-door config.json strings, byte for byte', () => {
-      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen"}\n');
-      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","frontDoor":true,"chargenSetUrl":"/assets/chargen/v1/"}\n');
+      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","telemetry":true}\n');
+      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://play.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","frontDoor":true,"chargenSetUrl":"/assets/chargen/v1/","telemetry":true}\n');
     });
 
     it('the chargen set path: absent by default; written from ACJS_CHARGEN_SET_URL, identical to the static release; a bad path is refused', () => {

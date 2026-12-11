@@ -47,7 +47,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   [ -n "${ACJS_FRONT_DOOR:-}" ] || { grep -q '^ *"frontDoor": *true' "$ENV_FILE" && ACJS_FRONT_DOOR=1 || true; }
   # The FPS meter starts shown only where the env file says `"showFramerate": true` (none of the committed ones does); no ACJS_* variable.
   grep -q '^ *"showFramerate": *true' "$ENV_FILE" && SHOW_FRAMERATE=1 || true
-  # World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (stage); no ACJS_* variable, so an ambient setting can never reach a config.json.
+  # World telemetry (the light first_minute event) is on only where the env file says `"telemetry": true` (stage and prod); no ACJS_* variable, so an ambient setting can never reach a config.json.
   grep -q '^ *"telemetry": *true' "$ENV_FILE" && TELEMETRY_ON=1 || true
   # The doorway cull's deployment kill switch: only an env file saying `"doorwayCull": false` writes it (no ACJS_* variable, so an ambient setting can never reach a config.json).
   grep -q '^ *"doorwayCull": *false' "$ENV_FILE" && DOORWAY_CULL_OFF=1 || true
