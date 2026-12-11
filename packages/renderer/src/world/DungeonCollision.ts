@@ -222,6 +222,11 @@ const EVERYTHING: BodyScope = { land: true, home: -1 };
  */
 export const STRAY_CELL_REACH = 3;
 
+/** viewerSphereContact's bisection: iterations that place the contact inside the sweep's last (at most 0.3 m) step. */
+const VIEWER_REFINE_ITERATIONS = 6;
+/** viewerSphereContact's point probe along the boom (m): only the move's direction matters (faces turned away from it are skipped). */
+const VIEWER_PROBE_STEP = 1e-3;
+
 /** Whether the source belongs to a cell (land or env) a body's scope decides on. */
 function scoped(src: ScopedSource): boolean {
   return src.landCell || src.envCellId !== 0;
@@ -1739,6 +1744,7 @@ export class DungeonCollision {
     from: { x: number; y: number; z: number },
     to: { x: number; y: number; z: number },
     radius: number,
+    directional = false,
   ): { t: number; normal: { x: number; y: number; z: number } } | null {
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const len = Math.hypot(dx, dy, dz);
@@ -1748,15 +1754,19 @@ export class DungeonCollision {
     const acStep = { x: dx / n, y: dz / n, z: dy / n };
     for (let i = 1; i <= n; i++) {
       const px = from.x + dx * (i / n), py = from.y + dy * (i / n), pz = from.z + dz * (i / n);
-      const normal = this.sphereContactAt(px, py, pz, radius, acStep);
+      const normal = this.sphereContactAt(px, py, pz, radius, acStep, directional);
       if (normal) return { t: (i - 1) / n, normal };
     }
     return null;
   }
 
-  /** The contact normal (THREE world) of a sphere at (x, y, z) moving by `acStep`, or null. */
+  /**
+   * The contact normal (THREE world) of a sphere at (x, y, z) moving by `acStep`, or null. `directional`: a CylSphere or Sphere
+   * the move leads AWAY from is no contact (BSP faces are always met only when the move opposes them), so a sphere that starts
+   * overlapping one it is leaving - the viewer at a pivot beside a pole - is not stopped by it.
+   */
   private sphereContactAt(
-    x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number },
+    x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional = false,
   ): { x: number; y: number; z: number } | null {
     let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(x, z, radius)) {
@@ -1782,6 +1792,8 @@ export class DungeonCollision {
       const r = c.radius + radius - PHYSICS_EPSILON;
       const d2 = ox * ox + oz * oz;
       if (d2 >= r * r) continue;
+      // AC step (x, y, z) = THREE (x, z, y): the horizontal move is (acStep.x, acStep.y). A purely vertical move keeps the old rule.
+      if (directional && (acStep.x * acStep.x + acStep.y * acStep.y) > 1e-18 && ox * acStep.x + oz * acStep.y >= 0) continue;
       const d = Math.sqrt(d2) || 1;
       return { x: ox / d, y: 0, z: oz / d };
     }
@@ -1794,6 +1806,7 @@ export class DungeonCollision {
       const r = s.radius + radius - PHYSICS_EPSILON;
       const d2 = ox * ox + oy * oy + oz * oz;
       if (d2 >= r * r) continue;
+      if (directional && ox * acStep.x + oy * acStep.z + oz * acStep.y >= 0) continue;
       const d = Math.sqrt(d2) || 1;
       return { x: ox / d, y: oy / d, z: oz / d };
     }
@@ -2906,6 +2919,69 @@ export class DungeonCollision {
     if (bestDist >= reach) return maxDist;
     return Math.min(maxDist, Math.max(bestDist - DungeonCollision.VIEWER_SPHERE_RADIUS, 0.5));
   }
+
+  /**
+   * BUG.camera-wall-clip - where the 0.3 m viewer sphere, moved from `pivot` along the unit boom (dx, dy, dz) (THREE
+   * world), first touches the physics collision this instance holds: the env cells' own BSPs, the cells' static
+   * objects' part BSPs (pilasters, columns, furniture), cylinders and spheres. That is SmartBox::update_viewer's
+   * CTransition @ 00453ce0 (init_sphere(viewer_sphere), PathClipped | PerfectClip) over the cell array, which
+   * CPhysicsObj::FindObjCollisions @ 0050f050 / CEnvCell::find_collisions walk for every object and the cell's own
+   * BSP alike. Returns metres along the boom to the sphere CENTRE at first contact, within [0, limit]; `limit` when clear.
+   *
+   * getCameraDistance's mesh ray only knows the cells' render meshes (a dungeon's `cellGeometry`), and a point is
+   * not a sphere: a boom that runs at a shallow angle along a wall touches it 0.3 m short only in the ray's own
+   * direction, so the camera ends a few centimetres from the plane and the frustum's near-plane corners cross it.
+   * Statics are not render meshes of the group at all (EnvCellRenderer draws them from a furniture pool), so a
+   * pilaster behind the player never clipped the boom and the camera sat in it.
+   *
+   * Placed the way ViewerObjectSweep.contact places a server object's: sweepSphere finds the radius-sized step
+   * (CTransition::calc_num_steps @ 0050a0b0) the contact lies in, bisection puts it inside that step, so the
+   * camera does not creep in 0.3 m jumps.
+   *
+   * Direction-aware throughout: a BSP face counts only when the boom moves into it, and a CylSphere / Sphere only
+   * when the boom moves toward its centre (sweepSphere `directional`). So geometry the sphere already overlaps at the
+   * pivot but is leaving (a pole beside the player, a floor under a rising boom) does not stop it, and the sweep goes
+   * on to whatever lies further along. Geometry the boom moves INTO from the pivot (a ceiling 0.2 m over a rising
+   * boom, a wall 0.29 m behind) blocks it at once: 0, which dungeonViewerDistance floors at its minimum boom. That
+   * keeps the answer continuous as the pivot crosses 0.3 m from a face: 0.05 m just either side of it, not 0.05 m
+   * against the ray's whole length.
+   */
+  viewerSphereContact(pivot: THREE.Vector3, dx: number, dy: number, dz: number, limit: number): number {
+    if (!(limit > 0)) return limit;
+    const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
+    // scopeFor (inside sphereContactAt) leaves its cell as the lastShellCell hint of the player's own queries.
+    const savedShell = this.lastShellCell;
+    const from = this.viewerFrom, to = this.viewerTo;
+    try {
+      from.x = pivot.x; from.y = pivot.y; from.z = pivot.z;
+      to.x = pivot.x + dx * limit; to.y = pivot.y + dy * limit; to.z = pivot.z + dz * limit;
+      const hit = this.sweepSphere(from, to, r, true);
+      if (!hit) return limit;
+      if (hit.t === 0 && this.viewerTouchedAt(pivot, dx, dy, dz, 0)) return 0;
+      const step = limit / Math.max(1, Math.ceil(limit / r));
+      let lo = hit.t * limit;
+      let hi = Math.min(limit, lo + step);
+      for (let i = 0; i < VIEWER_REFINE_ITERATIONS; i++) {
+        const mid = (lo + hi) / 2;
+        if (this.viewerTouchedAt(pivot, dx, dy, dz, mid)) hi = mid; else lo = mid;
+      }
+      return lo;
+    } finally {
+      this.lastShellCell = savedShell;
+    }
+  }
+
+  /** viewerSphereContact's probe: the sphere `s` m along the boom, moved a millimetre further, meets something it moves into. */
+  private viewerTouchedAt(pivot: THREE.Vector3, dx: number, dy: number, dz: number, s: number): boolean {
+    const c = this.viewerProbeFrom, e = this.viewerProbeTo;
+    c.x = pivot.x + dx * s; c.y = pivot.y + dy * s; c.z = pivot.z + dz * s;
+    e.x = c.x + dx * VIEWER_PROBE_STEP; e.y = c.y + dy * VIEWER_PROBE_STEP; e.z = c.z + dz * VIEWER_PROBE_STEP;
+    return this.sweepSphere(c, e, DungeonCollision.VIEWER_SPHERE_RADIUS, true) !== null;
+  }
+  private readonly viewerFrom = { x: 0, y: 0, z: 0 };
+  private readonly viewerTo = { x: 0, y: 0, z: 0 };
+  private readonly viewerProbeFrom = { x: 0, y: 0, z: 0 };
+  private readonly viewerProbeTo = { x: 0, y: 0, z: 0 };
 
   /** The camera's viewer sphere (SmartBox viewer_sphere.radius; TerrainCollision.VIEWER_SPHERE_RADIUS). */
   static readonly VIEWER_SPHERE_RADIUS = 0.3;
