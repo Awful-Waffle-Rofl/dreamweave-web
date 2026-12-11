@@ -3586,7 +3586,7 @@ async function main() {
     objects: () => serverObjectManager?.getAllObjects(),
     excluded: (root) => root === playerModel,
     hooks: { setVisibleQuiet, refreshSubtree },
-    floodCells: (cam) => (unreachedObjectsOn() ? floodOncePerFrame(cam) : null),
+    floodCells: (cam) => (unreachedObjectsOn() ? dungeonCellFlood.consumerCells(cam, floodOncePerFrame(cam)) : null), // the cells the cell groups draw (spill included), so a root draws with its group
     // The cell updateInteriorVisibility stamped on the root this frame (ServerObjectManager.ts), before decide runs.
     cellOf: (root) => objectFloodCell(envCellOf(root), playerCellForFlood(playerInDungeon, dungeonLandblockId)), // the player's own cell is never judged by the flood
     holdsLight: offscreenHoldsLight,
@@ -3606,7 +3606,7 @@ async function main() {
   // particle object with the cell it is in), so the emitters of a room the PVS or the camera flood does not draw are hidden for the world draw, as their objects already are.
   const unreachedEmitters = new UnreachedEmitters({
     emitters: () => spellEffects,
-    floodCells: (cam) => floodOncePerFrame(cam),
+    floodCells: (cam) => dungeonCellFlood.consumerCells(cam, floodOncePerFrame(cam)), // the same drawn-cell answer as the cell groups and the objects
     cellDrawn: objectCellDrawnNow,
     playerCell: () => playerCellForFlood(playerInDungeon, dungeonLandblockId),
     setVisibleQuiet,
@@ -23973,6 +23973,7 @@ async function main() {
     // world camera's distance; the UI viewports' own scenes stay at level 0.
     // DreamWeave perf (offscreenObjects): this frame's camera is final; suppressed objects keep their degrade levels below.
     floodFrame.tick();
+    dungeonCellFlood.beginFrame(); // the drawn-cell answer (cell groups, objects, emitters) is computed once per frame, first asked by decide below
     offscreenObjects.decide(sceneManager.camera);
     // DreamWeave perf (dungeonCellFlood): the cell groups the camera's flood does not reach are hidden for the draw (and the furniture LOD update below skips them); restored after the draw.
     // run(): apply, the callback (everything up to the end of the world draw, not re-indented to keep the diff small), then restore in a finally: a throw anywhere in between still puts the flags back.

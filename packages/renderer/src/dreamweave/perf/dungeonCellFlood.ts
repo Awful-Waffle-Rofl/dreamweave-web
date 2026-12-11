@@ -24,7 +24,10 @@
  *
  * Safe by construction: it changes nothing without a dungeon, with the switch off, without a flood answer (any missing input: the camera cell unknown for longer
  * than its hold, a cell's data not loaded), with an empty answer, or when applying it would leave no streamed cell drawn (a black frame is never the outcome).
- * Server objects keep their own rule (offscreenObjects + the same flood); `lastReached` lets them follow a cell this module showed (one frame late).
+ * One answer for "which cells draw this frame": `drawnCells(camera)` (the flood's reached cells, the player's cell, and the cells whose statics spill into those). The cell
+ * groups (`apply`), the server objects (offscreenObjects' unreached-cell rule) and the particle emitters (unreachedEmitters) all read that same set, so a cell's contents draw
+ * exactly when its group draws. It is computed once per frame on first ask (the objects' decide runs before `apply`, the emitters after it) and no later than the objects' decide:
+ * no frame lag. `lastReached` is the separate one-frame-late answer for a cell the PVS hid (objects' `updateInteriorVisibility`, which runs before the camera is final).
  */
 import type * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
@@ -136,7 +139,13 @@ export class DungeonCellFlood {
   private frames = 0;
   private lastReachedSet: ReadonlySet<number> | null = null;
   private lastReachedValid = false;
-  // Per-apply state read by the cell visitors (members, so the visitors are allocated once and the forEach passes allocate nothing).
+  /** The drawn-cell set (low 16 bits), rebuilt in place once per frame; `drawnFresh` says this frame's answer is in it, `drawnValid` that the answer exists (else consumers fall back). */
+  private readonly drawnSet = new Set<number>();
+  private drawnFresh = false;
+  private drawnValid = false;
+  /** An `apply` ran and its `restore` has not: a second `apply` is then a new frame and recomputes. */
+  private inFrame = false;
+  // Per-compute state read by the cell visitors (members, so the visitors are allocated once and the forEach passes allocate nothing).
   private curReached: ReadonlySet<number> | null = null;
   private curKeep = 0;
   private lastKeep = 0;
@@ -183,18 +192,56 @@ export class DungeonCellFlood {
     return p.hasLight;
   }
 
-  /** The cell's group draws this frame: reached, the player's own, or holding a static that reaches into one of those (retail draws an object in every cell it overlaps). */
-  private isWanted(idx: number, id: number): boolean {
-    return this.curReached!.has(idx) || idx === this.curKeep || this.reachesBySpill(id, this.curReached!, this.curKeep);
-  }
+  private readonly addDrawn = (idx: number): void => { this.drawnSet.add(idx); };
+
+  /** Adds a streamed cell the flood did not reach when a static of it reaches into a reached cell or the player's (retail draws an object in every cell it overlaps). */
+  private readonly addSpilled = (_g: THREE.Object3D, id: number): void => {
+    const idx = id & 0xffff;
+    if (!this.drawnSet.has(idx) && this.reachesBySpill(id, this.curReached!, this.curKeep)) this.drawnSet.add(idx);
+  };
 
   private readonly countWanted = (_g: THREE.Object3D, id: number): void => {
-    if (this.isWanted(id & 0xffff, id)) this.wanted++;
+    if (this.drawnSet.has(id & 0xffff)) this.wanted++;
   };
+
+  /** Starts a new frame: the next `drawnCells` computes again. Call where the page ticks its once-per-frame flood answer. */
+  beginFrame(): void { this.drawnFresh = false; }
+
+  /**
+   * The env cells (low 16 bits) that draw this frame: the camera flood's reached cells, the player's cell, and every streamed cell whose statics reach into one of those. This is the
+   * set `apply` shows cell groups by, published for the objects and emitters so their contents follow their group. Null when this rule has no answer (switch off, not in a dungeon,
+   * the flood has none or an empty one): consumers then keep the plain flood (or no rule), exactly as before. Computed on first ask per frame, in place (no allocation once warm);
+   * the returned set is reused: read it within the frame.
+   */
+  drawnCells(camera: THREE.Camera): ReadonlySet<number> | null {
+    if (!this.drawnFresh) this.computeDrawn(camera);
+    return this.drawnValid ? this.drawnSet : null;
+  }
+
+  /** What an objects / emitters consumer judges a cell by: the drawn set when this rule has one (never fewer cells than the plain flood `raw`), else `raw`. */
+  consumerCells(camera: THREE.Camera, raw: ReadonlySet<number> | null): ReadonlySet<number> | null {
+    return this.drawnCells(camera) ?? raw;
+  }
+
+  private computeDrawn(camera: THREE.Camera): void {
+    this.drawnFresh = true;
+    this.drawnValid = false;
+    this.curReached = null;
+    if (!dungeonCellFloodOn() || !this.d.active()) return;
+    const reached = this.d.reached(camera);
+    if (!reached || reached.size === 0) return;
+    this.curReached = reached;
+    this.curKeep = this.d.playerCell() & 0xffff;
+    this.drawnSet.clear();
+    reached.forEach(this.addDrawn);
+    if (this.curKeep !== 0) this.drawnSet.add(this.curKeep);
+    this.d.cells().forEach(this.addSpilled);
+    this.drawnValid = true;
+  }
 
   private readonly visit = (g: THREE.Object3D, id: number): void => {
     const idx = id & 0xffff;
-    if (this.isWanted(idx, id)) {
+    if (this.drawnSet.has(idx)) {
       if (!g.visible) { this.record(g, false); g.visible = true; this.shown++; }
       return;
     }
@@ -217,22 +264,23 @@ export class DungeonCellFlood {
 
   /** Sets the cell groups' visibility for this frame's draw. Call after the camera is final; pair with `restore()` (in a `finally`), or use `run`. */
   apply(camera: THREE.Camera): void {
-    this.restore();
+    if (this.inFrame) { this.restore(); this.drawnFresh = false; } // an unrestored earlier apply: this is a new frame
+    this.revert();
+    this.inFrame = true;
     this.lastReachedValid = false;
     if (!dungeonCellFloodOn() || !this.d.active()) return;
-    const reached = this.d.reached(camera);
-    if (!reached || reached.size === 0) return;
+    // Taken from the published answer when an earlier consumer of this frame already computed it (the objects' decide), else computed now.
+    const set = this.drawnCells(camera);
+    if (!set) return;
+    const reached = this.curReached!;
     this.frames++;
-    this.curReached = reached;
-    this.curKeep = this.d.playerCell() & 0xffff;
     const cells = this.d.cells();
     // The black-frame guard: stand down when the rule would leave nothing of what is streamed drawn.
     this.wanted = 0;
     cells.forEach(this.countWanted);
-    if (this.wanted === 0) { this.blackGuard++; this.curReached = null; return; }
+    if (this.wanted === 0) { this.blackGuard++; return; }
     this.hidden = 0; this.shown = 0; this.lit = 0;
     cells.forEach(this.visit);
-    this.curReached = null;
     this.lastReachedSet = reached;
     this.lastKeep = this.curKeep;
     this.lastReachedValid = true;
@@ -269,8 +317,14 @@ export class DungeonCellFlood {
     }
   }
 
-  /** Puts back what `apply` and `hideLitDrawables` changed (also what a throwing draw left). Safe to call twice. */
+  /** Puts back what `apply` and `hideLitDrawables` changed (also what a throwing draw left), and ends the frame: the next `drawnCells` computes again. Safe to call twice. */
   restore(): void {
+    this.revert();
+    this.inFrame = false;
+    this.drawnFresh = false;
+  }
+
+  private revert(): void {
     for (let i = 0; i < this.count; i++) {
       this.objs[i]!.visible = this.was[i];
       this.objs[i] = null;
