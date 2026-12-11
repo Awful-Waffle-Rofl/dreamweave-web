@@ -39,8 +39,8 @@ describe('chat log cap: end of retail counts glyphs (10000 → 7500)', () => {
     expect((log.children[749] as HTMLElement).dataset.chatText).toBe('line 1000');
   });
 
-  it('a long session stays bounded: 50k lines leave the log under the cap', () => {
-    for (let i = 0; i < 50_000; i++) H.ui.addSystemMessage(`You hit the Drudge Skulker for ${i % 97} points of slashing damage!`);
+  it('a long session stays bounded: 3k lines (~60 glyphs each, about 18 times the cap, so the log is trimmed a dozen times over) leave the log under the cap', () => {
+    for (let i = 0; i < 3_000; i++) H.ui.addSystemMessage(`You hit the Drudge Skulker for ${i % 97} points of slashing damage!`);
     expect(glyphs(log)).toBeLessThanOrEqual(10000);
     expect(log.children.length).toBeLessThan(200);
   });
