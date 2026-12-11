@@ -5,12 +5,16 @@
  * Exit 1 when a tests/*.ts file source-greps packages/ and is not in the
  * grandfathered baseline, or when a baseline entry went stale; 0 otherwise.
  */
+import { join, resolve } from 'node:path';
 import {
   currentOffenders, readBaseline, freshOffenders, staleBaselineEntries, freshMessage, staleMessage,
 } from './lib/source-grep-detector.mjs';
 
-const offenders = currentOffenders();
-const baseline = readBaseline();
+// --tests-dir <dir>: scan an exported copy of tests/ (the pre-push hook scans the pushed tip, not the working tree).
+const i = process.argv.indexOf('--tests-dir');
+const dir = i >= 0 && process.argv[i + 1] ? resolve(process.argv[i + 1]) : undefined;
+const offenders = dir ? currentOffenders(dir) : currentOffenders();
+const baseline = dir ? readBaseline(join(dir, 'source-grep-baseline.json')) : readBaseline();
 const fresh = freshOffenders(offenders, baseline);
 const stale = staleBaselineEntries(offenders, baseline);
 
