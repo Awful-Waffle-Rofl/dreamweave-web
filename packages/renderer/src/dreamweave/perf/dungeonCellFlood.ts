@@ -151,8 +151,9 @@ export class DungeonCellFlood {
   lastReached(cell: number): boolean {
     if (!this.lastReachedValid || !this.lastReachedSet) return false;
     const idx = cell & 0xffff;
+    if (idx < 0x100) return false; // outdoor and land cells have no env statics: no spill lookup, no loads
     if (this.lastReachedSet.has(idx)) return true;
-    // A cell drawn only because its statics reach a reached cell draws its objects too.
+    // A cell drawn only because its statics reach a reached cell (or the player's) draws its objects too. Looked up only for a cell the flood did not reach.
     return this.reachesBySpill(cell >>> 0, this.lastReachedSet, this.lastKeep);
   }
 

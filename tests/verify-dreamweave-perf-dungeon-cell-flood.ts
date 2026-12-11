@@ -648,7 +648,7 @@ describe.skipIf(!haveDat)('DungeonCellFlood on the real dungeon 0x5950', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// Statics that reach into another cell (stairs blink, 2026-12-11): retail draws an object in every cell it overlaps (CObjCell::add_shadow_part ->
+// Statics that reach into another cell (stairs blink): retail draws an object in every cell it overlaps (CObjCell::add_shadow_part ->
 // PView::DrawCells -> DrawObjCell), our group per cell drew a stab only with its owner's group.
 
 describe('DungeonCellFlood: a cell whose statics reach into a reached cell draws', () => {
@@ -672,6 +672,35 @@ describe('DungeonCellFlood: a cell whose statics reach into a reached cell draws
     r.state.player = LB | A;
     frame(r, cameraIn('away'));
     expect(r.drawn[0]).toEqual([A, C]);                                  // C reaches the player's / camera's A; D only reaches C, which is not drawn by the flood
+  });
+
+  it('statics that reach into the PLAYER\'s cell draw when the camera\'s flood does not include that cell (the keep path), and lastReached follows', () => {
+    // The flood (camera elsewhere) reaches only B; the player stands in A, which the flood does not reach. C's statics reach into A.
+    const r = rig({ reached: () => new Set([B]), spill: { [C]: [A] } });
+    r.state.player = LB | A;
+    frame(r, cameraIn('away'));
+    expect(r.drawn[0]).toEqual([A, B, C]);                               // A is the player's own cell, B reached, C by its spill into A
+    expect([A, B, C, D].map((c) => r.rule.lastReached(LB | c))).toEqual([false, true, true, false]);
+    // Control: the same frame without the spill leaves C hidden.
+    const c = rig({ reached: () => new Set([B]) });
+    c.state.player = LB | A;
+    frame(c, cameraIn('away'));
+    expect(c.drawn[0]).toEqual([A, B]);
+    expect(c.rule.lastReached(LB | C)).toBe(false);
+  });
+
+  it('lastReached never asks for a spill of a cell index below 0x100 (outdoor and land cells), and asks lazily: not when the flood already reached the cell', () => {
+    const asked: number[] = [];
+    const cells = cellGroups();
+    const rule = new DungeonCellFlood({ cells: () => cells, reached: () => new Set([A]), active: () => true, playerCell: () => LB | A, spill: (id) => { asked.push(id & 0xffff); return null; } });
+    rule.apply(cameraIn('away'));
+    asked.length = 0;
+    expect(rule.lastReached(LB | 0x5)).toBe(false);
+    expect(rule.lastReached(LB | A)).toBe(true);                         // reached: answered without a spill lookup
+    expect(asked).toEqual([]);
+    expect(rule.lastReached(LB | B)).toBe(false);                        // unreached cell with an index: asks
+    expect(asked).toEqual([B]);
+    rule.restore();
   });
 
   it('a spill into a cell the PVS hid shows the owner, and restore puts the PVS answer back', () => {
