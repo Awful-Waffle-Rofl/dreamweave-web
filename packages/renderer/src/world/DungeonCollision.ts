@@ -1739,12 +1739,34 @@ export class DungeonCollision {
    * divides the move into steps of the sphere radius) the sphere is tested at
    * radius-sized steps; the result is the last free fraction `t` of the move
    * and the contact normal (THREE world), or null when the path is clear.
+   *
+   * A BSP face is met ONLY when the move opposes it (move . normal < 0: sphereIntersectsAnyPoly skips every face the
+   * step runs along or away from), so a sphere that already overlaps a face it is leaving, or a point probe moved
+   * straight up beside a wall, reports nothing: "touches" here means "touches something it is moving into". A
+   * move parallel to a wall within the radius is clear. `directional` extends that rule to CylSpheres and Spheres,
+   * which are otherwise met by distance alone.
    */
   sweepSphere(
     from: { x: number; y: number; z: number },
     to: { x: number; y: number; z: number },
     radius: number,
     directional = false,
+  ): { t: number; normal: { x: number; y: number; z: number } } | null {
+    return this.sweepSphereScoped(from, to, radius, directional, NaN, 0);
+  }
+
+  /**
+   * sweepSphere; with `landFrom` (not NaN) the sweep is the viewer's over the land cells (viewerSphereContact's
+   * `surface`): `s0` is the boom distance of `from`, a step at boom distance s >= landFrom has reached the land cells
+   * (this.vLandReached), and this.vScope is the pivot's group of env cells.
+   */
+  private sweepSphereScoped(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    radius: number,
+    directional: boolean,
+    landFrom: number,
+    s0: number,
   ): { t: number; normal: { x: number; y: number; z: number } } | null {
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const len = Math.hypot(dx, dy, dz);
@@ -1754,6 +1776,7 @@ export class DungeonCollision {
     const acStep = { x: dx / n, y: dz / n, z: dy / n };
     for (let i = 1; i <= n; i++) {
       const px = from.x + dx * (i / n), py = from.y + dy * (i / n), pz = from.z + dz * (i / n);
+      if (landFrom === landFrom) this.vLandReached = s0 + len * (i / n) >= landFrom - 1e-9;
       const normal = this.sphereContactAt(px, py, pz, radius, acStep, directional);
       if (normal) return { t: (i - 1) / n, normal };
     }
@@ -1769,9 +1792,17 @@ export class DungeonCollision {
     x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number }, directional = false,
   ): { x: number; y: number; z: number } | null {
     let scope: BodyScope | undefined;
+    // The viewer's scope (viewerSphereContact `surface`): once the sphere has reached the land cells everything counts, before
+    // that only the env cells of the pivot's group do (getCameraDistance's landFrom / apart rule).
+    const inScope = (src: ScopedSource): boolean => {
+      if (!scoped(src)) return true;
+      const vs = this.vScope;
+      if (vs) return this.vLandReached || (!src.landCell && this.inScope(src, vs));
+      return this.inScope(src, scope ??= this.scopeFor([{ x, y: z, z: y }], radius));
+    };
     for (const cell of this.cellsNear(x, z, radius)) {
       // BUG.bunker-sealed-at-ground — a missile in an env cell meets the shells only near its outside portals.
-      if (scoped(cell) && !this.inScope(cell, scope ??= this.scopeFor([{ x, y: z, z: y }], radius))) continue;
+      if (!inScope(cell)) continue;
       const inv = 1 / cell.scale;
       const local = scaleVec(globalToLocal(cell.origin, cell.quat,
         { x: x - cell.blockOffsetX, y: z - cell.blockOffsetY, z: y }), inv);
@@ -1786,7 +1817,7 @@ export class DungeonCollision {
       ? this.cylinderGrid.queryDisc(x, z, radius + this.maxObstacleRadius)
       : this.cylinders.values();
     for (const c of cyls) {
-      if (scoped(c) && !this.inScope(c, scope ??= this.scopeFor([{ x, y: z, z: y }], radius))) continue;
+      if (!inScope(c)) continue;
       if (y < c.bottomY - radius || y > c.topY + radius) continue;
       const ox = x - c.x, oz = z - c.z;
       const r = c.radius + radius - PHYSICS_EPSILON;
@@ -1801,7 +1832,7 @@ export class DungeonCollision {
       ? this.sphereGrid.queryDisc(x, z, radius + this.maxObstacleRadius)
       : this.spheres.values();
     for (const s of sphs) {
-      if (scoped(s) && !this.inScope(s, scope ??= this.scopeFor([{ x, y: z, z: y }], radius))) continue;
+      if (!inScope(s)) continue;
       const ox = x - s.x, oy = y - s.y, oz = z - s.z;
       const r = s.radius + radius - PHYSICS_EPSILON;
       const d2 = ox * ox + oy * oy + oz * oz;
@@ -2832,9 +2863,13 @@ export class DungeonCollision {
    * object only once it has come within its radius of an outside portal plane
    * (viewerLandFrom); interior geometry (cell meshes, their statics) always
    * counts. 0 (outdoors): everything, as before.
+   *
+   * `minBoom`: the shortest answer a hit leaves. 0.5 for the callers that predate the sphere sweep; the camera step
+   * passes CAMERA_MIN_BOOM (retail has no minimum).
    */
   getCameraDistance(
     playerPos: THREE.Vector3, behindX: number, behindZ: number, maxDist: number, behindY = 0, landFrom = 0,
+    minBoom = 0.5,
   ): number {
     const hLen = Math.sqrt(behindX * behindX + behindZ * behindZ);
     const len = Math.sqrt(hLen * hLen + behindY * behindY);
@@ -2917,7 +2952,7 @@ export class DungeonCollision {
     }
 
     if (bestDist >= reach) return maxDist;
-    return Math.min(maxDist, Math.max(bestDist - DungeonCollision.VIEWER_SPHERE_RADIUS, 0.5));
+    return Math.min(maxDist, Math.max(bestDist - DungeonCollision.VIEWER_SPHERE_RADIUS, minBoom));
   }
 
   /**
@@ -2946,16 +2981,21 @@ export class DungeonCollision {
    * keeps the answer continuous as the pivot crosses 0.3 m from a face: 0.05 m just either side of it, not 0.05 m
    * against the ray's whole length.
    */
-  viewerSphereContact(pivot: THREE.Vector3, dx: number, dy: number, dz: number, limit: number): number {
+  viewerSphereContact(
+    pivot: THREE.Vector3, dx: number, dy: number, dz: number, limit: number, surface?: { landFrom: number },
+  ): number {
     if (!(limit > 0)) return limit;
     const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
     // scopeFor (inside sphereContactAt) leaves its cell as the lastShellCell hint of the player's own queries.
     const savedShell = this.lastShellCell;
     const from = this.viewerFrom, to = this.viewerTo;
     try {
+      this.vLandFrom = surface ? surface.landFrom : NaN;
+      this.vScope = surface ? this.scopeFor([{ x: pivot.x, y: pivot.z, z: pivot.y }], r) : null;
+      this.vLandReached = surface ? 0 >= surface.landFrom : false;
       from.x = pivot.x; from.y = pivot.y; from.z = pivot.z;
       to.x = pivot.x + dx * limit; to.y = pivot.y + dy * limit; to.z = pivot.z + dz * limit;
-      const hit = this.sweepSphere(from, to, r, true);
+      const hit = this.sweepSphereScoped(from, to, r, true, this.vLandFrom, 0);
       if (!hit) return limit;
       if (hit.t === 0 && this.viewerTouchedAt(pivot, dx, dy, dz, 0)) return 0;
       const step = limit / Math.max(1, Math.ceil(limit / r));
@@ -2968,6 +3008,7 @@ export class DungeonCollision {
       return lo;
     } finally {
       this.lastShellCell = savedShell;
+      this.vScope = null;
     }
   }
 
@@ -2976,8 +3017,15 @@ export class DungeonCollision {
     const c = this.viewerProbeFrom, e = this.viewerProbeTo;
     c.x = pivot.x + dx * s; c.y = pivot.y + dy * s; c.z = pivot.z + dz * s;
     e.x = c.x + dx * VIEWER_PROBE_STEP; e.y = c.y + dy * VIEWER_PROBE_STEP; e.z = c.z + dz * VIEWER_PROBE_STEP;
-    return this.sweepSphere(c, e, DungeonCollision.VIEWER_SPHERE_RADIUS, true) !== null;
+    // The probe's one step ends VIEWER_PROBE_STEP further along the boom.
+    return this.sweepSphereScoped(c, e, DungeonCollision.VIEWER_SPHERE_RADIUS, true, this.vLandFrom, s) !== null;
   }
+  /** viewerSphereContact's surface scope: the boom distance from which the land cells count (NaN: none, the dungeon rule). */
+  private vLandFrom = NaN;
+  /** The pivot's own scope (its env cells' group); null outside a surface sweep. */
+  private vScope: BodyScope | null = null;
+  /** Whether the step being tested has reached the land cells (sweepSphereScoped sets it per step). */
+  private vLandReached = false;
   private readonly viewerFrom = { x: 0, y: 0, z: 0 };
   private readonly viewerTo = { x: 0, y: 0, z: 0 };
   private readonly viewerProbeFrom = { x: 0, y: 0, z: 0 };

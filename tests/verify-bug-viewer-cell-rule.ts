@@ -571,7 +571,11 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
     const shellAndCells = c.dc.getCameraDistance(pivot, bx, bz, len, UP);
     const cellsOnly = c.dc.getCameraDistance(pivot, bx, bz, len, UP, Infinity);
     expect(shellAndCells).toBeLessThan(cellsOnly - 1);
-    expect(surfaceViewerDistance(c.world, cell, pivot, bx, UP, bz, len)).toBeCloseTo(shellAndCells, 6);
+    // The viewer sphere (BUG.camera-wall-clip-surface) stops no later than the ray: its 0.3 m is measured off the shell's surface.
+    const d = surfaceViewerDistance(c.world, cell, pivot, bx, UP, bz, len);
+    expect(d).toBeLessThanOrEqual(shellAndCells + 1e-9);
+    expect(d).toBeLessThan(cellsOnly - 1);
+    expect(d).toBeGreaterThan(shellAndCells - 0.5);
   });
 });
 
@@ -650,12 +654,26 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('B
     expect(pc & 0xffff).toBe(0x154);
     const pivot = new THREE.Vector3(OX + x, z + 1.5, OY + y);
     const d = Math.hypot(0, 0.9, 2.9);
-    const cd = surfaceViewerDistance(c.world, pc, pivot, 0, 0.9, -2.9, d);
+    // The live pose measured: the camera in the wall, in no cell - where the boom's retired 0.5 m floor put it. The walk still
+    // has to keep the viewer in the room for a camera there (a pose a pivot nearer the wall, or a wall the sphere does not
+    // see, can still produce).
+    const cd = 0.5;
     const cam = pivot.clone().add(new THREE.Vector3(0, 0.9, -2.9).multiplyScalar(cd / d));
-    // The precondition (the live pose measured the same: camera in the wall, in no cell): the boom's 0.5 m floor puts it past the room.
     expect(c.dc.findCellContaining(cam.x, cam.z, cam.y, pc)).toBe(0);
     // The old rule (an uncontained camera and a SeenOutside player cell = outdoors) drew this frame outdoors.
     expect(c.world.seenOutside(pc)).toBe(true);
+    expect(surfaceViewerCell(c.world, pc, cam, pivot) & 0xffff).toBe(0x154);
+  });
+
+  it('...and with no 0.5 m floor the viewer sphere stops the camera a radius off the wall, still in the room', () => {
+    const x = 108, y = 27.9, z = 94.0;
+    const pc = c.dc.findCellContaining(OX + x, OY + y, z + 0.4);
+    const pivot = new THREE.Vector3(OX + x, z + 1.5, OY + y);
+    const d = Math.hypot(0, 0.9, 2.9);
+    const cd = surfaceViewerDistance(c.world, pc, pivot, 0, 0.9, -2.9, d);
+    expect(cd).toBeLessThan(0.5);
+    const cam = pivot.clone().add(new THREE.Vector3(0, 0.9, -2.9).multiplyScalar(cd / d));
+    expect(c.dc.findCellContaining(cam.x, cam.z, cam.y, pc) & 0xffff).toBe(0x154);
     expect(surfaceViewerCell(c.world, pc, cam, pivot) & 0xffff).toBe(0x154);
   });
 });
