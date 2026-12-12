@@ -60,6 +60,7 @@ import { ServerObjects, type ServerObjectBand } from './ServerObjects.js';
 import type { DynamicParts, PoseFrame, SurfaceRemap } from './DynamicParts.js';
 import type { ModelLib, ObjectRec } from './ModelLib.js';
 import type { World } from './World.js';
+import type { Particles } from '../particles/Particles.js';
 import { mul4 } from './Math4.js';
 
 /** CreatureMode::CreatureMode @ 00454390: `m_fFOVRadians`, the VERTICAL field of view of a viewport that does not use the smartbox's. */
@@ -189,6 +190,26 @@ class ViewportBand implements ServerObjectBand {
   get cap(): number { return this.dyn.cap; }
   isLive(h: number): boolean { return this.dyn.isLive(h) && this.handle[h % this.dyn.cap] === h; }
 
+  /** The first band row of an object and how many it has (`DynamicParts.rowsOf`, for a handle of THIS viewport only). */
+  rowsOf(h: number, out: { first: number; count: number }): boolean {
+    if (!this.isLive(h)) return false;
+    out.first = this.first[h % this.dyn.cap]; out.count = this.count[h % this.dyn.cap];
+    return true;
+  }
+
+  /**
+   * Part `k` of object `h`: the matrix it was last posed with in the viewport's space (Y up, column-major f64, origin 0), as `DynamicParts.partWorldInto` gives
+   * it for a world object. False for a dead handle, a `k` out of range, or an object not posed (never posed, or hidden since): a particle emitter on it holds.
+   */
+  partWorldInto(h: number, k: number, out: { [i: number]: number }): boolean {
+    if (!this.isLive(h)) return false;
+    const x = h % this.dyn.cap;
+    if (this.posed[x] !== 1 || !(k >= 0 && k < this.count[x])) return false;
+    const wm = this.worldM[x]!, o = k * 16;
+    for (let c = 0; c < 16; c++) out[c] = wm[o + c];
+    return true;
+  }
+
   addObject(rec: ObjectRec): number {
     const h = this.dyn.addObject(rec);
     if (h < 0) return -1;
@@ -291,6 +312,8 @@ export interface ViewportHost {
   readonly detail: DetailTextures | null;
   readonly lights: LightUbo | null;
   readonly vao: WebGLVertexArrayObject | null;
+  /** The core's particle manager (A4.4), when it has one: a viewport's emitters live in a layer of it (`Viewport.particleLayer`). Optional: a host without particles leaves it out. */
+  readonly particles?: Particles | null;
   /** The standard pipeline table (finishes the programs first); null when the core is unusable. */
   standardPipelines(): readonly ExecPipeline[] | null;
 }
@@ -310,6 +333,9 @@ export interface ViewportInit {
 export interface ViewportTarget { framebuffer: WebGLFramebuffer | null }
 
 export interface ViewportDrawStats { records: number; alphaRecords: number; objects: number; parts: number }
+
+/** Instances the staging buffer of a viewport's particle layer holds (36 B each): a creature view is a few emitters, so a fraction of the world's 16384. */
+export const VIEWPORT_PARTICLE_CAPACITY = 4096;
 
 const KEY_BUCKETS = 1 << 12;
 
@@ -364,6 +390,8 @@ export class Viewport {
   private list = new Int32Array(REC_INTS * 512);
   private alphaList = new Int32Array(REC_INTS * 128);
   private disposed = false;
+  private layer: Particles | null = null;
+  private layerOwner: Particles | null = null;
 
   constructor(private readonly host: ViewportHost, init: ViewportInit) {
     this.rect = { x: init.rect.x, y: init.rect.y, width: init.rect.width, height: init.rect.height };
@@ -410,12 +438,40 @@ export class Viewport {
   /** Live posed objects (tests). */
   get posedObjects(): number { return this.band.posedCount; }
 
+  /** Whether `h` is a live handle of this viewport's objects. */
+  owns(h: number): boolean { return this.band.isLive(h); }
+
+  /**
+   * The particle layer of this viewport (A4.8b): the emitters of its objects. `acgl2.particles.start(info, h, ...)` with a handle of this viewport lands here
+   * (`Acgl2.scopeFor`); `acgl2.particles.update(dt)` advances it, and `render` lays it out for THIS camera and draws it. Retail files a creature-mode object's
+   * emitter particles in the creature cell with the object's own parts (`CPhysicsObj::AddObjectToSingleCell @ 005149e0`, `ParticleEmitter::EmitParticle @ 0051d010`
+   * -> `AddPartToShadowCells @ 00510e00`; `RenderDeviceD3D::DrawObjCell @ 005a1a40` -> `DrawPartCell @ 005a07a0` walks that one list); the layer is that. Created on first
+   * use; null when the core has no particle manager (no `attachDats` yet).
+   */
+  particleLayer(): Particles | null {
+    const main = this.host.particles ?? null;
+    if (main === null || this.disposed) return null;
+    if (this.layer !== null && this.layerOwner === main) return this.layer;
+    this.dropLayer();
+    this.layerOwner = main;
+    return this.layer = main.createLayer(this.band, () => this.ubos, () => this.pipelines(), VIEWPORT_PARTICLE_CAPACITY);
+  }
+
+  /** The layer if one exists (tests; `render` never creates one). */
+  get particlesIfAny(): Particles | null { return this.layer; }
+
+  private dropLayer(): void {
+    if (this.layer !== null) this.layerOwner?.removeLayer(this.layer);
+    this.layer = null; this.layerOwner = null;
+  }
+
   /** The context was lost and restored: the uniform objects are gone. */
   contextLost(): void { this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {
     if (this.disposed) return;
+    this.dropLayer();
     for (let x = 0; x < this.band.top; x++) { const h = this.band.handleOf(x); if (h >= 0) this.objects.remove(h); }
     this.disposed = true;
     this.ubos?.dispose(); this.ubos = null;
@@ -486,11 +542,35 @@ export class Viewport {
     cache.note(this.clearColor ? 2 : 1);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
+    // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
+    const layer = this.layer !== null && this.layerOwner === (h.particles ?? null) ? this.layer : null;
+    layer?.beginFrame({ cameraPos: f.cameraPos, degMul: this.layerOwner!.frameDegMul });
     if (this.opN + this.tailN > 0) h.executor.execute(this.list, this.opN + this.tailN, ctx);
-    if (this.alN > 0) h.executor.execute(this.alphaList, this.alN, ctx);
+    if (layer !== null) layer.draw(0); // the particles' opaque and clip batches after the objects' own (all of one cell list in retail, depth-tested)
+    if (layer !== null && layer.recordCount(1) > 0 && layer.prepareDraw(1)) this.drawAlphaWithParticles(layer, ctx);
+    else if (this.alN > 0) h.executor.execute(this.alphaList, this.alN, ctx);
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
     return this.drawn;
+  }
+
+  /**
+   * The alpha list with the layer's alpha records merged in by distance, back to front: each particle record (far to near, keyed by its emitter's distance from the
+   * camera, `Particles.alphaKeys`) goes before the first part whose sort-centre distance is nearer, after those that are as far or farther. Retail files a
+   * particle's parts in the one alpha list (`AddMeshToAlphaList @ 0059c230`) that `D3DPolyRender::FlushAlphaList` flushes at the end of `CreatureMode::Render`.
+   */
+  private drawAlphaWithParticles(layer: Particles, ctx: ExecContext): void {
+    const ex = this.host.executor;
+    const n = layer.recordCount(1), keys = layer.alphaKeys, d = this.alDist, ord = this.alOrd, total = this.alN;
+    let from = 0;
+    for (let r = 0; r < n; r++) {
+      const k = keys[r], k2 = k * k; // alDist holds squared distances
+      let at = from;
+      while (at < total && d[ord[at]] >= k2) at++;
+      if (at > from) { ex.execute(this.alphaList, at, ctx, from); from = at; }
+      layer.drawRecords(1, r, r + 1);
+    }
+    if (from < total) ex.execute(this.alphaList, total, ctx, from);
   }
 
   // ------------------------------------------------------------------------------------------------------------- fill
@@ -639,6 +719,12 @@ export class ViewportSet {
   }
 
   get count(): number { return this.all.size; }
+
+  /** The viewport that holds the object handle `h`, or null (a world handle, or a dead one). */
+  ownerOf(h: number): Viewport | null {
+    for (const v of this.all) if (v.owns(h)) return v;
+    return null;
+  }
 
   /** The GL context was lost and restored. */
   contextLost(): void { for (const v of this.all) v.contextLost(); }

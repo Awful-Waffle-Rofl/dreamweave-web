@@ -710,6 +710,60 @@ function main(): unknown {
     const cleared = run(0.3, [0, 0, 0, 1]);
     const s3 = [sample('object', cleared, 32, 32, LIT), sample('rect, off the object (cleared)', cleared, 20, 32, [0, 0, 0]), sample('outside the rect', cleared, 8, 32, MAIN)];
     results.push({ name: 'viewport: a clear colour clears the rect only', samples: s3, ok: s3.every((s) => s.ok) });
+
+    // 4. particles in the viewport (A4.8b): an emitter on a viewport object draws in the viewport's render, lit by ITS light and seen by ITS camera, and not in the
+    //    world's pass; a world emitter of the same manager draws in the world's pass and not in the viewport's.
+    {
+      const HWID = 0x01000777;
+      const recP: ObjectRec = { objId: HWID, parts: [{ gfxId: HWID, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 2, refs: 0 };
+      const plibV = { batches, meshes, chains, objectFor: (id: number) => (id === HWID ? recP : null), retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
+      const vref: { v: Viewport | null } = { v: null };
+      const mainP = new Particles({ ...particleHostOf(ga, plibV), scopeFor: (hh: number) => (vref.v !== null && vref.v.owns(hh) ? vref.v.particleLayer() : null) }, { getFileData: () => null });
+      const pinfo = (): ParticleEmitterInfo => ({
+        emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+        offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+        startScale: 0.3, finalScale: 0.3, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: HWID, gfxObjId: 0,
+      }) as unknown as ParticleEmitterInfo;
+      const vpP = new Viewport({ ...host, particles: mainP }, { rect: { x: 16, y: 16, width: 32, height: 32 }, cullNone: true });
+      vref.v = vpP;
+      vpP.setCamera([0, -3, 0], 0);
+      vpP.setLight([0, 1, 0], 0.5);
+      const owner = vpP.objects.create({ setupId: 0x01000001, objScale: 0.01 });
+      vpP.objects.setPose(owner, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      mainP.start(pinfo(), owner, -1, { x: 0, y: 0, z: 0 }, { inLandCell: false }); // a viewport object: the viewport's layer
+      mainP.start(pinfo(), { matrix: translate(0.3, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true }); // a world emitter 0.3 m to the side
+      mainP.update(0.016);
+      const clearMain = (): void => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(MAIN[0] / 255, MAIN[1] / 255, MAIN[2] / 255, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        ga.invalidateGlState();
+        ga.cache.resetFrame();
+      };
+      const readAll = (): Uint8Array => { const buf = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf); return buf; };
+      const sidePx = toPix(0.3, -0.1);
+      // the viewport render: the viewport emitter's lit particle at the rect centre; the world emitter's place (inside the rect) stays the kept background
+      clearMain();
+      vpP.render({ framebuffer: null }, 0);
+      g.err('viewport particles render');
+      const vb = readAll();
+      const sv = [sample('viewport emitter: lit particle at the rect centre', vb, 32, 32, LIT), sample('world emitter is not drawn in the viewport', vb, sidePx[0], sidePx[1], MAIN),
+        sample('outside the rect', vb, 8, 32, MAIN)];
+      results.push({ name: 'viewport particles: an emitter on a viewport object draws in the viewport, lit by its light; a world emitter does not', samples: sv, ok: sv.every((q) => q.ok), note: `layer instances ${vpP.particlesIfAny?.stats.instances}` });
+      // the world pass: the world emitter draws (the unlit surface colour under the default frame); the viewport emitter's place stays the background
+      clearMain();
+      g.frame({}, [0, 0, 0], [0, 0, 0]);
+      mainP.beginFrame({ cameraPos: [0, 0, 0], degMul: 0 });
+      const wDraws = mainP.draw(0) + mainP.draw(1); // the geometry's winding under the identity frame is not what this checks: the draw is counted, the pixel is not read
+      g.err('viewport particles world pass');
+      const wb = readAll();
+      const sw = [sample('the viewport emitter is not drawn in the world pass', wb, 32, 32, MAIN)];
+      results.push({ name: 'viewport particles: the world pass lays out and draws only the world emitter, never the viewport emitter', samples: sw, ok: sw.every((q) => q.ok) && wDraws === 1 && mainP.instanceCount === 1, note: `world draws ${wDraws}, instances ${mainP.instanceCount}` });
+      vpP.dispose();
+      mainP.dispose();
+    }
     ga.dispose();
   }
 

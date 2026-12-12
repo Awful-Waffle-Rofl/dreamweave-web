@@ -367,8 +367,15 @@ export class Acgl2 {
       get detail() { return self.detail; },
       get lights() { return self.lights; },
       get vao() { return self.arena!.vertexArray; },
+      get particles() { return self.particles; },
       standardPipelines: () => this.standardPipelines(),
     };
+  }
+
+  /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
+  scopeFor(h: number): Particles | null {
+    const vp = this.viewports?.ownerOf(h) ?? null;
+    return vp ? vp.particleLayer() : null;
   }
 
   /**
