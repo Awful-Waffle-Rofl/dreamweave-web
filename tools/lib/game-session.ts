@@ -128,6 +128,8 @@ export interface SessionOptions {
   timeoutMs?: number;
   /** Forward matching page console lines to stdout. */
   consoleFilter?: RegExp;
+  /** Extra Chromium launch flags (fresh and persistent launches; ignored when attaching), e.g. `--remote-debugging-port=<n>` so a daemon can attach to this browser. */
+  extraArgs?: string[];
   /** A production build talking to a local ws:// bridge: ignore its CSP (connect-src wss: only) and Chrome's Local Network Access checks. */
   bypassCSP?: boolean;
   /** Page script run before the game's own on every load (e.g. a probe's switch the build reads at startup). */
@@ -341,9 +343,9 @@ const LOCAL_NETWORK_ARGS = ['--disable-features=LocalNetworkAccessChecks,BlockIn
 /** Every launched browser is muted. */
 export const MUTE_ARGS = ['--mute-audio'];
 
-export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'> = {}): Promise<Browser> {
+export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP' | 'extraArgs'> = {}): Promise<Browser> {
   // --mute-audio: an automated session must never play sound on the host (DreamWeave owner rule, 2026-11-30).
-  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];
+  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : []), ...(opts.extraArgs ?? [])];
   if (opts.gpu) return chromium.launch({ headless: true, channel: 'chromium', args: [...GPU_ARGS, ...extra] });
   return chromium.launch({
     args: [...SWIFTSHADER_ARGS, ...extra],
@@ -472,8 +474,8 @@ export async function prepareDoorPage<R>(page: Page, opts: { door: boolean; runt
 }
 
 /** launchBrowser's flags for a persistent profile (the same set: real GPU or SwiftShader, muted, optional local-network bypass). */
-export function persistentLaunchArgs(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'>): string[] {
-  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];
+export function persistentLaunchArgs(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP' | 'extraArgs'>): string[] {
+  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : []), ...(opts.extraArgs ?? [])];
   return opts.gpu ? [...GPU_ARGS, ...extra] : [...SWIFTSHADER_ARGS, ...extra];
 }
 
