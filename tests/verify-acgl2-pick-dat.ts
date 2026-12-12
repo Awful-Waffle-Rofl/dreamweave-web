@@ -105,7 +105,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     const diffs: string[] = [];
     const rc = new THREE.Raycaster();
     const dir = new THREE.Vector3();
-    let frameNo = 0;
+    let frameNo = 0, diag = 0;
     for (const o of objects) {
       const cam: [number, number, number] = [o.x, o.y + 1.2, o.z - 8];
       feed.update(++frameNo, KNOBS);
@@ -130,7 +130,21 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
           acglAnswers++;
           const drawnOnly = som.pickNearest(rc, (guid) => !feed.isDrawn(guid));
           if (drawnOnly && drawnOnly.obj.guid === mine.guid && Math.abs(drawnOnly.distance - mine.distance) <= EPS) agreeAcgl++;
-          else diffs.push(`${o.guid.toString(16)} ray (${ix},${iy}): acgl2 ${mine.guid.toString(16)}@${mine.distance.toFixed(6)} vs three-on-drawn ${drawnOnly ? drawnOnly.obj.guid.toString(16) + '@' + drawnOnly.distance.toFixed(6) : 'none'}`);
+          else { diffs.push(`${o.guid.toString(16)} ray (${ix},${iy}): acgl2 ${mine.guid.toString(16)}@${mine.distance.toFixed(6)} vs three-on-drawn ${drawnOnly ? drawnOnly.obj.guid.toString(16) + '@' + drawnOnly.distance.toFixed(6) : 'none'}`);
+          if (diag < 4 && drawnOnly && drawnOnly.obj.guid === mine.guid) {
+            diag++;
+            const mesh = som.getAllObjects().get(mine.guid)!.mesh!;
+            const th = rc.intersectObject(mesh, true)[0];
+            const lay = a.serverObjects!.pick(ownRay)!;
+            const handle = feed.handleOf(mine.guid);
+            const rec = a.serverObjects!.recOf(handle)!;
+            const k = rec.parts.findIndex((q) => q.index === lay.part);
+            const m = new Float64Array(16); a.world!.dyn!.partWorldInto(handle, k, m);
+            const node = mesh.children.find((n) => n.name === `part_${lay.part}`);
+            let md = -1; if (node) { md = 0; for (let q = 0; q < 16; q++) md = Math.max(md, Math.abs(m[q] - node.matrixWorld.elements[q])); }
+            const tm = th.object as THREE.Mesh;
+            console.log(`[a53] DIAG guid ${mine.guid.toString(16)} three hit ${th.object.parent?.name}/${th.object.name} ${(tm.geometry.attributes.position?.count ?? -1)} verts, acgl2 part ${lay.part} (gfx ${rec.parts[k].gfxId.toString(16)}), same part ${th.object.parent?.name === 'part_' + lay.part}, matrix diff ${md}, three-side ${tm.material && (tm.material as THREE.Material).side}, objScale ${mesh.scale.x}`); // eslint-disable-line no-console
+          } }
         }
       }
     }

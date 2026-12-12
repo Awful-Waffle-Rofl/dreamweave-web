@@ -159,6 +159,22 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     expect(s.so.pick(ray([CAM[0], CAM[1] + 1.6, CAM[2]]))).toBeNull();
   });
 
+  it('nearest wins among FRONT-ONLY quads too (the front-only branch of the walk), from whichever side sees them', () => {
+    const s = scene();
+    const m = quadMesh(s, 1, false);
+    defineOne(s, 0x02000040, 40, [m]);
+    const zs = [100, 110, 120];
+    const hs = zs.map((z) => place(s, 0x02000040, 96, 1.5, z));
+    drawFrame(s);
+    const fromFront = s.so.pick(ray([96, 1.5, -20]));
+    const dir = fromFront ? 1 : -1; // a front-only quad shows its face to one side; the ray goes from that side
+    const rv = dir === 1 ? ray([96, 1.5, -20]) : ray([96, 1.5, 150], [0, 0, -1]);
+    const hit = s.so.pick(rv)!;
+    expect(hit).not.toBeNull();
+    expect(hit.handle).toBe(dir === 1 ? hs[0] : hs[2]);
+    expect(hit.distance).toBeCloseTo(dir === 1 ? 120 : 30, 9);
+  });
+
   it('nothing is found before a first frame has drawn the object', () => {
     const s = scene();
     const m = quadMesh(s, 1, true);
