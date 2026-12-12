@@ -141,6 +141,28 @@ const PREBUILD_ACGL2_START_JS = `(() => {
 const PREBUILD_ACGL2_POLL_JS = `(() => { const i = window.acDebug.acgl2Info(); return !!(i && i.built && i.healthOk); })()`;
 const PREBUILD_ACGL2_END_JS = `(() => { window.acDebug.setAcgl2(window.__twinAcgl2Prev === true); delete window.__twinAcgl2Prev; return true; })()`;
 
+/**
+ * acgl2 builds lazily on its first enable (a module import, then a program link and the world feed's replay): build it BEFORE sampling, or the
+ * first samples' ACGL2 arm flips it on for a few frames, reads `acgl2On false` and is untrusted (the first live run, 2026-12-12, sample 0).
+ * A page without `acDebug.acgl2Info` (a build before acgl2, or a fake page) skips this. The switch is put back as it was whatever happens;
+ * a build that does not finish in `polls` seconds is reported and the run goes on (its ACGL2 arm then reads off, as before).
+ */
+export async function prebuildAcgl2(
+  page: { evaluate(js: string): Promise<unknown>; waitForTimeout(ms: number): Promise<void> }, log: (s: string) => void,
+  polls = PREBUILD_ACGL2_POLLS, feedMs = PREBUILD_ACGL2_FEED_MS,
+): Promise<'skipped' | 'built' | 'not-built'> {
+  if (!(await page.evaluate(PREBUILD_ACGL2_START_JS))) return 'skipped';
+  let built = false;
+  try {
+    for (let i = 0; i < polls && !built; i++) { await page.waitForTimeout(1000); built = (await page.evaluate(PREBUILD_ACGL2_POLL_JS)) === true; }
+  } finally {
+    await page.evaluate(PREBUILD_ACGL2_END_JS);
+  }
+  log(`[pixel-twin] acgl2 ${built ? 'built before sampling' : `NOT built after ${polls} s (the ACGL2 arm reads off)`}`);
+  if (built) await page.waitForTimeout(feedMs);
+  return built ? 'built' : 'not-built';
+}
+
 interface SavedPng { frame: number; file: string }
 export interface TwinResult {
   schema: 1; kind: 'pixel-twin'; label: string; scenario: string; at: string; timeOfDay: number; stepSession?: StepSessionMarker;
@@ -217,16 +239,7 @@ async function twinBody(
   const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean; seen: number };
   if (!fin.found) { log(`[pixel-twin] the game loop callback was not found (${fin.seen} world renders seen while watching)`); return EXIT_UNTRUSTED; }
   log(`[pixel-twin] game loop found (${fin.seen} world renders while watching)`);
-  // acgl2 builds lazily on its first enable (a module import, then a program link and the world feed's replay): build it BEFORE sampling, or the
-  // first samples' ACGL2 arm flips it on for a few frames, reads `acgl2On false` and is untrusted (the first live run, 2026-12-12, sample 0).
-  // A page without `acDebug.acgl2Info` (a build before acgl2, or a fake page) skips this.
-  if (await page.evaluate(PREBUILD_ACGL2_START_JS)) {
-    let built = false;
-    for (let i = 0; i < PREBUILD_ACGL2_POLLS && !built; i++) { await page.waitForTimeout(1000); built = (await page.evaluate(PREBUILD_ACGL2_POLL_JS)) === true; }
-    await page.evaluate(PREBUILD_ACGL2_END_JS);
-    log(`[pixel-twin] acgl2 ${built ? 'built before sampling' : `NOT built after ${PREBUILD_ACGL2_POLLS} s (the ACGL2 arm reads off)`}`);
-    if (built) await page.waitForTimeout(PREBUILD_ACGL2_FEED_MS);
-  }
+  await prebuildAcgl2(page, log);
   const startYaw = 0;
   await page.evaluate(`window.acDebug.setPlayerYaw(${startYaw})`);
   await page.waitForTimeout(2500); // the camera settles on the first heading

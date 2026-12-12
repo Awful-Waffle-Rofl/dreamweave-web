@@ -14,9 +14,15 @@ export interface FrameInputSources {
   degMul(): number;
   /** Render.DegradeDistance in metres, as the pools select degrade levels with it (DegradeLod.effectiveDegradeDistance). */
   degradeDistance(): number;
-  /** Terrain texture coordinates per 24 m cell: TextureSamplerPrefs.landscapeMergedSize() / 512 (2 at the default Landscape Texture Detail). */
+  /**
+   * Terrain texture coordinates per 24 m cell: TextureSamplerPrefs.landscapeMergedSize() / 512 (2 at the default Landscape Texture Detail).
+   * ASSUMES what that call assumes: the EoL region's base_tex_size (1024) and the portal-level terrain image. Three's own path
+   * (`TextureSamplerPrefs.applyTo`) uses each registration's `landscape.baseTexSize` and, when the highres level is bound (Very High with the
+   * HiFi DAT), draws it at scale 0 with no merged-size crop; a world with another base_tex_size, or highres terrain, would make this differ
+   * from three's value. Neither is known to occur on a supported world (the host builds acgl2 only on the ToD / EoL region), but nothing checks it.
+   */
   landscapeTexScale(): number;
-  /** The anisotropy three samples world textures at (the prefs' choice, or the device max under the Enhanced Graphics boost). */
+  /** The anisotropy three samples world textures at: `TextureSamplerPrefs.effectiveAnisotropy()`, the one rule `applyTo` also applies. */
   anisotropy(): number;
 }
 
