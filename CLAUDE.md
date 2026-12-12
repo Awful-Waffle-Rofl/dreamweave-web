@@ -208,7 +208,7 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   per 15 MB of random bytes, none in this tree's real images and fonts); a waiver cannot live inside a binary, so
   the only exit is the one-off override.
 - **Credentials (Layer A, no personal file needed):** a credential written as a value is flagged on added lines AND
-  inside gzip files. Shapes: `name=value`, `name: value`, `name = value`, `Authorization: Bearer <value>`, a
+  inside gzip files. Shapes: `name=value`, a colon or spaced equals between name and value, an `Authorization` header with a Bearer or Basic value, a
   URL-encoded `name%3Dvalue`, `"name": "value"` in JSON (also JSON escaped inside a string, `\"name\":\"value\"`), with
   quoted values holding any character, and values of one character. Names: `password`, `passwd`, `passphrase`, `pwd`,
   `secret`, `token`, `auth`, `authorization`, `authentication`, `auth_cookie|token|key|secret|header|code`, and `api|access|secret|private|signing|master|encryption`
@@ -219,8 +219,8 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   `REDACTED`, `<...>`, `***`, `xxx`, `${VAR}`/`$VAR`, `…`, type words (`string`, `number`), client string-table ids
   (upper-case `ID_...`), Chrome `SyncToken`/`sync_token` fields (word or camel boundary only), a `? 'password' : 'x'`
   ternary, and, in CODE files only, a bare value after a SPACED separator that has no digit or symbol in it
-  (`password: string`, `token = getToken()`). In data files (`.md .json .jsonc .yml .yaml .env .ini .toml .txt .conf .cfg`,
-  `.env*`, `Config.js`/`settings*.js`) a bare word is a value: `password: swordfish` is a hit. Also names `auth_cookie`,
+  (a type annotation, a call or a member access). In data files (`.md .json .jsonc .yml .yaml .env .ini .toml .txt .conf .cfg`,
+  `.env*`, `Config.js`/`settings*.js`) a bare word is a value: a letters-only password after a colon is a hit. Also names `auth_cookie`,
   `authentication`. A hit prints the name, plus 3 characters
   of a value of 8 or more; a shorter value is never echoed. Fix: write `REDACTED`, move the secret to local config or
   an environment variable, or (a fixture that needs a fake one) build it from pieces or put
