@@ -87,9 +87,9 @@ export interface DegradeImpl {
   DegradeMode: Record<string, unknown>;
 }
 
-const DISTANCES = [-5, -0.001, 0, 0.5, 10, 24.999, 25, 49.99, 50, 50.001, 74.9, 75, 80, 99.99, 100, 125.5, 160, 175, 250, 1e4, Infinity, NaN];
+const DISTANCES = [33.333333333333336, 61.80339887498949, 87.12345678901234, 142.857142857142, 0.1 + 0.2, -5, -0.001, 0, 0.5, 10, 24.999, 25, 49.99, 50, 50.001, 74.9, 75, 80, 99.99, 100, 125.5, 160, 175, 250, 1e4, Infinity, NaN];
 const DEGRADE_DISTANCES = [0, 25, 50, 100];
-const BIASES = [-1, -0.75, -0.25, -1e-9, 0, 1e-9, 0.25, 0.5, 0.7, 1, 1.5, -2];
+const BIASES = [0.3333333333333333, -0.6180339887498949, 0.8660254037844386, -1, -0.75, -0.25, -1e-9, 0, 1e-9, 0.25, 0.5, 0.7, 1, 1.5, -2];
 const FORCES = [-1, 0, 1, 3, 9, -3];
 
 /** selectDegradeLevel over chains x distances x degradeDistance x bias x force x disabled, as a digest. */
@@ -184,13 +184,13 @@ export const LIGHTING_CONSTANTS = [
   'AC1999_POINT_WRAP_BIAS', 'AC1999_POINT_WRAP_SCALE',
 ] as const;
 
-const FALLOFFS = [0, 0.1, 1, 2.5, 5, 10, 25];
-const INTENSITIES = [-1, 0, 0.5, 1, 3, 100];
+const FALLOFFS = [0, 0.1, 1, 2.5, 5, 10, 25, 3.7, 7.3];
+const INTENSITIES = [-1, 0, 0.5, 1, 3, 100, 0.37, 2.9];
 const s = Math.SQRT1_2;
-const NORMALS: Rgb[] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [0, 0, 1], [s, s, 0], [0.6, 0.8, 0], [-0.267, 0.534, 0.801], [0, 0, 0]];
+const NORMALS: Rgb[] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [0, 0, 1], [s, s, 0], [0.6, 0.8, 0], [-0.267, 0.534, 0.801], [0, 0, 0], [0.3162277660168379, -0.5, 0.8090169943749475], [-0.7313537016191705, 0.3141592653589793, 0.6018150231520483]];
 const VERTEX: Rgb = [1.5, -0.25, 3];
-const LIGHT_POS: Rgb[] = [[1.5, 0.5, 3], [1.5, -0.25, 3], [4, 2, 1], [1.5, 30, 3], [-2, 1.25, 7.5], [1.5, 0.2, 3.9], [1.5, -0.25, 3.5]];
-const COLOURS: Rgb[] = [[1, 1, 1], [0.784313725490196, 0.5882352941176471, 0.25098039215686274], [0, 0, 0.4]];
+const LIGHT_POS: Rgb[] = [[1.5, 0.5, 3], [1.5, -0.25, 3], [4, 2, 1], [1.5, 30, 3], [-2, 1.25, 7.5], [1.5, 0.2, 3.9], [1.5, -0.25, 3.5], [3.14159, -2.71828, 1.41421], [0.57721, 1.61803, -0.30103]];
+const COLOURS: Rgb[] = [[1, 1, 1], [0.784313725490196, 0.5882352941176471, 0.25098039215686274], [0, 0, 0.4], [0.3, 0.7, 0.11]];
 
 /** The pure functions of the lighting module over grids, as digests, plus the constants as a table. */
 export function lightingDigests(impl: LightingImpl): Record<string, string> {
@@ -198,7 +198,7 @@ export function lightingDigests(impl: LightingImpl): Record<string, string> {
   const out: Record<string, string> = {};
   const d = (name: string, fill: (dg: Digest) => void) => { const dg = new Digest(); fill(dg); out[name] = dg.hex(); };
 
-  const scalars = [-5, -1, -0.5, -0.0031308, 0, 0.0031308, 0.0031309, 0.04045, 0.04046, 0.1, 0.5, 0.75, 1, 1.5, 2, 10, 100, NaN, Infinity];
+  const scalars = [0.3, 0.7071067811865476, 1.2345678901234567, 3.14159, 17.3, -5, -1, -0.5, -0.0031308, 0, 0.0031308, 0.0031309, 0.04045, 0.04046, 0.1, 0.5, 0.75, 1, 1.5, 2, 10, 100, NaN, Infinity];
   d('retailLightRange', (dg) => FALLOFFS.concat(scalars).forEach((v) => dg.add(f('retailLightRange')(v as never))));
   d('retailStaticLightDecay', (dg) => INTENSITIES.concat(scalars).forEach((v) => dg.add(f('retailStaticLightDecay')(v as never))));
   d('isRetailStaticLightDecay', (dg) => scalars.forEach((v) => dg.add(f('isRetailStaticLightDecay')(v as never))));
@@ -275,7 +275,35 @@ const QUATS: FrameCase['quat'][] = [
   { w: 1, x: 1, y: 2, z: 3 },
   { w: -0.6, x: 0.8, y: 0, z: 0 },
 ];
-const SCALES: Array<V3 | undefined> = [undefined, { x: 1, y: 1, z: 1 }, { x: 2, y: 3, z: 4 }, { x: 0.5, y: -1, z: 0.001 }];
+// Fixed-seed "ugly" orientations: nothing here is exactly representable, so a reassociated sum or product (for example
+// `(1 - yy - zz)` for `(1 - (yy + zz))`) changes the last bit of some element. Quarter turns and halves, as above, cannot see that.
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(0x5eed1234);
+const RANDOM_UNIT: FrameCase['quat'][] = [];
+while (RANDOM_UNIT.length < 40) {
+  const x = rnd() * 2 - 1, y = rnd() * 2 - 1, z = rnd() * 2 - 1, w = rnd() * 2 - 1;
+  const n = Math.sqrt(x * x + y * y + z * z + w * w);
+  if (n > 0.1) RANDOM_UNIT.push({ x: x / n, y: y / n, z: z / n, w: w / n });
+}
+// Not normalised (the module, like three's compose, does not normalise).
+const NON_UNIT: FrameCase['quat'][] = [
+  { x: 0.137, y: 0.291, z: -0.483, w: 0.917 }, { x: 0.3141592653589793, y: -0.2718281828459045, z: 0.5772156649015329, w: 0.6931471805599453 },
+  { x: 1.7, y: -0.31, z: 0.113, w: 0.29 }, { x: -0.0713, y: 0.0042, z: 0.1999, w: 1.3 }, { x: 0.61, y: 0.62, z: 0.63, w: -0.64 }, { x: 2.2, y: 1.1, z: -3.3, w: 0.7 },
+];
+QUATS.push(...RANDOM_UNIT, ...NON_UNIT);
+const SCALES: Array<V3 | undefined> = [
+  undefined, { x: 1, y: 1, z: 1 }, { x: 2, y: 3, z: 4 }, { x: 0.5, y: -1, z: 0.001 },
+  { x: 1.1, y: 0.9, z: 1.3 }, { x: 0.3, y: 7.7, z: -2.2 }, { x: 0.7071067811865476, y: 1.4142135623730951, z: 3.3333333333333335 },
+];
 
 export const FRAME_CASES: FrameCase[] = [];
 ORIGINS.forEach((o, oi) => QUATS.forEach((q, qi) => SCALES.forEach((sc, si) => FRAME_CASES.push({ name: `o${oi}q${qi}s${si}`, origin: o, quat: q, scale: sc }))));
