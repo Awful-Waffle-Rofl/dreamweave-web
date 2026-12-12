@@ -1,0 +1,1290 @@
+{
+ "schema": 1,
+ "guidesSha": "9ecfcee7eb1d448e",
+ "guides": {
+  "TrainingAcademy": {
+   "version": 1,
+   "id": "TrainingAcademy",
+   "title": "Training Academy",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 1,
+    "recommended": 1,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 30991,
+    "name": "Society Greeter"
+   },
+   "repeat": {
+    "resetOn": null,
+    "cooldownStamp": null
+   },
+   "requires": [],
+   "spoilers": "all",
+   "wikiUrl": "https://asheron.fandom.com/wiki/Training_Academy_Quest",
+   "source": {
+    "kind": "curated"
+   },
+   "landblockSets": {
+    "academy": [
+     "0x7202",
+     "0x7203",
+     "0x7204",
+     "0x7302",
+     "0x7303",
+     "0x7F03",
+     "0x7F04",
+     "0x8002",
+     "0x8003",
+     "0x8004",
+     "0x8602",
+     "0x8603",
+     "0x8604",
+     "0x8702",
+     "0x8703",
+     "0x8C04",
+     "0x8D02",
+     "0x8D03",
+     "0x8D04",
+     "0x8E02"
+    ],
+    "holtburg": [
+     "0xA9B4"
+    ],
+    "shoushi": [
+     "0xDA55"
+    ],
+    "yaraq": [
+     "0x7D64"
+    ],
+    "sanamar": [
+     "0x33D9"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "key",
+     "otherItem",
+     "chest",
+     "arms"
+    ],
+    "lines": [
+     "9,000 XP (+2,000 XP for the optional Wasp Wing task)",
+     "Academy Library Key, Facility Hub Portal Gem",
+     "Academy Coat (one of 10 colors)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "greet",
+     "text": "Give your Calling Stone to the Society Greeter.",
+     "done": {
+      "stamp": "CallingStoneGiven"
+     },
+     "npc": 30991,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01AD",
+      "x": 9.84,
+      "y": -31.73,
+      "z": 0
+     }
+    },
+    {
+     "id": "armor",
+     "text": "Pick up the Leather Cap, Leggings and Gauntlets; wear them.",
+     "done": {
+      "allOf": [
+       {
+        "stamp": "CapAcademyPickup"
+       },
+       {
+        "stamp": "LeggingsAcademyPickUp"
+       },
+       {
+        "stamp": "GauntletsAcademyPickUp"
+       }
+      ]
+     },
+     "npc": 29322,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01B6",
+      "x": 17.79,
+      "y": -41.73,
+      "z": 0
+     }
+    },
+    {
+     "id": "training",
+     "text": "Train on the Golems, give the Token to the Training Master.",
+     "done": {
+      "stamp": "AcademyTokenGiven"
+     },
+     "npc": 29320,
+     "pin": {
+      "set": "academy",
+      "cell": "0x023A",
+      "x": 56.08,
+      "y": -20.12,
+      "z": 0
+     }
+    },
+    {
+     "id": "wasps",
+     "text": "Side task: give a Carpenter Wasp Wing to the Academy Foreman.",
+     "done": {
+      "stamp": "WaspWingDone"
+     },
+     "npc": 30995,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01F4",
+      "x": 36.81,
+      "y": -73.71,
+      "z": 0
+     },
+     "optional": true,
+     "guided": true
+    },
+    {
+     "id": "bellows",
+     "text": "Give Thrungus Bellows to the Blacksmith for the Library Key.",
+     "done": {
+      "stamp": "BellowsNewbieTurnedIn"
+     },
+     "npc": 30996,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01F6",
+      "x": 37.88,
+      "y": -89.23,
+      "z": 0
+     }
+    },
+    {
+     "id": "hive",
+     "text": "Take both portals, kill the Olthoi, get its Protection Orb.",
+     "done": {
+      "hasItem": 29336,
+      "count": 1
+     },
+     "npc": 29331,
+     "pin": {
+      "set": "academy",
+      "cell": "0x0100",
+      "x": 153.41,
+      "y": -234.61,
+      "z": -12
+     }
+    },
+    {
+     "id": "sentry",
+     "text": "Give the Protection Orb to the Sentry.",
+     "done": {
+      "stamp": "SentryTaskComplete"
+     },
+     "pin": {
+      "set": "academy",
+      "cell": "0x02C2",
+      "x": 123.67,
+      "y": -132.95,
+      "z": 0
+     }
+    }
+   ],
+   "complete": {
+    "stamp": "SentryTaskComplete"
+   },
+   "untrackOnLeave": "academy",
+   "next": {
+    "on": "leave",
+    "guides": [
+     {
+      "id": "PathwardenHoltburg",
+      "at": "holtburg"
+     },
+     {
+      "id": "PathwardenShoushi",
+      "at": "shoushi"
+     },
+     {
+      "id": "PathwardenYaraq",
+      "at": "yaraq"
+     },
+     {
+      "id": "PathwardenSanamar",
+      "at": "sanamar"
+     }
+    ]
+   }
+  },
+  "PathwardenHoltburg": {
+   "version": 1,
+   "id": "PathwardenHoltburg",
+   "title": "Pathwarden (Holtburg)",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 1,
+    "recommended": 4,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 44895,
+    "name": "Alcott"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "head",
+     "chest",
+     "arms",
+     "hands",
+     "legs",
+     "feet",
+     "key",
+     "trinket",
+     "consumable"
+    ],
+    "lines": [
+     "12,500 XP",
+     "Pathwarden Supply Key (opens the starter armor chest)",
+     "Chest: Helm, Gauntlets, Sollerets, Hauberk, Leggings, Robe",
+     "Pathwarden Trinket, Great Mana Charge"
+    ]
+   },
+   "steps": [
+    {
+     "id": "crier",
+     "text": "Speak with Alcott, then use the lifestone beside them.",
+     "done": {
+      "stamp": "LifestoneFound1111"
+     },
+     "npc": 44895
+    },
+    {
+     "id": "barkeep",
+     "text": "Talk to Buckminster, the barkeep.",
+     "done": {
+      "stamp": "BartenderFound1111"
+     },
+     "npc": 44891
+    },
+    {
+     "id": "token",
+     "text": "Give your Pathwarden Token to Pathwarden Thorolf.",
+     "done": {
+      "stamp": "PathwardenComplete"
+     },
+     "npc": 33596
+    },
+    {
+     "id": "armor",
+     "text": "Open the chest by the Pathwarden with the Key; wear the armor.",
+     "done": {
+      "anyOf": [
+       {
+        "hasItem": 33605,
+        "count": 1
+       },
+       {
+        "hasItem": 33606,
+        "count": 1
+       },
+       {
+        "hasItem": 33607,
+        "count": 1
+       }
+      ]
+     },
+     "npc": 33596,
+     "bypassable": true
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "UnbiddenDoorHoltburg"
+     },
+     {
+      "id": "UnbiddenDoorShoushi"
+     },
+     {
+      "id": "UnbiddenDoorSanamar"
+     },
+     {
+      "id": "UnbiddenDoorYaraq"
+     }
+    ]
+   }
+  },
+  "UnbiddenDoorHoltburg": {
+   "version": 1,
+   "id": "UnbiddenDoorHoltburg",
+   "title": "The Unbidden Door (Holtburg)",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 5,
+    "recommended": 8,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 1000080,
+    "name": "Edda Coleward"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "realm": 1,
+   "landblockSets": {
+    "dungeon": [
+     "0x01E0"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "currency",
+     "otherItem"
+    ],
+    "lines": [
+     "100% of a level's XP (min 20K, max 481K)",
+     "Driftwarden's Mark, 2x Trade Note (250,000)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "talk",
+     "text": "In Holtburg (/tn, Holtburg portal): speak with Edda Coleward.",
+     "done": {
+      "stamp": "HoltburgUnbiddenDoorOffered"
+     },
+     "npc": 1000080
+    },
+    {
+     "id": "door",
+     "text": "Go through the Unbidden Door of Holtburg.",
+     "done": {
+      "enter": "dungeon"
+     },
+     "pin": {
+      "wcid": 1000086
+     }
+    },
+    {
+     "id": "boss",
+     "text": "Defeat Grulsk the Doorwright and take The Doorwright's Hand.",
+     "done": {
+      "stamp": "HoltburgUnbiddenDoor"
+     }
+    },
+    {
+     "id": "return",
+     "text": "Give The Doorwright's Hand to Edda Coleward.",
+     "done": {
+      "anyOf": [
+       {
+        "handIn": 1000084,
+        "npc": 1000080
+       },
+       {
+        "stamp": "HoltburgUnbiddenDoorReturned"
+       }
+      ]
+     },
+     "npc": 1000080
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "UnbiddenDoorShoushi"
+     },
+     {
+      "id": "UnbiddenDoorSanamar"
+     },
+     {
+      "id": "UnbiddenDoorYaraq"
+     },
+     {
+      "id": "FacilityHub"
+     }
+    ]
+   }
+  },
+  "UnbiddenDoorShoushi": {
+   "version": 1,
+   "id": "UnbiddenDoorShoushi",
+   "title": "The Unbidden Door (Shoushi)",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 5,
+    "recommended": 8,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 1000103,
+    "name": "Ando Shiraiwa"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "realm": 1,
+   "landblockSets": {
+    "dungeon": [
+     "0x5C47"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "currency",
+     "otherItem"
+    ],
+    "lines": [
+     "100% of a level's XP (min 20K, max 481K)",
+     "Driftwarden's Mark, 2x Trade Note (250,000)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "talk",
+     "text": "In Shoushi (/tn, Shoushi portal): speak with Ando Shiraiwa.",
+     "done": {
+      "stamp": "ShoushiUnbiddenDoorAccepted"
+     },
+     "npc": 1000103
+    },
+    {
+     "id": "door",
+     "text": "Go through the Unbidden Door of Shoushi.",
+     "done": {
+      "enter": "dungeon"
+     },
+     "pin": {
+      "wcid": 1000105
+     }
+    },
+    {
+     "id": "thin",
+     "text": "Kill 15 Drift-Touched reedsharks beyond the door.",
+     "done": {
+      "stampCount": "ShoushiUnbiddenDoorKills",
+      "need": 15
+     }
+    },
+    {
+     "id": "boss",
+     "text": "Defeat Kaede the Kinbinder and take her Calling-Horn.",
+     "done": {
+      "hasItem": 1000107,
+      "count": 1
+     }
+    },
+    {
+     "id": "return",
+     "text": "Give Kaede's Calling-Horn to Ando Shiraiwa.",
+     "done": {
+      "anyOf": [
+       {
+        "handIn": 1000107,
+        "npc": 1000103
+       },
+       {
+        "stamp": "ShoushiUnbiddenDoorReturned"
+       }
+      ]
+     },
+     "npc": 1000103
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "UnbiddenDoorHoltburg"
+     },
+     {
+      "id": "UnbiddenDoorSanamar"
+     },
+     {
+      "id": "UnbiddenDoorYaraq"
+     },
+     {
+      "id": "FacilityHub"
+     }
+    ]
+   }
+  },
+  "UnbiddenDoorYaraq": {
+   "version": 1,
+   "id": "UnbiddenDoorYaraq",
+   "title": "The Unbidden Door (Yaraq)",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 5,
+    "recommended": 8,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 1000130,
+    "name": "Nadir ibn Hakam"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "realm": 1,
+   "landblockSets": {
+    "dungeon": [
+     "0x015A"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "currency",
+     "otherItem"
+    ],
+    "lines": [
+     "100% of a level's XP (min 20K, max 481K)",
+     "Driftwarden's Mark, 2x Trade Note (250,000)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "talk",
+     "text": "In Yaraq (/tn, Yaraq portal): speak with Nadir ibn Hakam.",
+     "done": {
+      "stamp": "YaraqUnbiddenDoorOffered"
+     },
+     "npc": 1000130
+    },
+    {
+     "id": "door",
+     "text": "Go through the Unbidden Door of Yaraq.",
+     "done": {
+      "enter": "dungeon"
+     },
+     "pin": {
+      "wcid": 1000131
+     }
+    },
+    {
+     "id": "boss",
+     "text": "Defeat the Gilded Shell and its Tenant for the Shard.",
+     "done": {
+      "stamp": "YaraqUnbiddenDoor"
+     }
+    },
+    {
+     "id": "return",
+     "text": "Give Shard of the Shell to Nadir ibn Hakam.",
+     "done": {
+      "anyOf": [
+       {
+        "handIn": 1000137,
+        "npc": 1000130
+       },
+       {
+        "stamp": "YaraqUnbiddenDoorReturned"
+       }
+      ]
+     },
+     "npc": 1000130
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "UnbiddenDoorHoltburg"
+     },
+     {
+      "id": "UnbiddenDoorShoushi"
+     },
+     {
+      "id": "UnbiddenDoorSanamar"
+     },
+     {
+      "id": "FacilityHub"
+     }
+    ]
+   }
+  },
+  "UnbiddenDoorSanamar": {
+   "version": 1,
+   "id": "UnbiddenDoorSanamar",
+   "title": "The Unbidden Door (Sanamar)",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 5,
+    "recommended": 8,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 1000164,
+    "name": "Ottavia Renzi"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "realm": 1,
+   "landblockSets": {
+    "dungeon": [
+     "0x02C1"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "currency",
+     "otherItem"
+    ],
+    "lines": [
+     "100% of a level's XP (min 20K, max 481K)",
+     "Driftwarden's Mark, 2x Trade Note (250,000)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "talk",
+     "text": "In Sanamar (/tn, Sanamar portal): speak with Ottavia Renzi.",
+     "done": {
+      "stamp": "SanamarUnbiddenDoorAccepted"
+     },
+     "npc": 1000164
+    },
+    {
+     "id": "door",
+     "text": "Go through the Unbidden Door of Sanamar.",
+     "done": {
+      "enter": "dungeon"
+     },
+     "pin": {
+      "wcid": 1000166
+     }
+    },
+    {
+     "id": "thin",
+     "text": "Kill 15 Drift-Touched moarsmen beyond the door.",
+     "done": {
+      "stampCount": "SanamarUnbiddenDoorKills",
+      "need": 15
+     }
+    },
+    {
+     "id": "boss",
+     "text": "Defeat Ghorrun the Twice-Made and take his Borrowed Arm.",
+     "done": {
+      "hasItem": 1000168,
+      "count": 1
+     }
+    },
+    {
+     "id": "return",
+     "text": "Give Ghorrun's Borrowed Arm to Ottavia Renzi.",
+     "done": {
+      "anyOf": [
+       {
+        "handIn": 1000168,
+        "npc": 1000164
+       },
+       {
+        "stamp": "SanamarUnbiddenDoorReturned"
+       }
+      ]
+     },
+     "npc": 1000164
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "UnbiddenDoorHoltburg"
+     },
+     {
+      "id": "UnbiddenDoorShoushi"
+     },
+     {
+      "id": "UnbiddenDoorYaraq"
+     },
+     {
+      "id": "FacilityHub"
+     }
+    ]
+   }
+  },
+  "FacilityHub": {
+   "version": 1,
+   "id": "FacilityHub",
+   "title": "The Facility Hub",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 10,
+    "recommended": 10
+   },
+   "giver": {
+    "wcid": 42134,
+    "name": "Steward"
+   },
+   "requires": [],
+   "spoilers": "all",
+   "source": {
+    "kind": "curated"
+   },
+   "landblockSets": {
+    "hub": [
+     "0x8A02"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [],
+    "lines": [
+     "No item reward; the Steward points you to the wardens"
+    ]
+   },
+   "steps": [
+    {
+     "id": "gem",
+     "text": "Use the yellow Facility Hub Portal Gem in your pack.",
+     "done": {
+      "anyOf": [
+       {
+        "enter": "hub"
+       },
+       {
+        "stamp": "FaciltyHubFound_1111"
+       }
+      ]
+     }
+    },
+    {
+     "id": "steward",
+     "text": "Speak with the Steward in the Facility Hub.",
+     "done": {
+      "talk": 42134
+     },
+     "npc": 42134
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   },
+   "next": {
+    "on": "complete",
+    "guides": [
+     {
+      "id": "FacilityHubGlendenWood"
+     },
+     {
+      "id": "FacilityHubMosswartCamp"
+     },
+     {
+      "id": "FacilityHubFolthidEstate"
+     },
+     {
+      "id": "FacilityHubColier"
+     },
+     {
+      "id": "FacilityHubGreenMireGrave"
+     },
+     {
+      "id": "FacilityHubHallsOfHelm"
+     },
+     {
+      "id": "FacilityHubHuntersLeap"
+     },
+     {
+      "id": "FacilityHubTrothyrsRest"
+     }
+    ]
+   }
+  }
+ },
+ "dropped": [],
+ "writers": {
+  "academytokengiven": [
+   {
+    "wcid": 12724,
+    "trigger": "Give",
+    "itemWcid": 12709,
+    "itemName": "Academy Token"
+   },
+   {
+    "wcid": 29320,
+    "trigger": "Give",
+    "itemWcid": 12709,
+    "itemName": "Academy Token"
+   }
+  ],
+  "bartenderfound1111": [
+   {
+    "wcid": 44891,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44892,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44893,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44894,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "bellowsnewbieturnedin": [
+   {
+    "wcid": 30996,
+    "trigger": "Give",
+    "itemWcid": 12710,
+    "itemName": "Bellows"
+   }
+  ],
+  "callingstonegiven": [
+   {
+    "wcid": 12723,
+    "trigger": "Give",
+    "itemWcid": 5084,
+    "itemName": "Calling Stone"
+   },
+   {
+    "wcid": 30991,
+    "trigger": "Give",
+    "itemWcid": 5084,
+    "itemName": "Calling Stone"
+   }
+  ],
+  "faciltyhubfound_1111": [
+   {
+    "wcid": 49563,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "holtburgunbiddendooroffered": [
+   {
+    "wcid": 1000080,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "holtburgunbiddendoorreturned": [
+   {
+    "wcid": 1000080,
+    "trigger": "Give",
+    "itemWcid": 1000084,
+    "itemName": "The Doorwright's Hand"
+   }
+  ],
+  "lifestonefound1111": [
+   {
+    "wcid": 44890,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44895,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44896,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   },
+   {
+    "wcid": 44897,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "pathwardencomplete": [
+   {
+    "wcid": 33596,
+    "trigger": "Give",
+    "itemWcid": 33613,
+    "itemName": "Pathwarden Token"
+   },
+   {
+    "wcid": 33614,
+    "trigger": "Give",
+    "itemWcid": 33613,
+    "itemName": "Pathwarden Token"
+   },
+   {
+    "wcid": 33615,
+    "trigger": "Give",
+    "itemWcid": 33613,
+    "itemName": "Pathwarden Token"
+   },
+   {
+    "wcid": 33616,
+    "trigger": "Give",
+    "itemWcid": 33613,
+    "itemName": "Pathwarden Token"
+   }
+  ],
+  "sanamarunbiddendooraccepted": [
+   {
+    "wcid": 1000164,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "sanamarunbiddendoorkills": [
+   {
+    "wcid": 1000164,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "sanamarunbiddendoorreturned": [
+   {
+    "wcid": 1000164,
+    "trigger": "Give",
+    "itemWcid": 1000168,
+    "itemName": "Ghorrun's Borrowed Arm"
+   }
+  ],
+  "sentrytaskcomplete": [
+   {
+    "wcid": 30990,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30992,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30993,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30994,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   }
+  ],
+  "shoushiunbiddendooraccepted": [
+   {
+    "wcid": 1000103,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "shoushiunbiddendoorkills": [
+   {
+    "wcid": 1000103,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "shoushiunbiddendoorreturned": [
+   {
+    "wcid": 1000103,
+    "trigger": "Give",
+    "itemWcid": 1000107,
+    "itemName": "Kaede's Calling-Horn"
+   }
+  ],
+  "waspwingdone": [
+   {
+    "wcid": 13088,
+    "trigger": "Give",
+    "itemWcid": 13089,
+    "itemName": "Carpenter Wasp Wing"
+   },
+   {
+    "wcid": 30995,
+    "trigger": "Give",
+    "itemWcid": 13089,
+    "itemName": "Carpenter Wasp Wing"
+   }
+  ],
+  "yaraqunbiddendooroffered": [
+   {
+    "wcid": 1000130,
+    "trigger": "Use",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "yaraqunbiddendoorreturned": [
+   {
+    "wcid": 1000130,
+    "trigger": "Give",
+    "itemWcid": 1000137,
+    "itemName": "Shard of the Shell"
+   }
+  ]
+ },
+ "weenies": {
+  "5084": {
+   "type": 38,
+   "name": "Calling Stone"
+  },
+  "12709": {
+   "type": 38,
+   "name": "Academy Token"
+  },
+  "12710": {
+   "type": 1,
+   "name": "Bellows"
+  },
+  "12723": {
+   "type": 10,
+   "name": "Greeter"
+  },
+  "12724": {
+   "type": 10,
+   "name": "Guard"
+  },
+  "13088": {
+   "type": 10,
+   "name": "Academy Foreman"
+  },
+  "13089": {
+   "type": 1,
+   "name": "Carpenter Wasp Wing"
+  },
+  "29320": {
+   "type": 10,
+   "name": "Training Master"
+  },
+  "29322": {
+   "type": 10,
+   "name": null
+  },
+  "29331": {
+   "type": 10,
+   "name": null
+  },
+  "29336": {
+   "type": 1,
+   "name": "Protection Orb"
+  },
+  "30990": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30991": {
+   "type": 10,
+   "name": "Society Greeter"
+  },
+  "30992": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30993": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30994": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30995": {
+   "type": 10,
+   "name": "Academy Foreman"
+  },
+  "30996": {
+   "type": 10,
+   "name": "Academy Blacksmith"
+  },
+  "33596": {
+   "type": 10,
+   "name": "Pathwarden Thorolf"
+  },
+  "33605": {
+   "type": 2,
+   "name": null
+  },
+  "33606": {
+   "type": 2,
+   "name": null
+  },
+  "33607": {
+   "type": 2,
+   "name": null
+  },
+  "33613": {
+   "type": 1,
+   "name": "Pathwarden Token"
+  },
+  "33614": {
+   "type": 10,
+   "name": "Pathwarden Koro Ijida"
+  },
+  "33615": {
+   "type": 10,
+   "name": "Pathwarden Thierra Molanti"
+  },
+  "33616": {
+   "type": 10,
+   "name": "Pathwarden Qanara bint Qolosh"
+  },
+  "42134": {
+   "type": 10,
+   "name": "Steward"
+  },
+  "44890": {
+   "type": 10,
+   "name": "Rufina"
+  },
+  "44891": {
+   "type": 10,
+   "name": "Buckminster"
+  },
+  "44892": {
+   "type": 10,
+   "name": "A'shadieeyah"
+  },
+  "44893": {
+   "type": 10,
+   "name": "Benjirou"
+  },
+  "44894": {
+   "type": 10,
+   "name": "Fiorella"
+  },
+  "44895": {
+   "type": 10,
+   "name": "Alcott"
+  },
+  "44896": {
+   "type": 10,
+   "name": "Ghaziyah"
+  },
+  "44897": {
+   "type": 10,
+   "name": "Eiichi"
+  },
+  "49563": {
+   "type": 38,
+   "name": "Facility Hub Portal Gem"
+  },
+  "1000080": {
+   "type": 10,
+   "name": "Edda Coleward"
+  },
+  "1000084": {
+   "type": 1,
+   "name": "The Doorwright's Hand"
+  },
+  "1000086": {
+   "type": 7,
+   "name": "Unbidden Door of Holtburg"
+  },
+  "1000103": {
+   "type": 10,
+   "name": "Ando Shiraiwa"
+  },
+  "1000105": {
+   "type": 7,
+   "name": "Unbidden Door of Shoushi"
+  },
+  "1000107": {
+   "type": 1,
+   "name": "Kaede's Calling-Horn"
+  },
+  "1000130": {
+   "type": 10,
+   "name": "Nadir ibn Hakam"
+  },
+  "1000131": {
+   "type": 7,
+   "name": "Unbidden Door of Yaraq"
+  },
+  "1000137": {
+   "type": 1,
+   "name": "Shard of the Shell"
+  },
+  "1000164": {
+   "type": 10,
+   "name": "Ottavia Renzi"
+  },
+  "1000166": {
+   "type": 7,
+   "name": "Unbidden Door of Sanamar"
+  },
+  "1000168": {
+   "type": 1,
+   "name": "Ghorrun's Borrowed Arm"
+  }
+ }
+}
