@@ -1017,6 +1017,17 @@ describe('credentials: a value written next to a credential name', () => {
     for (const n of ['auth_cookie', 'authentication', 'auth-cookie']) expect([n, kinds(`${n}=abc12`)]).toEqual([n, ['credential']]);
     expect(kinds('author=abc12')).toEqual([]);
   });
+  it('a GitHub Actions id-token permission (write, read, none) in a workflow file is not a credential; any other value or file is', () => {
+    const id = 'id-' + 'tok' + 'en';
+    const wf = '.github/workflows/ci.yml';
+    for (const v of ['write', 'read', 'none']) expect([v, scanCredentials(`    ${id}: ${v}`, { file: wf }).length]).toEqual([v, 0]);
+    const random = 'Zq7mK2xaQ9rT4vB8nL3c'; // 20 characters
+    expect(random).toHaveLength(20);
+    expect(scanCredentials(`    ${id}: ${random}`, { file: wf }).length).toBe(1);
+    expect(scanCredentials(`    ${id}: "${random}"`, { file: wf }).length).toBe(1);
+    expect(scanCredentials(`    ${id}: write`, { file: 'notes.md' }).length).toBe(1); // only workflow YAML is exempt
+    expect(scanCredentials(`    ${id}: Write`, { file: wf }).length).toBe(1);
+  });
   it('the regex is built from CRED_NAMES: every name is flagged bare and with a prefix (one source, no name only in the regex)', () => {
     for (const n of CRED_NAMES) {
       const name = n.replace(/_/g, '-');

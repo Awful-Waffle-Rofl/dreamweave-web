@@ -183,6 +183,9 @@ const PLACEHOLDER_VALUE = /^(?:redacted|x{3,}|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_
 /** Cheap pre-test on a line, built from the same names (no second list to drift). */
 const CRED_PREFILTER = new RegExp(`${CRED_NAMES.map((n) => n.replace(/_/g, '[_-]?')).join('|')}|[_a-z-]key`, 'i');
 
+/** GitHub Actions workflow files, where `id-token: write` is a permission, not a credential. */
+const WORKFLOW_FILE = /(?:^|\/)\.github\/(?:workflows|actions)\/.*\.ya?ml$/i;
+
 /** Files whose spaced `name: value` / `name = value` is data, not code: a bare word there is a value. */
 const DATA_FILE = /(?:\.(?:md|json|jsonc|ya?ml|env|ini|toml|txt|conf|cfg)|(?:^|\/)\.env[^/]*|(?:^|\/)(?:config|settings)[^/]*\.(?:js|mjs|cjs))(?: \(gzip\))?$/i;
 
@@ -200,6 +203,7 @@ export function scanCredentials(line, opts = {}) {
     const quoted = g.q !== undefined;
     const value = quoted ? g.qv : g.uv;
     if (!value || PLACEHOLDER_VALUE.test(value) || /^ID_\w+$/.test(value)) continue; // ID_ (upper case): client string-table ids
+    if (g.name.toLowerCase() === 'id-token' && /^(?:write|read|none)$/.test(value) && typeof opts.file === 'string' && WORKFLOW_FILE.test(opts.file)) continue; // Actions permission
     if (/(?:^|[_-])sync[_-]?token$/i.test(g.name) || /SyncToken$/.test(g.name)) continue; // Chrome GPU command-buffer sync tokens in traces, not credentials
     // a ternary's `? 'password' : 'text'` is code, not a credential
     if (g.sep === ':' && g.nq && /\?\s*\\?["']?$/.test(line.slice(Math.max(0, m.index - 8), m.index))) continue;
