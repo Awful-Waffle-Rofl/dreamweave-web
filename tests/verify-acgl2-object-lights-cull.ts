@@ -71,19 +71,21 @@ describe('per-part object lights through the cell cull', () => {
     expect(m.lights.length).toBe(1);
   });
 
-  it('a stab filed in two drawn cells (found twice) keeps its per-part set', () => {
+  it('a stab filed in two drawn cells (found twice) keeps its per-part pick, not the cell fallback set', () => {
     const r = listRig();
     const A = (BLOCK | 0x100 | 1) >>> 0, B = (BLOCK | 0x100 | 2) >>> 0;
     const slot = r.w.ensureCellBlock(BLOCK);
     expect(r.w.openCell(A, slot)).toBe(true);
     expect(r.w.openCell(B, slot)).toBe(true);
-    const stab = place(r, A, OZ + 5.5, 0, [B]);
+    // Out of the viewer light's reach: the per-part pick is the no-set channel, while a cell's FALLBACK set still holds the viewer light (dynamic lights are always in it).
+    // A second visit that overwrote the part with the cell set would read channel >= the object base with one light; only the per-part pick reads 255.
+    const stab = place(r, A, OZ + 5 + 60, 0, [B]);
     r.a.setCellFrame(cellFrameOf([A, B], false));
     r.a.setViewerLight(true, VIEWER[0], VIEWER[1], VIEWER[2], 1, 1, 1, 2.25, 10);
     r.a.beginFrame(frame(CAM));
     const s = channelOf(r, stab);
-    expect(s.ch).toBeGreaterThanOrEqual(LIGHT_SET_OBJECT_BASE);
-    expect(s.lights.length).toBe(1);
+    expect(s.ch, 'the stab found in two cells keeps the per-part pick (no light reaches it), not the cell fallback set').toBe(LIGHT_SET_OBJECT_BASE - 1);
+    expect(s.lights.length).toBe(0);
   });
 
   it('a part the LANDSCAPE walk claimed is drawn once, by the landscape pass (the mesh program: sun only) and takes no light set', () => {
