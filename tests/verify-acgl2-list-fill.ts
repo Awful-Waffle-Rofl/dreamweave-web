@@ -140,8 +140,15 @@ describe('acgl2 list fill: the fixture scenes, as the lists and the executor rec
       if (mode === 'indoor') expect(r.w.opaqueSplit).toBe(want.split);
       // and what the executor received (the draw calls of the two passes, traced back to their parts)
       const drawn = drawnTokens(r, labels);
-      expect(drawn.opaque).toEqual(want.opaque);
-      expect(drawn.alpha).toEqual(want.alpha);
+      // The indoor view that splits (landscape records on both sides of the depth clear) flushes the landscape's alpha before the clear, inside `drawOpaque`
+      // (PView::DrawCells: LScape::draw, FlushAlphaList(0.0), Clear(4), the cells): the alpha entries [0, alphaSplit) are drawn there, between the landscape's
+      // opaque records and the cells', and `drawAlpha` runs the rest.
+      const splits = mode === 'indoor' && r.w.opaqueSplit > 0 && r.w.opaqueSplit < r.w.opaqueCount;
+      const as = splits ? r.w.alphaSplit : 0;
+      const os = r.w.opaqueSplit;
+      if (name === 'landscape-hard-flush-then-indoor-passes') expect(r.w.alphaSplit).toBe(1); // fixture: "o1.0 [L a1.1 ] o1002.0 ...": the landscape flush holds one alpha entry
+      expect(drawn.opaque).toEqual(splits ? [...want.opaque.slice(0, os), ...want.alpha.slice(0, as), ...want.opaque.slice(os)] : want.opaque);
+      expect(drawn.alpha).toEqual(want.alpha.slice(as));
     });
   }
 
