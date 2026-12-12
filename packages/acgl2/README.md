@@ -26,7 +26,8 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch`, `cell` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
 | `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (11 pipelines: land, punch, opaque, clip, the alpha blend variants, and `PIPE_CELL`). |
-| `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
+| `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: the opaque and alpha lists, filled in retail order by `ListFill` (see "Retail list fill"). |
+| `world/ListFill.ts` | The retail list fill (A4.1): the visible parts of a frame (per 24 m cell, per env cell) go through `@ac/world-geom`'s `RetailDrawPlanner`, and the plan becomes the opaque and alpha lists. See "Retail list fill" below. `world/PartFlags.ts` holds the part flag bits. |
 | `world/Billboard.ts` | Part-pose helpers for the billboard degrade modes (matrix decompose and compose, `Matrix4.decompose` / `compose` arithmetic, allocation free). The rotation is `@ac/world-geom` `billboardRotationInto`. |
 | `world/DynamicParts.ts` | Dynamic parts (A3.0): server objects the host animates and poses per frame. A contiguous band of part rows, `setObjectPose` (object x part composed on the CPU), cell filing that re-files only when the touched-cell set changes, a per-object surface remap applied at list fill, a drawn-last-frame bitmap. See "Dynamic parts" below. |
 | `world/Appearance.ts` | Appearance -> surfaces (A3.1): an ObjDesc's per-part texture changes and composite palette become per-object surface slots and shared texture layers, and the object's `SurfaceRemap`. See "Appearance" below. |
@@ -131,6 +132,66 @@ The `cell` program reads the BAKED static light from the vertex colour; `world/C
 
 The viewer light (`setViewerLight`, retail `SmartBox::viewer_light`: white, intensity 2.25, falloff 10, 2 m above the player, in the player's cell) is the one dynamic light fed: it lights the drawn cells' geometry (their own one-light set) and rides as the last entry of every stab-object set (the nearest 7 pooled lights come first). Limitations: other dynamic lights (spell and projectile lights) are not fed (only DAT static lights and the viewer light); the landscape's alpha draws in the alpha pass, after the indoor view's depth clear (in mode 1 the landscape alpha and the cell alpha share one sorted alpha list, so a translucent landscape object hidden behind a hill but seen through a portal may draw over terrain it should be occluded by; whether retail draws landscape alpha before its depth clear is [?], unchecked against the decomp: look at a doorway halo in a twin before changing it); animated stabs are not filed (three keeps drawing them); a stab lit per cell rather than per object; three's shadow pass still sees the cell geometry; the indoor view's three-drawn objects share one main pass instead of three's per-cell passes.
 
+## Retail list fill (A4.1)
+
+`World.cull` finds the visible parts (frustum, retail degrade level); `ListFill` decides the ORDER. Per frame it hands the planner the cells the retail client walks: for the landscape, each loaded
+block in view with its 24 m cells (`cells[8 * x + y]`, x east, y north = world z), the viewer's block and cell from the camera, each cell's visible parts, and a building in its OWNER cell; for env
+cells, the drawn cells in the order the host gave them, each with its structure (its own mesh part) and its stabs. `RetailDrawPlanner.planOutdoor` (no env cell drawn) or `planIndoor` (otherwise; the
+landscape is passed when it draws) returns the retail sequence, which becomes the two lists. `World.listStats` counts the plan (immediate, clip and alpha entries, flushes by reason, drops, segments)
+and `World.listPlan` is the plan itself; neither is part of the pinned `FrameStats` keys.
+
+**The pass split.** The host runs two passes with its own three.js objects between them, and an alpha surface has to blend over those. So the retail sequence is divided, not run in one:
+
+- `opaqueList` (`drawOpaque`): terrain and portal punches first (as before); then, per SEGMENT (the plan entries between two flushes), that segment's immediate draws batched by (pipeline rank, texture bucket),
+  then the clip entries of the flush that ends the segment, in retail insertion order. A segment ends at each flush that drew something (a building flush, a per-cell threshold flush of 2250, the landscape
+  flush of an indoor view, the frame-end flush).
+- `alphaList` (`drawAlpha`): the alpha entries of every flush, flush by flush, each in retail insertion order (the Clip list of a flush is drawn before its Alpha list; alpha is never sorted by distance).
+- The indoor view's depth clear (`opaqueSplit`) falls where the cells' records start: after the landscape's segments and its landscape-flush clip entries.
+
+**Batching, and the retail reason for each.**
+
+- Immediates of ONE segment sort by pipeline rank (terrain, punch, opaque, ordered tail, cell program) and texture bucket. They are opaque, depth-tested LESS with depth writes and no blending (retail's `SetSurface`
+  @ 0059c4d0 state, `Pipelines.ts`), so any order gives the same pixels except at exactly equal depth, which two coplanar opaque surfaces can only produce in a model that keeps its surface order: such a mesh is
+  `ordered` and keeps its plan order in the tail rank (as before): the tail's records sort on one constant bucket, so rows in different texture buckets stay in surface order (the recorded bucket, which the
+  executor binds, stays each row's own). A mesh in an env cell is never in the tail.
+- Segments are NOT merged. A clip surface blends and writes depth, so an immediate drawn after a flushed clip entry is rejected behind it or wins in front of it, which only matches retail when the segment boundary
+  is kept (pinned by "an immediate in a cell drawn after a threshold flush follows the flushed clip entries").
+- Terrain and portal punches stay at the head of the list (whole block meshes, not per land cell). The retail terrain draws per land cell in the cell walk; terrain is opaque and depth-writing, so its position
+  matters only against an alpha surface flushed earlier. The punch is depth-only. [drv] A terrain cell behind an alpha surface flushed before it would, in retail, overwrite that surface; here the alpha surface draws
+  over it. That needs the walk order to disagree with depth, which the ring order does not do for terrain; it was not measured.
+- Clip entries are NOT batched: their retail order is insertion order, so consecutive clip records can differ in pipeline, bucket and surface, and the executor's coalesce and multidraw runs are shorter on them
+  than on the old sorted clip block. `tools/draw-census.ts --acgl2` reports the cost in draws, program switches and texture binds; the frame cost is in the PR.
+
+**What the pass split does not reproduce.** In retail every flush draws in the middle of the walk, so an opaque surface walked after a flush overwrites an earlier flushed alpha surface wherever it is behind it. Here
+all alpha draws after all opaque (and after the host's creatures and particles), so alpha always blends over what is behind it. The planner's order of alpha against alpha, and of clip against clip, is exact; alpha
+against later opaque is not. This keeps the host contract (creatures, particles and the sky pre-pass see the finished depth) and is the deliberate trade. The indoor view's landscape alpha (the landscape flush) still
+draws in the alpha pass, after the depth clear, as in M2: whether retail draws it before the clear is [?], unchecked (look at a doorway halo in a twin before changing it).
+
+**What each plan input is.**
+
+- Which cell a part is filed in: every 24 m cell its bounding sphere touches (`World.fileSphere`), so a part is a candidate in each VISITED cell that holds it and the planner draws it at the first in ring order (retail's
+  once-per-frame stamp). A cell the cell sphere test culls is not visited, so a part may be drawn from the next cell in ring order rather than from the culled one: retail has no such cull (`alwaysDrawObjects`), so
+  the position in the walk can differ for a part whose first cell is off screen. [drv]
+- CYpt (`sortKey`) is the part's viewer distance before the degrade rule's 1 / scale: `CPhysicsPart::UpdateViewerDistance` @ 0050e030 stores the distance, then divides by the scale for `get_degrade`. The per-cell
+  sort (descending, stable, in place) is the planner's; equal keys keep the cell list's order, which is acgl2's filing order (newest first), not the order retail's list had when the object entered the cell [?].
+- Building: a `PART_BUILDING` part is drawn from its owner cell only, the cell of its object origin when the part's sphere reaches it, else the cell of the part's centre; the hard flush comes before it. A second
+  building part of the same cell is an ordinary part of that cell (one flush per cell, not per part) [?: whether retail draws a multi-part building under one `DrawBuilding`].
+- Env cells: ordinal in the drawn list is the planner's cell id (the host's `drawn.ids` order, walked from the END as `PView::cell_draw_list` is; whether the host's order is the flood order is [?]). A cell's own mesh
+  part is its structure (a cell whose mesh is culled or absent has none and still draws its stabs: `DrawObjCellForDummies` has no structure test). Outdoors with env cells (mode 0) uses the indoor frame shape
+  (landscape, landscape flush, then cells) without the depth clear; whether retail orders a doorway view that way is [?].
+- Plan ids: a part's id is `PART_ID_BASE + part index` and an env cell's its ordinal below `PART_ID_BASE` (65536), so the planner's two stamp spaces stay disjoint. At most `MAX_PLANNED_CELLS` env cells are planned a
+  frame; the rest are counted in `listStats.cellsRefused`.
+
+- **The cell program comes from the walk, not from the part.** `visitPart(i, cellWalk)` records per part whether the env-cell walk found it, and the records take the cell programs (`PIPE_CELL`, `PIPE_CELL_CLIP`) and the cell rank from that. A dynamic part filed in an env cell carries only `PART_DYNAMIC`, never `PART_CELL`, and still draws with the cell programs, on the cell side of `opaqueSplit`.
+- **Draw once across the two walks (invariant).** `planIndoor` restarts its draw-once stamps after the landscape pass, so a part filed in both a land cell list and an env cell list would be planned twice. `cullCells` therefore never files a part the landscape walk already claimed (it is drawn by the landscape pass, once); a part first found by the cell walk may be in several env cells and is drawn at the first in plan order, as before. No producer files a part in both today; the invariant is pinned by a test, not left to the producers.
+- Dynamic parts (A3.0): a band part goes through the same fill. `World.markDrawn(i)` runs once per drawn part in `visitPart` (the draw-once stamp is the same one), and the object's surface remap is applied to each record's slot and bucket when the plan is converted (`ListFill.remapRow`).
+
+**Allocation.** The planner, plan, per-part records, per-cell and per-block records and the sort scratch are pooled; a frame allocates nothing once they are at working size. A part keeps one surface-kind array per batch count it has drawn (`byLen`), so a degrade flip between two level meshes reuses them (two allocations in the part's life, none per flip).
+`tests/verify-acgl2-list-fill-alloc.ts` pins this in a scene that moves (two alternating cameras: levels flip and per-cell counts change), with the windowed `youngGrowth` probe and positive controls.
+
+**Checks.** `tests/verify-acgl2-list-fill.ts` (hand-built scenes whose expected order is derived from `tests/fixtures/world-geom-draw-order-golden.json`, on the lists and on the executor's draw calls),
+`tests/verify-acgl2-list-fill-alloc.ts` (zero allocation under a moving camera), `tests/verify-acgl2-list-fill-dat.ts` (Holtburg: the world's lists against `RetailDrawPlanner` fed the same inputs by an independent builder; needs the dats).
+
 ## Dynamic parts (M3, A3.0)
 
 Creatures, players and items are posed by the HOST (AnimationPlayer / MotionManager / SkeletonSystem); acgl2 composes the pose into part rows and draws them through the same cull, list and executor as the statics. `world.dyn` (a `DynamicParts`; null unless `Acgl2Init.dynamicParts` > 0. The default is 0 so no existing host's part rows move; a host that poses server objects passes `RECOMMENDED_DYNAMIC_PARTS`, 4096 parts).
@@ -221,15 +282,14 @@ not rows, and are not sent. The Enhanced anisotropy boost is part of `anisotropy
 
 ## Known limitations (M1)
 
-- Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
-  (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
-  order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
+- Alpha and clip order is retail's (A4.1, "Retail list fill" below), not a distance sort.
 - The billboard pass runs only on frames that draw the landscape (`landscapeDraws`); a dungeon-view frame (cell mode 2, or the landscape switched off) poses no outdoor billboard part, and the first landscape frame after it poses them for the camera of that frame.
 - Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
 - Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
-  still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
+  still draws unrotated, and a billboard part's list-order key (CYpt) uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
   placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
   (the interior pass of M1-6 is its consumer).
+- Local dat streaming (dreamweave/localDats) is forced OFF while `?acgl2=1` (`localStreamApplies`, `acgl2Enabled`): with streaming, `getFileData` returns null for a not-yet-read cell/highres file and the file arrives later, but acgl2 treats null as permanently absent (CellLib caches a missing Environment, WorldLoader skips a landblock whose file is missing). Merge checklist: before acgl2 ships to players it must adopt the miss rule (retry on arrival, never cache a null), then this guard goes.
 - A texture refused while the arrays are full leaves that surface on the magenta missing layer until the next load retries it.
 
 ## Billboard parts

@@ -46,3 +46,6 @@ verification/playtest/
 
 # tools/acgl2-live-twin.sh runs (pixel-twin.json + PNGs)
 runs-acgl2/
+
+# tools/dw-local-stream-sweep.ts runs (misses.json + screenshots)
+verification/local-stream-sweep/

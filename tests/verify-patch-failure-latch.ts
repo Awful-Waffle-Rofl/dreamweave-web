@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { PatchStatusLatch, patchFailureText } from '../packages/renderer/src/ui/PatchScreen.js';
+import { PatchStatusLatch, patchFailureText, LOCAL_GAME_FILES_DAMAGED_TEXT, LOCAL_GAME_FILES_UNREADABLE_TEXT } from '../packages/renderer/src/ui/PatchScreen.js';
+import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from '../packages/renderer/src/dreamweave/files/localGameFileError.js';
 
 describe('patch failure latch (playwebac.com stuck on "Patching data...", 2026-10-04)', () => {
   it('ordinary status writes are allowed until a failure, then blocked', () => {
@@ -31,5 +32,13 @@ describe('patch failure latch (playwebac.com stuck on "Patching data...", 2026-1
     const generic = 'The game data couldn\'t be loaded. Check your connection and reload.';
     expect(patchFailureText(new Error('WebGL2 unavailable'))).toBe(generic);
     expect(patchFailureText('weird')).toBe(generic);
+  });
+
+  it('each kind of local game file error reads as its own text (round-2 F4)', () => {
+    expect(patchFailureText(new LocalGameFileError('x', 'damaged'))).toBe(LOCAL_GAME_FILES_DAMAGED_TEXT);
+    expect(patchFailureText(new LocalGameFileError('x', 'busy'))).toBe(LOCAL_FILES_BUSY_TEXT);
+    expect(patchFailureText(new LocalGameFileError('x', 'unreadable'))).toBe(LOCAL_GAME_FILES_UNREADABLE_TEXT);
+    expect(LOCAL_GAME_FILES_UNREADABLE_TEXT).toBe('Your game files changed or could not be read. Reload to try again.');
+    expect(new Set([LOCAL_GAME_FILES_DAMAGED_TEXT, LOCAL_FILES_BUSY_TEXT, LOCAL_GAME_FILES_UNREADABLE_TEXT]).size).toBe(3);
   });
 });
