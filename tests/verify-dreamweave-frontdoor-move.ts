@@ -341,6 +341,83 @@ describe('the front door: a files job in the tab that streams its own game files
   });
 });
 
+describe('the front door: a cancelled Remove that already closed the game files still says to reload (round-2 R3)', () => {
+  it('the check is stopped after this tab released its store: back to the moved panel, with the reload line', async () => {
+    const log: string[] = [];
+    const released = { v: false };
+    const r = await readyPanel({
+      log, win: pickerWin(log, [handle()]),
+      flow: { releaseGameFiles: async () => { const was = !released.v; released.v = true; return was; }, needsReload: () => released.v },
+    });
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    r.holdRemove.on = true;
+    r.btn(FOLDER_COPY.removeCopyButton).click();
+    await ticks();
+    r.btn(FOLDER_COPY.cancelMoveButton).click();
+    await ticks();
+    expect(r.store.get().files).toMatchObject({ move: { phase: 'moved', error: RELOAD_AFTER_FILES_JOB_TEXT } });
+    expect(r.section().textContent).toContain(RELOAD_AFTER_FILES_JOB_TEXT);
+  });
+
+  it('a tab with no store keeps the plain cancelled result (no error line)', async () => {
+    const r = await readyPanel({ win: pickerWin([], [handle()]) });
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    r.holdRemove.on = true;
+    r.btn(FOLDER_COPY.removeCopyButton).click();
+    await ticks();
+    r.btn(FOLDER_COPY.cancelMoveButton).click();
+    await ticks();
+    expect((r.store.get().files as { move: { error?: string } }).move.error).toBeUndefined();
+  });
+});
+
+describe('the front door: Play after a files job closed this tab\'s game files reloads the page (round-2 R1)', () => {
+  const listed: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 0x50000001, name: 'Aerin Vale', deleted: false }], summaries: null };
+
+  async function signedIn(needsReload: () => boolean) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const doc = win.document as Document;
+    const fc = fakeClient([]);
+    const plays: number[] = [];
+    const reloads: number[] = [];
+    const d = createFrontDoor({
+      doc, clock: instantClock(),
+      account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async () => listed, save: async () => undefined, getStored: async () => null },
+      files: { client: () => fc.client as unknown as FilesClientLike, pick: async () => [], win: pickerWin([], [handle()]), move: { resolve: async () => opfs, inProgress: async () => false }, needsReload },
+      onPlay: (slot) => { plays.push(slot.guid); },
+      reload: () => { reloads.push(1); },
+    });
+    await ticks(2);
+    d.markFilesReady();
+    await ticks();
+    const set = (id: string, v: string): void => { const i = doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
+    set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+    doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+    await ticks(12);
+    return { d, doc, plays, reloads };
+  }
+
+  it('Play does not enter the world on the closed store: it reloads the page, and the door is not left waiting', async () => {
+    const r = await signedIn(() => true);
+    r.doc.querySelector<HTMLButtonElement>('.dwfs-play')!.click();
+    await ticks(4);
+    expect(r.plays).toEqual([]);
+    expect(r.reloads).toEqual([1]);
+    expect(r.d.state().play).toBeNull();
+  });
+
+  it('with the store open Play hands off as before and never reloads', async () => {
+    const r = await signedIn(() => false);
+    r.doc.querySelector<HTMLButtonElement>('.dwfs-play')!.click();
+    await ticks(4);
+    expect(r.plays).toEqual([0x50000001]);
+    expect(r.reloads).toEqual([]);
+  });
+});
+
 describe('the front door: the check before Remove browser copy (review fix)', () => {
   it('shows removeChecking with its percent; Cancel move stops it and Remove browser copy returns, nothing removed', async () => {
     expect(FOLDER_COPY.removeChecking).toBe('Checking the folder before removing the browser copy: {percent}%.');

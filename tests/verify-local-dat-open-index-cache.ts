@@ -166,11 +166,14 @@ async function run(opts: {
   content?: number;
   /** Every on-demand read through the chain reader throws (a cache-backed directory that does not match the file). */
   failReads?: boolean;
+  /** A transient fault: the readers made while opening throw, the ones made afterwards (the store's re-acquire) read fine. */
+  failUntilReopen?: boolean;
   dirFiles?: Partial<Record<LocalDatRole, Array<{ id: number; size: number }>>>;
 }) {
   const slices: Array<{ role: DatRole; a: number; b: number }> = [];
   const built: DatRole[] = [];
   const readers: FakeReader[] = [];
+  let opened = false;
   const header = opts.header ?? { blockSize: 0x100, fileSize: FILE_SIZE };
   const source = {
     kind: 'folder', mode: 'install', folderName: 'x', check: {} as never, has: () => true, pinned: () => true,
@@ -189,9 +192,10 @@ async function run(opts: {
         built.push(role);
         return fakeDirectory(opts.dirFiles?.[role] ?? DIR_FILES[role]);
       },
-      createReader: () => { const r = new FakeReader(); if (opts.failReads) r.fail = true; readers.push(r); return r; },
+      createReader: () => { const r = new FakeReader(); if (opts.failReads || (opts.failUntilReopen && !opened)) r.fail = true; readers.push(r); return r; },
     },
   });
+  opened = true;
   return { sd, slices, built, readers, eagerReads: () => readers.reduce((n, r) => n + r.calls.length, 0) };
 }
 
@@ -312,6 +316,20 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     const next = await run({ indexRoot: root });
     expect(next.built).toEqual(['cell']);
     await waitFor(() => cacheFiles(root).has(cellName));
+  });
+
+  it('round-2 R6: a read error the re-acquire retry survives keeps the cache entry; only a read that still fails drops it', async () => {
+    const { root } = memRoot();
+    await run({ indexRoot: root });
+    await waitFor(() => cacheFiles(root).size === ROLES.length);
+    const r = await run({ indexRoot: root, failUntilReopen: true });
+    const bytes = await r.sd.store.request('cell', lbId(1, 0x100)); // the first read throws, the re-acquired reader serves it
+    expect(bytes).toBeTruthy();
+    expect((r.sd.store as LocalDatStore).failed).toBe(false);
+    await new Promise((res) => setTimeout(res, 60)); // the drop (a background delete) would have landed by now
+    expect(cacheFiles(root).size).toBe(ROLES.length);
+    const next = await run({ indexRoot: root });
+    expect(next.built).toEqual([]); // the next boot still hits the cache
   });
 
   it('a save that fails (quota) does not fail the open, and a later open builds again', async () => {

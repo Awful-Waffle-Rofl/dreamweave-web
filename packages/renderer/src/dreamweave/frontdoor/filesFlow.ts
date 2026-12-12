@@ -233,7 +233,7 @@ export class FilesFlow {
         .catch((e: unknown) => ({ kind: 'kept' as const, text: (e as Error)?.message ?? String(e) }));
       const back = { phase: 'moved' as const, text: moved.text, folderName: moved.folderName };
       const reload = this.reloadLine();
-      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text + reload } : out.kind === 'cancelled' ? back : { ...back, error: out.text + reload });
+      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text + reload } : out.kind === 'cancelled' ? (reload ? { ...back, error: reload.trim() } : back) : { ...back, error: out.text + reload });
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
   }
 

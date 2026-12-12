@@ -675,6 +675,16 @@ export function showPatchFailureNotice(doc: Document, text: string, reload: () =
   });
 }
 
+/**
+ * DreamWeave local dat streaming: a read of the player's own game files failed while the game was running
+ * (dreamweave/localDats/store.ts). The persistent plate with its Reload button, never a transient spew line:
+ * a dead store leaves interiors and far scenery missing, and a line that fades explains nothing afterwards.
+ * It needs only the document, so it is the same call before the game UI exists and after.
+ */
+export function showLocalFilesFailure(doc: Document, err: unknown, reload?: () => void): BootNoticeHandle {
+  return showPatchFailureNotice(doc, patchFailureText(err), reload);
+}
+
 // ── ERA.switch-no-splash — an era-switch reload is not a new launch ──────
 // Entering a world of another era stashes the login and reloads the page
 // into that era (era/EraBoot.ts). Retail had no in-client era switch, so

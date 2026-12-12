@@ -530,16 +530,18 @@ export class LocalDatStore implements StreamingStore {
     } catch (first) {
       if (this.failure) throw this.failure;
       this.stats.retries++;
-      const onReadError = r.onReadError;
-      if (onReadError) {
-        r.onReadError = undefined;
-        try { onReadError(); } catch { /* the cache cleanup never breaks a read */ }
-      }
       try {
         await this.reopen(r, gen, first);
         this.counters.reopens++;
         return await r.reader.readMany(entries);
       } catch (second) {
+        // Only a read that still fails after the re-acquire retry shows the cache entry is at fault; a transient
+        // error the retry survives keeps a good entry (dropping it would cost the next boot a directory rebuild).
+        const onReadError = r.onReadError;
+        if (onReadError) {
+          r.onReadError = undefined;
+          try { onReadError(); } catch { /* the cache cleanup never breaks a read */ }
+        }
         throw this.fail(second, true);
       }
     }

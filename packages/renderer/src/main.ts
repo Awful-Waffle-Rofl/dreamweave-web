@@ -46,7 +46,7 @@ import {
   PATCH_CANCEL_FONT, PATCH_CANCEL_PRESS_SOUND, PATCH_COPYRIGHT, PATCH_CONNECT_TEXT, PATCH_TITLE_IMAGE,
   PATCH_METER_BG_FRAMES, PATCH_METER_OV_FRAMES, loadPatchSplashFiles,
   PatchStatus, PatchEventGate, StreamedPatchFeed, connectTextForLevel, patchProgressText, type PatchEvent,
-  PatchStatusLatch, patchFailureText, showPatchFailureNotice, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
+  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
 import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
@@ -1851,7 +1851,6 @@ async function main() {
   const interrogate = () => Promise.all(patchSources.map((src) => interrogateDat(src.url, { store: datCacheStore, headMeta: fetchHeadMeta, bypass: datCacheBypass, cacheNamespace: src.cacheNamespace })));
   let interrogations: Awaited<ReturnType<typeof interrogate>>;
   let streamed: StreamingDats | null = null;
-  let pendingLocalDatFailure: unknown = null; // a local game file read failure raised before gameUI existed (shown right after it is built)
   let worldBoot: Promise<StreamingDats> | null = null;
   if (runtimeConfig.datSet) {
     onPatchEvent({ kind: 'interrogation' });
@@ -1888,7 +1887,7 @@ async function main() {
       onPortal: (db) => { try { if (!datSplashBuilt && patchPlan.splash) initDatSplash(new TextureManager(db), db); } catch { /* the boot's own splash step below retries */ } },
       onFailed: (err) => {
         console.error('[AC:LocalDats] the game files could not be read:', err);
-        try { raiseClientNotice(gameUI, CN.datStreamFailed, { text: patchFailureText(err) }); } catch { pendingLocalDatFailure = err; /* the UI does not exist yet: shown once it does */ }
+        showLocalFilesFailure(document, err); // the persistent plate with Reload; it needs no game UI, so it is the same before and after the UI exists
       },
       signal: patchAbort?.signal,
     });
@@ -7598,7 +7597,6 @@ async function main() {
   window.addEventListener('pagehide', () => { gameUI.flushChatOptionsSave(); gameUI.flushAutomationSave(); });
   // TELEMETRY.refusal-events — every spew line the client raises goes to the refusal reporter.
   gameUI.refusalTap = (text) => refusalReporter?.clientSpew(text);
-  if (pendingLocalDatFailure) { raiseClientNotice(gameUI, CN.datStreamFailed, { text: patchFailureText(pendingLocalDatFailure) }); pendingLocalDatFailure = null; }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') gameUI.flushChatOptionsSave();
   });
