@@ -68,7 +68,7 @@ export const ROUTINE_COST_KEYS: readonly string[] = ROUTINE_PHASES.map((p) => `r
 export const AP_COST_KEYS: readonly string[] = [...AP_SPAN_NAMES];
 export const EXTRA_COST_KEYS: readonly string[] = [...ROUTINE_COST_KEYS, ...AP_COST_KEYS];
 /**
- * acgl2 (the three-free WebGL2 renderer, `?acgl2=1` / `acDebug.setAcgl2`): its own CPU time is NOT inside `renderer.render`, so `render.submit` cannot see it. `render.acgl2` (ms) is
+ * acgl2 (the three-free WebGL2 renderer, `?acgl2=1` / `acDebug.setAcgl2`): its own CPU time is ASSUMED to be outside `renderer.render` (to confirm when the page side lands), in which case `render.submit` cannot see it. `render.acgl2` (ms) is
  * `__ac.acgl2.frameMs` (beginFrame + drawOpaque + drawAlpha of the last frame), present on a frame only when the page offers `__ac.acgl2` with a finite `frameMs`; a page without acgl2
  * omits the key (never 0). Like `gpuMs` it is OPTIONAL and not a phase: it is not part of `work`, and consumers take its series over the frames that carry it (seriesOfFrames, meanCost).
  * Its draw and GL-call counts ride in `context` as `acgl2Draws` / `acgl2GlCalls` (counts, never cost).

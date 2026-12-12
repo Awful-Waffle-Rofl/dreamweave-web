@@ -3,7 +3,7 @@
  * cost of a frame and nothing it shows.
  *
  *   npx tsx tools/perf-pixel-twin.ts [--scenario ml-fight-replay] [--frames 40] [--span-ms 60000] [--sweep-deg 360] [--warm 3]
- *                                    [--time-of-day 0.5] [--settle-ms 8000] [--save-every N] [--retries N] [--label L] [--runs-dir D] [--attended] [--param k=v]
+ *                                    [--time-of-day 0.5] [--settle-ms 8000] [--save-every N] [--require-acgl2] [--retries N] [--label L] [--runs-dir D] [--attended] [--param k=v]
  *
  * One login, the scenario (perf-ablate's session: same URL, account, goto, pins and crowd cleanup, under the same live lock and
  * preflight, tools/lib/perf-preflight.ts runLive), then `--frames` samples spread over `--span-ms` while the character's yaw turns
@@ -59,6 +59,8 @@ export interface TwinOptions {
   retries: number;
   /** Save the ALL and OFF captures and their diff for every Nth sample even when identical (0: only samples that differ): the screenshots a report shows. */
   saveEvery: number;
+  /** `--require-acgl2`: a page without the acgl2 contract makes every sample untrusted (exit 3) instead of running without the ACGL2 arm. */
+  requireAcgl2: boolean;
 }
 
 export function parseArgs(argv: string[], now: () => Date = () => new Date()): TwinOptions {
@@ -67,7 +69,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (key === 'attended') { flags.set(key, true); continue; }
+    if (key === 'attended' || key === 'require-acgl2') { flags.set(key, true); continue; }
     if (!['scenario', 'frames', 'span-ms', 'sweep-deg', 'warm', 'time-of-day', 'settle-ms', 'hold-ms', 'save-every', 'retries', 'label', 'runs-dir', 'param', 'attach', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'attach') { if (v !== undefined && !v.startsWith('--')) i++; continue; }
@@ -103,7 +105,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date()): T
     scenario, frames: int('frames', DEFAULT_FRAMES, 1), spanMs: int('span-ms', DEFAULT_SPAN_MS, 0), sweepDeg, warm, timeOfDay,
     settleMs: int('settle-ms', DEFAULT_SETTLE_MS, 0), holdMs: int('hold-ms', DEFAULT_HOLD_MS, 0), saveEvery: int('save-every', 0, 0), label,
     runsDir: typeof flags.get('runs-dir') === 'string' ? resolve(flags.get('runs-dir') as string) : DEFAULT_RUNS_DIR,
-    attended: flags.get('attended') === true,
+    attended: flags.get('attended') === true, requireAcgl2: flags.get('require-acgl2') === true,
     retries: parseRetries(typeof flags.get('retries') === 'string' ? (flags.get('retries') as string) : undefined),
   };
 }
@@ -226,6 +228,7 @@ async function twinBody(
     const file = join(dir, `frame-${String(i).padStart(2, '0')}-${name}.png`);
     writeFileSync(file, bytes); pngs.push({ frame: i, file });
   };
+  let skipLogged = false;
   for (let i = 0; i < opts.frames; i++) {
     const yawRad = startYaw + stepRad * i;
     if (i > 0) {
@@ -238,16 +241,17 @@ async function twinBody(
     // A sample whose positive control could not hide its target is asked again (up to opts.retries more times) before it is reported untrusted: the scene at that moment may simply have had nothing for the control to hide.
     const tried = await withProbeRetries(
       async () => await page.evaluate(task) as SampleResult,
-      (r) => { const v = judgeSample(r); return v.verdict === 'untrusted' ? v.reasons : []; },
+      (r) => { const v = judgeSample(r, { requireAcgl2: opts.requireAcgl2 }); return v.verdict === 'untrusted' ? v.reasons : []; },
       opts.retries, () => page.waitForTimeout(RETRY_WAIT_MS),
     );
     const s = tried.value;
     const yawDeg = (((yawRad ?? 0) * 180) / Math.PI) % 360;
-    const j = judgeSample(s);
+    const j = judgeSample(s, { requireAcgl2: opts.requireAcgl2 });
+    if (s.ok && !s.acgl2Available && !skipLogged) { skipLogged = true; log('[pixel-twin] ACGL2 arm skipped: the page has no acDebug.setAcgl2 / __ac.acgl2' + (opts.requireAcgl2 ? ' (--require-acgl2: every sample is untrusted)' : '')); }
     samples.push({ ...s, i, yawDeg, atMs: Date.now() - t0, verdict: j.verdict, reasons: j.reasons, attempts: tried.attempts, earlierUntrusted: tried.earlier });
     for (const e of tried.earlier) log(`[pixel-twin] sample ${i}: attempt ${e.attempt} untrusted (${e.reasons.join('; ')}); retrying`);
     if (tried.attempts > 1) log(`[pixel-twin] sample ${i}: ${tried.reasons.length ? 'still untrusted' : 'trusted'} after ${tried.attempts} attempts`);
-    log(formatSampleRow(i, yawDeg, s));
+    log(formatSampleRow(i, yawDeg, s, { requireAcgl2: opts.requireAcgl2 }));
     if (s.drift && ((s.drift.repeat?.pixels ?? 0) > 0 || (s.drift.consecutive?.pixels ?? 0) > 0)) for (const [k, d] of Object.entries(s.drift)) log(`      drift ${k}: ${JSON.stringify(d)}`);
     const switchDiff = SWITCH_COMPARISONS.some((k) => (s.cmp[k]?.n ?? 0) > 0);
     const repeatDiff = (s.cmp.repeat?.n ?? 0) > 0;
@@ -259,8 +263,8 @@ async function twinBody(
       for (const a of ['ALL', 'OFF'] as const) await save(i, a, armPngTask(a));
       await save(i, 'diff-allVsOff', diffPngTask('ALL', 'OFF'));
     }
-    // Report only (acgl2VsOff is not a switch comparison): the PNGs are written whenever the two renderers differ, and the verdict and the exit code do not change.
-    if (s.ok && (s.cmp.acgl2VsOff?.n ?? 0) > 0) {
+    // Report only (acgl2VsOff is not a switch comparison: its pixel counts never change the verdict or the exit code). Two renderers differ in nearly every sample, so its PNGs follow --save-every like the ALL / OFF captures.
+    if (s.ok && (s.cmp.acgl2VsOff?.n ?? 0) > 0 && opts.saveEvery > 0 && i % opts.saveEvery === 0) {
       await save(i, 'diff-acgl2VsOff', diffPngTask('ACGL2', 'OFF'));
       for (const a of ['ACGL2', 'OFF'] as const) await save(i, a, armPngTask(a));
     }
@@ -271,7 +275,7 @@ async function twinBody(
   }
   await page.evaluate(STOP_SWEEP_JS);
   const endPins = await deps.readPins(page, scenario);
-  const run = judgeRun(samples);
+  const run = judgeRun(samples, { requireAcgl2: opts.requireAcgl2 });
   let exitCode = run.exitCode;
   if (!endPins.held) {
     for (const c of endPins.checks.filter((x) => !x.ok)) log(`[pixel-twin] end pin FAIL ${c.pin}: want ${JSON.stringify(c.want)} got ${JSON.stringify(c.got)}`);

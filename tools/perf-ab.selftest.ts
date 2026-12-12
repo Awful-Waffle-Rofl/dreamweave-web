@@ -41,7 +41,7 @@
 import { COST_KEYS, CONTEXT_KEYS, type RecordedFrame } from './lib/perf-frame-recorder.ts';
 import { makeRig } from '../tests/_harness/perfRecorderRig.ts';
 import {
-  DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, INTERIM_FLOOR_MULT, REGIME_MODE, REGIME_RATIO_MAX, REGIME_SCALE_DEAD, runAb, runWallEstimateMin, seriesOfFrames, sessionWallEstimateS, type AbConfig, type AbDeps, type AbResult, type RegimeMode, type SessionRunner,
+  DEFAULT_BUDGET_MIN, FINAL_FLOOR_MULT, OPTIONAL_PHASE_KEYS, phaseDeltasOf, INTERIM_FLOOR_MULT, REGIME_MODE, REGIME_RATIO_MAX, REGIME_SCALE_DEAD, runAb, runWallEstimateMin, seriesOfFrames, sessionWallEstimateS, type AbConfig, type AbDeps, type AbResult, type RegimeMode, type SessionRunner,
 } from './lib/perf-ab-lib.ts';
 import { DEFAULT_AA_POOL, buildFloorFile, memoryFloorStore, type FloorFile } from './lib/perf-floor.ts';
 import { loadScenario } from './lib/perf-scenario.ts';
@@ -111,6 +111,30 @@ const rig = makeRig();
   const sa = seriesOfFrames(withAcgl2);
   check('seriesOfFrames: render.acgl2 is a series over the frames that have it (not padded with 0), is not summed into work, and is absent on a page without acgl2',
     sa.phases['render.acgl2']?.length === Math.ceil(FRAMES / 2) && sa.phases['render.acgl2'].every((v) => v >= 1.5) && JSON.stringify(sa.workFrames) === JSON.stringify(s.workFrames) && !('render.acgl2' in s.phases));
+  // phaseDeltasOf: the per-phase deltas over per-session series. Only OPTIONAL keys (gpuMs, render.acgl2) may be missing from a session; any other missing key fails loudly.
+  {
+    const sess = (shift: number, extra: Record<string, number[]> = {}, drop: string[] = []): Record<string, number[]> => {
+      const o: Record<string, number[]> = { render: [5 + shift, 5.1 + shift, 4.9 + shift, 5 + shift], 'render.submit': [2 + shift, 2.1 + shift, 1.9 + shift, 2 + shift], ...extra };
+      for (const k of drop) delete o[k];
+      return o;
+    };
+    const arm = (n: number, shift: number, extra: Record<string, number[]> = {}, drop: string[] = []) => Array.from({ length: n }, (_, i) => sess(shift + i * 0.01, extra, drop));
+    const throws = (fn: () => unknown): string => { try { fn(); return ''; } catch (e) { return (e as Error).message; } };
+    check('phaseDeltasOf: the optional keys are exactly gpuMs and render.acgl2', JSON.stringify([...OPTIONAL_PHASE_KEYS].sort()) === JSON.stringify(['gpuMs', 'render.acgl2']));
+    const both = phaseDeltasOf(arm(4, 0, { 'render.acgl2': [1, 1, 1, 1] }), arm(4, 1, { 'render.acgl2': [3, 3, 3, 3] }), 7, 200);
+    check('phaseDeltasOf: an optional key in every session of both arms gets a delta', Math.abs(both.phases['render.acgl2'].deltaMs - 2) < 0.1 && Object.keys(both.optionalOnly).length === 0, JSON.stringify(both.phases['render.acgl2']));
+    const candOnly = phaseDeltasOf(arm(4, 0), arm(4, 0, { 'render.acgl2': [3, 3, 3, 3] }), 7, 200);
+    check('phaseDeltasOf: a key only the candidate arm records (every session) is REPORTED, not lost: no delta, optionalOnly names the arm and its median',
+      !('render.acgl2' in candOnly.phases) && candOnly.optionalOnly['render.acgl2']?.arm === 'cand' && candOnly.optionalOnly['render.acgl2'].medianMs === 3 && 'render' in candOnly.phases, JSON.stringify(candOnly));
+    const baseOnly = phaseDeltasOf(arm(4, 0, { gpuMs: [2, 2, 2, 2] }), arm(4, 0), 7, 200);
+    check('phaseDeltasOf: a key only the base arm records is reported with arm base', baseOnly.optionalOnly.gpuMs?.arm === 'base' && !('gpuMs' in baseOnly.phases));
+    const partial = phaseDeltasOf([...arm(3, 0, { gpuMs: [2, 2, 2, 2] }), sess(0)], arm(4, 0, { gpuMs: [2, 2, 2, 2] }), 7, 200);
+    check('phaseDeltasOf: an optional key missing from SOME sessions of an arm is skipped without a throw', !('gpuMs' in partial.phases) && !('gpuMs' in partial.optionalOnly));
+    const lostSubmit = throws(() => phaseDeltasOf(arm(4, 0), [...arm(3, 0), sess(0, {}, ['render.submit'])], 7, 200));
+    check('phaseDeltasOf: a NON-optional key (render.submit) missing from one candidate session throws, naming it', /render\.submit/.test(lostSubmit), lostSubmit);
+    const lostBase = throws(() => phaseDeltasOf([...arm(3, 0), sess(0, {}, ['render'])], arm(4, 0), 7, 200));
+    check('phaseDeltasOf: a non-optional key missing from one base session throws', /'render'/.test(lostBase), lostBase);
+  }
   // F1: gpuMs is optional per frame. A real timer lands on most frames but not the last few of a window (still in flight at read time): frame 0 has it, the end does not.
   const withGpu = (idx: ReadonlySet<number>): typeof f => f.map((fr, i) => (idx.has(i) ? { ...fr, cost: { ...fr.cost, gpuMs: 3 + i } } : fr));
   const lead = new Set(Array.from({ length: FRAMES - 3 }, (_, i) => i));        // present on all but the last 3 frames

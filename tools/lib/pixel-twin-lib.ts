@@ -48,7 +48,7 @@ export const INJ_COUNT = 3;
 export const INJ_MIN_PIXELS = 400;
 
 /** The switch arms (walk, offscreen, lod, the cut-out batch, the filler skip, the particle draw cull, the particle in-view freeze), the positive control and the repeat. */
-export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'FILL', 'PCULL', 'PFREEZE', 'ACGL2', 'INJ', 'ALL2'] as const;
+export const ARMS = ['ALL', 'OFF', 'WALK', 'OFFSCREEN', 'LOD', 'CUT', 'FILL', 'PCULL', 'PFREEZE', 'INJ', 'ALL2', 'ACGL2'] as const;
 export type Arm = typeof ARMS[number];
 /** The comparisons each sample makes: [name, first arm, second arm]. */
 export const COMPARISONS = [
@@ -60,9 +60,9 @@ export const COMPARISONS = [
   ['fillVsOff', 'FILL', 'OFF'],
   ['pcullVsOff', 'PCULL', 'OFF'],
   ['pfreezeVsOff', 'PFREEZE', 'OFF'],
-  ['acgl2VsOff', 'ACGL2', 'OFF'],
   ['injVsOff', 'INJ', 'OFF'],
   ['repeat', 'ALL', 'ALL2'],
+  ['acgl2VsOff', 'ACGL2', 'OFF'],
 ] as const;
 export type ComparisonName = typeof COMPARISONS[number][0];
 /** The comparisons that are the claim (a nonzero one is a difference the switches made). */
@@ -293,8 +293,8 @@ export function sampleTwinTask(o: SampleOptions): string {
     const ARMS = [
       ['ALL', true, true, true, true, true, true, true], ['OFF', false, false, false, false, false, false, false], ['WALK', true, false, false, false, false, false, false], ['OFFSCREEN', false, true, false, false, false, false, false],
       ['LOD', false, false, true, false, false, false, false], ['CUT', false, false, false, true, false, false, false], ['FILL', false, false, false, false, true, false, false], ['PCULL', false, false, false, false, false, true, false], ['PFREEZE', false, false, false, false, false, false, true],
-      ['ACGL2', false, false, false, false, false, false, false],
       ['INJ', false, false, false, false, false, false, false], ['ALL2', true, true, true, true, true, true, true],
+      ['ACGL2', false, false, false, false, false, false, false],
     ];
     for (const [name, wk, os, lf, cb, fl, pc, pf] of ARMS) {
       if (name === 'ACGL2' && !hasAcgl2) continue;
@@ -392,20 +392,26 @@ export type FrameVerdict = 'identical' | 'differs' | 'untrusted';
 
 export interface FrameJudgement { verdict: FrameVerdict; reasons: string[] }
 
+export interface JudgeOptions {
+  /** `--require-acgl2`: a page without the acgl2 contract makes the sample untrusted instead of running without the ACGL2 arm. */
+  requireAcgl2?: boolean;
+}
+
 /**
  * One sample's verdict. Untrusted (the sample proves nothing either way) when: the task failed; a capture frame did not render the
  * world exactly once; the repeat control (ALL vs ALL2) differs (the frame was not still); a switch did not take the state its arm
  * asked for, or the offscreen feature reported failed; or the positive control was available (a creature was on screen) but hiding
  * it changed no pixel (the capture does not see creatures). Otherwise it differs when any switch comparison has a differing pixel.
  */
-export function judgeSample(s: SampleResult): FrameJudgement {
+export function judgeSample(s: SampleResult, o: JudgeOptions = {}): FrameJudgement {
   const reasons: string[] = [];
   if (!s.ok) return { verdict: 'untrusted', reasons: [`the sample task failed: ${s.why ?? '?'}`] };
   const want: Record<Arm, [boolean, boolean, boolean, boolean, boolean, boolean, boolean]> = {
     ALL: [true, true, true, true, true, true, true], OFF: [false, false, false, false, false, false, false], WALK: [true, false, false, false, false, false, false], OFFSCREEN: [false, true, false, false, false, false, false],
     LOD: [false, false, true, false, false, false, false], CUT: [false, false, false, true, false, false, false], FILL: [false, false, false, false, true, false, false], PCULL: [false, false, false, false, false, true, false], PFREEZE: [false, false, false, false, false, false, true],
-    ACGL2: [false, false, false, false, false, false, false], INJ: [false, false, false, false, false, false, false], ALL2: [true, true, true, true, true, true, true],
+    INJ: [false, false, false, false, false, false, false], ALL2: [true, true, true, true, true, true, true], ACGL2: [false, false, false, false, false, false, false],
   };
+  if (o.requireAcgl2 && !s.acgl2Available) reasons.push('--require-acgl2: the page has no acDebug.setAcgl2 / __ac.acgl2, so the ACGL2 arm did not run');
   for (const arm of ARMS) {
     if (arm === 'ACGL2' && !s.acgl2Available) continue; // a page without acgl2 has no such arm: not a fault
     const r = s.arms[arm];
@@ -418,6 +424,8 @@ export function judgeSample(s: SampleResult): FrameJudgement {
     if (r.offscreenFailed) reasons.push(`arm ${arm}: the offscreen feature reports failed (its safety net turned it off)`);
     if (!r.cutWired) reasons.push(`arm ${arm}: the cut-out batch is not wired on this page (?cutoutbatch=0): the CUT arm cannot differ`);
   }
+  // An ACGL2 arm in which acgl2 drew nothing is not a measurement of acgl2 (the pixel report would be OFF against an empty frame): untrusted, though the pixel counts themselves stay report-only.
+  if (s.acgl2Available && s.arms.ACGL2 && !((s.arms.ACGL2.acgl2Draws ?? 0) > 0)) reasons.push('arm ACGL2 drew 0 (acgl2 is on but stats.draws is not above 0): its comparison with OFF measures nothing');
   // A CUT arm in which no cut-out batch drew (Classic, a suspended frame, a latched batch, no batched part in view) cannot differ:
   // its identical verdict would prove nothing about the batch.
   // The clip batch is the order-dependent one: a CUT arm where only plain parts batched proves nothing about it either.
@@ -449,8 +457,8 @@ export interface RunJudgement { exitCode: number; identical: number; differs: nu
  * untrusted, or the positive control was never observed (no sample had a creature on screen: nothing showed the capture sees them);
  * else 0.
  */
-export function judgeRun(samples: SampleResult[]): RunJudgement {
-  const js = samples.map(judgeSample);
+export function judgeRun(samples: SampleResult[], o: JudgeOptions = {}): RunJudgement {
+  const js = samples.map((x) => judgeSample(x, o));
   const identical = js.filter((j) => j.verdict === 'identical').length;
   const differs = js.filter((j) => j.verdict === 'differs').length;
   const untrusted = js.filter((j) => j.verdict === 'untrusted').length;
@@ -469,11 +477,11 @@ export function judgeRun(samples: SampleResult[]): RunJudgement {
 }
 
 /** One table row for the terminal. */
-export function formatSampleRow(i: number, yawDeg: number, s: SampleResult): string {
-  const j = judgeSample(s);
+export function formatSampleRow(i: number, yawDeg: number, s: SampleResult, o: JudgeOptions = {}): string {
+  const j = judgeSample(s, o);
   const c = (k: ComparisonName): string => { const d = s.cmp[k]; return d ? (d.n ? `${d.n}px/d${d.maxD}/${d.bbox!.join(',')}` : '0') : '-'; };
   const a = s.arms.ALL;
   const work = (a ? `walks ${a.walks} supp ${a.suppressed} lod ${a.lodSkipped}/${a.lodEvaluated} cut ${a.cutClipInstances}+${a.cutPlainInstances} fillskip ${a.fillSkipped} pcull ${a.pcullBounded} pfrz ${a.pfreezeFrozen}/${a.pfreezeEmitters}` : '') + (s.camPinDelta ? ` pin ${s.camPinDelta.toExponential(1)}` : '');
-  const acgl2 = s.acgl2Available ? `  | acgl2 (report only) ${c('acgl2VsOff')} drew ${s.arms.ACGL2?.acgl2Draws ?? 0}` : '';
+  const acgl2 = s.acgl2Available ? `  | acgl2 (report only) ${c('acgl2VsOff')} drew ${s.arms.ACGL2?.acgl2Draws ?? 0}` : '  | acgl2 n/a (no contract)';
   return `${String(i).padStart(3)} yaw ${yawDeg.toFixed(1).padStart(6)}  all ${c('allVsOff')}  walk ${c('walkVsOff')}  offscr ${c('offscreenVsOff')}  lod ${c('lodVsOff')}  cut ${c('cutVsOff')}  fill ${c('fillVsOff')}  pcull ${c('pcullVsOff')}  pfrz ${c('pfreezeVsOff')}  | inj ${s.injected ? c('injVsOff') : 'n/a'}  rep ${c('repeat')}${acgl2}  | ${work}  ${j.verdict.toUpperCase()}${j.reasons.length && j.verdict === 'untrusted' ? ' (' + j.reasons.join('; ') + ')' : ''}`;
 }
