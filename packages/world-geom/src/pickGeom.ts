@@ -151,8 +151,11 @@ function meetsBox(box: PickBox): boolean {
 /**
  * The nearest hit distance of `ray` on one part, or Infinity (three's `Mesh.raycast` then the minimum of its intersections).
  * Distances are in world space, measured from the ray's own origin.
+ *
+ * `gateMin` (default off) keeps only hits with `distance - gateRadius >= gateMin`: the camera boom's land-contact rule
+ * (cameraBoom.ts), applied per triangle hit so a part's nearer hits that fail it do not hide its farther ones that pass.
  */
-export function rayPartDistance(ray: PickRay, part: PickPart): number {
+export function rayPartDistance(ray: PickRay, part: PickPart, gateMin = -Infinity, gateRadius = 0): number {
   const e = part.world;
   const positions = part.positions;
   if (part.sphere == null) part.sphere = computePickSphere(positions);
@@ -227,6 +230,7 @@ export function rayPartDistance(ray: PickRay, part: PickPart): number {
     const ex = org.x - wx, ey = org.y - wy, ez = org.z - wz;
     const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (distance < near || distance > far) continue;
+    if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
     if (distance < best) best = distance;
   }
   return best;
