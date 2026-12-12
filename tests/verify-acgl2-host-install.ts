@@ -77,7 +77,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
   if (!opts.unmirrored) mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
-  const pivot = new THREE.Mesh(); scene.add(pivot);
+  const pivot = new THREE.Mesh(); // not in the scene: only its visibility is the install's business, and the scene-mesh counts of the older tests stay as they were
   const sun = new THREE.DirectionalLight(); scene.add(sun);
   const renders: string[] = [];
   const gl = { FRAMEBUFFER_BINDING: 1, getParameter: () => null };

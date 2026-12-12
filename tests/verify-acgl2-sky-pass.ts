@@ -209,12 +209,12 @@ describe('SkyPass - a frame allocates nothing once warm', () => {
       const bump = (): void => { clock[0] += 0.016; t.input.timeOfDay = (t.input.timeOfDay + 0.0001) % 1; t.input.cloudUvTime = clock[0]; t.cam[0] = 100 + clock[0]; };
       const u = allocPerFrame(() => { bump(); t.sky.update(t.input, t.cam); }, { frames: 2000, warmup: 20000 });
       console.log(`acgl2 sky update only: ${describeAlloc(u)}`);
-      expect(u.bytesPerFrame).toBeGreaterThanOrEqual(0);
+      expect(u.bytesPerFrame).toBeGreaterThan(-1); // the probe subtracts an empty-body median, so zero reads a hair either side of 0
       expect(u.bytesPerFrame).toBeLessThan(8);
       // Update + both passes on the fake GL: what remains is the doubles the fake's shared no-op boxes at the uniform calls (about 16 B per drawn object, 4 objects).
       const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
       console.log(`acgl2 sky frame: ${describeAlloc(r)}`);
-      expect(r.bytesPerFrame).toBeGreaterThanOrEqual(0);
+      expect(r.bytesPerFrame).toBeGreaterThan(-1);
       expect(r.bytesPerFrame).toBeLessThan(96);
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
     } finally { t.r.fake.setQuiet(false); }
