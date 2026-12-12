@@ -13,7 +13,8 @@
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (binding 1), vec4 offset[MAX_BLOCKS], 1024 bytes ---------------------------------------------------------------
- *   offset[i].xyz = block i's origin MINUS the camera, computed in f64 and stored f32; w = 0.
+ *   offset[i].xyz = block i's origin MINUS the camera, computed in f64 and stored f32; w = the block's `extra` value (the land program's
+ *   cells per side; 0 when none is given).
  */
 import type { GlStateCache } from './GlStateCache.js';
 import { MAX_BLOCKS } from './Capabilities.js';
@@ -44,10 +45,14 @@ export interface FrameUboInput {
   time: number;
 }
 
+const ROT_SCRATCH = new Float64Array(16);
+
 /** proj * viewRotation, column-major, multiplied in f64. */
 export function viewRotProj(view: ArrayLike<number>, proj: ArrayLike<number>, out: Float32Array, o = 0): void {
   // viewRot: view with its translation column removed.
-  const r = [view[0], view[1], view[2], 0, view[4], view[5], view[6], 0, view[8], view[9], view[10], 0, 0, 0, 0, 1];
+  const r = ROT_SCRATCH;
+  r[0] = view[0]; r[1] = view[1]; r[2] = view[2]; r[3] = 0; r[4] = view[4]; r[5] = view[5]; r[6] = view[6]; r[7] = 0;
+  r[8] = view[8]; r[9] = view[9]; r[10] = view[10]; r[11] = 0; r[12] = 0; r[13] = 0; r[14] = 0; r[15] = 1;
   for (let c = 0; c < 4; c++) {
     for (let row = 0; row < 4; row++) {
       let s = 0;
@@ -81,13 +86,14 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
  * Writes `count` block offsets: `origins` holds x,y,z per block (world space, f64); each stored as origin - camera, the
  * subtraction done in f64 before the f32 store. Entries past `count` are zeroed.
  */
-export function packBlocks(out: Float32Array, origins: ArrayLike<number>, count: number, cameraPos: ArrayLike<number>): void {
+export function packBlocks(out: Float32Array, origins: ArrayLike<number>, count: number, cameraPos: ArrayLike<number>, extra?: ArrayLike<number>): void {
   if (count > MAX_BLOCKS) throw new Error(`packBlocks: ${count} blocks, the UBO holds ${MAX_BLOCKS}`);
   out.fill(0, 0, BLOCKS_FLOATS);
   for (let i = 0; i < count; i++) {
     out[i * 4] = origins[i * 3] - cameraPos[0];
     out[i * 4 + 1] = origins[i * 3 + 1] - cameraPos[1];
     out[i * 4 + 2] = origins[i * 3 + 2] - cameraPos[2];
+    if (extra) out[i * 4 + 3] = extra[i];
   }
 }
 
@@ -109,10 +115,10 @@ export class FrameUbos {
   }
 
   /** Pack and upload both blocks (one bufferSubData each), then bind them to their binding points through the cache. */
-  update(frame: FrameUboInput, blockOrigins: ArrayLike<number>, blockCount: number, cameraPos: ArrayLike<number>): void {
+  update(frame: FrameUboInput, blockOrigins: ArrayLike<number>, blockCount: number, cameraPos: ArrayLike<number>, blockExtra?: ArrayLike<number>): void {
     const gl = this.gl;
     packFrame(this.frameData, frame);
-    packBlocks(this.blocksData, blockOrigins, blockCount, cameraPos);
+    packBlocks(this.blocksData, blockOrigins, blockCount, cameraPos, blockExtra);
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.frameBuffer);
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.frameData);
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.blocksBuffer);

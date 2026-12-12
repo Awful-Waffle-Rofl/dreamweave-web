@@ -1,55 +1,137 @@
 /**
- * `land` program: terrain, drawn per block. `u_draw` = (block index, surface slot): the block index selects Blocks.offset[]
- * (vertices are block-local, so the draw needs no part matrix), the slot selects the base texture's surface record.
+ * `land` program: terrain, drawn per block. `u_draw.x` = block index: it selects Blocks.offset[] (vertices are block-local, so the
+ * draw needs no part matrix) and the block's row in the cell-layer texture. Blocks.offset[].w = the block's cells per side (8, 4, 2, 1).
  *
- * Lighting is CLandBlockStruct::calc_lighting's sum, per vertex: clamp01(sun * max(0, N.L) + ambient * level) with the
- * ambient scale fixed at 1 (RetailLighting 'landscape' kind), the same colour path as `mesh`.
+ * Lighting is CLandBlockStruct::calc_lighting's sum, per vertex: clamp01(sun * max(0, N.L) + ambient * level) with the ambient scale
+ * fixed at 1 (RetailLighting 'landscape' kind), the same colour path as `mesh`.
  *
- * TODO(M1-5): terrain layer compositing. Only the base texture is sampled here (array layer from the surface record, uv
- * from the vertex). The per-cell road/terrain-type blend layers (retail's overlay and alpha-map passes, the renderer's
- * TerrainRenderer / overlayArray) are the world model's job and plug in at `// M1-5 LAYERS` below.
+ * A block whose Blocks.offset.w is 0 (packed without cell layers) takes the legacy path: the surface record named by u_draw.y, plain uv.
+ *
+ * ---- Terrain layers (retail's TexMerge, done per fragment) -----------------------------------------------------------------
+ * The fragment finds its cell from the block-local position, reads that cell's two RGBA32UI texels (world-geom terrainLayers.ts
+ * `packCellLayers`, with each 16-bit texture id replaced by array layer + 1 by `World`: 0 = none) and composites in the order the
+ * three.js path draws its overlays (OverlayMergePool ranks): base terrain, blend slots 0..2 (alpha = 1 - alphaMap.a), then the
+ * opaque full-road texture OR road slots 0..1. The terrain texture is read straight (one cell per uv, row 0 = the cell's north edge,
+ * cropped to the top-left quarter on a reduced block: retail's merged cell is base_tex_size / 4 there) and ONLY the alpha map is
+ * rotated (TexMerge::MergeTexture), by the bilinear map `cellAlphaUVs` tabulates. The composite is lit and fogged once (the three.js path
+ * lights and fogs each overlay on its own and blends the results: the same value when the light is the same, which it is up to the
+ * per-quad normal three recomputes for an overlay). Gradients come from the continuous block-local position, so mip selection has no seam at a cell edge.
  */
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
-export function landVertex(p: ShaderParams): string {
+export function landVertex(_p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}uniform ivec2 u_draw;
-${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('1.0')}out vec2 v_uv;
+${GLSL_VERTEX_FOG}${vertexLight('1.0')}out vec2 v_local;
+out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
+flat out int v_block;
+flat out int v_side;
 flat out int v_slot;
 void main() {
   // Instanced like the mesh programs: a coalesced run of blocks reads block u_draw.x + gl_InstanceID.
   int blk = u_draw.x + gl_InstanceID;
-  vec3 rel = a_pos + u_blockOffset[blk].xyz;
+  vec4 bo = u_blockOffset[blk];
+  vec3 rel = a_pos + bo.xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
   v_light = vertexLight(normalize(a_normal));
+  v_local = a_pos.xz;
   v_uv = a_uv;
+  v_block = blk;
+  v_side = int(bo.w + 0.5);
   v_slot = u_draw.y;
 }
 `;
 }
 
 export function landFragment(p: ShaderParams): string {
-  return `${GLSL_VERSION}${GLSL_PRECISION}
+  return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
+uniform sampler2DArray u_terr;
+uniform sampler2DArray u_alpha;
+uniform usampler2D u_cells;
+in vec2 v_local;
 in vec2 v_uv;
 in vec3 v_light;
 in vec2 v_fog;
+flat in int v_block;
+flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
-  ivec2 st = surfaceTexel(v_slot);
-  vec4 s0 = texelFetch(u_surfaces, st, 0);
-  vec4 texel = texture(u_tex, vec3(v_uv, s0.y));
-  // M1-5 LAYERS: composite the cell's overlay / road layers over \`texel\` here.
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, false), 1.0);
+${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}
+// CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
+const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
+const int SW_C[4] = int[4](0, 3, 2, 1);
+const int SE_C[4] = int[4](1, 0, 3, 2);
+const int NW_C[4] = int[4](3, 2, 1, 0);
+
+vec3 terrainTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
+  return textureGrad(u_terr, vec3(vec2(ab.x, 1.0 - ab.y) * crop, float(layerPlus1) - 1.0), gx * crop, gy * crop).rgb;
+}
+// Opacity of an overlay: the alpha map's alpha channel inverted (TexMerge alpha 0 = overlay here).
+float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
+  vec2 psw = LAND_UV[SW_C[rot]], pse = LAND_UV[SE_C[rot]], pnw = LAND_UV[NW_C[rot]];
+  vec2 e = pse - psw, n = pnw - psw;
+  vec2 uv = psw + e * ab.x + n * ab.y;
+  vec2 gx = e * dpx.x + n * dpx.y;
+  vec2 gy = e * dpy.x + n * dpy.y;
+  return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx, gy).a;
+}
+void main() {
+  if (v_side == 0) {
+    // A block packed without cell layers (Blocks.offset.w = 0): the base texture of the surface record in u_draw.y, plain uv.
+    ivec2 st = surfaceTexel(v_slot);
+    vec4 s0 = texelFetch(u_surfaces, st, 0);
+    vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y));
+    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w, v_fog, false), 1.0);
+    return;
+  }
+  float side = float(v_side);
+  float cs = 192.0 / side;
+  vec2 p = v_local / cs;
+  ivec2 ci = clamp(ivec2(floor(p)), ivec2(0), ivec2(v_side - 1));
+  vec2 ab = clamp(p - vec2(ci), 0.0, 1.0);
+  // Gradients of (east, north) cell fractions, continuous across cells.
+  vec2 dpx = dFdx(p), dpy = dFdy(p);
+  vec2 gx = vec2(dpx.x, -dpx.y), gy = vec2(dpy.x, -dpy.y);
+  float crop = v_side < 8 ? 0.25 : 1.0;
+  int cell = ci.x * v_side + ci.y;
+  uvec4 t0 = texelFetch(u_cells, ivec2(cell * 2, v_block), 0);
+  uvec4 t1 = texelFetch(u_cells, ivec2(cell * 2 + 1, v_block), 0);
+  uint h = t0.x;
+  uint baseL = t0.w & 0xffffu;
+  vec3 c = baseL > 0u ? terrainTexel(baseL, ab, gx, gy, crop) : vec3(0.5);
+  uint bTex[3] = uint[3](t0.y & 0xffffu, t0.y >> 16, t0.z & 0xffffu);
+  uint bAlpha[3] = uint[3](t1.x & 0xffffu, t1.x >> 16, t1.y & 0xffffu);
+  for (int i = 0; i < 3; i++) {
+    if (((h >> uint(6 + i)) & 1u) == 0u || bTex[i] == 0u || bAlpha[i] == 0u) continue;
+    int rot = int((h >> uint(12 + 2 * i)) & 3u);
+    float a = overlayOpacity(bAlpha[i], rot, ab, dpx, dpy);
+    c = mix(c, terrainTexel(bTex[i], ab, gx, gy, crop), a);
+  }
+  uint roadL = t0.z >> 16;
+  if (roadL > 0u) {
+    if (((h >> 5u) & 1u) == 1u) {
+      c = terrainTexel(roadL, ab, gx, gy, crop);
+    } else {
+      uint rAlpha[2] = uint[2](t1.y >> 16, t1.z & 0xffffu);
+      for (int i = 0; i < 2; i++) {
+        if (((h >> uint(9 + i)) & 1u) == 0u || rAlpha[i] == 0u) continue;
+        int rot = int((h >> uint(18 + 2 * i)) & 3u);
+        float a = overlayOpacity(rAlpha[i], rot, ab, dpx, dpy);
+        c = mix(c, terrainTexel(roadL, ab, gx, gy, crop), a);
+      }
+    }
+  }
+  vec4 texel = vec4(c, 1.0);
+  o_color = vec4(retailColor(texel.rgb, v_light, 0.0, v_fog, false), 1.0);
 }
 `;
 }

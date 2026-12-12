@@ -4,5 +4,10 @@ export const TEX_UNIT_SURFACES = 1;
 /** The one `sampler2DArray` unit: a draw-list bucket change rebinds this unit only. */
 export const TEX_UNIT_ARRAY = 2;
 
+/** The `land` program's terrain-texture array, alpha-map array and per-cell layer texture (RGBA32UI). */
+export const TEX_UNIT_TERRAIN = 3;
+export const TEX_UNIT_ALPHA = 4;
+export const TEX_UNIT_CELLS = 5;
+
 export const UBO_BINDING_FRAME = 0;
 export const UBO_BINDING_BLOCKS = 1;

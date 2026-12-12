@@ -20,6 +20,16 @@ export const PIPE_PUNCH = 3;
 export const PIPE_LAND = 4;
 /** Opaque mesh with a LEQUAL depth test: the redraw that must pass at the exact depth a PIPE_PUNCH stamped. */
 export const PIPE_MESH_OPAQUE_LEQUAL = 5;
+/**
+ * The other blend factors SetSurface can pick for a delayed (alpha-list) batch, each an alpha-list pipeline (u_pass 2, depth test, no
+ * depth write): Alpha|Additive = SRCALPHA/ONE, Additive alone = ONE/ONE, InvAlpha = INVSRCALPHA/SRCALPHA, InvAlpha|Additive = INVSRCALPHA/ONE.
+ * `alphaPipelineFor` maps surfaceDrawState's (src, dst) onto them.
+ */
+export const PIPE_MESH_ALPHA_ADD = 6;
+export const PIPE_MESH_ADD_ONE = 7;
+export const PIPE_MESH_INVALPHA = 8;
+export const PIPE_MESH_INVALPHA_ADD = 9;
+export const PIPELINE_COUNT = 10;
 
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
   const mesh = programs.get('mesh');
@@ -37,5 +47,17 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false };
   out[PIPE_MESH_OPAQUE_LEQUAL] = { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
+  const alphaBase = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false } as const;
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
+  out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
+  out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   return out;
+}
+
+/** The alpha-list pipeline for a surface's D3DBlend (src, dst) pair (world-geom surfaceDrawState: Zero 1, One 2, SrcAlpha 5, InvSrcAlpha 6). */
+export function alphaPipelineFor(src: number, dst: number): number {
+  if (src === 5) return dst === 2 ? PIPE_MESH_ALPHA_ADD : PIPE_MESH_ALPHA;
+  if (src === 2) return PIPE_MESH_ADD_ONE;
+  return dst === 2 ? PIPE_MESH_INVALPHA_ADD : PIPE_MESH_INVALPHA;
 }

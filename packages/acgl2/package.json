@@ -13,6 +13,7 @@
   "types": "src/index.ts",
   "dependencies": {
     "@ac/dat-parser": "*",
-    "@ac/shared": "*"
+    "@ac/shared": "*",
+    "@ac/world-geom": "*"
   }
 }
