@@ -88,7 +88,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('crowd-presets')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -151,8 +151,9 @@ describe('seeds', () => {
     const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
-      if (n === 'far-interior-hill-classic' || n === 'inn-a9b4-classic' || n === 'a9b4-census-classic' || n === 'eastham-square-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
-      else if (n === 'eastham-square-low' || n === 'a9b4-census-low') { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
+      if (n === 'far-interior-hill-classic' || n.endsWith('-classic')) { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      else if (n.endsWith('-low')) { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
+      else if (n.endsWith('-medium')) { expect(s.preset).toBe('medium'); expect(s.tier).toEqual(rowOf(TIER_ROWS.medium)); }
       else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
     }
   });
