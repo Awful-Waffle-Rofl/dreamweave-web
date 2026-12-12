@@ -708,5 +708,22 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(sd1.uiArtRoots()).toEqual([]);
   });
 
+  it('SOUNDS: Waves are not eager; SoundPlayer\'s fetchMissing (store.request, Critical: main.ts) makes a first play load', async () => {
+    const { SoundPlayer } = await import('../packages/renderer/src/audio/SoundPlayer.js');
+    const waveId = dir.listIds(0x0a)[0];
+    expect(sd.store.isResident('portal', waveId)).toBe(false);
+    const decoded: ArrayBuffer[] = [];
+    const audio = { decodeWavData: async (b: ArrayBuffer) => { decoded.push(b); return {} as AudioBuffer; } } as never;
+    const player = new SoundPlayer(sd.portal, audio, sd.portal);
+    player.fetchMissing = (id) => sd.store.request('portal', id, FetchPriority.Critical);
+    expect(await player.decodeWave(waveId, 'world')).not.toBeNull();
+    expect(decoded).toHaveLength(1);
+    expect(sd.store.isResident('portal', waveId)).toBe(true);
+    // Without the hook the same first play finds nothing (the control: the hook is what makes it load).
+    const other = dir.listIds(0x0a)[1];
+    const bare = new SoundPlayer(sd.portal, audio, sd.portal);
+    expect(await bare.decodeWave(other, 'world')).toBeNull();
+  });
+
   it('closes the adapter', () => { adapter.close(); noteDatMiss(); });
 });
