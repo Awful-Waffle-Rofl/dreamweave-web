@@ -21,6 +21,8 @@ import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
+import { StaticAnimations } from './StaticAnimations.js';
+import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
 interface V3 { x: number; y: number; z: number }
 
@@ -66,12 +68,34 @@ export class WorldLoader {
   private readonly physicsCache = new Map<number, ObjPhys | null>();
   private readonly sceneCache = new Map<number, Scene | null>();
 
+  /**
+   * Default-animation statics (A4.3): present when the world has a dynamic band and `opts.animatedStatics` is not false. A landblock static or scenery whose Setup
+   * has a DefaultAnimation is held here (a dynamic-band object that loops its animation) instead of filed as a static row at its Resting pose. When it is NOT held
+   * (a hook keeps it on three, the band is full, the animation is unreadable) it is filed nowhere and three draws it. Without this object (no band, or switched off)
+   * such a static is filed at its Resting pose, as before A4.3. Buildings are always filed as static rows.
+   */
+  readonly statics: StaticAnimations | null;
+  private readonly animIdOf = new Map<number, number>();
+
   constructor(
     readonly world: World,
     readonly lib: ModelLib,
     private readonly src: LoaderSources,
     private arena: MeshArena,
-  ) {}
+    opts: { animatedStatics?: boolean; staticMinQuantum?: number } = {},
+  ) {
+    this.statics = world.dyn && opts.animatedStatics !== false
+      ? new StaticAnimations(world.dyn, (id) => { const d = src.portal.getFileData(id); return d ? new Animation(new DatReader(d)) : null; }, opts.staticMinQuantum)
+      : null;
+  }
+
+  /** The Setup's DefaultAnimation id (0 = none, or not a Setup), read once per Setup. */
+  private defaultAnimOf(objId: number): number {
+    if (((objId >>> 24) & 0xff) !== PortalFileType.Setup) return 0;
+    let a = this.animIdOf.get(objId);
+    if (a === undefined) { a = this.lib.setupOf(objId)?.defaultAnimation ?? 0; this.animIdOf.set(objId, a); }
+    return a;
+  }
 
   get blocks(): ReadonlyMap<number, LoadedBlockInfo> { return this.loaded; }
 
@@ -156,6 +180,7 @@ export class WorldLoader {
   unloadObjects(landblockId: number): void {
     const info = this.loaded.get((landblockId & 0xffff0000 | 0xffff) >>> 0);
     if (!info) return;
+    this.statics?.removeSlot(info.slot);
     this.world.clearObjects(info.slot);
     info.statics = info.buildings = info.scenery = info.parts = 0;
   }
@@ -163,6 +188,8 @@ export class WorldLoader {
   unloadBlock(landblockId: number): void {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     if (!this.loaded.has(id)) return;
+    const gone = this.loaded.get(id)!;
+    this.statics?.removeSlot(gone.slot);
     this.world.removeBlock(id);
     this.loaded.delete(id);
   }
@@ -191,6 +218,14 @@ export class WorldLoader {
       if (!rec) return false;
       const m = acFrameMatrix(f.origin, f.orientation, null);
       m[12] += ox; m[14] += oz;
+      if (flags === 0 && this.statics) {
+        const animId = this.defaultAnimOf(objId);
+        if (animId !== 0) {
+          // A4.3: held (a dynamic-band object that loops its animation) or left to three; never also a Resting static row.
+          if (this.statics.tryAdd(slot, objId, animId, rec, m)) info.parts += rec.parts.length;
+          return true;
+        }
+      }
       info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portals) : undefined);
       return true;
     };
@@ -226,7 +261,10 @@ export class WorldLoader {
       const rec: ObjectRec | null = this.lib.objectFor(p.objId, false);
       if (!rec) continue;
       scenerySceneMatrix(entry, p, ox, oz);
-      info.parts += world.addObject(slot, rec, entry, PART_SCENERY);
+      const animId = this.statics ? this.defaultAnimOf(p.objId) : 0;
+      if (animId !== 0) {
+        if (this.statics!.tryAdd(slot, p.objId, animId, rec, entry)) info.parts += rec.parts.length;
+      } else info.parts += world.addObject(slot, rec, entry, PART_SCENERY);
       info.scenery++;
     }
   }

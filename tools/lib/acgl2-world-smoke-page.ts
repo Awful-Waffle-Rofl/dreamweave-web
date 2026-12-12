@@ -13,7 +13,7 @@ import { CellLandblock } from '../../packages/dat-parser/src/file-types/CellLand
 import { TextureDecoder, cellAlphaUVs, makeTerrainSampler, farLodBlock, type RgbaImage } from '../../packages/world-geom/src/index.js';
 import { planBlockLayers } from '../../packages/acgl2/src/world/Terrain.js';
 
-interface WorldData { index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; center: [number, number]; eyeGround: number; targetGround: number; centerGround: number }
+interface WorldData { index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; animBlocks: number[]; center: [number, number]; eyeGround: number; targetGround: number; centerGround: number }
 declare global { interface Window { __WORLD_DATA: WorldData } }
 
 const W = 640;
@@ -365,12 +365,55 @@ function main(): unknown {
   err('terrain pixel check');
   out.terrainPixel = tp;
   out.renderer = (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? String(gl.getParameter(e.UNMASKED_RENDERER_WEBGL)) : 'unknown'; })();
+  // A4.3: an animated static draws at its animation's pose. A second core WITH a dynamic band loads the animated block; the first held static is viewed from
+  // 6 m, drawn at clock 0 (frame 0), at clock 0 again (control: identical), and after 0.5 s (15 animation frames: the pixels must change).
+  out.animatedStatic = (() => {
+    const b = new Acgl2({ gl, dynamicParts: 4096 });
+    if (b.finishPrograms()) return { ok: false, error: 'link failure' };
+    b.attachDats({ cell: src, portal: src, region });
+    for (const id of data.animBlocks) b.loadBlock(id, true);
+    const st = b.statics;
+    if (!st || st.stats.held === 0) return { ok: false, error: 'no held static', stats: st?.stats ?? null };
+    const p = new Float64Array(16);
+    b.world!.dyn!.partWorldInto(st.handleAt(0), 0, p);
+    const eye = [p[12] - 5, p[13] + 3, p[14] - 4], target = [p[12], p[13], p[14]];
+    const frame: FrameInput = {
+      view: viewMatrix(eye, target), proj: perspective(Math.PI / 3, W / H, 0.3, 2500), cameraPos: new Float64Array(eye),
+      env: { sunDir: new Float32Array([0.35, 0.82, 0.45]), sunColor: new Float32Array([1, 0.97, 0.9]), ambient: new Float32Array([0.35, 0.35, 0.4]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    const shot = (clock: number): Uint8Array => {
+      b.updateStatics(clock);
+      for (let f = 0; f < 3; f++) { // 3 frames: terrain LOD builds settle
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(0.53, 0.8, 0.92, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        b.invalidateGlState();
+        b.beginFrame({ ...frame, frameNo: 400 + f });
+        b.drawOpaque(target0);
+        b.drawAlpha(target0);
+      }
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const diff = (x: Uint8Array, y: Uint8Array): number => { let n = 0; for (let i = 0; i < x.length; i += 4) if (Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2]) > 24) n++; return n; };
+    const first = shot(0);   // the clock starts: frame 0
+    const same = shot(0);    // same clock: nothing steps (dt 0)
+    const later = shot(0.5); // one 0.5 s step: 15 animation frames
+    err('animated static');
+    const drawn = (() => { let n = 0; for (let i = 0; i < first.length; i += 4) if (Math.abs(first[i] - 135) > 3 || Math.abs(first[i + 1] - 204) > 3) n++; return n; })();
+    const r = { held: st.stats.held, stepped: st.stats.stepped, drawnPixels: drawn, controlDiffPixels: diff(first, same), movedPixels: diff(first, later), setup: st.setupAt(0).toString(16) };
+    return { ...r, ok: r.held > 0 && r.stepped > 0 && r.drawnPixels > 100 && r.controlDiffPixels === 0 && r.movedPixels > 20 };
+  })();
   out.errors = errors;
   out.glError = errors.length;
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
     && facing.ground < 0.05 && facing.overview < 0.01
-    && (out.terrainBiasDiff as number) > 4
+    && (out.terrainBiasDiff as number) > 4 && (out.animatedStatic as { ok: boolean }).ok
     && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
   return out;
 }

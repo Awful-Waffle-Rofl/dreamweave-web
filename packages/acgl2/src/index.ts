@@ -19,10 +19,13 @@ import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
+import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import { ServerObjects } from './world/ServerObjects.js';
+import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
+import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
@@ -50,10 +53,13 @@ export * from './draw/Pipelines.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
+export * from './world/Viewports.js';
+export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
 export * from './world/Pick.js';
-export { ServerObjects, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
+export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
+export { StaticAnimations, MIN_QUANTUM, STATIC_EPSILON, animationNeedsHost, type StaticAnimationStats } from './world/StaticAnimations.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { AppearanceLib, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
@@ -215,6 +221,13 @@ export interface Acgl2Init {
    * after the band, so this is also where the first static part's row index starts.
    */
   dynamicParts?: number;
+  /**
+   * Default-animation statics (A4.3): with a dynamic band, a landblock static or scenery whose Setup has a DefaultAnimation loops it in the band (README "Default-animation
+   * statics"). false = file them at their Resting pose as a static row (the pre-A4.3 behaviour, and what a world with no band always does).
+   */
+  animatedStatics?: boolean;
+  /** Retail's pacing for those statics, seconds: `MIN_QUANTUM` (1/30) when omitted; 0 steps on every `updateStatics` like the three.js driver. */
+  staticMinQuantum?: number;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -295,6 +308,14 @@ export class Acgl2 {
   readonly cellLoader: CellLoader | null = null;
   /** The server-object build layer over the dynamic band (A3.2): null until `attachDats`, and null when the band is off (`dynamicParts` 0). */
   readonly serverObjects: ServerObjects | null = null;
+  /**
+   * Second viewports (A4.8, retail's CreatureMode): `viewports.create({ rect })` returns a `Viewport` with its own camera, light, ambient and server
+   * objects, drawn into a rectangle of the target by `viewport.render(target)` after the main frame. Null while the GL core is unhealthy; `create`
+   * needs `attachDats` and a non-zero `dynamicParts` (its objects take rows of the band). See world/Viewports.ts.
+   */
+  readonly viewports: ViewportSet | null = null;
+  private portalDat: Acgl2Dats['portal'] | null = null;
+  private viewportHostObj: ViewportHost | null = null;
   /** The particle emitters (A4.4): `start` / `stop` / `update(dt)`; drawn by `drawOpaque` / `drawAlpha`. Null until `attachDats`. */
   readonly particles: Particles | null = null;
   private healthState: Acgl2Health = { ok: true };
@@ -305,7 +326,10 @@ export class Acgl2 {
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
 
+  private readonly initOpts: Acgl2Init;
+
   constructor(init: Acgl2Init) {
+    this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
     this.caps = readCapabilities(gl);
@@ -335,7 +359,40 @@ export class Acgl2 {
     mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
+    (this as { viewports: ViewportSet | null }).viewports = new ViewportSet(() => this.viewportHost());
     this.cache.invalidate();
+  }
+
+  /** The viewports' view of this core (getters: the arena, uniform buffers and programs are replaced on a lost context). Null until `attachDats` with a dynamic band. */
+  private viewportHost(): ViewportHost | null {
+    const w = this.world;
+    if (!w || !w.dyn || !this.lib) return null;
+    if (this.viewportHostObj) return this.viewportHostObj;
+    const self = this;
+    const dyn = w.dyn;
+    return this.viewportHostObj = {
+      gl: this.gl, cache: this.cache, executor: this.executor, world: w, dyn,
+      get lib() { return self.lib!; },
+      get arena() { return self.arena!; },
+      get textures() { return self.textures!; },
+      get parts() { return self.parts!; },
+      get surfaces() { return self.surfaces!; },
+      get detail() { return self.detail; },
+      get lights() { return self.lights; },
+      get vao() { return self.arena!.vertexArray; },
+      standardPipelines: () => this.standardPipelines(),
+    };
+  }
+
+  /**
+   * The portal-space tunnel on a new second viewport covering `rect` (retail draws it on a CreatureMode viewport, gmSmartBoxUI::PostInit @ 004d6b60):
+   * `tunnel.start(nowMs)`, then `tunnel.render(target, { nowMs, rollDeg, viewDistanceRatio, gameFovDeg })` each frame after the main frame. The roll,
+   * the fade and the sounds stay the host's (A3.3). Needs `attachDats` and a dynamic band.
+   */
+  createPortalTunnel(rect: ViewportRect): PortalTunnel {
+    if (!this.viewports || !this.portalDat) throw new Error('acgl2: attachDats first (and a non-zero dynamicParts)');
+    const set = this.viewports, vp = set.create({ rect });
+    return new PortalTunnel(vp, this.portalDat, () => set.destroy(vp)); // the tunnel owns its viewport: dispose frees it
   }
 
   /** Whether the GL core is usable: false after a failed self-check, a device under the WebGL2 minimums or a link failure. */
@@ -424,12 +481,14 @@ export class Acgl2 {
       this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
     }
     if (texMerge) this.loadDetail(texMerge.terrainDesc, lib);
-    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
+    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena, { animatedStatics: this.initOpts.animatedStatics, staticMinQuantum: this.initOpts.staticMinQuantum });
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
-    mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
+    mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib, this.world.dyn) : null;
+    this.portalDat = dats.portal;
+    this.viewportHostObj = null;
     this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first
     mutable.particles = new Particles(this, dats.portal);
     return this.loader!;
@@ -529,6 +588,15 @@ export class Acgl2 {
     const rec = this.lib.objectFor(objId, false);
     return rec ? w.dyn.addObject(rec) : -1;
   }
+
+  /**
+   * Step every default-animation static (A4.3, README "Default-animation statics"): call once per frame BEFORE `beginFrame`, with a monotonic clock in seconds
+   * (retail's `Timer::cur_time`). Each static is stepped by retail's per-object gate whether or not it was drawn. A no-op without the dynamic band.
+   */
+  updateStatics(nowSec: number): void { this.loader?.statics?.update(nowSec); }
+
+  /** The default-animation statics layer (null without a band, or with `animatedStatics: false`): `stats`, `holds`. */
+  get statics(): StaticAnimations | null { return this.loader?.statics ?? null; }
 
   /** The landblock "nearest" is measured from when the world is full (the player's block). Optional: the last frame's camera block is the default. */
   setFocus(landblockId: number): void { this.loader?.setFocus(landblockId); }
@@ -969,6 +1037,7 @@ export class Acgl2 {
     this.loader?.rebuild(this.arena!);
     this.cellLib?.rebuild(); // after `loader.rebuild(arena)` (ModelLib.rebuildArena): re-adds the punch meshes and re-points the World's punch ids
     this.frameBegun = false;
+    this.viewports?.contextLost();
     this.cache.invalidate();
     this.executor.reset();
   }
@@ -1015,6 +1084,7 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.viewports?.dispose();
     this.particles?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

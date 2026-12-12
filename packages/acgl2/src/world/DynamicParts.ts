@@ -49,7 +49,7 @@
  * flags `PART_FADED` / `PART_UNDRAWN` on `World.flags[row]` are what the draw-list fill reads. Setting them allocates nothing and touches no cell list.
  */
 import { acFrameMatrixInto } from '@ac/world-geom';
-import type { PartMatrices } from '../gl/DataTextures.js';
+import { diffuseOfQ, diffuseQOf, type PartMatrices } from '../gl/DataTextures.js';
 import type { ObjectRec } from './ModelLib.js';
 import { mul4 } from './Math4.js';
 import { PART_FADED, PART_UNDRAWN, clampUnit, fadeBitsOf } from './PartFade.js';
@@ -179,6 +179,8 @@ export class DynamicParts {
   /** Per band row: the part's translucency (0..1) and luminosity (-1 = none) as the host last set them (A4.0). */
   private readonly partT: Float32Array;
   private readonly partL: Float32Array;
+  /** Per band row: the part's diffuse as a dq (`diffuseQOf`: 0 = the material's own diffuse 1, A4.7). */
+  private readonly partD: Uint8Array;
   private readonly rowSlot: Int32Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
@@ -211,6 +213,7 @@ export class DynamicParts {
     this.posedRow = new Uint8Array(cap);
     this.partT = new Float32Array(cap);
     this.partL = new Float32Array(cap).fill(-1);
+    this.partD = new Uint8Array(cap);
     this.rowSlot = new Int32Array(cap).fill(-1);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
@@ -242,7 +245,7 @@ export class DynamicParts {
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
-      this.partT[i] = 0; this.partL[i] = -1; this.lvl[i] = 0;
+      this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.lvl[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
@@ -400,18 +403,42 @@ export class DynamicParts {
    */
   setPartTranslucency(h: number, part: number, t: number): boolean {
     if (!(t === t)) return false;
-    return this.setFade(h, part, clampUnit(t), true);
+    return this.setFade(h, part, clampUnit(t), 0);
   }
 
   /** Set part luminosity (A4.0): 0..1, a negative value clears it (the part has no material of its own). Same addressing as `setPartTranslucency`. */
   setPartLuminosity(h: number, part: number, v: number): boolean {
     if (!(v === v)) return false;
-    return this.setFade(h, part, v < 0 ? -1 : v > 1 ? 1 : v, false);
+    return this.setFade(h, part, v < 0 ? -1 : v > 1 ? 1 : v, 1);
+  }
+
+  /**
+   * Set part diffuse (A4.7, retail `CMaterial::SetDiffuseSimple @ 00539750` through `CPhysicsPart::SetLighting @ 0050e400`): 0..1, 1 = the material's own. The
+   * sun and point-light terms of the part's subsets are multiplied by it, the ambient is not (D3D: MatAmbient * ambient + MatDiffuse * lights; the emissive is added after). Same addressing as
+   * `setPartTranslucency`; quantised to 255 steps (`diffuseQOf`). Allocates nothing.
+   */
+  setPartDiffuse(h: number, part: number, d: number): boolean {
+    if (!(d === d)) return false;
+    return this.setFade(h, part, diffuseQOf(d), 2);
   }
 
   /** The translucency / luminosity the host last set for `part` (a Setup part index) of `h`; NaN for a dead handle or an unknown part. */
   partTranslucencyOf(h: number, part: number): number { return this.fadeOf(h, part, this.partT); }
   partLuminosityOf(h: number, part: number): number { return this.fadeOf(h, part, this.partL); }
+  /** The diffuse the host last set for `part` of `h` (1 = default); NaN for a dead handle or an unknown part. */
+  partDiffuseOf(h: number, part: number): number {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return NaN;
+    const rec = this.objRec[x]!, first = this.objFirst[x];
+    for (let k = 0; k < rec.parts.length; k++) if (rec.parts[k].index === part) return diffuseOfQ(this.partD[first + k]);
+    return NaN;
+  }
+
+  /** The translucency / luminosity of row `i` (a row of a live object; the viewport band writes them into its own rows' texel 3). */
+  rowTranslucency(i: number): number { return this.partT[i]; }
+  rowLuminosity(i: number): number { return this.partL[i]; }
+  /** The diffuse of row `i` as a dq (`diffuseQOf`, 0 = default; A4.7): the viewport band writes it with the other two. */
+  rowDiffuseQ(i: number): number { return this.partD[i]; }
 
   private fadeOf(h: number, part: number, arr: Float32Array): number {
     const x = this.slotOfHandle(h);
@@ -421,7 +448,8 @@ export class DynamicParts {
     return NaN;
   }
 
-  private setFade(h: number, part: number, v: number, isT: boolean): boolean {
+  /** `kind`: 0 translucency, 1 luminosity, 2 diffuse (a dq). */
+  private setFade(h: number, part: number, v: number, kind: number): boolean {
     const x = this.slotOfHandle(h);
     if (x < 0) return false;
     const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
@@ -430,10 +458,10 @@ export class DynamicParts {
       if (part !== -1 && rec.parts[k].index !== part) continue;
       found = true;
       const i = first + k;
-      if (isT) this.partT[i] = v; else this.partL[i] = v;
+      if (kind === 0) this.partT[i] = v; else if (kind === 1) this.partL[i] = v; else this.partD[i] = v;
       const w = this.w;
       w.flags[i] = (w.flags[i] & ~(PART_FADED | PART_UNDRAWN)) | fadeBitsOf(this.partT[i]);
-      if (this.rowSlot[i] >= 0) this.parts.setFadeFast(i, this.partT[i], this.partL[i]);
+      if (this.rowSlot[i] >= 0) this.parts.setFadeFast(i, this.partT[i], this.partL[i], this.partD[i]);
     }
     return found;
   }
@@ -538,7 +566,7 @@ export class DynamicParts {
       const bo = this.origin, so = slot * 3;
       bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
       this.parts.set(i, m, bo, slot);
-      this.parts.setFadeFast(i, this.partT[i], this.partL[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
+      this.parts.setFadeFast(i, this.partT[i], this.partL[i], this.partD[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
       this.rowSlot[i] = slot; w.blockOf[i] = slot;
     }
   }

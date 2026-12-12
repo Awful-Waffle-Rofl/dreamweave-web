@@ -106,7 +106,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
  */
 export function packBlocks(out: Float32Array, origins: ArrayLike<number>, count: number, cameraPos: ArrayLike<number>, extra?: ArrayLike<number>): void {
   if (count > MAX_BLOCKS) throw new Error(`packBlocks: ${count} blocks, the block texture holds ${MAX_BLOCKS}`);
-  out.fill(0, count * 4, BLOCKS_FLOATS);
+  out.fill(0, count * 4, out.length);
   for (let i = 0; i < count; i++) {
     out[i * 4] = origins[i * 3] - cameraPos[0];
     out[i * 4 + 1] = origins[i * 3 + 1] - cameraPos[1];
@@ -120,18 +120,23 @@ export class FrameUbos {
   readonly frameBuffer: WebGLBuffer;
   readonly blocksTexture: WebGLTexture;
   private readonly frameData = new Float32Array(FRAME_FLOATS);
-  private readonly blocksData = new Float32Array(BLOCKS_FLOATS);
+  private readonly blocksData: Float32Array;
   /** texSubImage2D uploads of the block texture so far (tests). */
   blockUploads = 0;
 
-  constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache) {
+  /**
+   * `blockRows` (default BLOCK_TEX_ROWS, the world's) sizes the block-offset texture: a second viewport's scene is one block, so it asks for 1 row
+   * (BLOCK_TEX_WIDTH texels, 1 KB) instead of the world's 42 rows (43 KB). A block index past the rows it holds is out of range for the shader.
+   */
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly blockRows: number = BLOCK_TEX_ROWS) {
+    this.blocksData = new Float32Array(blockRows * BLOCK_TEX_WIDTH * 4);
     this.frameBuffer = gl.createBuffer()!;
     this.blocksTexture = gl.createTexture()!;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.frameBuffer);
     gl.bufferData(gl.COPY_WRITE_BUFFER, FRAME_BYTES, gl.DYNAMIC_DRAW);
     cache.unpackDefaults();
     cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, BLOCK_TEX_WIDTH, BLOCK_TEX_ROWS);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, BLOCK_TEX_WIDTH, blockRows);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -143,12 +148,17 @@ export class FrameUbos {
   update(frame: FrameUboInput, blockOrigins: ArrayLike<number>, blockCount: number, cameraPos: ArrayLike<number>, blockExtra?: ArrayLike<number>): void {
     const gl = this.gl;
     packFrame(this.frameData, frame);
+    if (blockCount > this.blockRows * BLOCK_TEX_WIDTH) throw new Error(`FrameUbos.update: ${blockCount} blocks, the block texture holds ${this.blockRows * BLOCK_TEX_WIDTH}`);
     packBlocks(this.blocksData, blockOrigins, blockCount, cameraPos, blockExtra);
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.frameBuffer);
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.frameData);
     const rows = Math.max(1, Math.ceil(blockCount / BLOCK_TEX_WIDTH));
     this.cache.unpackDefaults();
+    // bindTexture2D returns early when its shadow says the unit already holds the texture, WITHOUT making the unit active, and texSubImage2D goes to
+    // the ACTIVE unit's texture: select the unit explicitly (as DataTextures.flush does). A FrameUbos made earlier in the same frame (a second
+    // viewport's, on its first render) is the case that reaches it: its bind is still in the shadow while a later flush moved the active unit.
     this.cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
+    this.cache.activeTexture(TEX_UNIT_BLOCKS);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BLOCK_TEX_WIDTH, rows, gl.RGBA, gl.FLOAT, this.blocksData, 0); // srcOffset form: no subarray view per frame
     this.blockUploads++;
     this.cache.note(3);

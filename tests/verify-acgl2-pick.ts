@@ -73,7 +73,7 @@ function scene(): Scene {
     objectForParts(id) { return lib.objectFor(id, false); },
     pickGeometryOf(mi) { return s.geoms.get(mi) ?? null; },
   };
-  s.so = new ServerObjects(r.w.dyn!, lib);
+  s.so = new ServerObjects(r.w.dyn!, lib, r.w.dyn!);
   return s;
 }
 

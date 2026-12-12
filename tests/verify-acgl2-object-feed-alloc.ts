@@ -25,6 +25,9 @@ class NullTarget implements Acgl2ObjectTarget {
   isFiled(): boolean { return true; }
   setScale(): boolean { return true; }
   setPhysicsState(): boolean { return true; }
+  setTranslucency(): boolean { return true; }
+  setLuminosity(): boolean { return true; }
+  setDiffuse(): boolean { return true; }
 }
 
 function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): { step(): void; read(): number; drawn(): number } {

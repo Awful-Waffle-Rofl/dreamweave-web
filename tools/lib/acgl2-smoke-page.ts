@@ -16,7 +16,7 @@
  */
 import {
   Acgl2, BatchTable, Particles, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  packVertexColor, type ExecOptions, type ModelLib, type SurfaceRecord,
+  packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
@@ -399,6 +399,28 @@ function main(): unknown {
     part(0, -1);
     check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     part(0, -1);
+    // part diffuse (A4.7): CMaterial::SetDiffuseSimple @ 00539750 writes only the material Diffuse; the material Ambient stays (1, 1, 1) (CMaterial ctor @ 00539770) and the world ambient
+    // is the render-state ambient (UpdateLightsInternal @ 0059aed0 -> SetFFAmbientColor32), so the diffuse scales the SUN term only. Expected values are hand-derived:
+    // ambient-only frame, dq 166: unchanged 0.25; sun-only frame (ambient 0, sun 0.5 on a +Z normal), dq 166: 0.5 x (1 - 166/255); both: 0.25 + 0.5 x factor; emissive added after.
+    const diffuse = (dq: number, lum: number): void => a.parts!.setFadeFast(0, 0, lum, dq);
+    const dFactor = 1 - 166 / 255;
+    diffuse(166, -1);
+    check('part diffuse: dq 166 on an ambient-only frame leaves the lit colour unchanged (the diffuse does not scale the ambient)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    frame({ ambient: [0, 0, 0], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
+    diffuse(0, -1);
+    check('part diffuse: control - the sun-only frame at dq 0 is the sun term 0.5', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: dq 166 scales the sun term by 1 - 166/255', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5 * dFactor, 1) }]);
+    diffuse(255, -1);
+    check('part diffuse: dq 255 (diffuse 0) takes the sun term away entirely', draw(opaqueRow(0)), [{ part: 0, want: [0, 0, 0] }]);
+    frame({ ambient: [0.25, 0.25, 0.25], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
+    diffuse(166, -1);
+    check('part diffuse: ambient 0.25 + sun 0.5 at dq 166 = 0.25 + 0.5 x factor', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor, 1) }]);
+    diffuse(166, 0.25);
+    check('part diffuse: the part luminosity is added AFTER the diffuse product', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor + 0.25, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: the next part (dq 0) is unaffected', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.75, 1) }]);
+    diffuse(0, -1);
     frame(); // the scenarios below expect the default frame (ambient 1)
   }
 
@@ -474,10 +496,10 @@ function main(): unknown {
   ];
   for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
   const R3 = colours[0][1].slice(0, 3);
-  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1): number[] => {
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1, diffuse = 1): number[] => {
     // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
     const set = c.set0 && lightsOn ? c.set0 : null;
-    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale));
+    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale, diffuse));
     const [X, Y] = toPix(partX[c.at], -0.1);
     const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
     const px0 = sx.map((v) => v + partX[c.at]);
@@ -499,6 +521,16 @@ function main(): unknown {
     const noLight0 = expectCell(cellParts[0], false);
     check('cell: baked colour + ambient + one dynamic light, Gouraud, times the texel (mirror of the retail hardware term)', buf, [{ part: 0, want: want0 }, { part: 1, want: want1 }, { part: 2, want: want2 }],
       `part0 ${want0} vs lit-less ${noLight0}`);
+    {
+      // A4.7: the part diffuse scales the point-light term only (the baked colour and the ambient stay), dq 166 = diffuse 1 - 166/255 (not an object part: it has baked colour)
+      const dF = 1 - 166 / 255;
+      a.parts!.setFadeFast(cellParts[0].part, 0, -1, 166);
+      const bufD = draw(rowsFor([cellParts[0]]), hostile);
+      const wantD = expectCell(cellParts[0], true, undefined, undefined, 1, dF);
+      check('cell: part diffuse dq 166 scales the dynamic light term, not the baked colour or the ambient (cellLight dif)', bufD, [{ part: 0, want: wantD }], `want ${wantD} vs undiffused ${want0}`);
+      results.push({ name: 'cell: part diffuse control - the diffused pixel differs from the undiffused one by more than the tolerance', samples: [], ok: Math.max(...wantD.map((v, i) => Math.abs(v - want0[i]))) > 6 });
+      a.parts!.setFadeFast(cellParts[0].part, 0, -1, 0);
+    }
     results.push({ name: 'cell: control - the light changes the pixel by more than the tolerance (a draw that ignored the Lights block would fail the check above)', samples: [], ok: Math.max(...want0.map((v, i) => Math.abs(v - noLight0[i]))) > TOL * 3, note: `${want0} vs ${noLight0}` });
     const bufLum = draw(rowsFor([cellParts[3]]));
     check('cell: part luminosity override 0.3 (w >= 0) replaces the surface luminosity and lifts the colour', bufLum, [{ part: 1, want: expectCell(cellParts[3]) }]);
@@ -649,6 +681,69 @@ function main(): unknown {
     ga.dispose();
   }
 
+
+  // ---- second viewport (A4.8): a lit triangle in a rect of the canvas, over a main frame the viewport must not touch outside its rect
+  {
+    const g = env(gl, errors, { dynamicParts: 64 });
+    const ga = g.a;
+    ga.finishPrograms();
+    g.err('viewport finishPrograms');
+    const img = ga.textures!.acquire('vp', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+    ga.surfaces!.set(0, { bucket: img.bucket, layer: img.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    // a triangle of 2 m in the XY plane of the part, its normal toward -Z (toward the camera, which looks along +Z)
+    const geo = { positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]), normals: new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [0] };
+    const b = ga.arena!.add(geo, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    const batches = new BatchTable();
+    batches.push(PIPE_MESH_OPAQUE, img.bucket, 0, b.firstIndex, b.count);
+    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+    const chains = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 1, dead: false }];
+    ga.world!.store = { batches, meshes, chains } as never;
+    const rec: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
+    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: () => rec, objectForParts: () => null } as unknown as ModelLib;
+    const host: ViewportHost = {
+      gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
+      arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
+      get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
+    };
+    const MAIN: number[] = [10, 20, 30];
+    const run = (scale: number, clearColor: [number, number, number, number] | null): Uint8Array => {
+      const vp = new Viewport(host, { rect: { x: 16, y: 16, width: 32, height: 32 }, cullNone: true, clearColor });
+      vp.setCamera([0, -3, 0], 0);
+      vp.setLight([0, 1, 0], 0.5); // travels along +y AC: lights the faces that face the camera
+      const h = vp.objects.create({ setupId: 0x01000001, objScale: scale });
+      vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(MAIN[0] / 255, MAIN[1] / 255, MAIN[2] / 255, 1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      ga.invalidateGlState(); // the host's contract
+      ga.cache.resetFrame();
+      vp.render({ framebuffer: null }, 0);
+      g.err('viewport render');
+      const buf = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      vp.dispose();
+      return buf;
+    };
+    const sample = (name: string, buf: Uint8Array, x: number, y: number, want: number[]): Sample => ({ name, x, y, got: px(buf, x, y), want, ok: near(px(buf, x, y), want) });
+    // texel (200, 40, 40) x (ambient 0.3 + light 0.5 x dot(n, toLight) 1) = x 0.8
+    const LIT = [160, 32, 32];
+    // 1. an object far larger than the rect: the rect is filled with the lit texel, everything outside is the main frame's
+    const big = run(30, null);
+    const s1 = [sample('rect centre', big, 32, 32, LIT), sample('rect corner (inside)', big, 17, 17, LIT), sample('rect corner (inside)', big, 46, 46, LIT),
+      sample('left of the rect', big, 15, 32, MAIN), sample('below the rect', big, 32, 15, MAIN), sample('above the rect', big, 32, 48, MAIN), sample('far corner', big, 60, 60, MAIN)];
+    results.push({ name: 'viewport: a huge object fills its rect and nothing outside it (scissor and frustum agree)', samples: s1, ok: s1.every((s) => s.ok) });
+    // 2. a small object with no clear colour: the rect keeps what was there (retail draws over the UI), the object is lit
+    const small = run(0.3, null);
+    const s2 = [sample('object', small, 32, 32, LIT), sample('rect, off the object (kept)', small, 20, 32, MAIN), sample('outside the rect', small, 8, 32, MAIN)];
+    results.push({ name: 'viewport: a small object over a kept background (no colour clear)', samples: s2, ok: s2.every((s) => s.ok) });
+    // 3. with a clear colour the rect is cleared first
+    const cleared = run(0.3, [0, 0, 0, 1]);
+    const s3 = [sample('object', cleared, 32, 32, LIT), sample('rect, off the object (cleared)', cleared, 20, 32, [0, 0, 0]), sample('outside the rect', cleared, 8, 32, MAIN)];
+    results.push({ name: 'viewport: a clear colour clears the rect only', samples: s3, ok: s3.every((s) => s.ok) });
+    ga.dispose();
+  }
 
   // ---- particles (A4.4): the real instanced draw on a real driver. One Still particle of a one-triangle mesh; the pixel proves the instance attributes (position,
   //      scale, opacity) reach the vertex stage, the divisor-1 pointers read the right instance, and a fading particle goes through the blended pipeline.

@@ -69,7 +69,7 @@ describe('acgl2 shader family structure', () => {
   it('the vertex shaders fetch the part and block offset; land uses the block offset with no part matrix', () => {
     const mesh = byName(base, 'mesh').vertex;
     expect(mesh).toContain('texelFetch(u_parts');
-    expect(mesh).toContain('blockOffset(int(meta.x + 0.5))');
+    expect(mesh).toContain('blockOffset(int(meta.x + 0.5) & 4095)'); // A4.7: the part diffuse rides above bit 12 of x
     const land = byName(base, 'land').vertex;
     expect(land).not.toContain('u_parts');
     // land is instanced like mesh/punch: a coalesced run of blocks reads block u_draw.x + gl_InstanceID
@@ -212,7 +212,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
   it('reads attribute 3 as the baked colour, the Lights block and the part meta texel, and declares no sun term', () => {
     expect(cell.vertex).toContain('layout(location = 3) in vec4 a_color;');
     expect(cell.vertex).toContain('uniform Lights {');
-    expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)));');
+    expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)), partDiffuse());');
     expect(cell.vertex).not.toContain('u_sunColor.rgb');
     expect(cell.vertex).not.toContain('u_sunDir.xyz');
     expect(cell.vertex).toContain('return u_ambient.rgb * u_ambient.w;'); // cellAmbient: cell geometry AND objects take the object-scaled render ambient (SetWorldAmbientLight)
@@ -232,7 +232,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(f).toContain('if (idx < 0 || idx >= u_lightCount.x) break;');
     expect(f).toContain('if (l.col.w > 0.5 && !obj) continue;');
     expect(f).toContain('if (d >= l.pos.w || d <= 0.0) continue;');
-    expect(f).toContain('sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d);');
+    expect(f).toContain('sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d) * dif;');
     expect(f).toContain('return clamp(sum, 0.0, 1.0);');
     expect(f).toContain(`k < ${LIGHT_SET_SIZE}`);
   });

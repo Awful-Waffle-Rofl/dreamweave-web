@@ -12,7 +12,8 @@ import {
 import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_TEXELS_PER_BLOCK, MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, maxParts, partsPerRow, surfacesPerRow } from '../packages/acgl2/src/gl/Capabilities.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { MAX_LIGHT_SETS } from '../packages/acgl2/src/gl/Lights.js';
-import { FAKE_DESKTOP, FAKE_MINIMUMS, createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { FAKE_DESKTOP, FAKE_MINIMUMS, createFakeGl, type FakeTexture } from './_harness/acgl2FakeGl.ts';
+import { TEX_UNIT_DETAIL_ENV } from '../packages/acgl2/src/gl/Units.js';
 
 /** Independent column-major 4x4 multiply (a * b), for checking the packer's maths. */
 function mul(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
@@ -158,6 +159,20 @@ describe('acgl2 FrameUbos', () => {
     const sub2 = fake.since(from).filter((c) => c.name === 'texSubImage2D');
     expect(sub2[1].args.slice(4, 6)).toEqual([BLOCK_TEX_WIDTH, 4]); // 200 slots = 4 rows
     expect(fake.count('bindBufferBase', from)).toBe(1); // the cache skips the repeat bind
+  });
+
+  it('the block rows reach the block texture when another unit is active and the cache shadow already holds the block texture (a skipped bind)', () => {
+    const fake = createFakeGl();
+    const cache = new GlStateCache(fake.gl);
+    const ubos = new FrameUbos(fake.gl, cache, 1); // the constructor binds the block texture to its unit: the shadow now holds it
+    cache.activeTexture(TEX_UNIT_DETAIL_ENV); // a later flush moves the active unit (a second viewport's first render: detail.flush runs between)
+    const tex = ubos.blocksTexture as unknown as FakeTexture;
+    const before = tex.uploads.length;
+    const others = fake.textures.filter((t) => t !== tex).map((t) => t.uploads.length);
+    ubos.update(frameInput(), [0, 0, 0], 1, [1, 2, 3]);
+    expect(tex.uploads.length - before).toBe(1); // the upload went to the block texture ...
+    expect(tex.uploads[tex.uploads.length - 1].w).toBe(BLOCK_TEX_WIDTH);
+    expect(fake.textures.filter((t) => t !== tex).map((t) => t.uploads.length)).toEqual(others); // ... and to no other texture
   });
 });
 

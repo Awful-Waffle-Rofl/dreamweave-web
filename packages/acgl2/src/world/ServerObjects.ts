@@ -42,6 +42,7 @@
  * ---- Translucency and luminosity (A4.0) ------------------------------------------------------------------------------------
  *   objects.setTranslucency(h, part | -1, t)   part translucency; 1 = not drawn, above 0 = drawn with alpha x (1 - t) from the alpha list
  *   objects.setLuminosity(h, part | -1, v)     part luminosity (emissive); a surface with luminosity of its own wins
+ *   objects.setDiffuse(h, part | -1, d)        part diffuse 0..1 (A4.7, CMaterial::SetDiffuseSimple); scales the part's sun / light terms (not the ambient), 1 = the material's own
  * `part` is a Setup part index. Held items are separate objects: set theirs by handle. world/PartFade.ts has the retail rules with addresses.
  *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
@@ -94,6 +95,12 @@ export interface ServerObjectLib {
   /** The CPU geometry a pick tests (`ModelLib` has it); absent: `pick` finds nothing. */
   pickGeometryOf?(meshIndex: number): ReturnType<PickModels['pickGeometryOf']>;
 }
+
+/**
+ * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
+ * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
+ */
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'isFiled'>;
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -153,7 +160,11 @@ export class ServerObjects {
   private readonly partWorld = new Float64Array(16);
   private readonly chain: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 };
 
-  constructor(private readonly dyn: DynamicParts, private readonly lib: ServerObjectLib) {
+  /**
+   * `pickSource`: the world's `DynamicParts` when `dyn` is the world band (A5.3: `pick` walks its drawn rows). A viewport's objects (`Viewports.ts`, a
+   * `ViewportBand`) pass none: they are never under the world's selection ray, and `pick` finds nothing for them.
+   */
+  constructor(private readonly dyn: ServerObjectBand, private readonly lib: ServerObjectLib, private readonly pickSource: DynamicParts | null = null) {
     this.objs = new Array<ServerObj | null>(dyn.cap).fill(NO_OBJ);
   }
 
@@ -279,15 +290,15 @@ export class ServerObjects {
   /**
    * The nearest object under a ray among the parts the last `cull` drew, at the degrade level they were drawn at (A5.3, `world/Pick.ts`): `{ handle, part, distance }`
    * or null. `ray` is a world-space ray (the three.js `Ray` shape, unit direction; `near` / `far` bound the distance, far may be Infinity). A held item answers
-   * with the ITEM's handle. The result object is reused by the next call (read it, do not keep it), so a pick allocates nothing. Needs a model library with
+   * with the ITEM's handle. The result object is reused by the next call (read it, do not keep it), so a pick allocates nothing. Only the world's objects (built with `pickSource`) can be picked; a viewport's find nothing. Needs a model library with
    * `pickGeometryOf`; without one nothing is found.
    */
   pick(ray: { origin: { x: number; y: number; z: number }; direction: { x: number; y: number; z: number }; near: number; far: number }): PickResult | null {
     const models = this.lib as Partial<PickModels>;
-    if (typeof models.pickGeometryOf !== 'function') return null;
+    if (this.pickSource === null || typeof models.pickGeometryOf !== 'function') return null;
     const r = this.pickRay, o = ray.origin, d = ray.direction;
     r[0] = o.x; r[1] = o.y; r[2] = o.z; r[3] = d.x; r[4] = d.y; r[5] = d.z; r[6] = ray.near; r[7] = ray.far;
-    return pickDynamic(this.dyn.world, models as PickModels, r, this.pickOut) ? this.pickOut : null;
+    return pickDynamic(this.pickSource.world, models as PickModels, r, this.pickOut) ? this.pickOut : null;
   }
 
   /** The ObjDesc the object was created with (null: none), for A3.1. */
@@ -396,6 +407,11 @@ export class ServerObjects {
   /** Part luminosity 0..1 (CPhysicsPart::SetLuminosity @ 0050e5f0), a negative value clears it. A surface with luminosity of its own wins. Addressing as `setTranslucency`. */
   setLuminosity(h: number, part: number, value: number): boolean {
     return this.lookup(h) !== null && this.dyn.setPartLuminosity(h, part, value);
+  }
+
+  /** Part diffuse 0..1 (A4.7: `CPhysicsPart::SetLighting @ 0050e400` -> `CMaterial::SetDiffuseSimple @ 00539750`), 1 = the material's own. Addressing as `setTranslucency`. */
+  setDiffuse(h: number, part: number, value: number): boolean {
+    return this.lookup(h) !== null && this.dyn.setPartDiffuse(h, part, value);
   }
 
   // ================================================================================================================== lifetime
