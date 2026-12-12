@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
-import { AnimationPlayer } from '../animation/AnimationPlayer.js';
+import { HUGE_QUANTUM, StaticDefaultAnimation } from '@ac/world-geom/staticAnimation.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 
@@ -40,8 +40,8 @@ import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../
 /** userData key: the Setup DefaultAnimation id (0x03…) this static loops. */
 export const STATIC_ANIM_KEY = 'staticDefaultAnimation';
 
-/** CPhysicsObj::animate_static_object: a step longer than HUGE_QUANTUM resets the clock without advancing. */
-export const HUGE_QUANTUM = 2;
+/** CPhysicsObj::animate_static_object: a step longer than HUGE_QUANTUM resets the clock without advancing (@ac/world-geom staticAnimation.ts). */
+export { HUGE_QUANTUM };
 
 /** Mark a per-object DAT static whose Setup DefaultAnimation loops while it is in the scene. */
 export function tagStaticDefaultAnimation(obj: THREE.Object3D, setupId: number, animId: number): void {
@@ -67,7 +67,7 @@ export interface StaticAnimationDriverDeps {
 }
 
 interface Running {
-  player: AnimationPlayer;
+  anim: StaticDefaultAnimation;
   parts: (THREE.Object3D | null)[];
   /** Animation LOD: held at its pose (matrixAutoUpdate off on `frozenNodes`). */
   frozen: boolean;
@@ -146,8 +146,7 @@ export class StaticAnimationDriver {
       }
       if (r.frozen) { frozen++; continue; }
       animated++;
-      r.player.update(dt);
-      applyPartTransforms(r.parts, r.player.getPartTransforms());
+      applyPartTransforms(r.parts, r.anim.step(dt));
     }
     animLodStats.frozenStatics = frozen;
     animLodStats.animatedStatics = animated;
@@ -181,13 +180,11 @@ export class StaticAnimationDriver {
       return;
     }
     if (anim.numFrames === 0) return;
-    const player = new AnimationPlayer();
     // CPartArray::InitDefaults: AnimData(default_anim_id, low 0, high -1, 30 fps), looping.
-    player.play(anim, 0, -1, 30, 1.0, true);
     const onHook = this.deps.onHook;
-    if (onHook) player.onHook(hook => onHook(hook, node));
+    const sda = new StaticDefaultAnimation(anim, onHook ? hook => onHook(hook, node) : undefined);
     const parts = collectPartObjects(node);
-    applyPartTransforms(parts, player.getPartTransforms());
-    this.running.set(node, { player, parts, frozen: false, frozenNodes: [] });
+    applyPartTransforms(parts, sda.pose());
+    this.running.set(node, { anim: sda, parts, frozen: false, frozenNodes: [] });
   }
 }
