@@ -1,0 +1,221 @@
+/**
+ * @ac/acgl2 Executor: exact GL call counts for synthetic draw lists, the calls/draw budget on a realistic list, and the opt-in
+ * coalesce and multidraw paths (including the fallback without WEBGL_multi_draw).
+ */
+import { describe, expect, it } from 'vitest';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import type { LinkedProgram } from '../packages/acgl2/src/gl/ProgramSet.js';
+import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+
+function prog(name: string): LinkedProgram {
+  return { name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation,
+    uMultiPart: { n: `${name}.u_multiPart` } as unknown as WebGLUniformLocation, uPass: { n: `${name}.u_pass` } as unknown as WebGLUniformLocation };
+}
+
+interface Rig {
+  fake: ReturnType<typeof createFakeGl>;
+  cache: GlStateCache;
+  exec: Executor;
+  ctx: ExecContext;
+  pipelines: ExecPipeline[];
+}
+
+function rig(opts: { multiExt?: boolean; coalesce?: boolean; multidraw?: boolean } = {}): Rig {
+  const fake = createFakeGl({ extensions: opts.multiExt ? ['WEBGL_multi_draw'] : [] });
+  const cache = new GlStateCache(fake.gl);
+  const mesh = prog('mesh');
+  const meshMulti = prog('meshMulti');
+  const punch = prog('punch');
+  const base = { depthTest: true, depthWrite: true, cullBack: true, colorWrite: true, blend: null } as const;
+  const gl = fake.gl;
+  const pipelines: ExecPipeline[] = [
+    { ...base, program: mesh, programMulti: meshMulti, pass: 0 },
+    { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } },
+    { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } },
+    { ...base, program: punch, pass: 0, colorWrite: false },
+  ];
+  const buckets = Array.from({ length: 16 }, (_, i) => ({ bucket: i }) as unknown as WebGLTexture);
+  const exec = new Executor(cache, opts.multiExt ? (gl.getExtension('WEBGL_multi_draw') as never) : null, { coalesce: opts.coalesce ?? false, multidraw: opts.multidraw ?? false });
+  const ctx: ExecContext = { vao: { vao: true } as unknown as WebGLVertexArrayObject, pipelines, bucketTexture: (b) => buckets[b] };
+  fake.log.length = 0;
+  return { fake, cache, exec, ctx, pipelines };
+}
+
+/** records: [pipeline, bucket, part, surface, first, count] rows. */
+function list(rows: number[][]): Int32Array {
+  const out = new Int32Array(rows.length * REC_INTS);
+  rows.forEach((r, i) => out.set(r, i * REC_INTS));
+  return out;
+}
+
+describe('acgl2 Executor: exact call counts', () => {
+  it('a fresh cache pays the full state setup once, then 2 calls per draw', () => {
+    const r = rig();
+    // 5 draws, one pipeline, one bucket: parts all different so every draw needs its own uniform2i.
+    const l = list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0, 0, 30], [0, 0, 3, 1, 30, 60], [0, 0, 4, 1, 30, 60], [0, 0, 5, 1, 90, 12]]);
+    const sum = r.exec.execute(l, 5, r.ctx);
+    // setup, counted by hand: bindVertexArray 1; apply(opaque): useProgram, blend off, depthTest, depthMask, cull on,
+    // cullFace, colorMask, polygonOffset off, u_pass = 9; bucket: activeTexture + bindTexture = 2. Draws: 5 x (uniform2i + drawElements).
+    expect(r.fake.log.length).toBe(1 + 9 + 2 + 5 * 2);
+    expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
+    expect(sum.drawCalls).toBe(5);
+    expect(r.fake.count('drawElements')).toBe(5);
+    expect(r.fake.count('uniform2i')).toBe(5);
+  });
+
+  it('a state change between draws costs exactly the changed setters', () => {
+    const r = rig();
+    // opaque x2, alpha x2, opaque x1, in bucket 0 then bucket 1 for the last one.
+    const l = list([[0, 0, 1, 0, 0, 3], [0, 0, 2, 0, 0, 3], [2, 0, 3, 0, 0, 3], [2, 0, 4, 0, 0, 3], [0, 1, 5, 0, 0, 3]]);
+    r.exec.execute(l, 5, r.ctx);
+    const setup = 1 + 9 + 2;
+    // opaque -> alpha (same program): blend on, blendFuncSeparate, blendEquationSeparate, depthMask(false), u_pass(2) = 5
+    // alpha -> opaque: blend off, depthMask(true), u_pass(0) = 3 ; bucket 0 -> 1: bindTexture only (unit 2 already active) = 1
+    expect(r.fake.log.length).toBe(setup + 5 * 2 + 5 + 3 + 1);
+    expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
+    expect(r.cache.stats.programSwitches).toBe(1);
+    expect(r.cache.stats.textureBinds).toBe(2);
+  });
+
+  it('a repeated (part, surface) on the same program skips the uniform', () => {
+    const r = rig();
+    r.exec.execute(list([[0, 0, 7, 3, 0, 3], [0, 0, 7, 3, 3, 3], [0, 0, 7, 3, 6, 3]]), 3, r.ctx);
+    expect(r.fake.count('uniform2i')).toBe(1);
+    expect(r.fake.count('drawElements')).toBe(3);
+  });
+
+  it('draw byte offsets and counts are index units times four', () => {
+    const r = rig();
+    r.exec.execute(list([[0, 0, 1, 0, 25, 9]]), 1, r.ctx);
+    const d = r.fake.log.find((c) => c.name === 'drawElements')!;
+    expect(d.args.slice(1)).toEqual([9, r.fake.gl.UNSIGNED_INT, 100]);
+  });
+
+  it('a bucket of -1 binds no texture', () => {
+    const r = rig();
+    r.exec.execute(list([[3, -1, 1, 0, 0, 3]]), 1, r.ctx);
+    expect(r.fake.count('bindTexture')).toBe(0);
+    expect(r.fake.count('colorMask')).toBe(1);
+  });
+
+  it('an empty list issues nothing', () => {
+    const r = rig();
+    r.exec.execute(new Int32Array(0), 0, r.ctx);
+    expect(r.fake.log.length).toBe(0);
+  });
+});
+
+describe('acgl2 Executor: calls per draw on a realistic list', () => {
+  it('1000 sorted draws over ~10 buckets and 3 pipelines stay at or under 2.5 GL calls per draw', () => {
+    const r = rig();
+    const rows: number[][] = [];
+    let part = 0;
+    const group = (pipeline: number, bucket: number, n: number): void => {
+      for (let i = 0; i < n; i++) rows.push([pipeline, bucket, part++, Math.floor(i / 10), (i % 25) * 30, 30 + (i % 7) * 3]);
+    };
+    for (let b = 0; b < 6; b++) group(0, b, 100);
+    for (let b = 6; b < 8; b++) group(1, b, 100);
+    for (let b = 8; b < 10; b++) group(2, b, 100);
+    expect(rows.length).toBe(1000);
+    const sum = r.exec.execute(list(rows), 1000, r.ctx);
+    const callsPerDraw = r.cache.stats.glCalls / 1000;
+    // Hand count: 12 setup + 2000 draw calls + 9 bucket changes (bindTexture only) + 4 (opaque->clip) + 3 (clip->alpha) = 2028.
+    expect(r.cache.stats.glCalls).toBe(2028);
+    expect(r.fake.log.length).toBe(2028);
+    expect(callsPerDraw).toBeLessThanOrEqual(2.5);
+    expect(sum.drawCalls).toBe(1000);
+    // Published for the PR report.
+    console.log(`acgl2 realistic list: ${r.cache.stats.glCalls} GL calls / 1000 draws = ${callsPerDraw.toFixed(3)} per draw`);
+  });
+});
+
+describe('acgl2 Executor: coalesce (opt-in)', () => {
+  const run = (parts: number[], coalesce: boolean) => {
+    const r = rig({ coalesce });
+    const l = list(parts.map((p) => [0, 0, p, 2, 12, 30]));
+    const sum = r.exec.execute(l, parts.length, r.ctx);
+    return { r, sum };
+  };
+
+  it('off by default: eight consecutive parts are eight draws', () => {
+    const { r, sum } = run([5, 6, 7, 8, 9, 10, 11, 12], false);
+    expect(r.fake.count('drawElements')).toBe(8);
+    expect(r.fake.count('drawElementsInstanced')).toBe(0);
+    expect(sum.coalescedRuns).toBe(0);
+  });
+
+  it('on: consecutive parts of one mesh batch and state become ONE instanced draw (uniform = base part)', () => {
+    const { r, sum } = run([5, 6, 7, 8, 9, 10, 11, 12], true);
+    expect(r.fake.count('drawElements')).toBe(0);
+    const inst = r.fake.log.filter((c) => c.name === 'drawElementsInstanced');
+    expect(inst.length).toBe(1);
+    expect(inst[0].args[4]).toBe(8);
+    expect(r.fake.log.find((c) => c.name === 'uniform2i')!.args.slice(1)).toEqual([5, 2]);
+    expect(sum.coalescedRuns).toBe(1);
+    expect(r.cache.stats.draws).toBe(1);
+  });
+
+  it('on: a gap in the part numbers, a different count or surface breaks the run', () => {
+    const { r } = run([5, 6, 8, 9], true);
+    expect(r.fake.count('drawElementsInstanced')).toBe(2);
+    const r2 = rig({ coalesce: true });
+    r2.exec.execute(list([[0, 0, 5, 2, 12, 30], [0, 0, 6, 2, 12, 33], [0, 0, 7, 3, 12, 33]]), 3, r2.ctx);
+    expect(r2.fake.count('drawElementsInstanced')).toBe(0);
+    expect(r2.fake.count('drawElements')).toBe(3);
+  });
+
+  it('on: triangles are counted per instance', () => {
+    const { r } = run([5, 6, 7], true);
+    expect(r.cache.stats.triangles).toBe(3 * 10);
+  });
+});
+
+describe('acgl2 Executor: multidraw (opt-in)', () => {
+  const rows = [[0, 0, 4, 1, 0, 30], [0, 0, 9, 1, 30, 60], [0, 0, 2, 1, 90, 12], [0, 0, 7, 2, 90, 12]];
+
+  it('with the extension: runs sharing pipeline/bucket/surface become one multi-draw each, with a part table', () => {
+    const r = rig({ multiExt: true, multidraw: true });
+    const sum = r.exec.execute(list(rows), 4, r.ctx);
+    const calls = r.fake.log.filter((c) => c.name === 'multiDrawElementsWEBGL');
+    expect(calls.length).toBe(2);
+    expect(calls[0].args[6]).toBe(3);
+    expect(calls[1].args[6]).toBe(1);
+    expect(Array.from(calls[0].args[1] as Int32Array).slice(0, 3)).toEqual([30, 60, 12]);
+    expect(Array.from(calls[0].args[4] as Int32Array).slice(0, 3)).toEqual([0, 120, 360]);
+    const tables = r.fake.log.filter((c) => c.name === 'uniform1iv');
+    expect(Array.from(tables[0].args[1] as Int32Array).slice(0, 3)).toEqual([4, 9, 2]);
+    expect(r.fake.count('drawElements')).toBe(0);
+    expect(sum.multiRuns).toBe(2);
+    expect(sum.multiFallback).toBe(false);
+    // the multi program variant is the one in use
+    const used = r.fake.log.filter((c) => c.name === 'useProgram').map((c) => (c.args[0] as { name: string }).name);
+    expect(used).toEqual(['meshMulti']);
+    expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
+  });
+
+  it('without WEBGL_multi_draw: falls back to the plain loop and says so', () => {
+    const r = rig({ multiExt: false, multidraw: true });
+    const sum = r.exec.execute(list(rows), 4, r.ctx);
+    expect(r.fake.count('multiDrawElementsWEBGL')).toBe(0);
+    expect(r.fake.count('drawElements')).toBe(4);
+    expect(sum.multiFallback).toBe(true);
+    const used = r.fake.log.filter((c) => c.name === 'useProgram').map((c) => (c.args[0] as { name: string }).name);
+    expect(used).toEqual(['mesh']);
+  });
+
+  it('a pipeline with no multi variant draws plainly even when multidraw is on', () => {
+    const r = rig({ multiExt: true, multidraw: true });
+    r.exec.execute(list([[3, -1, 1, 0, 0, 3], [3, -1, 2, 0, 3, 3]]), 2, r.ctx);
+    expect(r.fake.count('multiDrawElementsWEBGL')).toBe(0);
+    expect(r.fake.count('drawElements')).toBe(2);
+  });
+
+  it('a run longer than the part table splits', () => {
+    const r = rig({ multiExt: true, multidraw: true });
+    const many = Array.from({ length: 70 }, (_, i) => [0, 0, i, 1, i * 3, 3]);
+    r.exec.execute(list(many), 70, r.ctx);
+    const calls = r.fake.log.filter((c) => c.name === 'multiDrawElementsWEBGL');
+    expect(calls.map((c) => c.args[6])).toEqual([64, 6]);
+  });
+});

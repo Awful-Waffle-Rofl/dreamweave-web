@@ -1,0 +1,26 @@
+/**
+ * glsl-compile-check provider `acgl2`: the raw GLSL ES 3.00 programs packages/acgl2 compiles itself (no three.js in the path).
+ * Variants: the full family with the gl_DrawID programs (WEBGL_multi_draw; the page enables the extension before compiling),
+ * and a narrow-device build (16 parts per row, 32 surfaces per row) proving the limits-derived constants still compile.
+ */
+import { programSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
+
+const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
+  { id: 'full', params: { partsPerRow: 256, surfacesPerRow: 512, multiDraw: true } },
+  { id: 'narrow', params: { partsPerRow: 16, surfacesPerRow: 32, multiDraw: false } },
+];
+
+export function acgl2Programs(): GlslProgram[] {
+  const out: GlslProgram[] = [];
+  for (const v of VARIANTS) {
+    for (const s of programSources(v.params)) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+  }
+  return out;
+}
+
+export const ACGL2_PROVIDER: GlslProgramProvider = {
+  id: 'acgl2',
+  description: 'acgl2 raw GL core: land, mesh, punch (+ gl_DrawID variants), full and narrow-device builds',
+  programs: acgl2Programs,
+};

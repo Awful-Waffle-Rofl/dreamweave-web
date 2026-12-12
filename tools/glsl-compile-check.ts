@@ -26,15 +26,16 @@ import {
 } from './lib/glsl-check.ts';
 import { WATER_PROVIDER } from './lib/glsl-check-water.ts';
 import { OBJBATCH_PROVIDER } from './lib/glsl-check-objbatch.ts';
+import { ACGL2_PROVIDER } from './lib/glsl-check-acgl2.ts';
 
 /** Every program provider. A new Enhanced patch adds its own here. */
-export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, OBJBATCH_PROVIDER];
+export const PROVIDERS: readonly GlslProgramProvider[] = [WATER_PROVIDER, OBJBATCH_PROVIDER, ACGL2_PROVIDER];
 
-function isWsl(): boolean {
+export function isWsl(): boolean {
   try { return /microsoft/i.test(readFileSync('/proc/version', 'utf8')); } catch { return false; }
 }
 
-function playwrightExecutable(): string | null {
+export function playwrightExecutable(): string | null {
   try {
     const require = createRequire(import.meta.url);
     const { chromium } = require('playwright') as { chromium: { executablePath(): string } };
@@ -159,7 +160,7 @@ async function runWindows(executable: string, html: string, timeoutMs: number): 
   }
 }
 
-function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
+export function runPage(choice: Exclude<BrowserChoice, { kind: 'none' }>, html: string, timeoutMs: number): Promise<GlslPageResult> {
   return choice.kind === 'playwright' ? runPlaywright(html, timeoutMs) : runWindows(choice.executable, html, timeoutMs);
 }
 

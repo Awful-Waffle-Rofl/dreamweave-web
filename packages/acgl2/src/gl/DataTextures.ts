@@ -1,0 +1,210 @@
+/**
+ * Data textures the programs `texelFetch` from: the part-matrix texture and the surface-record texture.
+ *
+ * Both are RGBA32F, NEAREST, one item per fixed group of texels laid out left to right; a row holds `itemsPerRow` items
+ * (width = itemsPerRow * texelsPerItem, at most min(MAX_TEXTURE_SIZE, 1024)). The CPU keeps the full shadow array, marks
+ * dirty ROWS, and `flush()` issues ONE `texSubImage2D` per contiguous run of dirty rows. The texture grows by whole rows
+ * (doubling, up to MAX_TEXTURE_SIZE rows) by reallocating and re-uploading the shadow.
+ *
+ * ---- Part-matrix texture: PART_TEXELS = 4 texels per part (item index = part index) -------------------------------------
+ *   texel 0: ( m00, m01, m02, tx )   row 0 of the 3x4 affine (x' = row0 . (x,y,z,1))
+ *   texel 1: ( m10, m11, m12, ty )
+ *   texel 2: ( m20, m21, m22, tz )
+ *   texel 3: ( blockIndex, 0, 0, 0 ) index into the Blocks UBO offset[]; the other three channels are reserved (0).
+ * Rotation/scale are in the world frame; (tx,ty,tz) is the part origin relative to ITS BLOCK's origin, computed in f64 by
+ * `packPart` and stored f32. The vertex shader adds Blocks.offset[blockIndex] (= block origin - camera, f64 then f32), so
+ * vertex positions stay camera-relative and f32-precise at any distance from the world origin. (The spec's 3 texels per part
+ * leave no free channel for the block index, hence the 4th texel; the cost is one extra texel fetch.)
+ * Inputs are column-major 4x4 matrices (PlacedObject.m); a bottom row other than (0,0,0,1) is ignored (affine only).
+ *
+ * ---- Surface-record texture: SURFACE_TEXELS = 2 texels per surface slot (item index = surface slot) ------------------------
+ *   texel 0: ( bucket, layer, alphaRef, luminosity )
+ *     bucket       index of the TextureArrays bucket (informational for the shader: the draw list binds the bucket)
+ *     layer        array layer within that bucket (float, used as the texture3D-style z coordinate)
+ *     alphaRef     alpha-test reference in 0..1 (retail: 100/255 palettised, 200/255 otherwise); used when the pass tests alpha
+ *     luminosity   emissive term, 0..1 (D3DMATERIAL9.Emissive: summed into the vertex light before the clamp)
+ *   texel 1: ( translucency, uvScrollU, uvScrollV, flags )
+ *     translucency 0..1; 0 = opaque. Output alpha = (1 - translucency) * texel alpha in the alpha pass.
+ *     uvScrollU/V  uv units per second, added as time * scroll (uv-anim); 0 = static
+ *     flags        bitfield stored as a float: bit 0 = additive (fog off in the shader), others reserved
+ */
+import type { GlStateCache } from './GlStateCache.js';
+import type { Limits } from './Capabilities.js';
+import { PART_TEXELS, SURFACE_TEXELS, partsPerRow, surfacesPerRow } from './Capabilities.js';
+import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './Units.js';
+
+/** Floats per part in the shadow array. */
+export const PART_FLOATS = PART_TEXELS * 4;
+export const SURFACE_FLOATS = SURFACE_TEXELS * 4;
+
+export const SURFACE_FLAG_ADDITIVE = 1;
+
+/**
+ * Writes one part (16 floats) into `out` at float offset `o`. `m` is a column-major 4x4 world matrix; `blockOrigin` is the
+ * part's block origin in world space (same space as m's translation), subtracted in f64 before the f32 store.
+ */
+export function packPart(out: Float32Array, o: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
+  out[o] = m[0]; out[o + 1] = m[4]; out[o + 2] = m[8]; out[o + 3] = m[12] - blockOrigin[0];
+  out[o + 4] = m[1]; out[o + 5] = m[5]; out[o + 6] = m[9]; out[o + 7] = m[13] - blockOrigin[1];
+  out[o + 8] = m[2]; out[o + 9] = m[6]; out[o + 10] = m[10]; out[o + 11] = m[14] - blockOrigin[2];
+  out[o + 12] = blockIndex; out[o + 13] = 0; out[o + 14] = 0; out[o + 15] = 0;
+}
+
+export interface SurfaceRecord {
+  bucket: number;
+  layer: number;
+  alphaRef: number;
+  luminosity: number;
+  translucency: number;
+  uvScrollU: number;
+  uvScrollV: number;
+  flags: number;
+}
+
+export function packSurface(out: Float32Array, o: number, s: SurfaceRecord): void {
+  out[o] = s.bucket; out[o + 1] = s.layer; out[o + 2] = s.alphaRef; out[o + 3] = s.luminosity;
+  out[o + 4] = s.translucency; out[o + 5] = s.uvScrollU; out[o + 6] = s.uvScrollV; out[o + 7] = s.flags;
+}
+
+export function unpackSurface(a: ArrayLike<number>, o: number): SurfaceRecord {
+  return { bucket: a[o], layer: a[o + 1], alphaRef: a[o + 2], luminosity: a[o + 3], translucency: a[o + 4], uvScrollU: a[o + 5], uvScrollV: a[o + 6], flags: a[o + 7] };
+}
+
+const INITIAL_ROWS = 16;
+
+/** A growable RGBA32F texture of fixed-size items with row-coalesced dirty uploads. */
+export class RowTexture {
+  readonly width: number;
+  private rows: number;
+  private readonly floatsPerRow: number;
+  private data: Float32Array;
+  private dirty: Uint8Array;
+  private tex: WebGLTexture | null = null;
+  private glRows = 0;
+  /** Highest item index written + 1. */
+  private used = 0;
+  private fullUpload = true;
+  /** texSubImage2D calls issued by flush() since construction (a test hook). */
+  uploadCalls = 0;
+
+  constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly cache: GlStateCache,
+    private readonly unit: number,
+    readonly texelsPerItem: number,
+    readonly itemsPerRow: number,
+    private readonly maxRows: number,
+  ) {
+    this.width = itemsPerRow * texelsPerItem;
+    this.floatsPerRow = this.width * 4;
+    this.rows = INITIAL_ROWS;
+    this.data = new Float32Array(this.rows * this.floatsPerRow);
+    this.dirty = new Uint8Array(this.rows);
+  }
+
+  get texture(): WebGLTexture | null { return this.tex; }
+  get rowCount(): number { return this.rows; }
+  get itemCapacity(): number { return this.rows * this.itemsPerRow; }
+  get maxItems(): number { return this.maxRows * this.itemsPerRow; }
+  get itemFloats(): number { return this.texelsPerItem * 4; }
+  /** Read access to the shadow (tests, packers). */
+  get shadow(): Float32Array { return this.data; }
+
+  private ensure(items: number): void {
+    if (items > this.maxItems) throw new Error(`RowTexture: item ${items - 1} exceeds the device limit of ${this.maxItems} items`);
+    const needRows = Math.ceil(items / this.itemsPerRow);
+    if (needRows <= this.rows) return;
+    let rows = this.rows;
+    while (rows < needRows) rows *= 2;
+    rows = Math.min(rows, this.maxRows);
+    const data = new Float32Array(rows * this.floatsPerRow);
+    data.set(this.data);
+    const dirty = new Uint8Array(rows);
+    dirty.set(this.dirty);
+    this.data = data; this.dirty = dirty; this.rows = rows;
+    this.fullUpload = true;
+  }
+
+  /** The float view of item `index` (grows the texture as needed) and marks its row dirty: write through the returned view. */
+  item(index: number): Float32Array {
+    this.ensure(index + 1);
+    this.dirty[Math.floor(index / this.itemsPerRow)] = 1;
+    if (index >= this.used) this.used = index + 1;
+    const f = this.itemFloats;
+    return this.data.subarray(index * f, index * f + f);
+  }
+
+  /** Upload what changed: one texSubImage2D per run of dirty rows (or a whole re-upload after the texture grew). */
+  flush(): void {
+    const gl = this.gl;
+    const usedRows = Math.max(1, Math.ceil(this.used / this.itemsPerRow));
+    if (!this.tex || this.fullUpload || this.glRows !== this.rows) {
+      const old = this.tex;
+      const tex = gl.createTexture();
+      this.cache.bindTexture2D(this.unit, tex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, this.width, this.rows);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.width, usedRows, gl.RGBA, gl.FLOAT, this.data.subarray(0, usedRows * this.floatsPerRow));
+      this.cache.note(7);
+      this.uploadCalls++;
+      this.tex = tex; this.glRows = this.rows; this.fullUpload = false;
+      this.dirty.fill(0);
+      if (old) { gl.deleteTexture(old); this.cache.note(); }
+      return;
+    }
+    let r = 0;
+    let bound = false;
+    while (r < usedRows) {
+      if (!this.dirty[r]) { r++; continue; }
+      let e = r;
+      while (e < usedRows && this.dirty[e]) e++;
+      if (!bound) { this.cache.bindTexture2D(this.unit, this.tex); bound = true; }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, this.width, e - r, gl.RGBA, gl.FLOAT, this.data.subarray(r * this.floatsPerRow, e * this.floatsPerRow));
+      this.cache.note();
+      this.uploadCalls++;
+      this.dirty.fill(0, r, e);
+      r = e;
+    }
+  }
+
+  dispose(): void {
+    if (this.tex) this.gl.deleteTexture(this.tex);
+    this.tex = null;
+  }
+}
+
+/** The part-matrix texture (texture unit TEX_UNIT_PARTS). */
+export class PartMatrices {
+  readonly tex: RowTexture;
+
+  constructor(gl: WebGL2RenderingContext, cache: GlStateCache, limits: Limits) {
+    this.tex = new RowTexture(gl, cache, TEX_UNIT_PARTS, PART_TEXELS, partsPerRow(limits), limits.maxTextureSize);
+  }
+
+  /** Write part `index` (see packPart). */
+  set(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
+    packPart(this.tex.item(index), 0, m, blockOrigin, blockIndex);
+  }
+
+  flush(): void { this.tex.flush(); }
+  dispose(): void { this.tex.dispose(); }
+}
+
+/** The surface-record texture (texture unit TEX_UNIT_SURFACES). */
+export class SurfaceRecords {
+  readonly tex: RowTexture;
+
+  constructor(gl: WebGL2RenderingContext, cache: GlStateCache, limits: Limits) {
+    this.tex = new RowTexture(gl, cache, TEX_UNIT_SURFACES, SURFACE_TEXELS, surfacesPerRow(limits), limits.maxTextureSize);
+  }
+
+  set(slot: number, s: SurfaceRecord): void {
+    packSurface(this.tex.item(slot), 0, s);
+  }
+
+  flush(): void { this.tex.flush(); }
+  dispose(): void { this.tex.dispose(); }
+}
