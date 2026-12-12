@@ -25,7 +25,7 @@ import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import {
   ServerObjectManager,
-  PHYSICS_HIDE_MASK,
+  PHYSICS_NODRAW_MASK,
   type ServerObject,
 } from '../packages/renderer/src/world/ServerObjectManager.js';
 
@@ -63,11 +63,10 @@ function makeCreateData(guid: number, physicsState: number): CreateObjectData {
   };
 }
 
-describe('PHYSICS_HIDE_MASK', () => {
-  it('covers exactly Hidden (0x4000) and NoDraw (0x20) per ACE PhysicsState.cs', () => {
-    expect(PHYSICS_HIDE_MASK).toBe(0x4000 | 0x20);
-    expect(PHYSICS_HIDE_MASK & PhysicsState.Hidden).toBeTruthy();
-    expect(PHYSICS_HIDE_MASK & PhysicsState.NoDraw).toBeTruthy();
+describe('PHYSICS_NODRAW_MASK', () => {
+  it('is exactly NoDraw (0x20): a Hidden-only object is drawn (CPhysicsObj::set_hidden @ 00514c60 no-draws only its children)', () => {
+    expect(PHYSICS_NODRAW_MASK).toBe(0x20);
+    expect(PHYSICS_NODRAW_MASK & PhysicsState.Hidden).toBeFalsy();
   });
 });
 
@@ -98,7 +97,7 @@ describe('BUG.physicsstate-nodraw-ignored — setPhysicsState', () => {
     expect(obj.mesh?.visible).toBe(true);
   });
 
-  it('Hidden alone still hides (pre-existing behavior preserved)', () => {
+  it('Hidden alone does NOT hide the root: retail draws it frozen', () => {
     const som = makeSOM();
     const obj = baseObj(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -107,7 +106,7 @@ describe('BUG.physicsstate-nodraw-ignored — setPhysicsState', () => {
 
     som.setPhysicsState(obj.guid, PhysicsState.Hidden, 1);
 
-    expect(obj.mesh?.visible).toBe(false);
+    expect(obj.mesh?.visible).toBe(true);
   });
 });
 
@@ -179,14 +178,14 @@ describe('BUG.physicsstate-nodraw-ignored — creation-time visibility (no one-f
     expect(obj?.mesh?.visible).toBe(false);
   });
 
-  it('an object arriving with Hidden already set builds its mesh invisible', () => {
+  it('an object arriving with Hidden already set builds its mesh visible (drawn, frozen)', () => {
     const som = makeSOM();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => fakeMesh();
 
     const obj = som.createObject(makeCreateData(0x80000002, PhysicsState.Hidden));
 
-    expect(obj?.mesh?.visible).toBe(false);
+    expect(obj?.mesh?.visible).toBe(true);
   });
 
   it('a normal object builds its mesh visible', () => {

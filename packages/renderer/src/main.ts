@@ -22620,8 +22620,9 @@ async function main() {
           heritage = playerState.heritage;
         } else {
           const o = serverObjectManager?.getObject(guid);
-          // Hidden, NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its
-          // own, so this is the gate (as the nametags' nametagPos and the quest markers do).
+          // NoDraw or cell-culled creatures draw no row and no number: the overlay has no visibility input of its own, so
+          // this is the gate (as the nametags' nametagPos and the quest markers do). A Hidden-only creature is drawn
+          // (retail: CPhysicsObj::set_hidden @ 00514c60), so it gets its row and numbers.
           if (!o?.mesh?.visible) return false;
           o.mesh.getWorldPosition(combatTmp);
           physicsHeight = o.collisionHeight;
