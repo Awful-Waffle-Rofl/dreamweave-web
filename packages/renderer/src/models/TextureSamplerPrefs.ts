@@ -248,7 +248,6 @@ export function landscapeRepeatsPerCell(mergedSize: number, sourceSize: number):
   return mergedSize / landscapeTerrainImageSize(mergedSize, sourceSize);
 }
 
-
 export interface SamplerFilters {
   minFilter: THREE.MinificationTextureFilter;
   magFilter: THREE.MagnificationTextureFilter;
@@ -386,12 +385,6 @@ export function markSamplerBias(material: THREE.Material): void {
  * Very High first asks for it. Returns null when the level does not exist.
  */
 export type HiResSource = () => RgbaImage | null;
-
-/**
- * RENDER.alpha-ref-follows-bound-texture: the paletted-image mark lives with the decoder that sets it
- * (@ac/world-geom TextureDecoder: markPalettedImage / isPalettedImage, re-exported at the top of this file). `applyTo`
- * tags the texture with the image it binds (`userData.acPaletted`), so the tag follows a Very High level swap.
- */
 
 export interface RegisterOptions {
   /** The level-0 source for an environment texture (ignored for landscape textures). */

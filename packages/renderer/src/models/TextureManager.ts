@@ -304,6 +304,8 @@ export class TextureManager {
    * Get RGBA pixel data from any icon/texture ID, auto-detecting whether
    * it's a SurfaceTexture, direct Texture, or other type. (Dispatches through
    * this.getRGBA / this.getDirectRGBA, which callers and tests may override.)
+   * TextureDecoder has its own copy of this dispatch (for renderers with no TextureManager); this one
+   * stays because verify-phase38 overrides getRGBA / getDirectRGBA on a TextureManager instance.
    */
   getIconRGBA(iconId: number, paletteId?: number): { width: number; height: number; data: Uint8Array } | null {
     const fileType = (iconId >> 24) & 0xFF;
@@ -347,7 +349,8 @@ export class TextureManager {
   }
 
   /**
-   * Async version of getIconRGBA that handles JPEG textures.
+   * Async version of getIconRGBA that handles JPEG textures. (TextureDecoder has a twin; this one
+   * stays so the getDirectRGBAAsync / getIconRGBA overrides on a TextureManager instance are honoured.)
    */
   async getIconRGBAAsync(iconId: number, paletteId?: number): Promise<{ width: number; height: number; data: Uint8Array } | null> {
     const fileType = (iconId >> 24) & 0xFF;
