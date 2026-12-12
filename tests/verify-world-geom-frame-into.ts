@@ -13,6 +13,8 @@ const bits = (m: ArrayLike<number>): string => Array.from(m as ArrayLike<number>
 
 /** Bytes the heap GREW by across `frames` calls of `step`, summed over 2000-call windows (a window with a scavenge reads as a drop and is skipped: a lower bound). */
 function heapGrowthBytes(step: () => void, frames: number): number {
+  // Warm up first: before V8 optimises a function, its float intermediates are boxed (a HeapNumber each), which reads as an allocation.
+  for (let i = 0; i < 300000; i++) step();
   let growth = 0;
   let last = v8.getHeapStatistics().used_heap_size;
   for (let i = 1; i <= frames; i++) {
