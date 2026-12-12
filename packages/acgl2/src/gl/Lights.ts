@@ -28,7 +28,15 @@
  *   a set longer than 8 keeps its first 8 (`truncatedSets` counts it), and a set entry that is not a live light index is skipped. The table is
  *   first come, first served: a host that wants "nearest lights win" sorts before adding.
  *
- * Per frame: `LightTable.reset(camera)`, `addLight` / `addSet`, then `LightUbo.update(table)`. Nothing here allocates once built.
+ * ---- Light TYPES -------------------------------------------------------------------------------------------------------------------
+ *   Retail's `config_hardware_light` @ 0059ad30 programs three kinds from a DAT LightInfo: type 0 point, type 1 directional, type 2 spot (cone angle).
+ *   Only POINT lights are implemented. `addLight` takes the DAT type (default point): a directional or spot light is NOT added and is NOT treated as a
+ *   point light; it returns -1 and is counted in `unsupportedLights`, so a content set that carries one shows up in `stats` instead of lighting wrongly.
+ *   Directional and spot support is later work (it needs a direction and a cone in the block, which the 32-byte light record has no room for).
+ *
+ * Per frame: `Acgl2.beginLights()` (resets the table with the camera `beginFrame` was given), `addLight` / `addSet`, then `Acgl2.updateLights()`.
+ * The low-level pair `LightTable.reset(camera)` + `LightUbo.update(table)` is what those wrap; if you call it yourself the camera MUST be the
+ * `beginFrame` camera, or every light shifts by the difference. Nothing here allocates once built.
  */
 import type { GlStateCache } from './GlStateCache.js';
 import { UBO_BINDING_LIGHTS } from './Units.js';
@@ -46,9 +54,16 @@ export const LIGHT_SETS_OFFSET = LIGHTS_OFFSET + MAX_LIGHTS * LIGHT_BYTES;
 export const LIGHT_SET_BYTES = LIGHT_SET_SIZE * 4;
 export const LIGHTS_BYTES = LIGHT_SETS_OFFSET + MAX_LIGHT_SETS * LIGHT_SET_BYTES;
 
+/** DAT LightInfo types (config_hardware_light @ 0059ad30). Only LIGHT_TYPE_POINT is implemented. */
+export const LIGHT_TYPE_POINT = 0;
+export const LIGHT_TYPE_DIRECTIONAL = 1;
+export const LIGHT_TYPE_SPOT = 2;
+
 export interface LightTableStats {
   lights: number;
   sets: number;
+  /** Lights refused because the type is not point (directional / spot / unknown): not added, not approximated. */
+  unsupportedLights: number;
   droppedLights: number;
   droppedSets: number;
   truncatedSets: number;
@@ -61,9 +76,12 @@ export class LightTable {
   private readonly i32 = new Int32Array(this.bytes.buffer);
   private count = 0;
   private setCount = 0;
+  /** The camera the positions are stored relative to (f64), as given to the last `reset`. */
+  readonly camera = new Float64Array(3);
   private cx = 0;
   private cy = 0;
   private cz = 0;
+  unsupportedLights = 0;
   droppedLights = 0;
   droppedSets = 0;
   truncatedSets = 0;
@@ -75,14 +93,17 @@ export class LightTable {
   reset(camera: ArrayLike<number>): void {
     this.count = 0; this.setCount = 0;
     this.cx = camera[0]; this.cy = camera[1]; this.cz = camera[2];
-    this.droppedLights = 0; this.droppedSets = 0; this.truncatedSets = 0;
+    this.camera[0] = this.cx; this.camera[1] = this.cy; this.camera[2] = this.cz;
+    this.unsupportedLights = 0; this.droppedLights = 0; this.droppedSets = 0; this.truncatedSets = 0;
   }
 
   /**
    * Add one light. `x, y, z` are the WORLD position (f64); `r, g, b` the colour (0..1, retail's raw gamma-space value), `intensity` the DAT
-   * intensity, `falloff` the DAT falloff (range = falloff * 1.5). Returns the light index, or -1 when the table is full (counted).
+   * intensity, `falloff` the DAT falloff (range = falloff * 1.5), `type` the DAT LightInfo type (only point lights are implemented: any other
+   * type returns -1 and is counted in `unsupportedLights`). Returns the light index, or -1 when the light was refused or the table is full (counted).
    */
-  addLight(x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number, isStatic: boolean): number {
+  addLight(x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number, isStatic: boolean, type = LIGHT_TYPE_POINT): number {
+    if (type !== LIGHT_TYPE_POINT) { this.unsupportedLights++; return -1; }
     if (this.count >= MAX_LIGHTS) { this.droppedLights++; return -1; }
     const i = this.count++;
     const o = (LIGHTS_OFFSET + i * LIGHT_BYTES) >> 2;
@@ -118,7 +139,7 @@ export class LightTable {
   }
 
   get stats(): LightTableStats {
-    return { lights: this.count, sets: this.setCount, droppedLights: this.droppedLights, droppedSets: this.droppedSets, truncatedSets: this.truncatedSets };
+    return { lights: this.count, sets: this.setCount, unsupportedLights: this.unsupportedLights, droppedLights: this.droppedLights, droppedSets: this.droppedSets, truncatedSets: this.truncatedSets };
   }
 }
 

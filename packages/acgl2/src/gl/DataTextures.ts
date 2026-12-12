@@ -50,6 +50,26 @@ export const SURFACE_FLAG_ADDITIVE = 1;
  * Writes one part (16 floats) into `out` at float offset `o`. `m` is a column-major 4x4 world matrix; `blockOrigin` is the
  * part's block origin in world space (same space as m's translation), subtracted in f64 before the f32 store.
  */
+/** The three per-part values of texel 3 beyond the block index (see the layout above). */
+export interface PartMeta {
+  /** Index of the part's light set in the Lights block, -1 = none. */
+  lightSet?: number;
+  /** Part translucency 0..1. */
+  translucency?: number;
+  /** Luminosity override 0..1, or -1 = none. */
+  luminosity?: number;
+}
+
+export const PART_META_DEFAULT = { lightSet: -1, translucency: 0, luminosity: -1 } as const;
+
+/** Throws on a value texel 3 must not hold: a non-integer or out-of-range light set, a translucency outside 0..1, a luminosity that is neither -1 nor in 0..1 (NaN and Infinity included). */
+export function validatePartMeta(meta: PartMeta): void {
+  const { lightSet, translucency, luminosity } = meta;
+  if (lightSet !== undefined && (!Number.isInteger(lightSet) || lightSet < -1 || lightSet >= MAX_LIGHT_SETS)) throw new Error(`PartMatrices: light set ${lightSet} outside -1..${MAX_LIGHT_SETS - 1}`);
+  if (translucency !== undefined && !(translucency >= 0 && translucency <= 1)) throw new Error(`PartMatrices: translucency ${translucency} outside 0..1`);
+  if (luminosity !== undefined && luminosity !== -1 && !(luminosity >= 0 && luminosity <= 1)) throw new Error(`PartMatrices: luminosity ${luminosity} is neither -1 (none) nor within 0..1`);
+}
+
 export function packPart(
   out: Float32Array, o: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number,
   lightSet = -1, translucency = 0, luminosity = -1,
@@ -200,11 +220,47 @@ export class PartMatrices {
     this.tex = new RowTexture(gl, cache, TEX_UNIT_PARTS, PART_TEXELS, partsPerRow(limits), limits.maxTextureSize);
   }
 
-  /** Write part `index` (see packPart). */
-  set(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number, lightSet = -1, translucency = 0, luminosity = -1): void {
+  /** Rows whose texel 3 y/z/w have been written since the row was last released (1 = holds a live part's meta). */
+  private metaLive = new Uint8Array(1024);
+
+  /**
+   * Place part `index`: its matrix and block (see packPart). This is the PLACEMENT write, safe to call again to move a part: it never touches the
+   * part's light set, translucency or luminosity once they exist. The first `set` of a row (or the first after `release`) initialises them to
+   * the defaults (-1, 0, -1); change them with `setLighting`. A part index that is freed and reused must be `release`d first (World does), or the new
+   * part would inherit the old one's meta.
+   */
+  set(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
     if (!Number.isInteger(blockIndex) || blockIndex < 0 || blockIndex >= MAX_BLOCKS) throw new Error(`PartMatrices.set: block index ${blockIndex} outside 0..${MAX_BLOCKS - 1}`);
-    if (!Number.isInteger(lightSet) || lightSet < -1 || lightSet >= MAX_LIGHT_SETS) throw new Error(`PartMatrices.set: light set ${lightSet} outside -1..${MAX_LIGHT_SETS - 1}`);
-    packPart(this.tex.item(index), 0, m, blockOrigin, blockIndex, lightSet, translucency, luminosity);
+    const row = this.tex.item(index);
+    if (index >= this.metaLive.length) {
+      let n = this.metaLive.length;
+      while (n <= index) n *= 2;
+      const grown = new Uint8Array(n);
+      grown.set(this.metaLive);
+      this.metaLive = grown;
+    }
+    if (this.metaLive[index] === 0) {
+      packPart(row, 0, m, blockOrigin, blockIndex);
+      this.metaLive[index] = 1;
+    } else {
+      const y = row[13], z = row[14], w = row[15];
+      packPart(row, 0, m, blockOrigin, blockIndex, y, z, w);
+    }
+  }
+
+  /** Change the named fields of part `index`'s texel 3 (the others keep their value). The row must have been placed with `set`. Validated: see validatePartMeta. */
+  setLighting(index: number, meta: PartMeta): void {
+    validatePartMeta(meta);
+    if (index >= this.metaLive.length || this.metaLive[index] === 0) throw new Error(`PartMatrices.setLighting: part ${index} has not been placed with set()`);
+    const row = this.tex.item(index);
+    if (meta.lightSet !== undefined) row[13] = meta.lightSet;
+    if (meta.translucency !== undefined) row[14] = meta.translucency;
+    if (meta.luminosity !== undefined) row[15] = meta.luminosity;
+  }
+
+  /** The part index is being freed: its next `set` starts from the default meta again. */
+  release(index: number): void {
+    if (index < this.metaLive.length) this.metaLive[index] = 0;
   }
 
   flush(): void { this.tex.flush(); }

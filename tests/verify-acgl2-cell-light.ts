@@ -12,7 +12,7 @@ import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import {
-  LIGHTS_BYTES, LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE, LightTable, LightUbo, MAX_LIGHTS, MAX_LIGHT_SETS,
+  LIGHTS_BYTES, LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE, LightTable, LightUbo, MAX_LIGHTS, MAX_LIGHT_SETS,
 } from '../packages/acgl2/src/gl/Lights.js';
 import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 import { cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
@@ -252,12 +252,12 @@ describe('acgl2 Lights block (std140)', () => {
     expect(t.addLight(0, 0, 0, 1, 1, 1, 1, 1, false)).toBe(-1);
     for (let s = 0; s < MAX_LIGHT_SETS; s++) expect(t.addSet([s % MAX_LIGHTS], 1)).toBe(s);
     expect(t.addSet([0], 1)).toBe(-1);
-    expect(t.stats).toEqual({ lights: MAX_LIGHTS, sets: MAX_LIGHT_SETS, droppedLights: 2, droppedSets: 1, truncatedSets: 0 });
+    expect(t.stats).toEqual({ lights: MAX_LIGHTS, sets: MAX_LIGHT_SETS, unsupportedLights: 0, droppedLights: 2, droppedSets: 1, truncatedSets: 0 });
     // the last light and set that fit are intact
     const f = new Float32Array(t.bytes.buffer);
     expect(f[(LIGHTS_OFFSET + (MAX_LIGHTS - 1) * LIGHT_BYTES) / 4]).toBe(MAX_LIGHTS - 1);
     t.reset([0, 0, 0]);
-    expect(t.stats).toEqual({ lights: 0, sets: 0, droppedLights: 0, droppedSets: 0, truncatedSets: 0 });
+    expect(t.stats).toEqual({ lights: 0, sets: 0, unsupportedLights: 0, droppedLights: 0, droppedSets: 0, truncatedSets: 0 });
   });
 });
 
@@ -351,4 +351,100 @@ describe('acgl2 Lights: the per-frame path allocates nothing once warm', () => {
       fake.setQuiet(false);
     }
   }, 60_000);
+});
+
+describe('acgl2 Lights: only point lights are implemented (F4)', () => {
+  it('a directional, a spot or an unknown type is refused and counted, never added as a point light', () => {
+    const t = new LightTable();
+    t.reset([0, 0, 0]);
+    expect(LIGHT_TYPE_POINT).toBe(0);
+    expect(LIGHT_TYPE_DIRECTIONAL).toBe(1);
+    expect(LIGHT_TYPE_SPOT).toBe(2);
+    expect(t.addLight(1, 2, 3, 1, 1, 1, 1, 3, false)).toBe(0); // default type = point
+    expect(t.addLight(1, 2, 3, 1, 1, 1, 1, 3, false, LIGHT_TYPE_POINT)).toBe(1);
+    expect(t.addLight(1, 2, 3, 1, 1, 1, 1, 3, false, LIGHT_TYPE_DIRECTIONAL)).toBe(-1);
+    expect(t.addLight(1, 2, 3, 1, 1, 1, 1, 3, false, LIGHT_TYPE_SPOT)).toBe(-1);
+    expect(t.addLight(1, 2, 3, 1, 1, 1, 1, 3, false, 7)).toBe(-1);
+    expect(t.lightCount).toBe(2);
+    expect(t.stats.unsupportedLights).toBe(3);
+    expect(t.stats.droppedLights).toBe(0); // not the same thing as a full table
+    t.reset([0, 0, 0]);
+    expect(t.stats.unsupportedLights).toBe(0);
+  });
+});
+
+describe('acgl2 Lights: the camera is the beginFrame camera (F5) and survives a context restore (F6)', () => {
+  const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const proj = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -1, 0]);
+  const frameAt = (cam: number[]) => ({
+    view, proj, cameraPos: new Float64Array(cam),
+    env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+    degMul: 0, outputSrgb: true, frameNo: 1,
+  });
+  function rig() {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    a.finishPrograms();
+    return { fake, a };
+  }
+  const lightFloats = (fake: ReturnType<typeof createFakeGl>, a: Acgl2): number[] => {
+    const b = fake.bufferBytes(a.lights!.buffer)!;
+    return Array.from(new Float32Array(b.buffer, b.byteOffset + LIGHTS_OFFSET, 8));
+  };
+  const head = (fake: ReturnType<typeof createFakeGl>, a: Acgl2): number[] => {
+    const b = fake.bufferBytes(a.lights!.buffer)!;
+    return Array.from(new Int32Array(b.buffer, b.byteOffset, 2));
+  };
+
+  it('beginLights() resets the table with the camera beginFrame was given; updateLights() uploads it', () => {
+    const { fake, a } = rig();
+    expect(() => a.beginLights()).toThrow(/acgl2/); // no frame yet: there is no camera to take
+    a.beginFrame(frameAt([100, 200, 300]));
+    a.beginLights();
+    expect(Array.from(a.lightTable.camera)).toEqual([100, 200, 300]);
+    a.lightTable.addLight(101, 198, 300, 0.5, 0.5, 0.5, 2, 3, false);
+    a.updateLights();
+    expect(lightFloats(fake, a)).toEqual([1, -2, 0, 4.5, 1, 1, 1, 0]); // position minus the BEGINFRAME camera
+    expect(head(fake, a)).toEqual([1, 0]);
+    // next frame, another camera: beginLights follows it
+    a.beginFrame(frameAt([-5, 0, 0]));
+    a.beginLights();
+    a.lightTable.addLight(0, 0, 0, 1, 1, 1, 1, 1, false);
+    a.updateLights();
+    expect(lightFloats(fake, a).slice(0, 3)).toEqual([5, 0, 0]);
+  });
+
+  it('updateLights() refuses a table that was reset with some other camera (every light would be shifted)', () => {
+    const { a } = rig();
+    a.beginFrame(frameAt([100, 200, 300]));
+    a.lightTable.reset([100, 200, 301]);
+    expect(() => a.updateLights()).toThrow(/camera/);
+    a.lightTable.reset([0, 0, 0]);
+    expect(() => a.updateLights()).toThrow(/camera/);
+    a.beginLights();
+    expect(() => a.updateLights()).not.toThrow();
+  });
+
+  it('after restoreContext the new Lights buffer holds the last frame\'s lights and sets without another update (the CPU table survives the loss)', () => {
+    const { fake, a } = rig();
+    a.beginFrame(frameAt([10, 0, 0]));
+    a.beginLights();
+    a.lightTable.addLight(11, 0, 0, 1, 0.5, 0.25, 2, 2, false);
+    a.lightTable.addLight(12, 0, 0, 1, 1, 1, 1, 1, true);
+    a.lightTable.addSet([1, 0], 2);
+    a.updateLights();
+    const old = a.lights!.buffer;
+    a.restoreContext();
+    expect(a.lights!.buffer).not.toBe(old);
+    expect(head(fake, a)).toEqual([2, 1]);
+    expect(lightFloats(fake, a)).toEqual([1, 0, 0, 3, 2, 1, 0.5, 0]);
+    const b = fake.bufferBytes(a.lights!.buffer)!;
+    expect(Array.from(new Int32Array(b.buffer, b.byteOffset + LIGHT_SETS_OFFSET, 3))).toEqual([1, 0, -1]);
+  });
+
+  it('a restore before any light was ever added leaves an empty block (count 0), not garbage', () => {
+    const { fake, a } = rig();
+    a.restoreContext();
+    expect(head(fake, a)).toEqual([0, 0]);
+  });
 });

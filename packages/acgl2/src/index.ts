@@ -178,6 +178,9 @@ export class Acgl2 {
    */
   readonly lights: LightUbo | null = null;
   readonly lightTable = new LightTable();
+  /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
+  private readonly frameCamera = new Float64Array(3);
+  private cameraKnown = false;
   readonly programs: ProgramSet | null = null;
   /** The world model (null while the GL core is unhealthy). */
   readonly world: World | null = null;
@@ -361,7 +364,26 @@ export class Acgl2 {
     w.cull(f);
     w.updateUniforms(f);
     this.lastFrame = f;
+    this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
+    this.cameraKnown = true;
     this.frameBegun = true;
+  }
+
+  /** Start this frame's light table: `lightTable.reset` with the camera `beginFrame` was given (call it after `beginFrame`). Then `addLight` / `addSet`, then `updateLights()`. */
+  beginLights(): void {
+    if (!this.cameraKnown) throw new Error(NOT_READY);
+    this.lightTable.reset(this.frameCamera);
+  }
+
+  /**
+   * Upload `lightTable` to the Lights block. Throws when the table was reset with a camera other than the one `beginFrame` was given (the
+   * light positions would be shifted by the difference): use `beginLights()` and this cannot happen.
+   */
+  updateLights(): void {
+    if (!this.lights || !this.cameraKnown) throw new Error(NOT_READY);
+    const t = this.lightTable.camera, c = this.frameCamera;
+    if (t[0] !== c[0] || t[1] !== c[1] || t[2] !== c[2]) throw new Error('acgl2: lightTable was reset with a camera other than the one beginFrame was given (use beginLights())');
+    this.lights.update(this.lightTable);
   }
 
   private bindTarget(t: DrawTarget): void {
@@ -430,6 +452,7 @@ export class Acgl2 {
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    this.lights!.update(this.lightTable); // the CPU table survives the loss: put the last frame's lights back (an empty table uploads count 0)
     this.textures.contextLost();
     this.parts.tex.contextLost();
     this.surfaces.tex.contextLost();

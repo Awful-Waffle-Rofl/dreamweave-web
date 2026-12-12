@@ -196,16 +196,61 @@ describe('acgl2 part texel 3 (A2.0 contract: blockIndex, lightSet, translucency,
     expect(Array.from(out.subarray(12, 16))).toEqual([5, MAX_LIGHT_SETS - 1, 1, 0]); // luminosity 0 is an override (to dark), distinct from -1
   });
 
-  it('PartMatrices.set carries the three values into the shadow row and refuses a light set outside -1..MAX_LIGHT_SETS-1', () => {
+  function parts() {
     const fake = createFakeGl({ limits: FAKE_MINIMUMS });
-    const parts = new PartMatrices(fake.gl, new GlStateCache(fake.gl), fake.limits);
-    parts.set(3, ID16, [0, 0, 0], 2, 40, 0.5, 0.125);
-    expect(Array.from(parts.tex.shadow.subarray(3 * 16 + 12, 3 * 16 + 16))).toEqual([2, 40, 0.5, 0.125]);
-    parts.set(4, ID16, [0, 0, 0], 2);
-    expect(Array.from(parts.tex.shadow.subarray(4 * 16 + 12, 4 * 16 + 16))).toEqual([2, -1, 0, -1]);
-    expect(() => parts.set(0, ID16, [0, 0, 0], 0, MAX_LIGHT_SETS)).toThrow(/light set/);
-    expect(() => parts.set(0, ID16, [0, 0, 0], 0, -2)).toThrow(/light set/);
-    expect(() => parts.set(0, ID16, [0, 0, 0], 0, 1.5)).toThrow(/light set/);
+    return new PartMatrices(fake.gl, new GlStateCache(fake.gl), fake.limits);
+  }
+  const meta = (p: PartMatrices, i: number): number[] => Array.from(p.tex.shadow.subarray(i * 16 + 12, i * 16 + 16));
+
+  it('set() places a part and initialises texel 3 to the defaults; setLighting() changes only the fields it names', () => {
+    const p = parts();
+    p.set(3, ID16, [0, 0, 0], 2);
+    expect(meta(p, 3)).toEqual([2, -1, 0, -1]);
+    p.setLighting(3, { lightSet: 40, translucency: 0.5, luminosity: 0.125 });
+    expect(meta(p, 3)).toEqual([2, 40, 0.5, 0.125]);
+    p.setLighting(3, { translucency: 0.25 });
+    expect(meta(p, 3)).toEqual([2, 40, 0.25, 0.125]);
+    p.setLighting(3, { luminosity: -1, lightSet: -1 });
+    expect(meta(p, 3)).toEqual([2, -1, 0.25, -1]);
+  });
+
+  it('moving a part with set() again keeps its light set, translucency and luminosity (a 4-argument call cannot reset them)', () => {
+    const p = parts();
+    p.set(5, ID16, [0, 0, 0], 1);
+    p.setLighting(5, { lightSet: 17, translucency: 0.75, luminosity: 0.5 });
+    p.set(5, rotY(0.3, 9, 8, 7), [4, 4, 4], 6);
+    expect(meta(p, 5)).toEqual([6, 17, 0.75, 0.5]);
+    expect(p.tex.shadow[5 * 16 + 3]).toBeCloseTo(5, 5); // and the placement did move: tx = 9 - 4
+  });
+
+  it('release() makes the next set() start from the defaults again (a reused part index never inherits the old part\'s meta)', () => {
+    const p = parts();
+    p.set(2, ID16, [0, 0, 0], 0);
+    p.setLighting(2, { lightSet: 9, translucency: 1, luminosity: 0 });
+    p.release(2);
+    p.set(2, ID16, [0, 0, 0], 3);
+    expect(meta(p, 2)).toEqual([3, -1, 0, -1]);
+    p.release(1000000); // releasing a row that was never placed is harmless
+  });
+
+  it('refuses a bad light set, translucency or luminosity (NaN and Infinity included) and a setLighting on a part that was never placed', () => {
+    const p = parts();
+    p.set(0, ID16, [0, 0, 0], 0);
+    for (const bad of [MAX_LIGHT_SETS, -2, 1.5, NaN]) expect(() => p.setLighting(0, { lightSet: bad }), `lightSet ${bad}`).toThrow(/light set/);
+    for (const bad of [-0.1, 1.1, NaN, Infinity]) expect(() => p.setLighting(0, { translucency: bad }), `translucency ${bad}`).toThrow(/translucency/);
+    for (const bad of [-0.5, 1.5, NaN, -Infinity, Infinity]) expect(() => p.setLighting(0, { luminosity: bad }), `luminosity ${bad}`).toThrow(/luminosity/);
+    expect(meta(p, 0)).toEqual([0, -1, 0, -1]); // a refused call changed nothing
+    p.setLighting(0, { lightSet: MAX_LIGHT_SETS - 1, translucency: 1, luminosity: 0 }); // the edges are valid
+    expect(() => p.setLighting(7, { lightSet: 1 })).toThrow(/not been placed/);
+    expect(() => p.setLighting(100000, { lightSet: 1 })).toThrow(/not been placed/);
+  });
+
+  it('a part row grown past the initial meta table still places and keeps its meta', () => {
+    const p = parts();
+    p.set(5000, ID16, [0, 0, 0], 1);
+    p.setLighting(5000, { lightSet: 3 });
+    p.set(5000, ID16, [0, 0, 0], 2);
+    expect(meta(p, 5000)).toEqual([2, 3, 0, -1]);
   });
 });
 
