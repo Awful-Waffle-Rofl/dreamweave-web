@@ -17,7 +17,7 @@
  * playerYaw moves the body along (−sin yaw, −cos yaw) in (x, y), so compass
  * = yaw + 180° (tools/lib/cell-path.ts yawToward).
  */
-import { automationAllowed } from '../dreamweave/edition.js';
+import { agentTestApiAllowed, automationAllowed } from '../dreamweave/edition.js';
 import { HostTickMemo, memoizedHost } from './hostTickMemo.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
@@ -16814,9 +16814,10 @@ const HAND_COMMANDS = ['use', 'useOn', 'walkTo', 'follow', 'turn', 'move', 'jump
  * the UI's own paths and reads only what the client shows (the no-cheating
  * rule), so it gives a script nothing a player's own clicks don't.
  */
-export function agentApiEnabled(search: string): boolean {
-  // DreamWeave fork: the edition's automation switch (dreamweave/edition.ts); off = ?agent exposes nothing.
-  if (!automationAllowed()) return false;
+export function agentApiEnabled(search: string, build?: boolean): boolean {
+  // DreamWeave fork: the edition's automation switch (dreamweave/edition.ts); off = ?agent exposes nothing, unless this is
+  // the agent TEST build (agentTestApiAllowed: a DreamWeave bundle built with ACJS_AGENT_TEST_BUILD=1, never deployed).
+  if (!automationAllowed() && !agentTestApiAllowed(build)) return false;
   return /[?&]agent(=|&|$)/.test(search);
 }
 

@@ -7,7 +7,7 @@
  * no-op wrapper while `automationAllowed()` is true (upstream behaviour); `guardStartAutoPlay` follows the
  * separate auto-play switch (`autoPlayAllowed()`).
  */
-import { autoPlayAllowed, automationAllowed, bridgeEventAllowed, isDreamWeave } from './edition.js';
+import { agentTestApiAllowed, autoPlayAllowed, automationAllowed, bridgeEventAllowed, isDreamWeave } from './edition.js';
 
 /** `startAgent`: builds the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync. Does nothing when off. */
 export function guardStartAgent<A extends unknown[]>(startAgent: (...args: A) => void): (...args: A) => void {
@@ -51,6 +51,18 @@ export function guardStartAutoPlay(start: (exposeApi: false) => void): () => voi
   return () => {
     if (!autoPlayAllowed()) return;
     start(false);
+  };
+}
+
+/**
+ * The agent TEST build's start (docs/agent-play.md): the agent runtime WITH the page API (`exposeApi` true, window.__acAgent),
+ * for automated playtests on local and sim shards. Runs only while `agentTestApiAllowed()` (a DreamWeave bundle built with
+ * ACJS_AGENT_TEST_BUILD=1); otherwise a no-op. It does not touch `automationAllowed()`, so the plugin surfaces stay unbuilt.
+ */
+export function guardStartTestAgent(start: (exposeApi: true) => void, build?: boolean): () => void {
+  return () => {
+    if (!agentTestApiAllowed(build)) return;
+    start(true);
   };
 }
 

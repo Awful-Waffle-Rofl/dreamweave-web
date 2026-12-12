@@ -90,6 +90,12 @@ const config = buildConfig(env);
     console.error(`dist/index.html is stamped acjs-diag=${diag ?? '(none)'}, not off (a dev, VITE_ACJS_URL_OVERRIDES=1 or pre-stamp build): rebuild without VITE_ACJS_URL_OVERRIDES for ${envFile}`);
     process.exit(2);
   }
+  // DreamWeave fork: and without the page agent API (tools/lib/agent-build.ts stamps `acjs-agent`): an agent TEST build never deploys.
+  const agent = /<meta name="acjs-agent" content="([a-z]+)"/.exec(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'))?.[1] ?? null;
+  if (wanted === 'dreamweave' && agent !== 'off') {
+    console.error(`dist/index.html is stamped acjs-agent=${agent ?? '(none)'}, not off (an ACJS_AGENT_TEST_BUILD=1 test build or a pre-stamp build): rebuild without ACJS_AGENT_TEST_BUILD for ${envFile}`);
+    process.exit(2);
+  }
 }
 const pageDirs = fs.readdirSync(site, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();

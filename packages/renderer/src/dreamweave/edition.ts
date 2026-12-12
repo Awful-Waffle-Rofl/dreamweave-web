@@ -21,6 +21,8 @@
  * Before that (and in tests that never call it) the build define alone decides.
  */
 
+import { DW_AGENT_BUILD } from './agentBuild.js';
+
 export type Edition = 'webac' | 'dreamweave';
 export interface EditionFeatures { automation: boolean }
 
@@ -123,6 +125,14 @@ export function isDreamWeave(): boolean { return state().edition === 'dreamweave
  * Mag-Tools, VCS5, Virindi Reporter, GoArrow, maps, Nametags).
  */
 export function automationAllowed(): boolean { return state().features.automation; }
+
+/**
+ * The agent TEST build switch (owner ruling 2026-12-11, docs/agent-play.md): true only in a DreamWeave bundle built with
+ * ACJS_AGENT_TEST_BUILD=1 (a CODE/BUILD constant, `DW_AGENT_BUILD`, never a config value or a URL), for automated live
+ * playtests on local and sim shards. It lets `?agent` expose `window.__acAgent` and nothing else: `automationAllowed()` and
+ * `pluginSurfacesAllowed()` stay false, so there is no UB, VTank, relay, routine sync or plugin window. `build` is a test seam.
+ */
+export function agentTestApiAllowed(build: boolean = DW_AGENT_BUILD): boolean { return build && isDreamWeave(); }
 
 /**
  * The auto-play switch (Auto Fight and Patrol, docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md): on

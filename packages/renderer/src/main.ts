@@ -151,6 +151,7 @@ import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamW
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
+import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -168,7 +169,7 @@ import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, backdropBackPortalsOn, backdropSkipEmptyOn, startWorldFrame, type WorldFrameSteps } from './dreamweave/world/backdropClip.js';
@@ -20862,12 +20863,17 @@ async function main() {
         });
       }
       if (automationUiEnabled(urlOverridesEnabled())) showAutomationUi();
-      if (exposeApi) {
+      // DreamWeave fork: the page API exists only in a bundle that may expose it (DW_AGENT_BUILD, dreamweave/agentBuild.ts); a DreamWeave
+      // player bundle folds this branch away, and tools/check-built-assets.mjs fails the build if either marker below survives in it.
+      if (DW_AGENT_BUILD && exposeApi) {
+        document.documentElement.dataset.dwAgentApi = 'exposed';
         (window as unknown as { __acAgent: unknown }).__acAgent = agentApi.surface();
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
     }
-    if (agentApiEnabled(window.location.search)) startAgent(true);
+    // DreamWeave fork: the agent TEST build routes ?agent to its own start while automationAllowed() is false (guardStartTestAgent).
+    const startTestAgent = guardStartTestAgent(startAgentImplCore);
+    if (agentApiEnabled(window.location.search)) { if (automationAllowed()) startAgent(true); else startTestAgent(); }
 
     /**
      * The session's end ('disconnected'). BUG.beforeunload-silent-disconnect — `pageHideDrop`: the

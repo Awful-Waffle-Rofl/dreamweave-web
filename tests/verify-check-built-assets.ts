@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error plain .mjs tool, no types
-import { DREAMWEAVE_WORKERS, findMissingFonts, findMissingWorkers, findSourceFonts } from '../tools/check-built-assets.mjs';
+import { AGENT_MARKERS, DREAMWEAVE_WORKERS, findAgentSurface, findMissingFonts, findMissingWorkers, findSourceFonts } from '../tools/check-built-assets.mjs';
 
 let root: string;
 let assets: string;
@@ -132,5 +132,101 @@ describe('check-built-assets: DreamWeave workers', () => {
     expect(findMissingWorkers(root, assets, list)).toHaveLength(1);
     touch(join(assets, 'other.worker-ZZZZ9999.js'));
     expect(findMissingWorkers(root, assets, list)).toEqual([]);
+  });
+});
+
+describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture dirs built at runtime)', () => {
+  const page = (edition: string | null, agent: 'on' | 'off' | null) =>
+    `<html><head>${edition ? `<meta name="acjs-edition" content="${edition}" />` : ''}${agent ? `<meta name="acjs-agent" content="${agent}" />` : ''}</head></html>`;
+  const dist = () => join(root, 'dist/web');
+  const bundle = (html: string, js: Record<string, string>) => {
+    writeFileSync(join(dist(), 'index.html'), html);
+    for (const [name, text] of Object.entries(js)) writeFileSync(join(assets, name), text);
+  };
+  const CLEAN = 'const a=1;console.warn("x");';
+  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";';
+
+  it('passes a player bundle: stamped off and no marker', () => {
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });
+    const r = findAgentSurface(dist());
+    expect(r.applies).toBe(true);
+    expect(r.problems).toEqual([]);
+    expect(r.hits).toEqual([]);
+  });
+  it('fails a player bundle stamped off that still carries either marker, naming the marker and the file', () => {
+    for (const marker of AGENT_MARKERS) {
+      bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'chunk-Zz9Zz9Zz.js': `x="${marker}";` });
+      const r = findAgentSurface(dist());
+      expect(r.problems.join('\n'), marker).toContain(marker);
+      expect(r.problems.join('\n')).toContain('chunk-Zz9Zz9Zz.js');
+      expect(r.hits).toEqual([{ file: 'chunk-Zz9Zz9Zz.js', marker }]);
+      rmSync(join(assets, 'chunk-Zz9Zz9Zz.js'));
+    }
+  });
+  it('never reads a .map file: a source map names the markers and is not the bundle', () => {
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'index-AbCd1234.js.map': AGENT });
+    expect(findAgentSurface(dist()).problems).toEqual([]);
+  });
+  it('fails closed: a DreamWeave page with no acjs-agent stamp, and a bundle with no JS to scan', () => {
+    bundle(page('dreamweave', null), { 'index-AbCd1234.js': CLEAN });
+    expect(findAgentSurface(dist()).problems.join('\n')).toContain('no acjs-agent stamp');
+    rmSync(join(assets, 'index-AbCd1234.js'));
+    bundle(page('dreamweave', 'off'), {});
+    expect(findAgentSurface(dist()).problems.join('\n')).toContain('nothing was scanned');
+  });
+  it('fails a test bundle (stamped on, markers present) as a player bundle, and passes it with expectAgent', () => {
+    bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': AGENT });
+    const asPlayer = findAgentSurface(dist());
+    expect(asPlayer.problems.join('\n')).toContain('acjs-agent=on');
+    expect(asPlayer.problems.join('\n')).toContain('__acAgent');
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems).toEqual([]);
+  });
+  it('expectAgent is a real positive control: a player bundle, or a stamped-on bundle without the markers, fails it', () => {
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected an agent test build');
+    bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': CLEAN });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected marker __acAgent');
+  });
+  it('an upstream or unstamped-edition page is not checked (its bundle keeps the API)', () => {
+    for (const edition of ['webac', null]) {
+      bundle(page(edition, null), { 'index-AbCd1234.js': AGENT });
+      expect(findAgentSurface(dist())).toMatchObject({ applies: false, problems: [] });
+    }
+  });
+  it('is checked whenever an acjs-agent stamp is present, whatever the edition meta says (or lacks)', () => {
+    bundle(page(null, 'on'), { 'index-AbCd1234.js': AGENT });
+    const r = findAgentSurface(dist());
+    expect(r.applies).toBe(true);
+    expect(r.problems.join('\n')).toContain('acjs-agent=on');
+    bundle(page('webac', 'off'), { 'index-AbCd1234.js': AGENT });
+    expect(findAgentSurface(dist()).problems.join('\n')).toContain('__acAgent');
+    bundle(page(null, 'off'), { 'index-AbCd1234.js': CLEAN });
+    expect(findAgentSurface(dist()).problems).toEqual([]);
+  });
+  it('a dir with no index.html: fails when its JS carries a marker, passes (not applicable) without one, fails under expectAgent', () => {
+    writeFileSync(join(assets, 'index-AbCd1234.js'), AGENT);
+    const bad = findAgentSurface(dist());
+    expect(bad.problems.join('\n')).toContain('no index.html');
+    expect(bad.problems.join('\n')).toContain('__acAgent');
+    writeFileSync(join(assets, 'index-AbCd1234.js'), CLEAN);
+    expect(findAgentSurface(dist())).toMatchObject({ applies: false, problems: [] });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('no index.html');
+  });
+  it('CLI: a player bundle with a marker exits 1 naming it; --expect-agent inverts it', () => {
+    mkdirSync(join(root, 'packages/a/src'), { recursive: true });
+    touch(join(root, 'packages/a/src/foo.woff2'));
+    touch(join(assets, 'foo-AbCd1234.woff2'));
+    for (const w of DREAMWEAVE_WORKERS) { touch(join(root, w.source)); touch(join(assets, 'planner.worker-AbCd1234.js')); }
+    const script = resolve(__dirname, '..', 'tools', 'check-built-assets.mjs');
+    const run = (...extra: string[]) => spawnSync(process.execPath, [script, dist(), '--root', root, ...extra], { encoding: 'utf8' });
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });
+    expect(run().status).toBe(0);
+    expect(run('--expect-agent').status).toBe(1);
+    bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': AGENT });
+    const bad = run();
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('__acAgent');
+    expect(bad.stderr).toContain('dwAgentApi');
+    expect(run('--expect-agent').status).toBe(0);
   });
 });
