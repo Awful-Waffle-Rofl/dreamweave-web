@@ -137,6 +137,11 @@ class FakeLayer implements Acgl2ObjectTarget {
   states = new Map<number, number | undefined>(); stateCalls: Array<[number, number]> = [];
   refuseScale = false;
   setPhysicsState(h: number, st: number): boolean { if (!this.live.has(h)) return false; this.states.set(h, st); this.stateCalls.push([h, st]); return true; }
+  /** A4.7 material writes: [kind, handle, part, value] in order. */
+  matCalls: Array<[string, number, number, number]> = [];
+  setTranslucency(h: number, part: number, t: number): boolean { this.matCalls.push(['t', h, part, t]); return this.live.has(h); }
+  setLuminosity(h: number, part: number, v: number): boolean { this.matCalls.push(['l', h, part, v]); return this.live.has(h); }
+  setDiffuse(h: number, part: number, d: number): boolean { this.matCalls.push(['d', h, part, d]); return this.live.has(h); }
   setScale(h: number, s: number): boolean {
     const o = this.live.get(h);
     if (!o || this.refuseScale) return false;
@@ -541,12 +546,17 @@ describe('held copies are re-evaluated every frame', () => {
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(new Set(r.parts())).toEqual(new Set(holder.mesh.children));
   };
-  it('the item selected (a highlight copy) after the attach: the copy comes out and the holder is three\'s; deselected, it goes back', () => {
+  it('the item selected after the attach: the copy stays attached and gets the highlight levels (A4.7); deselected, it is cleared', () => {
     const { holder, item, r } = attached();
-    (item as { lightingCopies: unknown }).lightingCopies = new Map();
-    r.run(1); gone(r, holder);
-    (item as { lightingCopies: unknown }).lightingCopies = undefined;
-    back(r, holder);
+    const hi = [...r.layer.attached.keys()][0];
+    (item as { lightLevels: unknown }).lightLevels = { luminosity: 0.99, diffuse: 1 };
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.matCalls.filter((c) => c[1] === hi)).toEqual([['l', hi, -1, 0.99], ['d', hi, -1, 1]]);
+    (item as { lightLevels: unknown }).lightLevels = undefined;
+    r.run(2);
+    expect(r.layer.matCalls.filter((c) => c[1] === hi).slice(2)).toEqual([['l', hi, -1, -1], ['d', hi, -1, 1]]);
   });
   it('the item fading or cloaked after the attach', () => {
     const { holder, item, r } = attached();
@@ -758,23 +768,29 @@ describe('what stays on three on purpose', () => {
     r.run(1); // and on again: built afresh
     expect(r.layer.live.size).toBe(3);
   });
-  it('a translucent object (server value or live fade) and the selected one (a highlight copy) are three\'s; they come back the frame they stop being those', () => {
-    const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), sel = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
-        (tr as { translucency: number }).translucency = 0.5;
+  it('a bare root with no part_N child carries its translucency on itself, which the part walk cannot see: it stays three\'s until the translucency ends', () => {
+    const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30);
+    for (const o of [tr, tf]) o.mesh.clear();
+    (tr as { translucency: number }).translucency = 0.5;
     tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3;
-    (sel as { lightingCopies: unknown }).lightingCopies = {};
-    const r = rig([tr, tf, sel]);
+    const r = rig([tr, tf]);
     r.run(2);
     expect(r.parts().length).toBe(0);
     expect(r.layer.live.size).toBe(0);
+    (tr as { translucency: number }).translucency = 0;
     tf.mesh.userData[TRANSLUCENCY_KEY] = 0;
-    (sel as { lightingCopies: unknown }).lightingCopies = undefined;
     r.run(1);
-    expect(new Set(r.parts())).toEqual(new Set([...tf.mesh.children, ...sel.mesh.children]));
-    (sel as { lightingCopies: unknown }).lightingCopies = {};
-    r.run(1);
-    expect(new Set(r.parts())).toEqual(new Set(tf.mesh.children)); // the selection unfiled it (acgl2 keeps the object, three draws it highlighted)
     expect(r.layer.live.size).toBe(2);
+  });
+  it('a selected object is drawn by acgl2 with the highlight levels (A4.7), and the levels are written once, not every frame', () => {
+    const sel = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
+    const r = rig([sel]);
+    r.run(1);
+    (sel as { lightLevels: unknown }).lightLevels = { luminosity: 0, diffuse: 0.35 };
+    r.run(10);
+    const h = r.feed.handleOf(sel.guid);
+    expect(r.layer.matCalls).toEqual([['l', h, -1, 0], ['d', h, -1, 0.35]]);
+    expect(new Set(r.parts())).toEqual(new Set(sel.mesh.children));
   });
   it('a root three has hidden (a cell not drawn, an offscreen object, a hidden state) or an object out of the world is not drawn by acgl2 either, and is drawn again when three shows it', () => {
     const a = plain(0x80000050, 0x02000001, ItemType.Creature), b = plain(0x80000051, 0x02000002, ItemType.Misc);
