@@ -330,7 +330,7 @@ describe('static animations: SetOmega spin (Frame::grotate per step, retail)', (
 });
 
 describe('static animations: allocation', () => {
-  it('update + cull over 12 looping statics adds nothing to what the shared stepper itself allocates (positive control in the same test)', () => {
+  it('update + cull over 12 looping statics allocates nothing once warm, and neither does the shared stepper alone (positive control in the same test)', () => {
     const r = rig();
     r.w.addBlock(blockId(0, 0));
     const anim = plainAnim(PARTS, 14);
@@ -346,15 +346,15 @@ describe('static animations: allocation', () => {
     r.fake.setQuiet(true);
     for (let i = 0; i < 100; i++) step();
     const res = allocPerFrame(step, { frames: 2000 });
-    // The same twelve steps through the shared stepper alone (what `update` calls and nothing else): its pose blend (world-geom AnimationPlayer,
-    // `slerpInto(..., phase)`) boxes one double, 16 B, per step it recomputes. That is the whole of the reading; the layer itself adds nothing.
+    // The same twelve steps through the shared stepper alone (what `update` calls and nothing else). Before the quantum and the blend phase
+    // crossed as typed-array elements (AnimationPlayer.updateFrom, computePhase, slerpIntoBuf) this read 16 B a step.
     const bare = Array.from({ length: 12 }, () => new StaticDefaultAnimation(anim));
     const dt = new Float64Array(1);
     const stepper = (): void => { dt[0] = 0.0161; for (let k = 0; k < 12; k++) bare[k].stepFrom(dt, 0); };
     for (let i = 0; i < 100; i++) stepper();
     const floor = allocPerFrame(stepper, { frames: 2000 });
-    expect(res.bytesPerFrame, `${describeAlloc(res)} vs the stepper alone: ${describeAlloc(floor)}`).toBeLessThan(floor.bytesPerFrame + res.noiseFloor + 1);
-    expect(floor.bytesPerFrame, `the stepper alone is at most one boxed double (16 B) a step: ${describeAlloc(floor)}`).toBeLessThan(12 * 16 + 8);
+    expect(res.bytesPerFrame, `${describeAlloc(res)} vs the stepper alone: ${describeAlloc(floor)}`).toBeLessThan(res.noiseFloor + 1);
+    expect(floor.bytesPerFrame, `the stepper alone: ${describeAlloc(floor)}`).toBeLessThan(floor.noiseFloor + 1);
     const control = positiveControl();
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     // the loop really stepped and really drew
