@@ -27,6 +27,8 @@ export interface ToolOutput {
   text: string;
   jpegBase64?: string;
   isError?: boolean;
+  /** The target died or went before the action (cast, attack): not an error (isError stays false), but a caller that needs the action DONE must read this. Set only when true. */
+  targetGone?: boolean;
 }
 
 type Props = Record<string, { type: 'string' | 'number' | 'boolean'; description: string; enum?: string[] }>;
@@ -70,7 +72,7 @@ export const AC_WAIT_MAX_S = 100;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
-export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone });
+export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}) });
 
 /**
  * What a game tool calls: one agent-API method by name. The local daemon

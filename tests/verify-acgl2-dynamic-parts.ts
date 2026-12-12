@@ -13,7 +13,7 @@ import {
 } from '../packages/acgl2/src/index.js';
 import { LISTS_PER_BLOCK } from '../packages/acgl2/src/world/DynamicParts.js';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
-import { controlGrowth, youngGrowth } from './_harness/heapGrowth.ts';
+import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 

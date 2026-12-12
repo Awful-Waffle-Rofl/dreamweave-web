@@ -8,6 +8,7 @@ import { OBJECT_BUILD_SIG_KEY } from './MaterialFactory.js';
 import { disposeOwnedMaterials } from './MaterialOwnership.js';
 import { INVALID_DID, type DegradeLod } from './DegradeLod.js';
 import { getPartPlacements, PLACEMENT_RESTING, type PartPlacement } from './SetupModelGroup.js';
+import { resolveSetupParts, type ResolvedSetupPart } from '@ac/world-geom/setupParts.js';
 import { LruMap } from '../utils/LruMap.js';
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import { elidePart, elidedPartIndices, elidedPartOf, type ElidedPart } from './ElidedParts.js';
@@ -27,7 +28,7 @@ function poseSetupPart(part: THREE.Object3D, frame: { origin: { x: number; y: nu
 const dormantScratch = new THREE.Object3D();
 
 /** What buildSetupMesh would have posed `part_N` with, as a dormant record (ElidedParts): shared by the elided-part build and recordAnchorParts. */
-function dormantPartOf(placement: PartPlacement, gfxObjId: number): ElidedPart {
+function dormantPartOf(placement: Pick<PartPlacement, 'frame' | 'scale'>, gfxObjId: number): ElidedPart {
   poseSetupPart(dormantScratch, placement.frame);
   dormantScratch.scale.set(1, 1, 1);
   if (placement.scale) dormantScratch.scale.set(placement.scale.x, placement.scale.z, placement.scale.y);
@@ -175,7 +176,9 @@ export class SetupModelRenderer {
     const setup = this.loadSetupModel(setupId);
     if (!setup || setup.parts.length === 0) return null;
 
-    const placements = getPartPlacements(setup, placementKey);
+    // Which GfxObj, texture changes, frame and scale each part has, and which parts are elided: @ac/world-geom's resolveSetupParts
+    // (shared with the acgl2 renderer). A part the setup hangs something on is never dormant (anchoredPartIndices).
+    const parts: ResolvedSetupPart[] = resolveSetupParts(setup, placementKey, { partChanges, perPartTextureOverrides }, this.degradeLod, elideNeverDrawn);
 
     const group = new THREE.Group();
     group.name = `setup_${setupId.toString(16).padStart(8, '0')}`;
@@ -183,31 +186,20 @@ export class SetupModelRenderer {
     // Create a Three.js Object3D for each part
     const partObjects: (THREE.Object3D | null)[] = [];
 
-    // A part the setup hangs something on is never dormant: a held item attaches by holding location
-    // (main.ts attachWieldedToCreature) and a connection point is the same kind of anchor. 380 holding or
-    // connection points in the dat sit on a never-drawn part (setup 0x020006a3's hands, for one).
-    let anchored: Set<number> | null = null;
-    if (elideNeverDrawn && this.degradeLod) {
-      anchored = new Set<number>();
-      for (const loc of setup.holdingLocations.values()) anchored.add(loc.partId);
-      for (const loc of setup.connectionPoints.values()) anchored.add(loc.partId);
-    }
-
-    for (const placement of placements) {
-      // Check for part replacement via AnimPartChange
-      const gfxObjId = partChanges?.get(placement.partIndex) ?? placement.gfxObjId;
+    for (const placement of parts) {
+      const gfxObjId = placement.gfxObjId;
 
       // ElidedParts: a part that can never draw (DegradeLod.neverDrawn) is recorded, not built. No mesh, no
       // DegradeLod registration, no node for the matrix walk; the node comes from materializePart if an emitter
       // needs it. The effective GfxObj decides: a placeholder an ObjDesc swaps for a real part is built.
-      if (anchored && !anchored.has(placement.partIndex) && this.degradeLod!.neverDrawn(gfxObjId)) {
+      if (placement.elided) {
         elidePart(group, placement.partIndex, dormantPartOf(placement, gfxObjId));
         partObjects.push(null);
         continue;
       }
 
-      // Get texture overrides for THIS specific part only (per ACE/ACViewer behavior)
-      const partTexOverrides = perPartTextureOverrides?.get(placement.partIndex);
+      // The texture overrides for THIS specific part only (per ACE/ACViewer behavior)
+      const partTexOverrides = placement.texOverrides;
 
       const partMesh = this.modelRenderer.createMesh(gfxObjId, partTexOverrides, paletteColors, buildingPass, oneProgram);
 

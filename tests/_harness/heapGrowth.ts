@@ -1,28 +1,32 @@
 /**
- * Allocation probe for the per-frame paths of @ac/acgl2: growth of V8's young generation across a loop. A scavenge inside the loop shrinks the
- * space (a negative delta), so a measurement is repeated up to six times. The probe itself allocates a few KB per reading, so a loop must be long
- * enough (20000 iterations) that even one 16-byte allocation per iteration (320 KB) is far above the threshold. Every test that asserts "no
- * allocation" pairs it with `proveProbeSeesAllocation`, so a probe that has gone blind fails instead of passing.
+ * A heap-growth probe for "allocates nothing per call" tests of pure functions (the allocation-free Into forms of
+ * @ac/world-geom). It reads V8's used heap, so it sees every allocation (arrays, objects, boxed floats), unlike
+ * allocCounter.ts, which counts three.js math objects only. Pair a probe of the function under test with a positive
+ * control that allocates one 16-element array per call: the control must read well above zero, or the probe is blind.
+ *
+ * Not yet shared with tests/verify-rend-per-frame-allocations.ts, which keeps its own private `heapGrowthBytes` (same window
+ * scheme, but no warm-up and no min-of-3, and its limits are calibrated to that: 8 B/frame over 40000 frames). Moving it here
+ * changes what its numbers mean, so it needs a re-measure; keep the two window schemes in step until then.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
+import * as v8 from 'node:v8';
 
-const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-
-/** Bytes the young generation grew while `fn` ran (-1 if every attempt hit a scavenge). */
-export function youngGrowth(fn: () => void): number {
-  let d = -1;
-  for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
-  return d;
+/** Bytes the heap GREW by across `frames` calls of `step`, summed over 2000-call windows (a window with a scavenge reads as a drop and is skipped: a lower bound). */
+export function heapGrowthBytes(step: () => void, frames: number): number {
+  // Warm up first: before V8 optimises a function, its float intermediates are boxed (a HeapNumber each), which reads as an allocation.
+  for (let i = 0; i < 300000; i++) step();
+  let growth = 0;
+  let last = v8.getHeapStatistics().used_heap_size;
+  for (let i = 1; i <= frames; i++) {
+    step();
+    if (i % 2000 === 0) {
+      const now = v8.getHeapStatistics().used_heap_size;
+      if (now > last) growth += now - last;
+      last = now;
+    }
+  }
+  return growth;
 }
 
-/**
- * The positive control: a loop that allocates one small typed array per iteration (at least 16 bytes each, so 320 KB per 20000 iterations; measured
- * 0.6 to 1.3 MB). A scavenge part-way through a reading can cut it, so the best of three readings is returned.
- */
-export function controlGrowth(iterations = 20_000): number {
-  let keep: Float64Array | null = null;
-  let best = -1;
-  for (let k = 0; k < 3; k++) best = Math.max(best, youngGrowth(() => { for (let i = 0; i < iterations; i++) keep = new Float64Array(4); }));
-  void keep;
-  return best;
-}
+/** The smallest of three probe runs: a collection or a probe-side allocation inflates one run, a per-call allocation inflates all three. */
+export const leastGrowth = (step: () => void, frames: number): number =>
+  Math.min(heapGrowthBytes(step, frames), heapGrowthBytes(step, frames), heapGrowthBytes(step, frames));

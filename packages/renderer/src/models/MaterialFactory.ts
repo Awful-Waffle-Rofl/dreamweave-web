@@ -8,7 +8,7 @@ import { applySamplerBias } from './TextureSamplerPrefs.js';
 import { markSharedMaterial } from './MaterialOwnership.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
-  ALPHA_TEST_REF_256, ALPHA_TEST_REF_DDS, D3DBlend, alphaTestRef, surfaceBlendsAdditive, surfaceDelayList, surfaceDrawState,
+  ALPHA_TEST_REF_256, ALPHA_TEST_REF_DDS, D3DBlend, alphaTestRef, surfaceBlendsAdditive, surfaceDelayList, surfaceDrawState, surfaceTextureSource,
   type D3DBlendFactor, type SurfaceDrawState,
 } from '@ac/world-geom/surfaceState.js';
 
@@ -574,26 +574,18 @@ export class MaterialFactory {
     frontSide = false,
     clampUV = false,
   ): THREE.Material {
-    const isClipMap = (surface.type & SurfaceType.Base1ClipMap) !== 0;
-    const hasTexture = (surface.type & SurfaceType.Base1Image) !== 0 || isClipMap;
     const isAdditive = (surface.type & SurfaceType.Additive) !== 0;
     const isLuminous = (surface.type & SurfaceType.Luminous) !== 0;
 
+    // Which texture the surface asks for (texture substitution, palette override or composite palette) is
+    // surfaceTextureSource's, shared with the acgl2 renderer; this resolves it through the TextureManager.
     let texture: THREE.DataTexture | null = null;
-    if (hasTexture && surface.origTextureId) {
-      // Apply texture substitution if available
-      let textureId = surface.origTextureId;
-      if (textureOverrides?.has(textureId)) {
-        textureId = textureOverrides.get(textureId)!;
-      }
-
-      if (paletteColors) {
+    const source = surfaceTextureSource(surface, paletteOverride, textureOverrides, paletteColors);
+    if (source) {
+      texture = source.paletteColors
         // Use composite palette colors directly for palette-indexed textures
-        texture = this.textureManager.getTextureWithPalette(textureId, paletteColors, isClipMap, clampUV);
-      } else {
-        const paletteId = paletteOverride ?? surface.origPaletteId;
-        texture = this.textureManager.getTexture(textureId, paletteId || undefined, isClipMap, 'environment', clampUV);
-      }
+        ? this.textureManager.getTextureWithPalette(source.textureId, source.paletteColors, source.isClip, clampUV)
+        : this.textureManager.getTexture(source.textureId, source.paletteId, source.isClip, 'environment', clampUV);
     }
 
     // RENDER.translucent-writes-depth — blend, alpha test, depth write, fog
