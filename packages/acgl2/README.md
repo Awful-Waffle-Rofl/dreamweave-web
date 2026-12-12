@@ -303,6 +303,30 @@ sphere is centred on the part origin with radius (|mesh centre| + mesh radius) x
 coalescing and zero per-frame allocation; `tests/verify-acgl2-billboard-dat.ts` compares real Holtburg Setups against three's `DegradeLod` holder and the
 scenery pool's arithmetic within 1e-5.
 
+## Allocation rules
+
+A per-frame path allocates nothing once warm. These are the V8 rules behind that, each measured with `tests/_harness/allocProbe.ts` (bytes per frame; windows that ran a GC are discarded; the empty-body noise floor and a positive control are reported) on node 22.22.1 (V8 12.4), in a fresh process and again inside vitest. `tests/verify-acgl2-alloc-probe.ts` pins the ones marked (pinned) and fails if a V8 upgrade changes them. Only the measured lines are stated as fact.
+
+| Pattern in a frame path | Measured | Do instead |
+|---|---|---|
+| a double stored in a field that was initialised `null` or `undefined` (`x: number \| null = null`, `x: number;` assigned later) | 16 B per store (pinned) | initialise the field with a number (`0` or `0.5`: 0 B per store, also after an integer was stored first) |
+| a double stored in a module-level or closure-captured `let` (`t += 0.37`) | 16 B per store (pinned) | keep the scalar in a `Float64Array` element |
+| a computed double written to a `Float64Array` / `Float32Array` element, or to a JS array of numbers | 0 B | - |
+| a cell id above 2^31 read from a `Uint32Array` used as a `Map` key (`>>> 0` gives the same) | 16 B per lookup (pinned) | key the Map by `id \| 0` and look it up with `ids[i] \| 0` (0 B) |
+| `id >>> 0` only compared, or an id above 2^31 passed to a call V8 inlined | 0 B | - |
+| a double argument, a double return value or an id above 2^31 passed to a call that is NOT inlined | 16 B per double or id (48 B for three doubles); `\| 0` ids cost 0 | write into a scratch typed array, or `\| 0` the id. Measured with `node --no-turbo-inlining` as the stand-in for "not inlined": whether a given production call is inlined was not checked |
+| `Math.hypot(a, b, c)` of computed doubles | 72 B per call (pinned) | `Math.sqrt(a * a + b * b + c * c)` (0 B). The call in `Billboard.ts`, whose arguments are `Float64Array` reads, read 0 B in `tests/verify-acgl2-billboard.ts`, so not every hypot call allocates; the micro-measurement was with computed arguments |
+| code that has not tiered up yet | the Holtburg inn frame read 31577 B/frame in the first 500 frames, 369 B at about 2000 frames, 0 B from about 10000 | warm up 20000+ frames before the first window |
+
+Measuring, and what went wrong before:
+- `youngGrowth.ts` read the young generation across windows and summed the windows that grew. A window that scavenged reads low or negative (a one-Float64Array-per-frame loop read +466552, +466616, then -1461056 in consecutive windows), so the sum moved with the GC schedule, and the two single-reading probes (`verify-acgl2-cell-light.ts`, `verify-acgl2-billboard.ts`) accepted a window that scavenged and then grew. `allocProbe.ts` wraps each window in `v8.GCProfiler`, which reports synchronously how many GCs ran inside it, and throws those windows away.
+- Reading `getHeapSpaceStatistics()` costs a constant 2496 B (2272 B on the first read) in this node, not the 2.5 KB to 50 KB some reports gave.
+- The quiet fake GL (`fake.setQuiet(true)`) returns undefined from create calls, so a lazily created GL object is created again every frame and inflates the reading: run live frames before going quiet.
+- Test code allocates too: a `let phase += 0.01` in a test's own frame closure produced exactly 16 B per frame in a probe of a scene that read 0 B without it. Keep scalars of the probed loop in typed arrays.
+- A probe run in a vitest worker shares V8 feedback with the earlier files of that worker; the options test measured 32 B/frame there against about 0 in a fresh process (hypothesis in `tests/verify-acgl2-options-alloc.ts`, not verified).
+
+State of acgl2's `beginFrame` (measured, origin/acgl2 5424a01f): 0 B/frame (probe jitter under 1 B) for the two-cell dungeon at landblock prefixes 0x0001, 0x7001 and 0xA9B4, with `setCellFrame` every frame; 0 B/frame for the real Holtburg inn (67 drawn cells, 14 pooled lights) with `setCellFrame` every frame, and still 0 B with 20 server objects `setPose`d in their cells every frame; 0.2 B/frame with the same objects posed in the landscape. So a real-dat cell id is not itself an allocation here, and the 16 B figures reported against `beginFrame` were not reproduced on this branch; the patterns in the table are the candidates for the in-flight branches' own new code (hypothesis: not checked on those branches).
+
 ## Checks
 
 - Unit tests (fake context, `tests/_harness/acgl2FakeGl.ts`): `npx vitest run tests/verify-acgl2-*.ts`.

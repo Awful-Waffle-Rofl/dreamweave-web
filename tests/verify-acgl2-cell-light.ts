@@ -6,7 +6,6 @@
  * `goldenInputs()` builds. It is NOT computed from the mirror under test.
  * The mirror is what tools/lib/acgl2-smoke-page.ts computes the real-GL cell pixel from, so GLSL == mirror == retail is pinned end to end.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import {
@@ -18,6 +17,7 @@ import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 import { cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
 
 /** mulberry32: a small seeded generator, so the grid is the same on every machine. */
 function seeded(seed: number): () => number {
@@ -305,7 +305,7 @@ describe('acgl2 LightUbo', () => {
 });
 
 describe('acgl2 Lights: the per-frame path allocates nothing once warm', () => {
-  it('reset + 64 lights + 16 sets + update, repeated, grows no young-generation memory; the probe sees an allocation when one is added', () => {
+  it('reset + 64 lights + 16 sets + update, repeated, allocates 0 bytes a frame (allocProbe: GC windows discarded, noise floor reported); the probe sees an allocation when one is added', () => {
     const fake = createFakeGl();
     const cache = new GlStateCache(fake.gl);
     const ubo = new LightUbo(fake.gl, cache);
@@ -321,21 +321,14 @@ describe('acgl2 Lights: the per-frame path allocates nothing once warm', () => {
     for (let i = 0; i < 5; i++) once();
     fake.setQuiet(true); // the fake itself then allocates nothing per GL call
     try {
-      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-      const measure = (fn: () => void): number => {
-        let d = -1;
-        for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
-        return d;
-      };
-      for (let i = 0; i < 3000; i++) once(); // JIT warm-up
-      const frames = (n: number, extra?: () => void): void => { for (let i = 0; i < n; i++) { once(); if (extra) extra(); } };
-      const delta = measure(() => frames(4000));
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(50_000); // one 16-byte allocation per frame would be 64 KB
+      const r = allocPerFrame(once, { warmup: 3000 });
+      expect(r.dirty, describeAlloc(r)).toBeLessThan(30);
+      expect(Math.abs(r.bytesPerFrame), describeAlloc(r)).toBeLessThan(1); // one 16-byte box a frame reads 16
+      // The positive control: the same frame with one object allocated per frame, through the same probe.
       let keep: unknown = null;
-      const control = measure(() => frames(4000, () => { keep = { a: t.lightCount, b: () => keep }; }));
+      const control = allocPerFrame(() => { once(); keep = { a: t.lightCount, b: () => keep }; }, { warmup: 3000 });
       void keep;
-      expect(control).toBeGreaterThan(200_000);
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(48); // an object plus a closure: 96 measured
     } finally {
       fake.setQuiet(false);
     }
