@@ -98,6 +98,30 @@ describe('SetOmega on a looping DAT static: retail step rate, angle and directio
     same(a.quaternion, turned);
   });
 
+  it('a long frame is ONE step, not a catch-up: update(1.5) turns exactly one |omega|', () => {
+    const p = player(), a = staticAnchor();
+    p.executeHook(setOmega(OMEGA), a);
+    p.update(1.5); // 45 quanta have passed, but animate_static_object runs once and sets update_time = now
+    same(a.quaternion, spunAfter(1, OMEGA));
+    p.update(0.5);
+    same(a.quaternion, spunAfter(2, OMEGA));
+  });
+
+  it('at 144 Hz a step needs five frames (5/144 s >= 1/30 s, four are 0.0278 s): 28 steps in a second, not 144', () => {
+    const p = player(), a = staticAnchor();
+    p.executeHook(setOmega(OMEGA), a);
+    for (let f = 0; f < 144; f++) p.update(1 / 144);
+    same(a.quaternion, spunAfter(28, OMEGA)); // frames 5, 10, ... 140
+  });
+
+  it('what counts as a static is the driver\'s own test (a truthy animation id): a tag of 0 is a mover', () => {
+    const p = player(), a = new THREE.Group();
+    a.userData[STATIC_ANIM_KEY] = 0; // tagStaticDefaultAnimation never writes it for no animation, and the driver ignores such a node
+    p.executeHook(setOmega({ x: 0, y: 0, z: 0.5 }), a);
+    p.update(0.001);
+    expect(angleOf(a.quaternion)).toBeCloseTo(0.5 * 0.001, 9); // omega * dt, no quantum gate
+  });
+
   it('two statics keep their own clocks', () => {
     const p = player(), a = staticAnchor(), b = staticAnchor();
     p.executeHook(setOmega(OMEGA), a);

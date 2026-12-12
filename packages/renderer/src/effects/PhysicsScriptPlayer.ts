@@ -575,9 +575,11 @@ export class PhysicsScriptPlayer {
    */
   update(dt: number): void {
     this.updateTexVelocity(dt);
-    // SOUND.hook-stall-burst — the omega spin is CPhysicsObj::
+    // SOUND.hook-stall-burst — a MOVER's omega spin is CPhysicsObj::
     // UpdatePhysicsInternal, inside update_object, which a step over
-    // HUGE_QUANTUM skips. The script clock below is not: ScriptManager::
+    // HUGE_QUANTUM skips; a looping static's is animate_static_object's
+    // grotate (see the loop below), gated by its own clock. The script clock
+    // below is not: ScriptManager::
     // UpdateScripts and FPHook::Execute read absolute time, so overdue
     // script hooks still run on return (UpdateTexVelocity takes the raw delta).
     if (this.omegaAnchors.size > 0) {
@@ -590,7 +592,7 @@ export class PhysicsScriptPlayer {
         // Axis-angle rotation: angle = |omega| * dt, axis = omega normalized.
         const len = Math.sqrt(omega.x * omega.x + omega.y * omega.y + omega.z * omega.z);
         if (len === 0) { this.omegaAnchors.delete(anchor); continue; }
-        if (anchor.userData[STATIC_ANIM_KEY] !== undefined) {
+        if (anchor.userData[STATIC_ANIM_KEY]) { // the StaticAnimationDriver's own test of a looping static (a 0 animation id is not one)
           // A looping DAT static (StaticAnimationDriver): CPhysics::UseTime @ 00509950 -> animate_static_object @ 00513df0 calls
           // Frame::grotate @ 005357a0 with m_omegaVector ITSELF (no * dt: the angle is |omega| radians per STEP), at most once per
           // MIN_QUANTUM (1/30 s) of the object's own clock; a span over HUGE_QUANTUM only resets that clock. grotate ignores a vector
