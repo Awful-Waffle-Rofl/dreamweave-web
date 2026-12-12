@@ -202,7 +202,9 @@ export class CellLayerTexture {
       if (!this.dirty[r]) { r++; continue; }
       let e = r;
       while (e < CELL_ROWS && this.dirty[e]) e++;
-      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(TEX_UNIT_CELLS, this.tex); bound = true; }
+      // bindTexture2D returns early when its shadow already holds the texture, WITHOUT making the unit active: select the unit explicitly
+      // (as DataTextures.flush does), or the rows go to the active unit's texture.
+      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(TEX_UNIT_CELLS, this.tex); this.cache.activeTexture(TEX_UNIT_CELLS); bound = true; }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, CELL_TEXELS_PER_ROW, e - r, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data.subarray(r * rowWords, e * rowWords));
       this.cache.note();
       this.uploadCalls++;

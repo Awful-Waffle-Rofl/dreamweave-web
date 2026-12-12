@@ -1414,6 +1414,9 @@ export class World {
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
 
   // ================================================================================================== frame: uniforms
+  /** The texture LOD bias of the last frame's Frame block (FrameInput.mipBias; 0 before the first frame). A second viewport follows it. */
+  get frameMipBias(): number { return this.uboIn.mipBias ?? 0; }
+
   /** Upload the Frame and Blocks uniforms for a frame (after `cull`). */
   updateUniforms(f: FrameInputLike): void {
     const u = this.uboIn;
