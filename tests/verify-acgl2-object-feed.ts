@@ -291,7 +291,9 @@ describe('the recorded session', () => {
       expect(calls[0].input!.paletteColors).toEqual(want.paletteColors);
       expect(o.textureChanges.length > 0 || o.subPalettes.length > 0).toBe(true);
       // the overrides really are the object's: every (part, old) -> new of its texture changes is in the map
-      for (const tc of o.textureChanges) expect(calls[0].input!.perPartTextureOverrides!.get(tc.partIndex)!.get(tc.oldTexture)).toBe(tc.newTexture);
+      const last = new Map<string, number>(); // a later change of the same (part, old) texture wins, as three's map does
+      for (const tc of o.textureChanges) last.set(`${tc.partIndex}/${tc.oldTexture}`, tc.newTexture);
+      for (const [k, v] of last) { const [pi, ot] = k.split('/').map(Number); expect(calls[0].input!.perPartTextureOverrides!.get(pi)!.get(ot)).toBe(v); }
     }
     expect(r.dresser.calls.some((c) => c.input?.paletteColors !== undefined)).toBe(true);
     expect(r.dresser.calls.some((c) => c.input?.perPartTextureOverrides !== undefined)).toBe(true);

@@ -111,6 +111,8 @@ class HeldRec {
   ok = false;
   /** The copy was eligible for acgl2 on the last frame (an attach is tried again when it turns eligible, not every frame). */
   wasEligible = false;
+  /** Whether the item carried palette or texture changes when the copy was dressed: a change of that (an ObjDescEvent on a held item) redoes the copy. */
+  dressedRecoloured = false;
   constructor(readonly node: THREE.Object3D, readonly guid: number) {}
 }
 
@@ -432,6 +434,7 @@ export class Acgl2ObjectFeed {
         // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
         const item = this.sources.objects().get(guid);
         const eligible = this.heldEligible(item, node);
+        if (eligible && hr.ok && recoloured(item!) !== hr.dressedRecoloured) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
         if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
@@ -471,6 +474,7 @@ export class Acgl2ObjectFeed {
   /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
   private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D, item: FeedObject): void {
     hr.ok = false;
+    hr.dressedRecoloured = recoloured(item);
     const loc = wieldedLocationOf(node.name);
     if (loc < 0) return;
     const placement = node.userData[WIELDED_PLACEMENT_KEY];
