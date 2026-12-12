@@ -195,7 +195,7 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
   for (const r of Object.keys(files) as LocalDatRole[]) dirs[r] = fakeDirectory(files[r]);
   const noFile = { size: 0, slice: () => { throw new Error('no read expected'); } } as unknown as DatSlices;
 
-  async function open(extra: { onPortal?: (db: unknown) => void; preload?: number[]; phaseOverride?: Record<LocalDatRole, LocalDatRoleConfig> } = {}) {
+  async function open(extra: { onPortal?: (db: unknown) => void; preload?: number[]; phaseOverride?: Record<LocalDatRole, LocalDatRoleConfig>; noListener?: boolean } = {}) {
     const log: string[] = [];
     const readers: FakeReader[] = [];
     const reports: PortalPrefetchReport[] = [];
@@ -204,7 +204,7 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
       phase: extra.phaseOverride ?? phase,
       ...(extra.onPortal ? { onPortal: (db: never) => { log.push('onPortal'); extra.onPortal!(db); } } : {}),
       ...(extra.preload ? { preloadTextureIds: () => extra.preload! } : {}),
-      onPrefetch: (r) => reports.push(r),
+      ...(extra.noListener ? {} : { onPrefetch: (r: PortalPrefetchReport) => reports.push(r) }),
       deps: {
         source: async () => ({
           kind: 'folder', mode: 'install', folderName: 'x', check: {} as never, has: () => true, pinned: () => true, identity: () => null,
@@ -239,6 +239,16 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
     await r.sd.store.ensure([fileKey('portal', TEXTURE_NOT_A_ROOT)]);
     expect(r.sd.portal.getFileData(TEXTURE_NOT_A_ROOT)).not.toBeNull(); // ... then there
     // ... and an on-demand file read after the prefetch is an ordinary LRU unit: only the prefetch's own files are pinned.
+    expect((r.sd.store as LocalDatStore).stats.pinnedBytes).toBe(3 * 24);
+  });
+
+  it('the REAL boot passes no onPrefetch: the roots are still made resident and pinned (the report is optional, the prefetch is not)', async () => {
+    const r = await open({ preload: [TEXTURE_IN_PRELOAD], noListener: true });
+    expect(r.reports).toEqual([]); // nobody listened ...
+    expect(r.sd.store.isResident('portal', MAP_HOUSE_ICON_MEDIA)).toBe(true); // ... and the prefetch ran anyway
+    expect(r.sd.store.isResident('portal', TEXTURE_IN_PRELOAD)).toBe(true);
+    expect(r.sd.store.isResident('portal', PATCH_TITLE_IMAGE)).toBe(true);
+    expect(r.sd.store.isResident('portal', TEXTURE_NOT_A_ROOT)).toBe(false);
     expect((r.sd.store as LocalDatStore).stats.pinnedBytes).toBe(3 * 24);
   });
 

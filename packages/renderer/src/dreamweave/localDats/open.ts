@@ -296,7 +296,11 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     registerLocalFilesSession({ close: async () => { store.close(); await lock?.released; } });
     scheduleIndexSaves(store, toSave, deps.indexRoot);
     const sd = localStreamingDats(store, t0, { wantsHighRes: opts.wantsHighRes, portalRanged: ranged.portal !== undefined });
-    if (ranged.portal && phase.portal.prefetchRoots) opts.onPrefetch?.(await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys)));
+    if (ranged.portal && phase.portal.prefetchRoots) {
+      // Awaited first, then reported: `opts.onPrefetch?.(await ...)` would skip the prefetch itself when no one listens.
+      const report = await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys));
+      opts.onPrefetch?.(report);
+    }
     return sd;
   } catch (e) {
     held?.release();
