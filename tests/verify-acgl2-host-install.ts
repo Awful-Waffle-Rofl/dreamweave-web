@@ -88,7 +88,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
   const inst = installAcgl2({
     host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
     roots: { sky: () => [sky], ported: () => [land] },
-    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 },
+    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     setVisible: opts.setVisible,

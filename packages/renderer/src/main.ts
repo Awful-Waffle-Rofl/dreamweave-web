@@ -24394,7 +24394,7 @@ async function main() {
         buildingMeshes: () => pooledBuildingMeshes,
         portedMeshes: () => acgl2PortedMeshes,
       }),
-      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.bias, degradeDistance: () => degradeLod.effectiveDegradeDistance },
+      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.bias, degradeDistance: () => degradeLod.effectiveDegradeDistance, landscapeTexScale: () => textureSamplerPrefs.landscapeMergedSize() / 512, anisotropy: () => (textureSamplerPrefs.anisotropyBoost || textureSamplerPrefs.textureFiltering === 3 ? textureSamplerPrefs.getMaxAnisotropy() : 1) },
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world
       // (those dats are not in the format acgl2 decodes).

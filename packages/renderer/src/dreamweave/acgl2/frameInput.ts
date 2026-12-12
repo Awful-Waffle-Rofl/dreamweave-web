@@ -14,6 +14,10 @@ export interface FrameInputSources {
   degMul(): number;
   /** Render.DegradeDistance in metres, as the pools select degrade levels with it (DegradeLod.effectiveDegradeDistance). */
   degradeDistance(): number;
+  /** Terrain texture coordinates per 24 m cell: TextureSamplerPrefs.landscapeMergedSize() / 512 (2 at the default Landscape Texture Detail). */
+  landscapeTexScale(): number;
+  /** The anisotropy three samples world textures at (the prefs' choice, or the device max under the Enhanced Graphics boost). */
+  anisotropy(): number;
 }
 
 const M = new THREE.Matrix4();
@@ -91,6 +95,8 @@ export class FrameInputBuilder {
 
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
+    this.out.landscapeTexScale = this.src.landscapeTexScale();
+    this.out.anisotropy = this.src.anisotropy();
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;

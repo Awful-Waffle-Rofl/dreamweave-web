@@ -43,7 +43,7 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     drawAlpha: (t) => { log.push(`drawAlpha(${t.width}x${t.height} fb=${t.framebuffer ? 'rt' : 'null'} visible=${state()})`); if (opts.throwIn === 'drawAlpha') throw new Error('boom drawAlpha'); },
     invalidateGlState: () => { log.push('invalidateGlState'); },
   };
-  const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37 });
+  const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
   const run = () => drawAcgl2Frame({
     renderer, scene, camera, acgl2,
     sky: [sky, skyGroup], ported: [terrain, building, punch],
@@ -218,7 +218,7 @@ describe('FrameInputBuilder', () => {
     camera.updateMatrixWorld();
     const sun = new THREE.DirectionalLight(); sun.position.set(0, 200, 0); sun.color.setRGB(0.5, 0.25, 1); sun.intensity = 0.8;
     const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.2, 0.4, 0.6); ambient.intensity = 0.5;
-    const b = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37 });
+    const b = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
     return { scene, camera, sun, ambient, b };
   }
 
@@ -260,6 +260,22 @@ describe('FrameInputBuilder', () => {
     expect(f.env.objectAmbientScale).toBe(1.5);
     expect(f.degMul).toBe(-0.25);
     expect(f.degradeDistance).toBe(37); // Render.DegradeDistance, as the pools select with it
+  });
+
+  it('the terrain texture scale and the anisotropy reach FrameInput, re-read on every build (the prefs can change between frames)', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    mirrorCameraX(camera);
+    const sun = new THREE.DirectionalLight(); scene.add(sun);
+    let texScale = 0.5, aniso = 16;
+    const b = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => texScale, anisotropy: () => aniso });
+    let f = b.build(true);
+    expect(f.landscapeTexScale).toBe(0.5);
+    expect(f.anisotropy).toBe(16);
+    texScale = 2; aniso = 1;
+    f = b.build(true);
+    expect(f.landscapeTexScale).toBe(2);
+    expect(f.anisotropy).toBe(1);
   });
 
   it('fog is read back as the raw bytes SkyboxRenderer stored through sRGB, and is null when the scene has none', () => {

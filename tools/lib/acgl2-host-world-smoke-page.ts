@@ -180,7 +180,7 @@ async function main(): Promise<unknown> {
       veil: () => scene.children.find((c) => c.name === 'dw_veil') ?? null,
       appendTerrainMeshes: () => {}, buildingMeshes: () => [], portedMeshes: () => portedDecoys,
     }),
-    sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 },
+    sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 },
     dats: () => ({ cell: src, portal: src, region } as never),
     outdoors: () => true,
     load: () => Promise.resolve((init) => { core = new Acgl2(init); return core as never; }),
@@ -218,7 +218,7 @@ async function main(): Promise<unknown> {
   out.world = { liveParts: a.world!.liveParts, nodes: a.world!.nodeCount, meshes: a.lib!.meshes.length, blocks: data.blocks.length };
 
   // ---- matrices: the host's conversion against the world model's documented convention ----------------------------------------
-  const probe = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 }).build(true);
+  const probe = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 1, anisotropy: () => 1 }).build(true);
   const handView = viewMatrix(eye, target), handProj = perspective(Math.PI / 3, W / H, 0.5, 2500);
   let dv = 0, dp = 0;
   for (let i = 0; i < 16; i++) { dv = Math.max(dv, Math.abs(probe.view[i] - handView[i])); dp = Math.max(dp, Math.abs(probe.proj[i] - handProj[i])); }
