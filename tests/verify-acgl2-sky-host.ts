@@ -50,7 +50,7 @@ function rig(opts: { throwInSky?: boolean } = {}) {
 }
 
 describe('acgl2 sky in the host frame', () => {
-  it('sky pass 0 after the clearing pre-pass and before the world; pass 1 after the world's opaque and three's main pass but BEFORE the alpha list (retail: GameSky::Draw(sky, 1) ends LScape::draw, FlushAlphaList follows); the pre-pass does not see the pivots but keeps the anchors', () => {
+  it('sky pass 0 after the clearing pre-pass and before the world; pass 1 after the opaque world and the three.js main pass but BEFORE the alpha list (retail: GameSky::Draw(sky, 1) ends LScape::draw, FlushAlphaList follows); the pre-pass does not see the pivots but keeps the anchors', () => {
     const r = rig();
     r.run([r.pivot]);
     expect(r.log).toEqual([

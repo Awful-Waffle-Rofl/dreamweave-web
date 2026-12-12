@@ -313,6 +313,32 @@ Differences from retail that remain (each is a place the shared simulation, pinn
    light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
+## Sky (A4.5)
+
+`SkyPass` (`src/sky/SkyPass.ts`) draws the retail sky objects through the model library and a `sky` program (`src/shaders/sky.ts`). The per-object state (what draws,
+Emissive, Diffuse, translucency, rotation, position, texture scroll) is `SkyObjectsFrame` in `@ac/world-geom` (`skyFrame.ts`, on the carved `skyState.ts` primitives),
+not a second copy of the rules. `FrameInput.sky` carries the clock and switches; `Acgl2.drawSky(target, pass)` draws.
+
+Retail (decomp 11.4186; cite by name and address, the decomp is private):
+- `LScape::draw @ 00506330` runs `GameSky::Draw(sky, 0)` before the landscape walk and `GameSky::Draw(sky, 1)` after it when weather is enabled; `PView::DrawCells @ 005a4840`
+  flushes the alpha list after `LScape::draw`.
+- `GameSky::Draw @ 00506ff0`: pass 0 always, pass 1 only while `SmartBox::is_player_outside`; both set `SetFFFogEnable(LScape::m_override_enabled)` (fog is OFF unless a server
+  environs override is active), `SetDepthBufferMode(DEPTHTEST_ALWAYS, false)` (no depth test, no depth write) and the sky-draw flag. Pass 0 skips after-sky (props & 1) objects, weather
+  objects (props & 4) while weather is off, and fog-hidden objects while the override is on.
+- `GameSky::MakeObject @ 00506ee0` (props & 1 goes to the after-sky cell), `GameSky::UpdatePosition @ 00506dd0` (non-weather objects at the viewer landblock's origin, weather objects
+  at the viewer), `SkyDesc::GetSky @ 00501ec0`, `GameSky::UseTime @ 005075b0`, `CPhysics::UpdateTexVelocity @ 00509820` (the scroll).
+- `D3DPolyRender::RenderMeshSubset @ 0059ca10`: the sky-draw flag lights every sky surface (`SetFFLighting(true)`); `D3DPolyRender::DrawMesh @ 0059d4a0`: a sky surface is never delayed into the alpha
+  list, so the pass draws every surface at once in object order.
+
+Host contract: call `drawSky(t, 0)` after `beginFrame` and before `drawOpaque`; `drawSky(t, 1)` after the host's own opaque draws and before `drawAlpha`. The host hides the sky objects'
+three.js pivots from its pre-pass (the clear, the gradient and the script anchors stay with three) and sets `FrameInput.sky` only while acgl2 draws the sky.
+
+Differences, on purpose: (1) pass 1 sits after the host's three.js main pass, retail draws it before the immediate objects; (2) `follow` (the DreamWeave placement, a non-weather object
+under the viewer) is supported; the cloud-layer texture parallax and the moon-halo edge fade of the DreamWeave edition are NOT, so the host draws the sky here only while the Enhanced sky layers
+(`sky`, `clouds`, `skydetail`) are all off; (3) the Emissive follows three's rule (the last `SetLuminosity`, else the surface's), retail's `RenderMeshSubset` lets a surface luminosity above 0 win
+(documented in `skyState.ts`); (4) Setup-type sky objects (script carriers: rain, snow emitters) are not drawn here, three's particle system keeps them (routing them to the A4.4 particles
+is open).
+
 ## Object lights (A3.4)
 
 Retail facts (decomp build 11.4186, cited `Name @ addr`):
