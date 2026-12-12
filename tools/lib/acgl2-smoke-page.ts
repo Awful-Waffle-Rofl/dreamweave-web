@@ -398,20 +398,27 @@ function main(): unknown {
     part(0, -1);
     check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     part(0, -1);
-    // part diffuse (A4.7): the vertex light is multiplied by 1 - dq / 255 (D3D's material diffuse times the light sum), the emissive is added after. dq 166 = diffuse 0.349
-    // (the retail LIGHT_LOW 0.35 as a quantised step); the expected values are hand-derived: light 0.25 x (1 - 166/255) = 0.0873, emissive 0.5 added after = 0.5873.
+    // part diffuse (A4.7): CMaterial::SetDiffuseSimple @ 00539750 writes only the material Diffuse; the material Ambient stays (1, 1, 1) (CMaterial ctor @ 00539770) and the world ambient
+    // is the render-state ambient (UpdateLightsInternal @ 0059aed0 -> SetFFAmbientColor32), so the diffuse scales the SUN term only. Expected values are hand-derived:
+    // ambient-only frame, dq 166: unchanged 0.25; sun-only frame (ambient 0, sun 0.5 on a +Z normal), dq 166: 0.5 x (1 - 166/255); both: 0.25 + 0.5 x factor; emissive added after.
     const diffuse = (dq: number, lum: number): void => a.parts!.setFadeFast(0, 0, lum, dq);
     const dFactor = 1 - 166 / 255;
     diffuse(166, -1);
-    check('part diffuse: dq 166 scales the lit colour (ambient 0.25) by 1 - 166/255', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 * dFactor, 1) }]);
-    diffuse(255, -1);
-    check('part diffuse: dq 255 (diffuse 0) draws black', draw(opaqueRow(0)), [{ part: 0, want: [0, 0, 0] }]);
-    diffuse(166, 0.5);
-    check('part diffuse: the part luminosity is added AFTER the diffuse product (0.25 x 0.349 + 0.5)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 * dFactor + 0.5, 1) }]);
+    check('part diffuse: dq 166 on an ambient-only frame leaves the lit colour unchanged (the diffuse does not scale the ambient)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    frame({ ambient: [0, 0, 0], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
     diffuse(0, -1);
-    check('part diffuse: dq 0 (the default) is the plain lit colour, and the block index decodes unchanged', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    check('part diffuse: control - the sun-only frame at dq 0 is the sun term 0.5', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     diffuse(166, -1);
-    check('part diffuse: the next part (dq 0) is unaffected', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.25, 1) }]);
+    check('part diffuse: dq 166 scales the sun term by 1 - 166/255', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5 * dFactor, 1) }]);
+    diffuse(255, -1);
+    check('part diffuse: dq 255 (diffuse 0) takes the sun term away entirely', draw(opaqueRow(0)), [{ part: 0, want: [0, 0, 0] }]);
+    frame({ ambient: [0.25, 0.25, 0.25], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
+    diffuse(166, -1);
+    check('part diffuse: ambient 0.25 + sun 0.5 at dq 166 = 0.25 + 0.5 x factor', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor, 1) }]);
+    diffuse(166, 0.25);
+    check('part diffuse: the part luminosity is added AFTER the diffuse product', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor + 0.25, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: the next part (dq 0) is unaffected', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.75, 1) }]);
     diffuse(0, -1);
     frame(); // the scenarios below expect the default frame (ambient 1)
   }

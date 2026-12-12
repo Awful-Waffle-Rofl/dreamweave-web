@@ -180,10 +180,15 @@ ivec2 surfaceTexel(int slot) { return ivec2((slot % SURFACES_PER_ROW) * 2, slot 
  * fragment, after interpolation, then clamped (RetailLighting's RETAIL_LIGHT_LINE).
  */
 export function vertexLight(ambientScale: string): string {
-  return `vec3 vertexLight(vec3 n) {
-  vec3 sum = u_ambient.rgb * ${ambientScale} + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0);
+  // `vertexLightD` takes the part material's diffuse (A4.7): D3D's fixed-function sum is Emissive + MatAmbient * (render-state ambient + lights' ambient) +
+  // MatDiffuse * sum(N.L * light diffuse). `CMaterial::SetDiffuseSimple @ 00539750` writes only Diffuse, the CMaterial constructor (@ 00539770) leaves Ambient at
+  // (1, 1, 1), `SetCurrentMaterial @ 0059fee0` takes both colour sources from the material, and the world ambient is the render-state ambient
+  // (`PrimD3DRender::UpdateLightsInternal @ 0059aed0` -> `SetFFAmbientColor32`), so the diffuse scales the sun / light term and NOT the ambient.
+  return `vec3 vertexLightD(vec3 n, float diffuse) {
+  vec3 sum = u_ambient.rgb * ${ambientScale} + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * diffuse;
   return clamp(sum, 0.0, 1.0);
 }
+vec3 vertexLight(vec3 n) { return vertexLightD(n, 1.0); }
 `;
 }
 

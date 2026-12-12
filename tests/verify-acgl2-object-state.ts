@@ -10,7 +10,10 @@
  *   viewer     `CameraSet::UpdateCamera @ 00458ae0`: in the head 1; a viewer closer than 0.45 m to the pivot gives t = 1 - (0.2 - d) / -0.25 (decompiled
  *              `1.0 - (0.2 - fVar2) / -0.24999999`), clamped to 0..1: d 0.45 -> 0, 0.325 -> 0.5 (hand-derived), 0.2 -> 1; farther -> 0. Only the PLAYER is
  *              faded (the only callers of `CPhysicsObj::SetTranslucencyHierarchical @ 005116c0` are UpdateCamera and SetPlayerWieldLocation).
- *   hidden     NoDraw 0x20 and Hidden 0x4000 (`CPhysicsObj::set_state @ 00514dd0` -> `set_nodraw @ 0050fca0` / `set_hidden @ 00514c60`).
+ *   hidden     `CPhysicsObj::set_state @ 00514dd0` sends the NoDraw (0x20) edge to `set_nodraw @ 0050fca0`, which sets the no-draw bit of the object's OWN parts
+ *              (`CPartArray::SetNoDrawInternal @ 00518300`), and the Hidden (0x4000) edge to `set_hidden @ 00514c60`, whose hide branch calls SetNoDrawInternal only
+ *              inside its loop over the CHILDREN (the single call site at 00514ccf in the disassembly; the other, 00514d77, is the unhide loop), freezes the object and
+ *              plays script 0x76. So a Hidden-only object is drawn, its held items are not; a NoDraw object is not drawn. Three hides both (interim) and is not changed.
  *
  * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
  * object never posed and never in `drawables`' drawn set (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
@@ -28,7 +31,7 @@ import {
 import { PHYSICS_HIDE_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
-import { PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
@@ -132,9 +135,10 @@ describe('goldens: three\'s numbers, derived from the decompiled client', () => 
     expect(cameraPlayerTranslucency(false, 0.05)).toBe(1);
   });
 
-  it('hidden: the host\'s mask is exactly NoDraw | Hidden (0x4020), the feed\'s copy of it the same', () => {
+  it('hidden: the feed\'s mask is NoDraw alone (set_nodraw @ 0050fca0); three\'s host mask stays NoDraw | Hidden (0x4020, interim) and the two differ on purpose', () => {
     expect(PHYSICS_HIDE_MASK).toBe(0x4020);
-    expect(HIDE_MASK).toBe(PHYSICS_HIDE_MASK);
+    expect(HIDE_MASK).toBe(0x20);
+    expect(HIDE_MASK).not.toBe(PHYSICS_HIDE_MASK);
     expect(PhysicsState.NoDraw).toBe(0x20);
     expect(PhysicsState.Hidden).toBe(0x4000);
   });
@@ -184,6 +188,22 @@ describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
 // ---------------------------------------------------------------------------------------------------------------- fade
 
 describe('a fade reaches acgl2 as part translucency', () => {
+  it('the one writer keeps an integer mirror of each part\'s translucency (millionths, a Smi) beside the double, and the examine-clone reset deletes both', () => {
+    const a = creature(0x80000019);
+    setObjectTranslucency(a.mesh, 0.4);
+    const parts = a.mesh.children.filter((c) => c.name.startsWith('part_'));
+    expect(parts.length).toBeGreaterThan(1);
+    for (const p of parts) {
+      expect(p.userData[PART_TRANSLUCENCY_KEY]).toBe(0.4);
+      expect(p.userData[PART_TRANSLUCENCY_Q_KEY]).toBe(400000);
+      expect(Number.isInteger(p.userData[PART_TRANSLUCENCY_Q_KEY])).toBe(true);
+    }
+    setObjectTranslucency(a.mesh, 0.123456789);
+    expect(parts[0].userData[PART_TRANSLUCENCY_Q_KEY]).toBe(123457);
+    morphTranslucencyToOriginal(a.mesh);
+    for (const p of parts) { expect(p.userData[PART_TRANSLUCENCY_KEY]).toBeUndefined(); expect(p.userData[PART_TRANSLUCENCY_Q_KEY]).toBeUndefined(); }
+  });
+
   it('a whole-object fade written by three\'s own setObjectTranslucency: the layer gets the value, then 1 (every part undrawn), then 0', () => {
     const a = creature(0x80000020);
     const r = rig([a]);
@@ -249,8 +269,8 @@ describe('a fade reaches acgl2 as part translucency', () => {
 
 // ---------------------------------------------------------------------------------------------------------------- hidden
 
-describe('hidden objects are never in the layer\'s draw set', () => {
-  for (const [name, bit] of [['Hidden', PhysicsState.Hidden], ['NoDraw', PhysicsState.NoDraw], ['Hidden | NoDraw', PhysicsState.Hidden | PhysicsState.NoDraw]] as const) {
+describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00514c60)', () => {
+  for (const [name, bit] of [['NoDraw', PhysicsState.NoDraw], ['Hidden | NoDraw', PhysicsState.Hidden | PhysicsState.NoDraw]] as const) {
     it(`${name} on a root three still shows (mesh.visible true): unfiled the frame it is set, never drawn while set, drawn again when it clears`, () => {
       const a = creature(0x80000030), b = creature(0x80000031, 40);
       const r = rig([a, b]);
@@ -272,23 +292,68 @@ describe('hidden objects are never in the layer\'s draw set', () => {
     });
   }
 
+  it('Hidden alone (no NoDraw) stays drawn even though three hides the root (mesh.visible false, as ServerObjectManager.applyVisibility leaves it); a root culled by its cell is still not drawn', () => {
+    const a = creature(0x80000032), c = creature(0x80000035, 60);
+    const r = rig([a, c]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    a.physicsState = PhysicsState.Hidden;
+    a.mesh.visible = false; // what three does to a Hidden root
+    r.run(5);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(r.layer.posed.has(h)).toBe(true);
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...c.mesh.children]));
+    expect(r.layer.hides).toBe(0);
+    // control: Hidden and not placed (the host culled it by cell) is not drawn
+    (a as { _culledByCell?: boolean })._culledByCell = true;
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(false);
+    (a as { _culledByCell?: boolean })._culledByCell = false;
+    a.physicsState = 0; a.mesh.visible = true;
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
   it('other state bits (Ethereal, LightingOn, Cloaked, Static) do not hide', () => {
-    const a = creature(0x80000032);
+    const a = creature(0x80000036);
     a.physicsState = PhysicsState.Ethereal | PhysicsState.LightingOn | PhysicsState.Cloaked | PhysicsState.Static;
     const r = rig([a]);
     r.run(2);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
-  it('a hidden holder takes its held copy with it (set_hidden gives the children NoDraw): the copy is unfiled with the holder', () => {
+  function holderWithItem() {
     const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     holder.mesh.getObjectByName('part_1')!.add(copy);
+    return { holder, item };
+  }
+
+  it('a Hidden holder stays drawn and its held copy goes (set_hidden gives the CHILDREN NoDraw); when Hidden clears the copy is attached again', () => {
+    const { holder, item } = holderWithItem();
+    const r = rig([holder, item, creature(0x80000037, 70)]);
+    r.run(2);
+    const hh = r.feed.handleOf(holder.guid);
+    expect(r.layer.attached.size).toBe(1);
+    holder.physicsState = PhysicsState.Hidden;
+    holder.mesh.visible = false; // three
+    r.run(3);
+    expect(r.layer.posed.has(hh)).toBe(true);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.attached.size).toBe(0); // the copy is out of acgl2
+    holder.physicsState = 0; holder.mesh.visible = true;
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('a NoDraw holder takes its copy with it (kept from before: whether a held item draws under a NoDraw parent was not traced in the decomp)', () => {
+    const { holder, item } = holderWithItem();
     const r = rig([holder, item]);
     r.run(2);
     const hi = [...r.layer.attached][0];
-    holder.physicsState = PhysicsState.Hidden;
+    holder.physicsState = PhysicsState.NoDraw;
     r.run(2);
     expect(r.layer.posed.has(r.feed.handleOf(holder.guid))).toBe(false);
     expect(r.layer.posed.has(hi)).toBe(false);
@@ -369,10 +434,10 @@ describe('part diffuse in the layer\'s part row (the texel the shaders read)', (
     expect(Math.floor(x / 4096)).toBe(255);
   });
 
-  it('the mesh and cell vertex shaders multiply the vertex light by the part diffuse, and decode the block index without the dq', () => {
+  it('the mesh and cell vertex shaders hand the part diffuse to the light sum (sun and point lights, not the ambient), and decode the block index without the dq', () => {
     const P = { partsPerRow: 256, surfacesPerRow: 512 };
     for (const src of [meshVertex(P), cellVertex(P)]) {
-      expect(src).toContain('* partDiffuse()');
+      expect(src).toContain('partDiffuse()');
       expect(src).toContain('& 4095');
       expect(src).toContain('>> 12');
     }
@@ -389,17 +454,17 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     const counting = new CountLayer();
     const r = rig(objs, counting);
     const levels = [LIGHT_HIGH, LIGHT_LOW];
-    const tVals: unknown[] = [];
-    for (let k = 0; k < 90; k++) tVals.push(k / 100);
-    tVals.push({});
+    const tVals: unknown[] = [], qVals: unknown[] = [];
+    for (let k = 0; k < 90; k++) { tVals.push(k / 100); qVals.push(k * 10000); } // the Smi mirror ObjectTranslucency writes beside the double
+    tVals.push({}); qVals.push({});
     const parts = objs[1].mesh.children;
     objs[0].lightLevels = LIGHT_HIGH;
-    if (fade) for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = 0.4;
+    if (fade) for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = 0.4; parts[p].userData.acPartTranslucencyQ = 400000; }
     let n = 0;
     const step = (): void => {
       n++;
       if (blink) objs[0].lightLevels = levels[n & 1];
-      if (move) { const t = tVals[n % 90] as number; for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = t; }
+      if (move) { const t = tVals[n % 90] as number, q = qVals[n % 90] as number; for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = t; parts[p].userData.acPartTranslucencyQ = q; } }
       r.feed.update(n, KNOBS);
     };
     r.run(3);
@@ -423,13 +488,12 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(32);
   });
 
-  it('a faded object whose fade is not changing: 16 B per faded part per frame (4 parts = 64), the feed reading the part\'s double translucency; none for an unfaded object', () => {
+  it('a faded object whose fade is not changing allocates nothing: the feed reads the integer mirror of the translucency, not the boxed double (F3 of the #488 review: it read 64 B per frame, 16 B a faded part, before)', () => {
     const a = arm(false, true, false);
     const res = allocPerFrame(a.step, opts);
     console.log(`A47_ALLOC faded-steady ${res.bytesPerFrame.toFixed(2)} B/frame`);
     expect(a.counting.writes).toBeLessThanOrEqual(3);
-    // Measured 63 B per frame on node 22 (4 parts x 16 B). Hypothesis, not confirmed: a keyed load of a Double-representation field of `userData` returns a fresh heap number.
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(80);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8); // ceiling to be set from the measurement
   });
 
   it('a blink and a fade both changing every frame: the two costs add', () => {

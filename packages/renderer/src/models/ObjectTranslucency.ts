@@ -33,6 +33,11 @@ export const TRANSLUCENCY_ORIGINAL_KEY = 'acTranslucencyOriginal';
 /** userData key on a part node: CPhysicsPart::curTranslucency. */
 export const PART_TRANSLUCENCY_KEY = 'acPartTranslucency';
 /**
+ * userData key on a part node: `Math.round(translucency * 1e6)`, an integer (a Smi), written beside PART_TRANSLUCENCY_KEY by the one writer (setPartTranslucency)
+ * and deleted with it. acgl2's object feed reads this every frame instead of the double: a keyed load of a double field boxes a heap number (16 B) each time.
+ */
+export const PART_TRANSLUCENCY_Q_KEY = 'acPartTranslucencyQ';
+/**
  * userData key on a part's mesh: not drawn at translucency 1 (the part's
  * draw_state bit 1). SWEEP1006 part no-draw — the flag lives on the part's
  * own mesh, never on its material: a cached material is shared by every
@@ -216,6 +221,7 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   }
   if (cur === t) return;
   part.userData[PART_TRANSLUCENCY_KEY] = t;
+  part.userData[PART_TRANSLUCENCY_Q_KEY] = Math.round(t * 1e6);
   // CurSettingsAreDefault @ 0050d9e0 also needs the part's diffuse and luminosity at their defaults:
   // a part a PhysicsScript wrote them on (PartMaterialState's record) keeps its copies.
   const scriptValues = part.userData[PART_SCRIPT_MATERIAL_KEY] !== undefined;
@@ -368,6 +374,7 @@ export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Materia
   drawAllParts(root);
   root.traverse((o) => {
     delete o.userData[PART_TRANSLUCENCY_KEY];
+    delete o.userData[PART_TRANSLUCENCY_Q_KEY];
     delete o.userData[PART_HIDDEN_KEY];
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || !mesh.material) return;

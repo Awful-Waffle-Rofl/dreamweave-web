@@ -40,7 +40,7 @@ export const GLSL_CELL_AMBIENT = `vec3 cellAmbient() {
 }
 `;
 
-export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set) {
+export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set, float dif) {
   // A part flagged as an OBJECT in a cell (set >= ${LIGHT_SET_OBJECT_BASE - 1}, the stabs: furniture, torches) has no baked colour (a model's vertices are white) and reads the static lights too:
   // objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30). Cell geometry and objects take the same ambient (cellAmbient).
   bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
@@ -55,7 +55,7 @@ export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}vec3 cellLight(vec3 pos, vec
       vec3 lv = l.pos.xyz - pos;
       float d = length(lv);
       if (d >= l.pos.w || d <= 0.0) continue;
-      sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d);
+      sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d) * dif; // dif: the part material diffuse (A4.7), light terms only
     }
   }
   return clamp(sum, 0.0, 1.0);
@@ -80,7 +80,7 @@ void main() {
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
-  v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5))) * partDiffuse(); // A4.7 part diffuse
+  v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)), partDiffuse()); // A4.7 part diffuse
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
   v_slot = u_draw.y;

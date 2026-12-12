@@ -411,7 +411,7 @@ export class DynamicParts {
 
   /**
    * Set part diffuse (A4.7, retail `CMaterial::SetDiffuseSimple @ 00539750` through `CPhysicsPart::SetLighting @ 0050e400`): 0..1, 1 = the material's own. The
-   * vertex light of the part's subsets is multiplied by it (D3D's material diffuse times the light sum; the emissive is added after). Same addressing as
+   * sun and point-light terms of the part's subsets are multiplied by it, the ambient is not (D3D: MatAmbient * ambient + MatDiffuse * lights; the emissive is added after). Same addressing as
    * `setPartTranslucency`; quantised to 255 steps (`diffuseQOf`). Allocates nothing.
    */
   setPartDiffuse(h: number, part: number, d: number): boolean {
