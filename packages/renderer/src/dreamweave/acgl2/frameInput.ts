@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { FrameInput } from '@ac/acgl2';
+import type { OptionSources } from './optionSources.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 
 /** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
-export interface FrameInputSources {
+export interface FrameInputSources extends Partial<OptionSources> {
   scene: THREE.Scene;
   camera: THREE.Camera;
   sun: THREE.DirectionalLight;
@@ -103,6 +104,15 @@ export class FrameInputBuilder {
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.anisotropy = this.src.anisotropy();
+    // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
+    const src = this.src;
+    this.out.mipFilter = src.mipFilter ? src.mipFilter() : 'linear';
+    this.out.mipBias = src.mipBias ? src.mipBias() : 0;
+    this.out.environmentTextureShift = src.environmentTextureShift ? src.environmentTextureShift() : 0;
+    this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
+    this.out.buildingDetailTextures = src.buildingDetailTextures ? src.buildingDetailTextures() : true;
+    this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
+    this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;

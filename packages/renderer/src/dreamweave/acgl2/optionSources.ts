@@ -1,0 +1,52 @@
+import type { MipFilter } from '@ac/acgl2';
+import type { FarLodScheme } from '@ac/world-geom';
+import type { TextureSamplerPrefs } from '../../models/TextureSamplerPrefs.js';
+
+/**
+ * The retail graphics option rows that reach acgl2, as the per-frame answers `FrameInputBuilder` reads. Each is READ LIVE every frame (an option
+ * change shows on the next frame, no reload) and allocates nothing. The inventory of every row, with its retail meaning and what acgl2 does with
+ * it, is the table in packages/acgl2/README.md ("Graphics options").
+ *
+ *   Texture Filtering  -> mipFilter, mipBias (and `anisotropy` in frameInput's sources): the sampler state of every texture array.
+ *   Environment Texture Detail -> environmentTextureShift: the model / surface arrays' base mip level.
+ *   Distant Terrain Detail (DreamWeave tier row) -> farLodScheme: the landscape blocks' LOD bands.
+ *   Environment Detail Textures / Landscape Detail Textures, Multiple Pass Alpha -> carried, not drawn yet (A4.6 / M4).
+ * Landscape Draw Distance, Degrade Distance, Adaptive Degrade (+ Bias), Landscape Texture Detail and Screen Brightness reach acgl2 elsewhere
+ * (the block feed, `degradeDistance` / `degMul`, `landscapeTexScale`, the page's frame filter); the README table says how.
+ */
+export interface OptionSources {
+  /** Render.TextureFiltering's mip filter (TextureSamplerPrefs.effectiveMipFilter). */
+  mipFilter(): MipFilter;
+  /** The texture LOD bias: Sharp's -1.4 (TextureSamplerPrefs.mipLodBias; 0 under a fixed era rule). */
+  mipBias(): number;
+  /** Render.EnvironmentTextureDetail as a power-of-two shift (TextureSamplerPrefs.shiftFor('environment')). */
+  environmentTextureShift(): number;
+  /** The far-terrain LOD scheme in force (the Distant Terrain Detail row through the Classic rule: TerrainRenderer.farLodSchemeInForce). */
+  farLodScheme(): FarLodScheme;
+  /** Render.EnvironmentDetailTextures (DetailTexturing.isEnabled). PENDING in acgl2. */
+  buildingDetailTextures(): boolean;
+  /** The 1999 Landscape Detail Textures box (DetailTexturing.isLandscapeEnabled). PENDING in acgl2. */
+  landscapeDetailTextures(): boolean;
+  /** Render.MultiPassAlpha. PENDING in acgl2. */
+  multiPassAlpha(): boolean;
+}
+
+/** The live objects the option rows are read from (main.ts passes its own; tests pass the real classes). */
+export interface OptionSourceDeps {
+  textures: Pick<TextureSamplerPrefs, 'effectiveMipFilter' | 'mipLodBias' | 'shiftFor'>;
+  detail: { readonly isEnabled: boolean; readonly isLandscapeEnabled: boolean };
+  farLodScheme(): FarLodScheme;
+  multiPassAlpha(): boolean;
+}
+
+export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
+  return {
+    mipFilter: () => d.textures.effectiveMipFilter(),
+    mipBias: () => d.textures.mipLodBias,
+    environmentTextureShift: () => d.textures.shiftFor('environment'),
+    farLodScheme: () => d.farLodScheme(),
+    buildingDetailTextures: () => d.detail.isEnabled,
+    landscapeDetailTextures: () => d.detail.isLandscapeEnabled,
+    multiPassAlpha: () => d.multiPassAlpha(),
+  };
+}
