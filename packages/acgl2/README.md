@@ -145,6 +145,15 @@ what empties it.
 depth for that render whatever `autoClear` says (WebGLBackground forces it), which erases everything drawn before it. The live Enhanced scene
 has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards (`drawAcgl2Frame`).
 
+**Keep the world scene's three.js state still between the passes.** Two things the host does (dreamweave-web `dreamweave/acgl2/frame.ts`,
+`install.ts`) exist because the extra passes were measured to cost more than acgl2 saved (+4.9 ms CPU at Eastham, High; `tools/acgl2-ab-uncapped.ts`).
+(1) The sky pre-pass renders a private `Scene` whose `children` hold the sky roots and the scene's lights (filled directly, never reparented), not the
+world scene with everything else hidden. three keeps one render state, and one `lights.state.version`, per scene; hiding the world for a render
+switched the object-light carriers off and on (their owners were hidden) and bumped the version twice a frame, which made three redo
+`getParameters` / `getProgram` for every material the main pass drew. (2) The sun shadow pass leaves the ported roots out of its maps while acgl2
+draws them (`casterExclusion` in `gfx/shadows/live.ts`): acgl2 draws no shadows, so those casters could only shade the server objects three still draws.
+`__ac.acgl2.knobs.legacyPrepass` and `.keepShadowCasters` put both back (the A/B arm `acgl2-legacy`).
+
 **The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the
 meshes are wound for that and the executor's front face is fixed (CCW, back faces culled). A host whose camera carries the mirror in
 its projection instead (dreamweave-web's CORE.18 `mirrorCameraX` puts a clip-x reflection into `camera.projectionMatrix`) converts:

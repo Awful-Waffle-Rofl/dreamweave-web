@@ -27,6 +27,11 @@ export interface Acgl2FrameDeps {
   acgl2: Acgl2FrameApi;
   /** Sky roots (direct scene children): all the pre-pass draws. */
   sky: readonly THREE.Object3D[];
+  /**
+   * The scene the sky pre-pass renders (a private Scene the host keeps; see the pre-pass step). null = the legacy pre-pass: render `scene` itself
+   * with every non-sky child hidden (the A/B arm `acgl2-legacy`, and the fallback when the host passes none).
+   */
+  skyScene?: THREE.Scene | null;
   /** Roots acgl2 draws instead (terrain, statics, buildings, scenery, punch): hidden from three's main pass for this call only. */
   ported: readonly THREE.Object3D[];
   /** The FrameInput for this frame; `outputSrgb` is known only once the target is. */
@@ -82,7 +87,8 @@ export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): bool
  * One outdoor frame drawn by acgl2 and three together, in this order (the host contract in packages/acgl2/README.md):
  *
  *   a. read the target once (framebuffer, size, encoding) while three still has it bound;
- *   b. three pre-pass, sky only (it clears: the caller's autoClear is untouched here);
+ *   b. three pre-pass, sky only, rendered through a private scene that holds the sky roots and the lights (it clears: the caller's autoClear is
+ *      untouched here; the world scene is not hidden, walked or re-lit, see the step in the code);
  *   c. renderer.resetState(), re-set the target, acgl2.invalidateGlState(), acgl2.beginFrame + drawOpaque;
  *   d. renderer.resetState(), re-set the target (resetState rebinds the canvas);
  *   e. three main pass, autoClear OFF, the sky and the ported roots hidden;
@@ -130,14 +136,34 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     renderer.info.autoReset = false;
     renderer.info.reset();
 
-    // b. sky only: everything but the sky roots and the lights is hidden (a light's visibility changes the program variants).
+    // b. sky only. The sky roots (and the scene's own lights: the retail sky materials are Lambert programs, so the light count is part of their
+    // program key) are rendered as the children of a private scene, NOT reparented: `children` is filled directly, so every root keeps its real parent
+    // and its world matrix. That keeps the pre-pass out of the world scene entirely: no per-child hide and unhide of everything else, no walk of it,
+    // and above all no change to the world scene's light state. three keeps one render state (and one lights.state.version) per scene; hiding the
+    // world around a render used to switch the object-light carriers off and on again (their owners were hidden, ObjectLightCarrier.sync) and so
+    // bumped the version twice a frame, which made three rebuild the program parameters (getParameters, getProgram) of EVERY material the main pass drew.
     const sky = d.sky;
-    for (const child of scene.children) {
-      if ((child as THREE.Light).isLight) continue;
-      if (sky.indexOf(child) >= 0) continue;
-      hide(child);
+    const skyScene = d.skyScene ?? null;
+    if (skyScene) {
+      const kids = skyScene.children;
+      kids.length = 0;
+      for (const child of scene.children) if ((child as THREE.Light).isLight) kids.push(child);
+      for (const o of sky) kids.push(o);
+      skyScene.background = scene.background;
+      skyScene.fog = scene.fog;
+      skyScene.environment = scene.environment;
+      // Not copied: environmentIntensity/Rotation, backgroundIntensity/Rotation/Blurriness. Nothing in the host sets them or an environment map
+      // today (the background is a plain Colour), so the pre-pass and the world scene agree. Copy them here when one is introduced.
+      try { renderer.render(skyScene, camera); } finally { kids.length = 0; }
+    } else {
+      // Everything but the sky roots and the lights is hidden (a light's visibility changes the program variants).
+      for (const child of scene.children) {
+        if ((child as THREE.Light).isLight) continue;
+        if (sky.indexOf(child) >= 0) continue;
+        hide(child);
+      }
+      try { renderer.render(scene, camera); } finally { unhide(); }
     }
-    try { renderer.render(scene, camera); } finally { unhide(); }
     if (d.stopAfter === 'sky') { resetTo(); finished = true; return { frameMs }; }
 
     // c. opaque.
