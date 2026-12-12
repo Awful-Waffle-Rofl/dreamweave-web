@@ -19,7 +19,7 @@ import { DOWN_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { SLOW_CHECK } from '../packages/renderer/src/dreamweave/gfx/slowCheck.js';
 import { accountOf } from '../tools/lib/account-lock.ts';
 import { agentPageUrl } from '../tools/ac-agent/daemon.ts';
-import { doorUrl, finalPageUrl, gameUrl, navigationUrl, withParams, withToolTipsOff } from '../tools/lib/game-session.ts';
+import { claimOnGoto, doorUrl, finalPageUrl, gameUrl, isGamePageUrl, navigationUrl, withParams, withToolTipsOff } from '../tools/lib/game-session.ts';
 
 afterEach(() => {
   resetTipsHost();
@@ -380,5 +380,80 @@ describe('the slow-machine prompt under ?tips=0', () => {
     vi.stubEnv('VITE_ACJS_URL_OVERRIDES', '');
     await page('?ace&tips=0');
     expect(tipsUrlOverrideActive()).toBe(false);
+  });
+});
+
+// -- the page.goto wrapper and the shape of the URL ---------------------------------------------------------------------------
+
+describe('claimOnGoto: the wrapper every openSession page carries', () => {
+  const hand = 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=probe';
+
+  /** A fake Page that records what goto receives, and a stubbed claim that records what it was asked to claim. */
+  function rig() {
+    const gotos: Array<{ url: string; options: unknown }> = [];
+    const claims: Array<string | undefined> = [];
+    const order: string[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const page: any = { goto: async (url: string, options?: unknown) => { order.push('goto'); gotos.push({ url, options }); return null; } };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const claim: any = async (login: { url?: string }) => { order.push('claim'); claims.push(login.url); return null; };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    claimOnGoto(page, {} as any, false, claim);
+    return { page, gotos, claims, order };
+  }
+  const noOptOut = (): void => { vi.stubEnv('AC_TIPS', ''); };
+
+  it('an account URL is claimed on the RAW url (before the goto), then navigated with tips=0 and the options passed through', async () => {
+    noOptOut();
+    const r = rig();
+    await r.page.goto(hand, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+    expect(r.claims).toEqual([hand]);
+    expect(r.order).toEqual(['claim', 'goto']);
+    expect(r.gotos).toEqual([{ url: `${hand}&tips=0`, options: { waitUntil: 'domcontentloaded', timeout: 90_000 } }]);
+  });
+
+  it('about:blank and a launcher page (no account) are navigated unchanged', async () => {
+    noOptOut();
+    const r = rig();
+    await r.page.goto('about:blank');
+    await r.page.goto('http://localhost:3000/');
+    expect(r.gotos.map((g) => g.url)).toEqual(['about:blank', 'http://localhost:3000/']);
+  });
+
+  it('AC_TIPS=1 navigates the raw URL', async () => {
+    vi.stubEnv('AC_TIPS', '1');
+    const r = rig();
+    await r.page.goto(hand);
+    expect(r.gotos[0].url).toBe(hand);
+  });
+});
+
+describe('finalPageUrl: fragments and what counts as a game page', () => {
+  const game = 'http://localhost:3000/?ace&account=a&password=b';
+
+  it('the param goes before a #fragment, and the fragment is kept byte for byte', () => {
+    expect(finalPageUrl(`${game}#spot`, {})).toBe(`${game}&tips=0#spot`);
+    expect(finalPageUrl(`${game}#a=1&b?c`, {})).toBe(`${game}&tips=0#a=1&b?c`);
+    expect(new URL(finalPageUrl(`${game}#spot`, {})).searchParams.get('tips')).toBe('0');
+    // already named in the query: nothing added, fragment untouched
+    expect(finalPageUrl(`${game}&tips=1#spot`, {})).toBe(`${game}&tips=1#spot`);
+    // a tips= that is only inside the fragment does not count as naming it
+    expect(finalPageUrl(`${game}#tips=1`, {})).toBe(`${game}&tips=0#tips=1`);
+  });
+
+  it('only a URL that carries ace or bridge is a game page', () => {
+    expect(isGamePageUrl('http://h/?ace&account=a')).toBe(true);
+    expect(isGamePageUrl('http://h/?frontDoor=1&bridge=ws://x')).toBe(true);
+    expect(isGamePageUrl('http://h/?account=a')).toBe(false);
+    expect(isGamePageUrl('http://h/')).toBe(false);
+    expect(isGamePageUrl('about:blank')).toBe(false);
+    expect(isGamePageUrl('not a url')).toBe(false);
+    expect(isGamePageUrl('http://h/#ace')).toBe(false);
+  });
+
+  it('a URL with an account but neither ace nor bridge (a download link, a status page) is passed through, by finalPageUrl and navigationUrl', () => {
+    const other = 'http://h/status?account=a';
+    expect(finalPageUrl(other, {})).toBe(other);
+    expect(navigationUrl(other, {})).toBe(other);
   });
 });

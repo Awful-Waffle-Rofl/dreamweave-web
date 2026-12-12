@@ -191,10 +191,10 @@ export async function claimAccountOrExit(login: { url?: string; account?: string
 }
 
 /** Every page.goto on this page claims the account its URL names first (claimAccountOrExit). */
-function claimOnGoto(page: Page, browser: Browser, attached: boolean): void {
+export function claimOnGoto(page: Page, browser: Browser, attached: boolean, claim: typeof claimAccountOrExit = claimAccountOrExit): void {
   const goto = page.goto.bind(page);
   page.goto = (async (url: string, options?: Parameters<Page['goto']>[1]) => {
-    await claimAccountOrExit({ url }, browser, attached);
+    await claim({ url }, browser, attached);
     // The tips-off decision rides on the navigation, never on the claim above (which read the raw URL).
     return goto(navigationUrl(url), options);
   }) as Page['goto'];
@@ -270,12 +270,25 @@ export function withToolTipsOff(url: string, params: Array<[string, string]>, en
  * tool pointed at one (tools/live-drive.ts is) is not harmed by it and needs no exclusion.
  */
 export function finalPageUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
-  return withParams(url, withToolTipsOff(url, [], env));
+  if (!isGamePageUrl(url)) return url;
+  // The param goes before any `#fragment`: after it, it would be part of the fragment and the page would never see it.
+  const hash = url.indexOf('#');
+  const head = hash < 0 ? url : url.slice(0, hash);
+  const tail = hash < 0 ? '' : url.slice(hash);
+  return withParams(head, withToolTipsOff(head, [], env)) + tail;
+}
+
+/** A URL that loads the game: it carries `ace` or `bridge` in its query (gameUrl and doorUrl always do). Any other URL is not ours to add to. */
+export function isGamePageUrl(url: string): boolean {
+  try {
+    const q = new URL(url).searchParams;
+    return q.has('ace') || q.has('bridge');
+  } catch { return false; }
 }
 
 /**
- * What `page.goto` is handed for `url` on a page from openSession: a URL that names an account is a game page (a tool's own
- * hand-built URL included) and gets finalPageUrl; any other URL (a launcher page, an about: page, a download) is passed as given.
+ * What `page.goto` is handed for `url` on a page from openSession: a URL that names an account AND is a game page (carries `ace` or
+ * `bridge`; a tool's own hand-built URL included) gets finalPageUrl; any other URL (a launcher page, an about: page, a download) is passed as given.
  * The account claim reads the raw URL, before this.
  */
 export function navigationUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
