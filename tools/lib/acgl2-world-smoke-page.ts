@@ -370,7 +370,7 @@ function main(): unknown {
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
     && facing.ground < 0.05 && facing.overview < 0.01
-    && (out.terrainBiasDiff as number) > 0.5
+    && (out.terrainBiasDiff as number) > 4
     && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
   return out;
 }
