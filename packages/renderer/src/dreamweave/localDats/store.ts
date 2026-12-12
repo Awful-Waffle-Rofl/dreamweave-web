@@ -50,6 +50,11 @@ export interface RangedDatInput {
   reopen?: () => Promise<LocalChainReader>;
   /** Ids loaded at open and kept for the session (ids the directory lacks are ignored). */
   eager?: readonly number[];
+  /**
+   * File bytes already in hand for some of `eager` (the OPFS index cache's saved copy). Those ids are installed from
+   * here and never read from the dat; any eager id missing from it is read as usual. Ids not in `eager` are ignored.
+   */
+  eagerBytes?: ReadonlyMap<number, ArrayBuffer>;
   grouping?: LocalDatGrouping;
 }
 
@@ -103,6 +108,8 @@ interface Job {
 
 class Ranged {
   readonly resident = new Map<number, Uint8Array>();
+  /** The ids the eager load installed, in install order (what the index cache saves). */
+  readonly eagerIds: number[] = [];
   generation = 0;
   reopening: Promise<void> | null = null;
   reader: LocalChainReader;
@@ -529,31 +536,51 @@ export class LocalDatStore implements StreamingStore {
     return err;
   }
 
-  /** Load a ranged dat's eager set: sorted by file offset so neighbours merge, in chunks so the transient memory is bounded. */
+  /**
+   * Load a ranged dat's eager set: the ids the caller already holds bytes for (`eagerBytes`) are installed as they are,
+   * the rest are read sorted by file offset so neighbours merge, in chunks so the transient memory is bounded.
+   */
   private async loadEager(r: Ranged): Promise<void> {
     const entries: LocalDirEntry[] = [];
+    const have = new Map<number, ArrayBuffer>();
     for (const id of r.input.eager ?? []) {
       const e = r.directory.find(id >>> 0);
-      if (e) entries.push(e);
+      if (!e) continue;
+      const b = r.input.eagerBytes?.get(e.id >>> 0);
+      if (b) have.set(e.id >>> 0, b); else entries.push(e);
     }
     entries.sort((a, b) => a.offset - b.offset || a.id - b.id);
+    this.installEager(r, have);
     for (let at = 0; at < entries.length; at += this.eagerChunk) {
-      const got = await this.read(r, entries.slice(at, at + this.eagerChunk));
-      let total = 0;
-      for (const b of got.values()) total += b.byteLength;
-      // One slab per chunk: 130,000 tiny ArrayBuffers cost far more than their bytes in per-object overhead.
-      const slab = new Uint8Array(total);
-      let pos = 0;
-      for (const [id, b] of got) {
-        slab.set(new Uint8Array(b), pos);
-        r.resident.set(id, slab.subarray(pos, pos + b.byteLength));
-        pos += b.byteLength;
-      }
-      this.stats.packBytes += total;
-      this.stats.residentBytes += total;
-      this.stats.cacheBytes += total;
-      this.stats.cacheObjects += got.size;
+      this.installEager(r, await this.read(r, entries.slice(at, at + this.eagerChunk)));
     }
+  }
+
+  private installEager(r: Ranged, got: ReadonlyMap<number, ArrayBuffer>): void {
+    let total = 0;
+    for (const b of got.values()) total += b.byteLength;
+    // One slab per chunk: 130,000 tiny ArrayBuffers cost far more than their bytes in per-object overhead.
+    const slab = new Uint8Array(total);
+    let pos = 0;
+    for (const [id, b] of got) {
+      slab.set(new Uint8Array(b), pos);
+      r.resident.set(id, slab.subarray(pos, pos + b.byteLength));
+      r.eagerIds.push(id);
+      pos += b.byteLength;
+    }
+    this.stats.packBytes += total;
+    this.stats.residentBytes += total;
+    this.stats.cacheBytes += total;
+    this.stats.cacheObjects += got.size;
+  }
+
+  /** Copies of a ranged dat's eager files, for the index cache to save (fresh buffers: the store's own stay untouched). */
+  eagerSnapshot(dat: DatName): Map<number, ArrayBuffer> {
+    const out = new Map<number, ArrayBuffer>();
+    const r = this.ranged.get(dat);
+    if (!r) return out;
+    for (const id of r.eagerIds) { const u = r.resident.get(id); if (u) out.set(id, u.slice().buffer as ArrayBuffer); }
+    return out;
   }
 
   // ── LRU over on-demand files ────────────────────────────────────────────

@@ -152,7 +152,8 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T
   return out;
 }
 
-async function readHeader(file: DatSlices): Promise<LocalDatHeader> {
+/** The dat's live header, read from the file (one small slice); rejects with LocalDatDirectoryError for a file that is not a dat. */
+export async function readHeader(file: DatSlices): Promise<LocalDatHeader> {
   if (file.size < HEADER_END) bad('the file is too short to be a game data file');
   const raw = await readBytes(file, PRE_TOD_HEADER_OFFSET, HEADER_END);
   if (raw.length < HEADER_END - PRE_TOD_HEADER_OFFSET) bad('the file ended inside its header');

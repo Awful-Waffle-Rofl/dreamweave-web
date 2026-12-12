@@ -32,7 +32,8 @@ import { DAT_FILE_NAMES, DATS_LOCK_NAME, type DatRole } from '../files/pins.js';
 import { readDatState, type DatStateV1 } from '../files/state.js';
 import { needsVersionCheck, recheckStoredVersions } from '../files/storedVersion.js';
 import { LOCAL_DAT_PHASE, type LocalDatRole, type LocalDatRoleConfig, eagerIds, rolesWithMode } from './config.js';
-import { buildLocalDatDirectory } from './directory.js';
+import { buildLocalDatDirectory, readHeader } from './directory.js';
+import { type IndexCacheDir, loadDatIndex, opfsDatIdentity, saveDatIndex } from './indexCache.js';
 import { createLocalChainReader } from './reader.js';
 import { LocalDatStore, type RangedDatInput } from './store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory } from './types.js';
@@ -59,27 +60,58 @@ export interface OpenDeps {
   root?: LocalDatDir;
   buildDirectory?: (file: DatSlices) => Promise<LocalDatDirectory>;
   createReader?: (file: DatSlices, directory: LocalDatDirectory) => LocalChainReader;
+  /** The OPFS root the index cache reads and writes (default `navigator.storage.getDirectory()`); tests pass a fake. */
+  indexRoot?: IndexCacheDir;
+  /** False: never read or write the index cache (default true). */
+  indexCache?: boolean;
   /** Passed to the store (tests: a small cap, a fake clock). */
   store?: { residentCapBytes?: number; minResidentAgeMs?: number; now?: () => number; eagerChunk?: number };
 }
 
+/** What obtainIndex found: the directory, the eager ids, and (a cache hit) the eager files' bytes already in hand. */
+interface ObtainedIndex {
+  directory: LocalDatDirectory;
+  eager: number[];
+  /** Set on a cache hit: the store installs these instead of reading them from the dat. */
+  eagerBytes?: ReadonlyMap<number, ArrayBuffer>;
+  /** Set when the index was built from the file and can be saved once the store holds its eager set. */
+  saveAs?: string;
+}
+
 /**
- * SEAM for the OPFS index cache (indexCache.ts: loadDatIndex / saveDatIndex, keyed by the file's identity): the one place
- * where a ranged dat's directory and eager id list come from. Today the directory is always built from the file
- * (`buildLocalDatDirectory`, which reads the whole index tree); a cache hit would return the stored directory here and
- * skip that read, and a miss would build, then save. Nothing else in the open path builds a directory.
+ * The one place a ranged dat's directory and eager set come from (nothing else in the open path builds a directory).
+ *
+ * With an identity (OPFS: `opfsDatIdentity`; bound folder: `datSource.identity`, which includes a content sample), the
+ * OPFS index cache (indexCache.ts) is tried first. A hit is used only when the live file's own header agrees with the
+ * cached directory's (block size and file size: one small slice), and then costs no read of the directory or the eager
+ * files. Anything else (no cache, no identity, a mismatch, a bad or absent cache file) builds from the file as before;
+ * a build with an identity is returned with `saveAs`, so the caller saves it in the background. The cache is an
+ * optimisation: nothing here can fail the boot, and no network is involved.
  */
 async function obtainIndex(
-  role: DatRole, file: DatSlices, cfg: LocalDatRoleConfig, deps: OpenDeps,
-): Promise<{ directory: LocalDatDirectory; eager: number[] }> {
-  void role;
+  role: DatRole, file: DatSlices, identity: string | null, cfg: LocalDatRoleConfig, deps: OpenDeps,
+): Promise<ObtainedIndex> {
+  const useCache = identity !== null && deps.indexCache !== false;
+  if (useCache) {
+    const hit = await loadDatIndex(role, identity, deps.indexRoot).catch(() => null);
+    if (hit) {
+      let live: Awaited<ReturnType<typeof readHeader>> | null = null;
+      try { live = await readHeader(file); } catch { /* not a dat any more: the build below reports it */ }
+      const h = hit.directory.header;
+      if (live && live.blockSize === h.blockSize && live.fileSize === h.fileSize) {
+        return { directory: hit.directory, eager: eagerIds(hit.directory, cfg.eager), eagerBytes: hit.eager };
+      }
+    }
+  }
   const directory = await (deps.buildDirectory ?? buildLocalDatDirectory)(file);
-  return { directory, eager: eagerIds(directory, cfg.eager) };
+  return { directory, eager: eagerIds(directory, cfg.eager), ...(useCache ? { saveAs: identity } : {}) };
 }
 
 /** A role's file and the way to get it again. */
 interface FileHandle {
   file: DatSlices;
+  /** Names this exact file for the index cache; null when nothing vouches for it (no cache then). */
+  identity: string | null;
   reopen(): Promise<DatSlices>;
 }
 
@@ -111,7 +143,7 @@ async function fileResolver(source: ActiveSource, root: LocalDatDir | undefined)
   if (source.kind === 'folder') {
     return async (role) => {
       const file = await source.fileFor(role); // its own refusals are LocalGameFileErrors already
-      return { file, reopen: () => source.fileFor(role) };
+      return { file, identity: source.identity?.(role) ?? null, reopen: () => source.fileFor(role) };
     };
   }
   // OPFS: state.json decides, exactly as readLocalDat does.
@@ -133,7 +165,7 @@ async function fileResolver(source: ActiveSource, root: LocalDatDir | undefined)
         throw wrap(role, 'could not be read', e);
       }
     };
-    return { file: await open(), reopen: open };
+    return { file: await open(), identity: opfsDatIdentity(recheck!, role), reopen: open };
   };
 }
 
@@ -157,6 +189,7 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
 
   const rangedRoles = rolesWithMode(phase, 'ranged');
   const ranged: Partial<Record<DatName, RangedDatInput>> = {};
+  const toSave: Array<{ role: DatRole; identity: string; directory: LocalDatDirectory }> = [];
   let releaseLock: (() => void) | null = null;
   try {
     if (rangedRoles.length > 0) {
@@ -170,16 +203,19 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
       const makeReader = deps.createReader ?? ((file, d) => createLocalChainReader(file, d.header));
       for (const role of rangedRoles) {
         try {
-          const { file, reopen } = await resolve(role);
-          const { directory, eager } = await obtainIndex(role, file, phase[role], deps)
+          const { file, identity, reopen } = await resolve(role);
+          const got = await obtainIndex(role, file, identity, phase[role], deps)
             .catch((e: unknown) => { throw wrap(role, 'is not a readable game data file', e); });
+          const { directory } = got;
           ranged[role] = {
             directory,
             reader: makeReader(file, directory),
             reopen: async () => makeReader(await reopen(), directory),
-            eager,
+            eager: got.eager,
+            ...(got.eagerBytes ? { eagerBytes: got.eagerBytes } : {}),
             grouping: phase[role].grouping,
           };
+          if (got.saveAs) toSave.push({ role, identity: got.saveAs, directory });
         } catch (e) {
           // highres is optional: without it the dat is empty and Very High draws the High level, as with no file today.
           if (role === 'highres') console.warn(`[AC:LocalDats] ${DAT_FILE_NAMES[role]} is not available (${(e as Error)?.message ?? e}); it will read as an empty dat`);
@@ -200,10 +236,27 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     console.log(`[AC:LocalDats] opened: whole ${rolesWithMode(phase, 'whole').join('+')} in ${Math.round(tWhole - t0)} ms; ranged ${Object.keys(ranged).join('+')}`
       + ` directories ${Math.round(tDirs - tWhole)} ms, eager sets ${Math.round(tOpen - tDirs)} ms (${store.stats.packBytes} B, ${store.stats.cacheObjects} files)`);
     exposeMissUnresolved(store);
+    scheduleIndexSaves(store, toSave, deps.indexRoot);
     return localStreamingDats(store, t0);
   } catch (e) {
     releaseLock?.();
     throw e;
+  }
+}
+
+/**
+ * Save the indexes that were built from the files (a cache miss) once the store holds their eager sets: in a later
+ * task, never awaited, and any failure is swallowed (a full quota or a busy file only means the next boot builds again).
+ */
+function scheduleIndexSaves(
+  store: LocalDatStore, list: ReadonlyArray<{ role: DatRole; identity: string; directory: LocalDatDirectory }>, root: IndexCacheDir | undefined,
+): void {
+  for (const { role, identity, directory } of list) {
+    setTimeout(() => {
+      try {
+        void saveDatIndex(role, identity, directory, store.eagerSnapshot(role), root).catch(() => { /* an optimisation only */ });
+      } catch { /* the snapshot itself failed: the same */ }
+    }, 0);
   }
 }
 
