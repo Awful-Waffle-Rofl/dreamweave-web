@@ -37,6 +37,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `world/CellLoader.ts` | Cell filing (A2.2): `loadCell` builds a cell through CellLib and files its mesh part and its stabs (`ModelLib.objectFor` + `World.addCellObject`) into the cell's part list and the lists of the cells each stab reaches into (world-geom `cellStaticSpill`, per stab); `unloadCell` gives it all back. Implements the host's `Acgl2CellFeed` (`Acgl2.loadCell` / `unloadCell` / `setCellFrame`). |
 | `world/WorldLoader.ts` | Dat -> world: a landblock's terrain, LandblockInfo statics and buildings and generated scenery, placed exactly as the three.js path places them. Owns the block slots: a full world refuses (or, with a focus, evicts the farthest block for a nearer one). |
 | `world/Terrain.ts` | One arena mesh per block at its retail LOD (`LandblockMesh` / `buildLandblockLod`, wound so the ground faces up under the host's mirrored view), the per-cell layer words (`planCellLayers`, the planner the three.js path shares) and the cell-layer texture (8 blocks per row). |
+| `particles/ParticleEmitter.ts`, `particles/Particles.ts` | Particle emitters (A4.4): the host seam over the shared `@ac/world-geom` `ParticleEmitterSim` (the same simulation three.js runs), the retail update pacing, and the instanced draw (`shaders/particle.ts`). See "Particles" below. |
 | `world/Frustum.ts`, `world/Math4.ts` | f64 frustum planes from view-projection; 4x4 helpers. |
 
 ## Using it (host call order)
@@ -260,6 +261,78 @@ What the host's per-frame feed (A3.3) calls. `acgl2.serverObjects` (a `ServerObj
 - **Switches.** `?acgl2objects=0` (feed off), `?acgl2skip=player,creature,item,held`, `?acgl2recolour=0` (kill switch: recoloured objects stay on three; default on); the same on `__ac.acgl2.knobs.objects` live.
 - **Not modelled.** The player's own character is not fed (its model is the host's own), per-part translucency, per-part state (an object with a part that is hidden, undrawn or carries script-set luminosity / diffusion stays on three whole), shadows (three's shadow pass still sees the objects), other objects' dynamic lights, an object straddling a portal (filed in the one cell its root is in).
 - **Checks.** `tests/verify-acgl2-object-feed.ts` (a recording fake of the layer, the 65 recorded CreateObjects, the install's hide / restore, held-copy re-evaluation, per-part state, a scale ramp, a steady state of 1000 frames). `tests/verify-acgl2-object-feed-alloc.ts` measures the allocation in isolation (80 objects, a precomputed driver, young-generation growth, repeated 4x and the worst taken; positive control): 0.07 to 0.09 B per object per frame outdoors or animated, and 0.04 B with 8 holders carrying a copy each (nothing). Objects inside an env cell read 0.04 B once the test stamps every mesh's `objCellId` the way the host does (`ServerObjectManager.updateInteriorVisibility` stamps every mesh every frame): an earlier 16 B per indoor object was the test's own fixture, where a load site that had seen meshes without the key and then a double-valued field boxed its result. Nothing in the feed or the host allocates per indoor object (a browser run could still differ: Chrome's pointer compression makes an int32 beyond 2^30 a heap number; not measured). A guid above 2^31 handed to `Map.get` every frame did cost a held copy 16 B, and WAS removed: a guid above 2^31 passed to `Map.get` every frame cost 16 B per copy, and keeping it as a tagged number on the copy's record took it to 0.04 B. The test pins a ceiling of 8 B per object per frame for all four variants, not zero. The cell lookup is cached per object, `objectLightsOf` returns a shared empty array and the drawn list is written by index, `tools/acgl2-live-objects.ts` (the live arms: off, no feed, feed, feed with the appearance kill switch).
+
+## Particles (A4.4)
+
+`acgl2.particles` (null until `attachDats`): `start(emitterInfoId | info, parent, partIndex, offset, { rng, inLandCell })` returns an emitter handle (0 = refused),
+`stop(h)` (the StopParticle hook: the live particles play out), `destroy(h)` (the owner went away), `update(dt)` once per frame after the parents were posed, and
+`beginFrame` (called by `Acgl2.beginFrame`) lays the live particles out as instances for the camera. `drawOpaque` ends with the opaque and clip batches of the
+particle meshes, `drawAlpha` with the alpha-family batches. `parent` is a dynamic-object handle (`partIndex` = the object's part ROW, -1 = row 0), `{ staticPart }`
+(a World part row) or `{ matrix }` (a column-major world matrix the host keeps current). `offset` is the hook offset in AC axes in the parent's frame.
+**The A3.3 seam**: the host feed calls `start` when a CreateParticleEmitter / PlayScript hook fires, `stop` / `destroy` for StopParticle / DestroyParticle, nothing else.
+
+Parents. A dynamic handle's emitter is killed only when the handle dies (`isLive` false, so a reused slot, which has a new handle, never revives it). While the object is
+alive but has no pose (not posed yet, hidden this frame, or its last pose was rejected) the emitter HOLDS: its clock does not run, nothing is drawn or emitted,
+`stats.waiting` counts it, and it resumes when a pose returns. `start` on a not yet posed object is allowed (A3.3 fires hooks at creation): the initial burst
+(`InitEnd`) then runs at the first posed `update`. A hidden owner freezes its emitters rather than ending them (a waiting emitter is never removed, even a stopped one, until the handle dies). A `{ staticPart }` parent (a row at or above `World.dynCap`; a dynamic-band row is refused, the band frees rows without a generation) captures `World.partGen[row]` (bumped each time a part row is freed, rows being reused by the
+next `addPart`) and stops when the row is freed or reused. `start` needs `opts.inLandCell` for a handle or a matrix parent (no cell of its own; it throws without) and
+derives it from the part's `PART_CELL` flag for a static part; false takes the 3-D viewer distance, true the land cell's 2-D one beyond 50 m (`UpdateObjCell`).
+
+Simulation: `ParticleEmitterSim` (`packages/world-geom/src/particleKinematics.ts`, C4.2), unchanged. `tests/verify-acgl2-particles-golden.ts` drives the acgl2
+`ParticleEmitter` through the same scenarios as the three.js `ParticleSystem` and must reproduce the digests recorded from the ORIGINAL three.js code
+(`tests/_harness/worldGeomParticleGoldenValues.ts`): hand-built emitters of every particle type always, sampled real portal.dat emitters with the dat.
+
+Draw: every particle is an instance of the emitter's HW GfxObj (`hw_gfxobj_id`; its degrade chain picks the level per particle, a billboard level re-orients it,
+an INVALID level draws nothing). One instance is 36 B: camera-relative position (f64 difference of the sim's f32 world position), scale, orientation xyzw, opacity. The
+`particle` program is the `mesh` program with those per-instance inputs; it reads the surface's translucency, the particle's own fade multiplies it. One staging
+buffer (`DEFAULT_INSTANCE_CAPACITY` = 16384 instances) is uploaded once a frame; past it the particles are dropped and counted (`stats.dropped`).
+
+Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ address`):
+- The cap is the emitter's own `max_particles`: `ParticleEmitter::SetInfo @ 0051ce90` allocates that many particle parts; `EmitParticle @ 0051d010` finds a free one.
+  Retail has no global emitter or particle cap. No HW GfxObj means no emitter (`SetInfo`), so `start` returns 0.
+- A particle is an ordinary `CPhysicsPart` of a private particle object (`makeParticleObject @ 00512640`, `CPartArray::CreateParticle @ 005194f0`,
+  `CSetup::makeParticleSetup @ 005201f0`) drawn through the part path (`CPhysicsPart::Draw @ 0050d7a0`, `RenderMeshSubset @ 0059ca10`); translucent, additive and
+  clip-map surfaces go to the delayed alpha list (`s_AlphaDelayMask`) sorted by part viewer distance. The alpha batches here are sorted far to near by emitter
+  distance (and by particle distance inside an emitter when the batch's blend is order dependent; additive blends commute and skip the sort), then merged into the
+  world's alpha list by that distance (difference 6).
+- A fading particle (`start_trans`, `final_trans` or `trans_rand` nonzero) draws opaque and clip surfaces as SRCALPHA/INVSRCALPHA with the test and the depth write
+  off (`SetSurface` state of a faded part): the particle program maps those batches to `PIPE_MESH_ALPHA`.
+- `CPhysicsObj::ShouldDrawParticles @ 0050fe60`: an emitter whose object is farther than the emitter's degrade distance (`GfxObjDegradeInfo::get_max_degrade_distance @ 0051e2d0`,
+  100 m with no chain) takes `ParticleEmitter::UpdateParticles @ 0051d180`'s degraded-out branch: persistent emitters freeze, bounded ones keep ageing and count
+  emissions (`RecordParticleEmission @ 0051c870`) without creating them. `update` does the same with the distance of the last `beginFrame`'s camera (the land cell's
+  2-D distance beyond 50 m, `UpdateObjCell`).
+- Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s is dropped (not carried: `update_time` catches up to `cur_time`), one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
+  chunks, a final remainder of `MIN_QUANTUM` (1/30 s) or less carries. `update(dt)` applies this once for all emitters (retail applies it per object).
+
+Allocation (`tests/verify-acgl2-particles-alloc.ts`) is a MEASUREMENT, not a pin of zero. Stage probes found `Math.hypot` boxing (25 MB over 6000 frames, removed:
+`Math.sqrt`) and a computed-double argument boxed in `shouldDraw` (now inline); what remains is about 70 B per frame (0.1 to 0.4 MB over 6000 frames) that moves
+between the `update` stage and the `beginFrame` stage depending on what V8 inlined in that run, so no stable per-stage bound exists. The test measures the whole
+frame (parent move, `update`, `beginFrame`, both draws), prints the figure and bounds it at 2 MB, a guard for the hypot class of regression only. The allocation
+harness belongs to a separate acgl2 allocation investigation (branch `acgl2-alloc`); the residual is its follow-up.
+
+Differences from retail that remain (each is a place the shared simulation, pinned by the three.js goldens, or this draw differs):
+1. `GetRandomOffset @ 005174a0` draws z, y, x; the simulation draws x, y, z. Same distribution, different stream order.
+2. Retail lifespans are `max(0, ...)` (`GetRandomLifespan @ 00517210`); the simulation clamps at 0.01 s, so a zero-lifespan particle lives a frame longer.
+3. Retail kills with `lifespan <= lifetime` and stops on `total_particles != 0`; the simulation tests `> 0` for the count.
+4. Retail integrates in x87/float32; the simulation in doubles and writes f32 outputs (about 4 mm at the world edge, the same as three.js).
+5. The in-view half of `ShouldDrawParticles` (the object's cell being in view) is not modelled: an emitter behind the camera still simulates and is laid out.
+6. Alpha order is an approximation. Retail files every translucent part, a particle's included, in one alpha list (`AddMeshToAlphaList @ 0059c230`, flushed in insertion
+   order by `FlushAlphaList @ 0059d2e0`; nothing sorts at the flush), so the order is cell-major (cells far to near, CYpt-descending inside a cell). Here the world's
+   alpha list keeps its planner order and each particle alpha record (far to near) is merged into it by CYpt: the record's key is its emitter's CYpt (what
+   `UpdateViewerDistance` computes: the 3-D distance, or for a land-cell emitter beyond 50 m its land cell's 2-D distance, the same quantity `World.alphaKey` holds per
+   world record, written by `ListFill`), and it goes at the split of the world list with the fewest inversions (`particleSplit`: records before it that are nearer plus
+   records after it that are farther; ties draw the world record first), never before the previous particle record's split. `ParticleSplitter` answers a key above or below every remaining world key without a scan (suffix extrema built once per frame), so the degenerate frames are
+   O(n + R); a key inside the range scans the rest of the list. The planner's order is not monotone in CYpt,
+   so a particle can land a cell off from where retail files it, but one outlier record cannot drag it in front of farther ones. Particle records at one split draw in
+   one call. Exact retail order would need one virtual part per (emitter, mesh run) filed through `ListFill` (a larger change). Indoor view with a landscape backdrop
+   (`cellFrameMode` 1): `PView::DrawCells @ 005a4840` runs `LScape::draw`, `FlushAlphaList(0.0)`, then the depth `Clear(4)`, then the env cells, so a land-cell emitter's
+   opaque, clip AND alpha records draw before the clear and an env-cell emitter's after the cells (alpha records of the latter in `drawAlpha`'s merge); the world's own
+   landscape alpha entries still sit in the single alpha list after the clear, which retail does not do. Consequence in that mode: a land-cell emitter's alpha
+   particles always draw UNDER the landscape's own translucent entries (water, glass roofs), whatever their distances, and the distance merge does not apply to them
+   (retail flushes the landscape's alpha list in list order, particles inside it, before the clear). Fixing it means splitting `alphaList` at the landscape's last
+   flush (`FLUSH_LANDSCAPE_END`), a world-side change left to the follow-up. Particles are lit by the sun and ambient only: the env-cell
+   light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
+7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
 ## Object lights (A3.4)
 

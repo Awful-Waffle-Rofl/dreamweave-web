@@ -112,6 +112,9 @@ export class Executor {
     return l;
   }
 
+  /** Set a pipeline's program and fixed-function state through the cache (what `execute` does per record), for a caller that draws its own way (the particle pass). */
+  applyPipeline(pl: ExecPipeline): void { this.apply(pl, pl.program); }
+
   private apply(pl: ExecPipeline, prog: LinkedProgram): void {
     const c = this.cache;
     const gl = c.gl;

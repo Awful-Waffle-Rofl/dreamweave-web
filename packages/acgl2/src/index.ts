@@ -15,6 +15,7 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
@@ -22,6 +23,7 @@ import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import { ServerObjects } from './world/ServerObjects.js';
+import { Particles } from './particles/Particles.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -57,6 +59,8 @@ export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
+export * from './particles/Particles.js';
+export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
 
@@ -290,6 +294,8 @@ export class Acgl2 {
   readonly cellLoader: CellLoader | null = null;
   /** The server-object build layer over the dynamic band (A3.2): null until `attachDats`, and null when the band is off (`dynamicParts` 0). */
   readonly serverObjects: ServerObjects | null = null;
+  /** The particle emitters (A4.4): `start` / `stop` / `update(dt)`; drawn by `drawOpaque` / `drawAlpha`. Null until `attachDats`. */
+  readonly particles: Particles | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -401,7 +407,7 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles']: Acgl2[K] };
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -423,6 +429,8 @@ export class Acgl2 {
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
+    this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first
+    mutable.particles = new Particles(this, dats.portal);
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -796,6 +804,8 @@ export class Acgl2 {
     this.prepareCells(f);
     w.cull(f);
     w.updateUniforms(f);
+    this.particles?.beginFrame(f);
+    this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
   }
@@ -823,7 +833,7 @@ export class Acgl2 {
   }
 
   /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
-  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1): void {
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false): void {
     const w = this.world;
     const pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
@@ -851,15 +861,65 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
-    if (splitAt < 0) this.executor.execute(list, count, ctx);
+    if (mixParticles) this.executeWithParticles(list, count, ctx, w);
+    else if (splitAt < 0) this.executor.execute(list, count, ctx);
     else {
       this.executor.execute(list, splitAt, ctx);
+      // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
+      // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
+      // Both lists: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth, so a
+      // land-cell emitter's ALPHA records (fire, smoke, sparks) go in before the clear as well; `drawAlpha` then leaves them out.
+      const ps = this.particles;
+      const backdrop = ps !== null && ps.recordCount(0) > 0 && ps.prepareDraw(0);
+      const backdropAlpha = ps !== null && ps.recordCount(1) > 0 && ps.prepareDraw(1);
+      if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 1);
+      if (backdropAlpha) { ps!.drawRecords(1, 0, ps!.recordCount(1), 1); this.landAlphaDrawn = true; }
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
       this.executor.execute(list, count, ctx, splitAt);
+      if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  }
+
+  /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
+  private landAlphaDrawn = false;
+  private readonly splitter = new ParticleSplitter();
+
+  /**
+   * The world's alpha list with the particle alpha records merged in. Retail files a particle's parts in the same alpha list as everything else
+   * (`AddMeshToAlphaList @ 0059c230`), so a particle farther than a translucent surface is blended BEFORE it. Each particle record (far to near, by its emitter's
+   * CYpt) goes at the split of the world list that has the fewest inversions against `World.alphaKey` (`particleSplit`), never before the previous record's split.
+   * The planner's order is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order, but one
+   * outlier record cannot drag a particle in front of the farther records behind it. Records of the world list are never reordered among themselves, and several
+   * particle records at one split are drawn in one call.
+   */
+  private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
+    const ps = this.particles;
+    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
+    const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey, lands = ps.alphaLand;
+    const land = this.landAlphaDrawn ? 0 : -1; // the land-cell records already went in before the depth clear
+    const sp = this.splitter;
+    sp.prepare(wk, count);
+    let from = 0;
+    let r = 0;
+    for (;;) {
+      while (r < n && land === 0 && lands[r] === 1) r++; // a record the filter drops takes no part in the split
+      if (r >= n) break;
+      const at = sp.split(r, from, count, keys, wk);
+      if (at > from) this.executor.execute(list, at, ctx, from);
+      from = at;
+      let e = r + 1;
+      while (e < n) {
+        if (land === 0 && lands[e] === 1) { e++; continue; }
+        if (sp.split(e, from, count, keys, wk) !== at) break;
+        e++;
+      }
+      ps.drawRecords(1, r, e, land);
+      r = e;
+    }
+    if (from < count) this.executor.execute(list, count, ctx, from);
   }
 
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
@@ -869,13 +929,15 @@ export class Acgl2 {
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
+    if (split < 0) this.particles?.draw(0); // with a split, runWorldList drew them: land-cell emitters before the depth clear, env-cell ones after the cells
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
   drawAlpha(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    this.runWorldList(w.alphaList, w.alphaCount, t);
+    // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
+    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0);
   }
 
   /**
@@ -900,6 +962,7 @@ export class Acgl2 {
     this.surfaces.tex.contextLost();
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();
+    this.particles?.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -951,6 +1014,7 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.particles?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
     this.parts?.dispose();

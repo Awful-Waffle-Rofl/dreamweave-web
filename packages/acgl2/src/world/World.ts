@@ -161,6 +161,8 @@ export class World {
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
   objOf!: Int32Array;
   flags!: Uint8Array; alive!: Uint8Array;
+  /** Per part row: how many times the row was freed. A holder of a row (a particle emitter's parent) keeps the value it saw and compares: a freed row is reused by `freeParts.pop()`, so `alive` alone cannot tell the old part from its replacement. */
+  partGen!: Uint32Array;
   private partTop = 0;
   /** Rows [0, dynCap) are the dynamic band; `dyn` manages them (null when the band is empty). */
   readonly dynCap: number;
@@ -246,6 +248,8 @@ export class World {
   opaqueCount = 0;
   alphaList = new Int32Array(REC_INTS * 1024);
   alphaCount = 0;
+  /** Per alpha record (parallel to `alphaList`), the part's CYpt (viewer distance, before the degrade rule's 1 / scale): what `Acgl2.drawAlpha` interleaves the particle draws by. */
+  alphaKey = new Float32Array(1024);
   /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
   opaqueSplit = 0;
   /** What the retail list fill counted this frame (list entries, flushes by reason, drops). Separate from `stats`, and from the host's pinned FrameStats keys. */
@@ -399,6 +403,7 @@ export class World {
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
     this.flags = u8(this.flags); this.alive = u8(this.alive);
+    { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     this.cap = cap;
     this.fill?.ensure(cap);
   }
@@ -561,7 +566,7 @@ export class World {
     if (i < 0) return;
     while (i >= 0) {
       const nx = this.nextInBlock[i];
-      this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
@@ -771,7 +776,7 @@ export class World {
     let i = e.head;
     while (i >= 0) {
       const nx = this.nextInBlock[i];
-      this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
