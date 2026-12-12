@@ -136,6 +136,18 @@ describe('acgl2 cell light: the per-vertex sum', () => {
     expect(cellVertexLight(v, n, [0, 0, 0], [0, 0, 0], [L([0, 0, 1], [1, 1, 1], 5)], [])).toEqual([0, 0, 0]);
   });
 
+  it('CELL GEOMETRY takes the ambient times the Frame scale (SmartBox::SetWorldAmbientLight: one render ambient for walls and objects), objects too', () => {
+    // golden from the live three.js program at the Holtburg inn: ambientLightColor 0.31569 x acAmbientScale 1.43866 = 0.45417 (read by tools/acgl2-live-lightdump.ts)
+    const wall = cellVertexLight(v, n, [0, 0, 0], [0.31568626, 0.31568626, 0.35], [], null, undefined, 1.4386555);
+    expect(wall[0]).toBeCloseTo(0.45417, 4);
+    expect(wall[2]).toBeCloseTo(0.50352, 4);
+    // the same ambient on an object in the cell is the same number (one ambient for both)
+    const obj = cellVertexLight(v, n, [0, 0, 0], [0.31568626, 0.31568626, 0.35], [], null, { scale: 1.4386555 });
+    expect(Array.from(wall)).toEqual(Array.from(obj));
+    // baked colour is NOT scaled: only the ambient is
+    expect(cellVertexLight(v, n, [0.25, 0.25, 0.25], [0.2, 0.2, 0.2], [], null, undefined, 2)[0]).toBeCloseTo(0.25 + 0.4, 12);
+  });
+
   it('adds a dynamic light of the set and skips a static one (it is burned into the baked colour)', () => {
     const lights = [L([0, 0, 2], [0.5, 0.25, 0.125], 6), L([0, 0, 2], [0.5, 0.25, 0.125], 6, true)];
     const dyn = cellVertexLight(v, n, [0, 0, 0], [0.1, 0.1, 0.1], lights, [0]);
