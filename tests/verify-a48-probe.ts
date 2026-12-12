@@ -29,6 +29,11 @@ it('probe', () => {
     ubind: () => { n++; (vp as any).ubos.bind(); },
     lights: () => { n++; (vp as any).host.lights?.bind(); },
     clearcolor: () => { n++; const q = vp as any; q.host.gl.clearColor(0, 0, 0, 1); },
+    c1: () => { n++; const q = vp as any; q.prepareFrame(0.5); q.fill(); },
+    c2: () => { n++; const q = vp as any; q.prepareFrame(0.5); q.fill(); const h = q.host; h.cache.bindDrawFramebuffer(null); h.arena.upload(h.cache); h.textures.flush(); h.parts.flush(); h.surfaces.flush(); h.detail?.flush(); },
+    c3: () => { n++; const q = vp as any; q.prepareFrame(0.5); q.fill(); const h = q.host; h.cache.bindDrawFramebuffer(null); h.arena.upload(h.cache); h.textures.flush(); h.parts.flush(); h.surfaces.flush(); h.detail?.flush(); q.ubos.update(q.frameIn, q.origins, 1, q.lastFrame.cameraPos); h.cache.bindTexture2D(1, h.parts.tex.texture); h.cache.bindTexture2D(2, h.surfaces.tex.texture); q.ubos.bind(); h.lights?.bind(); },
+    c4: () => { n++; const q = vp as any; q.prepareFrame(0.5); q.fill(); const h = q.host; h.cache.bindDrawFramebuffer(null); h.arena.upload(h.cache); h.textures.flush(); h.parts.flush(); h.surfaces.flush(); h.detail?.flush(); q.ubos.update(q.frameIn, q.origins, 1, q.lastFrame.cameraPos); h.cache.bindTexture2D(1, h.parts.tex.texture); h.cache.bindTexture2D(2, h.surfaces.tex.texture); q.ubos.bind(); h.lights?.bind();
+      const c = h.cache, r = q.rect, gl = h.gl; c.viewport(r.x, r.y, r.width, r.height); c.setScissorTest(true); c.scissorBox(r.x, r.y, r.width, r.height); c.depthMask(true); c.colorMask(true, true, true, true); gl.clearColor(0, 0, 0, 1); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT); c.note(2); },
     pipes: () => { n++; (vp as any).pipelines(); },
   };
   vp.setCamera(cam, 0); vp.objects.setPose(hs[0], entry); vp.render(TARGET, 0); vp.render(TARGET, 0);
