@@ -410,7 +410,7 @@ Retail matches, on purpose (the owner rule is to match retail; the DreamWeave ed
   ruling 2026-12-02) and its cloud-layer texture counter-scroll (`applyCloudParallax`, which exists only to cancel the follow) are three-only; neither exists in retail, so acgl2 has neither.
 - Moon halo: the DreamWeave edition fades Moon B's halo quad to black at its edge (`additiveSkyQuadMap`, BUG.moon-halo-square). Retail has no such pass: the halo's surface 0x080000d7 is
   type 0x10102 (Additive | Alpha | Base1Image; read from the portal dat), drawn SRC_ALPHA / ONE (`SetSurface @ 0059c4d0`), over a 128 x 128 R8G8B8 texture, which has no alpha channel to
-  fade its edge, so retail draws the quad with its non-black border exactly as acgl2 does [drv: the edge values (up to 13, 8, 1) are the figures in `skyQuadEdge.ts`, not re-measured here].
+  fade its edge, so retail draws the quad with its non-black border exactly as acgl2 does [obs: the largest border channel of that texture is 12 (reviewer's read of the dat; `skyQuadEdge.ts` quotes 13)].
   acgl2 draws the texture as it is.
 
 Differences, on purpose: (1) the host draws three's own transparent materials in its main pass, before pass 1; retail's go to the alpha list, after the weather sheet (everything else about

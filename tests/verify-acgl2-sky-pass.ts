@@ -5,8 +5,9 @@
  * The per-object STATE (what is drawn, Emissive, rotation, position) is pinned against the three.js renderer in tests/verify-acgl2-sky-frame.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, type ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, type ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
@@ -153,6 +154,53 @@ describe('SkyPass - what each pass draws and in what state', () => {
     t.sky.update({ ...t.input, dayGroup: -1 }, t.cam);
     expect(t.r.refs.released).toBe(4);
     expect(observe(t, 0).draws).toBe(0);
+  });
+});
+
+describe('SkyPass placement hand-off: the u_skyModel the shader gets', () => {
+  /** The u_skyModel matrices (16 floats each) the last `draw(pass)` set, in draw order. */
+  const models = (t: ReturnType<typeof build>, pass: 0 | 1): number[][] => {
+    const from = t.r.fake.log.length;
+    t.sky.draw(pass);
+    return t.r.fake.since(from).filter((c) => c.name === 'uniformMatrix4fv' && (c.args[0] as { name?: string }).name === 'u_skyModel').map((c) => Array.from(c.args[2] as ArrayLike<number>));
+  };
+  it('a non-weather object sits at its landblock corner minus the viewer (x and z not swapped), a weather object at the viewer; 1/4 scale, plus the group offset', () => {
+    const t = build();
+    // viewer x 100 (landblock 0, corner 0) and z 400 (landblock 2, corner 384): x and z differ, so a swapped hand-off cannot pass
+    t.cam[0] = 100; t.cam[1] = 50; t.cam[2] = 400;
+    t.sky.update(t.input, t.cam);
+    const p0 = models(t, 0);
+    expect(p0.length).toBe(3);
+    const near = (a: number, b: number): void => { expect(a).toBeCloseTo(b, 4); };
+    // object 0 (base sky: no rotation, scale 1/4)
+    near(p0[0][0], 0.25); near(p0[0][5], 0.25); near(p0[0][10], 0.25);
+    near(p0[0][12], (0 - 100) * 0.25 + 1.13); near(p0[0][13], (0 - 50) * 0.25); near(p0[0][14], (384 - 400) * 0.25 + 0.61);
+    // the weather sheet (props & 4, y -120 without props & 8): on the viewer horizontally
+    const p1 = models(t, 1);
+    expect(p1.length).toBe(1);
+    near(p1[0][12], 1.13); near(p1[0][13], (-120 - 50) * 0.25); near(p1[0][14], 0.61);
+  });
+});
+
+describe('Acgl2.attachDats twice', () => {
+  const STUB = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: { terrainInfo: { landSurfaces: { texMerge: null } } } } as never;
+  it('disposes the old particles and sky, into the library that retained them (before the library is replaced), and builds new ones', () => {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    a.attachDats(STUB);
+    const oldSky = a.sky!, oldParticles = a.particles!, oldLib = a.lib!;
+    expect(oldSky).not.toBeNull(); expect(oldParticles).not.toBeNull(); expect(oldLib).not.toBeNull();
+    const seen: Array<[string, unknown]> = [];
+    const skyDispose = oldSky.dispose.bind(oldSky);
+    oldSky.dispose = () => { seen.push(['sky', a.lib]); skyDispose(); };
+    const partDispose = oldParticles.dispose.bind(oldParticles);
+    oldParticles.dispose = () => { seen.push(['particles', a.lib]); partDispose(); };
+    a.attachDats(STUB);
+    expect(seen).toEqual([['particles', oldLib], ['sky', oldLib]]); // each saw the OLD library when it released
+    expect(a.sky).not.toBe(oldSky);
+    expect(a.particles).not.toBe(oldParticles);
+    expect(a.lib).not.toBe(oldLib);
   });
 });
 
