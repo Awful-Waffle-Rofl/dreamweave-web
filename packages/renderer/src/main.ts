@@ -2715,7 +2715,7 @@ async function main() {
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
   const acgl2IndoorClips = new Map<number, ClipRect>();
-  const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map();
+  const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   const acgl2PortedMeshes = new Set<THREE.Object3D>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
   if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));

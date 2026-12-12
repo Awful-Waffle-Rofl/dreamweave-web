@@ -153,6 +153,24 @@ What the host's per-frame feed (A3.3) calls. `acgl2.serverObjects` (a `ServerObj
 - **Not modelled.** An ObjDescEvent that changes the part set (remove and create again; the held items go with the holder, so re-attach), animated parts of a held item, an item held by an item, `DynamicParts` for a bare GfxObj with holding locations. `world.dyn.partWorldInto(h, k, out)` is the f64 world matrix of a part as last posed.
 - **Checks.** `tests/verify-acgl2-server-objects.ts` (hand-built Setups against three's `matrixWorld`: part set, ObjScale, placement, every holding location x holder transform x scales x item placement x rest/animated, follow-the-holder, lifecycle, zero allocation with a positive control) and `tests/verify-acgl2-server-objects-dat.ts` (the 64 CreateObjects recorded in `tests/fixtures/ac-session-001.bin` on the real dats, the recorded wielded spear on its holder, every holding location of the recorded holders; needs the dats).
 
+### Is it filed? (A3.3)
+
+`serverObjects.isFiled(h)` is true when a pose put at least one part of the live object into the grid or a cell. `setPose` answers true for any live handle (it does not say whether anything was filed), so a host that hides its own drawable only for what acgl2 draws asks this after the pose: an object whose parts are not loaded (a block acgl2 refused, a cell it does not hold) stays the host's.
+
+## Server-object feed, host side (M3, A3.3)
+
+`packages/renderer/src/dreamweave/acgl2/objectFeed.ts` (`Acgl2ObjectFeed`) is the host half of the layer above. Requested with `dynamicParts: ACGL2_DYNAMIC_PARTS` (= `RECOMMENDED_DYNAMIC_PARTS`) on the factory; behind `?acgl2=1`.
+
+- **Source.** Every frame, inside the world draw and after the cell feed, the feed visits `ServerObjectManager.getAllObjects()` and diffs it against its own books (generation stamps, no per-frame allocation). It does not hook CreateObject: an object is created in acgl2 the first frame three has a mesh for it, rebuilt when its mesh, Setup, ObjScale, placement or appearance changes, and removed the frame it leaves the map (despawn, out of range).
+- **Pose.** `setPose(h, entry, frames, cells, n)` with the root's position and rotation (no scale: the layer multiplies ObjScale in), the animation player's own part frames (`ServerObjectManager.partFramesOf`, the arrays are the player's cache, valid until its next step), and, for an object in an env cell, the full cell id three stamps on the root (`userData.objCellId`) when acgl2 holds that cell; otherwise nothing, which files it in the outdoor grid.
+- **Held items.** The feed finds the `wielded_<ParentLocation>` copies three builds under a holder's part and attaches the item to the holder with the item's own scale and the copy's placement. A holder is drawn by acgl2 only when EVERY copy on it is attached (hiding a part hides the copy under it); a copy that carries a light keeps the holder on three.
+- **What three stops drawing.** Only the `part_N` children of an object acgl2 posed and filed (`isFiled`), hidden for three's main pass and restored after it (`feed.drawables`). The roots are never hidden: three's matrix walk stops at a hidden top-level child and would leave the subtree stale (picking, attachments), and a hidden owner kills its object lights (`ObjectLightCarrier.sync`).
+- **What stays on three.** A recoloured object (sub-palettes or texture changes: the look is A3.1's; `?acgl2recolour=1` makes acgl2 draw it in its base colours, for measuring), a translucent or fading one, the selected one (a highlight copy), a root three itself hides (cell not drawn, offscreen, out of the world), an object whose cell acgl2 does not hold, one acgl2 refused or could not file, and the kinds opted out.
+- **Fallback.** Per object: a refusal or a throw leaves that object on three and is asked again after 30 frames, doubling to 960. A throw outside the per-object guard (the feed itself) releases every object and leaves three drawing all of them for that frame.
+- **Switches.** `?acgl2objects=0` (feed off), `?acgl2skip=player,creature,item,held`, `?acgl2recolour=1`; the same on `__ac.acgl2.knobs.objects` live.
+- **Not modelled.** The player's own character is not fed (its model is the host's own), a part undrawn by an animation hook, per-part translucency, shadows (three's shadow pass still sees the objects), other objects' dynamic lights, an object straddling a portal (filed in the one cell its root is in).
+- **Checks.** `tests/verify-acgl2-object-feed.ts` (a recording fake of the layer, the 65 recorded CreateObjects, the install's hide / restore, zero allocation with a positive control), `tools/acgl2-live-objects.ts` (the live arms: off, no feed, feed, feed with recoloured objects).
+
 ## Known limitations (M1)
 
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building

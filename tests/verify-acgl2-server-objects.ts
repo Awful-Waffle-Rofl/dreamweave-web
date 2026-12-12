@@ -292,6 +292,30 @@ describe('server objects: the build', () => {
   });
 });
 
+describe('server objects: isFiled (A3.3)', () => {
+  it('is true once a pose put a part into a loaded block, false for a dead handle, an unposed object, one posed outside every loaded block and one hidden; an item reads as its holder', () => {
+    const w = world();
+    w.r.w.addBlock(blockId(0, 0));
+    const h = w.so.create({ setupId: HOLDER_ID }), item = w.so.create({ setupId: ITEM_ID });
+    expect(w.so.isFiled(h)).toBe(false); // created, never posed
+    expect(w.so.attach(h, item, 1)).toBe(true);
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(true);
+    expect(w.so.isFiled(item)).toBe(true);
+    // posed where no block is loaded: setPose still answers true for a live handle, nothing is filed
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [5 * 192 + 50, 1, 5 * 192 + 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(false);
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(true);
+    w.so.hide(h);
+    expect(w.so.isFiled(h)).toBe(false);
+    expect(w.so.isFiled(-1)).toBe(false);
+    w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }));
+    w.so.remove(h);
+    expect(w.so.isFiled(h)).toBe(false); // a dead handle
+  });
+});
+
 // --------------------------------------------------------------------------------------------------------------------------- held
 
 interface HeldCase { holdLoc: number; itemPlacement: number | undefined; itemScale: number; x: Xform; frames: Array<PoseFrame | null> | null }

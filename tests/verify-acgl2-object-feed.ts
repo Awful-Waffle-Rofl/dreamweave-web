@@ -277,8 +277,11 @@ describe('the recorded session', () => {
     r.run(2, KNOBS({ recolour: true }));
     const gone = withMesh[3];
     const h = r.feed.handleOf(gone.guid);
+    const before = new Set(r.layer.live.keys());
     r.world.delete(gone.guid);
     r.run(3, KNOBS({ recolour: true }));
+    const added = [...r.layer.live.keys()].filter((k) => !before.has(k)).map((k) => r.layer.live.get(k)!.setupId.toString(16));
+    expect(added, `before ${before.size} withMesh ${withMesh.length}`).toEqual([]);
     expect(r.layer.removes).toEqual([h]);
     expect(r.layer.live.has(h)).toBe(false);
     expect(r.feed.handleOf(gone.guid)).toBe(-1);
@@ -569,7 +572,7 @@ describe('no allocation per frame', () => {
     for (let i = 0; i < 5; i++) once();
     expect(hidden.length).toBe(80 * PARTS); // everything was really drawn: an idle loop's zero is not evidence
     expect(r.layer.attached.size).toBe(8);
-    expect(r.layer.posed.size).toBe(88); // 80 objects and 8 copies, every one filed (the indoor ones through a held cell)
+    expect(r.layer.posed.size).toBe(80); // every object filed (the indoor ones through a held cell); the 8 copies follow their holders and are not posed
     const created = r.layer.creates;
     const delta = youngGrowth(once, 4000);
     expect(r.layer.creates).toBe(created); // steady state: nothing was built in the loop
