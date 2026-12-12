@@ -7,14 +7,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as fsMod from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
 import { defaultRunTimeoutS, parseArgs, selectIds, UsageError } from '../tools/playtest/run-guides.ts';
 import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader } from '../tools/playtest/run-data.ts';
 import { asciiEscape, buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
-import { agentAnswer } from '../tools/playtest/session.ts';
-import { result as toolResult } from '../tools/ac-agent/tools.ts';
+import { agentAnswer, makeAgentPort } from '../tools/playtest/session.ts';
+import { result as toolResult, TOOL_BY_NAME } from '../tools/ac-agent/tools.ts';
+import { toolContent } from '../tools/ac-agent/mcp-server.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, 'fixtures', 'playtest', 'playbook-onboarding.json');
@@ -250,5 +251,38 @@ describe('the agent port reads targetGone as not done', () => {
     expect(toolResult({ ok: true, message: 'done' })).toEqual({ text: 'done', isError: false });
     expect(toolResult({ ok: false, message: 'no such object' })).toEqual({ text: 'no such object', isError: true });
     expect(agentAnswer(toolResult({ ok: false, targetGone: true, message: 'Drudge is dead' })).ok).toBe(false);
+  });
+
+  it('attack alone accepts targetGone as done (goneIsOk); a real error still fails it, and use/cast keep gone a failure', () => {
+    const gone = { text: 'Drudge is dead', isError: false, targetGone: true };
+    expect(agentAnswer(gone, true)).toEqual({ ok: true, text: 'Drudge is dead' });
+    expect(agentAnswer(gone)).toEqual({ ok: false, text: 'Drudge is dead' });
+    expect(agentAnswer({ text: 'no such object', isError: true }, true).ok).toBe(false);
+    expect(agentAnswer({ text: 'swung', isError: false }, true).ok).toBe(true);
+  });
+
+  it('makeAgentPort wires it: ac_attack answering targetGone is ok, ac_use answering targetGone is not (the real tool objects, run stubbed)', async () => {
+    const attack = TOOL_BY_NAME.get('ac_attack')!;
+    const use = TOOL_BY_NAME.get('ac_use')!;
+    const gone = toolResult({ ok: false, targetGone: true, message: 'Drudge is dead' });
+    const spies = [vi.spyOn(attack, 'run').mockResolvedValue(gone), vi.spyOn(use, 'run').mockResolvedValue(gone)];
+    try {
+      const port = makeAgentPort('p');
+      expect(await port.attack('Drudge')).toEqual({ ok: true, text: 'Drudge is dead' });
+      expect(await port.use('Gem')).toEqual({ ok: false, text: 'Drudge is dead' });
+    } finally { for (const sp of spies) sp.mockRestore(); }
+  });
+
+  it('result() leaves what MCP and the CLI read byte-identical: toolContent and isError match the pre-change formula for every ok/targetGone combination', () => {
+    for (const ok of [true, false]) for (const targetGone of [undefined, true, false]) for (const message of ['', 'done', 'Drudge is dead']) {
+      const r = { ok, ...(targetGone === undefined ? {} : { targetGone }), message };
+      const old = { text: message, isError: !ok && !targetGone }; // the formula before the targetGone field existed
+      const now = toolResult(r);
+      expect(now.text).toBe(old.text);
+      expect(now.isError).toBe(old.isError);
+      expect(toolContent(now)).toEqual(toolContent(old));
+      expect(JSON.stringify(toolContent(now))).toBe(JSON.stringify(toolContent(old)));
+      expect('targetGone' in now).toBe(targetGone === true);
+    }
   });
 });

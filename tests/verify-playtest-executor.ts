@@ -963,7 +963,7 @@ describe('agent failures fail the step', () => {
     expect(rec.failure?.reason).toContain('use Gem: refused');
   });
 
-  it('attack with ok:false (which is what a targetGone answer becomes at the port) fails the step as runner', async () => {
+  it('attack with ok:false (a real refusal) fails the step as runner; a targetGone attack reaches the port as ok:true, so the post assertion decides', async () => {
     const r = rig();
     r.agent.actOk = (k) => k !== 'attack';
     const rec = await runPlan(via({ kind: 'agent', op: 'attack', target: { wcid: 9, name: 'Drudge' } }), r.ports, { retries: 0, stepMs: 2000 });

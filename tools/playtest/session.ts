@@ -41,19 +41,20 @@ function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promi
 
 /**
  * A tool's output as an AgentPort answer. `ok` is false for an error AND for `targetGone` (a target that died or went before the action): the tool
- * calls that "not an error" so its CLI exits 0, but a playtest step whose attack never landed has not been done. Only cast and attack set it
+ * calls that "not an error" so its CLI exits 0, but a step that needed the action done has not had it. `goneIsOk` is for attack alone: a dead target is
+ * what an attack step wants (the step's own post assertion still decides whether the kill counted); cast and use keep it a failure. Only cast and attack set it
  * (AgentApi.ts), so for walk, use and give this reads exactly like `!isError`.
  */
-export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }): { ok: boolean; text: string } => ({ ok: !o.isError && !o.targetGone, text: o.text });
+export const agentAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean }, goneIsOk = false): { ok: boolean; text: string } => ({ ok: !o.isError && (goneIsOk || !o.targetGone), text: o.text });
 
 /** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
 export function makeAgentPort(profile: string): AgentPort {
-  const tool = (name: string, a: Record<string, unknown>) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then(agentAnswer);
+  const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
     walkTo: (target) => tool('ac_walk_to', { target, within: 3, timeout_s: 60 }),
     use: (target) => tool('ac_use', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
-    attack: (target) => tool('ac_attack', { target }),
+    attack: (target) => tool('ac_attack', { target }, true),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
   };
 }
