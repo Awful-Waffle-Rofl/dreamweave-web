@@ -158,40 +158,52 @@ export function scanLayerA(line, opts = {}) {
  * login, sid, session) are not credentials on their own and are not in the list. A bare `key` and a bare `pass`
  * are deliberately out (cacheKey/art_key and PASS=FAIL are everywhere). A bare value after a SPACED separator
  * (`password = x`, `password: x`) must look like a literal (a digit or a symbol in it), so `password: string`,
- * `token = getToken()` and `auth.token` stay clean; a quoted or tight (`name=value`) value has no such test.
+ * `token = getToken()` and `auth.token` stay clean (in a data file - .md .json .yml .env .ini .toml .txt .conf .cfg, Config.js - a bare word
+ * is a value and is flagged: `password: swordfish`); a quoted or tight (`name=value`) value has no such test.
  * tools/lib/trace-redact.ts has its own list (it is TypeScript; this file is .mjs and cannot import it):
  * tests/verify-privacy-scan.ts drives both lists against each other in both directions.
  * A hit never prints more than the name for a value under 8 characters, and 3 characters of a longer one.
  */
-export const CRED_NAMES = ['password', 'passwd', 'passphrase', 'pwd', 'secret', 'token', 'auth', 'authorization', 'authkey'];
+/** The bare credential names: the ONE source of the regex below (an `_` in a name matches `_`, `-` or nothing). */
+export const CRED_NAMES = [
+  'password', 'passwd', 'passphrase', 'pwd', 'secret', 'token',
+  'auth', 'authorization', 'authentication', 'auth_token', 'auth_key', 'auth_secret', 'auth_header', 'auth_code', 'auth_cookie',
+];
 /** Words that make `<word>_key` / `<word>key` a credential name. */
 export const CRED_KEY_KINDS = ['api', 'access', 'secret', 'private', 'signing', 'master', 'encryption'];
-const CRED_CORE = `(?:pass(?:word|wd|phrase)|pwd|secret|token|auth(?:orization)?(?:[_-]?(?:token|key|secret|header|code))?|(?:${CRED_KEY_KINDS.join('|')})[_-]?key)`;
+const CRED_CORE = `(?:${[...CRED_NAMES].sort((a, b) => b.length - a.length).map((n) => n.replace(/_/g, '[_-]?')).join('|')}|(?:${CRED_KEY_KINDS.join('|')})[_-]?key)`;
 // A name is one run of [a-z0-9_-] (so a prefix is part of it, and the scan starts once per run, not once per character).
 const CRED_RE = new RegExp(
   `(?<![a-z0-9_-])(?<name>[a-z0-9_-]*${CRED_CORE}(?:[_-]?(?:hash|value|str|string))?)(?<nq>\\\\?["'])?(?<w1>\\s*)(?<sep>=|:|%3d)(?<w2>\\s*)(?:(?:bearer|basic)\\s+)?`
   + `(?:(?<q>\\\\?["'])(?<qv>(?:(?!\\k<q>)[^\\\\]|\\\\(?!\\k<q>).)*)|(?![$\\x7b(\\[<\\s"'\\\\])(?<uv>[^\\s&"'\`\\\\,;)}\\]<>]+))`,
   'gi',
 );
-const PLACEHOLDER_VALUE = /^(?:redacted|x{3,}|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_(].*|%[A-Za-z_]+%|\{\{.*\}\}|%s|%d|null|undefined|true|false|none|string|number|boolean|any|unknown|never|void|changeme|example|placeholder|secret|password|token|value|ID_\w+|hidden|masked|removed|your[-_ ]?\w*)$/i;
+const PLACEHOLDER_VALUE = /^(?:redacted|x{3,}|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_(].*|%[A-Za-z_]+%|\{\{.*\}\}|%s|%d|null|undefined|true|false|none|string|number|boolean|any|unknown|never|void|changeme|example|placeholder|secret|password|token|value|hidden|masked|removed|your[-_ ]?\w*)$/i;
+
+/** Cheap pre-test on a line, built from the same names (no second list to drift). */
+const CRED_PREFILTER = new RegExp(`${CRED_NAMES.map((n) => n.replace(/_/g, '[_-]?')).join('|')}|[_a-z-]key`, 'i');
+
+/** Files whose spaced `name: value` / `name = value` is data, not code: a bare word there is a value. */
+const DATA_FILE = /(?:\.(?:md|json|jsonc|ya?ml|env|ini|toml|txt|conf|cfg)|(?:^|\/)\.env[^/]*|(?:^|\/)(?:config|settings)[^/]*\.(?:js|mjs|cjs))(?: \(gzip\))?$/i;
 
 /** Credential hits on one line: [{ kind: 'credential', text }]. */
 export function scanCredentials(line, opts = {}) {
-  if (line.length < 4 || !/pass|pwd|secret|token|[_a-z-]key|auth/i.test(line)) return [];
+  if (line.length < 4 || !CRED_PREFILTER.test(line)) return [];
   if (!line.includes('=') && !line.includes(':') && !/%3d/i.test(line)) return [];
   const markAt = opts.waiver === false ? -1 : line.indexOf(ALLOW_MARKER);
   const waived = markAt < 0 ? new Set() : new Set(line.slice(markAt + ALLOW_MARKER.length).split(/\s+/).map((t) => t.replace(/^["'`(]+|["'`).,;]+$/g, '').replace(/["']/g, '')));
+  const dataFile = typeof opts.file === 'string' && DATA_FILE.test(opts.file.replace(/\.gz(?= \(gzip\)$|$)/i, ''));
   const out = [];
   for (const m of line.matchAll(CRED_RE)) {
     const g = m.groups;
     if (markAt >= 0 && m.index > markAt) continue; // the marker's own text is not a second credential
     const quoted = g.q !== undefined;
     const value = quoted ? g.qv : g.uv;
-    if (!value || PLACEHOLDER_VALUE.test(value)) continue;
-    if (/sync[_-]?token$/i.test(g.name)) continue; // Chrome GPU command-buffer sync tokens in traces, not credentials
+    if (!value || PLACEHOLDER_VALUE.test(value) || /^ID_\w+$/.test(value)) continue; // ID_ (upper case): client string-table ids
+    if (/(?:^|[_-])sync[_-]?token$/i.test(g.name) || /SyncToken$/.test(g.name)) continue; // Chrome GPU command-buffer sync tokens in traces, not credentials
     // a ternary's `? 'password' : 'text'` is code, not a credential
     if (g.sep === ':' && g.nq && /\?\s*\\?["']?$/.test(line.slice(Math.max(0, m.index - 8), m.index))) continue;
-    if (!quoted && (g.w1 || g.w2) && !/[0-9!@#%^&*+/~-]/.test(value)) continue; // a spaced bare value must look like a literal
+    if (!quoted && (g.w1 || g.w2) && !dataFile && !/[0-9!@#%^&*+/~-]/.test(value)) continue; // in code, a spaced bare value must look like a literal
     if (waived.has(`${g.name}=${value}`) || waived.has(`${g.name}:${value}`)) continue;
     out.push({ kind: 'credential', text: `${g.name}=${value.length >= 8 ? `${value.slice(0, 3)}...` : '...'}` });
   }

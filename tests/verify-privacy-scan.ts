@@ -996,6 +996,34 @@ describe('credentials: a value written next to a credential name', () => {
     const other = `{"${PW}":"${VAL}"} // privacy-scan: allow ${kv(PW, 'different')}`;
     expect(kinds(other)).toEqual(['credential']);
   });
+  it('a letters-only value after a spaced separator is a credential in a data file, and not in code', () => {
+    const word = ['sword', 'fish'].join('');
+    const lines = [`${PW}: ${word}`, `db_${PW} = ${word}`, `${PW}:  ${word}`];
+    for (const f of ['notes.md', 'deploy/app.yml', 'a.yaml', 'x.json', 'x.jsonc', '.env', '.env.example', 'prod.env', 'db.ini', 'a.toml', 'n.txt', 'a.conf', 'a.cfg', 'tools/classicace/Config.js', 'fixtures/t.json.gz (gzip)']) {
+      for (const l of lines) expect([f, l, scanCredentials(l, { file: f }).length]).toEqual([f, l, 1]);
+    }
+    for (const f of ['src/a.ts', 'tests/a.test.ts', 'tools/x.mjs', 'src/Settings.ts', undefined]) {
+      for (const l of lines) expect([f, l, scanCredentials(l, f ? { file: f } : {}).length]).toEqual([f, l, 0]);
+    }
+    // type words and placeholders stay clean even in a data file
+    for (const l of [`${PW}: string`, `${PW}: REDACTED`, `${PW}: <your-value>`, `${PW}:`]) expect([l, scanCredentials(l, { file: 'a.md' }).length]).toEqual([l, 0]);
+  });
+  it('ID_ (upper case) is a client string-table id; id_ is not, and sync_token is exempt only at a word or camel boundary', () => {
+    const tk = 'tok' + 'en';
+    expect(kinds(`?${tk}=ID_Zq7mK2xQ`)).toEqual([]);
+    expect(kinds(`?${tk}=id_Zq7mK2xQ`)).toEqual(['credential']);
+    for (const ok of [`"SyncToken": "abc:1234"`, `{"sync_${tk}":"v1"}`, `chromeSyncToken=abc12`]) expect([ok, kinds(ok)]).toEqual([ok, []]);
+    for (const bad of [`{"async_${tk}":"v1"}`, `{"resync_${tk}":"v1"}`, `async${'Token'}=abc12`]) expect([bad, kinds(bad)]).toEqual([bad, ['credential']]);
+    for (const n of ['auth_cookie', 'authentication', 'auth-cookie']) expect([n, kinds(`${n}=abc12`)]).toEqual([n, ['credential']]);
+    expect(kinds('author=abc12')).toEqual([]);
+  });
+  it('the regex is built from CRED_NAMES: every name is flagged bare and with a prefix (one source, no name only in the regex)', () => {
+    for (const n of CRED_NAMES) {
+      const name = n.replace(/_/g, '-');
+      expect([n, kinds(`${name}=${VAL}`)]).toEqual([n, ['credential']]);
+      expect([n, kinds(`X_${n}=${VAL}`)]).toEqual([n, ['credential']]);
+    }
+  });
   it('applies to .json files in a PR, in CI mode (they are text, so the line scan sees them)', () => {
     branchWith('feat', { 'fixtures/run.json': `{"url": "http://h/?${kv(PW, VAL)}&cb=1"}\n` });
     const r = spawnSync('node', [SCAN, '--base', 'origin/main', '--head', 'feat', '--layer-a-only', '--repo', work], { encoding: 'utf8', env: envFor() });

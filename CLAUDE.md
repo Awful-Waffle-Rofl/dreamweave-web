@@ -211,14 +211,17 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   inside gzip files. Shapes: `name=value`, `name: value`, `name = value`, `Authorization: Bearer <value>`, a
   URL-encoded `name%3Dvalue`, `"name": "value"` in JSON (also JSON escaped inside a string, `\"name\":\"value\"`), with
   quoted values holding any character, and values of one character. Names: `password`, `passwd`, `passphrase`, `pwd`,
-  `secret`, `token`, `auth`, `authorization`, `auth_token|key|secret|header|code`, and `api|access|secret|private|signing|master|encryption`
+  `secret`, `token`, `auth`, `authorization`, `authentication`, `auth_cookie|token|key|secret|header|code`, and `api|access|secret|private|signing|master|encryption`
   `key`, with any prefix (`DB_PASSWORD`, `access_token`, `client_secret`) and a `_hash`/`_value` suffix. Both lists are
   exported (`CRED_NAMES`, `CRED_KEY_KINDS`) and pinned against trace-redact's `SECRET_NAMES` in both directions by a
   test; the scanner is `.mjs` and cannot import the `.ts`. A bare `key` and a bare `pass` are out on purpose (`cacheKey`,
   `PASS=FAIL`); identity names (`account`, `user`, `login`) are not credentials on their own. Passes: an empty value,
   `REDACTED`, `<...>`, `***`, `xxx`, `${VAR}`/`$VAR`, `…`, type words (`string`, `number`), client string-table ids
-  (`ID_...`), Chrome `SyncToken` fields, a `? 'password' : 'x'` ternary, and a bare value after a SPACED separator that
-  has no digit or symbol in it (`password: string`, `token = getToken()`). A hit prints the name, plus 3 characters
+  (upper-case `ID_...`), Chrome `SyncToken`/`sync_token` fields (word or camel boundary only), a `? 'password' : 'x'`
+  ternary, and, in CODE files only, a bare value after a SPACED separator that has no digit or symbol in it
+  (`password: string`, `token = getToken()`). In data files (`.md .json .jsonc .yml .yaml .env .ini .toml .txt .conf .cfg`,
+  `.env*`, `Config.js`/`settings*.js`) a bare word is a value: `password: swordfish` is a hit. Also names `auth_cookie`,
+  `authentication`. A hit prints the name, plus 3 characters
   of a value of 8 or more; a shorter value is never echoed. Fix: write `REDACTED`, move the secret to local config or
   an environment variable, or (a fixture that needs a fake one) build it from pieces or put
   `privacy-scan: allow <name>=<value>` on the line (works for every shape; the quoted JSON spelling is accepted too; not

@@ -226,7 +226,7 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
     for (const t of text.includes('\0') ? [text, text.replace(/\0/g, '')] : [text]) {
       const have = (layer, h) => hits.some((x) => x.file === file && x.line === line && x.layer === layer && x.text === h.text);
       for (const h of scanLayerA(t, { waiver })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
-      if (!String(file).endsWith('(file name)')) for (const h of scanCredentials(t, { waiver })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
+      if (!String(file).endsWith('(file name)')) for (const h of scanCredentials(t, { waiver, file })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
       if (layerB.regexes.length) for (const h of scanLayerB(t, layerB.regexes, layerB.lines)) if (!have('B', h)) hits.push({ file, line, layer: 'B', commit, ...h });
     }
   };
@@ -310,14 +310,14 @@ async function history(o, layerB) {
   const hits = [];
   const commits = new Set();
   await scanDiffStream(g.lines, (file, line, text, commit) => {
-    const all = [...scanLayerA(text), ...scanCredentials(text)].map((h) => ({ file, line, layer: 'A', commit, ...h }));
+    const all = [...scanLayerA(text), ...scanCredentials(text, { file })].map((h) => ({ file, line, layer: 'A', commit, ...h }));
     if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes, layerB.lines).map((h) => ({ file, line, layer: 'B', commit, ...h })));
     for (const h of all) { hits.push(h); commits.add(commit); }
   });
   await g.done;
   // Gzip contents of the same commits (a diff shows a .gz as noise).
   const add = (commit) => (file, line, text) => {
-    const all = [...scanLayerA(text), ...scanCredentials(text, { waiver: false })].map((h) => ({ file, line, layer: 'A', commit, ...h }));
+    const all = [...scanLayerA(text), ...scanCredentials(text, { waiver: false, file })].map((h) => ({ file, line, layer: 'A', commit, ...h }));
     if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes, layerB.lines).map((h) => ({ file, line, layer: 'B', commit, ...h })));
     for (const h of all) { hits.push(h); commits.add(commit); }
   };
