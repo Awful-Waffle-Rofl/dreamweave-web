@@ -1,0 +1,189 @@
+/**
+ * Default-animation statics (A4.3): a landblock static or scenery whose Setup has a DefaultAnimation (a windmill, a flag, a waterwheel, a flicker)
+ * loops it, as it does in the retail client and in the three.js renderer.
+ *
+ * ---- Retail ---------------------------------------------------------------------------------------------------------------
+ * - `CPartArray::InitDefaults @ 00518980` appends AnimData(default_anim_id, low 0, high -1, 30 fps) as the looping tail of the Setup's
+ *   sequence, so a static starts on frame 0 (`CPhysicsObj::InitDefaults @ 005139d0` marks a STATIC object with a default animation 0x40000 and
+ *   puts it on `CPhysics::AddStaticAnimatingObject`).
+ * - `CPhysics::UseTime @ 00509950` runs `CPhysicsObj::animate_static_object @ 00513df0` for EVERY listed object each time its own quantum
+ *   (MIN_QUANTUM, 1/30 s) has passed, drawn or not: nothing in the loop tests the view, the distance or the degrade level. There is no
+ *   frozen-frame rule. The per-object gate is, in order (all against the object's own `update_time`):
+ *     1. no cell (not yet in the world): nothing (acgl2: an object here is always in a block that is loaded);
+ *     2. `dt <= 0.0002` (F_EPSILON): `update_time = now`, no step;
+ *     3. `dt < MIN_QUANTUM` (1/30 s, `dyninit $E114` 0.0333..): nothing, `update_time` kept, so the time accumulates to the next quantum;
+ *     4. `dt > 2.0` (HUGE_QUANTUM): `update_time = now`, no step;
+ *     5. else `CPartArray::Update(dt)` (no root motion), `UpdatePartsInternal`, then `process_hooks`; `update_time = now`.
+ *   Step 4 and the step itself are the shared `@ac/world-geom` stepper (`staticStepAllowed`, `StaticDefaultAnimation`); steps 2 and 3 are the
+ *   pacing this layer adds around it. The three.js driver (`world/StaticAnimationDriver.ts`) steps every frame; `minQuantum: 0` gives that
+ *   behaviour (the golden tests compare acgl2 with three.js in that mode, and then in retail's paced mode against the same recorded frames).
+ *   The initial `update_time` of a static was not traced: the first update only records the clock (the first step is one quantum later).
+ *
+ * ---- What this layer does -------------------------------------------------------------------------------------------------
+ * A held static is a DYNAMIC-band object (`DynamicParts`, A3.0), not a static row: its parts move, so their spheres and cell filing must follow
+ * (a static row's sphere is fixed at load), and an unanimated static keeps its static rows and costs nothing per frame. `update(now)` steps
+ * each object by retail's gate and poses it (`setObjectPose(h, entry, frames)`: a pose that changes no matrix writes nothing). The object is
+ * posed once when it is added (frame 0), so it draws from the first frame. Picking and `markDrawn` are the band's.
+ *
+ * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that moves or restyles the
+ * object (SetOmega, TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's
+ * object (`PhysicsScriptPlayer`); an animation that is missing, empty or unreadable; a full band. Sounds, particles and lights of a held
+ * static are still three's (its driver keeps running and fires the hooks).
+ */
+import { StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom';
+import { AnimationHookType } from '@ac/dat-parser/file-types/AnimationHook.js';
+import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
+import type { DynamicParts } from './DynamicParts.js';
+import type { ObjectRec } from './ModelLib.js';
+
+/** `MIN_QUANTUM` (CPhysics, `dyninit $E114`): 1/30 s, the shortest span `animate_static_object @ 00513df0` steps. */
+export const MIN_QUANTUM = 1 / 30;
+/** `F_EPSILON` as `animate_static_object @ 00513df0` compares it: a span this short or shorter only resets the clock. */
+export const STATIC_EPSILON = 0.0002;
+
+/** Hook types whose effect is a motion or a look of the object itself (three's `PhysicsScriptPlayer` applies them to its own object): a static with one stays on three. */
+const OBJECT_HOOKS = new Set<number>([
+  AnimationHookType.ReplaceObject, AnimationHookType.TransparentPart, AnimationHookType.Luminous, AnimationHookType.LuminousPart,
+  AnimationHookType.Diffuse, AnimationHookType.DiffusePart, AnimationHookType.Scale, AnimationHookType.NoDraw, AnimationHookType.Transparent,
+  AnimationHookType.SetOmega, AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart,
+]);
+
+/** True when `anim` carries a hook that moves or restyles the object (see `OBJECT_HOOKS`). */
+export function animationNeedsHost(anim: Animation): boolean {
+  for (const f of anim.partFrames) {
+    const hooks = (f as { hooks?: ReadonlyArray<{ hookType: number }> }).hooks;
+    if (hooks) for (let k = 0; k < hooks.length; k++) if (OBJECT_HOOKS.has(hooks[k].hookType)) return true;
+  }
+  return false;
+}
+
+export interface StaticAnimationStats {
+  /** Held objects now. */
+  held: number;
+  /** Cumulative: steps taken (a pose written), paced-out updates (less than a quantum), clock resets (dt <= epsilon or > HUGE_QUANTUM). */
+  stepped: number;
+  paced: number;
+  resets: number;
+  /** Cumulative refusals: the band had no run, the animation was missing or empty, a hook keeps it on three. */
+  refused: number;
+  noAnimation: number;
+  needsHost: number;
+}
+
+export class StaticAnimations {
+  readonly stats: StaticAnimationStats = { held: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
+  /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
+  version = 0;
+  private n = 0;
+  private cap = 16;
+  private handle = new Int32Array(this.cap);
+  private slot = new Int32Array(this.cap);
+  private setup = new Int32Array(this.cap);
+  /** Each object's world matrix (its own array, so a pose call allocates nothing). */
+  private entries: Float64Array[] = [];
+  /** Each object's `update_time` (NaN = not started: the first update records the clock). */
+  private upd = new Float64Array(this.cap).fill(NaN);
+  private anim: StaticDefaultAnimation[] = [];
+  private readonly animCache = new Map<number, Animation | null>();
+
+  /**
+   * `loadAnimation(id)`: the Animation 0x03.. (null when not readable). `minQuantum`: retail's `MIN_QUANTUM` (default), or 0 for the
+   * three.js driver's every-frame stepping (tests, an A/B).
+   */
+  constructor(
+    private readonly dyn: DynamicParts,
+    private readonly loadAnimation: (id: number) => Animation | null,
+    readonly minQuantum: number = MIN_QUANTUM,
+  ) {}
+
+  /** The Animation for an id, read once (a miss is remembered too). */
+  private animationOf(id: number): Animation | null {
+    let a = this.animCache.get(id);
+    if (a === undefined) { try { a = this.loadAnimation(id); } catch { a = null; } this.animCache.set(id, a); }
+    return a;
+  }
+
+  /**
+   * Hold a static: it becomes a dynamic-band object at `entry` (its world matrix, block origin included, copied) posed on frame 0 of `animId`.
+   * `blockSlot` ties it to its landblock (`removeSlot`). False = not held (the caller leaves it to three.js); see the header.
+   */
+  tryAdd(blockSlot: number, setupId: number, animId: number, rec: ObjectRec, entry: ArrayLike<number>): boolean {
+    const anim = this.animationOf(animId);
+    if (!anim || anim.numFrames === 0) { this.stats.noAnimation++; return false; }
+    if (animationNeedsHost(anim)) { this.stats.needsHost++; return false; }
+    const h = this.dyn.addObject(rec);
+    if (h < 0) { this.stats.refused++; return false; }
+    if (this.n === this.cap) this.grow();
+    const k = this.n++;
+    this.handle[k] = h; this.slot[k] = blockSlot; this.setup[k] = setupId | 0; this.upd[k] = NaN;
+    const own = new Float64Array(16);
+    for (let c = 0; c < 16; c++) own[c] = entry[c];
+    this.entries[k] = own;
+    const sda = new StaticDefaultAnimation(anim);
+    this.anim[k] = sda;
+    this.dyn.setObjectPose(h, own, sda.pose());
+    this.stats.held = this.n; this.version++;
+    return true;
+  }
+
+  private grow(): void {
+    const cap = this.cap * 2;
+    const h = new Int32Array(cap); h.set(this.handle); this.handle = h;
+    const s = new Int32Array(cap); s.set(this.slot); this.slot = s;
+    const u = new Int32Array(cap); u.set(this.setup); this.setup = u;
+    const t = new Float64Array(cap).fill(NaN); t.set(this.upd); this.upd = t;
+    this.cap = cap;
+  }
+
+  /** A landblock's objects went away: drop every static held for `blockSlot` (frees their band rows). */
+  removeSlot(blockSlot: number): void {
+    let k = 0;
+    while (k < this.n) {
+      if (this.slot[k] !== blockSlot) { k++; continue; }
+      this.dyn.removeObject(this.handle[k]);
+      const last = --this.n;
+      if (k !== last) {
+        this.handle[k] = this.handle[last]; this.slot[k] = this.slot[last]; this.setup[k] = this.setup[last]; this.upd[k] = this.upd[last];
+        this.entries[k] = this.entries[last];
+        this.anim[k] = this.anim[last];
+      }
+      this.anim.length = last; this.entries.length = last;
+      this.stats.held = this.n; this.version++;
+    }
+  }
+
+  /**
+   * `CPhysics::UseTime @ 00509950`: every held static, by `animate_static_object @ 00513df0`'s gate (see the header), whether or not it was drawn.
+   * `now` is a clock in seconds that only has to be monotonic (retail's `Timer::cur_time`). Allocates nothing once warm.
+   */
+  update(now: number): void {
+    const dyn = this.dyn, st = this.stats, floor = this.minQuantum > 0 ? STATIC_EPSILON : 0, quantum = this.minQuantum;
+    for (let k = 0, n = this.n; k < n; k++) {
+      const last = this.upd[k];
+      if (last !== last) { this.upd[k] = now; continue; } // NaN: the clock starts
+      const dt = now - last;
+      if (!(dt > floor)) { this.upd[k] = now; st.resets++; continue; }
+      if (dt < quantum) { st.paced++; continue; }
+      this.upd[k] = now;
+      if (!staticStepAllowed(dt)) { st.resets++; continue; }
+      dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].step(dt));
+      st.stepped++;
+    }
+  }
+
+  /** Whether the static of Setup `setupId` at world (x, y, z) (Y up, block origin included: the three.js object's position) is held. For the host's hide rule. */
+  holds(setupId: number, x: number, y: number, z: number): boolean {
+    const id = setupId | 0;
+    for (let k = 0; k < this.n; k++) {
+      if (this.setup[k] !== id) continue;
+      const e = this.entries[k];
+      if (Math.abs(e[12] - x) < 1e-4 && Math.abs(e[13] - y) < 1e-4 && Math.abs(e[14] - z) < 1e-4) return true;
+    }
+    return false;
+  }
+
+  /** The band handle of held object `k` (0 .. held - 1), for tests and diagnostics; -1 out of range. */
+  handleAt(k: number): number { return k >= 0 && k < this.n ? this.handle[k] : -1; }
+  /** The Setup id of held object `k`. */
+  setupAt(k: number): number { return k >= 0 && k < this.n ? this.setup[k] : -1; }
+}

@@ -18,6 +18,7 @@ import { multiProgramSources, programSources, type ShaderParams } from './shader
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
+import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
@@ -210,6 +211,13 @@ export interface Acgl2Init {
    * after the band, so this is also where the first static part's row index starts.
    */
   dynamicParts?: number;
+  /**
+   * Default-animation statics (A4.3): with a dynamic band, a landblock static or scenery whose Setup has a DefaultAnimation loops it in the band (README "Default-animation
+   * statics"). false = file them at their Resting pose as a static row (the pre-A4.3 behaviour, and what a world with no band always does).
+   */
+  animatedStatics?: boolean;
+  /** Retail's pacing for those statics, seconds: `MIN_QUANTUM` (1/30) when omitted; 0 steps on every `updateStatics` like the three.js driver. */
+  staticMinQuantum?: number;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -298,7 +306,10 @@ export class Acgl2 {
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
 
+  private readonly initOpts: Acgl2Init;
+
   constructor(init: Acgl2Init) {
+    this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
     this.caps = readCapabilities(gl);
@@ -417,7 +428,7 @@ export class Acgl2 {
       this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
     }
     if (texMerge) this.loadDetail(texMerge.terrainDesc, lib);
-    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
+    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena, { animatedStatics: this.initOpts.animatedStatics, staticMinQuantum: this.initOpts.staticMinQuantum });
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
@@ -520,6 +531,15 @@ export class Acgl2 {
     const rec = this.lib.objectFor(objId, false);
     return rec ? w.dyn.addObject(rec) : -1;
   }
+
+  /**
+   * Step every default-animation static (A4.3, README "Default-animation statics"): call once per frame BEFORE `beginFrame`, with a monotonic clock in seconds
+   * (retail's `Timer::cur_time`). Each static is stepped by retail's per-object gate whether or not it was drawn. A no-op without the dynamic band.
+   */
+  updateStatics(nowSec: number): void { this.loader?.statics?.update(nowSec); }
+
+  /** The default-animation statics layer (null without a band, or with `animatedStatics: false`): `stats`, `holds`. */
+  get statics(): StaticAnimations | null { return this.loader?.statics ?? null; }
 
   /** The landblock "nearest" is measured from when the world is full (the player's block). Optional: the last frame's camera block is the default. */
   setFocus(landblockId: number): void { this.loader?.setFocus(landblockId); }
