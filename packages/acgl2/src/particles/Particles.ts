@@ -326,8 +326,8 @@ export class Particles {
   start(emitterInfo: number | ParticleEmitterInfo, parent: { staticPart: number } | null, partIndex?: number, offset?: ParticleVec3 | null, opts?: ParticleStartOptions): number;
   start(emitterInfo: number | ParticleEmitterInfo, parent: number | { matrix: ArrayLike<number> }, partIndex: number, offset: ParticleVec3 | null, opts: ParticleStartOptionsCell): number;
   start(emitterInfo: number | ParticleEmitterInfo, parent: ParticleParent | null, partIndex = -1, offset: ParticleVec3 | null = null, opts: ParticleStartOptions = {}): number {
-    if (parent !== null && typeof parent !== 'object' || (parent !== null && 'matrix' in parent)) {
-      if (opts.inLandCell === undefined) throw new Error('acgl2 particles: start needs opts.inLandCell for a dynamic-object or matrix parent (it carries no cell)');
+    if (parent !== null && (typeof parent === 'number' || 'matrix' in parent) && opts.inLandCell === undefined) {
+      throw new Error('acgl2 particles: start needs opts.inLandCell for a dynamic-object or matrix parent (it carries no cell)');
     }
     const info = typeof emitterInfo === 'number' ? this.infoOf(emitterInfo) : emitterInfo;
     if (!info) { this.stats.refused++; return 0; }
@@ -634,7 +634,7 @@ export class Particles {
         const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
         if (!isOpaquePass(p) && !commutes(p)) sorted = true;
       }
-      // The particles of this mesh, far first when their blend is order dependent (retail sorts every part of the alpha list by viewer distance).
+      // The particles of this mesh, far first when their blend is order dependent (retail inserts a cell's parts into the alpha list by viewer distance, CYpt descending: README difference 6).
       let m = 0;
       for (let i = 0; i < n; i++) if (s.slot[i] === k) s.order[m++] = i;
       if (sorted) this.sortByKey(s.order, m, s.key);

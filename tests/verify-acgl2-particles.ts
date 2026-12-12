@@ -268,7 +268,7 @@ describe('acgl2 particles - the manager', () => {
     const o = dyn.addObject(rec);
     expect(o).toBeGreaterThanOrEqual(0);
     dyn.setObjectPose(o, matrix(100, 0, 100));
-    const h = s.p.start(info({ maxParticles: 1, initialParticles: 1 }), o, 1, { x: 0, y: 0, z: 0 });
+    const h = s.p.start(info({ maxParticles: 1, initialParticles: 1 }), o, 1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     expect(h).toBeGreaterThan(0);
     s.p.beginFrame(cam(100, 0, 100));
     expect(Array.from(s.p.instanceData.subarray(0, 3))).toEqual([3, 0, 0]); // part row 1 sits 3 m along x from the object
@@ -277,7 +277,7 @@ describe('acgl2 particles - the manager', () => {
     s.p.beginFrame(cam(100, 0, 100));
     // a Still emitter's particle keeps the position it was born at: the emitter moved, the particle stayed
     expect(s.p.instanceData[0]).toBe(3);
-    expect(s.p.start(info(), 987654, 0, { x: 0, y: 0, z: 0 })).toBe(0); // not a live object: refused
+    expect(s.p.start(info(), 987654, 0, { x: 0, y: 0, z: 0 }, { inLandCell: true })).toBe(0); // not a live object: refused
     const i = s.r.w.addPart(s.r.w.addBlock(blockId(1, 1)), s.chain, matrix(199, 2, 201), 192, 0, 192); // a part's matrix is a WORLD matrix; the block origin only feeds the packed row
     expect(i).toBeGreaterThanOrEqual(0);
     const hs = s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { staticPart: i }, -1, { x: 0, y: 0, z: 0 });

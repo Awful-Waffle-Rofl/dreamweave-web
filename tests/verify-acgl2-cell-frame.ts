@@ -11,8 +11,9 @@ import {
   Acgl2, BLOCK_SIZE, CELL_PIPELINE_OF, CellLib, CellLoader, CellLightGather, CellLightStore, LIGHT_SET_OBJECT_BASE, ModelLib, PART_CELL_MESH, PIPELINE_COUNT,
   PIPE_CELL, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA, PIPE_CELL_ALPHA_ADD, PIPE_CELL_CLIP, PIPE_CELL_INVALPHA, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA,
   PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_LAND, REC_INTS, REC_PIPELINE, REC_PART, StaticLightPool,
-  WorldLoader, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
+  Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
+import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
@@ -275,6 +276,41 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     r.a.beginFrame(frameInput(CAM));
     expect(r.w.cellFrameActive).toBe(false);
     expect(opaqueRecords(r).every((x) => x.part === out)).toBe(true);
+  });
+
+  it('particles in the indoor view: a land-cell emitter draws with the landscape (before the depth clear), an env-cell emitter after the cells; outdoors nothing clears', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    const seq = (f: CellFrameInput): string[] => {
+      r.a.setCellFrame(f);
+      r.a.invalidateGlState();
+      r.a.beginFrame(frameInput(CAM));
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      return r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'drawElementsInstanced' || c.name === 'clear').map((c) => c.name);
+    };
+    const indoor = seq(cellFrame(1, true, [CELL_A]));
+    expect(p.recordCount(0)).toBe(2); // one record per emitter
+    const clear = indoor.indexOf('clear');
+    expect(clear).toBeGreaterThan(0);
+    expect(indoor.slice(0, clear).filter((n) => n === 'drawElementsInstanced')).toHaveLength(1); // the land-cell emitter, with the landscape
+    expect(indoor.slice(clear + 1).filter((n) => n === 'drawElementsInstanced')).toHaveLength(1); // the env-cell emitter, after the cells
+    expect(indoor[indoor.length - 1]).toBe('drawElementsInstanced');
+    const outdoors = seq(cellFrame(0, true, [CELL_A]));
+    expect(outdoors).not.toContain('clear');
+    expect(outdoors.filter((n) => n === 'drawElementsInstanced')).toHaveLength(2);
   });
 
   it('setCellFrame copies the ids: the host reuses its sets, and a later mutation of them changes nothing already handed over', () => {

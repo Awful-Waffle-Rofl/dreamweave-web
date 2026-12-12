@@ -425,6 +425,7 @@ export class Acgl2 {
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
+    this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first
     mutable.particles = new Particles(this, dats.portal);
     return this.loader!;
   }

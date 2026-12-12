@@ -261,7 +261,8 @@ Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ addr
 - A particle is an ordinary `CPhysicsPart` of a private particle object (`makeParticleObject @ 00512640`, `CPartArray::CreateParticle @ 005194f0`,
   `CSetup::makeParticleSetup @ 005201f0`) drawn through the part path (`CPhysicsPart::Draw @ 0050d7a0`, `RenderMeshSubset @ 0059ca10`); translucent, additive and
   clip-map surfaces go to the delayed alpha list (`s_AlphaDelayMask`) sorted by part viewer distance. The alpha batches here are sorted far to near by emitter
-  distance, and by particle distance inside an emitter when the batch's blend is order dependent (additive blends commute and skip the sort).
+  distance (and by particle distance inside an emitter when the batch's blend is order dependent; additive blends commute and skip the sort), then merged into the
+  world's alpha list by that distance (difference 6).
 - A fading particle (`start_trans`, `final_trans` or `trans_rand` nonzero) draws opaque and clip surfaces as SRCALPHA/INVSRCALPHA with the test and the depth write
   off (`SetSurface` state of a faded part): the particle program maps those batches to `PIPE_MESH_ALPHA`.
 - `CPhysicsObj::ShouldDrawParticles @ 0050fe60`: an emitter whose object is farther than the emitter's degrade distance (`GfxObjDegradeInfo::get_max_degrade_distance @ 0051e2d0`,
@@ -283,8 +284,15 @@ Differences from retail that remain (each is a place the shared simulation, pinn
 3. Retail kills with `lifespan <= lifetime` and stops on `total_particles != 0`; the simulation tests `> 0` for the count.
 4. Retail integrates in x87/float32; the simulation in doubles and writes f32 outputs (about 4 mm at the world edge, the same as three.js).
 5. The in-view half of `ShouldDrawParticles` (the object's cell being in view) is not modelled: an emitter behind the camera still simulates and is laid out.
-6. Particles are drawn after the world's alpha list (not interleaved with it by distance), lit by the sun and ambient only: the env-cell light pool (A3.4) is not applied, and
-   emitters of the sky pass are not covered.
+6. Alpha order is an approximation. Retail files every translucent part, a particle's included, in one alpha list (`AddMeshToAlphaList @ 0059c230`, flushed in insertion
+   order by `FlushAlphaList @ 0059d2e0`; nothing sorts at the flush), so the order is cell-major (cells far to near, CYpt-descending inside a cell). Here the world's
+   alpha list keeps its planner order and each particle alpha record (far to near by emitter distance) is drawn after the world records whose CYpt (`World.alphaKey`, written
+   by `ListFill`) is at least its own and before the first smaller one (`Acgl2.drawAlpha`): a particle behind a window or water plane blends before it, as in retail. The
+   planner's order is not monotone in CYpt, so a particle can land a cell off from where retail files it; exact retail order would need one virtual part per (emitter,
+   mesh run) filed through `ListFill` (a larger change). Opaque and clip particle records: in the indoor view with a landscape backdrop (`cellFrameMode` 1) a land-cell
+   emitter draws with the landscape, before the depth clear, and an env-cell emitter after the cells (a retail particle is drawn with the cell its object is in; inferred
+   from the `PView::DrawCells` structure, not rendered); otherwise after the world's opaque list. Particles are lit by the sun and ambient only: the env-cell light pool
+   (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
 ## Graphics options (A4.9): every retail option row and where it lands
