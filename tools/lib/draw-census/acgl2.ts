@@ -91,6 +91,25 @@ export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: stri
       });
     }
     const st = a.stats;
+    // ACGL2_BENCH_FRAMES=<n>: wall time of beginFrame (cull, list fill, uniforms) per heading, over n repeated frames after 50 warm-up frames. process.hrtime, not performance.now:
+    // the census replaces performance.now with a virtual clock. Printed to stderr only, never stored in the result or a baseline.
+    const benchN = Number(process.env.ACGL2_BENCH_FRAMES ?? 0);
+    if (benchN > 0) {
+      fake.setQuiet(true);
+      for (const p of poses) {
+        const ms: number[] = [];
+        for (let i = 0; i < benchN + 50; i++) {
+          const f = frameInput(p, degMul, degradeDistance, 1000 + i);
+          const t0 = process.hrtime.bigint();
+          a.beginFrame(f);
+          const t1 = process.hrtime.bigint();
+          if (i >= 50) ms.push(Number(t1 - t0) / 1e6);
+        }
+        ms.sort((x, y) => x - y);
+        const at = (q: number): number => ms[Math.min(ms.length - 1, Math.floor(ms.length * q))];
+        console.error(`[acgl2-bench] ${spec.id} heading ${p.heading}: beginFrame median ${at(0.5).toFixed(3)} ms, p10 ${at(0.1).toFixed(3)}, p90 ${at(0.9).toFixed(3)} (n=${ms.length}, parts drawn ${w.stats.partsDrawn})`);
+      }
+    }
     return { id: spec.id, preset: spec.preset, ldd: spec.ldd, blocks: { requested: want.length, loaded: st.blocksLoaded, dropped: want.length - st.blocksLoaded, refused: st.blocksRefused, evicted: st.blocksEvicted, capacity: st.blocksCapacity, objects: objects.size }, threeMeanPasses, headings, totals: acgl2RowTotals(headings) };
   } finally {
     a.dispose();
