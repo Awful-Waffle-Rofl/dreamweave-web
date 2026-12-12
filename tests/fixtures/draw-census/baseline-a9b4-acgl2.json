@@ -1,0 +1,1177 @@
+{
+ "schema": 1,
+ "tool": "draw-census-acgl2",
+ "label": "baseline",
+ "generatedAt": "",
+ "commit": "1262574c92503dfe99dba6f4e342a284add691de",
+ "dats": {
+  "portal": {
+   "file": "client_portal.dat",
+   "bytes": 926941184,
+   "headSha256": "b2afaf3672bf71a51693d5be03db068cfae1cf99805237e562f051ed21920ea1"
+  },
+  "cell": {
+   "file": "client_cell_1.dat",
+   "bytes": 348127232,
+   "headSha256": "ab6bd8cee6bc8209d7e5f7d16db2cd7b5850de6c91bb275248e71ebeab5c3cf6"
+  }
+ },
+ "spot": {
+  "landblock": "0xa9b4",
+  "x": 32532,
+  "z": 34567,
+  "feetY": 94
+ },
+ "degMul": 1,
+ "headingCount": 12,
+ "notModeled": [
+  "server objects (the three.js census replays the CreateObject fixture; acgl2 draws the dat landblock content only, so its totals sit below the three.js ones by those objects)",
+  "animated parts: acgl2 draws animated setups at their Resting placement",
+  "sky, creatures, particles and the player figure: the host draws those between the two acgl2 passes",
+  "interior cell culling by portal view: the three.js census runs the doorway flood, acgl2 files parts by cell only",
+  "GPU cost, and the cull and submit timings (cullMs, submitMs are wall times: never compared)",
+  "the host bridge (M1-6): the world is fed whole blocks around the spot, not through a streaming ring"
+ ],
+ "rows": [
+  {
+   "id": "classic@ldd5",
+   "preset": "classic",
+   "ldd": 5,
+   "blocks": {
+    "terrain": 121,
+    "objects": 9
+   },
+   "headings": [
+    {
+     "heading": 0,
+     "yaw": 0,
+     "draws": 374,
+     "glCalls": 798,
+     "programSwitches": 2,
+     "textureBinds": 14,
+     "triangles": 19315,
+     "partsTested": 824,
+     "partsDrawn": 255,
+     "kinds": {
+      "land": 38,
+      "mesh_alpha": 81,
+      "mesh_clip": 98,
+      "mesh_opaque": 157
+     }
+    },
+    {
+     "heading": 1,
+     "yaw": 0.523599,
+     "draws": 413,
+     "glCalls": 877,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 21604,
+     "partsTested": 855,
+     "partsDrawn": 295,
+     "kinds": {
+      "land": 37,
+      "mesh_alpha": 75,
+      "mesh_clip": 129,
+      "mesh_opaque": 172
+     }
+    },
+    {
+     "heading": 2,
+     "yaw": 1.047198,
+     "draws": 325,
+     "glCalls": 701,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 18305,
+     "partsTested": 814,
+     "partsDrawn": 248,
+     "kinds": {
+      "land": 38,
+      "mesh_alpha": 33,
+      "mesh_clip": 141,
+      "mesh_opaque": 113
+     }
+    },
+    {
+     "heading": 3,
+     "yaw": 1.570796,
+     "draws": 242,
+     "glCalls": 538,
+     "programSwitches": 2,
+     "textureBinds": 18,
+     "triangles": 11237,
+     "partsTested": 878,
+     "partsDrawn": 185,
+     "kinds": {
+      "land": 43,
+      "mesh_alpha": 6,
+      "mesh_clip": 135,
+      "mesh_opaque": 58
+     }
+    },
+    {
+     "heading": 4,
+     "yaw": 2.094395,
+     "draws": 206,
+     "glCalls": 470,
+     "programSwitches": 3,
+     "textureBinds": 19,
+     "triangles": 6837,
+     "partsTested": 931,
+     "partsDrawn": 138,
+     "kinds": {
+      "land": 43,
+      "mesh_alpha": 4,
+      "mesh_clip": 116,
+      "mesh_opaque": 41,
+      "punch": 2
+     }
+    },
+    {
+     "heading": 5,
+     "yaw": 2.617994,
+     "draws": 218,
+     "glCalls": 505,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 4947,
+     "partsTested": 864,
+     "partsDrawn": 108,
+     "kinds": {
+      "land": 44,
+      "mesh_alpha": 6,
+      "mesh_clip": 83,
+      "mesh_opaque": 79,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 6,
+     "yaw": 3.141593,
+     "draws": 271,
+     "glCalls": 611,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 4478,
+     "partsTested": 933,
+     "partsDrawn": 109,
+     "kinds": {
+      "land": 48,
+      "mesh_alpha": 12,
+      "mesh_clip": 47,
+      "mesh_opaque": 154,
+      "punch": 10
+     }
+    },
+    {
+     "heading": 7,
+     "yaw": 3.665191,
+     "draws": 332,
+     "glCalls": 733,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5859,
+     "partsTested": 822,
+     "partsDrawn": 130,
+     "kinds": {
+      "land": 45,
+      "mesh_alpha": 25,
+      "mesh_clip": 40,
+      "mesh_opaque": 211,
+      "punch": 11
+     }
+    },
+    {
+     "heading": 8,
+     "yaw": 4.18879,
+     "draws": 300,
+     "glCalls": 667,
+     "programSwitches": 3,
+     "textureBinds": 28,
+     "triangles": 5798,
+     "partsTested": 762,
+     "partsDrawn": 126,
+     "kinds": {
+      "land": 45,
+      "mesh_alpha": 30,
+      "mesh_clip": 28,
+      "mesh_opaque": 190,
+      "punch": 7
+     }
+    },
+    {
+     "heading": 9,
+     "yaw": 4.712389,
+     "draws": 252,
+     "glCalls": 568,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 5819,
+     "partsTested": 795,
+     "partsDrawn": 116,
+     "kinds": {
+      "land": 44,
+      "mesh_alpha": 24,
+      "mesh_clip": 49,
+      "mesh_opaque": 129,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 10,
+     "yaw": 5.235988,
+     "draws": 199,
+     "glCalls": 460,
+     "programSwitches": 3,
+     "textureBinds": 23,
+     "triangles": 5904,
+     "partsTested": 780,
+     "partsDrawn": 111,
+     "kinds": {
+      "land": 40,
+      "mesh_alpha": 11,
+      "mesh_clip": 55,
+      "mesh_opaque": 88,
+      "punch": 5
+     }
+    },
+    {
+     "heading": 11,
+     "yaw": 5.759587,
+     "draws": 294,
+     "glCalls": 643,
+     "programSwitches": 3,
+     "textureBinds": 16,
+     "triangles": 11165,
+     "partsTested": 765,
+     "partsDrawn": 194,
+     "kinds": {
+      "land": 37,
+      "mesh_alpha": 46,
+      "mesh_clip": 87,
+      "mesh_opaque": 121,
+      "punch": 3
+     }
+    }
+   ],
+   "totals": {
+    "meanDraws": 285.5,
+    "maxDraws": 413,
+    "minDraws": 199
+   }
+  },
+  {
+   "id": "low@ldd8",
+   "preset": "low",
+   "ldd": 8,
+   "blocks": {
+    "terrain": 289,
+    "objects": 9
+   },
+   "headings": [
+    {
+     "heading": 0,
+     "yaw": 0,
+     "draws": 415,
+     "glCalls": 880,
+     "programSwitches": 2,
+     "textureBinds": 14,
+     "triangles": 19397,
+     "partsTested": 824,
+     "partsDrawn": 255,
+     "kinds": {
+      "land": 79,
+      "mesh_alpha": 81,
+      "mesh_clip": 98,
+      "mesh_opaque": 157
+     }
+    },
+    {
+     "heading": 1,
+     "yaw": 0.523599,
+     "draws": 456,
+     "glCalls": 963,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 21690,
+     "partsTested": 855,
+     "partsDrawn": 295,
+     "kinds": {
+      "land": 80,
+      "mesh_alpha": 75,
+      "mesh_clip": 129,
+      "mesh_opaque": 172
+     }
+    },
+    {
+     "heading": 2,
+     "yaw": 1.047198,
+     "draws": 368,
+     "glCalls": 787,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 18391,
+     "partsTested": 814,
+     "partsDrawn": 248,
+     "kinds": {
+      "land": 81,
+      "mesh_alpha": 33,
+      "mesh_clip": 141,
+      "mesh_opaque": 113
+     }
+    },
+    {
+     "heading": 3,
+     "yaw": 1.570796,
+     "draws": 286,
+     "glCalls": 626,
+     "programSwitches": 2,
+     "textureBinds": 18,
+     "triangles": 11325,
+     "partsTested": 878,
+     "partsDrawn": 185,
+     "kinds": {
+      "land": 87,
+      "mesh_alpha": 6,
+      "mesh_clip": 135,
+      "mesh_opaque": 58
+     }
+    },
+    {
+     "heading": 4,
+     "yaw": 2.094395,
+     "draws": 251,
+     "glCalls": 560,
+     "programSwitches": 3,
+     "textureBinds": 19,
+     "triangles": 6927,
+     "partsTested": 931,
+     "partsDrawn": 138,
+     "kinds": {
+      "land": 88,
+      "mesh_alpha": 4,
+      "mesh_clip": 116,
+      "mesh_opaque": 41,
+      "punch": 2
+     }
+    },
+    {
+     "heading": 5,
+     "yaw": 2.617994,
+     "draws": 265,
+     "glCalls": 599,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5041,
+     "partsTested": 864,
+     "partsDrawn": 108,
+     "kinds": {
+      "land": 91,
+      "mesh_alpha": 6,
+      "mesh_clip": 83,
+      "mesh_opaque": 79,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 6,
+     "yaw": 3.141593,
+     "draws": 317,
+     "glCalls": 703,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 4570,
+     "partsTested": 933,
+     "partsDrawn": 109,
+     "kinds": {
+      "land": 94,
+      "mesh_alpha": 12,
+      "mesh_clip": 47,
+      "mesh_opaque": 154,
+      "punch": 10
+     }
+    },
+    {
+     "heading": 7,
+     "yaw": 3.665191,
+     "draws": 379,
+     "glCalls": 827,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5953,
+     "partsTested": 822,
+     "partsDrawn": 130,
+     "kinds": {
+      "land": 92,
+      "mesh_alpha": 25,
+      "mesh_clip": 40,
+      "mesh_opaque": 211,
+      "punch": 11
+     }
+    },
+    {
+     "heading": 8,
+     "yaw": 4.18879,
+     "draws": 346,
+     "glCalls": 759,
+     "programSwitches": 3,
+     "textureBinds": 28,
+     "triangles": 5890,
+     "partsTested": 762,
+     "partsDrawn": 126,
+     "kinds": {
+      "land": 91,
+      "mesh_alpha": 30,
+      "mesh_clip": 28,
+      "mesh_opaque": 190,
+      "punch": 7
+     }
+    },
+    {
+     "heading": 9,
+     "yaw": 4.712389,
+     "draws": 295,
+     "glCalls": 654,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 5905,
+     "partsTested": 795,
+     "partsDrawn": 116,
+     "kinds": {
+      "land": 87,
+      "mesh_alpha": 24,
+      "mesh_clip": 49,
+      "mesh_opaque": 129,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 10,
+     "yaw": 5.235988,
+     "draws": 243,
+     "glCalls": 548,
+     "programSwitches": 3,
+     "textureBinds": 23,
+     "triangles": 5992,
+     "partsTested": 780,
+     "partsDrawn": 111,
+     "kinds": {
+      "land": 84,
+      "mesh_alpha": 11,
+      "mesh_clip": 55,
+      "mesh_opaque": 88,
+      "punch": 5
+     }
+    },
+    {
+     "heading": 11,
+     "yaw": 5.759587,
+     "draws": 338,
+     "glCalls": 731,
+     "programSwitches": 3,
+     "textureBinds": 16,
+     "triangles": 11253,
+     "partsTested": 765,
+     "partsDrawn": 194,
+     "kinds": {
+      "land": 81,
+      "mesh_alpha": 46,
+      "mesh_clip": 87,
+      "mesh_opaque": 121,
+      "punch": 3
+     }
+    }
+   ],
+   "totals": {
+    "meanDraws": 329.9,
+    "maxDraws": 456,
+    "minDraws": 243
+   }
+  },
+  {
+   "id": "medium@ldd11",
+   "preset": "medium",
+   "ldd": 11,
+   "blocks": {
+    "terrain": 529,
+    "objects": 9
+   },
+   "headings": [
+    {
+     "heading": 0,
+     "yaw": 0,
+     "draws": 472,
+     "glCalls": 994,
+     "programSwitches": 2,
+     "textureBinds": 14,
+     "triangles": 19511,
+     "partsTested": 824,
+     "partsDrawn": 255,
+     "kinds": {
+      "land": 136,
+      "mesh_alpha": 81,
+      "mesh_clip": 98,
+      "mesh_opaque": 157
+     }
+    },
+    {
+     "heading": 1,
+     "yaw": 0.523599,
+     "draws": 515,
+     "glCalls": 1081,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 21808,
+     "partsTested": 855,
+     "partsDrawn": 295,
+     "kinds": {
+      "land": 139,
+      "mesh_alpha": 75,
+      "mesh_clip": 129,
+      "mesh_opaque": 172
+     }
+    },
+    {
+     "heading": 2,
+     "yaw": 1.047198,
+     "draws": 428,
+     "glCalls": 907,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 18511,
+     "partsTested": 814,
+     "partsDrawn": 248,
+     "kinds": {
+      "land": 141,
+      "mesh_alpha": 33,
+      "mesh_clip": 141,
+      "mesh_opaque": 113
+     }
+    },
+    {
+     "heading": 3,
+     "yaw": 1.570796,
+     "draws": 346,
+     "glCalls": 746,
+     "programSwitches": 2,
+     "textureBinds": 18,
+     "triangles": 11445,
+     "partsTested": 878,
+     "partsDrawn": 185,
+     "kinds": {
+      "land": 147,
+      "mesh_alpha": 6,
+      "mesh_clip": 135,
+      "mesh_opaque": 58
+     }
+    },
+    {
+     "heading": 4,
+     "yaw": 2.094395,
+     "draws": 313,
+     "glCalls": 684,
+     "programSwitches": 3,
+     "textureBinds": 19,
+     "triangles": 7051,
+     "partsTested": 931,
+     "partsDrawn": 138,
+     "kinds": {
+      "land": 150,
+      "mesh_alpha": 4,
+      "mesh_clip": 116,
+      "mesh_opaque": 41,
+      "punch": 2
+     }
+    },
+    {
+     "heading": 5,
+     "yaw": 2.617994,
+     "draws": 327,
+     "glCalls": 723,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5165,
+     "partsTested": 864,
+     "partsDrawn": 108,
+     "kinds": {
+      "land": 153,
+      "mesh_alpha": 6,
+      "mesh_clip": 83,
+      "mesh_opaque": 79,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 6,
+     "yaw": 3.141593,
+     "draws": 379,
+     "glCalls": 827,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 4694,
+     "partsTested": 933,
+     "partsDrawn": 109,
+     "kinds": {
+      "land": 156,
+      "mesh_alpha": 12,
+      "mesh_clip": 47,
+      "mesh_opaque": 154,
+      "punch": 10
+     }
+    },
+    {
+     "heading": 7,
+     "yaw": 3.665191,
+     "draws": 432,
+     "glCalls": 933,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 6059,
+     "partsTested": 822,
+     "partsDrawn": 130,
+     "kinds": {
+      "land": 145,
+      "mesh_alpha": 25,
+      "mesh_clip": 40,
+      "mesh_opaque": 211,
+      "punch": 11
+     }
+    },
+    {
+     "heading": 8,
+     "yaw": 4.18879,
+     "draws": 394,
+     "glCalls": 855,
+     "programSwitches": 3,
+     "textureBinds": 28,
+     "triangles": 5986,
+     "partsTested": 762,
+     "partsDrawn": 126,
+     "kinds": {
+      "land": 139,
+      "mesh_alpha": 30,
+      "mesh_clip": 28,
+      "mesh_opaque": 190,
+      "punch": 7
+     }
+    },
+    {
+     "heading": 9,
+     "yaw": 4.712389,
+     "draws": 339,
+     "glCalls": 742,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 5993,
+     "partsTested": 795,
+     "partsDrawn": 116,
+     "kinds": {
+      "land": 131,
+      "mesh_alpha": 24,
+      "mesh_clip": 49,
+      "mesh_opaque": 129,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 10,
+     "yaw": 5.235988,
+     "draws": 296,
+     "glCalls": 654,
+     "programSwitches": 3,
+     "textureBinds": 23,
+     "triangles": 6098,
+     "partsTested": 780,
+     "partsDrawn": 111,
+     "kinds": {
+      "land": 137,
+      "mesh_alpha": 11,
+      "mesh_clip": 55,
+      "mesh_opaque": 88,
+      "punch": 5
+     }
+    },
+    {
+     "heading": 11,
+     "yaw": 5.759587,
+     "draws": 394,
+     "glCalls": 843,
+     "programSwitches": 3,
+     "textureBinds": 16,
+     "triangles": 11365,
+     "partsTested": 765,
+     "partsDrawn": 194,
+     "kinds": {
+      "land": 137,
+      "mesh_alpha": 46,
+      "mesh_clip": 87,
+      "mesh_opaque": 121,
+      "punch": 3
+     }
+    }
+   ],
+   "totals": {
+    "meanDraws": 386.3,
+    "maxDraws": 515,
+    "minDraws": 296
+   }
+  },
+  {
+   "id": "high@ldd15",
+   "preset": "high",
+   "ldd": 15,
+   "blocks": {
+    "terrain": 961,
+    "objects": 9
+   },
+   "headings": [
+    {
+     "heading": 0,
+     "yaw": 0,
+     "draws": 477,
+     "glCalls": 1004,
+     "programSwitches": 2,
+     "textureBinds": 14,
+     "triangles": 19461,
+     "partsTested": 824,
+     "partsDrawn": 255,
+     "kinds": {
+      "land": 141,
+      "mesh_alpha": 81,
+      "mesh_clip": 98,
+      "mesh_opaque": 157
+     }
+    },
+    {
+     "heading": 1,
+     "yaw": 0.523599,
+     "draws": 608,
+     "glCalls": 1267,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 21994,
+     "partsTested": 855,
+     "partsDrawn": 295,
+     "kinds": {
+      "land": 232,
+      "mesh_alpha": 75,
+      "mesh_clip": 129,
+      "mesh_opaque": 172
+     }
+    },
+    {
+     "heading": 2,
+     "yaw": 1.047198,
+     "draws": 533,
+     "glCalls": 1117,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 18721,
+     "partsTested": 814,
+     "partsDrawn": 248,
+     "kinds": {
+      "land": 246,
+      "mesh_alpha": 33,
+      "mesh_clip": 141,
+      "mesh_opaque": 113
+     }
+    },
+    {
+     "heading": 3,
+     "yaw": 1.570796,
+     "draws": 446,
+     "glCalls": 946,
+     "programSwitches": 2,
+     "textureBinds": 18,
+     "triangles": 11645,
+     "partsTested": 878,
+     "partsDrawn": 185,
+     "kinds": {
+      "land": 247,
+      "mesh_alpha": 6,
+      "mesh_clip": 135,
+      "mesh_opaque": 58
+     }
+    },
+    {
+     "heading": 4,
+     "yaw": 2.094395,
+     "draws": 421,
+     "glCalls": 900,
+     "programSwitches": 3,
+     "textureBinds": 19,
+     "triangles": 7267,
+     "partsTested": 931,
+     "partsDrawn": 138,
+     "kinds": {
+      "land": 258,
+      "mesh_alpha": 4,
+      "mesh_clip": 116,
+      "mesh_opaque": 41,
+      "punch": 2
+     }
+    },
+    {
+     "heading": 5,
+     "yaw": 2.617994,
+     "draws": 406,
+     "glCalls": 881,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5155,
+     "partsTested": 831,
+     "partsDrawn": 108,
+     "kinds": {
+      "land": 232,
+      "mesh_alpha": 6,
+      "mesh_clip": 83,
+      "mesh_opaque": 79,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 6,
+     "yaw": 3.141593,
+     "draws": 300,
+     "glCalls": 666,
+     "programSwitches": 3,
+     "textureBinds": 27,
+     "triangles": 3470,
+     "partsTested": 852,
+     "partsDrawn": 79,
+     "kinds": {
+      "land": 141,
+      "mesh_alpha": 6,
+      "mesh_clip": 40,
+      "mesh_opaque": 104,
+      "punch": 9
+     }
+    },
+    {
+     "heading": 7,
+     "yaw": 3.665191,
+     "draws": 275,
+     "glCalls": 616,
+     "programSwitches": 3,
+     "textureBinds": 27,
+     "triangles": 4619,
+     "partsTested": 741,
+     "partsDrawn": 100,
+     "kinds": {
+      "land": 52,
+      "mesh_alpha": 19,
+      "mesh_clip": 33,
+      "mesh_opaque": 161,
+      "punch": 10
+     }
+    },
+    {
+     "heading": 8,
+     "yaw": 4.18879,
+     "draws": 200,
+     "glCalls": 464,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 4418,
+     "partsTested": 681,
+     "partsDrawn": 96,
+     "kinds": {
+      "land": 9,
+      "mesh_alpha": 24,
+      "mesh_clip": 21,
+      "mesh_opaque": 140,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 9,
+     "yaw": 4.712389,
+     "draws": 216,
+     "glCalls": 496,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 5363,
+     "partsTested": 714,
+     "partsDrawn": 116,
+     "kinds": {
+      "land": 8,
+      "mesh_alpha": 24,
+      "mesh_clip": 49,
+      "mesh_opaque": 129,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 10,
+     "yaw": 5.235988,
+     "draws": 172,
+     "glCalls": 406,
+     "programSwitches": 3,
+     "textureBinds": 23,
+     "triangles": 5646,
+     "partsTested": 780,
+     "partsDrawn": 111,
+     "kinds": {
+      "land": 13,
+      "mesh_alpha": 11,
+      "mesh_clip": 55,
+      "mesh_opaque": 88,
+      "punch": 5
+     }
+    },
+    {
+     "heading": 11,
+     "yaw": 5.759587,
+     "draws": 319,
+     "glCalls": 693,
+     "programSwitches": 3,
+     "textureBinds": 16,
+     "triangles": 11095,
+     "partsTested": 765,
+     "partsDrawn": 194,
+     "kinds": {
+      "land": 62,
+      "mesh_alpha": 46,
+      "mesh_clip": 87,
+      "mesh_opaque": 121,
+      "punch": 3
+     }
+    }
+   ],
+   "totals": {
+    "meanDraws": 364.4,
+    "maxDraws": 608,
+    "minDraws": 172
+   }
+  },
+  {
+   "id": "classic@ldd8",
+   "preset": "classic",
+   "ldd": 8,
+   "blocks": {
+    "terrain": 289,
+    "objects": 9
+   },
+   "headings": [
+    {
+     "heading": 0,
+     "yaw": 0,
+     "draws": 415,
+     "glCalls": 880,
+     "programSwitches": 2,
+     "textureBinds": 14,
+     "triangles": 19397,
+     "partsTested": 824,
+     "partsDrawn": 255,
+     "kinds": {
+      "land": 79,
+      "mesh_alpha": 81,
+      "mesh_clip": 98,
+      "mesh_opaque": 157
+     }
+    },
+    {
+     "heading": 1,
+     "yaw": 0.523599,
+     "draws": 456,
+     "glCalls": 963,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 21690,
+     "partsTested": 855,
+     "partsDrawn": 295,
+     "kinds": {
+      "land": 80,
+      "mesh_alpha": 75,
+      "mesh_clip": 129,
+      "mesh_opaque": 172
+     }
+    },
+    {
+     "heading": 2,
+     "yaw": 1.047198,
+     "draws": 368,
+     "glCalls": 787,
+     "programSwitches": 2,
+     "textureBinds": 15,
+     "triangles": 18391,
+     "partsTested": 814,
+     "partsDrawn": 248,
+     "kinds": {
+      "land": 81,
+      "mesh_alpha": 33,
+      "mesh_clip": 141,
+      "mesh_opaque": 113
+     }
+    },
+    {
+     "heading": 3,
+     "yaw": 1.570796,
+     "draws": 286,
+     "glCalls": 626,
+     "programSwitches": 2,
+     "textureBinds": 18,
+     "triangles": 11325,
+     "partsTested": 878,
+     "partsDrawn": 185,
+     "kinds": {
+      "land": 87,
+      "mesh_alpha": 6,
+      "mesh_clip": 135,
+      "mesh_opaque": 58
+     }
+    },
+    {
+     "heading": 4,
+     "yaw": 2.094395,
+     "draws": 251,
+     "glCalls": 560,
+     "programSwitches": 3,
+     "textureBinds": 19,
+     "triangles": 6927,
+     "partsTested": 931,
+     "partsDrawn": 138,
+     "kinds": {
+      "land": 88,
+      "mesh_alpha": 4,
+      "mesh_clip": 116,
+      "mesh_opaque": 41,
+      "punch": 2
+     }
+    },
+    {
+     "heading": 5,
+     "yaw": 2.617994,
+     "draws": 265,
+     "glCalls": 599,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5041,
+     "partsTested": 864,
+     "partsDrawn": 108,
+     "kinds": {
+      "land": 91,
+      "mesh_alpha": 6,
+      "mesh_clip": 83,
+      "mesh_opaque": 79,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 6,
+     "yaw": 3.141593,
+     "draws": 317,
+     "glCalls": 703,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 4570,
+     "partsTested": 933,
+     "partsDrawn": 109,
+     "kinds": {
+      "land": 94,
+      "mesh_alpha": 12,
+      "mesh_clip": 47,
+      "mesh_opaque": 154,
+      "punch": 10
+     }
+    },
+    {
+     "heading": 7,
+     "yaw": 3.665191,
+     "draws": 379,
+     "glCalls": 827,
+     "programSwitches": 3,
+     "textureBinds": 30,
+     "triangles": 5953,
+     "partsTested": 822,
+     "partsDrawn": 130,
+     "kinds": {
+      "land": 92,
+      "mesh_alpha": 25,
+      "mesh_clip": 40,
+      "mesh_opaque": 211,
+      "punch": 11
+     }
+    },
+    {
+     "heading": 8,
+     "yaw": 4.18879,
+     "draws": 346,
+     "glCalls": 759,
+     "programSwitches": 3,
+     "textureBinds": 28,
+     "triangles": 5890,
+     "partsTested": 762,
+     "partsDrawn": 126,
+     "kinds": {
+      "land": 91,
+      "mesh_alpha": 30,
+      "mesh_clip": 28,
+      "mesh_opaque": 190,
+      "punch": 7
+     }
+    },
+    {
+     "heading": 9,
+     "yaw": 4.712389,
+     "draws": 295,
+     "glCalls": 654,
+     "programSwitches": 3,
+     "textureBinds": 25,
+     "triangles": 5905,
+     "partsTested": 795,
+     "partsDrawn": 116,
+     "kinds": {
+      "land": 87,
+      "mesh_alpha": 24,
+      "mesh_clip": 49,
+      "mesh_opaque": 129,
+      "punch": 6
+     }
+    },
+    {
+     "heading": 10,
+     "yaw": 5.235988,
+     "draws": 243,
+     "glCalls": 548,
+     "programSwitches": 3,
+     "textureBinds": 23,
+     "triangles": 5992,
+     "partsTested": 780,
+     "partsDrawn": 111,
+     "kinds": {
+      "land": 84,
+      "mesh_alpha": 11,
+      "mesh_clip": 55,
+      "mesh_opaque": 88,
+      "punch": 5
+     }
+    },
+    {
+     "heading": 11,
+     "yaw": 5.759587,
+     "draws": 338,
+     "glCalls": 731,
+     "programSwitches": 3,
+     "textureBinds": 16,
+     "triangles": 11253,
+     "partsTested": 765,
+     "partsDrawn": 194,
+     "kinds": {
+      "land": 81,
+      "mesh_alpha": 46,
+      "mesh_clip": 87,
+      "mesh_opaque": 121,
+      "punch": 3
+     }
+    }
+   ],
+   "totals": {
+    "meanDraws": 329.9,
+    "maxDraws": 456,
+    "minDraws": 243
+   }
+  }
+ ]
+}
