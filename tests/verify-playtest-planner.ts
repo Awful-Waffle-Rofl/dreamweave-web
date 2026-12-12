@@ -1,0 +1,706 @@
+/**
+ * tools/playtest planner: playbook validation, one test per planning rule, golden plans for the onboarding chain, and the plan-guides CLI. Pure: no
+ * browser, no shard, no network. The fixture (tests/fixtures/playtest/playbook-onboarding.json) holds the seven chain guides exactly as ACE's
+ * Content/quest-guides has them, the stamp writers read from ACE's tools/quest-guides/stamp_roles.tsv (op `write:*` rows only, trigger split into
+ * kind / item) and the weenie types and names from the prod world database; its guidesSha is a dummy.
+ *
+ * Each rule test builds the smallest playbook that exercises one rule, so changing the rule changes the plan it asserts on.
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { loadPlaybookFile, parsePlaybook, PlaybookError, playbookIssues, validatePlaybook, type Condition, type Guide, type GuideStep, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
+import {
+  assertionVerb, chooseStampWriter, classifyGuide, coverageRow, describeAction, planGuide, planGuides, planLines, selectGuides, stepHasPlace,
+  type Action, type Plan, type PlannedStep, type StepMode,
+} from '../tools/playtest/planner.ts';
+import { formatCoverage, parseArgs, run, UsageError } from '../tools/playtest/plan-guides.ts';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, 'fixtures', 'playtest', 'playbook-onboarding.json');
+const GOLDEN = join(HERE, 'fixtures', 'playtest', 'plans-onboarding.golden.txt');
+const CHAIN = ['TrainingAcademy', 'PathwardenHoltburg', 'UnbiddenDoorHoltburg', 'UnbiddenDoorShoushi', 'UnbiddenDoorYaraq', 'UnbiddenDoorSanamar', 'FacilityHub'];
+
+// ----------------------------------------------------------------------------------------------------------------------------------- helpers
+
+const CREATURE = 10;
+const PORTAL = 7;
+const GEM = 38;
+const GENERIC = 1;
+
+function step(id: string, done: Condition, extra: Partial<GuideStep> = {}): GuideStep {
+  return { id, text: `step ${id}`, done, ...extra };
+}
+
+function guide(id: string, steps: GuideStep[], extra: Partial<Guide> = {}): Guide {
+  return { id, title: id, tier: 'A', requires: [], landblockSets: {}, steps, complete: { allSteps: true }, ...extra };
+}
+
+function writer(wcid: number, trigger: string, itemWcid: number | null = null, itemName: string | null = null): Writer {
+  return { wcid, trigger, itemWcid, itemName };
+}
+
+function pbOf(guides: Guide[], writers: Record<string, Writer[]> = {}, weenies: Record<number, [number, string]> = {}): Playbook {
+  const w: Playbook['weenies'] = {};
+  for (const [k, [type, name]] of Object.entries(weenies)) w[k] = { type, name };
+  return { schema: 1, guidesSha: '0123456789abcdef', guides: Object.fromEntries(guides.map((g) => [g.id, g])), dropped: [], writers, weenies: w };
+}
+
+/** Plan one guide made of `steps`; returns the planned steps. */
+function stepsOf(steps: GuideStep[], writers: Record<string, Writer[]> = {}, weenies: Record<number, [number, string]> = {}, extra: Partial<Guide> = {}, opts = {}): PlannedStep[] {
+  return planGuide(pbOf([guide('G', steps, extra)], writers, weenies), 'G', opts).steps;
+}
+
+const only = (steps: PlannedStep[]): PlannedStep => {
+  expect(steps).toHaveLength(1);
+  return steps[0];
+};
+
+const verbs = (s: PlannedStep): string[] => s.actions.map(describeAction);
+
+function deepFreeze<T>(v: T): T {
+  if (v !== null && typeof v === 'object' && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const k of Object.keys(v as object)) deepFreeze((v as Record<string, unknown>)[k]);
+  }
+  return v;
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------- playbook
+
+describe('playbook validation', () => {
+  it('loads the committed fixture: 7 guides, writers keyed by lowercase stamp, weenies keyed by wcid', () => {
+    const pb = loadPlaybookFile(FIXTURE);
+    expect(Object.keys(pb.guides).sort()).toEqual([...CHAIN].sort());
+    expect(pb.guidesSha).toMatch(/^[0-9a-f]{16}$/);
+    expect(Object.keys(pb.writers).every((k) => k === k.toLowerCase())).toBe(true);
+    expect(pb.weenies['49563']).toEqual({ type: GEM, name: 'Facility Hub Portal Gem' });
+    expect(pb.writers['faciltyhubfound_1111']).toEqual([{ wcid: 49563, trigger: 'Use', itemWcid: null, itemName: null }]);
+  });
+
+  const good = (): Record<string, unknown> => JSON.parse(readFileSync(FIXTURE, 'utf8')) as Record<string, unknown>;
+  const mutate = (f: (pb: any) => void): string[] => {
+    const pb = good();
+    f(pb);
+    return playbookIssues(pb);
+  };
+
+  it('accepts the fixture without issues', () => {
+    expect(playbookIssues(good())).toEqual([]);
+  });
+
+  it.each([
+    ['schema 2', (pb: any) => { pb.schema = 2; }, /schema: expected 1/],
+    ['a short guidesSha', (pb: any) => { pb.guidesSha = 'abc'; }, /guidesSha/],
+    ['an upper-case guidesSha', (pb: any) => { pb.guidesSha = '0123456789ABCDEF'; }, /guidesSha/],
+    ['a guide whose id differs from its key', (pb: any) => { pb.guides.FacilityHub.id = 'Other'; }, /guides\.FacilityHub\.id/],
+    ['a bad tier', (pb: any) => { pb.guides.FacilityHub.tier = 'Z'; }, /tier/],
+    ['a duplicate step id', (pb: any) => { pb.guides.FacilityHub.steps[1].id = 'gem'; }, /duplicate step id/],
+    ['no steps', (pb: any) => { pb.guides.FacilityHub.steps = []; }, /steps/],
+    ['a condition with two kinds', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { stamp: 'a', hasItem: 5 }; }, /exactly one kind/],
+    ['an unknown condition kind', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { wibble: 1 }; }, /exactly one kind/],
+    ['a kill without need', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { kill: 5 }; }, /need/],
+    ['a handIn without npc', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { handIn: 5 }; }, /npc/],
+    ['an empty anyOf', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { anyOf: [] }; }, /anyOf/],
+    ['nesting deeper than 4', (pb: any) => { pb.guides.FacilityHub.steps[0].done = { allOf: [{ allOf: [{ allOf: [{ allOf: [{ manual: true }] }] }] }] }; }, /deeper than 4/],
+    ['untrackOnLeave naming no set', (pb: any) => { pb.guides.FacilityHub.untrackOnLeave = 'nowhere'; }, /untrackOnLeave/],
+    ['an upper-case writers key', (pb: any) => { pb.writers.Bad = []; }, /must be lowercase/],
+    ['a writer without a trigger', (pb: any) => { pb.writers.bad = [{ wcid: 5, trigger: '' }]; }, /trigger/],
+    ['a non-numeric weenie key', (pb: any) => { pb.weenies.abc = { type: 1, name: 'x' }; }, /decimal wcid/],
+    ['a weenie without a type', (pb: any) => { pb.weenies['5'] = { name: 'x' }; }, /integer type/],
+    ['a weenie name that is a number', (pb: any) => { pb.weenies['5'] = { type: 1, name: 5 }; }, /string or null name/],
+    ['dropped that is not an array', (pb: any) => { pb.dropped = {}; }, /dropped/],
+  ])('rejects %s', (_label, f, re) => {
+    expect(mutate(f).join('\n')).toMatch(re);
+  });
+
+  it('parsePlaybook reports bad JSON and non-objects as a PlaybookError, and lists every issue', () => {
+    expect(() => parsePlaybook('{nope')).toThrow(PlaybookError);
+    expect(() => parsePlaybook('[]')).toThrow(/must be a JSON object/);
+    try {
+      validatePlaybook({ schema: 3, guidesSha: 'x', guides: {}, dropped: [], writers: {}, weenies: {} });
+      expect.unreachable();
+    } catch (e) {
+      expect((e as PlaybookError).issues).toHaveLength(2);
+    }
+  });
+
+  it('accepts a null weenie name', () => {
+    const pb = good();
+    (pb.weenies as Record<string, unknown>)['5'] = { type: 10, name: null };
+    expect(playbookIssues(pb)).toEqual([]);
+  });
+
+  it('normalises writer item fields and missing requires / landblockSets', () => {
+    const pb = validatePlaybook({
+      schema: 1, guidesSha: '0123456789abcdef', dropped: [], weenies: {},
+      guides: { A: { id: 'A', title: 'A', tier: 'B', steps: [{ id: 's', text: 't', done: { manual: true } }], complete: { allSteps: true } } },
+      writers: { x: [{ wcid: 5, trigger: 'Use' }] },
+    });
+    expect(pb.guides.A.requires).toEqual([]);
+    expect(pb.guides.A.landblockSets).toEqual({});
+    expect(pb.writers.x[0]).toEqual({ wcid: 5, trigger: 'Use', itemWcid: null, itemName: null });
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ rules
+
+describe('talk and handIn', () => {
+  it('talk: goto npc, then the agent walks to and uses the npc; real', () => {
+    const s = only(stepsOf([step('t', { talk: 100 })], {}, { 100: [CREATURE, 'Edda'] }));
+    expect(s.mode).toBe('real');
+    expect(s.actions).toEqual([
+      { kind: 'shard', verb: 'goto npc 100' },
+      { kind: 'agent', op: 'walkUse', target: { wcid: 100, name: 'Edda' } },
+    ]);
+  });
+
+  it('talk with a list uses the first npc', () => {
+    expect(verbs(only(stepsOf([step('t', { talk: [7, 8] })])))).toEqual(['shard goto npc 7', 'agent walkUse 7']);
+  });
+
+  it('handIn: give the item at the start of the step, then goto the npc, then the agent gives it; real', () => {
+    const s = only(stepsOf([step('h', { handIn: 55, npc: 100 })], {}, { 100: [CREATURE, 'Edda'], 55: [GENERIC, 'Horn'] }));
+    expect(s.mode).toBe('real');
+    expect(s.actions).toEqual([
+      { kind: 'shard', verb: 'give 55' },
+      { kind: 'shard', verb: 'goto npc 100' },
+      { kind: 'agent', op: 'give', target: { wcid: 100, name: 'Edda' }, item: { wcid: 55, name: 'Horn' } },
+    ]);
+  });
+
+  it('handIn lists use the first item and the first npc', () => {
+    expect(verbs(only(stepsOf([step('h', { handIn: [5, 6], npc: [7, 8] })])))).toEqual(['shard give 5', 'shard goto npc 7', 'agent give 5 -> 7']);
+  });
+
+  it('an item is never given before its own step: every give sits in the later step, never in setup or an earlier step', () => {
+    const steps = stepsOf([step('a', { talk: 100 }), step('b', { handIn: 55, npc: 100 })]);
+    expect(steps[0].actions.some((a) => a.kind === 'shard' && a.verb.startsWith('give'))).toBe(false);
+    expect(steps[1].actions[0]).toEqual({ kind: 'shard', verb: 'give 55' });
+    const plan = planGuide(pbOf([guide('G', [step('a', { talk: 100 }), step('b', { handIn: 55, npc: 100 })])]), 'G');
+    expect(plan.setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard track G']);
+  });
+});
+
+describe('stamp leaves: writer choice', () => {
+  const W = (list: Writer[]): Record<string, Writer[]> => ({ stampx: list });
+
+  it('prefers the writer equal to the step npc over an earlier writer', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' }, { npc: 200 })], W([writer(100, 'Use'), writer(200, 'Use')]), { 100: [CREATURE, 'A'], 200: [CREATURE, 'B'] }));
+    expect(verbs(s)).toEqual(['shard goto npc 200', 'agent walkUse 200 "B"']);
+    expect(s.mode).toBe('real');
+  });
+
+  it('without a step npc takes the first writer with a direct trigger, skipping non-direct ones', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(90, 'PickUp'), writer(100, 'Use'), writer(200, 'Use')]), { 100: [CREATURE, 'A'] }));
+    expect(verbs(s)).toEqual(['shard goto npc 100', 'agent walkUse 100 "A"']);
+  });
+
+  it('stamp names match the writers table case-insensitively', () => {
+    const s = only(stepsOf([step('s', { stamp: 'sTaMpX' })], W([writer(100, 'Use')]), { 100: [CREATURE, 'A'] }));
+    expect(s.mode).toBe('real');
+  });
+
+  it('a Give writer: give the item, goto the writer, the agent gives the item', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'Give', 55, 'Horn')]), { 100: [CREATURE, 'A'], 55: [GENERIC, 'Horn'] }));
+    expect(s.actions).toEqual([
+      { kind: 'shard', verb: 'give 55' },
+      { kind: 'shard', verb: 'goto npc 100' },
+      { kind: 'agent', op: 'give', target: { wcid: 100, name: 'A' }, item: { wcid: 55, name: 'Horn' } },
+    ]);
+  });
+
+  it('a Refuse writer is handled like a Give writer', () => {
+    expect(verbs(only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'Refuse', 55)]))))).toEqual(['shard give 55', 'shard goto npc 100', 'agent give 55 -> 100']);
+  });
+
+  it('a Give writer that names no item cannot be triggered, so the next usable writer wins', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'Give'), writer(200, 'Use')])));
+    expect(verbs(s)).toEqual(['shard goto npc 200', 'agent walkUse 200']);
+  });
+
+  it('a Portal writer is an object the agent walks to and uses', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(300, 'Portal')]), { 300: [PORTAL, 'Exit'] }));
+    expect(verbs(s)).toEqual(['shard goto npc 300', 'agent walkUse 300 "Exit"']);
+    expect(s.mode).toBe('real');
+  });
+
+  it.each(['38', 'Activation', 'Drop', 'HeartBeat', 'PickUp', 'Scream', 'Vendor', 'Wield', 'WoundedTaunt', 'orphan', 'SomethingNew'])('trigger %s is not usable: the stamp is set by shortcut', (trigger) => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, trigger, 55)]), { 100: [CREATURE, 'A'] }));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'stamp set StampX' }]);
+  });
+
+  it('a missing weenie entry or a null name: planned from the step fields, no name on the target, placed-writer path allowed, item path not', () => {
+    const noWeenie = only(stepsOf([step('s', { stamp: 'StampX' }, { npc: 100 })], W([writer(100, 'Use')])));
+    expect(noWeenie.actions).toEqual([{ kind: 'shard', verb: 'goto npc 100' }, { kind: 'agent', op: 'walkUse', target: { wcid: 100 } }]);
+    const nullName = only(stepsOf([step('t', { talk: 100 })], {}, { 100: [CREATURE, null as unknown as string] }));
+    expect(nullName.actions[1]).toEqual({ kind: 'agent', op: 'walkUse', target: { wcid: 100 } });
+    expect(only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(49563, 'Use')]))).actions).toEqual([{ kind: 'shard', verb: 'goto npc 49563' }, { kind: 'agent', op: 'walkUse', target: { wcid: 49563 } }]);
+  });
+
+  it('a writer of unknown weenie type is treated as placed in the world', () => {
+    expect(verbs(only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'Use')]))))).toEqual(['shard goto npc 100', 'agent walkUse 100']);
+  });
+
+  it('a carried-item Use writer (type not in the world set) is given, then used from the pack; real', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(49563, 'Use')]), { 49563: [GEM, 'Gem'] }));
+    expect(s.mode).toBe('real');
+    expect(s.actions).toEqual([
+      { kind: 'shard', verb: 'give 49563' },
+      { kind: 'agent', op: 'useItem', target: { wcid: 49563, name: 'Gem' } },
+    ]);
+  });
+
+  it('a placed writer beats an item writer even when the item writer is listed first', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(49563, 'Use'), writer(100, 'Use')]), { 49563: [GEM, 'Gem'], 100: [CREATURE, 'A'] }));
+    expect(verbs(s)).toEqual(['shard goto npc 100', 'agent walkUse 100 "A"']);
+  });
+
+  it('an item writer only counts for Use: a Give writer of an item type is not usable', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(49563, 'Give', 55)]), { 49563: [GEM, 'Gem'] }));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'stamp set StampX' }]);
+  });
+
+  it('a Death writer only: kill it; mode kill', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(400, 'Death')])));
+    expect(s.mode).toBe('kill');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'kill 400' }]);
+  });
+
+  it('a Death writer loses to an item writer, and an item writer to a placed one', () => {
+    expect(verbs(only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(400, 'Death'), writer(49563, 'Use')]), { 49563: [GEM, 'Gem'] })))).toEqual(['shard give 49563', 'agent useItem 49563 "Gem"']);
+  });
+
+  it('no writer: stamp set, shortcut, no note', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })]));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'stamp set StampX' }]);
+    expect(s.note).toBeUndefined();
+  });
+
+  it('writers the agent cannot trigger: stamp set, shortcut, with a note naming the triggers', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'PickUp'), writer(101, 'orphan')])));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'stamp set StampX' }]);
+    expect(s.note).toMatch(/PickUp\/orphan/);
+  });
+
+  it('min of 2 or more counts: stamp set with the count even when a writer exists; min 1 plans like a plain stamp', () => {
+    const w = W([writer(100, 'Use')]);
+    const counted = only(stepsOf([step('s', { stamp: 'StampX', min: 3 })], w));
+    expect(counted.mode).toBe('shortcut');
+    expect(counted.actions).toEqual([{ kind: 'shard', verb: 'stamp set StampX 3' }]);
+    expect(only(stepsOf([step('s', { stamp: 'StampX', min: 1 })], w)).mode).toBe('real');
+  });
+
+  it('chooseStampWriter reports the route', () => {
+    const pb = pbOf([], W([writer(1, 'Death'), writer(2, 'Use')]), { 2: [GEM, 'g'] });
+    expect(chooseStampWriter(pb, 'STAMPX', undefined)).toEqual({ via: 'item', writer: writer(2, 'Use') });
+    expect(chooseStampWriter(pb, 'nothing', undefined)).toBeNull();
+  });
+});
+
+describe('stampCount, hasItem, kill', () => {
+  it('stampCount: stamp set with need; shortcut (even with a writer on file)', () => {
+    const s = only(stepsOf([step('c', { stampCount: 'Kills', need: 15 })], { kills: [writer(100, 'Use')] }));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'stamp set Kills 15' }]);
+  });
+
+  it('hasItem: wait 5000 then give flagged ifMissing; shortcut', () => {
+    const s = only(stepsOf([step('i', { hasItem: 9 })]));
+    expect(s.mode).toBe('shortcut');
+    expect(s.actions).toEqual([{ kind: 'wait', ms: 5000 }, { kind: 'shard', verb: 'give 9', ifMissing: true }]);
+  });
+
+  it('hasItem with a count gives that many', () => {
+    expect(only(stepsOf([step('i', { hasItem: 9, count: 3 })])).actions[1]).toEqual({ kind: 'shard', verb: 'give 9 3', ifMissing: true });
+  });
+
+  it('kill: kill w N, mode kill, first wcid of a list', () => {
+    const s = only(stepsOf([step('k', { kill: [30, 31], need: 12 })]));
+    expect(s.mode).toBe('kill');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'kill 30 12' }]);
+    expect(verbs(only(stepsOf([step('k', { kill: 30, need: 1 })])))).toEqual(['shard kill 30']);
+  });
+});
+
+describe('enter', () => {
+  const sets = { dungeon: ['0x01E0'] };
+  const enter = (extra: Partial<GuideStep>, g: Partial<Guide> = { landblockSets: sets }, text = 'go in'): PlannedStep =>
+    only(stepsOf([step('e', { enter: 'dungeon' }, { text, ...extra })], {}, { 500: [PORTAL, 'Door'] }, g));
+
+  it('a wcid pin: goto step, then walkUse the pin object; real', () => {
+    const s = enter({ pin: { wcid: 500 } });
+    expect(s.mode).toBe('real');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'goto step G e' }, { kind: 'agent', op: 'walkUse', target: { wcid: 500, name: 'Door' } }]);
+  });
+
+  it('a cell pin: goto step only', () => {
+    expect(verbs(enter({ pin: { set: 'dungeon', cell: '0x0349', x: 1, y: 2, z: 3 } }))).toEqual(['shard goto step G e']);
+  });
+
+  it('an npc: goto step only (the npc is not the destination)', () => {
+    expect(verbs(enter({ npc: 77 }))).toEqual(['shard goto step G e']);
+  });
+
+  it('exactly one coordinate pair in the text counts as a place; two do not', () => {
+    expect(verbs(enter({}, undefined, 'Walk to 48.2N, 88.5W now'))).toEqual(['shard goto step G e']);
+    expect(verbs(enter({}, undefined, '(12.3S, 45.6E) is near'))).toEqual(['shard goto step G e']);
+    expect(verbs(enter({}, undefined, 'Go to 48.2\u00b0N, 88.5\u00b0W'))).toEqual(['shard goto step G e']);
+    expect(verbs(enter({}, undefined, 'From 48.2N, 88.5W to 12.3S, 45.6E'))).toEqual(['shard goto set G dungeon']);
+    expect(stepHasPlace(step('x', { manual: true }, { text: 'no place here' }))).toBe(false);
+  });
+
+  it('no pin, npc or coordinate: goto set <guide> <key>; real', () => {
+    const s = enter({});
+    expect(s.mode).toBe('real');
+    expect(s.actions).toEqual([{ kind: 'shard', verb: 'goto set G dungeon' }]);
+  });
+
+  it('neither a place nor a set with that key: a gap', () => {
+    const s = enter({}, { landblockSets: {} });
+    expect(s.mode).toBe('gap');
+    expect(s.actions).toEqual([]);
+    expect(s.note).toMatch(/no landblock set dungeon/);
+  });
+});
+
+describe('manual, allOf, anyOf, optional', () => {
+  it('manual: no actions, mode skip, no pre; post deferred until the next live step', () => {
+    const steps = stepsOf([step('m', { manual: true }), step('t', { talk: 1 })]);
+    expect(steps[0].mode).toBe('skip');
+    expect(steps[0].actions).toEqual([]);
+    expect(steps[0].pre).toEqual({ kind: 'none' });
+    expect(steps[0].post).toEqual({ kind: 'deferred', guideId: 'G', stepId: 'm', until: 't' });
+    expect(assertionVerb(steps[0].post)).toBeNull();
+  });
+
+  it('a manual step skips over skipped optional steps and consecutive manuals when choosing what it waits for; the last one waits for the guide', () => {
+    const steps = stepsOf([step('m', { manual: true }), step('o', { talk: 1 }, { optional: true }), step('m2', { manual: true }), step('t', { talk: 1 }), step('m3', { manual: true })]);
+    expect(steps[0].post).toMatchObject({ kind: 'deferred', until: 't' });
+    expect(steps[2].post).toMatchObject({ kind: 'deferred', until: 't' });
+    expect(steps[4].post).toMatchObject({ kind: 'deferred', until: null });
+  });
+
+  it('allOf: every leaf in order, step mode the worst leaf', () => {
+    const s = only(stepsOf([step('a', { allOf: [{ talk: 1 }, { stamp: 'Nope' }, { kill: 3, need: 2 }] })]));
+    expect(s.mode).toBe('shortcut');
+    expect(verbs(s)).toEqual(['shard goto npc 1', 'agent walkUse 1', 'shard stamp set Nope', 'shard kill 3 2']);
+  });
+
+  it('allOf: kill is worse than real, shortcut worse than kill, gap worst; manual leaves are ignored', () => {
+    expect(only(stepsOf([step('a', { allOf: [{ talk: 1 }, { kill: 3, need: 2 }] })])).mode).toBe('kill');
+    expect(only(stepsOf([step('a', { allOf: [{ kill: 3, need: 2 }, { stamp: 'S' }] })])).mode).toBe('shortcut');
+    expect(only(stepsOf([step('a', { allOf: [{ stamp: 'S' }, { enter: 'nowhere' }] })])).mode).toBe('gap');
+    expect(only(stepsOf([step('a', { allOf: [{ talk: 1 }, { manual: true }] })])).mode).toBe('real');
+  });
+
+  it('anyOf: the single best leaf whatever its position', () => {
+    const s = only(stepsOf([step('a', { anyOf: [{ stamp: 'S' }, { talk: 1 }, { hasItem: 4 }] })]));
+    expect(s.mode).toBe('real');
+    expect(verbs(s)).toEqual(['shard goto npc 1', 'agent walkUse 1']);
+    expect(only(stepsOf([step('a', { anyOf: [{ stamp: 'S' }, { kill: 3, need: 1 }] })])).mode).toBe('kill');
+    expect(only(stepsOf([step('a', { anyOf: [{ manual: true }, { stamp: 'S' }] })])).mode).toBe('shortcut');
+  });
+
+  it('anyOf: equal modes take the first leaf, but a non-enter real leaf beats an enter leaf', () => {
+    expect(verbs(only(stepsOf([step('a', { anyOf: [{ talk: 1 }, { talk: 2 }] })])))).toEqual(['shard goto npc 1', 'agent walkUse 1']);
+    const enterFirst = only(stepsOf([step('a', { anyOf: [{ enter: 'hub' }, { talk: 2 }] })], {}, {}, { landblockSets: { hub: ['0x8A02'] } }));
+    expect(verbs(enterFirst)).toEqual(['shard goto npc 2', 'agent walkUse 2']);
+    const enterOnly = only(stepsOf([step('a', { anyOf: [{ enter: 'hub' }] })], {}, {}, { landblockSets: { hub: ['0x8A02'] } }));
+    expect(verbs(enterOnly)).toEqual(['shard goto set G hub']);
+  });
+
+  it('optional steps are skipped by default (no assertions, no actions) and planned like any step with includeOptional', () => {
+    const steps = [step('o', { talk: 1 }, { optional: true, guided: true })];
+    const skipped = only(stepsOf(steps));
+    expect(skipped).toMatchObject({ mode: 'skip', optional: true, actions: [], pre: { kind: 'none' }, post: { kind: 'none' } });
+    const planned = only(stepsOf(steps, {}, {}, {}, { includeOptional: true }));
+    expect(planned).toMatchObject({ mode: 'real', optional: true });
+    expect(planned.pre).toEqual({ kind: 'step', guideId: 'G', stepId: 'o', state: 'notdone' });
+  });
+});
+
+describe('setup', () => {
+  const g = (extra: Partial<Guide>): string[] => planGuide(pbOf([guide('G', [step('first', { talk: 1 })], extra)]), 'G').setup.map(describeAction);
+
+  it('reset quests, reset inv, track', () => {
+    expect(g({})).toEqual(['shard reset quests G', 'shard reset inv', 'shard track G']);
+  });
+
+  it('requires: stamp leaves are set (respecting min), hasItem leaves are given, between reset inv and track', () => {
+    expect(g({ requires: [{ stamp: 'A' }, { stamp: 'B', min: 2 }, { hasItem: 9, count: 2 }, { stampCount: 'C', need: 4 }] })).toEqual([
+      'shard reset quests G', 'shard reset inv', 'shard stamp set A', 'shard stamp set B 2', 'shard give 9 2', 'shard stamp set C 4', 'shard track G',
+    ]);
+  });
+
+  it('requires: allOf expands every leaf, anyOf takes the first', () => {
+    expect(g({ requires: [{ allOf: [{ stamp: 'A' }, { hasItem: 9 }] }, { anyOf: [{ stamp: 'X' }, { stamp: 'Y' }] }] })).toEqual([
+      'shard reset quests G', 'shard reset inv', 'shard stamp set A', 'shard give 9', 'shard stamp set X', 'shard track G',
+    ]);
+  });
+
+  it('requires: a condition the shard cannot write is noted, not planned', () => {
+    const plan = planGuide(pbOf([guide('G', [step('first', { talk: 1 })], { requires: [{ talk: 5 }] })]), 'G');
+    expect(plan.setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard track G']);
+    expect(plan.notes.join()).toMatch(/cannot set up talk/);
+  });
+
+  it('untrackOnLeave: goto step <guide> <first step> goes between the prerequisites and track', () => {
+    expect(g({ untrackOnLeave: 'area', landblockSets: { area: ['0x1'] }, requires: [{ stamp: 'A' }] })).toEqual([
+      'shard reset quests G', 'shard reset inv', 'shard stamp set A', 'shard goto step G first', 'shard track G',
+    ]);
+  });
+});
+
+describe('assertion order', () => {
+  it('every live step of the chain is pre notdone, actions, post done, on its own step; none carries assertions in actions', () => {
+    const pb = loadPlaybookFile(FIXTURE);
+    for (const id of CHAIN) {
+      const plan = planGuide(pb, id);
+      for (const s of plan.steps.filter((x) => x.mode !== 'skip')) {
+        expect(s.pre).toEqual({ kind: 'step', guideId: id, stepId: s.id, state: 'notdone' });
+        expect(s.post).toEqual({ kind: 'step', guideId: id, stepId: s.id, state: 'done' });
+        expect(s.actions.every((a) => !(a.kind === 'shard' && a.verb.startsWith('assert')))).toBe(true);
+      }
+      expect(plan.final).toEqual({ kind: 'guide', guideId: id, state: 'complete' });
+      expect(plan.setup.every((a) => !(a.kind === 'shard' && a.verb.startsWith('give')))).toBe(true);
+    }
+  });
+
+  it('assertionVerb renders the shard verb', () => {
+    expect(assertionVerb({ kind: 'step', guideId: 'G', stepId: 's', state: 'notdone' })).toBe('assert step G s notdone');
+    expect(assertionVerb({ kind: 'guide', guideId: 'G', state: 'complete' })).toBe('assert guide G complete');
+    expect(assertionVerb({ kind: 'none' })).toBeNull();
+  });
+});
+
+describe('wrapped steps', () => {
+  const inner = guide('Inner', [
+    step('enter', { enter: 'in' }),
+    step('opt', { talk: 8 }, { optional: true }),
+    step('key', { hasItem: 77 }),
+    step('kill', { kill: 40, need: 1 }),
+    step('after', { talk: 9 }),
+  ], { landblockSets: { in: ['0x1'] } });
+  const outer = (extra: Partial<GuideStep> = {}): Guide =>
+    guide('Outer', [step('talk', { talk: 1 }), step('wrap', { hasItem: 123 }, { pin: { set: 's', cell: '0x1', x: 0, y: 0, z: 0 }, guide: { id: 'Inner', through: 'kill' }, ...extra }), step('ret', { talk: 1 })], { landblockSets: { s: ['0x2'] } });
+  const plan = (o = outer(), opts = {}): Plan => planGuide(pbOf([o, inner]), 'Outer', opts);
+
+  it('only the wrapper step is asserted; sub-steps run through "kill" and carry note unasserted and no assertions', () => {
+    const w = plan().steps[1];
+    expect(w.pre).toEqual({ kind: 'step', guideId: 'Outer', stepId: 'wrap', state: 'notdone' });
+    expect(w.post).toEqual({ kind: 'step', guideId: 'Outer', stepId: 'wrap', state: 'done' });
+    expect(w.sub!.map((s) => s.id)).toEqual(['wrap/enter', 'wrap/opt', 'wrap/key', 'wrap/kill']);
+    expect(w.sub!.every((s) => s.note!.startsWith('unasserted') && s.pre.kind === 'none' && s.post.kind === 'none')).toBe(true);
+    expect(w.note).toMatch(/wraps Inner through kill/);
+  });
+
+  it('the wrapper actions are the flattened sub-step actions (the inner enter uses the wrapper step for goto step); the optional sub-step is skipped', () => {
+    const w = plan().steps[1];
+    expect(verbs(w)).toEqual(['shard goto step Outer wrap', 'wait 5000ms', 'shard give 77 (if missing)', 'shard kill 40']);
+    expect(w.sub!.find((s) => s.id === 'wrap/opt')!.mode).toBe('skip');
+    expect(w.mode).toBe('shortcut');
+  });
+
+  it('includeOptional plans the optional sub-step too', () => {
+    expect(verbs(plan(outer(), { includeOptional: true }).steps[1])).toContain('shard goto npc 8');
+  });
+
+  it('a wrapper whose inner guide is missing, or lacks the through step, is planned from its own done, with a note', () => {
+    const missing = planGuide(pbOf([outer()]), 'Outer').steps[1];
+    expect(missing.sub).toBeUndefined();
+    expect(verbs(missing)).toEqual(['wait 5000ms', 'shard give 123 (if missing)']);
+    expect(missing.note).toMatch(/Inner is not in the playbook/);
+    const nothrough = planGuide(pbOf([outer({ guide: { id: 'Inner', through: 'zzz' } }), inner]), 'Outer').steps[1];
+    expect(nothrough.note).toMatch(/has no step zzz/);
+  });
+
+  it('the guide mode counts the wrapper once, by its worst sub-step', () => {
+    expect(plan().mode).toBe('wired');
+  });
+});
+
+describe('guide mode', () => {
+  const m = (modes: StepMode[]): string => classifyGuide(modes.map((mode) => ({ mode })));
+  it('full: only real and kill steps (skips ignored)', () => expect(m(['real', 'kill', 'skip'])).toBe('full'));
+  it('wired: a shortcut and no gap', () => expect(m(['real', 'shortcut', 'skip'])).toBe('wired'));
+  it('partial-gap: a gap with some real step; a gap beats a shortcut', () => expect(m(['real', 'shortcut', 'gap'])).toBe('partial-gap'));
+  it('none: no real or kill step, whatever else is there', () => {
+    expect(m(['shortcut', 'skip'])).toBe('none');
+    expect(m(['gap'])).toBe('none');
+    expect(m([])).toBe('none');
+    expect(m(['skip', 'skip'])).toBe('none');
+  });
+  it('a one-shortcut guide of real steps reports wired, not full (the owner ruling)', () => {
+    expect(planGuide(pbOf([guide('G', [step('a', { talk: 1 }), step('b', { stamp: 'X' })])]), 'G').mode).toBe('wired');
+    expect(planGuide(pbOf([guide('G', [step('a', { talk: 1 }), step('b', { kill: 2, need: 1 })])]), 'G').mode).toBe('full');
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------- onboarding chain
+
+describe('onboarding chain', () => {
+  const pb = loadPlaybookFile(FIXTURE);
+  const modes = (id: string): Array<[string, StepMode]> => planGuide(pb, id).steps.map((s) => [s.id, s.mode]);
+
+  it('TrainingAcademy: greet, training, bellows, sentry real; armor, hive shortcut; wasps skipped', () => {
+    expect(modes('TrainingAcademy')).toEqual([['greet', 'real'], ['armor', 'shortcut'], ['training', 'real'], ['wasps', 'skip'], ['bellows', 'real'], ['hive', 'shortcut'], ['sentry', 'real']]);
+    expect(planGuide(pb, 'TrainingAcademy').mode).toBe('wired');
+  });
+
+  it('TrainingAcademy sentry: the first Sentry writer, the orb given in that step; --optional plans the wasp task', () => {
+    const p = planGuide(pb, 'TrainingAcademy');
+    expect(p.steps[6].actions.map(describeAction)).toEqual(['shard give 29336', 'shard goto npc 30990', 'agent give 29336 "Protection Orb" -> 30990 "Sentry"']);
+    expect(planGuide(pb, 'TrainingAcademy', { includeOptional: true }).steps[3]).toMatchObject({ id: 'wasps', mode: 'real' });
+  });
+
+  it('PathwardenHoltburg: crier, barkeep, token real; armor (hasItem anyOf) shortcut', () => {
+    expect(modes('PathwardenHoltburg')).toEqual([['crier', 'real'], ['barkeep', 'real'], ['token', 'real'], ['armor', 'shortcut']]);
+  });
+
+  it('the four Unbidden Door guides: talk, door, return real; boss shortcut; Shoushi and Sanamar counters shortcut', () => {
+    expect(modes('UnbiddenDoorHoltburg')).toEqual([['talk', 'real'], ['door', 'real'], ['boss', 'shortcut'], ['return', 'real']]);
+    expect(modes('UnbiddenDoorYaraq')).toEqual([['talk', 'real'], ['door', 'real'], ['boss', 'shortcut'], ['return', 'real']]);
+    for (const t of ['Shoushi', 'Sanamar']) {
+      expect(modes(`UnbiddenDoor${t}`)).toEqual([['talk', 'real'], ['door', 'real'], ['thin', 'shortcut'], ['boss', 'shortcut'], ['return', 'real']]);
+    }
+  });
+
+  it('FacilityHub: the gem is a real useItem of the item writer 49563 (not the hub teleport), then the steward; the guide is full', () => {
+    const p = planGuide(pb, 'FacilityHub');
+    expect(p.steps[0].actions).toEqual([
+      { kind: 'shard', verb: 'give 49563' },
+      { kind: 'agent', op: 'useItem', target: { wcid: 49563, name: 'Facility Hub Portal Gem' } },
+    ]);
+    expect(modes('FacilityHub')).toEqual([['gem', 'real'], ['steward', 'real']]);
+    expect(p.mode).toBe('full');
+  });
+
+  it('Unbidden door step: goto step, then walkUse the door object named by the pin', () => {
+    expect(planGuide(pb, 'UnbiddenDoorHoltburg').steps[1].actions).toEqual([
+      { kind: 'shard', verb: 'goto step UnbiddenDoorHoltburg door' },
+      { kind: 'agent', op: 'walkUse', target: { wcid: 1000086, name: 'Unbidden Door of Holtburg' } },
+    ]);
+  });
+
+  it('Unbidden return: the anyOf of a hand-in and the Returned stamp plans the hand-in, with the horn given in that step', () => {
+    expect(planGuide(pb, 'UnbiddenDoorShoushi').steps[4].actions.map(describeAction)).toEqual([
+      'shard give 1000107', 'shard goto npc 1000103', 'agent give 1000107 "Kaede\'s Calling-Horn" -> 1000103 "Ando Shiraiwa"',
+    ]);
+  });
+
+  it('Academy setup: untrackOnLeave sends the player to the first step before tracking', () => {
+    expect(planGuide(pb, 'TrainingAcademy').setup.map(describeAction)).toEqual(['shard reset quests TrainingAcademy', 'shard reset inv', 'shard goto step TrainingAcademy greet', 'shard track TrainingAcademy']);
+  });
+
+  it('golden plans for all seven guides', () => {
+    const text = planGuides(pb, [...CHAIN].sort()).map((p) => planLines(p).join('\n')).join('\n\n') + '\n';
+    expect(text).toBe(readFileSync(GOLDEN, 'utf8'));
+  });
+
+  it('planning is a pure function: a frozen playbook plans twice to the same result', () => {
+    const frozen = deepFreeze(loadPlaybookFile(FIXTURE));
+    for (const id of CHAIN) expect(planGuide(frozen, id)).toEqual(planGuide(frozen, id));
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------- selection + cli
+
+describe('selection and coverage', () => {
+  const pb = pbOf([guide('B1', [step('a', { talk: 1 })], { tier: 'B' }), guide('A2', [step('a', { talk: 1 })]), guide('A1', [step('a', { stamp: 'S' })])]);
+
+  it('selectGuides: ids in the given order, all and tier sorted, unknown ids throw', () => {
+    expect(selectGuides(pb, { ids: ['B1', 'A1'] })).toEqual(['B1', 'A1']);
+    expect(selectGuides(pb, { all: true })).toEqual(['A1', 'A2', 'B1']);
+    expect(selectGuides(pb, { tier: 'A' })).toEqual(['A1', 'A2']);
+    expect(selectGuides(pb, { tier: 'C' })).toEqual([]);
+    expect(() => selectGuides(pb, { ids: ['A1', 'Nope'] })).toThrow(/Nope/);
+    expect(() => selectGuides(pb, {})).toThrow();
+  });
+
+  it('coverageRow counts steps by mode', () => {
+    const row = coverageRow(planGuide(pbOf([guide('G', [step('a', { talk: 1 }), step('b', { stamp: 'S' }), step('c', { kill: 1, need: 1 }), step('d', { talk: 1 }, { optional: true }), step('e', { enter: 'x' })])]), 'G'));
+    expect(row).toEqual({ guideId: 'G', tier: 'A', mode: 'partial-gap', steps: 5, counts: { real: 1, kill: 1, shortcut: 1, skip: 1, gap: 1 } });
+  });
+});
+
+describe('plan-guides CLI', () => {
+  const pb = loadPlaybookFile(FIXTURE);
+  const exec = (argv: string[]): { code: number; out: string; err: string } => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = run(argv, { out: (l) => out.push(l), err: (l) => err.push(l) }, () => pb);
+    return { code, out: out.join('\n'), err: err.join('\n') };
+  };
+
+  it('parseArgs: each selector, --optional, --json; exactly one selector is required', () => {
+    expect(parseArgs(['--playbook', 'p', '--guide', 'a, b'])).toMatchObject({ playbook: 'p', selection: { ids: ['a', 'b'] }, optional: false, json: false });
+    expect(parseArgs(['--playbook', 'p', '--all', '--optional', '--json'])).toMatchObject({ selection: { all: true }, optional: true, json: true });
+    expect(parseArgs(['--playbook', 'p', '--tier', 'B']).selection).toEqual({ tier: 'B' });
+    expect(() => parseArgs(['--all'])).toThrow(/--playbook is required/);
+    expect(() => parseArgs(['--playbook', 'p'])).toThrow(/exactly one of/);
+    expect(() => parseArgs(['--playbook', 'p', '--all', '--tier', 'A'])).toThrow(/exactly one of/);
+    expect(() => parseArgs(['--playbook', 'p', '--tier', 'Q'])).toThrow(/A, B or C/);
+    expect(() => parseArgs(['--playbook', 'p', '--guide'])).toThrow(UsageError);
+    expect(() => parseArgs(['--wibble'])).toThrow(/unknown argument/);
+  });
+
+  it('--guide prints those plans in order and a coverage table', () => {
+    const { code, out } = exec(['--playbook', 'x', '--guide', 'FacilityHub,PathwardenHoltburg']);
+    expect(code).toBe(0);
+    expect(out.indexOf('FacilityHub tier=A mode=full')).toBeLessThan(out.indexOf('PathwardenHoltburg tier=A mode=wired'));
+    expect(out).toMatch(/guides by mode: full=1 wired=1 partial-gap=0 none=0/);
+    expect(out).toMatch(/^TOTAL +6 +5 +0 +1 +0 +0$/m);
+  });
+
+  it('--all prints the golden plans verbatim followed by the table; --tier filters', () => {
+    const all = exec(['--playbook', 'x', '--all']);
+    expect(all.code).toBe(0);
+    expect(all.out.startsWith(readFileSync(GOLDEN, 'utf8').trimEnd())).toBe(true);
+    expect(exec(['--playbook', 'x', '--tier', 'B']).out).toBe(formatCoverage([]).join('\n'));
+  });
+
+  it('--optional changes the plan', () => {
+    expect(exec(['--playbook', 'x', '--guide', 'TrainingAcademy']).out).toMatch(/\[3\] wasps skip optional/);
+    expect(exec(['--playbook', 'x', '--guide', 'TrainingAcademy', '--optional']).out).toMatch(/\[3\] wasps real optional/);
+  });
+
+  it('--json prints the plans and coverage as parseable JSON', () => {
+    const j = JSON.parse(exec(['--playbook', 'x', '--guide', 'FacilityHub', '--json']).out);
+    expect(j.guidesSha).toBe(pb.guidesSha);
+    expect(j.plans).toHaveLength(1);
+    expect(j.plans[0].guideId).toBe('FacilityHub');
+    expect(j.coverage[0]).toMatchObject({ guideId: 'FacilityHub', mode: 'full', steps: 2 });
+  });
+
+  it('exits 2 with a message for an unknown guide, a bad playbook and bad arguments', () => {
+    expect(exec(['--playbook', 'x', '--guide', 'Nope'])).toMatchObject({ code: 2, err: expect.stringMatching(/not in the playbook: Nope/) });
+    expect(exec(['--playbook', 'x'])).toMatchObject({ code: 2, err: expect.stringMatching(/usage:/) });
+    const bad: { code: number; err: string[] } = { code: 0, err: [] };
+    bad.code = run(['--playbook', 'x', '--all'], { out: () => {}, err: (l) => bad.err.push(l) }, () => { throw new PlaybookError(['schema: expected 1']); });
+    expect(bad.code).toBe(2);
+    expect(bad.err.join()).toMatch(/invalid playbook/);
+    expect(run(['--playbook', '/nonexistent/playbook.json', '--all'], { out: () => {}, err: () => {} })).toBe(2);
+  });
+
+  it('--help exits 0 without reading the playbook', () => {
+    expect(run(['--help'], { out: () => {}, err: () => {} }, () => { throw new Error('must not load'); })).toBe(0);
+  });
+});
+
+describe('describeAction', () => {
+  it('renders each action kind', () => {
+    const a: Action[] = [
+      { kind: 'shard', verb: 'give 5', ifMissing: true },
+      { kind: 'wait', ms: 5000 },
+      { kind: 'agent', op: 'attack', target: { wcid: 3, name: 'Drudge' } },
+      { kind: 'agent', op: 'give', target: { wcid: 3 }, item: { wcid: 4, name: 'Horn' } },
+    ];
+    expect(a.map(describeAction)).toEqual(['shard give 5 (if missing)', 'wait 5000ms', 'agent attack 3 "Drudge"', 'agent give 4 "Horn" -> 3']);
+  });
+});
