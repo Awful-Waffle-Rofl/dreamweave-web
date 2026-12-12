@@ -43,3 +43,6 @@ verification/density/
 
 # Phase 0 playtest gate failure dumps (tools/playtest/phase0-gate.ts)
 verification/playtest/
+
+# tools/acgl2-live-twin.sh runs (pixel-twin.json + PNGs)
+runs-acgl2/
