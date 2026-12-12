@@ -113,6 +113,13 @@ export interface ObjectPart {
   chain: number;
   /** Column-major 4x4, f64: the part's frame inside the object. */
   local: Float64Array;
+  /**
+   * The part's index in its Setup (the index an animation frame list is addressed by). It differs from the part's position in `ObjectRec.parts`
+   * whenever an earlier Setup part has no geometry and was dropped. 0 for a bare GfxObj.
+   */
+  index: number;
+  /** The Setup's per-part scale in AC axes (what `local` was composed with); null = unit. Animated poses recompose the part with it. */
+  scale: Readonly<{ x: number; y: number; z: number }> | null;
 }
 
 export interface ObjectRec {
@@ -526,7 +533,7 @@ export class ModelLib {
     const made: number[] = [];
     if (hi === PortalFileType.GraphicsObject) {
       const chain = this.chainFor(objId, building);
-      if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY }], key, refs: 0 }; }
+      if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY, index: 0, scale: null }], key, refs: 0 }; }
     } else if (hi === PortalFileType.Setup) {
       let setup: SetupModel | null = null;
       try { const d = this.src.portal.getFileData(objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
@@ -536,7 +543,7 @@ export class ModelLib {
           const chain = this.chainFor(pl.gfxObjId, building);
           if (chain < 0) continue;
           made.push(chain);
-          parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale) });
+          parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale), index: pl.partIndex, scale: pl.scale ?? null });
         }
         if (parts.length > 0) rec = { objId, parts, key, refs: 0 };
       }

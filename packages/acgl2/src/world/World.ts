@@ -42,6 +42,7 @@ import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
 import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
 import type { LayerTexMerge } from '@ac/world-geom';
+import { DynamicParts } from './DynamicParts.js';
 
 export const CELL_SIZE = 24;
 export const BLOCK_SIZE = 192;
@@ -69,6 +70,11 @@ export interface ModelStore {
 export const PART_BUILDING = 1;
 /** Marks a generated scenery part (informational: diagnostics and tests read it; drawing does not). */
 export const PART_SCENERY = 2;
+
+export interface WorldOptions {
+  /** Part rows reserved for the dynamic band (rows 0..n-1 of the part-matrix texture; static parts start at n). 0 = no dynamic parts (the default here). */
+  dynamicParts?: number;
+}
 
 export interface FrameInputLike {
   view: Float64Array;
@@ -135,6 +141,9 @@ export class World {
   objOf!: Int32Array;
   flags!: Uint8Array; alive!: Uint8Array;
   private partTop = 0;
+  /** Rows [0, dynCap) are the dynamic band; `dyn` manages them (null when the band is empty). */
+  readonly dynCap: number;
+  readonly dyn: DynamicParts | null;
   private freeParts: number[] = [];
   liveParts = 0;
 
@@ -195,8 +204,15 @@ export class World {
     private readonly parts: PartMatrices,
     private ubos: FrameUbos,
     public store: ModelStore,
+    opts: WorldOptions = {},
   ) {
-    this.growParts(4096);
+    const band = Math.max(0, Math.floor(opts.dynamicParts ?? 0));
+    this.dynCap = band;
+    let cap0 = 4096;
+    while (cap0 < band * 2) cap0 *= 2;
+    this.growParts(cap0);
+    this.partTop = band; // static parts take rows from the end of the dynamic band (see DynamicParts.ts)
+    this.dyn = band > 0 ? new DynamicParts(this, this.parts, band) : null;
     for (let s = MAX_BLOCKS - 1; s >= 0; s--) this.freeSlots.push(s);
   }
 
@@ -229,6 +245,7 @@ export class World {
     if (slot + 1 > this.blockCount) this.blockCount = slot + 1;
     this.rebuildActive();
     this.lodDirty = true;
+    this.dyn?.blocksChanged(); // a dynamic part reaching into the new block is filed there at the next cull
     return slot;
   }
 
@@ -391,6 +408,7 @@ export class World {
     if (slot < 0) return;
     this.clearObjects(slot);
     this.dropTerrain(slot);
+    this.dyn?.blockLists(slot); // dynamic parts forget this block's lists before the loop below frees their nodes
     // Free this block's own cell lists (nodes of parts owned by neighbours too).
     for (let c = 0; c < CELLS_PER_BLOCK; c++) {
       let n = this.head[slot * CELLS_PER_BLOCK + c];
@@ -491,6 +509,67 @@ export class World {
     for (let n = this.head[slot * CELLS_PER_BLOCK + cell]; n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
     return out;
   }
+
+  // ================================================================================================ dynamic-part filing
+  // The primitives DynamicParts.ts files a moving part with. They use the same 24 m grid, node pool and loaded-block test as `fileSphere`.
+
+  /**
+   * The cell lists (`slot * 64 + cell`) part `i`'s bounding sphere touches among the LOADED blocks, written to `out` in the order `fileSphere` would
+   * file them. Returns how many there are, which can exceed `out.length` (only the first `out.length` are written: grow and call again).
+   */
+  dynTouchedCells(i: number, out: Int32Array): number {
+    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i];
+    const x0 = Math.floor((cx - r) / CELL_SIZE), x1 = Math.floor((cx + r) / CELL_SIZE);
+    const z0 = Math.floor((cz - r) / CELL_SIZE), z1 = Math.floor((cz + r) / CELL_SIZE);
+    const r2 = r * r;
+    let n = 0;
+    for (let gx = x0; gx <= x1; gx++) {
+      const bx = gx >> 3;
+      if (bx < 0 || bx > 255) continue;
+      const rx = gx * CELL_SIZE;
+      const ddx = cx < rx ? rx - cx : cx > rx + CELL_SIZE ? cx - rx - CELL_SIZE : 0;
+      for (let gz = z0; gz <= z1; gz++) {
+        const by = gz >> 3;
+        if (by < 0 || by > 255) continue;
+        const rz = gz * CELL_SIZE;
+        const ddz = cz < rz ? rz - cz : cz > rz + CELL_SIZE ? cz - rz - CELL_SIZE : 0;
+        if (ddx * ddx + ddz * ddz > r2) continue;
+        const slot = this.slotByKey[bx << 8 | by];
+        if (slot < 0) continue;
+        if (n < out.length) out[n] = slot * CELLS_PER_BLOCK + (gx & 7) * 8 + (gz & 7);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Slot of the loaded block containing world point (x, z), or -1. */
+  dynBlockSlotAt(x: number, z: number): number {
+    const bx = Math.floor(x / BLOCK_SIZE), by = Math.floor(z / BLOCK_SIZE);
+    if (!(bx >= 0 && bx <= 255 && by >= 0 && by <= 255)) return -1; // written so NaN fails it too
+    return this.slotByKey[bx << 8 | by];
+  }
+
+  /** File part `i` in cell list `h` (`slot * 64 + cell`). */
+  dynLink(h: number, i: number): void {
+    const n = this.allocNode();
+    this.nodePart[n] = i; this.nodeNext[n] = this.head[h]; this.head[h] = n;
+  }
+
+  /** Remove part `i`'s node from cell list `h`; false when it was not there. */
+  dynUnlink(h: number, i: number): boolean {
+    let prev = -1;
+    for (let n = this.head[h]; n >= 0; prev = n, n = this.nodeNext[n]) {
+      if (this.nodePart[n] !== i) continue;
+      if (prev < 0) this.head[h] = this.nodeNext[n]; else this.nodeNext[prev] = this.nodeNext[n];
+      this.freeNode(n);
+      return true;
+    }
+    return false;
+  }
+
+  /** Cell lists in a block (`dynTouchedCells`' `h` values are `slot * CELLS_PER_BLOCK + cell`). */
+  static readonly CELLS_PER_BLOCK = CELLS_PER_BLOCK;
 
   // ===================================================================================================== frame: cull
   private growOp(): void {
@@ -661,6 +740,8 @@ export class World {
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
+    const dyn = this.dyn, dynCap = this.dynCap;
+    if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     const fr = this.frustum;
     const lib = this.store;
@@ -698,18 +779,21 @@ export class World {
           if (mi < 0) continue;
           const mesh = meshes[mi];
           st.partsDrawn++;
+          const rm = i < dynCap ? dyn!.partDrawn(i) : null; // marks the object drawn; its surface remap, if any
           const ordered = mesh.ordered;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
           let dsq = -1;
           for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
             const p = batches.pipeline[b];
+            let bk = batches.bucket[b], sl = batches.slot[b];
+            if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
             if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
-              if (ordered) this.pushTail(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
-              else this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+              if (ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
+              else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
             } else {
               if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
-              this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+              this.pushAlpha(p, bk, i, sl, batches.first[b], batches.count[b], dsq);
             }
           }
         }
@@ -717,6 +801,7 @@ export class World {
     }
     this.sortOpaque();
     this.sortAlpha();
+    if (dyn !== null) dyn.endFrame();
     st.records = this.opaqueCount;
     st.alphaRecords = this.alphaCount;
     if (this.profiling) st.cullMs = now() - t0;

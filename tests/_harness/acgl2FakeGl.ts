@@ -331,8 +331,9 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     texStorage2D: (...a) => { const t = texBound.get(activeUnit * 0x100000 + (a[0] as number)); if (t) t.storage = a; },
     texStorage3D: (...a) => { const t = texBound.get(activeUnit * 0x100000 + (a[0] as number)); if (t) t.storage = a; },
     texSubImage2D: (...a) => {
+      // The srcOffset form (a[9] = the element offset into a[8]) reads w * h texels from the offset: every caller of it uploads 16-byte texels (RGBA32F / RGBA32UI).
       const t = texBound.get(activeUnit * 0x100000 + (a[0] as number));
-      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: 0, w: a[4] as number, h: a[5] as number, d: 1, bytes: byteLength(a[8]), flipY: pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true, premultiply: pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true });
+      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: 0, w: a[4] as number, h: a[5] as number, d: 1, bytes: typeof a[9] === 'number' ? (a[4] as number) * (a[5] as number) * 16 : byteLength(a[8]), flipY: pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true, premultiply: pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true });
     },
     texSubImage3D: (...a) => {
       if (pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true || pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true) invalid('texSubImage3D with UNPACK_FLIP_Y_WEBGL or UNPACK_PREMULTIPLY_ALPHA_WEBGL set');

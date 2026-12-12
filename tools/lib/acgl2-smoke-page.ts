@@ -180,6 +180,19 @@ function main(): unknown {
     a.invalidateGlState();
   }
 
+  // 1b. a part MOVED after its first upload, as the dynamic parts are every frame: the row is rewritten in place in the shadow (no view
+  //     allocated) and goes out as a partial row upload, and the draw lands at the new place. Part 1 moves up by 0.5; its old place empties.
+  {
+    a.parts!.tex.resetFrameStats();
+    a.parts!.set(1, translate(ORIGIN, 0.5, 0), [ORIGIN, 0, 0], 0);
+    const moved = draw(rows3);
+    checkAt('moved part: drawn at its new place (partial row upload of an in-place rewrite)', moved, ...toPix(0, 0.4), G.slice(0, 3));
+    checkAt('moved part: its old place is empty', moved, ...centre(1), [0, 0, 0]);
+    results.push({ name: 'moved part: the upload was one partial run, not the whole texture', samples: [], ok: a.parts!.tex.frameRuns === 1 && a.parts!.tex.frameFullUploads === 0 && a.parts!.tex.frameBytes === a.parts!.tex.width * 16, note: `runs ${a.parts!.tex.frameRuns}, bytes ${a.parts!.tex.frameBytes}` });
+    a.parts!.set(1, translate(ORIGIN + partX[1], 0, 0), [ORIGIN, 0, 0], 0); // back, for the scenarios below
+    draw(rows3);
+  }
+
   // 2. lighting: ambient 0.25, no sun -> texel * 0.25 (gamma-space modulate)
   frame({ ambient: [0.25, 0.25, 0.25] });
   check('lighting: ambient 0.25', draw(rows3), [{ part: 0, want: mul(R, 0.25) }, { part: 1, want: mul(G, 0.25) }, { part: 2, want: mul(B, 0.25) }]);
