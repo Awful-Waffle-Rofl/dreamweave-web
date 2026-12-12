@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import type { FrameInput } from '@ac/acgl2';
+import type { OptionSources } from './optionSources.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 
 /** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
-export interface FrameInputSources {
+export interface FrameInputSources extends Partial<OptionSources> {
   scene: THREE.Scene;
   camera: THREE.Camera;
   sun: THREE.DirectionalLight;
@@ -24,11 +25,6 @@ export interface FrameInputSources {
   landscapeTexScale(): number;
   /** The anisotropy three samples world textures at: `TextureSamplerPrefs.effectiveAnisotropy()`, the one rule `applyTo` also applies. */
   anisotropy(): number;
-  /**
-   * The "Environment Detail Textures" option (`DetailTexturing.isEnabled`: Render.BuildingDetailTextures, default on in the EoL client). acgl2 draws the
-   * region's building and env-cell detail texture with it (A4.6), the same switch that drives three's building / environment detail variants.
-   */
-  detailTexturing?(): boolean;
 }
 
 const M = new THREE.Matrix4();
@@ -108,7 +104,15 @@ export class FrameInputBuilder {
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.anisotropy = this.src.anisotropy();
-    this.out.detailTexturing = this.src.detailTexturing?.() ?? false;
+    // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
+    const src = this.src;
+    this.out.mipFilter = src.mipFilter ? src.mipFilter() : 'linear';
+    this.out.mipBias = src.mipBias ? src.mipBias() : 0;
+    this.out.environmentTextureShift = src.environmentTextureShift ? src.environmentTextureShift() : 0;
+    this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
+    this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
+    this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
+    this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;

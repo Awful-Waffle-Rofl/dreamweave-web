@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TERRAIN_RENDER_ORDER } from '../world/PortalPunch.js';
 import {
-  LandblockMesh, LandblockGeometry, BlockDirection, buildLandblockLod, sameStitch,
+  LandblockMesh, LandblockGeometry, BlockDirection, buildLandblockLod, blockLodKey,
   type BlockLod,
 } from './LandblockMesh.js';
 import { TerrainManager } from './TerrainManager.js';
@@ -1064,17 +1064,7 @@ export class TerrainRenderer {
    * where TransAdjust reads it (1 < side < 8).
    */
   static sameLod(a: BlockLod, b: BlockLod): boolean {
-    if (a.sideCells !== b.sideCells) return false;
-    if (a.stitch || b.stitch) {
-      return sameStitch(a.stitch, b.stitch) && !TerrainRenderer.retailSeamActive(a) && !TerrainRenderer.retailSeamActive(b);
-    }
-    const seams = a.sideCells > 1 && a.sideCells < 8;
-    return !seams || a.dir === b.dir;
-  }
-
-  /** Whether the block's retail seam direction moves any vertex (TransAdjust reads it only for 1 < side < 8). */
-  private static retailSeamActive(l: BlockLod): boolean {
-    return !l.stitch && l.dir !== BlockDirection.IN_VIEWER_BLOCK && l.sideCells > 1 && l.sideCells < 8;
+    return blockLodKey(a) === blockLodKey(b);
   }
 
   private farLodScheme: FarLodScheme = 'retail';

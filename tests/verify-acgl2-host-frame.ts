@@ -393,6 +393,30 @@ describe('FrameInputBuilder', () => {
     expect(f.anisotropy).toBe(1);
   });
 
+  it('the graphics option rows (mip filter and bias, environment texture shift, far LOD scheme, the carried flags) reach FrameInput, re-read on every build; a source the host omits is the field default', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    mirrorCameraX(camera);
+    const sun = new THREE.DirectionalLight(); scene.add(sun);
+    const base = { scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
+    const bare = new FrameInputBuilder(base).build(true);
+    expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.detailTexturing, bare.landscapeDetailTextures, bare.multiPassAlpha])
+      .toEqual(['linear', 0, 0, 'retail', false, true, false]); // detailTexturing false: what a host that never heard of the option draws
+    let n = 0;
+    const b = new FrameInputBuilder({
+      ...base,
+      mipFilter: () => (n === 0 ? 'nearest' : 'none'), mipBias: () => (n === 0 ? -1.4 : 0), environmentTextureShift: () => 2 + n, farLodScheme: () => (n === 0 ? 'high' : 'medium'),
+      detailTexturing: () => n === 0, landscapeDetailTextures: () => n === 0, multiPassAlpha: () => n === 0,
+    });
+    let f = b.build(true);
+    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.detailTexturing, f.landscapeDetailTextures, f.multiPassAlpha])
+      .toEqual(['nearest', -1.4, 2, 'high', true, true, true]);
+    n = 1;
+    f = b.build(true);
+    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.detailTexturing, f.landscapeDetailTextures, f.multiPassAlpha])
+      .toEqual(['none', 0, 3, 'medium', false, false, false]);
+  });
+
   it('fog is read back as the raw bytes SkyboxRenderer stored through sRGB, and is null when the scene has none', () => {
     const { scene, b } = world();
     expect(b.build(true).env.fog).toBeNull();

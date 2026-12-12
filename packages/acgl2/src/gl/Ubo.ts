@@ -7,7 +7,8 @@
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w = landTexScale (the land program's terrain texture coordinates per
  *                                   24 m cell: 1 = the whole image once, 2 = twice, 0.5 = its top-left half; FrameInput.landscapeTexScale, 1 when omitted)
- *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term), RETAIL's gamma-space value; w unused
+ *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term), RETAIL's gamma-space value; w = mipBias (the
+ *                                   texture LOD bias every colour sample adds: retail's Sharp filtering is -1.4, RenderDeviceD3D::BeginScene @ 0059fc80; 0 = none)
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale
  *                                   (objects AND the env cells multiply the ambient by it, the landscape by 1: `SmartBox::SetWorldAmbientLight` @ 004530a0 is the one render ambient of
  *                                   everything but the landscape's own per-vertex lighting; RetailLighting.ts retailObjectAmbientScale)
@@ -34,7 +35,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, detailBuilding: 36, detailEnvironment: 37,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37,
 } as const;
 
 export interface FrameUboInput {
@@ -51,6 +52,8 @@ export interface FrameUboInput {
   time: number;
   /** Terrain texture repeats per cell (Frame.sunDir.w); 1 when omitted. */
   landTexScale?: number;
+  /** Texture LOD bias added to every colour sample (Frame.sunColor.w); 0 when omitted. */
+  mipBias?: number;
   /** Detail tiling for building parts / env-cell structure, 0 = off (Frame.detail.x / .y); 0 when omitted. */
   detailBuilding?: number;
   detailEnvironment?: number;
@@ -83,6 +86,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
     out[FRAME_OFFSET.ambient + i] = f.ambient[i];
   }
   out[FRAME_OFFSET.landTexScale] = f.landTexScale ?? 1;
+  out[FRAME_OFFSET.mipBias] = f.mipBias ?? 0;
   out[FRAME_OFFSET.detailBuilding] = f.detailBuilding ?? 0;
   out[FRAME_OFFSET.detailEnvironment] = f.detailEnvironment ?? 0;
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;

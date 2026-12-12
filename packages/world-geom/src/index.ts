@@ -26,6 +26,7 @@ export * from './heldItem.js';
 export * from './skyState.js';
 export * from './pickGeom.js';
 export * from './cameraMatrices.js';
+export * from './cameraBoom.js';
 export * from './retailDrawOrder.js';
 export * from './billboard.js';
 export * from './AnimationPlayer.js';
