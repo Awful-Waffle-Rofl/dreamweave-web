@@ -158,7 +158,8 @@ describe('Texture Filtering row reaches acgl2 (mip filter, Sharp bias, anisotrop
     const r = hostRig();
     r.a.textures!.acquire('t', { width: 16, height: 16 }, img(16, 16));
     const gl = r.fake.gl;
-    const minFilters = (): number[] => r.fake.textures.map((t) => t.params[String(gl.TEXTURE_MIN_FILTER)]).filter((v) => v !== undefined);
+    const arrayTextures = () => r.fake.textures.filter((t) => t.storage !== null && t.storage[0] === gl.TEXTURE_2D_ARRAY); // the model / surface arrays; the palette and light textures keep their own filters
+    const minFilters = (): number[] => arrayTextures().map((t) => t.params[String(gl.TEXTURE_MIN_FILTER)]);
     const frame = (): void => { r.a.beginFrame(r.build()); r.a.textures!.flush(); };
     // Trilinear (the retail default, value 1)
     r.prefs.set({ textureFiltering: 1 });
@@ -241,8 +242,9 @@ describe('Landscape / Environment Texture Detail rows reach acgl2, live', () => 
       r.a.textures!.flush();
       expect(r.a.textures!.baseShift, `level ${level}`).toBe(shift);
       expect(levels(), `level ${level}`).toEqual(base);
-      const written = r.fake.textures.map((t) => t.params[String(r.fake.gl.TEXTURE_BASE_LEVEL)]);
-      expect(written.length).toBe(3);
+      const written = r.fake.textures.filter((t) => t.storage !== null && t.storage[0] === r.fake.gl.TEXTURE_2D_ARRAY).map((t) => t.params[String(r.fake.gl.TEXTURE_BASE_LEVEL)] ?? 0);
+      expect(written.length, `level ${level}`).toBe(3); // one array per size bucket, each holding the level its bucket resolved to
+      expect([...written].sort(), `level ${level}`).toEqual([...base].sort()); // the arrays are created in bucket order, but the pin is the set of levels
     }
   });
 });
@@ -290,15 +292,18 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     return { r, levelCount };
   }
 
-  it('Degrade Distance: at 140 m the far level is picked at the default 50, the near level once the slider passes 130', () => {
+  it('Degrade Distance: the slider shifts every level threshold out (the part at 140 m counts as 140 - DD): far level at 0 and 30, near level from 50', () => {
     const { r, levelCount } = degradeRig();
     r.degrade.setPrefs({ adaptiveDegrade: false, adaptiveDegradeBias: 0, degradeDistance: 0 });
-    expect(levelCount()).toBe(2);
-    r.degrade.setPrefs({ degradeDistance: 100 });
-    expect(r.degrade.effectiveDegradeDistance).toBe(100);
-    expect(levelCount()).toBe(2); // bias 0 keeps the nominal 100 m boundary (140 m is past it)
-    r.degrade.setPrefs({ adaptiveDegradeBias: 1 });
-    expect(levelCount()).toBe(1); // bias +1 pushes level 0 out to its max distance (200 m): the same slider is what the host sends
+    expect(levelCount()).toBe(2); // 140 m is past level 0's 100 m ideal distance
+    r.degrade.setPrefs({ degradeDistance: 30 });
+    expect(r.degrade.effectiveDegradeDistance).toBe(30);
+    expect(levelCount()).toBe(2); // 110 m: still past it
+    r.degrade.setPrefs({ degradeDistance: 50 });
+    expect(r.degrade.effectiveDegradeDistance).toBe(50);
+    expect(levelCount()).toBe(1); // 90 m: level 0
+    r.degrade.setPrefs({ degradeDistance: 0, adaptiveDegradeBias: 1 });
+    expect(levelCount()).toBe(1); // bias +1 pushes level 0 out to its max distance (200 m): 140 m is level 0
     r.degrade.setPrefs({ degradeDistance: 100 });
     r.degrade.degradeDistanceShift = false; // an era with no Degrade Distance shift sends 0
     expect(r.degrade.effectiveDegradeDistance).toBe(0);
@@ -306,7 +311,7 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
 
   it('Adaptive Degrade Bias: with Adaptive Degrade off the slider IS the bias acgl2 picks the level with (+1 near, -1 far)', () => {
     const { r, levelCount } = degradeRig();
-    r.degrade.setPrefs({ adaptiveDegrade: false, degradeDistance: 50, adaptiveDegradeBias: 1 });
+    r.degrade.setPrefs({ adaptiveDegrade: false, degradeDistance: 0, adaptiveDegradeBias: 1 });
     expect(levelCount()).toBe(1);
     r.degrade.setPrefs({ adaptiveDegradeBias: -1 });
     expect(levelCount()).toBe(2);
@@ -316,7 +321,7 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
 
   it('Adaptive Degrade: switching it on hands acgl2 the controller\'s deg_mul instead of the slider', () => {
     const { r, levelCount } = degradeRig();
-    r.degrade.setPrefs({ adaptiveDegrade: false, degradeDistance: 50, adaptiveDegradeBias: 1 });
+    r.degrade.setPrefs({ adaptiveDegrade: false, degradeDistance: 0, adaptiveDegradeBias: 1 });
     expect(r.build().degMul).toBe(1);
     expect(levelCount()).toBe(1);
     r.degrade.setPrefs({ adaptiveDegrade: true });
@@ -415,9 +420,10 @@ describe('changing options every frame allocates nothing in the frame path', () 
     r.a.textures!.acquire('t', { width: 64, height: 64 }, img(64, 64));
     r.prefs.set({ textureFiltering: 2, environmentTextureDetail: 3, landscapeTextureDetail: 3 }); // non-default host answers, constant: the builder path
     const base = r.build();
-    // two frames of the acgl2-side option fields, alternated: every field differs
+    // two frames of the acgl2-side option fields, alternated: every field differs except the far-LOD scheme, whose CHANGE re-plans the landscape
+    // (about 400 bytes with an empty world; measured) - a slider move, never a per-frame event - while a held scheme costs nothing.
     const A: FrameInput = { ...base, mipFilter: 'nearest', mipBias: -1.4, environmentTextureShift: 2, farLodScheme: 'medium', buildingDetailTextures: true, landscapeDetailTextures: true, multiPassAlpha: true, anisotropy: 16, landscapeTexScale: 2 };
-    const B: FrameInput = { ...base, mipFilter: 'none', mipBias: 0, environmentTextureShift: 0, farLodScheme: 'high', buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: false, anisotropy: 1, landscapeTexScale: 0.5 };
+    const B: FrameInput = { ...base, mipFilter: 'none', mipBias: 0, environmentTextureShift: 0, farLodScheme: 'medium', buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: false, anisotropy: 1, landscapeTexScale: 0.5 };
     r.fake.setQuiet(true);
     try {
       const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
@@ -429,7 +435,7 @@ describe('changing options every frame allocates nothing in the frame path', () 
         r.a.textures!.flush();
       };
       for (let i = 0; i < 20_000; i++) once(); // warm-up
-      expect(r.a.world!.farLodScheme).toBe('high');
+      expect(r.a.world!.farLodScheme).toBe('medium');
       const delta = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
       let keep: unknown = null;
       const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });

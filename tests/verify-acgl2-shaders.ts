@@ -112,7 +112,7 @@ describe('acgl2 shader family structure', () => {
     const f = byName(base, 'land').fragment;
     expect(f).toContain('float crop = (v_side < 8 ? 0.25 : 1.0) * u_sunDir.w;');
     // every terrain sample goes through crop (coordinates and gradients), so the scale reaches every layer
-    expect(f).toContain('gx * crop, gy * crop).rgb');
+    expect(f).toContain('gx * crop * lodScale(), gy * crop * lodScale()).rgb'); // and the Texture Filtering mip bias (Frame.mipBias) scales the gradients
   });
 
   it('every vertex shader declares invariant gl_Position (a punch and the redraw over it must produce the same depth)', () => {
