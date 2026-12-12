@@ -81,14 +81,29 @@ export function validatePartMeta(meta: PartMeta): void {
   if (luminosity !== undefined && luminosity !== -1 && !(luminosity >= 0 && luminosity <= 1)) throw new Error(`PartMatrices: luminosity ${luminosity} is neither -1 (none) nor within 0..1`);
 }
 
+/**
+ * Part diffuse (A4.7) rides in texel 3 x with the block index: x = blockIndex + DIFFUSE_STEP * dq, dq = round((1 - diffuse) * 255) in 0..255, so the
+ * default (diffuse 1) is dq 0 and x is the plain block index, as before. MAX_BLOCKS (2688) is below DIFFUSE_STEP, and the largest x (255 * 4096 + 4095)
+ * is below 2^24, so a float32 holds it exactly. The shaders read `int(x + 0.5) & 4095` and `>> 12`.
+ */
+export const DIFFUSE_STEP = 4096;
+export const DIFFUSE_Q_MAX = 255;
+
+/** dq (0..255) of a part diffuse in 0..1 (1 = the material's own diffuse = 0). */
+export function diffuseQOf(diffuse: number): number {
+  return diffuse >= 1 ? 0 : diffuse <= 0 ? DIFFUSE_Q_MAX : Math.round((1 - diffuse) * DIFFUSE_Q_MAX);
+}
+/** The diffuse a dq stands for (the shader's `1 - dq / 255`). */
+export function diffuseOfQ(dq: number): number { return 1 - dq / DIFFUSE_Q_MAX; }
+
 export function packPart(
   out: Float32Array, o: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number,
-  lightSet = -1, translucency = 0, luminosity = -1,
+  lightSet = -1, translucency = 0, luminosity = -1, diffuseQ = 0,
 ): void {
   out[o] = m[0]; out[o + 1] = m[4]; out[o + 2] = m[8]; out[o + 3] = m[12] - blockOrigin[0];
   out[o + 4] = m[1]; out[o + 5] = m[5]; out[o + 6] = m[9]; out[o + 7] = m[13] - blockOrigin[1];
   out[o + 8] = m[2]; out[o + 9] = m[6]; out[o + 10] = m[10]; out[o + 11] = m[14] - blockOrigin[2];
-  out[o + 12] = blockIndex; out[o + 13] = lightSet; out[o + 14] = translucency; out[o + 15] = luminosity;
+  out[o + 12] = blockIndex + diffuseQ * DIFFUSE_STEP; out[o + 13] = lightSet; out[o + 14] = translucency; out[o + 15] = luminosity;
 }
 
 export interface SurfaceRecord {
@@ -280,7 +295,7 @@ export class PartMatrices {
       this.metaLive[index] = 1;
     } else {
       const y = row[o + 13], z = row[o + 14], w = row[o + 15];
-      packPart(row, o, m, blockOrigin, blockIndex, y, z, w);
+      packPart(row, o, m, blockOrigin, blockIndex, y, z, w, (row[o + 12] | 0) >> 12);
     }
   }
 
@@ -303,7 +318,7 @@ export class PartMatrices {
     if (index >= this.metaLive.length || this.metaLive[index] === 0) throw new Error(`PartMatrices.setPose: part ${index} has not been placed with set()`);
     const o = this.tex.itemOffset(index);
     const row = this.tex.shadow; // after itemOffset: growth replaces the array
-    packPart(row, o, m, blockOrigin, blockIndex, row[o + 13], row[o + 14], row[o + 15]);
+    packPart(row, o, m, blockOrigin, blockIndex, row[o + 13], row[o + 14], row[o + 15], (row[o + 12] | 0) >> 12);
   }
 
   /** `setLighting({ lightSet })` for a hot path: no object, no validation (the caller passes a value `lightSetValue` made); writes (and dirties the row) only when it changes. */
@@ -314,17 +329,19 @@ export class PartMatrices {
   }
 
   /**
-   * `setLighting({ translucency, luminosity })` for a hot path (A4.0: the dynamic band writes it with every row it places): no object, no validation (the
-   * caller passes a clamped translucency and a luminosity that is -1 or in 0..1), and a write (and a dirty row) only when a value changes. The row must have
+   * `setLighting({ translucency, luminosity })` for a hot path (A4.0: the dynamic band writes it with every row it places), plus the part diffuse's dq (A4.7,
+   * `diffuseQOf`; 0 = the material's own): no object, no validation (the
+   * caller passes a clamped translucency, a luminosity that is -1 or in 0..1 and a dq in 0..255), and a write (and a dirty row) only when a value changes. The row must have
    * been placed with `set`; an unplaced row is ignored, so the caller keeps the values and writes them after its first `set`.
    */
-  setFadeFast(index: number, translucency: number, luminosity: number): void {
+  setFadeFast(index: number, translucency: number, luminosity: number, diffuseQ = 0): void {
     if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
     const sh = this.tex.shadow, o = index * 16;
-    if (sh[o + 14] === translucency && sh[o + 15] === luminosity) return;
+    const x = sh[o + 12] | 0;
+    if (sh[o + 14] === translucency && sh[o + 15] === luminosity && (x >> 12) === diffuseQ) return;
     this.tex.itemOffset(index); // marks the row dirty without the subarray view `item` would allocate
     const row = this.tex.shadow;
-    row[o + 14] = translucency; row[o + 15] = luminosity;
+    row[o + 12] = (x & (DIFFUSE_STEP - 1)) + diffuseQ * DIFFUSE_STEP; row[o + 14] = translucency; row[o + 15] = luminosity;
   }
 
   /** Mark part `index` (drawn by the `mesh` program) as a building shell part: it takes the building detail texture (PART_DETAIL_BUILDING). Writes only when it changes. */
