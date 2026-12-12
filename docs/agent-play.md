@@ -26,6 +26,33 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
   This positive control is MANUAL: no workflow or vitest runs it (it costs two production builds), so run it when `main.ts`'s `DW_AGENT_BUILD && exposeApi` exposure or the `?agent` test start changes. The player-side guard, by contrast, runs on every image build (`check-built-assets.mjs`).
   Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
 
+### Phase 0 gate: one talk step and one hand-in step, driven by the bot
+
+`tools/playtest/phase0-gate.ts` drives one NPC talk step and one hand-in step of a real quest guide (`UnbiddenDoorHoltburg`: talk to Edda
+Coleward, wcid 1000080, then hand her The Doorwright's Hand, wcid 1000084; why this guide is in the header of `tools/playtest/phase0-gate-lib.ts`)
+through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (WaffleACE #2657) for setup and assertions. **Local and sim shards only.**
+
+- **Server prerequisites:** ACE with #2657; `Server.AutoTestCommandsAllowed: true` in `Config.js`; `@modifybool autotest_commands_enabled true` on the
+  shard; the character at Developer access (`/test` is Developer-only). A closed gate answers `@@T1 <seq> gate ERR disabled` and the gate exits 2
+  naming both switches. No reply at all (no `/test` command, or not Developer) also exits 2.
+- **Run it** (the daemon needs the diagnostics-on, agent-enabled page; the script serves this worktree as the TEST build unless `AC_BASE` already points
+  at one, and opens it with `?agent&debug&diag=1`): `AC_ACCOUNT=<acct> AC_BRIDGE=ws://127.0.0.1:9090 npx tsx tools/playtest/phase0-gate.ts --character "<name>"`.
+  It runs inside `runLive` (the live-stack lock, or a sim grant), launches its own headless Chromium with a DevTools port unless `--attach`/`AC_ATTACH`
+  names one, and starts an attached `ac-agent` daemon (profile `playtest-gate`). `--dry-run` only serves the page, opens it without logging in and
+  prints the build identity (no account, server or daemon; exit 0 meta stamps ok, 3 not).
+- **Which chat prefix reaches ACE:** both `@test` and `/test`. The client rewrites a leading `/` to `@` (`CommandSystem.onChatCommand`), `test` is not a
+  retail command or channel alias, so the line goes to the server as Event_Talk, and `GameActionTalk` runs any message starting with `@`. The gate
+  sends `@test` (`--command /test` to use the slash form). It cannot use `ac_say`, which refuses a leading `@` (`AgentApi.ts`), so it sends through
+  `window.acDebug.sendChat` (installed on the Vite dev page, or on a build with `?debug` and `VITE_ACJS_URL_OVERRIDES=1`).
+- **Replies:** ACE sends `@@T1 <seq|-> <verb> <PASS|FAIL|OK|PEND|ERR> [reason] k=v ...` on chat type 0x1C. The daemon logs each `[AC:Chat]` console
+  line to `$TMPDIR/acjs-agent/<profile>.chat.log`; `ShardControl` (`tools/playtest/shard-control.ts`) tails that file (`--chat-source page` listens to the
+  page's console instead), matches replies by a per-call `#seq`, reassembles `p=i/n` pages and decodes the percent-encoding.
+- **Exit codes:** 0 pass | 1 a step failed | 2 usage, setup or the `/test` gate closed | 3 not the agent TEST build (identity: `acjs-edition=dreamweave`,
+  `acjs-agent=on`, `window.__acAgent`, `dataset.dwAgentApi=exposed`) | 10 live preflight skip. A failure writes `failure.txt`, `chat-tail.txt` and
+  `screenshot.png` to `verification/playtest/<utc>/` (gitignored) and prints the path.
+- **Tests:** `tests/verify-playtest-shard-control.ts` (parser, waiting logic, the runner with a fake ACE; no stack). Run it through the queue:
+  `sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/sim-vitest.sh tests/verify-playtest-shard-control.ts`.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:
