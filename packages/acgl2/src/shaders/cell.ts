@@ -21,12 +21,12 @@
  * Part texel 3 = (blockIndex, lightSet, translucency, luminosity override):
  *   y   light set index into `Lights.u_lightSets`, -1 = none
  *   z   part translucency 0..1, multiplies the alpha of the alpha pass by (1 - z) on top of the surface's own translucency
- *   w   luminosity override: >= 0 replaces the surface record's luminosity for this part, < 0 = none
+ *   w   part luminosity: used when the surface record's own luminosity is 0 (a luminous surface wins, as in retail's RenderMeshSubset @ 0059ca10); < 0 = none
  * Per-draw input is `ivec2 u_draw` = (part index, surface slot) and `u_pass` is 0 opaque / 1 clip / 2 alpha, exactly as `mesh`. Cell meshes are drawn
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, surfaceFetch,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
@@ -104,16 +104,16 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);
+${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;
+  float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
   else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
