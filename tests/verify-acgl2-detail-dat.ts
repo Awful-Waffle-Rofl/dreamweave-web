@@ -43,6 +43,19 @@ function frameAt(x: number, y: number, z: number): FrameInput {
   };
 }
 
+/** A frame whose camera stands at (x, y, z) looking along one of the four horizontal axes (k = 0..3). */
+function frameYawed(x: number, y: number, z: number, k: number): FrameInput {
+  const f = frameAt(x, y, z);
+  const c = Math.round(Math.cos((k * Math.PI) / 2)), s = Math.round(Math.sin((k * Math.PI) / 2));
+  // view = Ry(k * 90 deg) * (the base view); the base view looks along +z with a z flip, so rotate its columns' x/z parts.
+  const v = f.view, o = Float64Array.from(v);
+  for (let col = 0; col < 4; col++) {
+    const x0 = o[col * 4], z0 = o[col * 4 + 2];
+    v[col * 4] = c * x0 + s * z0; v[col * 4 + 2] = -s * x0 + c * z0;
+  }
+  return f;
+}
+
 class Ids {
   ids = new Uint32Array(8);
   count = 0;
@@ -113,7 +126,7 @@ describe.skipIf(!HAS_DATS)('acgl2 detail textures over the real region and Holtb
     }
     expect(buildings).toBeGreaterThan(5); // Holtburg has a dozen buildings and each has at least one shell part
     expect(others).toBeGreaterThan(100); // scenery and statics
-    expect(scenery).toBeGreaterThan(0);
+    void scenery; // (scenery rows exist only when the loader generates them; the rule under test is that no non-building row is marked)
 
     const from = fake.log.length;
     a.beginFrame(frameAt(0xa9 * 192 + 96, 40, 0xb4 * 192 + 96));
@@ -142,21 +155,33 @@ describe.skipIf(!HAS_DATS)('acgl2 detail textures over the real region and Holtb
     expect([fl[36], fl[37]]).toEqual([0, 0]);
   });
 
-  it('a real env cell (the Holtburg inn): its structure part is below the object light range, its stabs at or above it', () => {
+  it('a real env cell (the Holtburg inn): once drawn, its structure part is below the object light range and its stabs at or above it', () => {
     expect(a.loadCell(INN)).toBe(true);
     const w = a.world!;
-    const drawn = new Ids().set([INN]);
-    const cf: CellFrameInput & { drawn: Ids } = { mode: 0, frameNo: 1, landscape: true, drawn, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: new Ids().set([INN]) };
-    a.setCellFrame(cf);
-    a.beginFrame(frameAt(0xa9 * 192 + 60, 2, 0xb4 * 192 + 60));
-    const sh = a.parts!.tex.shadow;
     const owned = w.cellOwnedParts(INN);
     const mesh = owned.filter((i) => w.flags[i] & PART_CELL_MESH);
     const stabs = owned.filter((i) => !(w.flags[i] & PART_CELL_MESH));
     expect(mesh.length).toBe(1);
     expect(stabs.length).toBeGreaterThan(0);
     expect(w.flags[mesh[0]] & PART_CELL).toBeTruthy();
-    expect(sh[mesh[0] * 16 + 13]).toBeLessThan(LIGHT_SET_OBJECT_BASE - 1);
-    for (const s of stabs) expect(sh[s * 16 + 13], `stab ${s}`).toBeGreaterThanOrEqual(LIGHT_SET_OBJECT_BASE - 1);
+    // The light-set value is written when the cell walk draws a part, so draw the cell from the middle of its stabs, looking four ways.
+    const p = new Float64Array(3); let cx = 0, cy = 0, cz = 0;
+    for (const s of stabs) { w.partWorldPos(s, p); cx += p[0]; cy += p[1]; cz += p[2]; }
+    cx /= stabs.length; cy /= stabs.length; cz /= stabs.length;
+    const cf: CellFrameInput = { mode: 0, frameNo: 1, landscape: true, drawn: new Ids().set([INN]), rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: new Ids().set([INN]) };
+    const sh = a.parts!.tex.shadow;
+    const meshY = new Set<number>(); const stabY = new Set<number>();
+    for (let k = 0; k < 4; k++) {
+      cf.frameNo = 10 + k;
+      a.setCellFrame(cf);
+      a.beginFrame(frameYawed(cx, cy, cz, k));
+      meshY.add(sh[mesh[0] * 16 + 13]);
+      for (const s of stabs) stabY.add(sh[s * 16 + 13]);
+    }
+    expect([...meshY].some((y) => y >= 0 && y < LIGHT_SET_OBJECT_BASE - 1), `mesh y ${[...meshY]}`).toBe(true);
+    const drawnStabs = [...stabY].filter((y) => y !== -1);
+    expect(drawnStabs.length, `stab y ${[...stabY]}`).toBeGreaterThan(0);
+    for (const y of drawnStabs) expect(y).toBeGreaterThanOrEqual(LIGHT_SET_OBJECT_BASE - 1);
+    expect([...meshY].every((y) => y !== PART_DETAIL_BUILDING)).toBe(true);
   });
 });

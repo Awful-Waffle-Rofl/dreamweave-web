@@ -150,7 +150,7 @@ describe('acgl2 detail textures: what the programs receive', () => {
     for (const n of ['land', 'punch', 'punchMulti']) expect(samplerIn(n), n).toBe(false);
     for (const s of srcs) {
       expect(s.vertex.includes('vec4 u_detailTiling;'), `${s.name} vertex block`).toBe(true);
-      expect(s.fragment.includes('vec4 u_detailTiling;'), `${s.name} fragment block`).toBe(true);
+      if (!s.name.startsWith('punch')) expect(s.fragment.includes('vec4 u_detailTiling;'), `${s.name} fragment block`).toBe(true); // punch writes no colour: no Frame block there
     }
     // The land program never reads a detail member, so landscape can not be detailed (retail EoL forces landscape detail off).
     const land = srcs.find((x) => x.name === 'land')!;
@@ -351,7 +351,7 @@ describe('acgl2 detail textures: the equation', () => {
     expect(out[0]).toBeCloseTo(0.44, 12); expect(out[1]).toBeCloseTo(0.25, 12); expect(out[2]).toBeCloseTo(0.09, 12);
     // fog 0.5 toward (1, 0, 0): dst = (0.7, 0.125, 0.05), src = (0.65, 0.1, 0.05); out = src * dst + dst * 0.8
     const fogged = retailDetailColor([0.8, 0.5, 0.2], [0.5, 0.5, 0.5], 0, 0.5, [1, 0, 0], d, 0, 0);
-    expect(fogged[0]).toBeCloseTo(0.65 * 0.7 + 0.7 * 0.8, 12);
+    expect(fogged[0]).toBeCloseTo(Math.min(1, 0.65 * 0.7 + 0.7 * 0.8), 12); // 1.015 clamps to 1
     expect(fogged[1]).toBeCloseTo(0.1 * 0.125 + 0.125 * 0.8, 12);
     expect(fogged[2]).toBeCloseTo(0.05 * 0.05 + 0.05 * 0.8, 12);
     // fully fogged: dst = src = the fog colour: out = fog * fog + fog * (1 - a), not the fog colour itself (retail fogs the second draw's source too)

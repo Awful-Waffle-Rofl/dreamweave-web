@@ -119,6 +119,7 @@ export class DetailTextures {
       }
       this.cache.bindTexture2D(unit, img.texture);
       if (this.anisoParam !== 0 && this.appliedAniso.get(img) !== this.wantAniso) {
+        this.cache.activeTexture(unit); // the bind above may have been skipped (already bound): texParameter acts on the ACTIVE unit's texture
         gl.texParameterf(gl.TEXTURE_2D, this.anisoParam, this.wantAniso);
         this.cache.note();
         this.appliedAniso.set(img, this.wantAniso);
