@@ -372,9 +372,9 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     expect(r.build().degMul).not.toBe(1);
     expect(levelCount()).toBe(2); // the controller starts at 0: the far level at 140 m
   });
-});
 
-describe('Adaptive Degrade end to end (A5.4): the host DegMulController\'s frame rate answer reaches acgl2 as FrameInput.degMul, the picked level and the object degrade distance', () => {
+  // A5.4 (inside this describe: it shares `degradeRig`)
+  describe('Adaptive Degrade end to end (A5.4): the host DegMulController\'s frame rate answer reaches acgl2 as FrameInput.degMul, the picked level and the object degrade distance', () => {
   /** acgl2's own `Render::object_distance_2dsq` of the last cull (World derives it from the frame's degMul; private, read as state the frame left). */
   const odSqOf = (w: unknown): number => (w as { odSq: number }).odSq;
   const tick = (d: { tick(dt: number): void }, fps: number, n: number): void => { for (let i = 0; i < n; i++) d.tick(1 / fps); };
@@ -414,6 +414,7 @@ describe('Adaptive Degrade end to end (A5.4): the host DegMulController\'s frame
     expect(r.build().degMul).toBe(0.5);
     expect(levelCount(60)).toBe(1);
   });
+});
 });
 
 // ------------------------------------------------------------------------------------------------------------------ Landscape Draw Distance
