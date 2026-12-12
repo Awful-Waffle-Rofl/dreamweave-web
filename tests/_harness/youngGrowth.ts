@@ -1,4 +1,7 @@
 /**
+ * SUPERSEDED for new tests by tests/_harness/allocProbe.ts (bytes per frame, GC windows discarded, explicit noise floor, positive control). This probe reads
+ * unreliably: a window that scavenged reads low or negative and the windowed sum is only a lower bound that moves with the GC schedule.
+ *
  * Allocation probe for the per-frame paths of @ac/acgl2: growth of V8's young generation across a loop. A scavenge empties the space, so one
  * reading over a long loop that allocates a lot can read near zero (measured: a 64 B allocation per refile went unseen). The loop is therefore
  * measured in short windows and only the windows that grew are summed (a lower bound, the scheme of heapGrowth.ts): a loop that allocates in
