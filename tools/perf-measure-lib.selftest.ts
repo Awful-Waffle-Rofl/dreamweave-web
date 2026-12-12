@@ -698,8 +698,9 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const base = { AC_BASE: 'http://localhost:3000/', AC_ACCOUNT: 'Perf7' } as NodeJS.ProcessEnv;
   const plain = gameUrl({ role: 'perf', env: base, platform: 'linux', params: [] });
   const withP = gameUrl({ role: 'perf', env: base, platform: 'linux', params: [['arrivalslice', '1'], ['x.y', 'a b']] });
-  eq('gameUrl: --param pairs are appended after the tool URL, encoded; no params leaves the URL unchanged', [withP, plain], [`${plain}&arrivalslice=1&x.y=a%20b`, plain]);
-  eq('gameUrl: a param already in an AC_URL is replaced, not duplicated', gameUrl({ env: { AC_URL: 'http://localhost:3000/?ace&account=a&arrivalslice=0&z=1' }, params: [['arrivalslice', '1']] }), 'http://localhost:3000/?ace&account=a&z=1&arrivalslice=1');
+  const bare = plain.replace(/&tips=0$/, '');
+  eq('gameUrl: --param pairs are appended after the tool URL, encoded; no params leaves the URL unchanged (bar the tools\' tips=0)', [withP, plain], [`${bare}&arrivalslice=1&x.y=a%20b&tips=0`, `${bare}&tips=0`]);
+  eq('gameUrl: a param already in an AC_URL is replaced, not duplicated', gameUrl({ env: { AC_URL: 'http://localhost:3000/?ace&account=a&arrivalslice=0&z=1' }, params: [['arrivalslice', '1']] }), 'http://localhost:3000/?ace&account=a&z=1&arrivalslice=1&tips=0');
   eq('gameUrl: the account the lock sees is unchanged by params', accountOfUrl(withP), accountOfUrl(plain));
   eq('paramArgs: repeatable, in order; the value keeps any later =', paramArgs(['--gpu', '--param', 'a=1', '--tag', 't', '--param', 'b=c=d']), [['a', '1'], ['b', 'c=d']]);
   const bad = (a: string[]) => { try { paramArgs(a); return null; } catch (e) { return (e as Error).message; } };
@@ -1056,11 +1057,11 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('doorArgs: a non-number dwell is an error', typeof doorArgs(['--door', '--select-dwell', 'x']).error, 'string');
   eq('doorArgs: a flag swallowing the next flag is an error', typeof doorArgs(['--door', '--profile-dir', '--gpu']).error, 'string');
   const env = { AC_BASE: 'http://localhost:3171/', AC_BRIDGE: 'ws://127.0.0.1:9090' };
-  eq('doorUrl: door on carries frontDoor=1 and no account or password', doorUrl({ door: true, env, params: [['warmcensus', '1']], cb: 'x' }), 'http://localhost:3171/?frontDoor=1&bridge=ws://127.0.0.1:9090&cb=x&warmcensus=1');
-  eq('doorUrl: door off is the same page without frontDoor', doorUrl({ door: false, env, params: [] }), 'http://localhost:3171/?bridge=ws://127.0.0.1:9090');
+  eq('doorUrl: door on carries frontDoor=1 and no account or password', doorUrl({ door: true, env, params: [['warmcensus', '1']], cb: 'x' }), 'http://localhost:3171/?frontDoor=1&bridge=ws://127.0.0.1:9090&cb=x&warmcensus=1&tips=0');
+  eq('doorUrl: door off is the same page without frontDoor', doorUrl({ door: false, env, params: [] }), 'http://localhost:3171/?bridge=ws://127.0.0.1:9090&tips=0');
   eq('doorUrl: AC_URL is refused (it names an account)', (() => { try { doorUrl({ door: true, env: { ...env, AC_URL: 'http://x/?account=a' }, params: [] }); return 'no throw'; } catch { return 'throws'; } })(), 'throws');
   eq('withParams: a repeated key keeps the last value', withParams('http://h/?a=1&b=2', [['a', '9']]), 'http://h/?b=2&a=9');
-  eq('gameUrl is unchanged by the withParams extraction', gameUrl({ env, role: 'perf', params: [['arrivalslice', '1']], platform: 'linux' }), 'http://localhost:3171/?ace&bridge=ws://127.0.0.1:9090&account=perfacjs&password=perfacjs&arrivalslice=1');
+  eq('gameUrl is unchanged by the withParams extraction', gameUrl({ env, role: 'perf', params: [['arrivalslice', '1']], platform: 'linux' }), 'http://localhost:3171/?ace&bridge=ws://127.0.0.1:9090&account=perfacjs&password=perfacjs&arrivalslice=1&tips=0');
   const snap = (o: Partial<DoorSnapshot>): DoorSnapshot => ({ startForm: false, continueEnabled: false, errorMsg: null, cards: [], playEnabled: false, ...o });
   const want = { character: 'B' };
   eq('doorAction: Start form with Continue still disabled -> submit (fill first)', doorAction(snap({ startForm: true }), want, { submitted: false }), { kind: 'submit' });

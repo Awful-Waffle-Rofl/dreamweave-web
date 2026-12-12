@@ -19,6 +19,16 @@ export const SLOW_PROMPT_COPY = {
   body: 'The game is running slowly on this computer. Choosing a lower setting here should make it smoother.',
 } as const;
 
+/**
+ * Whether the slow check starts armed. It is once-only (`shown`), off on Classic and on a software GPU, and off under the
+ * `?tips=0` override (tips/urlOverride.ts): the prompt opens Options on the Config page and puts a card over the screen, which a
+ * run that asked for no tips card must not get. `?gfxSlowPrompt=1` (the driver's `forced`) does not go through `armed`, so it
+ * still shows the prompt under the override.
+ */
+export function slowPromptArmed(o: { shown: boolean; chosen: GfxPreset; softwareGpu: boolean; tipsOverride: boolean }): boolean {
+  return !o.shown && o.chosen !== 'classic' && !o.softwareGpu && !o.tipsOverride;
+}
+
 export function tierChatLine(tier: GfxPreset): string {
   return `Graphics set to ${GFX_PRESET_LABELS[tier]} for this computer. You can change it in Options, under Graphics Options.`;
 }
