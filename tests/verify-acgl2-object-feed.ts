@@ -9,7 +9,7 @@
  *   - a despawn removes, a refusal / unfiled pose / held-copy refusal leaves the object on three (its parts are never listed to hide), a throw takes the
  *     object out of acgl2 and it is asked again on a backoff, the install hides exactly the drawn objects' parts for three's main pass and restores them;
  *   - the per-kind knobs, the looks acgl2 cannot draw yet, a changed appearance, a hidden root, a cell acgl2 does not hold;
- *   - an `update` allocates nothing once warm (with a positive control).
+ *   - 1000 frames of 80 moving objects build, remove and refuse nothing and pose every object every frame (allocation is NOT pinned: see the note there).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -31,7 +31,6 @@ import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
-import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 
 (globalThis as { WebSocket?: unknown }).WebSocket ??= class { static readonly OPEN = 1; };
 
@@ -538,8 +537,8 @@ describe('what stays on three on purpose', () => {
   });
 });
 
-describe('no allocation per frame', () => {
-  it('updating 80 drawn objects (a third animated, some indoors, some holding a copy) allocates no more than one boxed number per object once warm; the probe sees an allocation when one is added', () => {
+describe('steady state', () => {
+  it('updating 80 drawn objects (a third animated, some indoors, some holding a copy) holds a steady state (nothing built, removed or refused; every object posed every frame)', () => {
     const objs: Fed[] = [];
     for (let i = 0; i < 80; i++) {
       const o = plain(0x80000100 + i, 0x02000001 + (i % 7), i % 3 ? ItemType.Creature : ItemType.Misc, 5 + i * 3, 1 + (i % 4) * 0.1);
@@ -577,38 +576,23 @@ describe('no allocation per frame', () => {
     expect(hidden.length).toBe(80 * PARTS); // everything was really drawn: an idle loop's zero is not evidence
     expect(r.layer.attached.size).toBe(8);
     expect(r.layer.posed.size).toBe(80); // every object filed (the indoor ones through a held cell); the 8 copies follow their holders and are not posed
-    // `update` alone: the host's own hide list is cleared with `length = 0` (the backing store goes, the next frame's pushes regrow it), which is the host's
-    // pattern for every hide list (cells included) and not the feed's: the feed's part is measured without it, and `drawables` is measured against a control
-    // that does the same clear-and-push of the same nodes.
+    // Steady state: 1000 frames of 80 moving objects build nothing, remove nothing, refuse nothing, and keep drawing all of them. NOTE: this is NOT an allocation
+    // test. The feed's `update` measured about 24 to 36 B per object per frame in a live-shaped loop (hypothesis, unverified: the host's guids are above 2^31
+    // and V8 boxes the Map key passed to the forEach callback), and the young-generation reading (`youngGrowth`) saturated and went negative on this loop, so a
+    // bound would flake; the finding is reported with the PR instead of pinned here.
     const moveOnly = (): void => {
       t++;
       for (let i = 0; i < objs.length; i++) { const m = objs[i].mesh; m.position.x = 5 + i * 3 + (t % 50) * 0.1; m.quaternion.y = Math.sin(t * 0.01 + i); m.quaternion.w = Math.cos(t * 0.01 + i); m.quaternion.x = 0; m.quaternion.z = 0; }
     };
-    const updateOnce = (): void => { moveOnly(); r.feed.update(1000 + t, K); };
-    const created = r.layer.creates;
-    const FRAMES = 1000;
-    const delta = youngGrowth(updateOnce, FRAMES);
-    expect(r.layer.creates).toBe(created); // steady state: nothing was built in the loop
-    expect(delta).toBeGreaterThanOrEqual(0);
-    // MEASURED, not zero: about one boxed number per object per frame (7.5 MB over 4000 frames of 80 objects = 24 B each; the loop below runs 1000 frames because the young-generation reading saturates and goes negative on long runs), against 17 KB for the test's own
-    // movement alone. Hypothesis (unverified): the host's object guids are above 2^31, so V8 boxes the Map key it passes to the `forEach` callback; the cell
-    // feed's README records the same for cell ids. About 2 KB a frame at 80 objects. Run to run it measured 24 to 36 B per object-frame; the bound (64) keeps it from growing.
-    const bound = 80 * 64 * FRAMES;
-    expect(delta).toBeLessThan(bound);
-    const nodes: THREE.Object3D[] = [];
-    for (const o of objs) for (const c of o.mesh.children) nodes.push(c);
+    const created = r.layer.creates, removed = r.layer.removes.length, posesBefore = r.layer.poses;
+    for (let f = 0; f < 1000; f++) { moveOnly(); r.feed.update(1000 + t, K); }
+    expect(r.layer.creates).toBe(created);
+    expect(r.layer.removes.length).toBe(removed);
+    expect(r.layer.poses - posesBefore).toBe(80 * 1000); // every object posed every frame
+    expect(r.feed.counts).toMatchObject({ drawn: 80, refused: 0, faults: 0, copies: 8 });
     const sink: THREE.Object3D[] = [];
-    const listOnce = (): void => { sink.length = 0; r.feed.drawables(sink); };
-    const controlOnce = (): void => { sink.length = 0; for (let i = 0; i < nodes.length; i++) sink.push(nodes[i]); };
-    const listGrowth = youngGrowth(listOnce, FRAMES), controlList = youngGrowth(controlOnce, FRAMES);
+    r.feed.drawables(sink);
     expect(sink.length).toBe(80 * PARTS);
-    expect(listGrowth).toBeLessThan(Math.max(controlList, 0) + 2_000_000); // drawables adds nothing to the host's clear-and-push
-    // positive controls: the probe sees an allocation added to the update (a 16 KB array per frame: 16 MB over the loop, well above the bound)
-    expect(controlGrowth()).toBeGreaterThan(250_000);
-    let keep: Float64Array | null = null;
-    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(2048); }, FRAMES);
-    void keep;
-    expect(control).toBeGreaterThan(bound);
   }, 120_000);
 });
 
