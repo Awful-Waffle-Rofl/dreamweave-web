@@ -1,0 +1,85 @@
+/**
+ * Golden-value generator for the @ac/world-geom portal-flood carve (tests/verify-world-geom-flood-*.ts).
+ *
+ * Runs the renderer's flood functions (scene/IndoorView.ts cellPortalGraph / portalClipRect / floodIndoorView /
+ * outsidePortalPolygons and dreamweave/world/doorwayFlood.ts) through their ORIGINAL import paths over the scenarios of
+ * tests/_harness/worldGeomFloodScenarios.ts on real cell data (Holtburg 0xA9B4 interiors, the dungeon 0x5950), and writes
+ * tests/_harness/worldGeomFloodGoldenValues.ts. Provenance: the committed values were generated at origin/main 26812db5
+ * (#436, before the carve), whose IndoorView.ts and doorwayFlood.ts are the code the carve moved; that commit stays
+ * reachable from main.
+ *
+ * After the carve every old path re-exports (or wraps) the carved code, so `--check` at a later commit only proves the
+ * wrappers are intact, not that the maths moved unchanged: to re-prove the goldens, check out 26812db5, copy this tool and
+ * tests/_harness/worldGeomFlood{Data,Golden,Scenarios}.ts into it, and run it (it must print the same file). This is a
+ * ONE-TIME provenance tool: it imports the old renderer paths, so it breaks when those wrappers are retired, and may be
+ * deleted with them.
+ *
+ *   ACJS_DAT_DIR=<dir with client_portal.dat and client_cell_1.dat> npx tsx tools/wg-flood-golden-gen.ts [--check]
+ */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type * as THREE from 'three';
+import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
+import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
+import { cellPortalGraph, floodIndoorView, outsidePortalPolygons, portalClipRect, type PortalGraph } from '../packages/renderer/src/scene/IndoorView.js';
+import * as doorway from '../packages/renderer/src/dreamweave/world/doorwayFlood.js';
+import { SYNTH_BLOCK, openFloodData, syntheticFloodData } from '../tests/_harness/worldGeomFloodData.js';
+import { chooseHandPoses, runScenarios, type BlockInput, type FloodImpl } from '../tests/_harness/worldGeomFloodScenarios.js';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = join(REPO, 'tests/_harness/worldGeomFloodGoldenValues.ts');
+
+const dir = process.env.ACJS_DAT_DIR ?? join(process.env.HOME ?? '', 'ace-dats');
+if (!existsSync(join(dir, 'client_portal.dat')) || !existsSync(join(dir, 'client_cell_1.dat'))) {
+  console.error(`no dats in ${dir} (set ACJS_DAT_DIR to a folder holding client_portal.dat and client_cell_1.dat)`);
+  process.exit(3);
+}
+const portalDb = new DatDatabase(new FileDatBytes(join(dir, 'client_portal.dat')));
+const cellDb = new DatDatabase(new FileDatBytes(join(dir, 'client_cell_1.dat')));
+
+const impl: FloodImpl = {
+  cellPortalGraph,
+  outsidePortalPolygons,
+  portalClipRect: (verts, pose, parent, out) => portalClipRect(verts as THREE.Vector3[], pose.viewProj, parent, out),
+  floodIndoorView: (viewerCell, graph, pose, out) => floodIndoorView(viewerCell, graph as PortalGraph, pose.camera, out),
+  doorway,
+};
+
+const blocks: BlockInput[] = [];
+for (const block of [0xa9b4, 0x5950]) blocks.push({ block, fd: await openFloodData({ portalDb, cellDb }, block) });
+blocks.push({ block: SYNTH_BLOCK, fd: syntheticFloodData() });
+const hand = chooseHandPoses(blocks);
+if (JSON.stringify(hand).includes('-0,') || hand.some((h) => [...h.pos, ...h.target].some((v) => Object.is(v, -0)))) throw new Error('a pose carries -0: JSON would lose its sign');
+const results = runScenarios(impl, { hand }, blocks);
+
+// The scenarios must exercise the code: a flood that reaches nothing or a gate that never seeds would pin nothing.
+const r = results as { hand: Record<string, { floodCells: string }>; insideSweep: Record<string, { runs: number; reachedTotal: number }>; outsideSweep: Record<string, { runs: number; seededTotal?: number }> };
+for (const [b, v] of Object.entries(r.insideSweep)) if (!(v.reachedTotal > v.runs * 1.5)) throw new Error(`inside sweep ${b} barely reaches anything: ${JSON.stringify(v)}`);
+for (const [b, v] of Object.entries(r.outsideSweep)) if (v.runs > 0 && !((v.seededTotal ?? 0) > 0)) throw new Error(`outside sweep ${b} never seeds a gate: ${JSON.stringify(v)}`);
+// (A pose looking OUT of a doorway reaches only its own cell by design; most of the others must reach several.)
+const reaching = Object.values(r.hand).filter((v) => v.floodCells.split(',').length >= 3).length;
+if (reaching < 6) throw new Error(`only ${reaching} of ${Object.keys(r.hand).length} hand poses reach three cells or more`);
+console.log(JSON.stringify({ insideSweep: r.insideSweep, outsideSweep: r.outsideSweep, hand: Object.fromEntries(Object.entries(r.hand).map(([n, v]) => [n, v.floodCells])) }, null, 1));
+const golden = { hand, results };
+const text = `/**
+ * GENERATED by tools/wg-flood-golden-gen.ts from the ORIGINAL (pre-carve) renderer functions: do not edit by hand.
+ * Provenance: generated at origin/main 26812db5 (#436; its IndoorView.ts and doorwayFlood.ts are the code the carve moved),
+ * with the client dats present. Re-prove by checking that commit out, copying the tool and
+ * tests/_harness/worldGeomFlood{Data,Golden,Scenarios}.ts into it and running \`npx tsx tools/wg-flood-golden-gen.ts --check\`.
+ */
+export const GOLDEN = ${JSON.stringify(golden, null, 2)} as const;
+`;
+
+if (process.argv.includes('--check')) {
+  const have = existsSync(OUT) ? readFileSync(OUT, 'utf8') : '';
+  if (have === text) { console.log('wg-flood golden: identical'); process.exit(0); }
+  console.error('wg-flood golden: DIFFERS from the committed file');
+  const now = join(tmpdir(), 'wg-flood-golden-now.ts');
+  writeFileSync(now, text);
+  console.error(`wrote the current output to ${now}`);
+  process.exit(1);
+}
+writeFileSync(OUT, text);
+console.log(`wrote ${OUT} (${text.length} bytes; ${hand.length} hand poses)`);
