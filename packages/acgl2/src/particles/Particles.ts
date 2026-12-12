@@ -410,6 +410,9 @@ export class Particles {
    */
   update(dt: number): void {
     if (!(dt > 0)) return;
+    // The ordinary frame (nothing carried, 0.0002 s .. 0.2 s): the rule below with d = dt. Taken first so the steady state passes the caller's own number on: a
+    // sum computed here and handed to `step` would be boxed on every frame (tests/verify-acgl2-particles-alloc.ts).
+    if (this.pending === 0 && dt >= PARTICLE_MIN_DELTA && dt <= PARTICLE_MAX_QUANTUM) { this.step(dt); return; }
     let d = this.pending + dt;
     if (d < PARTICLE_MIN_DELTA) { this.pending = d; return; }
     if (d > PARTICLE_MAX_DELTA) { this.pending = 0; return; }

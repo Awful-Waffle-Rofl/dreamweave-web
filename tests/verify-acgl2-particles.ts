@@ -185,6 +185,13 @@ describe('acgl2 particles - the manager', () => {
     s.p.update(0);
     s.p.update(-1);
     expect(t()).toBeCloseTo(before + 0.43, 9);
+    // the fast path (nothing carried, 0.0002 s .. 0.2 s) is the same rule: steps of exactly dt, nothing left over
+    const t1 = t();
+    s.p.update(0.016);
+    s.p.update(0.2);
+    expect(t()).toBeCloseTo(t1 + 0.216, 9);
+    s.p.update(0.0001);
+    expect(t()).toBeCloseTo(t1 + 0.216, 9); // below the minimum: carried, not stepped
   });
 
   it('retail: no HW GfxObj (or no info, or no model) means no emitter', () => {
