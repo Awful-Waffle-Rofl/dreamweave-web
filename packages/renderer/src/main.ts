@@ -24429,7 +24429,7 @@ async function main() {
       physicsState: () => playerPhysicsState,
       frames: () => playerAnimated ? playerAnimated.motionManager.getPartTransforms() : null,
       cell: () => (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId),
-      heldVisual: (guid) => playerState.equipment.getItem(guid)?.visualDesc,
+      heldVisual: (guid) => playerState.equipment.getAll().find((e) => e.id === guid)?.visualDesc,
     });
     acgl2Self = selfSource;
     const acgl2Install: Acgl2Installation = installAcgl2({

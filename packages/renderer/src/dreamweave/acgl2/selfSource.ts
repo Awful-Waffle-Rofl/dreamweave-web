@@ -51,7 +51,10 @@ export interface SelfSourceDeps {
   heldVisual(guid: number): SelfHeldVisual | undefined;
 }
 
-interface HeldEntry { visual: SelfHeldVisual; obj: Mutable<FeedObject> }
+/** How many frames a looked-up desc (or a miss) is trusted before the host is asked again: the host's lookup scans its equipment and allocates, so it is not run every frame. */
+export const HELD_REFRESH_FRAMES = 30;
+
+interface HeldEntry { visual: SelfHeldVisual | null; obj: Mutable<FeedObject> | null; at: number }
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export class SelfFeedSource {
@@ -61,6 +64,8 @@ export class SelfFeedSource {
   /** Selection levels told in before the item's entry existed (a selection can come first). */
   private readonly heldLevels = new Map<number, LightingLevels | undefined>();
   private levelsNow: LightingLevels | undefined = undefined;
+  /** Frames read so far (`read` is called once per frame). */
+  private tick = 0;
 
   constructor(private readonly deps: SelfSourceDeps) {
     this.obj = {
@@ -78,12 +83,13 @@ export class SelfFeedSource {
     const v = levels ?? undefined;
     this.heldLevels.set(guid, v);
     const e = this.held.get(guid);
-    if (e) e.obj.lightLevels = v;
+    if (e && e.obj) e.obj.lightLevels = v;
   }
 
   /** `ObjectFeedSources.player`. */
   readonly read = (): FeedPlayer | null => {
     const d = this.deps;
+    this.tick++;
     const guid = d.guid(), model = d.model(), app = d.appearance();
     if (guid === null || !model || !app) return null;
     const o = this.obj;
@@ -107,26 +113,25 @@ export class SelfFeedSource {
     return p;
   };
 
-  /** A held item's slice, rebuilt when the host's desc object for it changes (an ObjDescEvent on the item) and dropped when the item leaves. */
+  /**
+   * A held item's slice. The host's desc is looked up when the item is new and then every HELD_REFRESH_FRAMES frames (a miss is remembered for as long), so an
+   * ObjDescEvent on the held item reaches acgl2 within half a second; the slice is made again when the desc object changed.
+   */
   private readonly heldItem = (guid: number): FeedObject | undefined => {
-    const visual = this.deps.heldVisual(guid);
-    if (!visual) {
-      if (this.held.size > 0 && this.held.has(guid)) this.held.delete(guid);
-      return undefined;
-    }
     let e = this.held.get(guid);
-    if (!e || e.visual !== visual) {
-      const lv = this.heldLevels.get(guid);
-      e = {
-        visual,
-        obj: {
-          guid, setupId: visual.setupId, itemType: 0, objectDescFlags: 0, mesh: null, basePalette: visual.basePalette, subPalettes: visual.subPalettes,
-          textureChanges: visual.textureChanges, animPartChanges: visual.animPartChanges, wielderId: this.player.guid, placement: visual.placement,
-          translucency: visual.translucency ?? 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: lv, physics: { scale: visual.objScale || 1 },
-          physicsState: visual.physicsState ?? 0,
-        } as unknown as Mutable<FeedObject>,
-      };
-      this.held.set(guid, e);
+    if (e !== undefined && this.tick - e.at < HELD_REFRESH_FRAMES) return e.obj ?? undefined;
+    const visual = this.deps.heldVisual(guid) ?? null;
+    if (e === undefined) { e = { visual: null, obj: null, at: this.tick }; this.held.set(guid, e); }
+    e.at = this.tick;
+    if (visual === null) { e.visual = null; e.obj = null; return undefined; }
+    if (e.visual !== visual || e.obj === null) {
+      e.visual = visual;
+      e.obj = {
+        guid, setupId: visual.setupId, itemType: 0, objectDescFlags: 0, mesh: null, basePalette: visual.basePalette, subPalettes: visual.subPalettes,
+        textureChanges: visual.textureChanges, animPartChanges: visual.animPartChanges, wielderId: this.player.guid, placement: visual.placement,
+        translucency: visual.translucency ?? 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: this.heldLevels.get(guid), physics: { scale: visual.objScale || 1 },
+        physicsState: visual.physicsState ?? 0,
+      } as unknown as Mutable<FeedObject>;
     }
     return e.obj;
   };
