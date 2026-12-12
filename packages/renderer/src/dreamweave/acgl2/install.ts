@@ -378,7 +378,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     let staticsDrawn = false;
     const held = deps.statics && feedState === 'attached' && !handle.knobs.noPorted ? a.statics : null;
     if (held && a.updateStatics) {
-      try { a.updateStatics(now() * 0.001); staticsDrawn = true; } catch (err) { log('[acgl2] updateStatics threw', err); }
+      // A throw leaves the band at its last pose, and acgl2 still draws every held object from it, so three's copies stay hidden either way.
+      try { a.updateStatics(now() * 0.001); } catch (err) { log('[acgl2] updateStatics threw', err); }
+      staticsDrawn = true;
     }
     // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
     if (ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn || staticsDrawn)) {

@@ -309,10 +309,11 @@ describe('static animations: SetOmega spin (Frame::grotate per step, retail)', (
 
   it('a zero axis stops the spin, a later axis replaces it, and a vector under F_EPSILON turns nothing', () => {
     const w1 = { x: 0, y: 0, z: 0.05 };
-    // hook on frame 0 fires on the first step; the frame-5 hook fires when the loop leaves frame 5 (30 fps: 5 frames = 1/6 s).
-    const { sa } = run(spinAnim(w1, { x: 0, y: 0, z: 0 }), 12, 0.04);
-    expect(sa.stats.spun, 'spins stop once the zero axis fired').toBeLessThan(11);
-    expect(sa.stats.spun).toBeGreaterThan(0);
+    // 0.05 s a step = exactly 1.5 frames at 30 fps (binary-exact, no rounding at a frame edge): step 1 leaves frame 0 (the w1 hook fires), so
+    // steps 2, 3 and 4 spin (the spin runs before a step's hooks); step 4 reaches frame 6.0 and so also leaves frame 5 (the zero axis fires),
+    // so steps 5..8 do not. Exactly three spins (the loop wraps at step 10 and re-fires the frame-0 hook, hence 8 steps here).
+    const { sa } = run(spinAnim(w1, { x: 0, y: 0, z: 0 }), 8, 0.05);
+    expect(sa.stats.spun, 'exactly the three spins of steps 2, 3 and 4').toBe(3);
     const tiny = run(spinAnim({ x: 0.0001, y: 0, z: 0 }), 6, 0.1);
     expect(tiny.sa.stats.spun, 'under F_EPSILON: grotate does nothing').toBe(0);
   });

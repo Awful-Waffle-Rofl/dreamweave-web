@@ -11,13 +11,14 @@
  *   frozen-frame rule. The per-object gate is, in order (all against the object's own `update_time`):
  *     1. no cell (not yet in the world): nothing (acgl2: an object here is always in a block that is loaded);
  *     2. `dt <= 0.0002` (F_EPSILON): `update_time = now`, no step;
- *     3. `dt < MIN_QUANTUM` (1/30 s, `dyninit $E114` 0.0333..): nothing, `update_time` kept, so the time accumulates to the next quantum;
+ *     3. `dt < MIN_QUANTUM` (1/30 s): nothing, `update_time` kept, so the time accumulates to the next quantum;
  *     4. `dt > 2.0` (HUGE_QUANTUM): `update_time = now`, no step;
  *     5. else `CPartArray::Update(dt)` (no root motion), `UpdatePartsInternal`, then `process_hooks`; `update_time = now`.
  *   Step 4 and the step itself are the shared `@ac/world-geom` stepper (`staticStepAllowed`, `StaticDefaultAnimation`); steps 2 and 3 are the
  *   pacing this layer adds around it. The three.js driver (`world/StaticAnimationDriver.ts`) steps every frame; `minQuantum: 0` gives that
  *   behaviour (the golden tests compare acgl2 with three.js in that mode, and then in retail's paced mode against the same recorded frames).
- *   The initial `update_time` of a static was not traced: the first update only records the clock (the first step is one quantum later).
+ *   A retail static's `update_time` starts at `Timer::cur_time` when the object is created (`CPhysicsObj::InitObjectBegin @ 0050ff80`), so its
+ *   first step is one quantum or more after creation; here the clock starts at the first `update` after `tryAdd` (at most one frame later).
  *
  * ---- What this layer does -------------------------------------------------------------------------------------------------
  * A held static is a DYNAMIC-band object (`DynamicParts`, A3.0), not a static row: its parts move, so their spheres and cell filing must follow
@@ -28,7 +29,7 @@
  * SetOmega (a windmill or a wheel that SPINS, rather than a pose that loops): the hook's axis is the object's angular velocity
  * (`SetOmegaHook::Execute @ 00526f30` -> `CPhysicsObj::set_omega @ 0050f6d0`), and each step the object's frame is rotated by it
  * (`Frame::grotate @ 005357a0`, called from `animate_static_object @ 00513df0` before `process_hooks`). The angle is |omega| per STEP with no
- * `* dt` (see `setSpin`), so a spin turns ~30 |omega| radians a second at the 1/30 s quantum. This layer rotates the entry matrix's 3x3
+ * `* dt` (see `setSpin`), so a spin turns up to 30 |omega| radians a second (20 to 30 at typical frame rates: a step is the first `UseTime` at least 1/30 s after the last). This layer rotates the entry matrix's 3x3
  * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins by |omega| * dt radians a second instead (and
  * the other way round, as its Y-up quaternion is built without the AC handedness flip); acgl2 follows retail and the goldens say so.
  *
@@ -43,7 +44,7 @@ import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { DynamicParts } from './DynamicParts.js';
 import type { ObjectRec } from './ModelLib.js';
 
-/** `MIN_QUANTUM` (CPhysics, `dyninit $E114`): 1/30 s, the shortest span `animate_static_object @ 00513df0` steps. */
+/** `MIN_QUANTUM` (CPhysics): 1/30 s, the shortest span `animate_static_object @ 00513df0` steps. */
 export const MIN_QUANTUM = 1 / 30;
 /** `F_EPSILON` as `animate_static_object @ 00513df0` compares it: a span this short or shorter only resets the clock. */
 export const STATIC_EPSILON = 0.0002;

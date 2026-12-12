@@ -136,12 +136,13 @@ describe('acgl2 install with the default-animation statics', () => {
     expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land]));
   });
 
-  it('an updateStatics that throws is logged and the statics stay three\'s for that frame (nothing of theirs is hidden); the frame still draws', async () => {
+  it('an updateStatics that throws is logged and the frame still draws; acgl2 keeps drawing the held statics at their last pose, so three\'s copies stay hidden (no double draw)', async () => {
     const r = rig({ updateThrows: true });
     expect(await r.enable()).toBe(true);
     r.frame();
     expect(r.logs.some((m) => m.includes('updateStatics threw'))).toBe(true);
-    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land]));
+    expect(new Set(r.hiddenAtRender)).toEqual(new Set([r.land, ...r.s.meshes]));
+    expect([r.land, ...r.s.meshes, r.s.g].every((o) => o.visible), 'all visible again after the frame').toBe(true);
     expect(r.a.calls).toContain('opaque');
   });
 });
