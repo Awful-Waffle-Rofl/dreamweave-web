@@ -375,7 +375,7 @@ export class World {
     if (i < 0) return;
     while (i >= 0) {
       const nx = this.nextInBlock[i];
-      this.alive[i] = 0; this.freeParts.push(i); this.liveParts--;
+      this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
       i = nx;

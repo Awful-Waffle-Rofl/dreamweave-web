@@ -66,6 +66,7 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, space: F
   if (level0.length !== w * h * 4) throw new Error(`buildMipChain: ${level0.length} bytes for ${w}x${h}`);
   const chain: Uint8Array[] = [level0];
   const n = mipLevelCount(w, h);
+  const lin = space === 'linear';
   for (let l = 1; l < n; l++) {
     const [pw, ph] = mipSize(w, h, l - 1);
     const [cw, ch] = mipSize(w, h, l);
@@ -78,7 +79,7 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, space: F
         const p = [(y0 * pw + x0) * 4, (y0 * pw + x1) * 4, (y1 * pw + x0) * 4, (y1 * pw + x1) * 4];
         const o = (y * cw + x) * 4;
         for (let c = 0; c < 4; c++) {
-          dst[o + c] = space === 'linear' && c < 3
+          dst[o + c] = lin && c < 3
             ? linToSrgbByte((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) / 4)
             : Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
         }
@@ -120,12 +121,16 @@ interface Bucket {
 }
 
 /**
- * The colour space texels are filtered in. 'gamma' (the default) is retail's: plain RGBA8, bilinear / trilinear / anisotropic filtering
- * and the box-filtered mip chain all on the display-encoded bytes (RenderDeviceD3D has no sampler sRGB state and `D3DXFilterTexture` is
- * called with D3DX_FILTER_BOX | MIRROR, no SRGB_IN / SRGB_OUT). 'linear' is three.js's: SRGB8_ALPHA8 storage (the sampler decodes before it
- * filters) and a mip chain averaged in linear light; the shader must encode the sample again (ShaderParams.linearTex). It exists to
- * MEASURE how much of the difference between acgl2 and three.js is filtering space (tools/acgl2-live-twin.sh with ?acgl2filter=linear);
- * it is not a look the world should ship.
+ * The colour space texels are filtered in. 'gamma' (the default) is retail's for textures built by `ImgTex::CreateD3DTexture @ 0053edb0`:
+ * plain RGBA8, filtering on the display-encoded bytes, and a box-filtered mip chain (`D3DXFilterTexture` is called with filter 0x70005, box
+ * plus the three mirror flags and no SRGB_IN / SRGB_OUT bits: acclient-decompiled.c:302591, the only call of it in the client), with no sRGB
+ * sampler setters in `RenderDeviceD3D` are address mode, filter mode and mip LOD bias only (SetSamplerAddressMode @ 005a3310,
+ * SetSamplerFilterMode @ 005a3350, SetSamplerMipmapLODBias @ 005a3410). `ImgTex::Load`, `RestoreResource` and `CreateFromRenderSurface_Internal`
+ * all call CreateD3DTexture; `RenderTexture::ConstructTexture @ 0044ba70` (dat-supplied levels) has the one caller GetSubObjects. That world and
+ * terrain textures take the ImgTex path is NOT traced here [?]; the sampler fact holds for both.
+ * 'linear' is three.js's: SRGB8_ALPHA8 storage (the sampler decodes before it filters) and a mip chain averaged in linear light; the shader
+ * must encode the sample again (ShaderParams.linearTex). It exists to MEASURE how much of the difference between acgl2 and three.js is
+ * filtering space (tools/acgl2-live-twin.sh with ?acgl2filter=linear); it is not a look the world should ship.
  */
 export type FilterSpace = 'gamma' | 'linear';
 
@@ -144,7 +149,8 @@ export class TextureArrays {
   private readonly maxGroupBytes: number;
   private readonly maxTotalBytes: number;
   private readonly startLayers: number;
-  private readonly filterSpace: FilterSpace;
+  /** The space this array filters in (see FilterSpace). */
+  readonly filterSpace: FilterSpace;
   /** EXT_texture_filter_anisotropic's TEXTURE_MAX_ANISOTROPY_EXT, or 0 when the device lacks it. */
   private readonly anisoParam: number;
   /** The device's largest anisotropy (1 without the extension). */

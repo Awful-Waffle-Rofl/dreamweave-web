@@ -9,17 +9,24 @@ Tags: `[obs]` measured, `[drv]` inferred from observations, `[rec]` recalled and
 
 acgl2's lighting equation is retail's and was not wrong. The gap has three parts, none of them a defect in acgl2's light terms:
 
-1. **Texture filtering space (the largest part at the pure-retail tier).** three.js stores world textures as SRGB8_ALPHA8, so the
-   sampler decodes to linear light BEFORE it filters, and `generateMipmap` averages in linear light; the result is encoded again in
-   the shader. That is brighter than filtering the display-encoded bytes, most where a texture is minified (ground in the distance).
-   Retail filters the bytes: the client builds its mip chain with `D3DXFilterTexture` called with filter `0x70005` (D3DX box
-   filter plus the three mirror flags, no SRGB_IN / SRGB_OUT bits) in `ImgTex::CreateD3DTexture @ 0053edb0`, and
-   `RenderDeviceD3D` has sampler setters only for address mode, filter mode and mip LOD bias (`SetSamplerAddressMode @ 005a3310`,
-   `SetSamplerFilterMode @ 005a3350`, `SetSamplerMipmapLODBias @ 005a3410`): no sRGB sampling state. [obs decomp; the D3DX flag
-   values are recalled [rec]] So acgl2 (RGBA8, gamma-space chain) is the one that matches retail, and three.js is the one that is off.
+1. **Texture filtering space (the largest part at the pure-retail tier).** three.js stores world textures as sRGB-tagged
+   (`tex.colorSpace = THREE.SRGBColorSpace`, `packages/renderer/src/models/TextureManager.ts:201` and `:248` [obs]); for an 8-bit RGBA texture
+   three allocates SRGB8_ALPHA8, so the sampler decodes to linear light BEFORE it filters, and `generateMipmap` averages in linear light [rec:
+   three.js and driver behaviour, not re-read this session; the twin result below is what confirms it behaves that way]. The shader encodes the
+   sample again. That is brighter than filtering the display-encoded bytes, most where a texture is minified (ground in the distance).
+   Retail filters the bytes. `ImgTex::CreateD3DTexture @ 0053edb0` builds the mip chain with `D3DXFilterTexture` called with filter
+   `0x70005` (`acclient-decompiled.c:302591`, the only call of it in the client; the value is box filter plus the three mirror flags with no
+   SRGB_IN / SRGB_OUT bits [obs the constant; its decoding into D3DX flags is [rec]]), and `RenderDeviceD3D` has sampler setters only for
+   address mode, filter mode and mip LOD bias (`SetSamplerAddressMode @ 005a3310`, `SetSamplerFilterMode @ 005a3350`,
+   `SetSamplerMipmapLODBias @ 005a3410`): no sRGB sampling state [obs decomp]. Which retail path world and terrain textures take is NOT traced:
+   `ImgTex::Load`, `RestoreResource` and `CreateFromRenderSurface_Internal` call `CreateD3DTexture`, while `RenderTexture::ConstructTexture @
+   0044ba70` (dat-supplied mip levels, see `TextureSamplerPrefs.ts`) has the single caller `GetSubObjects`; whether those dat levels are
+   box-filtered in gamma space is [?]. The sampler fact holds on both paths. So acgl2 (RGBA8, gamma-space chain) matches retail, and three.js is
+   the one that is off. [drv]
 2. **Fog shape (small, grows toward the horizon).** Retail is per-vertex linear fog (`FOGVERTEXMODE=LINEAR`, `SetDefaultD3DStates @
-   005a3800`); three.js mixes a per-fragment `smoothstep`. Already documented in `packages/acgl2/README.md`; acgl2 keeps retail's. [drv:
-   the residual left after part 1 grows from 0.4 percent near the camera to 2 percent at the horizon rows]
+   005a3800`); three.js mixes a per-fragment `smoothstep`. Already documented in `packages/acgl2/README.md`; acgl2 keeps retail's. [drv: the Classic
+   residual after part 1 grows from 0.2 percent on the near ground (ratio 0.998) to 1.4 percent in the horizon band (0.9858), and by rows from
+   0.4 percent at the bottom of the frame to 2 percent at the top of the ground, which fits fog but was not isolated]
 3. **Enhanced Graphics steps that three.js runs at Low, Medium and High and acgl2 does not (the rest at Low and High).** The twin
    compares acgl2 with three.js AT THE SAME PRESET, so at Low and High the reference carries the hemisphere ambient tint
    (`gfx/look/hemi.ts`: ambient multiplied by 1.02 / 1.08 / 1.28 looking up, 0.80 / 0.68 / 0.55 looking down), the colour grade,
@@ -39,7 +46,8 @@ from the dat with a one-off script; the equation is `CLandBlockStruct::calc_ligh
 
 ## Measurements (live pixel twin, `tools/acgl2-live-twin.sh`, Holtburg `a9b4-census` spot, 6 frames, noon)
 
-Same code, same GPU session type as the M1 report. "three" is the OFF arm, "acgl2" the ACGL2 arm, both inside one page task.
+Same GPU session type as the M1 exit measurement report (a document outside this repository; its Classic row, whole-frame ratio 0.9846,
+mean abs 1.51, horizon 0.9668, is what the fresh Classic gamma run below reproduces). "three" is the OFF arm, "acgl2" the ACGL2 arm, both inside one page task.
 Whole-frame luminance is Rec. 601 over all pixels; "horizon" is rows 18 to 45 percent of the frame over pixels that differ.
 `linear` means acgl2 ran with `?acgl2filter=linear` (SRGB8_ALPHA8 arrays, linear-light mip chain, shader re-encode: three's way).
 
@@ -52,22 +60,24 @@ Whole-frame luminance is Rec. 601 over all pixels; "horizon" is rows 18 to 45 pe
 | High | gamma (M1 run) | 78.35 | 75.50 | 0.9637 | 4.67 | 0.9461 | 0.957, 0.956, 0.833 |
 | High | linear | 78.44 | 76.80 | 0.9791 | 3.89 | 0.9728 | 0.967, 0.967, 0.846 |
 
-[obs: the Classic gamma row is a fresh run that reproduces the M1 report's Classic row (ratio 0.9846, mean abs 1.51, horizon 0.9668)
-to the second decimal, so the later runs are comparable with the M1 ones; analysis by a per-pixel script over the saved PNG pairs]
+[obs: the Classic gamma row is a fresh run that reproduces that row to the second decimal, so the later runs are comparable with the M1 ones; analysis by a per-pixel script over the saved PNG pairs]
 
 Reading it:
 
-- **Classic is the pure-retail path on both sides** (no Enhanced steps), so it is the clean comparison. Filtering space explains
-  1.2 of the 1.55 percentage points of whole-frame darkness (78 percent), 0.6 of 0.9 mean abs (40 percent), and halves the near-ground
+- **Classic is the pure-retail path on both sides** (no Enhanced steps: `GfxSettings.ts` sets every effect false when the active preset is
+  classic [obs `packages/renderer/src/dreamweave/gfx/GfxSettings.ts:92`], and `contract.ts` defines classic as the pipeline off), so it is the clean
+  comparison. Filtering space explains
+  1.2 of the 1.55 percentage points of whole-frame darkness (78 percent), 0.6 of 1.51 mean abs (40 percent), and halves the near-ground
   gap (0.987 to 0.998). What is left (0.34 percent, 1.4 percent at the horizon, growing toward the top of the frame) is the fog shape
   and the driver's own mip generation against ours. [drv]
-- **Low and High keep a colour-dependent gap after the filtering fix**: near-ground R and G within 3 percent, B 15 to 17 percent
+- **Low and High keep a colour-dependent gap after the filtering fix**: near-ground R and G within 4 percent, B 15 to 16 percent
   low. That is the signature of the hemisphere step, which multiplies the AMBIENT by 1.28 in blue looking up. The predicted acgl2 /
   three ratio for a flat up-facing vertex from the light numbers above is R 1.000, G 0.973, B 0.887; observed at Low (linear) R 0.985,
   G 0.966, B 0.842. Close in R and G, a further 5 percent low in B, which the grade step and the sky-coloured haze would account for
   but which was not isolated. [drv]
-- **Texture-filter space is not a tier effect**: it is the same 1.2 point at every tier (Low 1.25, High 1.5 points of whole-frame
-  luminance). The remaining 1.6 to 2.1 points at Low and High are the Enhanced steps.
+- **Texture-filter space is not a tier effect**: it takes 1.2 to 1.5 points of whole-frame luminance at every tier (Classic 1.2, Low 1.25,
+  High 1.5). After it, Low still reads 2.19 points dark and High 2.09; less the Classic residual of 0.34 that leaves about 1.8 points at Low and
+  1.7 at High for the Enhanced steps (and whatever else differs at those tiers). [drv]
 
 ## What this means for "match retail"
 

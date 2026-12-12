@@ -88,7 +88,7 @@ export interface FakeTexture extends FakeObject {
   /** texStorage2D/3D: [target, levels, internalFormat, width, height, depth?] */
   storage: unknown[] | null;
   /** texSubImage2D/3D calls: args as given (without the pixel source) plus the byte length of the source. */
-  uploads: Array<{ target: unknown; level: number; x: number; y: number; z: number; w: number; h: number; d: number; bytes: number; flipY: boolean; premultiply: boolean }>;
+  uploads: Array<{ target: unknown; level: number; x: number; y: number; z: number; w: number; h: number; d: number; bytes: number; flipY: boolean; premultiply: boolean; head?: number[] }>;
   params: Record<string, number>;
 }
 
@@ -104,6 +104,8 @@ export interface FakeGl {
   /** Bytes of a buffer (undefined for a deleted/unknown one). */
   bufferBytes(buf: unknown): Uint8Array | undefined;
   textures: FakeTexture[];
+  /** Every shader source handed to shaderSource, in order. */
+  shaderSources(): string[];
   /** Object lists, created/deleted. */
   created(kind: string): FakeObject[];
   deleted(kind: string): FakeObject[];
@@ -306,13 +308,17 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         buffers.get(b)!.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
       }
     },
-    bufferSubData: (target, offset, data) => {
+    bufferSubData: (target, offset, data, srcOffset, length) => {
       const b = getBound(target as number);
       const store = b ? buffers.get(b) : undefined;
       if (!store) throw new Error('fakeGl: bufferSubData on an unallocated buffer');
-      const v = data as ArrayBufferView;
-      if ((offset as number) + v.byteLength > store.length) throw new Error(`fakeGl: bufferSubData out of range (${offset} + ${v.byteLength} > ${store.length})`);
-      store.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), offset as number);
+      const v = data as ArrayBufferView & { BYTES_PER_ELEMENT?: number };
+      // The WebGL2 overload (target, dstByteOffset, srcData, srcOffset, length): srcOffset and length count ELEMENTS of a typed array.
+      const el = v.BYTES_PER_ELEMENT ?? 1;
+      const from = v.byteOffset + ((srcOffset as number | undefined) ?? 0) * el;
+      const bytes = length === undefined || length === 0 ? v.byteLength - ((srcOffset as number | undefined) ?? 0) * el : (length as number) * el;
+      if ((offset as number) + bytes > store.length) throw new Error(`fakeGl: bufferSubData out of range (${offset} + ${bytes} > ${store.length})`);
+      store.set(new Uint8Array(v.buffer, from, bytes), offset as number);
     },
     copyBufferSubData: (rt, wt, ro, wo, size) => {
       const src = buffers.get(getBound(rt as number)!);
@@ -331,7 +337,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     texSubImage3D: (...a) => {
       if (pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true || pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true) invalid('texSubImage3D with UNPACK_FLIP_Y_WEBGL or UNPACK_PREMULTIPLY_ALPHA_WEBGL set');
       const t = texBound.get(activeUnit * 0x100000 + (a[0] as number));
-      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: a[4] as number, w: a[5] as number, h: a[6] as number, d: a[7] as number, bytes: byteLength(a[10]), flipY: false, premultiply: false });
+      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: a[4] as number, w: a[5] as number, h: a[6] as number, d: a[7] as number, bytes: byteLength(a[10]), flipY: false, premultiply: false, head: Array.from(new Uint8Array((a[10] as ArrayBufferView).buffer, (a[10] as ArrayBufferView).byteOffset, Math.min(4, byteLength(a[10]))) ) });
     },
     texParameterf: (target, pname, v) => { const t = texBound.get(activeUnit * 0x100000 + (target as number)); if (t) t.params[String(pname)] = v as number; },
     texParameteri: (target, pname, v) => { const t = texBound.get(activeUnit * 0x100000 + (target as number)); if (t) t.params[String(pname)] = v as number; },
@@ -350,7 +356,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       return true;
     },
     getProgramInfoLog: () => (opts.failLink ? 'link failed (fake)' : ''),
-    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : REAL.INVALID_INDEX),
+    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : REAL.INVALID_INDEX),
     getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
     checkFramebufferStatus: () => (opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     readPixels: (...a) => {
@@ -405,6 +411,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     since: (from) => log.slice(from),
     bufferBytes: (b) => buffers.get(b as FakeObject),
     textures,
+    shaderSources: () => [...shaderSrc.values()],
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     setOptions: (o) => { opts = { ...opts, ...o }; },

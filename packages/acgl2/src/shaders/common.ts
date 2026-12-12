@@ -23,6 +23,7 @@
  */
 
 import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
+import { MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -40,6 +41,21 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_ambient;
   vec4 u_fogColor;
   vec4 u_fogParams;
+};
+`;
+
+/**
+ * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from
+ * them (`cell`). Declared separately from Frame so a program that never reads it does not pay for the block.
+ */
+export const GLSL_LIGHTS_BLOCK = `struct Light {
+  vec4 pos;
+  vec4 col;
+};
+layout(std140) uniform Lights {
+  ivec4 u_lightCount;
+  Light u_lights[${MAX_LIGHTS}];
+  ivec4 u_lightSets[${MAX_LIGHT_SETS * 2}];
 };
 `;
 
@@ -104,7 +120,9 @@ export function partFetch(p: ShaderParams): string {
   return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
 uniform ivec2 u_draw;
 ${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const int PARTS_PER_ROW = ${p.partsPerRow};
-// Part texels: row0 (m00 m01 m02 tx), row1, row2, meta (blockIndex). Translation is relative to the part's block origin.
+// Part texels: row0 (m00 m01 m02 tx), row1, row2, meta = (blockIndex, lightSet, translucency, luminosity); see gl/DataTextures.ts.
+// Translation is relative to the part's block origin. The meta texel of the part last fetched is left in g_partMeta.
+vec4 g_partMeta;
 vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
   ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
@@ -112,6 +130,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec4 r1 = texelFetch(u_parts, t + ivec2(1, 0), 0);
   vec4 r2 = texelFetch(u_parts, t + ivec2(2, 0), 0);
   vec4 meta = texelFetch(u_parts, t + ivec2(3, 0), 0);
+  g_partMeta = meta;
   vec4 p = vec4(pos, 1.0);
   vec3 w = vec3(dot(r0, p), dot(r1, p), dot(r2, p));
   // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths

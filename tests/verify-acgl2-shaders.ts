@@ -7,7 +7,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { programSources, MULTIDRAW_MAX_RUN, type ProgramSource } from '../packages/acgl2/src/shaders/index.js';
-import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_CELL_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
+import { LIGHTS_BYTES, LIGHT_SET_SIZE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../packages/acgl2/src/gl/Lights.js';
 import { BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../packages/acgl2/src/gl/Capabilities.js';
 import { report } from '../tools/acgl2-capture-three-programs.ts';
 
@@ -23,9 +25,9 @@ describe('acgl2 shader family structure', () => {
   const base = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
   const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
 
-  it('land, mesh and punch always; the gl_DrawID variants only with multiDraw', () => {
-    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch']);
-    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'meshMulti', 'punchMulti']);
+  it('land, mesh, punch and cell always; the gl_DrawID variants only with multiDraw', () => {
+    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell']);
+    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
     for (const p of multi) {
       expect(p.vertex.startsWith('#version 300 es')).toBe(true);
       expect(p.fragment.startsWith('#version 300 es')).toBe(true);
@@ -34,7 +36,7 @@ describe('acgl2 shader family structure', () => {
 
   it('gl_DrawID and the ANGLE extension appear in the multi variants only', () => {
     for (const p of base) { expect(p.vertex).not.toContain('gl_DrawID'); expect(p.vertex).not.toContain('GL_ANGLE_multi_draw'); }
-    for (const n of ['meshMulti', 'punchMulti']) {
+    for (const n of ['meshMulti', 'punchMulti', 'cellMulti']) {
       const p = byName(multi, n);
       expect(p.vertex).toContain('#extension GL_ANGLE_multi_draw : require');
       expect(p.vertex).toContain('u_multiPart[gl_DrawID]');
@@ -79,7 +81,7 @@ describe('acgl2 shader family structure', () => {
   });
 
   it('the part normal goes through the inverse transpose (a non-uniform part scale lights like three.js), not the plain linear part', () => {
-    for (const n of ['mesh', 'punch']) {
+    for (const n of ['mesh', 'punch', 'cell']) {
       const v = byName(multi, n).vertex;
       expect(v, n).toContain('vec3 ns = nrm / max(sc2, vec3(1e-12));');
       expect(v, n).toContain('nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));');
@@ -97,7 +99,7 @@ describe('acgl2 shader family structure', () => {
         expect(p.vertex, p.name).toContain(`texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0)`);
       }
     }
-    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'meshMulti', 'punchMulti']);
+    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
   });
 
   it('the land fragment reads 8 blocks per cell-layer row: x = (block & 7) * 128, row = block >> 3', () => {
@@ -153,7 +155,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
   });
 
   it('the default programs never decode or encode a texel (retail samples display-encoded bytes); only the linearTex measurement variant re-encodes', () => {
-    for (const n of ['mesh', 'land']) {
+    for (const n of ['mesh', 'land', 'cell']) {
       expect(frag(n), n).not.toContain('acLinearToSRGB');
       const lin = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512, linearTex: true }), n).fragment;
       expect(lin, n).toContain('acLinearToSRGB(');
@@ -161,6 +163,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     const lin = (n: string): string => byName(programSources({ partsPerRow: 256, surfacesPerRow: 512, linearTex: true }), n).fragment;
     expect(lin('mesh')).toContain('texel.rgb = acLinearToSRGB( texel.rgb );');
     expect(lin('land')).toContain('return acLinearToSRGB( textureGrad(u_terr');
+    expect(lin('cell')).toContain('texel.rgb = acLinearToSRGB( texel.rgb );');
   });
 
   it('fog is LINEAR in view depth, computed PER VERTEX, and travels as vec2(f * w, w) for screen-space interpolation', () => {
@@ -191,5 +194,47 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
       expect(p.fragmentTail, p.name).toContain('float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );');
       expect(norm(GLSL_COLOR_FUNCS), p.name).not.toContain(norm(p.sRGBTransferOETF));
     }
+  });
+});
+
+describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, per vertex', () => {
+  const base = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
+  const cell = byName(base, 'cell');
+
+  it('reads attribute 3 as the baked colour, the Lights block and the part meta texel, and declares no sun term', () => {
+    expect(cell.vertex).toContain('layout(location = 3) in vec4 a_color;');
+    expect(cell.vertex).toContain('uniform Lights {');
+    expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)));');
+    expect(cell.vertex).not.toContain('u_sunColor.rgb');
+    expect(cell.vertex).not.toContain('u_sunDir.xyz');
+    expect(cell.vertex).not.toContain('u_ambient.w'); // no object ambient scale underground
+    expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
+    expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);');
+    expect(cell.fragment).toContain('float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;');
+    expect(cell.fragment).toContain('retailColor(texel.rgb, v_light, emissive, v_fog, additive)');
+  });
+
+  it('the light sum is clamp(baked + ambient + dynamic term) and skips static lights and out-of-range indices', () => {
+    const f = norm(GLSL_CELL_LIGHT);
+    expect(f).toContain('vec3 sum = baked + u_ambient.rgb;');
+    expect(f).toContain('if (set >= 0 && set < u_lightCount.y)');
+    expect(f).toContain('if (idx < 0 || idx >= u_lightCount.x) break;');
+    expect(f).toContain('if (l.col.w > 0.5) continue;');
+    expect(f).toContain('if (d >= l.pos.w || d <= 0.0) continue;');
+    expect(f).toContain('sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d);');
+    expect(f).toContain('return clamp(sum, 0.0, 1.0);');
+    expect(f).toContain(`k < ${LIGHT_SET_SIZE}`);
+  });
+
+  it('the block declares exactly the sizes gl/Lights.ts packs, and fits the 16384 bytes a uniform block is guaranteed', () => {
+    expect(GLSL_LIGHTS_BLOCK).toContain(`Light u_lights[${MAX_LIGHTS}];`);
+    expect(GLSL_LIGHTS_BLOCK).toContain(`ivec4 u_lightSets[${MAX_LIGHT_SETS * 2}];`);
+    expect(LIGHTS_BYTES).toBe(16 + MAX_LIGHTS * 32 + MAX_LIGHT_SETS * 2 * 16);
+    expect(LIGHTS_BYTES).toBeLessThanOrEqual(16384);
+  });
+
+  it('only the cell programs declare the Lights block', () => {
+    const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
+    expect(multi.filter((p) => (p.vertex + p.fragment).includes('uniform Lights')).map((p) => p.name)).toEqual(['cell', 'cellMulti']);
   });
 });

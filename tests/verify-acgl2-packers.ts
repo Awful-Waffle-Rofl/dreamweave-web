@@ -11,6 +11,7 @@ import {
 } from '../packages/acgl2/src/gl/DataTextures.js';
 import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_TEXELS_PER_BLOCK, MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, maxParts, partsPerRow, surfacesPerRow } from '../packages/acgl2/src/gl/Capabilities.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { MAX_LIGHT_SETS } from '../packages/acgl2/src/gl/Lights.js';
 import { FAKE_DESKTOP, FAKE_MINIMUMS, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 /** Independent column-major 4x4 multiply (a * b), for checking the packer's maths. */
@@ -170,7 +171,7 @@ describe('acgl2 part-matrix packing', () => {
     expect(out[3]).toBeCloseTo(0.25, 6);
     expect(out[7]).toBeCloseTo(20, 6);
     expect(out[11]).toBeCloseTo(-0.5, 6);
-    expect(Array.from(out.subarray(12, 16))).toEqual([37, 0, 0, 0]);
+    expect(Array.from(out.subarray(12, 16))).toEqual([37, -1, 0, -1]); // texel 3 defaults: block 37, no light set, no part translucency, no luminosity override
     // shader: world = rowDot(p) + blockOffset, with blockOffset = origin - camera
     const camera = [1003, 5, -2990];
     const blockOffset = origin.map((o, i) => o - camera[i]);
@@ -179,6 +180,77 @@ describe('acgl2 part-matrix packing', () => {
     const rel = [r0, r1, r2].map((r, i) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] + blockOffset[i]);
     const world = [0, 1, 2].map((i) => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]);
     for (let i = 0; i < 3; i++) expect(rel[i]).toBeCloseTo(world[i] - camera[i], 4);
+  });
+});
+
+describe('acgl2 part texel 3 (A2.0 contract: blockIndex, lightSet, translucency, luminosity)', () => {
+  const ID16 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+  it('x = block, y = light set (-1 = none), z = part translucency, w = luminosity override (-1 = none), each at its own float', () => {
+    const out = new Float32Array(PART_FLOATS).fill(9);
+    packPart(out, 0, ID16, [0, 0, 0], 5, 17, 0.25, 0.75);
+    expect(Array.from(out.subarray(12, 16))).toEqual([5, 17, 0.25, 0.75]);
+    packPart(out, 0, ID16, [0, 0, 0], 5);
+    expect(Array.from(out.subarray(12, 16))).toEqual([5, -1, 0, -1]);
+    packPart(out, 0, ID16, [0, 0, 0], 5, MAX_LIGHT_SETS - 1, 1, 0);
+    expect(Array.from(out.subarray(12, 16))).toEqual([5, MAX_LIGHT_SETS - 1, 1, 0]); // luminosity 0 is an override (to dark), distinct from -1
+  });
+
+  function parts() {
+    const fake = createFakeGl({ limits: FAKE_MINIMUMS });
+    return new PartMatrices(fake.gl, new GlStateCache(fake.gl), fake.limits);
+  }
+  const meta = (p: PartMatrices, i: number): number[] => Array.from(p.tex.shadow.subarray(i * 16 + 12, i * 16 + 16));
+
+  it('set() places a part and initialises texel 3 to the defaults; setLighting() changes only the fields it names', () => {
+    const p = parts();
+    p.set(3, ID16, [0, 0, 0], 2);
+    expect(meta(p, 3)).toEqual([2, -1, 0, -1]);
+    p.setLighting(3, { lightSet: 40, translucency: 0.5, luminosity: 0.125 });
+    expect(meta(p, 3)).toEqual([2, 40, 0.5, 0.125]);
+    p.setLighting(3, { translucency: 0.25 });
+    expect(meta(p, 3)).toEqual([2, 40, 0.25, 0.125]);
+    p.setLighting(3, { luminosity: -1, lightSet: -1 });
+    expect(meta(p, 3)).toEqual([2, -1, 0.25, -1]);
+  });
+
+  it('moving a part with set() again keeps its light set, translucency and luminosity (a 4-argument call cannot reset them)', () => {
+    const p = parts();
+    p.set(5, ID16, [0, 0, 0], 1);
+    p.setLighting(5, { lightSet: 17, translucency: 0.75, luminosity: 0.5 });
+    p.set(5, rotY(0.3, 9, 8, 7), [4, 4, 4], 6);
+    expect(meta(p, 5)).toEqual([6, 17, 0.75, 0.5]);
+    expect(p.tex.shadow[5 * 16 + 3]).toBeCloseTo(5, 5); // and the placement did move: tx = 9 - 4
+  });
+
+  it('release() makes the next set() start from the defaults again (a reused part index never inherits the old part\'s meta)', () => {
+    const p = parts();
+    p.set(2, ID16, [0, 0, 0], 0);
+    p.setLighting(2, { lightSet: 9, translucency: 1, luminosity: 0 });
+    p.release(2);
+    p.set(2, ID16, [0, 0, 0], 3);
+    expect(meta(p, 2)).toEqual([3, -1, 0, -1]);
+    p.release(1000000); // releasing a row that was never placed is harmless
+  });
+
+  it('refuses a bad light set, translucency or luminosity (NaN and Infinity included) and a setLighting on a part that was never placed', () => {
+    const p = parts();
+    p.set(0, ID16, [0, 0, 0], 0);
+    for (const bad of [MAX_LIGHT_SETS, -2, 1.5, NaN]) expect(() => p.setLighting(0, { lightSet: bad }), `lightSet ${bad}`).toThrow(/light set/);
+    for (const bad of [-0.1, 1.1, NaN, Infinity]) expect(() => p.setLighting(0, { translucency: bad }), `translucency ${bad}`).toThrow(/translucency/);
+    for (const bad of [-0.5, 1.5, NaN, -Infinity, Infinity]) expect(() => p.setLighting(0, { luminosity: bad }), `luminosity ${bad}`).toThrow(/luminosity/);
+    expect(meta(p, 0)).toEqual([0, -1, 0, -1]); // a refused call changed nothing
+    p.setLighting(0, { lightSet: MAX_LIGHT_SETS - 1, translucency: 1, luminosity: 0 }); // the edges are valid
+    expect(() => p.setLighting(7, { lightSet: 1 })).toThrow(/not been placed/);
+    expect(() => p.setLighting(100000, { lightSet: 1 })).toThrow(/not been placed/);
+  });
+
+  it('a part row grown past the initial meta table still places and keeps its meta', () => {
+    const p = parts();
+    p.set(5000, ID16, [0, 0, 0], 1);
+    p.setLighting(5000, { lightSet: 3 });
+    p.set(5000, ID16, [0, 0, 0], 2);
+    expect(meta(p, 5000)).toEqual([2, 3, 0, -1]);
   });
 });
 

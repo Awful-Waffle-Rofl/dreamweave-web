@@ -1,4 +1,5 @@
 import type { ShaderParams } from './common.js';
+import { cellFragment, cellVertex } from './cell.js';
 import { landFragment, landVertex } from './land.js';
 import { meshFragment, meshVertex } from './mesh.js';
 import { punchFragment, punchVertex } from './punch.js';
@@ -6,7 +7,7 @@ import { punchFragment, punchVertex } from './punch.js';
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'meshMulti' | 'punchMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'meshMulti' | 'punchMulti' | 'cellMulti';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -21,6 +22,7 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'land', vertex: landVertex(base), fragment: landFragment(base) },
     { name: 'mesh', vertex: meshVertex(base), fragment: meshFragment(base) },
     { name: 'punch', vertex: punchVertex(base), fragment: punchFragment() },
+    { name: 'cell', vertex: cellVertex(base), fragment: cellFragment(base) },
   ];
   if (p.multiDraw) out.push(...multiProgramSources(p));
   return out;
@@ -32,5 +34,6 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
   return [
     { name: 'meshMulti', vertex: meshVertex(m), fragment: meshFragment(m) },
     { name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() },
+    { name: 'cellMulti', vertex: cellVertex(m), fragment: cellFragment(m) },
   ];
 }

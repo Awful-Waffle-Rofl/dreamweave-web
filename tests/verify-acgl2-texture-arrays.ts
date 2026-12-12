@@ -70,19 +70,25 @@ describe('acgl2 TextureArrays', () => {
     expect(r.arrays.info(d.bucket).wrap).toBe('clamp');
   });
 
-  it('filterSpace \'linear\' (a measurement mode) stores SRGB8_ALPHA8 and uploads a linear-light chain; the default is RGBA8 and the gamma chain', () => {
-    const lin = rig();
-    const arrays = new TextureArrays(lin.fake.gl, lin.cache, lin.fake.limits, { filterSpace: 'linear' });
-    const l0 = new Uint8Array(2 * 2 * 4); l0.set([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
-    arrays.acquire('a', { width: 2, height: 2 }, l0);
-    arrays.flush();
-    const t = lin.fake.textures.find((x) => x.storage && x.storage[2] === lin.fake.gl.SRGB8_ALPHA8)!;
-    expect(t).toBeTruthy();
-    expect(t.uploads.find((u) => u.level === 1)!.bytes).toBe(4);
-    const def = rig();
-    def.arrays.acquire('a', { width: 2, height: 2 }, l0);
-    def.arrays.flush();
-    expect(def.fake.textures.some((x) => x.storage && x.storage[2] === def.fake.gl.SRGB8_ALPHA8)).toBe(false);
+  it('filterSpace \'linear\' (a measurement mode) stores SRGB8_ALPHA8 and uploads a LINEAR-LIGHT chain through acquire; the default uploads the gamma chain into RGBA8', () => {
+    // 2x2, columns black / white: level 1 is 128 averaged on the bytes, 188 averaged in linear light.
+    const l0 = new Uint8Array([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+    const run = (space?: 'gamma' | 'linear') => {
+      const r = rig();
+      const arrays = new TextureArrays(r.fake.gl, r.cache, r.fake.limits, space ? { filterSpace: space } : {});
+      arrays.acquire('a', { width: 2, height: 2 }, l0);
+      arrays.flush();
+      const t = r.fake.textures.find((x) => x.storage)!;
+      return { format: t.storage![2], level1: t.uploads.find((u) => u.level === 1)!.head, gl: r.fake.gl, space: arrays.filterSpace };
+    };
+    const lin = run('linear');
+    expect(lin.format).toBe(lin.gl.SRGB8_ALPHA8);
+    expect(lin.level1).toEqual([188, 188, 188, 255]);
+    expect(lin.space).toBe('linear');
+    const def = run();
+    expect(def.format).toBe(def.gl.RGBA8);
+    expect(def.level1).toEqual([128, 128, 128, 255]);
+    expect(def.space).toBe('gamma');
   });
 
   it('a repeated image id shares its layer and counts references; release frees at zero and the layer is reused', () => {

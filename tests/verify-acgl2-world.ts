@@ -381,6 +381,24 @@ describe('acgl2 world: terrain winding', () => {
   });
 });
 
+describe('acgl2 world: a reused part index starts from the default texel 3', () => {
+  it('a part freed with its block and re-added does not inherit the old part\'s light set, translucency or luminosity', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const m = addMesh(r, [PIPE_MESH_OPAQUE]);
+    const c = addChain(r, [m]);
+    const i = r.w.addPart(slot, c, matrix(10, 0, 40), 10, 0, 40);
+    const meta = (k: number): number[] => Array.from(r.a.parts!.tex.shadow.subarray(k * 16 + 12, k * 16 + 16));
+    expect(meta(i)).toEqual([slot, -1, 0, -1]);
+    r.a.parts!.setLighting(i, { lightSet: 7, translucency: 0.5, luminosity: 0.25 });
+    expect(meta(i)).toEqual([slot, 7, 0.5, 0.25]);
+    r.w.clearObjects(slot);
+    const j = r.w.addPart(slot, c, matrix(20, 0, 40), 20, 0, 40);
+    expect(j).toBe(i); // the free list handed the same index back
+    expect(meta(j)).toEqual([slot, -1, 0, -1]);
+  });
+});
+
 describe('acgl2 world: context restore', () => {
   it('rebuilds every GPU object from the CPU records and draws the same records afterwards', () => {
     const r = rig();
