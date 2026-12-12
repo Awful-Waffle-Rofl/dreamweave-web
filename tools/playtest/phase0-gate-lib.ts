@@ -99,8 +99,8 @@ export function hostsOf(value: string): string[] | null {
   try {
     const u = new URL(value);
     const out = [u.hostname];
-    const bridge = u.searchParams.get('bridge');
-    if (bridge) { const b = hostsOf(bridge); if (!b) return null; out.push(...b); }
+    // Every bridge= value counts (the client reads the first today; a later client change must not open a gap), and each must parse.
+    for (const bridge of u.searchParams.getAll('bridge')) { const b = hostsOf(bridge); if (!b) return null; out.push(...b); }
     return out;
   } catch { return null; }
 }
@@ -112,14 +112,17 @@ export function hostsOf(value: string): string[] | null {
  */
 export function shardTargetProblem(values: ReadonlyArray<{ label: string; value: string | undefined }>, env: NodeJS.ProcessEnv = process.env, grantDeps: GrantDeps = {}): string | null {
   const granted = readSchedulerGrant(env, grantDeps).grant !== null;
+  // Under a valid grant a non-local host is allowed only when it is the job's own bridge host (the AC_BRIDGE the scheduler injected). The deny list still wins.
+  const ownBridge = granted && env.AC_BRIDGE ? (hostsOf(env.AC_BRIDGE) ?? []).map((h) => h.toLowerCase().replace(/\.$/, '')) : [];
   const bad: string[] = [];
   for (const { label, value } of values) {
     if (value === undefined || value.trim() === '') continue;
     const hosts = hostsOf(value);
     if (!hosts) { bad.push(`${label}=${JSON.stringify(value)} does not parse as a URL, so its host cannot be checked`); continue; }
     for (const h of hosts) {
-      if (isDeniedHost(h)) bad.push(`${label} names ${h}, a public DreamWeave / playwebac host`);
-      else if (!isLocalHost(h) && !granted) bad.push(`${label} names ${h}: not localhost, loopback or a private (RFC1918) address, and no valid sim grant covers it`);
+      if (h.trim() === '') bad.push(`${label} has an empty host (a value like localhost:9090 parses as an opaque URL; write ws://localhost:9090)`);
+      else if (isDeniedHost(h)) bad.push(`${label} names ${h}, a public DreamWeave / playwebac host`);
+      else if (!isLocalHost(h) && !ownBridge.includes(h.toLowerCase().replace(/\.$/, ''))) bad.push(`${label} names ${h}: not localhost, loopback or a private (RFC1918) address${granted ? ', and not the sim job\'s own bridge host (AC_BRIDGE)' : ', and no valid sim grant covers it'}`);
     }
   }
   return bad.length ? `refusing to log in: automated playtests run on local and sim shards only. ${bad.join('; ')}` : null;
@@ -145,22 +148,38 @@ export async function waitForHttp(o: { probe: () => Promise<boolean>; ms: number
   return o.died() ? 'died' : 'timeout';
 }
 
-/** Run `fn`; if it has not finished in `ms`, resolve `onDeadline` instead (the caller's cleanups still run, `fn` is told through `signal`). */
-export async function withDeadline<T>(ms: number, fn: (signal: { expired: boolean }) => Promise<T>, onDeadline: () => T): Promise<T> {
+/**
+ * Run `fn`; if it has not finished in `ms`, resolve `onDeadline` instead. `fn` is told through `signal.expired` and is expected to stop at its next
+ * phase boundary. After the deadline this waits up to `settleMs` for `fn` to settle BEFORE resolving, so the caller's cleanup sees what `fn` was in the
+ * middle of creating (a detached daemon that startDaemon had not finished starting) instead of racing it.
+ */
+export async function withDeadline<T>(ms: number, fn: (signal: { expired: boolean }) => Promise<T>, onDeadline: () => T, settleMs = 0): Promise<T> {
   const signal = { expired: false };
   let t: ReturnType<typeof setTimeout> | undefined;
-  const dead = new Promise<T>((resolve) => { t = setTimeout(() => { signal.expired = true; resolve(onDeadline()); }, ms); });
-  try { return await Promise.race([fn(signal), dead]); } finally { if (t) clearTimeout(t); }
+  const running = fn(signal);
+  const dead = new Promise<T>((resolve) => {
+    t = setTimeout(() => {
+      signal.expired = true;
+      let s: ReturnType<typeof setTimeout> | undefined;
+      const settled = running.then(() => undefined, () => undefined);
+      void Promise.race([settled, new Promise<void>((r) => { s = setTimeout(r, settleMs); })]).then(() => { if (s) clearTimeout(s); resolve(onDeadline()); });
+    }, ms);
+  });
+  // A run that returns only after the deadline fired still reports the deadline (and only after the settle wait above), never its own half-done result.
+  try { return await Promise.race([running.then(async (v) => (signal.expired ? await dead : v)), dead]); } finally { if (t) clearTimeout(t); }
 }
 
 // ---- F1: page boot order ----
+
+/** What `importDreamWeaveFilesIfRequested` returns. */
+export type ImportStatus = 'disabled' | 'not-needed' | 'imported';
 
 export interface BootPorts {
   goto(): Promise<void>;
   /** The meta stamps, read right after goto (the API is not up yet). */
   readIdentity(): Promise<BuildIdentity>;
   /** importDreamWeaveFilesIfRequested: feeds AC_DW_FILES_DIR to the first-run screen (a fresh profile sits there forever otherwise). Throws on failure. */
-  importFiles(): Promise<void>;
+  importFiles(): Promise<ImportStatus>;
   inWorld(): Promise<boolean>;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -179,7 +198,8 @@ export async function bootPage(p: BootPorts, worldMs = 300_000): Promise<{ exit:
   if (early.edition !== 'dreamweave' || early.agent !== 'on') {
     return { exit: EXIT.WRONG_BUILD, message: `wrong build: ${identityProblem({ ...early, apiExposed: true, apiDataset: 'exposed' })}` };
   }
-  try { await p.importFiles(); } catch (e) {
+  let imported: ImportStatus;
+  try { imported = await p.importFiles(); p.log(`[gate] game-file import: ${imported}`); } catch (e) {
     return { exit: EXIT.SETUP, message: `importing the game files failed: ${(e as Error).message}. Set AC_DW_FILES_DIR to a folder holding the client dats (a Windows path for an attached Windows browser), and AC_BROWSER_PROFILE_DIR to one persistent profile folder.` };
   }
   const end = now() + worldMs;
@@ -187,7 +207,9 @@ export async function bootPage(p: BootPorts, worldMs = 300_000): Promise<{ exit:
     if (await p.inWorld()) return null;
     await sleep(2000);
   }
-  return (await p.inWorld()) ? null : { exit: EXIT.SETUP, message: `the character did not enter the world within ${Math.round(worldMs / 1000)} s` };
+  if (await p.inWorld()) return null;
+  const hint = imported === 'disabled' ? '. AC_DW_FILES_DIR is unset: a profile without the game files sits on the first-run "Get the game files" screen forever (set AC_DW_FILES_DIR to the client dats, and AC_BROWSER_PROFILE_DIR so the import happens once)' : '';
+  return { exit: EXIT.SETUP, message: `the character did not enter the world within ${Math.round(worldMs / 1000)} s${hint}` };
 }
 
 /** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */

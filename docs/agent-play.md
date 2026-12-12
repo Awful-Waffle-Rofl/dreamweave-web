@@ -42,7 +42,7 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
   right after the first `goto` (`importDreamWeaveFilesIfRequested`), because a fresh profile otherwise sits on "Get the game files" forever. The first
   run on a profile imports about 1.8 GB (raise `--run-timeout-s`, e.g. 3600); later runs say "not-needed". For an attached Windows browser
   `AC_DW_FILES_DIR` is a Windows path (see `tools/lib/game-session.ts`). Before any navigation the gate refuses (exit 2) unless `AC_URL`, `AC_BASE`
-  and `AC_BRIDGE` (and the bridge named inside a URL) are localhost, loopback or RFC1918, or a valid sim grant covers them; `playwebac.com` and
+  and `AC_BRIDGE` (and the bridge named inside a URL) are localhost, loopback or RFC1918, or a valid sim grant is present and the host is the job's own bridge host (`AC_BRIDGE`); an empty host and any bad second `bridge=` value are refused; `playwebac.com` and
   `acdreamweave.com` are refused whatever the grant says. It also refuses to serve Vite from a worktree that has a `dat` symlink (remove it first).
   `--run-timeout-s` is an overall ceiling (default 1200 s; exit 2 when it fires).
   It runs inside `runLive` (the live-stack lock, or a sim grant), launches its own headless Chromium with a DevTools port unless `--attach`/`AC_ATTACH`

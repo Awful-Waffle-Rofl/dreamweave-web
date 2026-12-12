@@ -93,12 +93,15 @@ async function main(): Promise<number> {
     const children: ChildProcess[] = [];
     let session = null as { browser: Browser; page: Page } | null; // assigned inside inner(): the cast stops TS narrowing it to never
     const runDir = join(REPO, 'verification', 'playtest', utcStamp());
-    const inner = async (): Promise<number> => {
+    const inner = async (signal: { expired: boolean }): Promise<number> => {
+      // At every phase boundary: once the run deadline has fired, start nothing new (the cleanup waits for this function to settle, then shuts down what exists).
+      const expiredAt = (phase: string): boolean => { if (signal.expired) console.error(`[gate] run deadline reached before ${phase}`); return signal.expired; };
       // 1. The page: an already served TEST build (AC_BASE, a sim grant), or this worktree on a free port.
       if (!process.env.AC_BASE) {
         const dat = ((): boolean => { try { return lstatSync(join(REPO, 'dat')).isSymbolicLink(); } catch { return false; } })();
         const datProblem = datLinkProblem(dat);
         if (datProblem) { console.error(datProblem); return EXIT.SETUP; }
+        if (expiredAt('serving Vite')) return EXIT.SETUP;
         const port = await freePort(args.port);
         const vite = spawn('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
           cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
@@ -114,6 +117,7 @@ async function main(): Promise<number> {
 
       // 2. The browser, through openSession like every live tool: persistent profile (AC_BROWSER_PROFILE_DIR) with its lock when we launch it, or the
       //    attached browser's own. A DevTools port lets the ac-agent daemon attach to the same tab.
+      if (expiredAt('launching the browser')) return EXIT.SETUP;
       const devtoolsPort = args.attach ? 0 : await freePort(9360);
       const cdp = args.attach ?? `http://127.0.0.1:${devtoolsPort}`;
       const s = await openSession(args.attach ? { attach: args.attach, timeoutMs: 120_000 } : { extraArgs: [`--remote-debugging-port=${devtoolsPort}`], timeoutMs: 120_000 });
@@ -138,17 +142,20 @@ async function main(): Promise<number> {
       const urlRefused = shardTargetProblem([{ label: 'login URL', value: url }]);
       if (urlRefused) { console.error(urlRefused); return EXIT.SETUP; }
       console.log(`[gate] opening ${url.replace(/(password=)[^&]*/, '$1***')}`);
+      if (expiredAt('opening the page')) return EXIT.SETUP;
       const boot = await bootPage({
         goto: async () => { await page.goto(url, { waitUntil: 'domcontentloaded' }); },
         readIdentity,
-        importFiles: async () => { await importDreamWeaveFilesIfRequested(page, { attached: !!args.attach }); },
+        importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!args.attach }),
         inWorld: () => isTrue(page, IN_WORLD_JS),
         log: (l) => console.log(l),
       });
       if (boot) { console.error(boot.message); return boot.exit; }
 
+      if (expiredAt('starting the daemon')) return EXIT.SETUP;
       // 4. The ac-agent daemon attaches to this tab (an attached daemon never logs in).
       const { info } = await startDaemon({ profile: args.profile, attach: cdp, attachCharacter: character, timeoutMs: 120_000 });
+      if (expiredAt('running the gate')) return EXIT.SETUP;
       const chatLog = info.logFile.replace(/\.log$/, '.chat.log');
       const chat: ChatSource = args.chatSource === 'page' ? new PageConsoleChatSource(page) : new FileChatTail(chatLog);
       const control = new ShardControl({ send: acDebugSender(page as unknown as Parameters<typeof acDebugSender>[0]), chat, command: args.command });
@@ -175,8 +182,9 @@ async function main(): Promise<number> {
       return r.exit;
     };
     try {
-      return await withDeadline(args.runMs, () => inner().catch((e) => { console.error(`gate setup failed: ${(e as Error).stack ?? e}`); return EXIT.SETUP; }),
-        () => { console.error(`the run did not finish within --run-timeout-s ${Math.round(args.runMs / 1000)} s (raise it for a first run on a fresh profile: the game-file import takes minutes)`); return EXIT.SETUP; });
+      // settleMs 135 s: startDaemon may be mid-way through its own 120 s wait, and its detached daemon must exist before the cleanup looks for it.
+      return await withDeadline(args.runMs, (signal) => inner(signal).catch((e) => { console.error(`gate setup failed: ${(e as Error).stack ?? e}`); return EXIT.SETUP; }),
+        () => { console.error(`the run did not finish within --run-timeout-s ${Math.round(args.runMs / 1000)} s (raise it for a first run on a fresh profile: the game-file import takes minutes)`); return EXIT.SETUP; }, 135_000);
     } finally {
       const d = findDaemon(args.profile);
       if (d) await new AgentClient(d).shutdown().catch(() => undefined);

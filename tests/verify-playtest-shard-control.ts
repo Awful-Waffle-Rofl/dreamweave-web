@@ -13,6 +13,7 @@ import {
   acDebugSender, assemblePages, BufferChatSource, FileChatTail, parseReplyLine, percentDecode, percentEncode, randomSeqPrefix, replyVerbMatches,
   SenderUnavailable, ShardControl, ShardTimeout,
 } from '../tools/playtest/shard-control.ts';
+import { persistentLaunchArgs } from '../tools/lib/game-session.ts';
 import { parseArgs } from '../tools/playtest/phase0-gate.ts';
 import {
   bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline,
@@ -470,7 +471,7 @@ describe('bootPage (F1: the game files are imported between goto and the world w
     const ports: BootPorts = {
       goto: async () => { order.push('goto'); },
       readIdentity: async () => { order.push('identity'); return ident(); },
-      importFiles: async () => { order.push('import'); },
+      importFiles: async () => { order.push('import'); return 'imported' as const; },
       inWorld: async () => { order.push('inWorld'); return ++polls >= 3; },
       sleep: async (ms) => { t += ms; }, now: () => t, log: () => undefined, ...o,
     };
@@ -496,6 +497,17 @@ describe('bootPage (F1: the game files are imported between goto and the world w
     expect(r?.message).toMatch(/AC_DW_FILES_DIR/);
     expect(r?.message).toMatch(/AC_BROWSER_PROFILE_DIR/);
     expect(b.order).not.toContain('inWorld');
+  });
+
+  it('logs the import status, and a world that never comes names AC_DW_FILES_DIR when the import was disabled', async () => {
+    const lines: string[] = [];
+    const disabled = boot({ importFiles: async () => 'disabled', inWorld: async () => false, log: (l) => lines.push(l) });
+    const r = await bootPage(disabled.ports, 10_000);
+    expect(r).toMatchObject({ exit: EXIT.SETUP });
+    expect(r?.message).toMatch(/AC_DW_FILES_DIR is unset/);
+    expect(lines.some((l) => l.includes('game-file import: disabled'))).toBe(true);
+    const notNeeded = boot({ importFiles: async () => 'not-needed', inWorld: async () => false });
+    expect((await bootPage(notNeeded.ports, 10_000))?.message).not.toMatch(/AC_DW_FILES_DIR/);
   });
 
   it('a world that never comes is exit 2 after the ceiling', async () => {
@@ -530,10 +542,22 @@ describe('shardTargetProblem (F3: local and sim shards only, decided before any 
     expect(isLocalHost('256.1.1.1') || isLocalHost('8.8.8.8') || isLocalHost('localhost.evil.com')).toBe(false);
   });
 
-  it('a valid sim grant covers an unusual host, but never a denied one', () => {
-    expect(shardTargetProblem(v({ base: 'http://midrange1.lan:3000/' }), {}, grantDeps)).toMatch(/midrange1\.lan/);
-    expect(shardTargetProblem(v({ base: 'http://midrange1.lan:3000/' }), grantEnv, grantDeps)).toBeNull();
+  it('a valid sim grant allows a non-local host only when it is the job own bridge host, and never a denied one', () => {
+    const env = { ...grantEnv, AC_BRIDGE: 'ws://midrange1.lan:9090' };
+    expect(shardTargetProblem(v({ bridge: 'ws://midrange1.lan:9090' }), {}, grantDeps)).toMatch(/midrange1\.lan/);          // no grant
+    expect(shardTargetProblem(v({ bridge: 'ws://midrange1.lan:9090' }), env, grantDeps)).toBeNull();                          // the grant job's own bridge
+    expect(shardTargetProblem(v({ base: 'http://other.lan:3000/' }), env, grantDeps)).toMatch(/other\.lan.*own bridge host/);   // a grant is not a blanket pass
     expect(shardTargetProblem(v({ bridge: 'wss://playwebac.com/ws' }), grantEnv, grantDeps)).toMatch(/playwebac/);
+    expect(shardTargetProblem(v({ bridge: 'wss://bridge.playwebac.com' }), { ...grantEnv, AC_BRIDGE: 'wss://bridge.playwebac.com' }, grantDeps)).toMatch(/playwebac/);
+  });
+
+  it('refuses an empty hostname even under a grant, and checks every bridge= value', () => {
+    const env = { ...grantEnv, AC_BRIDGE: 'ws://midrange1.lan:9090' };
+    expect(shardTargetProblem(v({ bridge: 'localhost:9090' }), {})).toMatch(/empty host|no host/);
+    expect(shardTargetProblem(v({ bridge: 'localhost:9090' }), env, grantDeps)).toMatch(/empty host/);
+    expect(shardTargetProblem(v({ url: 'http://localhost:3000/?ace&bridge=ws://127.0.0.1:9090&bridge=wss://public.example.org' }), {})).toMatch(/public\.example\.org/);
+    expect(shardTargetProblem(v({ url: 'http://localhost:3000/?ace&bridge=ws://127.0.0.1:9090&bridge=nonsense' }), {})).toMatch(/does not parse/);
+    expect(shardTargetProblem(v({ url: 'http://localhost:3000/?ace&bridge=ws://127.0.0.1:9090&bridge=ws://10.0.0.1:9090' }), {})).toBeNull();
   });
 
   it('refuses a worktree dat symlink before serving Vite', () => {
@@ -563,5 +587,68 @@ describe('waiting for Vite and the run deadline (F6)', () => {
     const fast = await withDeadline(500, async (sig) => { sawExpired = sig.expired; return 0; }, () => 2);
     expect(fast).toBe(0);
     expect(sawExpired).toBe(false);
+  });
+});
+
+describe('run deadline: phase boundaries and settling (R2-B)', () => {
+  /** A fake inner run in phases, like main()'s: each phase checks the signal first; the daemon phase takes a while and creates the "daemon" at its end. */
+  function phases(signalLog: string[], state: { daemon: boolean }, daemonMs: number) {
+    return async (signal: { expired: boolean }): Promise<number> => {
+      for (const name of ['vite', 'browser', 'page']) {
+        if (signal.expired) { signalLog.push(`stopped before ${name}`); return 2; }
+        signalLog.push(`ran ${name}`);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      if (signal.expired) { signalLog.push('stopped before daemon'); return 2; }
+      signalLog.push('daemon starting');
+      await new Promise((r) => setTimeout(r, daemonMs)); // startDaemon: the detached daemon exists only when this ends
+      state.daemon = true;
+      signalLog.push('daemon started');
+      if (signal.expired) { signalLog.push('stopped before gate'); return 2; }
+      signalLog.push('gate ran');
+      return 0;
+    };
+  }
+
+  it('on the deadline the cleanup runs only after the in-flight phase settled, so it sees the daemon that phase created', async () => {
+    const log: string[] = [];
+    const state = { daemon: false };
+    let daemonSeenByCleanup: boolean | null = null;
+    const exit = await withDeadline(40, phases(log, state, 120), () => { daemonSeenByCleanup = state.daemon; return 2; }, 2000);
+    expect(exit).toBe(2);
+    expect(daemonSeenByCleanup).toBe(true);
+    expect(log).toEqual(['ran vite', 'ran browser', 'ran page', 'daemon starting', 'daemon started', 'stopped before gate']);
+  });
+
+  it('with no settle wait the cleanup would run first and miss the daemon (the mutation this test pins)', async () => {
+    const state = { daemon: false };
+    let seen: boolean | null = null;
+    await withDeadline(40, phases([], state, 120), () => { seen = state.daemon; return 2; }, 0);
+    expect(seen).toBe(false);
+    await new Promise((r) => setTimeout(r, 200)); // let the detached phase finish
+  });
+
+  it('a deadline in an early phase stops at the next boundary and starts nothing more', async () => {
+    const log: string[] = [];
+    const exit = await withDeadline(8, phases(log, { daemon: false }, 10), () => 2, 2000);
+    expect(exit).toBe(2);
+    expect(log.some((l) => l.startsWith('stopped before'))).toBe(true);
+    expect(log).not.toContain('daemon starting');
+    expect(log).not.toContain('gate ran');
+  });
+
+  it('a run that finishes in time is untouched, and an inner that never settles is waited for only settleMs', async () => {
+    expect(await withDeadline(500, phases([], { daemon: false }, 5), () => 2, 2000)).toBe(0);
+    const t0 = Date.now();
+    expect(await withDeadline(10, () => new Promise<number>(() => undefined), () => 2, 60)).toBe(2);
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});
+
+describe('openSession extraArgs (launch flags)', () => {
+  it('are appended to the persistent launch args when set and absent when unset', () => {
+    expect(persistentLaunchArgs({ gpu: false, extraArgs: ['--remote-debugging-port=9360'] }).at(-1)).toBe('--remote-debugging-port=9360');
+    expect(persistentLaunchArgs({ gpu: false })).toEqual(persistentLaunchArgs({ gpu: false, extraArgs: [] }));
+    expect(persistentLaunchArgs({ gpu: false }).some((a) => a.startsWith('--remote-debugging-port'))).toBe(false);
   });
 });
