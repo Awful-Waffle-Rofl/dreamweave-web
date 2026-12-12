@@ -452,7 +452,8 @@ export class Particles {
     if (!this.viewerKnown) return true;
     const ep = this.emitterPositionOf(s, this.emitterPos);
     const viewer = this.viewer;
-    let cyPt = len3(ep.x - viewer.x, ep.y - viewer.y, ep.z - viewer.z);
+    const ex = ep.x - viewer.x, ey = ep.y - viewer.y, ez = ep.z - viewer.z; // inline: a call with computed doubles boxes them unless V8 inlines it (the stage probe showed 57 B per call here)
+    let cyPt = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (s.inLandCell) {
       this.landCell(ep, viewer, this.headingSrc);
       const cellDist = this.cellDist;

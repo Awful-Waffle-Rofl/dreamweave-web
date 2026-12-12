@@ -189,6 +189,12 @@ Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ addr
 - Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s waits, one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
   chunks, a final remainder of `MIN_QUANTUM` (1/30 s) or less carries. `update(dt)` applies this once for all emitters (retail applies it per object).
 
+Allocation (`tests/verify-acgl2-particles-alloc.ts`): `beginFrame` (layout) and both draws read at the probe floor (about 20 KB over 6000 frames, pinned below 100 KB).
+`update` is MEASURED, not pinned: stage probes found `Math.hypot` boxing (25 MB over 6000 frames, removed: `Math.sqrt`) and a computed-double argument boxed in
+`shouldDraw` (now inline); the last full-frame reading was 0.1 to 0.4 MB over 6000 frames (up to ~70 B per frame, about four boxed doubles) that varied with what V8
+inlined, and the stage that boxes is `update` (parent read, `shouldDraw`, the shared simulation step), not the layout or the draws. Known follow-up: find and remove the
+remaining boxed doubles; the test bounds `update` at 2 MB so a regression of the hypot kind still fails.
+
 Differences from retail that remain (each is a place the shared simulation, pinned by the three.js goldens, or this draw differs):
 1. `GetRandomOffset @ 005174a0` draws z, y, x; the simulation draws x, y, z. Same distribution, different stream order.
 2. Retail lifespans are `max(0, ...)` (`GetRandomLifespan @ 00517210`); the simulation clamps at 0.01 s, so a zero-lifespan particle lives a frame longer.
