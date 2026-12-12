@@ -1003,18 +1003,6 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.layer.stateCalls.length).toBe(2);
   });
 
-  it('N8: a layer without setPhysicsState (before #482) is fed the same and does not throw', () => {
-    const a = plain(0x80000190, 0x02000001, ItemType.Creature, 10);
-    (a as { physicsState: number }).physicsState = 0x800;
-    const r = rig([a]);
-    (r.layer as { setPhysicsState?: unknown }).setPhysicsState = undefined;
-    r.run(2);
-    (a as { physicsState: number }).physicsState = 0;
-    r.run(2);
-    expect(r.errors).toEqual([]);
-    expect(r.feed.isDrawn(a.guid)).toBe(true);
-  });
-
   it('N1: a layer that refuses setScale (dead handle) leaves the object on three for that frame', () => {
     const a = plain(0x80000115, 0x02000001, ItemType.Creature, 10, 1);
     const r = rig([a]);

@@ -513,6 +513,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
       remove: (h: number): boolean => { dyn.removeObject(h); return true; },
       isFiled: (h: number): boolean => dyn.isFiled(h),
       setScale: (): boolean => true,
+      setPhysicsState: (): boolean => true,
     };
     return t;
   }

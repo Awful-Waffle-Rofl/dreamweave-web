@@ -65,7 +65,7 @@ export interface FeedDesc {
 /** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState?: number }): number;
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
@@ -75,8 +75,8 @@ export interface Acgl2ObjectTarget {
   isFiled(h: number): boolean;
   /** The object's ObjScale changed after create (a holder rescaled live, a script's scale ramp): the layer multiplies it into the pose and into its held items' chain. */
   setScale(h: number, objScale: number): boolean;
-  /** The host's PhysicsState changed after create (`CPhysicsObj::set_state`; #482). Optional: a layer without object lights lacks it. */
-  setPhysicsState?(h: number, state: number): boolean;
+  /** The host's PhysicsState changed after create (`CPhysicsObj::set_state`, #482): only a LightingOn edge changes the object's lights. */
+  setPhysicsState(h: number, state: number): boolean;
 }
 
 /** The slice of the host's `ServerObject` the feed reads. */
@@ -346,7 +346,7 @@ export class Acgl2ObjectFeed {
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
     const ps = stateOf(obj);
-    if (ps !== rec.physicsState) { rec.physicsState = ps; if (t.setPhysicsState) t.setPhysicsState(rec.h, ps); }
+    if (ps !== rec.physicsState) { rec.physicsState = ps; t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(mesh.scale.x);
     if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
@@ -470,7 +470,7 @@ export class Acgl2ObjectFeed {
         if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
-        if (hr.ok && item) { const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; if (t.setPhysicsState) t.setPhysicsState(hr.h, ps); } }
+        if (hr.ok && item) { const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); } }
         if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
       }
     }
