@@ -9,7 +9,10 @@
  * ObjDesc change takes the new references before it drops the old, removal through the band alone gives everything back, a full texture array degrades to
  * the model's own surface and recovers, and the frame path allocates nothing with a per-part remap in place.
  */
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.js';
+import { ItemType } from '@ac/shared';
 import { hashPaletteColors, markPalettedImage } from '../packages/world-geom/src/index.js';
 import {
   Acgl2, AppearanceLib, ModelLib, OVERRIDE_GRACE_LIMIT, RECOMMENDED_DYNAMIC_PARTS, SurfaceRemap, REC_INTS, TextureArrays,
@@ -493,4 +496,87 @@ describe('appearance: the frame path allocates nothing with a per-part remap in 
       expect(w.opaqueCount).toBeGreaterThan(0);
     } finally { r.fake.setQuiet(false); }
   }, 180_000);
+});
+
+// ------------------------------------------------------------------------------------------------ the host feed against the real library (A3.3, #478)
+
+describe('appearance: the A3.3 object feed driving the real AppearanceLib', () => {
+  /** The feed's target over the real dynamic band: what `ServerObjects.create` / `remove` do to the band, without a Setup. */
+  function target(r: Rig): Acgl2ObjectTarget {
+    const dyn = r.a.world!.dyn!;
+    const t: Acgl2ObjectTarget = {
+      create: (init: { setupId: number }): number => addCreature(r, 1, init.setupId),
+      setPose: (h: number, entry: ArrayLike<number>): boolean => { dyn.setObjectPose(h, entry as never); return true; },
+      attach: (): boolean => false,
+      detach: (): boolean => false,
+      hide: (): boolean => true,
+      remove: (h: number): boolean => { dyn.removeObject(h); return true; },
+      isFiled: (h: number): boolean => dyn.isFiled(h),
+      setScale: (): boolean => true,
+      setPhysicsState: (): boolean => true,
+    };
+    return t;
+  }
+  function feedOf(r: Rig, world: Map<number, FeedObject>): Acgl2ObjectFeed {
+    const feed = new Acgl2ObjectFeed({
+      objects: () => world, frames: () => null, cellHeld: () => true,
+      appearanceOf: (o) => ({ paletteColors: palette(o.guid & 0xff) }),
+    }, (where, err) => { throw new Error(`${where}: ${String(err)}`); });
+    feed.attach(target(r), r.app);
+    return feed;
+  }
+  function obj(guid: number, setupId: number): FeedObject {
+    const mesh = new THREE.Group();
+    const part = new THREE.Group(); part.name = 'part_0'; part.add(new THREE.Mesh()); mesh.add(part);
+    mesh.position.set(60, 0, 40);
+    return {
+      guid, setupId, itemType: ItemType.Creature, objectDescFlags: 0, mesh, basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000002, offset: 0, length: 4 }],
+      textureChanges: [], animPartChanges: [], wielderId: 0, placement: undefined, translucency: 0,
+    } as unknown as FeedObject;
+  }
+
+  it('N5: an ObjDescEvent (new arrays and mesh) takes the old handle out and dresses the new one: the library holds one object\'s bindings, and removal gives them all back', () => {
+    const r = rig();
+    r.a.world!.addBlock(blockId(0, 0));
+    const world = new Map<number, FeedObject>();
+    const o = obj(0x80000501, 0x02000001);
+    world.set(o.guid, o);
+    const feed = feedOf(r, world);
+    for (let f = 1; f <= 3; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    const one = r.app.stats.held;
+    expect(one).toBeGreaterThan(0);
+    expect(r.app.stats.objects).toBe(1);
+    const first = feed.handleOf(o.guid);
+    expect(first).toBeGreaterThanOrEqual(0);
+    const next = { ...o, mesh: obj(o.guid, o.setupId).mesh, subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
+    world.set(o.guid, next);
+    for (let f = 4; f <= 6; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    expect(feed.handleOf(o.guid)).not.toBe(first);
+    expect(r.app.stats.objects).toBe(1); // the old object's appearance was released with its handle
+    expect(r.app.stats.held).toBe(one);
+    world.clear();
+    feed.update(7, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    expect(r.app.stats.objects).toBe(0);
+    expect(r.app.stats.held).toBe(0);
+  });
+
+  it('N2: with the texture array full the real library answers set() true but complete() false: the feed keeps that object on three (no handle, nothing leaked) until room is freed', () => {
+    const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    r.a.world!.addBlock(blockId(0, 0));
+    r.lib.overrideGraceLimit = 0;
+    const world = new Map<number, FeedObject>();
+    const objs = [0x80000511, 0x80000512, 0x80000513].map((g, i) => obj(g, 0x02000001 + i));
+    for (const o of objs) world.set(o.guid, o);
+    const feed = feedOf(r, world);
+    const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+    for (let f = 1; f <= 4; f++) feed.update(f, knobs);
+    expect(feed.handleOf(objs[0].guid)).toBeGreaterThanOrEqual(0);
+    expect(feed.handleOf(objs[1].guid)).toBeGreaterThanOrEqual(0);
+    expect(feed.handleOf(objs[2].guid)).toBe(-1); // refused: stays on three
+    expect(r.app.stats.objects).toBe(2); // the refused one holds nothing
+    world.delete(objs[0].guid); // frees three layers
+    for (let f = 5; f < 5 + 70; f++) feed.update(f, knobs); // past the backoff
+    expect(feed.handleOf(objs[2].guid)).toBeGreaterThanOrEqual(0);
+    expect(r.app.complete(feed.handleOf(objs[2].guid))).toBe(true);
+  });
 });

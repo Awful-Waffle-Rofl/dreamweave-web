@@ -256,6 +256,17 @@ describe('what the GL receives for a viewport', () => {
     expect(vp.objects.setTranslucency(op, -1, 0.5)).toBe(false);
   });
 
+  it('isFiled is false for a viewport object, posed or not (its rows are in no world cell list), while render still draws it', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    const h = vp.objects.create({ setupId: OPAQUE_GFX });
+    expect(vp.objects.isFiled(h)).toBe(false);
+    vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    expect(vp.objects.isFiled(h)).toBe(false);
+    expect(v.r.w.dyn!.isFiled(h)).toBe(false); // the world's own answer for the same rows agrees
+    expect(vp.render(TARGET).records).toBe(1);
+  });
+
   it('draws opaque records before alpha ones, and the alpha ones back to front by sort-centre distance', () => {
     const v = viewportRig();
     const vp = v.make({ rect: RECT });

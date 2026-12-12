@@ -634,6 +634,20 @@ export class DynamicParts {
     return true;
   }
 
+  /**
+   * Whether any part of object `h` is filed in a cell list now (the grid, or an env cell's list): false for a dead handle, an object never posed or hidden,
+   * and one whose pose put it where nothing is loaded (its sphere touches no loaded block outdoors) or was refused (`stats.rejected`). The host reads it right
+   * after a pose to decide whether three.js may stop drawing the object: an object acgl2 cannot file draws nowhere. It is the filing as of that call; a block
+   * loaded or unloaded afterwards re-files at the next `cull`. An object filed in an env cell's list is filed even while that cell is closed (the list keeps it).
+   */
+  isFiled(h: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x];
+    for (let k = 0; k < n; k++) if (this.filedN[first + k] > 0 || this.envN[first + k] > 0) return true;
+    return false;
+  }
+
   /** The env cell ids part row `i` is filed in (tests), as `id | 0`. */
   filedCells(i: number, out: number[] = []): number[] {
     const rec = this.envFiled[i];

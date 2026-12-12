@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -65,7 +65,9 @@ describe('seeds', () => {
     // tent-a1a4 (the owner's tent, a pinned location of the visibility sweep) is in no nightly set: it is the sweep's own and is run by name
     expect(loadSet('pinned')).toEqual(['tent-a1a4']);
     // far-interior-hill-classic is the far-interior A/B's Classic-tier spot (a slope below Holtburg's hill, where the rule closes every doorway in view): run by name, in no nightly set
-    expect(loadSet('classic')).toEqual(['far-interior-hill-classic']);
+    // inn-a9b4-classic (the Holtburg inn on the Classic tier, the acgl2 object-feed A/B's indoor spot) rides in the same set: run by name, in no nightly set
+    expect(loadSet('classic')).toEqual(['far-interior-hill-classic', 'inn-a9b4-classic']);
+    expect(loadSet('nightly')).not.toContain('inn-a9b4-classic');
     expect(loadSet('nightly')).not.toContain('far-interior-hill-classic');
     // the Drift hub pair (indoor hidden-object investigation 2026-12-10): wall = facing the NPC niches, east = facing the empty wall; in no nightly set (realm 1 on the local server, restored after)
     expect(loadSet('drift-hub')).toEqual(['drift-hub-wall', 'drift-hub-east', 'tower-5950']);
@@ -149,7 +151,7 @@ describe('seeds', () => {
     const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
-      if (n === 'far-interior-hill-classic' || n === 'a9b4-census-classic' || n === 'eastham-square-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      if (n === 'far-interior-hill-classic' || n === 'inn-a9b4-classic' || n === 'a9b4-census-classic' || n === 'eastham-square-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
       else if (n === 'eastham-square-low' || n === 'a9b4-census-low') { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
       else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
     }

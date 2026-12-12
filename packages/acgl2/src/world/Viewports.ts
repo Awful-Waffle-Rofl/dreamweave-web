@@ -208,6 +208,12 @@ class ViewportBand implements ServerObjectBand {
     return this.dyn.removeObject(h);
   }
 
+  /**
+   * `DynamicParts.isFiled` (A3.3): whether a part is in a world cell list. A viewport's rows never are, so this is always false; it says nothing about
+   * whether the viewport draws the object (a posed, not hidden object is drawn by every `render`).
+   */
+  isFiled(_h: number): boolean { return false; }
+
   hideObject(h: number): boolean {
     if (!this.isLive(h)) return false;
     this.posed[h % this.dyn.cap] = 0;

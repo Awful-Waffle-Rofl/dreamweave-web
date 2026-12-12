@@ -44,7 +44,7 @@ export const PART_UNDRAWN_KEY = 'acPartUndrawn';
  * translucency 1). Kept on the part so a part that has no meshes yet (a
  * streamed GfxObj not resident) still carries it to its rebuilt successor.
  */
-const PART_HIDDEN_KEY = 'acPartHidden';
+export const PART_HIDDEN_KEY = 'acPartHidden';
 /** PartMaterialState.PART_SCRIPT_MATERIAL_KEY (that module imports this one): a part's PhysicsScript luminous / diffuse record. */
 const PART_SCRIPT_MATERIAL_KEY = 'acScriptPartMaterial';
 
