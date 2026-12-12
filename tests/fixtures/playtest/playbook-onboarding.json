@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "guidesSha": "0123456789abcdef",
+ "guidesSha": "9ecfcee7eb1d448e",
  "guides": {
   "TrainingAcademy": {
    "version": 1,
@@ -1128,11 +1128,11 @@
   },
   "29322": {
    "type": 10,
-   "name": "Samuel"
+   "name": null
   },
   "29331": {
    "type": 10,
-   "name": "Adolescent Olthoi"
+   "name": null
   },
   "29336": {
    "type": 1,
@@ -1172,15 +1172,15 @@
   },
   "33605": {
    "type": 2,
-   "name": "Pathwarden Sollerets"
+   "name": null
   },
   "33606": {
    "type": 2,
-   "name": "Pathwarden Gauntlets"
+   "name": null
   },
   "33607": {
    "type": 2,
-   "name": "Pathwarden Helm"
+   "name": null
   },
   "33613": {
    "type": 1,
