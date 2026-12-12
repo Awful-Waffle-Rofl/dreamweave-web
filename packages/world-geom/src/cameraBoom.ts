@@ -23,7 +23,7 @@
  * Retail (SmartBox::update_viewer @ 00453ce0) has no ray: it moves the viewer sphere with a CTransition. The ray plus sphere
  * pair here is the web client's approximation of that, unchanged by this move (see the README note).
  */
-import { rayPartDistance, PICK_DOUBLE_SIDE, type PickPart, type PickRay } from './pickGeom.js';
+import { rayPartDistanceXyz, PICK_DOUBLE_SIDE, type PickPart, type PickRay } from './pickGeom.js';
 
 /** The camera's viewer sphere radius (SmartBox viewer_sphere.radius), metres. */
 export const BOOM_VIEWER_RADIUS = 0.3;
@@ -146,7 +146,16 @@ export interface BoomMeshPart extends PickPart {
  * accepted distance over all parts.
  */
 export function boomMeshDistance(parts: ArrayLike<BoomMeshPart>, ray: PickRay, landFrom: number, apart: BoomApart): number {
-  let best = ray.far;
+  const o = ray.origin, d = ray.direction;
+  return boomMeshDistanceXyz(parts, o.x, o.y, o.z, d.x, d.y, d.z, ray.far, landFrom, apart);
+}
+
+/** boomMeshDistance with the ray as plain numbers (near 0): allocates nothing per call. */
+export function boomMeshDistanceXyz(
+  parts: ArrayLike<BoomMeshPart>, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, far: number,
+  landFrom: number, apart: BoomApart,
+): number {
+  let best = far;
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
     let gated = landFrom > 0 && p.landMesh;
@@ -155,8 +164,10 @@ export function boomMeshDistance(parts: ArrayLike<BoomMeshPart>, ray: PickRay, l
       gated = true;
     }
     // A hit counts when surface - radius >= landFrom - epsilon (boomLandContactCounts), tested inside the part's triangle loop.
-    const d = gated ? rayPartDistance(ray, p, landFrom - BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS) : rayPartDistance(ray, p);
-    if (d < best) best = d;
+    const dist = gated
+      ? rayPartDistanceXyz(ox, oy, oz, dx, dy, dz, 0, far, p, landFrom - BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS)
+      : rayPartDistanceXyz(ox, oy, oz, dx, dy, dz, 0, far, p);
+    if (dist < best) best = dist;
   }
   return best;
 }
@@ -167,7 +178,7 @@ export function boomMeshDistance(parts: ArrayLike<BoomMeshPart>, ray: PickRay, l
  */
 export function boomRayDistance(
   parts: ArrayLike<BoomMeshPart>, cylinders: ArrayLike<BoomCylinder>, apart: BoomApart, pivot: BoomVec3,
-  behindX: number, behindZ: number, maxDist: number, behindY: number, landFrom: number, minBoom: number, scratch: PickRay,
+  behindX: number, behindZ: number, maxDist: number, behindY: number, landFrom: number, minBoom: number,
 ): number {
   const hLen = Math.sqrt(behindX * behindX + behindZ * behindZ);
   const len = Math.sqrt(hLen * hLen + behindY * behindY);
@@ -175,11 +186,7 @@ export function boomRayDistance(
   const reach = maxDist + BOOM_VIEWER_RADIUS;
   let bestDist = reach;
   if (parts.length > 0) {
-    const o = scratch.origin, d = scratch.direction;
-    o.x = pivot.x; o.y = pivot.y; o.z = pivot.z;
-    d.x = behindX / len; d.y = behindY / len; d.z = behindZ / len;
-    scratch.near = 0; scratch.far = reach;
-    bestDist = boomMeshDistance(parts, scratch, landFrom, apart);
+    bestDist = boomMeshDistanceXyz(parts, pivot.x, pivot.y, pivot.z, behindX / len, behindY / len, behindZ / len, reach, landFrom, apart);
   }
   if (hLen > 0.001) {
     const dirX = behindX / hLen;

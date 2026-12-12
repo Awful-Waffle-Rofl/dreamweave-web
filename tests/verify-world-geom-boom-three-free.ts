@@ -16,7 +16,7 @@ describe('world-geom cameraBoom: three-free', () => {
     const ray: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: 10 };
     const none = { apart: () => false };
     expect(boomMeshDistance([part], ray, 0, none)).toBe(4);
-    expect(boomRayDistance([part], [], none, { x: 0, y: 0, z: 0 }, 0, 3, 3, 0, 0, 0.5, ray)).toBeCloseTo(3, 12);
+    expect(boomRayDistance([part], [], none, { x: 0, y: 0, z: 0 }, 0, 3, 3, 0, 0, 0.5)).toBeCloseTo(3, 12);
     const world = {
       collision: { getCameraDistance: () => 2, findCellContaining: () => 0, viewerReachesLand: () => true, viewerSphereContact: () => 99 },
       terrain: { getCameraDistance: () => 99 }, seenOutside: () => true,

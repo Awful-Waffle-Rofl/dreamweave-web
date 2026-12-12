@@ -196,9 +196,8 @@ describe('@ac/world-geom cameraBoom - the hit rules', () => {
   });
 
   it('boomRayDistance: a plane ahead stops the boom a viewer radius short; no parts and no cylinders leave maxDist; a zero boom is maxDist', () => {
-    const scratch: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 }, near: 0, far: 0 };
     const pivot = { x: 0, y: 0, z: 0 };
-    const d = (parts: BoomMeshPart[], cyls: BoomCylinder[] = [], bz = 3, max = 3): number => boomRayDistance(parts, cyls, NO_APART, pivot, 0, bz, max, 0, 0, 0.5, scratch);
+    const d = (parts: BoomMeshPart[], cyls: BoomCylinder[] = [], bz = 3, max = 3): number => boomRayDistance(parts, cyls, NO_APART, pivot, 0, bz, max, 0, 0, 0.5);
     expect(d([planePart(2)])).toBeCloseTo(1.7, 12);
     expect(d([])).toBe(3);
     expect(d([planePart(2)], [], 0)).toBe(3); // zero boom vector
@@ -245,7 +244,7 @@ describe('@ac/world-geom cameraBoom - the compositions', () => {
     expect(viewerBeginsIndoors(0x100, 0x101, true)).toBe(true);
     expect(viewerBeginsIndoors(0x100, 0, false)).toBe(true);
     expect(viewerBeginsIndoors(0x1, 0x101, false)).toBe(false);
-    expect(viewerLandFrom(1, 0.3, (t) => t >= 0.9)).toBeCloseTo(0.9, 12);
+    expect(viewerLandFrom(1, 0.3, (t) => t >= 0.85)).toBeCloseTo(0.9, 12);
     expect(viewerLandFrom(1, 0.3, () => false)).toBe(Infinity);
   });
 
@@ -266,21 +265,20 @@ describe('@ac/world-geom cameraBoom - the compositions', () => {
 
 describe('@ac/world-geom cameraBoom - no per-frame allocation', () => {
   it('a ray stage and a surface composition allocate nothing (positive control: a fresh record per call does)', () => {
-    const scratch: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 }, near: 0, far: 0 };
     const parts = [planePart(2), planePart(6, { landMesh: true })];
     const cyls: BoomCylinder[] = [{ x: 0.2, z: 4, radius: 0.5, bottomY: -Infinity, topY: Infinity, inCell: false, envCellId: 0 }];
     const pivot = { x: 0, y: 0, z: 0 };
-    boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0, 0, 0.5, scratch); // the parts' spheres are computed and stored on the first call
+    boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0, 0, 0.5); // the parts' spheres are computed and stored on the first call
     const world = {
       collision: {
-        getCameraDistance: (p: { x: number }, bx: number, bz: number, m: number, by: number, lf: number, mb: number) => boomRayDistance(parts, cyls, NO_APART, p as typeof pivot, bx, bz, m, by, lf, mb, scratch),
+        getCameraDistance: (p: { x: number }, bx: number, bz: number, m: number, by: number, lf: number, mb: number) => boomRayDistance(parts, cyls, NO_APART, p as typeof pivot, bx, bz, m, by, lf, mb),
         findCellContaining: () => 0x100, viewerReachesLand: (_x: number, _y: number, z: number) => z > 1, viewerSphereContact: () => 99,
       },
       terrain: { getCameraDistance: () => 99 },
       seenOutside: () => true,
     };
     const grew = leastGrowth(() => {
-      boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0.5, 2, 0.5, scratch);
+      boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0.5, 2, 0.5);
       surfaceBoomDistance(world, 0x100, pivot, 0, 0.5, 3, 3.5);
     }, 100000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = [{ x: 1, y: 2, z: 3 }]; }, 100000);

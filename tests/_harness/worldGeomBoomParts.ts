@@ -4,7 +4,7 @@
  * collision that answers getCameraDistance with boomRayDistance and everything else through the real DungeonCollision.
  */
 import * as THREE from 'three';
-import { PICK_DOUBLE_SIDE, type PickRay } from '@ac/world-geom/pickGeom.js';
+import { PICK_DOUBLE_SIDE } from '@ac/world-geom/pickGeom.js';
 import { boomRayDistance, type BoomApart, type BoomCollision, type BoomCylinder, type BoomMeshPart, type BoomVec3 } from '@ac/world-geom/cameraBoom.js';
 import type { DungeonCollision } from '../../packages/renderer/src/world/DungeonCollision.js';
 import { oldAnswer, type BoomCase, type BoomWorld } from './worldGeomBoomScene.js';
@@ -97,13 +97,12 @@ function apartOf(dc: DungeonCollision, pivot: BoomVec3): BoomApart {
 /** A collision for the compositions: the ray stage is the pure one, the rest is the real DungeonCollision. */
 export function pureCollision(w: BoomWorld, parts: BoomMeshPart[], cylinders: BoomCylinder[]): BoomCollision {
   const dc = w.dc;
-  const scratch: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 }, near: 0, far: 0 };
   return {
     getCameraDistance: (pivot, bx, bz, max, by, landFrom, minBoom) => {
       // The oracle may move the collision's cell hint (scopeFor); put it back, as a real cast leaves what the next one reads.
       const saved = inner(dc).lastShellCell;
       try {
-        return boomRayDistance(parts, cylinders, apartOf(dc, pivot), pivot, bx, bz, max, by, landFrom, minBoom, scratch);
+        return boomRayDistance(parts, cylinders, apartOf(dc, pivot), pivot, bx, bz, max, by, landFrom, minBoom);
       } finally {
         inner(dc).lastShellCell = saved;
       }
