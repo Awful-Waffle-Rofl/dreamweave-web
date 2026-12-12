@@ -181,6 +181,18 @@ describe('ShardControl', () => {
     expect(r.lines).toHaveLength(2);
   });
 
+  it('until stops at once on a status in stopOn (an ERR will not change), and still polls a FAIL', async () => {
+    let n = 0;
+    const { control } = rig((l, push) => { n++; push(`@@T1 ${seqOf(l)} assert-step ERR unknownstep`); });
+    const r = await control.until('assert', ['step', 'G', 'x', 'done'], { timeoutMs: 60_000, stopOn: ['ERR'] });
+    expect(r).toMatchObject({ status: 'ERR', reason: 'unknownstep' });
+    expect(n).toBe(1);
+    n = 0;
+    const polled = rig((l, push) => { n++; push(`@@T1 ${seqOf(l)} assert-step ${n < 4 ? 'FAIL' : 'PASS'}`); });
+    expect((await polled.control.until('assert', ['step', 'G', 'x', 'done'], { timeoutMs: 60_000, stopOn: ['ERR'] })).status).toBe('PASS');
+    expect(n).toBe(4);
+  });
+
   it('times out with ShardTimeout naming the command and the chat it saw instead', async () => {
     const { control } = rig((_l, push) => push('That is not a valid command.'));
     const err = await control.call('ping').catch((e: unknown) => e);
@@ -310,6 +322,7 @@ function fakeShard(o: { gate?: 'open' | 'closed' | 'silent'; useStampsTalk?: boo
     walkTo: async (t) => { calls.push(`walk ${t}`); return st.atNpc ? { ok: true, text: 'arrived' } : { ok: false, text: 'no such object nearby' }; },
     use: async (t) => { calls.push(`use ${t}`); if (o.useStampsTalk !== false) st.talkDone = true; return { ok: true, text: 'used' }; },
     give: async (i, t) => { calls.push(`give ${i} -> ${t}`); if (o.giveStampsReturn !== false && st.hasItem > 0) { st.returnDone = true; st.hasItem--; } return { ok: true, text: 'given' }; },
+    attack: async (t) => { calls.push(`attack ${t}`); return { ok: true, text: 'dead' }; },
     waitChat: async () => ({ ok: true, text: '' }),
   });
   return { st, serve, agent };
@@ -475,7 +488,7 @@ describe('runGate', () => {
   });
 
   it('the exit codes are the documented ones', () => {
-    expect(EXIT).toEqual({ PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, PREFLIGHT_SKIP: 10 });
+    expect(EXIT).toEqual({ PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 });
   });
 });
 

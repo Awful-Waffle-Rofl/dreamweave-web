@@ -79,7 +79,8 @@ async function main(): Promise<number> {
       if (!opened.ok) return opened.exit;
       const { page, readIdentity, control, agent } = opened.session;
 
-      if (args.dryRun) {
+      // A `pageOnly` (dry-run) session has no shard control; a full one always does, so past this branch `control` is a ShardControl.
+      if (args.dryRun || control === null) {
         const base = process.env.AC_BASE!;
         await page.goto(`${base}${base.includes('?') ? '&' : '?'}agent&debug&diag=1`, { waitUntil: 'domcontentloaded' });
         await page.waitForSelector('meta[name="acjs-agent"]', { state: 'attached', timeout: 60_000 }).catch(() => undefined);
@@ -91,7 +92,7 @@ async function main(): Promise<number> {
         return bad ? EXIT.WRONG_BUILD : EXIT.PASS;
       }
 
-      const ports: GatePorts = { control: control!, agent, readIdentity, log: (l) => console.log(l), buildHint, dumpFailure: makeDumpFailure(page, runDir) };
+      const ports: GatePorts = { control, agent, readIdentity, log: (l) => console.log(l), buildHint, dumpFailure: makeDumpFailure(page, runDir) };
       const r = await runGate(ports, PHASE0_GUIDE, { ...DEFAULT_TIMEOUTS, stepMs: args.stepMs });
       console.log(r.message);
       if (r.dumpDir) console.log(`[gate] failure details: ${r.dumpDir}`);
