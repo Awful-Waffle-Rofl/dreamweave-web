@@ -581,6 +581,33 @@ describe('acgl2 particles - the manager', () => {
     expect(sp.scans).toBe(1); // a key inside the range still scans
   });
 
+  it('R3: a land-cell alpha record already drawn before the depth clear takes no part in the split: no extra cut of the world list', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const target = { framebuffer: null, width: 64, height: 64 };
+    const s = setup([PIPE_MESH_ALPHA]);
+    const slot = s.r.w.addBlock(0);
+    for (let k = 0; k < 4; k++) s.r.w.addPart(slot, addChain(s.r, [addMesh(s.r, [PIPE_MESH_ALPHA])]), matrix(96, 0, 100 + 30 * k), 96, 0, 100 + 30 * k);
+    (s.r.a as unknown as { particles: Particles | null }).particles = s.p;
+    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 120) }, -1, zero, { inLandCell: true }); // key: its land cell's 2-D distance, about 73
+    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 75) }, -1, zero, { inLandCell: false }); // key about 15
+    s.r.a.beginFrame(frame([96, 3, 60]));
+    expect(s.p.recordCount(1)).toBe(2);
+    expect(s.p.alphaLand[0]).toBe(1); expect(s.p.alphaLand[1]).toBe(0);
+    s.r.w.alphaKey.set([100, 90, 30, 20]);
+    const ex = s.r.a.executor;
+    const orig = ex.execute.bind(ex);
+    let cuts = 0;
+    ex.execute = (...a: Parameters<typeof orig>) => { cuts++; return orig(...a); };
+    try {
+      (s.r.a as unknown as { landAlphaDrawn: boolean }).landAlphaDrawn = true; // as if drawOpaque had drawn the land-cell records before the clear
+      const from = s.r.fake.log.length;
+      s.r.a.drawAlpha(target);
+      const inst = s.r.fake.since(from).filter((c) => c.name === 'drawElementsInstanced').length;
+      expect(inst).toBe(1); // only the env-cell record
+      expect(cuts).toBe(1); // the world list in one run: the skipped record's split (2) cuts nothing
+    } finally { ex.execute = orig; }
+  });
+
   it('more records than the initial record capacity (256): growing the record arrays keeps the indices already written', () => {
     const s = setup([PIPE_MESH_OPAQUE]);
     for (let k = 0; k < 300; k++) {
