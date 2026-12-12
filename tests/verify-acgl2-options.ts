@@ -386,11 +386,11 @@ describe('Distant Terrain Detail and the carried rows reach acgl2', () => {
   it('Environment Detail Textures, Landscape Detail Textures and Multiple Pass Alpha are carried into Acgl2.options each frame (their effect is a later step)', () => {
     const r = hostRig();
     r.a.beginFrame(r.build());
-    expect(r.a.options).toEqual({ buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: false }); // a fresh DetailTexturing is off
-    r.detail.setEnabled(true);
+    expect(r.a.options).toEqual({ buildingDetailTextures: true, landscapeDetailTextures: false, multiPassAlpha: false }); // a fresh DetailTexturing: the building pass on, the 1999 landscape box off
+    r.detail.setEnabled(false);
     r.state.multiPassAlpha = true;
     r.a.beginFrame(r.build());
-    expect(r.a.options).toEqual({ buildingDetailTextures: true, landscapeDetailTextures: false, multiPassAlpha: true });
+    expect(r.a.options).toEqual({ buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: true });
     r.detail.setLandscapeRule({ fadeMinZ: 0, fadeMaxZ: 1 });
     r.detail.setLandscapeEnabled(true);
     r.a.beginFrame(r.build());
