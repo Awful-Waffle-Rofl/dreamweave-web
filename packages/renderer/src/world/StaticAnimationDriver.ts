@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
-import { HUGE_QUANTUM, StaticDefaultAnimation } from '@ac/world-geom/staticAnimation.js';
+import { HUGE_QUANTUM, StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom/staticAnimation.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { animLodFrozen, animLodStats, freezePoseNodes, thawPoseNodes } from '../dreamweave/perf/animLod.js';
 
@@ -131,7 +131,7 @@ export class StaticAnimationDriver {
       this.arrived.clear();
       for (const node of nodes) if (!this.running.has(node)) this.start(node);
     }
-    if (!(dt > 0) || dt > HUGE_QUANTUM) return;
+    if (!staticStepAllowed(dt)) return;
     const lever = this.deps.lodDistance?.() ?? 0;
     const me = lever > 0 ? this.deps.viewer?.() ?? null : null;
     let frozen = 0, animated = 0;

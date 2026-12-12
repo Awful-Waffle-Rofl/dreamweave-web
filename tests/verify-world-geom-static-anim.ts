@@ -20,6 +20,8 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation, HUGE_QUANTUM as RENDERER_HUGE_QUANTUM } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { setPoseBlend } from '../packages/renderer/src/animation/AnimationPlayer.js';
+import * as RendererPlayer from '../packages/renderer/src/animation/AnimationPlayer.js';
+import * as WorldGeomPlayer from '@ac/world-geom/AnimationPlayer.js';
 import { StaticDefaultAnimation, staticStepAllowed, HUGE_QUANTUM } from '@ac/world-geom/staticAnimation.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import * as G from './_harness/worldGeomStaticAnimGrids.js';
@@ -91,6 +93,12 @@ describe('@ac/world-geom StaticDefaultAnimation - hand-built animations vs the p
     // the animation loops: over the whole schedule part 0 returns to a pose it had before
     const poses = rows('keyframe').filter((r) => r[3] === '0').map((r) => r.slice(4).join('|'));
     expect(new Set(poses).size).toBeLessThan(poses.length);
+  });
+
+  it('the renderer path and world-geom are one module instance (one AnimationPlayer, one pose-blend state)', () => {
+    expect(RendererPlayer.AnimationPlayer).toBe(WorldGeomPlayer.AnimationPlayer);
+    expect(RendererPlayer.poseBlendStats).toBe(WorldGeomPlayer.poseBlendStats);
+    expect(RendererPlayer.setPoseBlend).toBe(WorldGeomPlayer.setPoseBlend);
   });
 
   it('HUGE_QUANTUM and staticStepAllowed are what the renderer driver gates on', () => {
