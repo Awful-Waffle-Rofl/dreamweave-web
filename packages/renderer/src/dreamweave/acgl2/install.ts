@@ -1,0 +1,312 @@
+import * as THREE from 'three';
+import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
+import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
+import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
+import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
+import { acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+
+/** `__ac.acgl2` (the page contract the perf tools read). */
+export const ACGL2_HANDLE_KEY = 'acgl2';
+
+/** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
+export interface Acgl2Instance extends Acgl2FrameApi {
+  readonly health: Acgl2Health;
+  programsReady(): boolean;
+  finishPrograms(): string | null;
+  readonly stats: FrameStats;
+  /** Time the cull and the submission into `stats.cullMs` / `stats.submitMs`. */
+  profile: boolean;
+  /** Attach the client dats once, after `finishPrograms()`. */
+  attachDats(dats: Acgl2Dats): unknown;
+  loadBlock(landblockId: number, objects: boolean): boolean;
+  /** Which landblock "nearest" is measured from when the world is full (optional: older cores lack it). */
+  setFocus?(landblockId: number): void;
+  unloadBlock(landblockId: number): void;
+  setObjectsLoaded(landblockId: number, on: boolean): void;
+  /** Debug report only (optional: a fake has none): the world model's block and part counts. */
+  readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
+  /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
+  restoreContext(): void;
+  dispose(): void;
+}
+
+const NO_ROOTS: readonly THREE.Object3D[] = [];
+
+export type Acgl2Factory = (init: Acgl2Init) => Acgl2Instance;
+
+/** The slice of SceneManager the host drives. */
+export interface Acgl2SceneHost {
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.Camera;
+  readonly renderer: THREE.WebGLRenderer | null;
+  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null;
+}
+
+/** What is drawn by acgl2 instead of three (main.ts owns the pools; this only asks). */
+export interface Acgl2Roots {
+  /** Sky roots, direct children of the scene: all the pre-pass draws. */
+  sky(): readonly THREE.Object3D[];
+  /** The roots acgl2 has ported (terrain, statics, buildings, scenery, punch): hidden from three's main pass. Reused array allowed. */
+  ported(): readonly THREE.Object3D[];
+}
+
+export interface Acgl2InstallDeps {
+  host: Acgl2SceneHost;
+  /** `location.search`. */
+  search: string;
+  /**
+   * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
+   * `exposeDebugGlobal('__ac', {...})`, so the handle is exposed again on the current bag whenever the switch is toggled.
+   */
+  debugBag(): Record<string, unknown>;
+  roots: Acgl2Roots;
+  sources: Omit<FrameInputSources, 'scene' | 'camera'>;
+  hub: Acgl2FeedHub;
+  /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
+  dats(): Acgl2Dats | null;
+  /** The frame draws acgl2 only while this is true (outdoors, landscape shown, no indoor view); else three draws the whole frame. */
+  outdoors(): boolean;
+  /** Builds the Acgl2 (a dynamic import of @ac/acgl2 in main.ts, so a deployed bundle carries none of it); resolves once. */
+  load(): Promise<Acgl2Factory>;
+  now?: () => number;
+  log?: (msg: string, err?: unknown) => void;
+  /** How a hide is undone: main.ts passes HiddenSubtreeMatrixSkip's `setVisibleQuiet` (default `o.visible = v`). */
+  setVisible?(o: THREE.Object3D, v: boolean): void;
+  /** Test seam: the framebuffer read (default: gl.getParameter(FRAMEBUFFER_BINDING)). */
+  readFramebuffer?: () => WebGLFramebuffer | null;
+}
+
+export interface Acgl2Installation {
+  readonly handle: Acgl2Handle;
+  /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
+  setEnabled(on: boolean): boolean;
+  /** Debug report (`acDebug.acgl2Info()`). */
+  info(): Acgl2Info;
+  dispose(): void;
+}
+
+export interface Acgl2Info {
+  enabled: boolean;
+  wanted: boolean;
+  moduleLoaded: boolean;
+  built: boolean;
+  healthOk: boolean | null;
+  /** Why acgl2 is unusable or was switched off, or null. */
+  failure: string | null;
+  worldFeed: 'none' | 'attached';
+  /** True between `webglcontextlost` and a successful restore: three draws everything meanwhile. */
+  contextLost: boolean;
+  feed: Acgl2FeedHub['counts'];
+  /** The world model's own counts (blocks it holds, parts it has placed), null while not built or without the report. */
+  world: { liveBlocks: number; partLimit: number } | null;
+}
+
+/** The methods acgl2 must have for the host to feed it (checked by shape, since the instance is built from a dynamic import). */
+const FEED_METHODS = ['attachDats', 'loadBlock', 'unloadBlock', 'setObjectsLoaded'] as const;
+
+/** The world-model methods as a feed, or null when the instance lacks any of them (the host then keeps three drawing the world). */
+export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
+  const missing = FEED_METHODS.filter((m) => typeof (a as unknown as Record<string, unknown>)[m] !== 'function');
+  if (missing.length > 0) return null;
+  return {
+    loadBlock: (id, withObjects) => a.loadBlock(id, withObjects),
+    setObjectsLoaded: (id, on) => a.setObjectsLoaded(id, on),
+    unloadBlock: (id) => a.unloadBlock(id),
+  };
+}
+
+/**
+ * Wire acgl2 into the page as a runtime switch (default off): `?acgl2=1` or `acDebug.setAcgl2(bool)`. Nothing here runs on a
+ * player page (main.ts installs it only where acDebug exists), and nothing is built until the switch is first turned on.
+ *
+ * Failure policy: an unhealthy Acgl2 (self-check, device limits, link failure) is logged once and the page stays on three. An
+ * acgl2 call that throws mid-frame is logged once, the switch turns itself off, and that frame is redrawn by three if three's main
+ * pass had not yet run. The handle never lies: `enabled` is true only while acgl2 is actually drawing outdoor frames.
+ */
+export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
+  const { host, hub } = deps;
+  const now = deps.now ?? (() => performance.now());
+  const log = deps.log ?? ((msg: string, err?: unknown) => { console.warn(msg, err ?? ''); });
+  const handle = createAcgl2Handle();
+  const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
+  expose();
+
+  const emptyScene = new THREE.Scene();
+  const inputs = new FrameInputBuilder({ ...deps.sources, scene: host.scene, camera: host.camera });
+  let factory: Acgl2Factory | null = null;
+  let loading = false;
+  let instance: Acgl2Instance | null = null;
+  let wanted = false;
+  let failure: string | null = null;
+  let feedState: Acgl2Info['worldFeed'] = 'none';
+  let disposed = false;
+  let contextLost = false;
+  let lastFocus = -1;
+
+  const fail = (reason: string, err?: unknown): void => {
+    if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
+    failure ??= reason;
+    wanted = false;
+    handle.enabled = false;
+    handle.frameMs = 0;
+    copyStats(handle.stats, ZERO_STATS);
+    if (host.worldDrawHook === hook) host.worldDrawHook = null;
+    // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
+    hub.detach();
+    const dead = instance;
+    instance = null;
+    feedState = 'none';
+    if (dead) { try { dead.dispose(); } catch { /* tearing down */ } }
+  };
+
+  const build = (): boolean => {
+    if (failure !== null) return false;
+    if (instance) return true;
+    if (!factory) return false;
+    const renderer = host.renderer;
+    if (!renderer) { fail('no WebGL renderer'); return false; }
+    let a: Acgl2Instance;
+    try {
+      a = factory({ gl: renderer.getContext() as WebGL2RenderingContext });
+    } catch (err) {
+      fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
+      return false;
+    }
+    renderer.resetState(); // the constructor issued raw GL (host contract)
+    if (!a.health.ok) { fail(`unhealthy: ${a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    // A blocking link wait, once, at first enable (a debug page): the first frame is then ready, and a failed link is known before it.
+    const linkFail = a.finishPrograms();
+    if (linkFail || !a.health.ok) { fail(`program link failed: ${linkFail ?? a.health.reason ?? 'unknown'}`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    const feed = feedOf(a);
+    if (!feed) { fail(`the acgl2 instance has no world feed (needs ${FEED_METHODS.join(', ')})`); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    const dats = deps.dats();
+    if (!dats) { fail('the client dats are not available'); try { a.dispose(); } catch { /* nothing more to free */ } return false; }
+    try {
+      a.attachDats(dats);
+    } catch (err) {
+      fail(`attachDats threw: ${err instanceof Error ? err.message : String(err)}`, err);
+      try { a.dispose(); } catch { /* nothing more to free */ }
+      return false;
+    }
+    a.profile = true; // cullMs / submitMs for the perf tools (a debug page)
+    instance = a;
+    handle.forceAllObjects = () => hub.forceObjects();
+    hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
+    renderer.resetState(); // the loader's uploads issued raw GL
+    feedState = 'attached';
+    return true;
+  };
+
+  const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
+    const gl = host.renderer!.getContext();
+    return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
+  });
+
+  function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
+    const a = instance;
+    // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
+    // (acgl2's winding assumes it; every real camera has it, CORE.18).
+    if (!handle.enabled || !a || contextLost || !deps.outdoors() || !inputs.mirrored) {
+      handle.frameMs = 0;
+      copyStats(handle.stats, ZERO_STATS);
+      plain();
+      return;
+    }
+    // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
+    if (a.setFocus) {
+      const e = camera.matrixWorld.elements;
+      const id = (((Math.floor(e[12] / 192) & 0xff) << 24) | ((Math.floor(e[14] / 192) & 0xff) << 16) | 0xffff) >>> 0;
+      if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
+    }
+    try {
+      const res = drawAcgl2Frame({
+        renderer, scene, camera, acgl2: a,
+        sky: deps.roots.sky(),
+        // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
+        ported: feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS,
+        stopAfter: handle.knobs.stopAfter,
+        setVisible: deps.setVisible,
+        input: (srgb) => inputs.build(srgb),
+        readFramebuffer, emptyScene, now,
+      });
+      handle.frameMs = res.frameMs;
+      copyStats(handle.stats, a.stats);
+    } catch (err) {
+      if (!(err instanceof Acgl2FrameError)) throw err;
+      fail(err.message, err.cause);
+      if (!err.mainPassDone) plain(); // three's own frame, so this frame is not blank
+    }
+  }
+
+  const setEnabled = (on: boolean): boolean => {
+    if (disposed) return false;
+    if (!on) {
+      wanted = false;
+      handle.enabled = false;
+      handle.frameMs = 0;
+      copyStats(handle.stats, ZERO_STATS);
+      if (host.worldDrawHook === hook) host.worldDrawHook = null;
+      return false;
+    }
+    wanted = true;
+    expose();
+    if (!factory) { loadFactory(); return false; } // applied when the module arrives
+    if (!build()) return false;
+    handle.enabled = true;
+    host.worldDrawHook = hook;
+    return true;
+  };
+
+  const loadFactory = (): void => {
+    if (loading) return;
+    loading = true;
+    deps.load().then((f) => {
+      factory = f;
+      if (wanted && !disposed) setEnabled(true);
+    }, (err) => fail(`could not load the module: ${err instanceof Error ? err.message : String(err)}`, err));
+  };
+
+  // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then three draws.
+  const canvas = host.renderer?.domElement;
+  const onLost = (): void => { contextLost = true; };
+  const onRestored = (): void => {
+    const a = instance;
+    if (!a) { contextLost = false; return; }
+    try {
+      a.restoreContext();
+      const linkFail = a.finishPrograms();
+      if (linkFail) throw new Error(`program link failed after restore: ${linkFail}`);
+      host.renderer?.resetState();
+      contextLost = false;
+    } catch (err) {
+      fail(`context restore failed: ${err instanceof Error ? err.message : String(err)}`, err);
+      contextLost = false; // the switch is off now; three draws
+    }
+  };
+  canvas?.addEventListener('webglcontextlost', onLost);
+  canvas?.addEventListener('webglcontextrestored', onRestored);
+
+  // The module is imported on the FIRST enable, never at install: a debug page with the switch off pays nothing (no chunk fetch, no parse).
+  if (acgl2Requested(deps.search)) setEnabled(true);
+
+  return {
+    handle,
+    setEnabled,
+    info: () => ({
+      enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
+      healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, contextLost, feed: hub.counts,
+      world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
+    }),
+    dispose() {
+      setEnabled(false);
+      disposed = true;
+      canvas?.removeEventListener('webglcontextlost', onLost);
+      canvas?.removeEventListener('webglcontextrestored', onRestored);
+      hub.detach();
+      try { instance?.dispose(); } catch { /* tearing down */ }
+      instance = null;
+      const bag = deps.debugBag();
+      if (bag[ACGL2_HANDLE_KEY] === handle) delete bag[ACGL2_HANDLE_KEY];
+    },
+  };
+}

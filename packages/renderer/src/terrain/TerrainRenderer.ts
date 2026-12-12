@@ -218,6 +218,12 @@ export class TerrainRenderer {
     this.attacher = attacher;
   }
 
+  /** DreamWeave acgl2 (dreamweave/acgl2/feed.ts): told which landblocks TerrainManager just loaded and unloaded, as the data loads (before any deferred visuals). Null = nothing. */
+  private landblockObserver: ((loaded: readonly number[], unloaded: readonly number[]) => void) | null = null;
+  setLandblockObserver(observer: ((loaded: readonly number[], unloaded: readonly number[]) => void) | null): void {
+    this.landblockObserver = observer;
+  }
+
   /** Register a callback fired once per unloaded landblock (see `detacher`). */
   setLandblockDetacher(detacher: ((fileId: number) => void) | null): void {
     this.detacher = detacher;
@@ -890,6 +896,7 @@ export class TerrainRenderer {
   update(worldX: number, worldZ: number, opts?: { deferVisuals?: boolean }): { added: number; removed: number } {
     const defer = opts?.deferVisuals === true;
     const { loaded, unloaded } = this.terrainManager.update(worldX, worldZ);
+    if (this.landblockObserver && (loaded.length > 0 || unloaded.length > 0)) this.landblockObserver(loaded, unloaded);
     if (this.pendingVisualCount > 0) {
       for (const id of unloaded) this.deferredVisuals.delete(id);
       // Built at the LOD they were deferred at; the re-LOD below moves any whose LOD changed.
@@ -1299,6 +1306,12 @@ export class TerrainRenderer {
     return [...this.basePool.meshes, ...this.overlayPool.meshes];
   }
 
+  /** `poolMeshes()` appended to `out` with no intermediate array (DreamWeave acgl2: read every frame for the hide list). */
+  appendPoolMeshes(out: THREE.Object3D[]): void {
+    for (const m of this.basePool.meshes) out.push(m);
+    for (const m of this.overlayPool.meshes) out.push(m);
+  }
+
   /**
    * Bumps whenever the set of pool meshes (poolMeshes, by identity and order) differs from the last time it was
    * read; a geometry rebuilt in place does not count. Lazy: each read walks both pools' mesh lists (one array per pool,
@@ -1324,6 +1337,12 @@ export class TerrainRenderer {
    * Remove all terrain meshes from the scene.
    */
   clear(): void {
+    // Every landblock whose DATA is loaded (the set update() reported), not just the ones whose visuals were built: a deferred arrival has
+    // the former without the latter. Taken before terrainManager.clear() empties it.
+    if (this.landblockObserver) {
+      const ids = [...this.terrainManager.getLoadedMeshes().keys()];
+      if (ids.length > 0) this.landblockObserver([], ids);
+    }
     this.deferredVisuals.clear();
     this.deferredFlush = false;
     for (const mesh of this.meshes.values()) mesh.geometry.dispose();

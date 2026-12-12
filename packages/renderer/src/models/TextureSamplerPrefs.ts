@@ -530,6 +530,23 @@ export class TextureSamplerPrefs {
 
   getMaxAnisotropy(): number { return this.maxAnisotropy; }
 
+  /**
+   * The filters a registered texture is sampled with right now: the era's fixed samplers, else the Config page's choice, with the
+   * Enhanced Graphics boost lifting the anisotropy to the device cap (never under a fixed era rule). `applyTo` applies exactly this.
+   */
+  private effectiveFilters(): SamplerFilters {
+    const f = this.fixed ?? samplerFilters(this.filtering, this.maxAnisotropy);
+    if (this.anisoBoost && !this.fixed && f.anisotropy < this.maxAnisotropy) return { ...f, anisotropy: this.maxAnisotropy };
+    return f;
+  }
+
+  /**
+   * The anisotropy every registered world texture is sampled at right now (what `applyTo` sets on `tex.anisotropy`): 1 under a fixed era
+   * rule (AC1999's bilinear), else the Config page's filtering (the device cap for Anisotropic) or the device cap under the Enhanced
+   * boost. A second renderer that samples the same textures (acgl2) reads this instead of re-deriving the rule.
+   */
+  effectiveAnisotropy(): number { return this.effectiveFilters().anisotropy; }
+
   /** Whether client_highres.dat is mounted (the HiFi DAT ShouldDropHighDetail looks for). */
   get highResMounted(): boolean { return this.hiFiMounted; }
 
@@ -753,8 +770,7 @@ export class TextureSamplerPrefs {
     const reg = this.registry.get(tex);
     if (!reg) return;
     let dirty = false;
-    let f = this.fixed ?? samplerFilters(this.filtering, this.maxAnisotropy);
-    if (this.anisoBoost && !this.fixed && f.anisotropy < this.maxAnisotropy) f = { ...f, anisotropy: this.maxAnisotropy };
+    const f = this.effectiveFilters();
     if (tex.minFilter !== f.minFilter) { tex.minFilter = f.minFilter; dirty = true; }
     if (tex.magFilter !== f.magFilter) { tex.magFilter = f.magFilter; dirty = true; }
     if (tex.anisotropy !== f.anisotropy) { tex.anisotropy = f.anisotropy; dirty = true; }
