@@ -42,7 +42,12 @@
  * against it, as an ordinary frame would.
  */
 import * as THREE from 'three';
-import { makeGatePortalPoly, type GatePlane, type SurfaceView } from '../world/buildingCells.js';
+import type { SurfaceView } from '../world/buildingCells.js';
+import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
+import {
+  FULL_VIEW, PORTAL_PLANE_EPSILON, cellPortalGraph as cellPortalGraphAt, floodIndoorView as floodIndoorViewAt, outsidePortalPolygons as outsidePortalPolygonsAt, portalClipRect as portalClipRectAt,
+  type CellPortalData, type CellPortalView as WgCellPortalView, type ClipRect, type FloodView, type OutsidePortalCellData, type PortalGraph as WgPortalGraph,
+} from '@ac/world-geom/portalFlood.js';
 import { PORTAL_PUNCH_STENCIL_BIT } from '../world/PortalPunch.js';
 import { AUTO_ALPHA_REF_KEY } from '../models/MaterialFactory.js';
 import { fillerLightDistance } from '../effects/DatLightBudget.js';
@@ -146,76 +151,24 @@ export interface BackdropClipHook {
   begin(frame: BackdropClipFrame): { end(): void };
 }
 
-/** A rectangle of normalised device coordinates, -1..1 on both axes. */
-export interface ClipRect { x0: number; y0: number; x1: number; y1: number }
+// The portal flood's types and maths (ClipRect, the portal graph, portalClipRect, floodIndoorView, the outside polygons) are three-free and
+// live in @ac/world-geom (scene/IndoorView.ts keeps the three-camera wrappers below); everything stays importable from here.
+export { FULL_VIEW };
+export type { CellPortalData, ClipRect, OutsidePortalCellData };
 
-/** The whole view: the viewer's own cell draws everywhere (DrawInside copies the full screen into its view). */
-export const FULL_VIEW: Readonly<ClipRect> = Object.freeze({ x0: -1, y0: -1, x1: 1, y1: 1 });
-
-/** One CCellPortal of a cell, placed in the world. */
-export interface CellPortalView {
-  /** The cell it opens into (low 16 bits; 0xFFFF = the landscape). */
-  other: number;
-  /** The portal polygon's plane in AC world coordinates (CPolygon::make_plane), null when unresolved. */
-  plane: GatePlane | null;
-  /** portal_side 0 (CellPortal flags & 2): the viewer must be on the plane's positive side to see through. */
-  requirePositive: boolean;
-  /** The polygon in three world coordinates; empty when unresolved (the portal is then always open). */
-  verts: readonly THREE.Vector3[];
-  /** CCellPortal::OtherPortalId: the index, in the OTHER cell's portal list, of this doorway's twin (the same polygon seen from the far side). Absent on a hand-built graph. */
-  otherPortalId?: number;
-}
-
+/** One CCellPortal of a cell, placed in the world, its polygon in three vectors (the carved type with three's vertices). */
+export type CellPortalView = WgCellPortalView<THREE.Vector3>;
 /** Each cell's portals, by cell index (low 16 bits). */
-export type PortalGraph = ReadonlyMap<number, readonly CellPortalView[]>;
+export type PortalGraph = WgPortalGraph<THREE.Vector3>;
 
-/** The cell data cellPortalGraph reads: outsidePortalPolygons' plus the cell's CellPortals. */
-export interface CellPortalData extends OutsidePortalCellData {
-  cellPortals: readonly { flags: number; polygonId: number; otherCellId: number; otherPortalId?: number }[];
-}
+const threeVertex = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
 
 /**
- * The portals of a set of cells (full ids, one landblock), placed as
- * outsidePortalPolygons places them. Null while a cell's data is not loaded.
- * CCellPortal::UnPack @ 0053bab0: portal_side = (~flags >> 1) & 1, and the
- * portal leads outside when flags & 4 (OtherCellId 0xFFFF in the DAT).
+ * The portals of a set of cells (full ids, one landblock), placed in the world (@ac/world-geom cellPortalGraph, which documents
+ * it), with three vectors for the polygon vertices as before the carve. Null while a cell's data is not loaded.
  */
-export function cellPortalGraph(
-  cellIds: Iterable<number>, data: (cellId: number) => CellPortalData | null,
-): Map<number, CellPortalView[]> | null {
-  const out = new Map<number, CellPortalView[]>();
-  const q = new THREE.Quaternion();
-  const p = new THREE.Vector3();
-  for (const cellId of cellIds) {
-    const d = data(cellId >>> 0);
-    if (!d) return null;
-    const offX = ((cellId >>> 24) & 0xff) * 192;
-    const offY = ((cellId >>> 16) & 0xff) * 192;
-    const o = d.position.orientation;
-    q.set(o.x, o.y, o.z, o.w);
-    const portals: CellPortalView[] = [];
-    for (const cp of d.cellPortals) {
-      const other = (cp.flags & 4) !== 0 ? 0xffff : cp.otherCellId;
-      const poly = d.cellStruct.polygons.get(cp.polygonId);
-      const ac: { x: number; y: number; z: number }[] = [];
-      for (const vi of poly?.vertexIndices ?? []) {
-        const v = d.cellStruct.vertexArray.vertices.get(vi);
-        if (!v) continue;
-        p.set(v.origin.x, v.origin.y, v.origin.z).applyQuaternion(q);
-        ac.push({ x: offX + d.position.origin.x + p.x, y: offY + d.position.origin.y + p.y, z: d.position.origin.z + p.z });
-      }
-      const gate = makeGatePortalPoly(ac, cp.flags);
-      portals.push({
-        other,
-        plane: gate?.plane ?? null,
-        requirePositive: (cp.flags & 2) !== 0,
-        verts: gate ? ac.map((v) => new THREE.Vector3(v.x, v.z, v.y)) : [],
-        otherPortalId: cp.otherPortalId,
-      });
-    }
-    out.set(cellId & 0xffff, portals);
-  }
-  return out;
+export function cellPortalGraph(cellIds: Iterable<number>, data: (cellId: number) => CellPortalData | null): Map<number, CellPortalView[]> | null {
+  return cellPortalGraphAt(cellIds, data, threeVertex);
 }
 
 const gateFrustum = new THREE.Frustum();
@@ -254,173 +207,45 @@ export function cameraGateView(camera: THREE.Camera, out: SurfaceView): SurfaceV
   return out;
 }
 
-/** Client F_EPSILON: a viewer this close to a portal's plane sees through it either way (PView::InitCell). */
-const PORTAL_PLANE_EPSILON = 0.0002;
-/** Clip-space w below which a vertex is at or behind the eye (the polygon is cut there before the divide). */
-const CLIP_W_EPSILON = 1e-5;
-let clipIn: THREE.Vector4[] = [];
-let clipOut: THREE.Vector4[] = [];
-const clipPool: THREE.Vector4[] = [];
-let clipUsed = 0;
-const clipVec = () => (clipPool[clipUsed] ??= new THREE.Vector4(), clipPool[clipUsed++]);
-
-/** One Sutherland–Hodgman step: keep the part of clipIn where a·(x, y, z, w) + b·w >= 0 (clip space), into clipOut. */
-function clipAgainst(ax: number, ay: number, aw: number, k: number): void {
-  clipOut.length = 0;
-  const n = clipIn.length;
-  for (let i = 0; i < n; i++) {
-    const a = clipIn[i];
-    const b = clipIn[(i + 1) % n];
-    const da = ax * a.x + ay * a.y + aw * a.w + k;
-    const db = ax * b.x + ay * b.y + aw * b.w + k;
-    if (da >= 0) clipOut.push(a);
-    if ((da >= 0) !== (db >= 0)) clipOut.push(clipVec().copy(a).lerp(b, da / (da - db)));
-  }
-  const t = clipIn; clipIn = clipOut; clipOut = t;
-}
-
 /**
- * The screen rectangle a portal polygon covers inside `parent`, written to
- * `out`; false when nothing is left (PView::GetClip @ 005a4320's empty
- * clip). Like GetClip the polygon is clipped to the view it is seen in (here
- * the parent rectangle's four sides, in clip space) and the rectangle bounds
- * what is left. It is cut at the eye (w > 0), never at the near plane: a
- * portal nearer than the near distance still opens on everything past it.
+ * The screen rectangle a portal polygon covers inside `parent`, written to `out`; false when nothing is left
+ * (@ac/world-geom portalClipRect, which documents it), through a three matrix.
  */
-export function portalClipRect(verts: readonly THREE.Vector3[], viewProj: THREE.Matrix4, parent: ClipRect, out: ClipRect): boolean {
-  clipUsed = 0;
-  clipIn.length = 0;
-  for (const v of verts) clipIn.push(clipVec().set(v.x, v.y, v.z, 1).applyMatrix4(viewProj));
-  clipAgainst(0, 0, 1, -CLIP_W_EPSILON); // w >= eps
-  clipAgainst(1, 0, -parent.x0, 0); // x >= x0·w
-  clipAgainst(-1, 0, parent.x1, 0); // x <= x1·w
-  clipAgainst(0, 1, -parent.y0, 0); // y >= y0·w
-  clipAgainst(0, -1, parent.y1, 0); // y <= y1·w
-  if (clipIn.length === 0) return false;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const c of clipIn) {
-    const x = c.x / c.w, y = c.y / c.w;
-    if (x < x0) x0 = x;
-    if (x > x1) x1 = x;
-    if (y < y0) y0 = y;
-    if (y > y1) y1 = y;
-  }
-  // The divide can land a hair past a side the polygon was cut on.
-  out.x0 = Math.max(x0, parent.x0);
-  out.y0 = Math.max(y0, parent.y0);
-  out.x1 = Math.min(x1, parent.x1);
-  out.y1 = Math.min(y1, parent.y1);
-  return out.x0 < out.x1 && out.y0 < out.y1;
+export function portalClipRect(verts: readonly Vec3Like[], viewProj: THREE.Matrix4, parent: ClipRect, out: ClipRect): boolean {
+  return portalClipRectAt(verts, viewProj.elements, parent, out);
 }
 
 const floodViewProj = new THREE.Matrix4();
 const floodEye = new THREE.Vector3();
-const floodRect: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
-const floodTodo: number[] = [];
+const floodView: FloodView = { e: floodViewProj.elements, eye: { x: 0, y: 0, z: 0 } };
 
 /**
- * PView::ConstructView (CEnvCell) @ 005a57b0 as screen rectangles: the
- * cells the viewer's cell reaches through portals that are on screen, each
- * with the rectangle it is seen in (`out`, cleared first; the viewer's cell
- * gets FULL_VIEW). A portal is looked through only from its open side
- * (PView::InitCell @ 005a4b70: the viewer's distance to the portal plane
- * against portal_side, in-plane passes) and only into a cell of `graph` (the
- * viewer's PVS: PView::add_views @ 005a5210 / CEnvCell::GetVisible @
- * 0052dc10). Its polygon is clipped to the rectangle of the cell it is seen
- * from (PView::ClipPortals @ 005a5520 → GetClip @ 005a4320); a cell seen
- * through several portals takes the union. An outside portal (0xFFFF) leads
- * to the landscape pass, not here. A portal with no resolved polygon stays
- * open with the whole rectangle of its cell: never less than retail draws.
+ * PView::ConstructView (CEnvCell) @ 005a57b0 as screen rectangles from a three camera: the camera's view-projection and
+ * position go to @ac/world-geom floodIndoorView, which documents the walk.
  */
 export function floodIndoorView(
   viewerCell: number, graph: PortalGraph, camera: THREE.Camera, out: Map<number, ClipRect>,
 ): Map<number, ClipRect> {
-  out.clear();
-  if (!graph.has(viewerCell)) return out;
-  floodViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  camera.getWorldPosition(floodEye);
-  // three world (X, Y, Z) = AC (x, z, y).
-  const ex = floodEye.x, ey = floodEye.z, ez = floodEye.y;
-  out.set(viewerCell, { ...FULL_VIEW });
-  floodTodo.length = 0;
-  floodTodo.push(viewerCell);
-  // Each push grows a rectangle; the bound only guards degenerate data.
-  for (let guard = 0; floodTodo.length > 0 && guard < 4096; guard++) {
-    const cell = floodTodo.pop()!;
-    const rect = out.get(cell)!;
-    for (const p of graph.get(cell) ?? []) {
-      if (p.other === 0xffff || !graph.has(p.other)) continue;
-      if (p.plane) {
-        const d = p.plane.nx * ex + p.plane.ny * ey + p.plane.nz * ez + p.plane.d;
-        if (p.requirePositive ? d < -PORTAL_PLANE_EPSILON : d > PORTAL_PLANE_EPSILON) continue;
-        const inPlane = Math.abs(d) <= PORTAL_PLANE_EPSILON;
-        if (inPlane) Object.assign(floodRect, rect);
-        else if (!portalClipRect(p.verts, floodViewProj, rect, floodRect)) continue;
-      } else {
-        Object.assign(floodRect, rect);
-      }
-      const had = out.get(p.other);
-      if (!had) {
-        out.set(p.other, { ...floodRect });
-        floodTodo.push(p.other);
-      } else if (floodRect.x0 < had.x0 || floodRect.y0 < had.y0 || floodRect.x1 > had.x1 || floodRect.y1 > had.y1) {
-        had.x0 = Math.min(had.x0, floodRect.x0);
-        had.y0 = Math.min(had.y0, floodRect.y0);
-        had.x1 = Math.max(had.x1, floodRect.x1);
-        had.y1 = Math.max(had.y1, floodRect.y1);
-        floodTodo.push(p.other);
-      }
-    }
+  if (graph.has(viewerCell)) {
+    floodViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    camera.getWorldPosition(floodEye);
+    // three world (X, Y, Z) = AC (x, z, y).
+    floodView.eye.x = floodEye.x; floodView.eye.y = floodEye.z; floodView.eye.z = floodEye.y;
   }
-  return out;
+  return floodIndoorViewAt(viewerCell, graph, floodView, out);
 }
 
 /** A portal polygon's vertices in three world coordinates, in winding order. */
 export type PortalPolygon = readonly THREE.Vector3[];
 
-/** The cell data outsidePortalPolygons reads (EnvCellRenderer.getCellCollisionData). */
-export interface OutsidePortalCellData {
-  cellStruct: {
-    vertexArray: { vertices: ReadonlyMap<number, { origin: { x: number; y: number; z: number } }> };
-    polygons: ReadonlyMap<number, { vertexIndices: readonly number[] }>;
-  };
-  position: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } };
-  outsidePortalPolygonIds: readonly number[];
-}
-
 /**
- * The outside portals of a set of cells in three world coordinates: each
- * portal polygon's cell-local vertices carried through the cell's Frame and
- * the landblock offset, AC (x, y, z) -> three (x, z, y), as
- * EnvCellRenderer.createCellMesh places the cell. Null when a cell's data is
- * not loaded (the caller then draws the backdrop every frame).
+ * The outside portals of a set of cells in three world coordinates (@ac/world-geom outsidePortalPolygons, which documents
+ * them), as three vectors. Null when a cell's data is not loaded (the caller then draws the backdrop every frame).
  */
 export function outsidePortalPolygons(
   cellIds: Iterable<number>, data: (cellId: number) => OutsidePortalCellData | null,
 ): PortalPolygon[] | null {
-  const out: PortalPolygon[] = [];
-  const q = new THREE.Quaternion();
-  for (const cellId of cellIds) {
-    const d = data(cellId >>> 0);
-    if (!d) return null;
-    const offX = ((cellId >>> 24) & 0xff) * 192;
-    const offY = ((cellId >>> 16) & 0xff) * 192;
-    const o = d.position.orientation;
-    q.set(o.x, o.y, o.z, o.w);
-    for (const polyId of d.outsidePortalPolygonIds) {
-      const poly = d.cellStruct.polygons.get(polyId);
-      if (!poly) continue;
-      const verts: THREE.Vector3[] = [];
-      for (const vi of poly.vertexIndices) {
-        const v = d.cellStruct.vertexArray.vertices.get(vi);
-        if (!v) continue;
-        const p = new THREE.Vector3(v.origin.x, v.origin.y, v.origin.z).applyQuaternion(q);
-        verts.push(new THREE.Vector3(offX + d.position.origin.x + p.x, d.position.origin.z + p.z, offY + d.position.origin.y + p.y));
-      }
-      if (verts.length >= 3) out.push(verts);
-    }
-  }
-  return out;
+  return outsidePortalPolygonsAt(cellIds, data, threeVertex);
 }
 
 /**

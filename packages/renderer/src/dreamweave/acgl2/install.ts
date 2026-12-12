@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
+import { casterExclusion } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
@@ -132,6 +133,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   const emptyScene = new THREE.Scene();
+  const skyScene = new THREE.Scene();
   const inputs = new FrameInputBuilder({ ...deps.sources, scene: host.scene, camera: host.camera });
   let factory: Acgl2Factory | null = null;
   let loading = false;
@@ -151,6 +153,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.frameMs = 0;
     copyStats(handle.stats, ZERO_STATS);
     if (host.worldDrawHook === hook) host.worldDrawHook = null;
+    releaseExclusion();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
     const dead = instance;
@@ -197,6 +200,35 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     return true;
   };
 
+  /** Whether acgl2 draws the frame now (the hook's own test, minus the per-frame focus work): what the caster exclusion must agree with. */
+  const drawsFrame = (): boolean =>
+    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && deps.outdoors() && inputs.mirrored;
+
+  // The sun shadow pass (gfx/shadows/pass.ts, run before the world draw) leaves the ported roots out of its maps while acgl2 draws them:
+  // acgl2 draws no shadows, so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
+  const excluded: THREE.Object3D[] = [];
+  const exclusionBegin = (): void => {
+    excluded.length = 0;
+    if (handle.knobs.keepShadowCasters || !drawsFrame()) return;
+    for (const o of deps.roots.ported()) {
+      if (!o.visible) continue;
+      excluded.push(o);
+      o.visible = false;
+    }
+  };
+  const exclusionEnd = (): void => {
+    const show = deps.setVisible ?? ((o: THREE.Object3D, v: boolean): void => { o.visible = v; });
+    for (let i = excluded.length - 1; i >= 0; i--) show(excluded[i], true);
+    excluded.length = 0;
+  };
+  const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; };
+  const releaseExclusion = (): void => {
+    if (casterExclusion.begin !== exclusionBegin) return;
+    exclusionEnd(); // nothing is left hidden if this runs between a begin and its end
+    casterExclusion.begin = null;
+    casterExclusion.end = null;
+  };
+
   const readFramebuffer = deps.readFramebuffer ?? ((): WebGLFramebuffer | null => {
     const gl = host.renderer!.getContext();
     return gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
@@ -222,6 +254,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       const res = drawAcgl2Frame({
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
+        skyScene: handle.knobs.legacyPrepass ? null : skyScene,
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
         ported: feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS,
         stopAfter: handle.knobs.stopAfter,
@@ -246,6 +279,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
+      releaseExclusion();
       return false;
     }
     wanted = true;
@@ -254,6 +288,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!build()) return false;
     handle.enabled = true;
     host.worldDrawHook = hook;
+    claimExclusion();
     return true;
   };
 

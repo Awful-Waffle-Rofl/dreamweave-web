@@ -29,7 +29,7 @@ describe('__ac.acgl2 handle', () => {
   it('has exactly enabled, frameMs, stats and the debug knobs, with the nine agreed counters plus the four block-capacity ones, all zero at start', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none' }); // every knob off = the normal frame
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false }); // every knob off = the normal frame
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -154,7 +154,8 @@ describe('acgl2 install / switch', () => {
     const r = rig();
     expect(await r.enable()).toBe(true);
     r.frame();
-    expect(r.renders).toContain('1 meshes'); // main pass: sky and ported hidden, nothing else visible
+    // the sky pre-pass renders the host's private scene (not `scene`, so it reads 'empty' here), then the main pass: sky and ported hidden, nothing else visible
+    expect(r.renders).toEqual(['empty', '0 meshes']);
     expect(r.inst.handle.stats.draws).toBe(41);
     r.renders.length = 0;
     expect(r.inst.setEnabled(false)).toBe(false);
@@ -166,6 +167,18 @@ describe('acgl2 install / switch', () => {
     expect(r.renders).toEqual(['plain']);
     expect(r.inst.setEnabled(true)).toBe(true);
     expect(r.host.worldDrawHook).not.toBeNull();
+  });
+
+  it('the legacyPrepass knob puts the old pre-pass back (the world scene rendered with everything else hidden), and clearing it returns to the private sky scene', async () => {
+    const r = rig();
+    await r.enable();
+    r.inst.handle.knobs.legacyPrepass = true;
+    r.frame();
+    expect(r.renders).toEqual(['1 meshes', '0 meshes']); // pre-pass: only the sky visible in `scene`; main pass: neither sky nor ported
+    r.renders.length = 0;
+    r.inst.handle.knobs.legacyPrepass = false;
+    r.frame();
+    expect(r.renders).toEqual(['empty', '0 meshes']);
   });
 
   it('a toggle before the module loads is applied when it arrives', async () => {

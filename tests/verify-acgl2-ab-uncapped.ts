@@ -1,0 +1,253 @@
+/**
+ * The vsync-free acgl2 A/B (tools/acgl2-ab-uncapped.ts, tools/lib/acgl2-ab-lib.ts): the arm table, the rep order, the statistics, and the
+ * page task run against a fake page (so what it sets, freezes and restores is asserted, not assumed). No browser.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, mean, pairedDelta, quantile, sampleSd, summarizeArms, validateArms,
+  type ChunkRecord,
+} from '../tools/lib/acgl2-ab-lib.ts';
+
+describe('arm table', () => {
+  it('names every default arm once, with the stage arms stopping where their name says', () => {
+    expect(new Set(DEFAULT_ARMS).size).toBe(DEFAULT_ARMS.length);
+    for (const n of DEFAULT_ARMS) expect(ARM_SPECS.map((a) => a.name)).toContain(n);
+    expect(armSpec('three')).toMatchObject({ on: false, stopAfter: 'none', noPorted: false });
+    expect(armSpec('acgl2')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false });
+    expect(armSpec('sky')).toMatchObject({ on: true, stopAfter: 'sky' });
+    expect(armSpec('opaque')).toMatchObject({ on: true, stopAfter: 'opaque' });
+    expect(armSpec('main')).toMatchObject({ on: true, stopAfter: 'main', noPorted: false });
+    // nop is `main` with nothing ported: that difference is the whole point of the arm.
+    expect(armSpec('nop')).toMatchObject({ on: true, stopAfter: 'main', noPorted: true });
+    // only the legacy arm switches the host-tax work back off
+    expect(ARM_SPECS.filter((a) => a.legacy).map((a) => a.name)).toEqual(['acgl2-legacy']);
+    expect(armSpec('acgl2-legacy')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false });
+  });
+  it('refuses an unknown arm', () => {
+    expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);
+  });
+});
+
+describe('armOrder', () => {
+  const arms = ['a', 'b', 'c', 'd', 'e', 'f'];
+  it('runs every arm exactly once per rep', () => {
+    for (let rep = 0; rep < 14; rep++) expect([...armOrder(rep, arms)].sort()).toEqual([...arms].sort());
+  });
+  it('is the Williams square (golden)', () => {
+    expect(armOrder(0, arms)).toEqual(['a', 'b', 'f', 'c', 'e', 'd']);
+    expect(armOrder(1, arms)).toEqual(['b', 'c', 'a', 'd', 'f', 'e']);
+    expect(armOrder(5, arms)).toEqual(['f', 'a', 'e', 'b', 'd', 'c']);
+    expect(armOrder(6, arms)).toEqual(armOrder(0, arms));
+  });
+  it('over n reps puts every arm in every position once and every arm after every other arm once (even n)', () => {
+    for (const n of [2, 4, 6]) {
+      const as = arms.slice(0, n);
+      const pos = new Map<string, number[]>(as.map((a) => [a, new Array<number>(n).fill(0)]));
+      const follows = new Map<string, number>();
+      for (let rep = 0; rep < n; rep++) {
+        const o = armOrder(rep, as);
+        o.forEach((a, p) => { pos.get(a)![p]++; });
+        for (let i = 1; i < n; i++) follows.set(`${o[i - 1]}>${o[i]}`, (follows.get(`${o[i - 1]}>${o[i]}`) ?? 0) + 1);
+      }
+      for (const c of pos.values()) expect(c).toEqual(new Array<number>(n).fill(1));
+      expect(follows.size).toBe(n * (n - 1));
+      expect([...follows.values()].every((v) => v === 1)).toBe(true);
+    }
+  });
+  it('balances positions for an odd count over 2n reps and handles one arm', () => {
+    const as = ['a', 'b', 'c'];
+    const pos = new Map<string, number[]>(as.map((a) => [a, [0, 0, 0]]));
+    for (let rep = 0; rep < 6; rep++) armOrder(rep, as).forEach((a, p) => { pos.get(a)![p]++; });
+    for (const c of pos.values()) expect(c).toEqual([2, 2, 2]);
+    expect(armOrder(3, ['solo'])).toEqual(['solo']);
+  });
+});
+
+describe('balancedReps', () => {
+  it('rounds the reps up to a whole Williams square: a multiple of the arm count (twice that for an odd count)', () => {
+    expect(balancedReps(20, 6)).toBe(24);
+    expect(balancedReps(24, 6)).toBe(24);
+    expect(balancedReps(1, 6)).toBe(6);
+    expect(balancedReps(5, 5)).toBe(10);
+    expect(balancedReps(10, 5)).toBe(10);
+    expect(balancedReps(11, 5)).toBe(20);
+    expect(balancedReps(7, 1)).toBe(7);
+    expect(balancedReps(0, 6)).toBe(6);
+  });
+  it('over the rounded count every arm sits in every position, and follows every other arm, equally often (the 20-rep default of the six arms did not)', () => {
+    const tally = (as: string[], reps: number) => {
+      const n = as.length;
+      const pos = new Map<string, number[]>(as.map((a) => [a, new Array<number>(n).fill(0)]));
+      const follows = new Map<string, number>();
+      for (let rep = 0; rep < reps; rep++) {
+        const o = armOrder(rep, as);
+        o.forEach((a, p) => { pos.get(a)![p]++; });
+        for (let i = 1; i < n; i++) follows.set(`${o[i - 1]}>${o[i]}`, (follows.get(`${o[i - 1]}>${o[i]}`) ?? 0) + 1);
+      }
+      return { pos: [...pos.values()].flat(), follows: [...follows.values()], pairs: follows.size };
+    };
+    for (const [n, asked] of [[6, 20], [6, 7], [4, 9], [5, 7], [3, 4]] as const) {
+      const as = ['a', 'b', 'c', 'd', 'e', 'f'].slice(0, n);
+      const t = tally(as, balancedReps(asked, n));
+      expect(new Set(t.pos).size).toBe(1);
+      expect(t.pairs).toBe(n * (n - 1));
+      expect(new Set(t.follows).size).toBe(1);
+    }
+    // the unrounded 20 reps is NOT balanced: the check above can fail
+    const bad = tally(['a', 'b', 'c', 'd', 'e', 'f'], 20);
+    expect(new Set(bad.pos).size).toBeGreaterThan(1);
+  });
+});
+
+describe('validateArms and the wall-clock budget', () => {
+  it('accepts the known arms and refuses an unknown, repeated or empty list before any timed run', () => {
+    expect(() => validateArms(DEFAULT_ARMS)).not.toThrow();
+    expect(() => validateArms(['three', 'acgl2-legacy'])).not.toThrow();
+    expect(() => validateArms(['three', 'acgl'])).toThrow(/unknown arm 'acgl'/);
+    expect(() => validateArms(['three', 'three'])).toThrow(/named twice/);
+    expect(() => validateArms([])).toThrow(/no arms/);
+  });
+  it('the default budget is 15 s per chunk, and the budget is spent exactly at its minute count', () => {
+    expect(defaultBudgetMin(24, 6)).toBe(36);
+    expect(budgetSpent(0, 36)).toBe(false);
+    expect(budgetSpent(36 * 60_000 - 1, 36)).toBe(false);
+    expect(budgetSpent(36 * 60_000, 36)).toBe(true);
+  });
+});
+
+describe('statistics', () => {
+  it('mean, quantile and sd on known values', () => {
+    expect(mean([1, 2, 3, 4])).toBe(2.5);
+    expect(quantile([1, 2, 3, 4, 5], 0.5)).toBe(3);
+    expect(quantile([1, 2, 3, 4], 0.5)).toBe(2.5);
+    expect(quantile([10, 20], 0.95)).toBeCloseTo(19.5, 10);
+    expect(sampleSd([2, 4, 4, 4, 5, 5, 7, 9])).toBeCloseTo(2.138089935, 8);
+    expect(Number.isNaN(mean([]))).toBe(true);
+  });
+  const chunks: ChunkRecord[] = [
+    { rep: 0, arm: 'three', cpu: [4, 4], total: [8, 8] },
+    { rep: 0, arm: 'acgl2', cpu: [5, 5], total: [9, 9] },
+    { rep: 1, arm: 'acgl2', cpu: [1, 1], total: [5, 5] },
+    { rep: 1, arm: 'three', cpu: [4, 4], total: [8, 8] },
+    { rep: 2, arm: 'three', cpu: [6, 6], total: [10, 10] }, // no acgl2 chunk in this rep: skipped by the pairing
+  ];
+  it('pairs per rep, skips a rep missing an arm, and counts the reps the candidate won', () => {
+    const p = pairedDelta(chunks, 'three', 'acgl2', 'total');
+    expect(p.reps).toBe(2);
+    expect(p.mean).toBe(-1); // +1 and -3: asymmetric on purpose, so a flipped sign cannot pass
+    expect(p.bFaster).toBe(1);
+    expect(p.sd).toBeCloseTo(Math.sqrt(8), 10);
+    expect(pairedDelta(chunks, 'three', 'acgl2', 'cpu').mean).toBe(-1);
+    expect(pairedDelta(chunks, 'acgl2', 'three', 'total').mean).toBe(1); // the other direction
+  });
+  it('pools frames per arm', () => {
+    const s = summarizeArms(chunks);
+    expect(s.find((r) => r.arm === 'three')).toMatchObject({ frames: 6, cpuMean: (4 + 4 + 4 + 4 + 6 + 6) / 6 });
+    expect(s.find((r) => r.arm === 'acgl2')).toMatchObject({ frames: 4, totalMean: 7, cpuMean: 3 });
+  });
+  it('formats the table with the paired lines', () => {
+    const t = formatTable(chunks);
+    expect(t).toContain('| three | 6 |');
+    expect(t).toContain('paired per rep (acgl2 - three) CPU+sync: mean -1.00 ms, sd 2.83, acgl2 faster in 1/2 reps');
+  });
+});
+
+/** A fake page that records what the chunk task sets and sees on it. */
+function fakePage(opts: { loopThrows?: boolean } = {}) {
+  let t = 1000;
+  const calls: string[] = [];
+  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean }> = [];
+  const seenTimes: number[] = [];
+  const seenRandoms: number[] = [];
+  const perf: { now: () => number } = { now: () => (t += 3) };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false };
+  const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
+  const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
+  const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
+    camera: cam,
+    renderer: {
+      getContext: () => ({ finish: () => { calls.push('finish'); }, readPixels: () => { calls.push('readPixels'); }, RGBA: 1, UNSIGNED_BYTE: 2 }),
+      info: { render: { calls: 5, triangles: 9 }, programs: [1, 2] },
+    },
+  };
+  const win = {
+    performance: perf,
+    requestAnimationFrame: () => 99,
+    __twin: {
+      loop: () => {
+        calls.push('loop');
+        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass });
+        seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
+        seenRandoms.push(Math.random());
+        if (opts.loopThrows) throw new Error('loop boom');
+      },
+    },
+    __ac: { sceneManager: sm, acgl2 },
+    acDebug: { setAcgl2: (on: boolean) => { acgl2.enabled = on; calls.push(`setAcgl2(${on})`); } },
+  };
+  const origRandom = Math.random;
+  const origNow = Date.now;
+  const run = (arm: string, warm: number, n: number): { out: Record<string, unknown> | null; error: unknown } => {
+    const js = chunkTaskJs(arm, warm, n);
+    try {
+      return { out: new Function('window', `return ${js}`)(win) as Record<string, unknown>, error: null };
+    } catch (error) { return { out: null, error }; }
+  };
+  return { win, run, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow };
+}
+
+describe('chunk page task (against a fake page)', () => {
+  it('is valid JS for every arm', () => {
+    for (const a of ARM_SPECS) expect(() => new Function('window', `return ${chunkTaskJs(a.name, 2, 3)}`)).not.toThrow();
+  });
+  it('runs warm + n frames, measures only n, sets the arm knobs for the loop and clears them after', () => {
+    const f = fakePage();
+    const { out } = f.run('nop', 4, 6);
+    expect(out).toMatchObject({ ok: true, arm: 'nop', on: true, enabledSeen: true });
+    expect((out!.cpu as number[]).length).toBe(6);
+    expect((out!.total as number[]).length).toBe(6);
+    expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
+    expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
+    expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(out!.stats).toEqual({ draws: 7 });
+    expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
+  });
+  it('the legacy arm sets both legacy knobs for the loop and clears them after', () => {
+    const f = fakePage();
+    f.run('acgl2-legacy', 1, 2);
+    expect(f.seenKnobs.every((k) => k.legacy && k.on)).toBe(true);
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+  });
+  it('the three arm turns acgl2 off', () => {
+    const f = fakePage();
+    f.acgl2.enabled = true;
+    const { out } = f.run('three', 1, 2);
+    expect(out).toMatchObject({ on: false, enabledSeen: false });
+    expect(f.calls).toContain('setAcgl2(false)');
+  });
+  it('freezes the clock and Math.random inside the loop, identically on every frame, and restores them', () => {
+    const f = fakePage();
+    f.run('acgl2', 1, 3);
+    expect(f.seenTimes.every((d) => d === 0)).toBe(true);
+    // the seeded stream restarts each frame: every frame's first draw is the same number
+    expect(new Set(f.seenRandoms).size).toBe(1);
+    expect(f.restored()).toBe(true);
+    // the page clock is the real (advancing) one again
+    expect(f.perf.now() - f.perf.now()).not.toBe(0);
+  });
+  it('restores everything when the loop throws', () => {
+    const f = fakePage({ loopThrows: true });
+    const r = f.run('main', 1, 1);
+    expect(String(r.error)).toContain('loop boom');
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.restored()).toBe(true);
+    expect(f.win.__ac.sceneManager.render).toBeUndefined();
+    expect(f.perf.now() - f.perf.now()).not.toBe(0);
+  });
+  it('reports a page without the game loop hook instead of throwing', () => {
+    const f = fakePage();
+    (f.win as unknown as { __twin: unknown }).__twin = undefined;
+    expect(f.run('three', 1, 1).out).toEqual({ ok: false, why: 'no game loop hook' });
+  });
+});
