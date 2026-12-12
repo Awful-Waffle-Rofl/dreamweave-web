@@ -429,6 +429,29 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     expect([...seen].sort((x, y) => x - y)).toEqual([25, 64, 2500]); // startup 25, deg_mul -1 -> 8 m squared, +1 -> 50 m squared: the cases really differ
   });
 
+  it('light caps: acgl2 holds the caps three reads (the controller\'s derived max static / dynamic lights) for every Adaptive Degrade x slider x controller state, never the slider\'s', () => {
+    const { r } = degradeRig();
+    const capsOf = (): [number, number] => { const a = r.a as unknown as { maxStatic: number; maxDynamic: number }; return [a.maxStatic, a.maxDynamic]; };
+    const stages: Array<[string, () => void]> = [
+      ['startup', () => {}],
+      ['5 fps', () => tick(r.degrade, 5, 40)],
+      ['60 fps', () => tick(r.degrade, 60, 440)],
+    ];
+    const seen = new Set<string>();
+    for (const [name, advance] of stages) {
+      r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
+      advance();
+      for (const adaptive of [true, false]) for (const slider of [-1, -0.5, 0, 0.5, 1]) {
+        r.degrade.setPrefs({ adaptiveDegrade: adaptive, adaptiveDegradeBias: slider, degradeDistance: 0 });
+        r.a.beginFrame(r.build());
+        const want = r.degrade.controller.derived;
+        expect(capsOf(), `${name}, adaptive ${adaptive}, slider ${slider}`).toEqual([want.maxStaticLights, Math.min(want.maxDynamicLights, 16)]);
+        seen.add(capsOf().join('/'));
+      }
+    }
+    expect([...seen].sort()).toEqual(['20/5', '40/7', '60/10']); // startup 40/7, deg_mul -1 -> 20/5, +1 -> 60/10: the cases really differ
+  });
+
   it('a frame without the host value derives it from degMul, one with it uses it as given, and they switch cleanly both ways (no stale cache)', () => {
     const { r, levelCount, world } = degradeRig();
     r.degrade.setPrefs({ adaptiveDegrade: false, adaptiveDegradeBias: 1, degradeDistance: 0 });

@@ -115,6 +115,12 @@ export interface FrameInput {
   /** `Render::particle_distance_2dsq`, the same rule for particle emitters (startup 16.0 unsquared, `$E237 @ 007060d0`). Omitted: derived from `degMul`. */
   particleDistance2dSq?: number;
   /**
+   * `Render::deg_mul`, the degrade CONTROLLER's value in [-1, 1] (A5.4). `SetDegradeLevelInternal @ 0054c3c0` derives `max_static_lights` and `max_dynamic_lights` from it
+   * (the same call that sets the two distance cut-offs above), so they never follow the bias slider that `degMul` becomes when Adaptive Degrade is off; the startup caps
+   * (40 and 7, `.data 0x81ec94/98`) equal the deg_mul 0 derivation, so the controller's initial 0 is exact. Omitted: derived from `degMul`.
+   */
+  controllerDegMul?: number;
+  /**
    * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
    * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
    * Detail of the EoL region), 0.5 the top-left half (Low). 1 when omitted.
@@ -727,9 +733,10 @@ export class Acgl2 {
   private prepareCells(f: FrameInput): void {
     const w = this.world!;
     this.cellsDrawnN = 0;
+    const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
+    if (capMul !== this.lastDegMul) { const dl = degradeLevelDerived(capMul); this.lastDegMul = capMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     if (!w.cellFrameActive) { w.ambientOverride = null; return; }
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
-    if (f.degMul !== this.lastDegMul) { const dl = degradeLevelDerived(f.degMul); this.lastDegMul = f.degMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     const pool = this.staticLights;
     // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
     const os = this.objStatic, od = this.objDynamic;
