@@ -19,11 +19,13 @@ describe('a second viewport allocates nothing per frame', () => {
     const hs = [OPAQUE_GFX, ALPHA_GFX, TWO_GFX].map((id) => vp.objects.create({ setupId: id }));
     for (const h of hs) expect(h).toBeGreaterThanOrEqual(0);
     const entry = new Float64Array(16);
+    const cam: [number, number, number] = [0.24, -2.7, 0.88];
+    const pos: [number, number, number] = [0, 0, 0];
     let n = 0;
     const once = (): void => {
       n++;
-      vp.setCamera([0.24, -2.7, 0.88], (n % 360));
-      for (let k = 0; k < hs.length; k++) vp.objects.setPose(hs[k], creatureEntryInto(entry, [k, (n % 7) * 0.1, 0], n % 360));
+      vp.setCamera(cam, (n % 360));
+      for (let k = 0; k < hs.length; k++) { pos[0] = k; pos[1] = (n % 7) * 0.1; vp.objects.setPose(hs[k], creatureEntryInto(entry, pos, n % 360)); }
       vp.render(TARGET, n * 0.016);
     };
     v.r.fake.setQuiet(true);
