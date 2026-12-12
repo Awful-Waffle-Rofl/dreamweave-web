@@ -6,8 +6,7 @@
 
 import type { Vec3Like } from './degrade.js';
 
-// The one Vec3Like (x, y, z) lives in degrade.ts; re-exported so importers of this file keep their name, and the index's two
-// `export *` lines then name the same declaration.
+/** Anything with x, y, z (a plain object or a three Vector3): the one Vec3Like, defined in degrade.ts. */
 export type { Vec3Like };
 
 /** Plane n*p + d, AC world coordinates (x east, y north, z up). */

@@ -44,6 +44,8 @@ describe('path → areas', () => {
     ['packages/renderer/src/era/EraWorldRules.ts', ['options']],
     ['packages/renderer/src/ui/PlayerOptions.ts', ['options']],
     ['packages/renderer/src/main.ts', ['broad']],
+    ['packages/world-geom/src/portalViews.ts', ['broad', 'movement']],
+    ['packages/world-geom/src/cellStaticSpill.ts', ['movement']],
     ['packages/renderer/src/ui/GameUI.ts', ['broad']],
     ['packages/network/src/ClientConnection.ts', ['broad']],
     ['packages/shared/src/enums.ts', ['broad']],
