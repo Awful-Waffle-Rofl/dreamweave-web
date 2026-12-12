@@ -15,8 +15,8 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  packVertexColor, type ExecOptions, type ModelLib, type ParticleHost, type SurfaceRecord,
+  Acgl2, BatchTable, Particles, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  packVertexColor, type ExecOptions, type ModelLib, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
@@ -607,14 +607,14 @@ function main(): unknown {
       objectFor: () => ({ objId: HWID, parts: [{ gfxId: HWID, chain: 0, local: new Float64Array(16), index: 0, scale: null }], key: 0, refs: 0 }),
       retainObject() { /* none */ }, releaseObject() { /* none */ },
     } as unknown as ModelLib;
-    const phost = Object.create(pa) as ParticleHost;
-    Object.defineProperty(phost, 'lib', { value: plib });
+    const phost = particleHostOf(pa, plib);
     const emitter = (over: Record<string, unknown>): ParticleEmitterInfo => ({
       emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
       offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
       startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: HWID, gfxObjId: 0, ...over,
     }) as unknown as ParticleEmitterInfo;
     const WORLD = 1000; // the particle's world position: far from the origin, so the camera-relative f64 subtraction is exercised (f32 spacing here is 6e-5)
+    let lastDraws = -1;
     const pdraw = (parts: Particles, pass: 0 | 1): Uint8Array => {
       pctx.bindFramebuffer(pctx.FRAMEBUFFER, null);
       pctx.viewport(0, 0, W, H);
@@ -624,24 +624,24 @@ function main(): unknown {
       pa.cache.resetFrame();
       pe.frame({}, [0, 0, 0], [WORLD, 0, 0]);
       parts.beginFrame({ cameraPos: [WORLD, 0, 0], degMul: 0 });
-      parts.draw(pass);
+      lastDraws = parts.draw(pass);
       pe.err(`particles draw pass ${pass}`);
       const buf = new Uint8Array(W * H * 4);
       pctx.readPixels(0, 0, W, H, pctx.RGBA, pctx.UNSIGNED_BYTE, buf);
       return buf;
     };
-    const centreP = toPix(0, -0.1), farP = toPix(0.3, -0.18);
+    const centreP = toPix(0, -0.1), farP = toPix(0.2, -0.28);
     const r3 = colours[0][1].slice(0, 3);
     const none = new Particles(phost, { getFileData: () => null });
     checkAt('particles: control - no emitter draws nothing', pdraw(none, 0), centreP[0], centreP[1], [0, 0, 0]);
     const one = new Particles(phost, { getFileData: () => null });
     one.start(emitter({}), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
     const b1 = pdraw(one, 0);
-    checkAt('particles: an opaque particle of scale 1 draws the surface colour at its place', b1, centreP[0], centreP[1], r3);
-    checkAt('particles: ... and not outside its own triangle (scale 1 spans +-0.2)', b1, farP[0], farP[1], [0, 0, 0]);
+    checkAt('particles: an opaque particle of scale 1 draws the surface colour at its place', b1, centreP[0], centreP[1], r3, `draws ${lastDraws}, instances ${one.instanceCount}`);
+    checkAt('particles: ... and not outside its own triangle (scale 1 stops at y = -0.2)', b1, farP[0], farP[1], [0, 0, 0]);
     const big = new Particles(phost, { getFileData: () => null });
-    big.start(emitter({ startScale: 2, finalScale: 2 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
-    checkAt('particles: the instance scale reaches the vertex stage (scale 2 covers the pixel scale 1 did not)', pdraw(big, 0), farP[0], farP[1], r3);
+    big.start(emitter({ startScale: 1.6, finalScale: 1.6 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    checkAt('particles: the instance scale reaches the vertex stage (scale 1.6 covers the pixel scale 1 did not)', pdraw(big, 0), farP[0], farP[1], r3);
     const moved = new Particles(phost, { getFileData: () => null });
     moved.start(emitter({}), { matrix: translate(WORLD + 0.6, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
     const bm = pdraw(moved, 0);

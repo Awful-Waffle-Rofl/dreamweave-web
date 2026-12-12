@@ -9,7 +9,7 @@
  * returns, which is the stream's cost and not the renderer's (the same exclusion verify-world-geom-particle-kinematics.ts makes).
  */
 import { describe, expect, it } from 'vitest';
-import { PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, Particles, type ModelLib, type ParticleHost } from '../packages/acgl2/src/index.js';
+import { PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, Particles, particleHostOf, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { addChain, addMesh, makeRec, matrix, rig } from './_harness/acgl2WorldRig.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
@@ -37,8 +37,7 @@ describe('acgl2 particles - the per-frame path allocates nothing', () => {
     ] as never);
     const rec = makeRec(HW, [chain]);
     const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: () => rec, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
-    const host = Object.create(r.a) as ParticleHost;
-    Object.defineProperty(host, 'lib', { value: lib });
+    const host = particleHostOf(r.a, lib);
     const p = new Particles(host, { getFileData: () => null });
     const m = matrix(0, 0, 0);
     const rng = (): number => 0.37;

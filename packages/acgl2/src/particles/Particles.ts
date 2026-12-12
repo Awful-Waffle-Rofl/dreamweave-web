@@ -90,6 +90,16 @@ export interface ParticleHost {
   standardPipelines(): readonly ExecPipeline[] | null;
 }
 
+/** A `ParticleHost` over `a` (an `Acgl2`, or anything shaped like one) whose model library is `lib`: for a host that builds `Particles` itself (tests, tools); `Acgl2` passes itself. Reads `a` live (getters), so a context restore is seen. */
+export function particleHostOf(a: ParticleHost, lib: ModelLib | null): ParticleHost {
+  return {
+    get gl() { return a.gl; }, get cache() { return a.cache; }, get executor() { return a.executor; }, get arena() { return a.arena; },
+    get textures() { return a.textures; }, get surfaces() { return a.surfaces; }, get parts() { return a.parts; }, get ubos() { return a.ubos; },
+    get programs() { return a.programs; }, get lib() { return lib; }, get world() { return a.world; },
+    standardPipelines: () => a.standardPipelines(),
+  };
+}
+
 /** The slice of the host's `FrameInput` the layout reads. */
 export interface ParticleFrameInput {
   cameraPos: ArrayLike<number>;
@@ -660,10 +670,11 @@ export class Particles {
     const h = this.host;
     const gl = h.gl, cache = h.cache;
     const pl = this.pipelines();
-    if (!pl || !h.arena || !h.textures || !h.surfaces || !h.parts || !h.ubos || !this.link()) return 0;
-    h.arena.upload(cache);
+    if (!pl || !h.arena || !h.textures || !h.surfaces || !h.parts || !h.ubos) return 0;
+    h.arena.upload(cache); // creates / grows the arena buffers: before the VAO links them
     h.textures.flush();
     h.surfaces.flush();
+    if (!this.link()) return 0;
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     h.ubos.bind();
     cache.bindVertexArray(this.vao);

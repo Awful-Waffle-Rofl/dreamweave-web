@@ -11,7 +11,7 @@
  * The sim itself is pinned by verify-acgl2-particles-golden.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, type ParticleHost } from '../packages/acgl2/src/index.js';
+import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { addChain, addMesh, blockId, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
@@ -46,8 +46,7 @@ function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number): Setu
     retainObject: () => { /* counted by released() */ },
     releaseObject: () => { released++; },
   } as unknown as ModelLib;
-  const host = Object.create(r.a) as ParticleHost;
-  Object.defineProperty(host, 'lib', { value: lib });
+  const host = particleHostOf(r.a, lib);
   const p = new Particles(host, { getFileData: () => null }, capacity);
   return { r, p, host, released: () => released, mesh, chain };
 }
@@ -248,7 +247,7 @@ describe('acgl2 particles - the manager', () => {
     // a Still emitter's particle keeps the position it was born at: the emitter moved, the particle stayed
     expect(s.p.instanceData[0]).toBe(3);
     expect(s.p.start(info(), 987654, 0, { x: 0, y: 0, z: 0 })).toBe(0); // not a live object: refused
-    const i = s.r.w.addPart(s.r.w.addBlock(blockId(1, 1)), s.chain, matrix(7, 2, 9), 192, 0, 192);
+    const i = s.r.w.addPart(s.r.w.addBlock(blockId(1, 1)), s.chain, matrix(199, 2, 201), 192, 0, 192); // a part's matrix is a WORLD matrix; the block origin only feeds the packed row
     expect(i).toBeGreaterThanOrEqual(0);
     const hs = s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { staticPart: i }, -1, { x: 0, y: 0, z: 0 });
     expect(hs).toBeGreaterThan(0);
