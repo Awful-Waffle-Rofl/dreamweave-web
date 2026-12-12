@@ -1084,7 +1084,9 @@ export class World {
     // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd;
-    if (this.billCount > 0) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
+    // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
+    // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
+    if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     if (this.landscapeDraws) this.cullLandscape(stampNow);
     if (cells) this.cullCells(stampNow);
     fill.cam[0] = camX; fill.cam[1] = camZ;
