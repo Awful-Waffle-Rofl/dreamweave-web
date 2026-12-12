@@ -33,24 +33,18 @@ import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { runLive } from '../lib/perf-preflight.ts';
 import { gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import {
-  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, IDENTITY_JS, identityProblem, PHASE0_GUIDE, wrongBuildHint, runGate, shardTargetProblem, waitForHttp, withDeadline,
+  ATTACH_CONNECT_TIMEOUT_MS, bootPage, collectAttachDiagnostics, datLinkProblem, redactSecrets, DEFAULT_TIMEOUTS, EXIT, IDENTITY_JS, identityProblem, PHASE0_GUIDE, wrongBuildHint, runGate, shardTargetProblem, waitForHttp, withDeadline,
   type AgentPort, type BuildIdentity, type GatePorts,
 } from './phase0-gate-lib.ts';
 import { acDebugSender, DEFAULT_COMMAND, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
-/** What the daemon's tab search sees over CDP (contexts, pages, the agent API, the self name) and what the gate's own page says, for a failed attach. */
-async function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promise<string> {
-  const probe = '(() => { const a = window.__acAgent; const me = a && a.self && a.self(); return JSON.stringify({ url: location.href, api: !!a, self: me ? me.name : null }); })()';
-  const lines: string[] = [`[gate] attach diagnostics: the gate's own page: ${await own.evaluate(probe).catch((e: Error) => `evaluate failed: ${e.message}`)}`];
-  lines.push(`[gate] page notes (${notes.length}):`, ...notes.map((n) => `[gate]   ${n}`));
-  const { chromium } = await import('playwright');
-  const browser = await chromium.connectOverCDP(cdp);
-  try {
-    const ctxs = browser.contexts();
-    lines.push(`[gate] attach diagnostics: connectOverCDP(${cdp}) sees ${ctxs.length} context(s)`);
-    for (const [ci, c] of ctxs.entries()) for (const p of c.pages()) lines.push(`[gate]   context ${ci} page ${p.url().replace(/(password=)[^&]*/, '$1***')}: ${await p.evaluate(probe).catch((e: Error) => `evaluate failed: ${e.message}`)}`);
-  } finally { await browser.close().catch(() => undefined); }
-  return lines.join('\n');
+/** The gate's view of a failed daemon attach: see collectAttachDiagnostics. The CDP connection gets a 5 s connect timeout. */
+function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promise<string> {
+  return collectAttachDiagnostics(own, notes, async () => {
+    const { chromium } = await import('playwright');
+    const browser = await chromium.connectOverCDP(cdp, { timeout: ATTACH_CONNECT_TIMEOUT_MS });
+    return { pages: browser.contexts().flatMap((c) => c.pages()), close: () => browser.close() };
+  });
 }
 
 /** Overall run ceiling, seconds: a warm run (Vite up, files imported) takes a few minutes; 20 min leaves room for a slow login and a cold Vite. A FIRST run on a fresh profile imports about 1.8 GB and needs more (--run-timeout-s 3600). */
@@ -143,7 +137,7 @@ async function main(): Promise<number> {
       const page = s.page;
       // Page errors and agent lines, kept for a failed daemon attach (see daemonAttachDiagnostics).
       const pageNotes: string[] = [];
-      const note = (t: string): void => { pageNotes.push(t.slice(0, 400)); if (pageNotes.length > 60) pageNotes.shift(); };
+      const note = (t: string): void => { pageNotes.push(redactSecrets(t.slice(0, 400))); if (pageNotes.length > 60) pageNotes.shift(); };
       page.on('console', (m) => { const t = m.text(); if (m.type() === 'error' || /\[AC:Agent\]|agent/i.test(t)) note(`console.${m.type()}: ${t}`); });
       page.on('pageerror', (e) => note(`pageerror: ${e.message}`));
       const readIdentity = (): Promise<BuildIdentity> => readIdentityOf(page);
@@ -179,7 +173,7 @@ async function main(): Promise<number> {
       // 4. The ac-agent daemon attaches to this tab (an attached daemon never logs in).
       const { info } = await startDaemon({ profile: args.profile, attach: cdp, attachCharacter: character, timeoutMs: 120_000 }).catch(async (e: unknown) => {
         // The daemon's log stays on the machine that ran the job; say here what its tab search would have seen.
-        console.error(await daemonAttachDiagnostics(cdp, page, pageNotes).catch((d: unknown) => `(attach diagnostics failed: ${d instanceof Error ? d.message : String(d)})`));
+        console.error(await daemonAttachDiagnostics(cdp, page, pageNotes).catch((d: unknown) => redactSecrets(`(attach diagnostics failed: ${d instanceof Error ? d.message : String(d)})`)));
         throw e;
       });
       if (expiredAt('running the gate')) return EXIT.SETUP;

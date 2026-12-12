@@ -16,7 +16,7 @@ import {
 import { persistentLaunchArgs } from '../tools/lib/game-session.ts';
 import { parseArgs } from '../tools/playtest/phase0-gate.ts';
 import {
-  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline, wrongBuildHint, hintForReason,
+  ATTACH_PROBE_JS, bootPage, collectAttachDiagnostics, datLinkProblem, isGameTabUrl, redactSecrets, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline, wrongBuildHint, hintForReason,
   type AgentPort, type BootPorts, type BuildIdentity, type GatePorts,
 } from '../tools/playtest/phase0-gate-lib.ts';
 
@@ -690,5 +690,62 @@ describe('openSession extraArgs (launch flags)', () => {
     expect(persistentLaunchArgs({ gpu: false, extraArgs: ['--remote-debugging-port=9360'] }).at(-1)).toBe('--remote-debugging-port=9360');
     expect(persistentLaunchArgs({ gpu: false })).toEqual(persistentLaunchArgs({ gpu: false, extraArgs: [] }));
     expect(persistentLaunchArgs({ gpu: false }).some((a) => a.startsWith('--remote-debugging-port'))).toBe(false);
+  });
+});
+
+
+describe('attach diagnostics never print the login, and never hang the failure report', () => {
+  const LOGIN = 'http://localhost:3231/?ace&bridge=ws://127.0.0.1:9101&account=simb01&password=hunter2&agent=1&debug=1';
+  const fake = (url: string, answer: () => Promise<unknown>) => ({ url: () => url, evaluate: (_js: string) => answer() });
+  const never = () => new Promise<unknown>(() => {});
+
+  it('redactSecrets masks every password value, plain or percent-encoded, any case, and leaves the rest', () => {
+    expect(redactSecrets(LOGIN)).toBe('http://localhost:3231/?ace&bridge=ws://127.0.0.1:9101&account=simb01&password=***&agent=1&debug=1');
+    expect(redactSecrets('a password=one&x=1 b PASSWORD=two c password%3Dthree%26y d')).toBe('a password=***&x=1 b PASSWORD=*** c password%3D*** d');
+    expect(redactSecrets('goto "http://h/?password=p@ss" failed')).toBe('goto "http://h/?password=***" failed');
+    expect(redactSecrets('no secret here, account=simb01')).toBe('no secret here, account=simb01');
+  });
+
+  it('the probe reports origin + path only: it carries no location.href or search', () => {
+    expect(ATTACH_PROBE_JS).toContain('location.origin + location.pathname');
+    expect(ATTACH_PROBE_JS).not.toMatch(/location\.href|location\.search/);
+  });
+
+  it('isGameTabUrl: a query with ace or agent, nothing else', () => {
+    expect(isGameTabUrl(LOGIN)).toBe(true);
+    expect(isGameTabUrl('http://x/?agent')).toBe(true);
+    expect(isGameTabUrl('http://x/?a=1&agent=1')).toBe(true);
+    for (const u of ['https://ntp.msn.com/edge/ntp?locale=en-US&startpage=1', 'http://x/', 'http://x/?surface=1', 'http://x/page#?ace', 'http://x/?notagent=1']) expect(isGameTabUrl(u), u).toBe(false);
+  });
+
+  it('lists only game tabs, prints no query, and masks a password that an error message or a note carries', async () => {
+    const closed: number[] = [];
+    const own = fake(LOGIN, async () => JSON.stringify({ at: 'http://localhost:3231/', api: true, self: '+Simb One' }));
+    const out = await collectAttachDiagnostics(own, [`pageerror: boom at ${LOGIN}`], async () => ({
+      pages: [fake('https://ntp.msn.com/edge/ntp?locale=en-US', async () => '{"at":"leak"}'), fake(LOGIN, async () => { throw new Error(`navigation to ${LOGIN} failed`); })],
+      close: async () => { closed.push(1); },
+    }), 2000);
+    expect(out).toContain('2 page(s), 1 game tab(s)');
+    expect(out).toContain('tab http://localhost:3231/: evaluate failed');
+    expect(out).not.toMatch(/hunter2|leak|ntp\.msn/);
+    expect(out).toContain('password=***');
+    expect(closed).toEqual([1]);
+  });
+
+  it('a page whose evaluate never resolves cannot hold the report back: it returns at the limit with what answered', async () => {
+    const own = fake(LOGIN, async () => '{"at":"http://localhost:3231/","api":false,"self":null}');
+    const t0 = Date.now();
+    const out = await collectAttachDiagnostics(own, ['console.log: x'], async () => ({ pages: [fake(LOGIN, never)], close: async () => {} }), 150);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(out).toContain('the gate\'s own page: {"at":"http://localhost:3231/","api":false,"self":null}');
+    expect(out).toContain('gave up after');
+    expect(out).not.toContain('hunter2');
+  });
+
+  it('a hung own page, a hung connect and a failing connect are all reported, never thrown', async () => {
+    expect(await collectAttachDiagnostics(fake(LOGIN, never), [], async () => ({ pages: [], close: async () => {} }), 100)).toContain('gave up after');
+    expect(await collectAttachDiagnostics(fake(LOGIN, async () => '{}'), [], () => never() as never, 100)).toContain('gave up after');
+    const failed = await collectAttachDiagnostics(fake(LOGIN, async () => '{}'), [], async () => { throw new Error(`connect to ws://h/?password=hunter2 refused`); }, 1000);
+    expect(failed).toContain('attach diagnostics failed: connect to ws://h/?password=*** refused');
   });
 });

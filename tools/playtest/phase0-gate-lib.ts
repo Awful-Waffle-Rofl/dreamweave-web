@@ -366,3 +366,67 @@ export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to:
   }
   return { exit: EXIT.PASS, message: `PASS: ${guide.guideId} talk step "${guide.talkStep}" and hand-in step "${guide.handInStep}" both done`, steps, dumpDir: null };
 }
+
+/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. */
+export function redactSecrets(text: string): string {
+  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***');
+}
+
+/** The slice of a Playwright page the attach diagnostics use. */
+export interface DiagPage { url(): string; evaluate(js: string): Promise<unknown> }
+
+/** Runs in a page: reports only the origin and path (never the query, which carries the login), whether the agent API is on, and who `self()` names. */
+export const ATTACH_PROBE_JS = '(() => { const a = window.__acAgent; const me = a && a.self && a.self(); return JSON.stringify({ at: location.origin + location.pathname, api: !!a, self: me ? me.name : null }); })()';
+
+/** The daemon's own tab test (a game tab carries ?ace or ?agent); diagnostics list only these from an attached browser, so a user's other tabs stay out. */
+export const isGameTabUrl = (url: string): boolean => {
+  const q = url.split('#')[0]!;
+  const i = q.indexOf('?');
+  return i >= 0 && /(^|&)(ace|agent)(=|&|$)/.test(q.slice(i + 1));
+};
+
+export const ATTACH_DIAGNOSTICS_LIMIT_MS = 20_000;
+export const ATTACH_CONNECT_TIMEOUT_MS = 5_000;
+
+/**
+ * What the daemon's tab search would have seen after a failed attach: the gate's own page, the recent page notes, and every game tab the CDP
+ * connection lists, each with {@link ATTACH_PROBE_JS}. The whole thing is bounded by `limitMs` (a page that never answers cannot hold the failure
+ * report back: what was gathered so far is returned, with a timeout line) and every line passes through {@link redactSecrets}.
+ * `listPages` opens the CDP connection (the caller gives it a connect timeout) and returns its pages with a `close`.
+ */
+export async function collectAttachDiagnostics(
+  own: DiagPage, notes: string[], listPages: () => Promise<{ pages: DiagPage[]; close: () => Promise<unknown> }>, limitMs = ATTACH_DIAGNOSTICS_LIMIT_MS,
+): Promise<string> {
+  const lines: string[] = [];
+  const probe = (p: DiagPage): Promise<string> => p.evaluate(ATTACH_PROBE_JS).then((v) => String(v), (e: unknown) => `evaluate failed: ${e instanceof Error ? e.message : String(e)}`);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closer: (() => Promise<unknown>) | undefined;
+  let finished = false;
+  const work = (async () => {
+    lines.push(`[gate] attach diagnostics: the gate's own page: ${await probe(own)}`);
+    lines.push(`[gate] page notes (${notes.length}):`, ...notes.map((n) => `[gate]   ${n}`));
+    const conn = await listPages();
+    closer = conn.close;
+    if (finished) { await conn.close().catch(() => undefined); return; }
+    const tabs = conn.pages.filter((p) => isGameTabUrl(p.url()));
+    lines.push(`[gate] attach diagnostics: the CDP connection lists ${conn.pages.length} page(s), ${tabs.length} game tab(s)`);
+    for (const p of tabs) {
+      let at = '?';
+      try { const u = new URL(p.url()); at = u.origin + u.pathname; } catch { /* keep ? */ }
+      lines.push(`[gate]   tab ${at}: ${await probe(p)}`);
+    }
+  })();
+  const limit = new Promise<'limit'>((r) => { timer = setTimeout(() => r('limit'), limitMs); });
+  try {
+    const outcome = await Promise.race([work.then(() => 'done' as const), limit]);
+    if (outcome === 'limit') lines.push(`[gate] attach diagnostics: gave up after ${Math.round(limitMs / 1000)} s (what is above is all that answered)`);
+  } catch (e) {
+    lines.push(`[gate] attach diagnostics failed: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    finished = true;
+    if (timer) clearTimeout(timer);
+    work.catch(() => undefined);
+    if (closer) void closer().catch(() => undefined);
+  }
+  return redactSecrets(lines.join('\n'));
+}
