@@ -962,11 +962,20 @@ function clipGroup(rect: ClipRect | undefined, size: THREE.Vector2 | null, group
  * (floodIndoorView); otherwise the context as given.
  */
 function floodedContext(ctx: IndoorViewContext, camera: THREE.Camera): IndoorViewContext {
-  if (!ctx.portalGraph || ctx.viewerCell === undefined || !ctx.portalGraph.has(ctx.viewerCell)) return ctx;
-  floodIndoorView(ctx.viewerCell, ctx.portalGraph, camera, floodClips);
+  if (!floodIndoorClips(ctx, camera, floodClips)) return ctx;
   floodCells.clear();
   for (const c of floodClips.keys()) floodCells.add(c);
   return { ...ctx, cells: floodCells, cellClip: floodClips };
+}
+
+/**
+ * The portal flood of a view context from the camera, into `out` (keyed by cell index, low 16 bits): the very call renderIndoorView's frame context makes.
+ * Returns `out`, or null when the context has no portal data (or the viewer's cell is not in the graph), leaving `out` untouched. The acgl2 host's cell feed
+ * calls it with its own map to read the CURRENT frame's clip rectangles before the world draw. The camera's matrices must be final.
+ */
+export function floodIndoorClips(ctx: Pick<IndoorViewContext, 'portalGraph' | 'viewerCell'> | null, camera: THREE.Camera, out: Map<number, ClipRect>): Map<number, ClipRect> | null {
+  if (!ctx || !ctx.portalGraph || ctx.viewerCell === undefined || !ctx.portalGraph.has(ctx.viewerCell)) return null;
+  return floodIndoorView(ctx.viewerCell, ctx.portalGraph, camera, out);
 }
 
 /** Per-frame scratch (renderIndoorView is not re-entrant). */
