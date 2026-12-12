@@ -27,7 +27,7 @@ function result(headings: Acgl2HeadingResult[]): Acgl2CensusResult {
   return {
     schema: ACGL2_CENSUS_SCHEMA, tool: 'draw-census-acgl2', label: 'l', generatedAt: '', commit: 'c', dats: { portal: id, cell: id },
     spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, degMul: 1, headingCount: headings.length, notModeled: [],
-    rows: [{ id: 'classic@ldd5', preset: 'classic', ldd: 5, blocks: { requested: 121, loaded: 121, dropped: 0, objects: 9 }, threeMeanPasses: 1, headings, totals: acgl2RowTotals(headings) }],
+    rows: [{ id: 'classic@ldd5', preset: 'classic', ldd: 5, blocks: { requested: 121, loaded: 121, dropped: 0, refused: 0, evicted: 0, capacity: 2688, objects: 9 }, threeMeanPasses: 1, headings, totals: acgl2RowTotals(headings) }],
   };
 }
 
@@ -71,8 +71,8 @@ describe('draw-census --acgl2 lib', () => {
   it('a row that dropped blocks is a truncated world: it fails the check even against an identical baseline, and the table says so', () => {
     const base = result([heading(0)]);
     const cur = result([heading(0)]);
-    cur.rows[0].blocks = { requested: 961, loaded: 512, dropped: 449, objects: 9 };
-    expect(acgl2DroppedRows(cur.rows)).toEqual(['classic@ldd5: dropped 449 of 961 terrain blocks (MAX_BLOCKS)']);
+    cur.rows[0].blocks = { requested: 961, loaded: 512, dropped: 449, refused: 449, evicted: 0, capacity: 512, objects: 9 };
+    expect(acgl2DroppedRows(cur.rows)).toEqual(['classic@ldd5: dropped 449 of 961 terrain blocks (refused 449, evicted 0, capacity 512)']);
     expect(acgl2DroppedRows(base.rows)).toEqual([]);
     const cmp = compareAcgl2Census(base, cur);
     expect(cmp.mismatch.some((m) => m.startsWith('TRUNCATED classic@ldd5'))).toBe(true);

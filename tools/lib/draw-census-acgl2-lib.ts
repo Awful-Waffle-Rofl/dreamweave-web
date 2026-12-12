@@ -47,11 +47,11 @@ export interface Acgl2RowResult {
   preset: string;
   ldd: number;
   /**
-   * Landblocks of the row: `requested` terrain blocks (nearest-first), `loaded` into acgl2, `dropped` (requested and refused: the world
-   * holds MAX_BLOCKS terrain slots), and `objects` = how many of them carry objects. A row with `dropped > 0` is a truncated world and is
+   * Landblocks of the row: `requested` terrain blocks (nearest-first), `loaded` = FrameStats.blocksLoaded, `dropped` = requested - loaded,
+   * `refused` / `evicted` = FrameStats.blocksRefused / blocksEvicted, `capacity` = FrameStats.blocksCapacity, `objects` = how many carry objects. A row with `dropped > 0` is a truncated world and is
    * not measurable: `--check` and `--update-baseline` refuse it (acgl2DroppedRows).
    */
-  blocks: { requested: number; loaded: number; dropped: number; objects: number };
+  blocks: { requested: number; loaded: number; dropped: number; refused: number; evicted: number; capacity: number; objects: number };
   /** Passes per heading of the three.js row this one was measured beside: the three.js draws sum every pass, acgl2's are one scene pass. */
   threeMeanPasses: number;
   headings: Acgl2HeadingResult[];
@@ -84,14 +84,14 @@ export const ACGL2_NOT_MODELED: readonly string[] = [
   'no highRes dat is attached to acgl2 (texture sizes, bucket and bind counts may differ from the live client)',
   'fixed lighting and no fog (counts are unaffected, colour is not), one 1568x775 target, one frame per heading after one warm-up',
   'sky, creatures, particles and the player figure: the host draws those between the two acgl2 passes',
-  'the block cap: acgl2 holds MAX_BLOCKS terrain blocks; a row that requests more drops the farthest (nearest-first load) and is refused by --check and --update-baseline',
+  'the block capacity: acgl2 holds MAX_BLOCKS terrain blocks (FrameStats.blocksCapacity); a row that loses any block (blocksRefused or blocksEvicted) is a partial world and is refused by --check and --update-baseline',
   'the host bridge (M1-6): the world is fed whole blocks around the spot, not through a streaming ring',
   'GPU cost, and the cull and submit timings (cullMs, submitMs are wall times: never compared)',
 ];
 
 /** Rows that dropped blocks (a truncated world): `<row id>: dropped N of M terrain blocks`. */
 export function acgl2DroppedRows(rows: readonly Pick<Acgl2RowResult, 'id' | 'blocks'>[]): string[] {
-  return rows.filter((r) => r.blocks.dropped > 0).map((r) => `${r.id}: dropped ${r.blocks.dropped} of ${r.blocks.requested} terrain blocks (MAX_BLOCKS)`);
+  return rows.filter((r) => r.blocks.dropped > 0).map((r) => `${r.id}: dropped ${r.blocks.dropped} of ${r.blocks.requested} terrain blocks (refused ${r.blocks.refused}, evicted ${r.blocks.evicted}, capacity ${r.blocks.capacity})`);
 }
 
 const mean1 = (xs: number[]): number => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : 0);
@@ -174,7 +174,7 @@ export function acgl2Table(row: Acgl2RowResult, threeDraws: readonly number[], t
   const col = (xs: readonly (number | string)[]): string => xs.map((x) => String(x).padStart(8)).join('');
   const kinds = [...new Set(hs.flatMap((h) => Object.keys(h.kinds)))].sort();
   const lines = [
-    `${row.id}  blocks ${b.loaded}/${b.requested} loaded${b.dropped ? ` - DROPPED ${b.dropped} (MAX_BLOCKS: truncated world, not measurable)` : ''}, ${b.objects} with objects  acgl2 draws mean ${row.totals.meanDraws} min ${row.totals.minDraws} max ${row.totals.maxDraws}  (three mean ${threeMean} over ${row.threeMeanPasses} passes)`,
+    `${row.id}  blocks ${b.loaded}/${b.requested} loaded${b.dropped ? ` - DROPPED ${b.dropped} (truncated world, not measurable)` : ''}, ${b.objects} with objects  acgl2 draws mean ${row.totals.meanDraws} min ${row.totals.minDraws} max ${row.totals.maxDraws}  (three mean ${threeMean} over ${row.threeMeanPasses} passes)`,
     'heading'.padEnd(24) + col(hs.map((h) => `h${h.heading}`)),
     'three draws'.padEnd(24) + col(threeDraws),
     'acgl2 draws'.padEnd(24) + col(hs.map((h) => h.draws)),

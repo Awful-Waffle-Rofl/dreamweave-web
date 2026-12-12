@@ -315,7 +315,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     }
     const gaps = effectGaps(spec.id, gfx.effects, gfx.info());
     const totals = rowTotals(out);
-    const acgl2 = runAcgl2Row ? runAcgl2Row(world, spec, poses, DEG_MUL, totals.meanPasses) : null;
+    const acgl2 = runAcgl2Row ? runAcgl2Row(world, spec, poses, DEG_MUL, config.degradeDistance, totals.meanPasses) : null;
     return {
       row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, config, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) },
       feetY, gaps, acgl2,

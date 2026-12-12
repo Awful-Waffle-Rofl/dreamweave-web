@@ -43,17 +43,17 @@ export function rowBlocks(world: CensusWorld): { terrain: number[]; objects: Set
 
 const VIEW_W = 1568, VIEW_H = 775;
 
-function frameInput(p: CapturedPose, degMul: number, frameNo: number): FrameInput {
+function frameInput(p: CapturedPose, degMul: number, degradeDistance: number, frameNo: number): FrameInput {
   return {
     view: p.view, proj: p.proj, cameraPos: p.pos,
     // Lighting and fog change colour, not counts; fixed values keep the run deterministic.
     env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
-    degMul, outputSrgb: true, frameNo,
+    degMul, degradeDistance, outputSrgb: true, frameNo,
   };
 }
 
 /** Measure one row under acgl2: load its blocks, one warm-up frame (first uploads), then one measured frame per pose. */
-export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: string; ldd: number }, poses: readonly CapturedPose[], degMul: number, threeMeanPasses: number): Acgl2RowResult {
+export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: string; ldd: number }, poses: readonly CapturedPose[], degMul: number, degradeDistance: number, threeMeanPasses: number): Acgl2RowResult {
   const fake = createFakeGl({ limits: { maxTextureSize: 16384, maxArrayTextureLayers: 2048, maxUniformBlockSize: 65536, maxUniformBufferBindings: 72, maxVertexTextureImageUnits: 32, maxTextureImageUnits: 32 } });
   const a = new Acgl2({ gl: fake.gl });
   const fail = a.finishPrograms();
@@ -65,13 +65,13 @@ export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: stri
     const bx0 = world.options.blockX, by0 = world.options.blockY;
     const dist = (id: number): number => Math.hypot((id >>> 24) - bx0, ((id >>> 16) & 0xff) - by0);
     const want = [...new Set([...terrain, ...objects])].sort((p, q) => dist(p) - dist(q) || p - q);
-    let loaded = 0;
-    for (const id of want) if (a.loadBlock(id, objects.has(id))) loaded++;
+    a.setFocus(((bx0 << 24) | (by0 << 16) | 0xffff) >>> 0);
+    for (const id of want) a.loadBlock(id, objects.has(id));
     const w = a.world!;
     const target = { framebuffer: null, width: VIEW_W, height: VIEW_H };
     const run = (p: CapturedPose, n: number): void => {
       a.invalidateGlState();
-      a.beginFrame(frameInput(p, degMul, n));
+      a.beginFrame(frameInput(p, degMul, degradeDistance, n));
       a.drawOpaque(target);
       a.drawAlpha(target);
       // The fake logs every call; the counts come from the state cache, so the log is dead weight past this point.
@@ -90,7 +90,8 @@ export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: stri
         partsTested: s.partsTested, partsDrawn: s.partsDrawn, kinds: Object.fromEntries(Object.entries(kinds).sort(([x], [y]) => (x < y ? -1 : 1))),
       });
     }
-    return { id: spec.id, preset: spec.preset, ldd: spec.ldd, blocks: { requested: want.length, loaded, dropped: want.length - loaded, objects: objects.size }, threeMeanPasses, headings, totals: acgl2RowTotals(headings) };
+    const st = a.stats;
+    return { id: spec.id, preset: spec.preset, ldd: spec.ldd, blocks: { requested: want.length, loaded: st.blocksLoaded, dropped: want.length - st.blocksLoaded, refused: st.blocksRefused, evicted: st.blocksEvicted, capacity: st.blocksCapacity, objects: objects.size }, threeMeanPasses, headings, totals: acgl2RowTotals(headings) };
   } finally {
     a.dispose();
   }
