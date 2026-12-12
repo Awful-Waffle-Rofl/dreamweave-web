@@ -70,7 +70,7 @@ export const THREE_DUMP_JS = `(() => {
       let u = null;
       for (const mat of mats) { const pr = mat && sm.renderer.properties.get(mat); if (pr && pr.uniforms && pr.uniforms.ambientLightColor) { u = pr.uniforms; break; } }
       const isCell = m.userData.cellGeometry === true;
-      if (isCell && u && u.ambientLightColor && !ambientU) ambientU = { ambientLightColor: Array.from(u.ambientLightColor.value), acAmbientScale: u.acAmbientScale ? u.acAmbientScale.value : null };
+      if (isCell && u && u.ambientLightColor && !ambientU) ambientU = { ambientLightColor: Array.from(u.ambientLightColor.value), acAmbientScale: u.acAmbientScale ? u.acAmbientScale.value : null, pointLightSlots: u.pointLights ? u.pointLights.value.length : 0, pointLightsLive: u.pointLights ? u.pointLights.value.filter((x) => x.distance > 0).map((x) => ({ col: [x.color.r, x.color.g, x.color.b], distance: x.distance, decay: x.decay })) : [] };
       if (!isCell || !vis(m)) return;
       const P = m.geometry.attributes.position, N = m.geometry.attributes.normal, e = m.matrixWorld.elements;
       meshInfo.push({ cell: g.name, mesh: m.name, verts: P.count, uniformsSeen: !!u });
@@ -126,31 +126,57 @@ export const THREE_DUMP_JS = `(() => {
       const bs = m.geometry.boundingSphere; if (!bs) return;
       let ps = null;
       for (const mat of (Array.isArray(m.material) ? m.material : [m.material])) { const pr = mat && sm.renderer.properties.get(mat); if (pr && pr.uniforms && pr.uniforms.acPartSphere) { const v = pr.uniforms.acPartSphere.value; ps = [v.x, v.y, v.z, v.w]; break; } }
+      let uni = null;
+      for (const mat of (Array.isArray(m.material) ? m.material : [m.material])) {
+        const pr = mat && sm.renderer.properties.get(mat);
+        if (pr && pr.uniforms && pr.uniforms.ambientLightColor) {
+          const u = pr.uniforms, pl = u.pointLights ? u.pointLights.value : [];
+          uni = { ambientLightColor: Array.from(u.ambientLightColor.value), acAmbientScale: u.acAmbientScale ? u.acAmbientScale.value : null, pointLights: pl.map((x) => ({ pos: [x.position.x, x.position.y, x.position.z], col: [x.color.r, x.color.g, x.color.b], distance: x.distance, decay: x.decay })),
+            nDir: u.directionalLights ? u.directionalLights.value.length : 0, emissive: mat.emissive ? [mat.emissive.r, mat.emissive.g, mat.emissive.b] : null, color: mat.color ? [mat.color.r, mat.color.g, mat.color.b] : null, mapSize: mat.map && mat.map.image ? [mat.map.image.width, mat.map.image.height] : null, mapCS: mat.map ? mat.map.colorSpace : null, vertexColors: !!mat.vertexColors, cls: mat.type, lumKey: mat.userData ? mat.userData.acSurfaceLuminosity : null, transparent: mat.transparent, opacity: mat.opacity };
+          break;
+        }
+      }
       const base = Array.from(m.matrixWorld.elements);
       const mats = [];
       if (m.isInstancedMesh) { for (let i = 0; i < Math.min(m.count, 60); i++) mats.push(mul(base, Array.from(m.instanceMatrix.array.subarray(i * 16, i * 16 + 16)))); } else mats.push(base);
       for (const e of mats) {
         const sc = Math.hypot(e[0], e[1], e[2]);
         const c = toW(e, [bs.center.x, bs.center.y, bs.center.z]);
-        objs.push({ cell: g.name, name: m.name || m.type, instanced: !!m.isInstancedMesh, centre: c, radius: bs.radius * sc, sphereUniform: ps, dist: len(sub(c, camPos)) });
+        objs.push({ cell: g.name, name: m.name || m.type, instanced: !!m.isInstancedMesh, centre: c, radius: bs.radius * sc, sphereUniform: ps, dist: len(sub(c, camPos)), uni, mesh: m, matrix: e, gateC: ps && ps[3] >= 0 ? toW(e, ps) : c, gateR: ps && ps[3] >= 0 ? ps[3] * sc : -1 });
       }
     });
   });
   objs.sort((a, b) => a.dist - b.dist);
   const objOut = [];
-  for (const o of objs.slice(0, 14)) {
-    const n = [0, 1, 0];
-    let sum = ambT.slice(); const used = [], skipped = [];
-    for (const l of live) {
-      const t = hardTerm(o.centre, n, l);
-      const gate = o.sphereUniform && o.sphereUniform[3] >= 0 ? (() => { const dc = sub(l.pos, o.centre), f = l.falloff, r = o.radius; return dot(dc, dc) - (f + r) * (f + r) < 0.0002; })() : true;
-      if (t[0] + t[1] + t[2] > 0) (gate ? used : skipped).push({ cls: l.cls, pos: l.pos, intensity: l.intensity, falloff: l.falloff, term: t });
-      if (gate) sum = add3(sum, t);
+  const rot = (e, v) => [e[0] * v[0] + e[4] * v[1] + e[8] * v[2], e[1] * v[0] + e[5] * v[1] + e[9] * v[2], e[2] * v[0] + e[6] * v[1] + e[10] * v[2]];
+  const seen = new Set();
+  for (const o of objs.slice(0, 400)) {
+    const key = o.cell + o.name + o.radius.toFixed(2) + o.centre.map((x) => x.toFixed(1)).join(',');
+    if (seen.has(key) || o.radius < 0.2) continue; seen.add(key);
+    if (objOut.length >= 40) break;
+    const m = o.mesh, e = o.matrix, pos = m.geometry.attributes.position, nor = m.geometry.attributes.normal;
+    if (!pos || !nor) continue;
+    const step = Math.max(1, Math.floor(pos.count / 150));
+    const verts = [];
+    for (let i = 0; i < pos.count; i += step) {
+      const wp = toW(e, [pos.getX(i), pos.getY(i), pos.getZ(i)]);
+      let wn = rot(e, [nor.getX(i), nor.getY(i), nor.getZ(i)]); const nl = len(wn) || 1; wn = [wn[0] / nl, wn[1] / nl, wn[2] / nl];
+      let sum = ambT.slice(); let used = 0;
+      for (const l of live) {
+        // the part's DAT drawing sphere (the acPartSphere uniform), through the part's matrix: what the cellobject program gates by
+        const dc = sub(l.pos, o.gateC), f = l.falloff, r = o.gateR;
+        const gate = r < 0 || dot(dc, dc) - (f + r) * (f + r) < 0.0002;
+        if (!gate) continue;
+        const t = hardTerm(wp, wn, l); if (t[0] + t[1] + t[2] > 0) used++;
+        sum = add3(sum, t);
+      }
+      verts.push({ p: wp, n: wn, final: sum.map(clamp01), used });
     }
-    objOut.push({ cell: o.cell, name: o.name, instanced: o.instanced, centre: o.centre, radius: o.radius, sphereUniform: o.sphereUniform, dist: o.dist, ambient: ambT, lightsUsed: used, lightsGatedOut: skipped, final: sum.map(clamp01), sumBeforeClamp: sum });
+    objOut.push({ cell: o.cell, name: o.name, instanced: o.instanced, centre: o.centre, radius: o.radius, gateR: o.gateR, sphereUniform: o.sphereUniform, uni: o.uni, dist: o.dist, verts });
   }
   window.__ldThree = { store, ambT, objs: objOut };
-  const out = { objects: window.__ldThree ? window.__ldThree.objs : null, camPos, ambients, ambientUniform: ambientU, lightsTotal: lights.length, lightsOn: live.length, classCounts: {}, meshInfo: meshInfo.slice(0, 40), vertices: {} };
+  const lightList = lights.map((l) => ({ cls: l.cls, on: l.on, pos: l.pos, col: l.col, intensity: l.intensity, falloff: l.falloff, name: l.name })).filter((l) => l.on || l.cls === 'static').slice(0, 20);
+  const out = { lightList, objects: window.__ldThree ? window.__ldThree.objs : null, camPos, ambients, ambientUniform: ambientU, lightsTotal: lights.length, lightsOn: live.length, classCounts: {}, meshInfo: meshInfo.slice(0, 40), vertices: {} };
   for (const l of live) out.classCounts[l.cls] = (out.classCounts[l.cls] || 0) + 1;
   for (const k of Object.keys(cats)) {
     const c = cats[k]; if (!c) { out.vertices[k] = null; continue; }
@@ -250,22 +276,49 @@ export const acgl2DumpJs = (targets: unknown): string => `(() => {
       const id = parseInt(o.cell.slice(8), 16) | 0;
       let k = -1; for (let j = 0; j < w.drawnCellCount; j++) if (w.drawnCellKey(j) === id) { k = j; break; }
       const set = k >= 0 ? w.cellSetOf[k] : -2;
-      const rel = sub(o.centre, cam);
-      let sum = A.map((x) => x * sc); const used = [], skipped = [];
+      const Ls = [];
       if (set >= 0) for (let e = 0; e < 8; e++) {
         const li = i32[(8208 >> 2) + set * 8 + e]; if (li < 0) continue;
         const b = (16 >> 2) + li * 8;
-        const L = { pos: [f32[b], f32[b + 1], f32[b + 2]], col: [f32[b + 4], f32[b + 5], f32[b + 6]], intensity: 1, falloff: f32[b + 3] / 1.5, isStatic: f32[b + 7] > 0.5 };
-        const t = hardTerm(rel, [0, 1, 0], L);
-        sum = add3(sum, t); used.push({ index: li, static: L.isStatic, posWorld: add3(L.pos, cam), falloff: L.falloff, term: t });
+        Ls.push({ pos: add3([f32[b], f32[b + 1], f32[b + 2]], cam), col: [f32[b + 4], f32[b + 5], f32[b + 6]], intensity: 1, falloff: f32[b + 3] / 1.5, isStatic: f32[b + 7] > 0.5 });
       }
-      objs.push({ cell: o.cell, name: o.name, set, cellDrawn: k >= 0, lightsUsed: used, ambient: A.map((x) => x * sc), final: sum.map(clamp01), sumBeforeClamp: sum });
+      let m3 = [0, 0, 0], mA = [0, 0, 0], used3 = 0, usedA = 0, big = 0;
+      for (const v of o.verts) {
+        let sum = A.map((x) => x * sc);
+        let u = 0; for (const L of Ls) { const t = hardTerm(v.p, v.n, L); if (t[0] + t[1] + t[2] > 0) u++; sum = add3(sum, t); }
+        const fa = sum.map(clamp01);
+        mA = add3(mA, fa); m3 = add3(m3, v.final); used3 += v.used; usedA += u;
+        if (Math.abs(fa[0] - v.final[0]) + Math.abs(fa[1] - v.final[1]) + Math.abs(fa[2] - v.final[2]) > 0.15) big++;
+      }
+      const n = o.verts.length;
+      objs.push({ cell: o.cell, name: o.name, instanced: o.instanced, radius: o.radius, gateR: o.gateR, sphereUniform: o.sphereUniform, uni: o.uni, dist: o.dist, nVerts: n, set, nSetLights: Ls.length, meanThree: m3.map((x) => x / n), meanAcgl2: mA.map((x) => x / n), lightsPerVertThree: used3 / n, lightsPerVertAcgl2: usedA / n, vertsOver015: big });
     }
     out.objects = objs;
+    { const sl = inst.staticLights, dd = sl.data, pl = []; for (let i = 0; i < sl.count; i++) pl.push({ pos: [dd[i * 8], dd[i * 8 + 1], dd[i * 8 + 2]], col: [dd[i * 8 + 3], dd[i * 8 + 4], dd[i * 8 + 5]], intensity: dd[i * 8 + 6], falloff: dd[i * 8 + 7] }); out.poolLights = pl; }
   }
   return out;
 })()`;
 
+/** Three side, the lights a cell object's program is ACTUALLY handed at draw time: onBeforeRender on every envcell mesh that is not cell geometry records the live (distance > 0) entries of the lights uniform for that draw. */
+const HOOK_DRAW_JS = `(() => {
+  const sm = window.__ac.sceneManager, scene = sm.scene; window.__ldDraw = {}; let n = 0;
+  scene.traverse((g) => {
+    if (!g.name || !/^envcell_[0-9a-f]{8}$/.test(g.name)) return;
+    g.traverse((m) => {
+      if (!m.isMesh || m.userData.cellGeometry === true) return;
+      const key = g.name + '/' + (m.name || m.type) + '#' + (n++);
+      m.onBeforeRender = function (r, sc, cam, geo, mat) {
+        const mats = Array.isArray(mat) ? mat : [mat];
+        for (const mm of mats) {
+          const pr = r.properties.get(mm), u = pr && pr.uniforms; if (!u) continue;
+          const pl = u.pointLights ? u.pointLights.value : [];
+          window.__ldDraw[key] = { calls: ((window.__ldDraw[key] && window.__ldDraw[key].calls) || 0) + 1, slots: pl.length, live: pl.filter((x) => x.distance > 0).map((x) => ({ col: [x.color.r, x.color.g, x.color.b], distance: x.distance, decay: x.decay })), kind: mm.type, instanced: !!m.isInstancedMesh, count: m.count };
+        }
+      };
+    });
+  });
+  return n;
+})()`;
 const FRAMES_JS = (n: number): string => `(() => { const T = window.__twin; if (!T || typeof T.loop !== 'function') return false; const realRaf = window.requestAnimationFrame;
   for (let i = 0; i < ${n}; i++) { window.requestAnimationFrame = () => 0; try { T.loop(performance.now()); } finally { window.requestAnimationFrame = realRaf; } } return true; })()`;
 
@@ -304,6 +357,13 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(`(window.__ldArms = window.__ldArms || {})[${JSON.stringify(a.name)}] = window.__ldThree; true`);
       }
       out.three = three;
+      // The lights three's cell-object programs are really handed at draw time (viewer light off): hook, run frames, read, unhook.
+      try {
+        await page.evaluate(`window.__ac.viewerLightOverride = false`);
+        out.drawHooked = await page.evaluate(HOOK_DRAW_JS);
+        await page.evaluate(FRAMES_JS(6));
+        out.threeDraw = await page.evaluate(`window.__ldDraw`);
+      } catch (e) { out.threeDraw = { error: String(e) }; }
       const targets = three['viewer-on']!.vertices;
       await page.evaluate(`window.acDebug.setAcgl2(true)`);
       let built = false;
@@ -322,6 +382,13 @@ export async function main(argv: string[]): Promise<number> {
         acgl2[a.name] = await page.evaluate(acgl2DumpJs(targets));
       }
       out.acgl2 = acgl2;
+      // The three scene's own light state WHILE acgl2 draws (three still draws the dynamic objects: characters, animated stabs): the lights it keeps on and the ambient its programs read.
+      try {
+        await page.evaluate(`window.__ac.viewerLightOverride = false`);
+        await page.evaluate(FRAMES_JS(6));
+        const w = await page.evaluate(THREE_DUMP_JS) as Record<string, unknown>;
+        out.threeWhileAcgl2On = { lightsTotal: w.lightsTotal, lightsOn: w.lightsOn, ambients: w.ambients, ambientUniform: w.ambientUniform };
+      } catch (e) { out.threeWhileAcgl2On = { error: String(e) }; }
       await page.evaluate(`window.__ac.viewerLightOverride = null`);
       await page.evaluate(`window.acDebug.setAcgl2(false)`);
       writeFileSync(join(dir, 'lightdump.json'), JSON.stringify(out, null, 2) + '\n');
