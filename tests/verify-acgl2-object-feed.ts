@@ -278,6 +278,9 @@ describe('the recorded session', () => {
     const gone = withMesh[3];
     const h = r.feed.handleOf(gone.guid);
     const before = new Set(r.layer.live.keys());
+    const known = new Set(withMesh.map((o) => r.feed.handleOf(o.guid)));
+    const strays = [...before].filter((k) => !known.has(k)).map((k) => `${k}:${r.layer.live.get(k)!.setupId.toString(16)}`);
+    expect(strays, `live ${before.size} known ${known.size} withMesh ${withMesh.length}`).toEqual([]);
     r.world.delete(gone.guid);
     r.run(3, KNOBS({ recolour: true }));
     const added = [...r.layer.live.keys()].filter((k) => !before.has(k)).map((k) => r.layer.live.get(k)!.setupId.toString(16));
@@ -573,14 +576,31 @@ describe('no allocation per frame', () => {
     expect(hidden.length).toBe(80 * PARTS); // everything was really drawn: an idle loop's zero is not evidence
     expect(r.layer.attached.size).toBe(8);
     expect(r.layer.posed.size).toBe(80); // every object filed (the indoor ones through a held cell); the 8 copies follow their holders and are not posed
+    // `update` alone: the host's own hide list is cleared with `length = 0` (the backing store goes, the next frame's pushes regrow it), which is the host's
+    // pattern for every hide list (cells included) and not the feed's: the feed's part is measured without it, and `drawables` is measured against a control
+    // that does the same clear-and-push of the same nodes.
+    const moveOnly = (): void => {
+      t++;
+      for (let i = 0; i < objs.length; i++) { const m = objs[i].mesh; m.position.x = 5 + i * 3 + (t % 50) * 0.1; m.quaternion.y = Math.sin(t * 0.01 + i); m.quaternion.w = Math.cos(t * 0.01 + i); m.quaternion.x = 0; m.quaternion.z = 0; }
+    };
+    const updateOnce = (): void => { moveOnly(); r.feed.update(1000 + t, K); };
     const created = r.layer.creates;
-    const delta = youngGrowth(once, 4000);
+    const delta = youngGrowth(updateOnce, 4000);
     expect(r.layer.creates).toBe(created); // steady state: nothing was built in the loop
     expect(delta).toBeGreaterThanOrEqual(0);
     expect(delta).toBeLessThan(100_000);
+    const nodes: THREE.Object3D[] = [];
+    for (const o of objs) for (const c of o.mesh.children) nodes.push(c);
+    const sink: THREE.Object3D[] = [];
+    const listOnce = (): void => { sink.length = 0; r.feed.drawables(sink); };
+    const controlOnce = (): void => { sink.length = 0; for (let i = 0; i < nodes.length; i++) sink.push(nodes[i]); };
+    const listGrowth = youngGrowth(listOnce, 4000), controlList = youngGrowth(controlOnce, 4000);
+    expect(sink.length).toBe(80 * PARTS);
+    expect(listGrowth).toBeLessThan(controlList * 1.25 + 100_000); // drawables adds nothing to the host's clear-and-push
+    // positive controls: the probe sees an allocation added to the update
     expect(controlGrowth()).toBeGreaterThan(250_000);
     let keep: Float64Array | null = null;
-    const control = youngGrowth(() => { once(); keep = new Float64Array(32); }, 4000);
+    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(32); }, 4000);
     void keep;
     expect(control).toBeGreaterThan(250_000);
   }, 120_000);
