@@ -31,7 +31,7 @@ export const TRANSLUCENCY_KEY = 'acTranslucency';
 /** userData key on an object root: the server's translucency floor (CPhysicsObj::translucencyOriginal). */
 export const TRANSLUCENCY_ORIGINAL_KEY = 'acTranslucencyOriginal';
 /** userData key on a part node: CPhysicsPart::curTranslucency. */
-const PART_TRANSLUCENCY_KEY = 'acPartTranslucency';
+export const PART_TRANSLUCENCY_KEY = 'acPartTranslucency';
 /**
  * userData key on a part's mesh: not drawn at translucency 1 (the part's
  * draw_state bit 1). SWEEP1006 part no-draw — the flag lives on the part's

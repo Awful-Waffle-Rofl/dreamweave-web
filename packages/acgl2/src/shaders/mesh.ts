@@ -32,7 +32,7 @@ void main() {
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
-  v_light = vertexLight(n);
+  v_light = vertexLight(n) * partDiffuse(); // A4.7: the part material's diffuse times the light sum (the emissive is added in the fragment stage)
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
   v_slot = u_draw.y;

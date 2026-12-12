@@ -42,6 +42,7 @@
  * ---- Translucency and luminosity (A4.0) ------------------------------------------------------------------------------------
  *   objects.setTranslucency(h, part | -1, t)   part translucency; 1 = not drawn, above 0 = drawn with alpha x (1 - t) from the alpha list
  *   objects.setLuminosity(h, part | -1, v)     part luminosity (emissive); a surface with luminosity of its own wins
+ *   objects.setDiffuse(h, part | -1, d)        part diffuse 0..1 (A4.7, CMaterial::SetDiffuseSimple); multiplies the part's vertex light, 1 = the material's own
  * `part` is a Setup part index. Held items are separate objects: set theirs by handle. world/PartFade.ts has the retail rules with addresses.
  *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
@@ -377,6 +378,11 @@ export class ServerObjects {
   /** Part luminosity 0..1 (CPhysicsPart::SetLuminosity @ 0050e5f0), a negative value clears it. A surface with luminosity of its own wins. Addressing as `setTranslucency`. */
   setLuminosity(h: number, part: number, value: number): boolean {
     return this.lookup(h) !== null && this.dyn.setPartLuminosity(h, part, value);
+  }
+
+  /** Part diffuse 0..1 (A4.7: `CPhysicsPart::SetLighting @ 0050e400` -> `CMaterial::SetDiffuseSimple @ 00539750`), 1 = the material's own. Addressing as `setTranslucency`. */
+  setDiffuse(h: number, part: number, value: number): boolean {
+    return this.lookup(h) !== null && this.dyn.setPartDiffuse(h, part, value);
   }
 
   // ================================================================================================================== lifetime

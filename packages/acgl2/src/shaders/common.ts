@@ -142,6 +142,8 @@ ${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const in
 // Part texels: row0 (m00 m01 m02 tx), row1, row2, meta = (blockIndex, lightSet, translucency, luminosity); see gl/DataTextures.ts.
 // Translation is relative to the part's block origin. The meta texel of the part last fetched is left in g_partMeta.
 vec4 g_partMeta;
+// A4.7: texel 3 x = blockIndex + 4096 * dq; the part diffuse is 1 - dq / 255 (dq 0 = the material's own diffuse), which multiplies the part's vertex light.
+float partDiffuse() { return 1.0 - float(int(g_partMeta.x + 0.5) >> 12) / 255.0; }
 vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
   ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
@@ -158,7 +160,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec3 sc2 = vec3(dot(vec3(r0.x, r1.x, r2.x), vec3(r0.x, r1.x, r2.x)), dot(vec3(r0.y, r1.y, r2.y), vec3(r0.y, r1.y, r2.y)), dot(vec3(r0.z, r1.z, r2.z), vec3(r0.z, r1.z, r2.z)));
   vec3 ns = nrm / max(sc2, vec3(1e-12));
   nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));
-  return w + blockOffset(int(meta.x + 0.5)).xyz;
+  return w + blockOffset(int(meta.x + 0.5) & 4095).xyz;
 }
 `;
 }

@@ -1,0 +1,394 @@
+/**
+ * acgl2 host: selection blink, viewer fade and hidden objects on fed server objects (A4.7).
+ *
+ * GOLDENS. Three's numbers, recorded BEFORE this change by running three's own functions (SelectionLighting, cameraPlayerTranslucency, applyViewerFade), and
+ * checked by hand against the decompiled client (11.4186) where each was derived:
+ *   selection  LIGHT_HIGH (luminosity 0.99, diffuse 1.0), LIGHT_LOW (0.0, 0.35), SELECTION_FLIP_TIME 0.2 s, ends at flip count 5:
+ *              `UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound @ 004e5ad0` (HIGH at once, count 1, next flip +0.2), `Global_Loop @ 004e5620`
+ *              (count 2 LOW, 3 HIGH, 4 LOW, 5 restore), `ApplyLighting @ 004e5320`, `CPhysicsPart::SetLighting @ 0050e400`. With frames every 1/16 s
+ *              (exact in binary) the flips land on frames 4, 8, 12 and 16: 0.25 >= 0.2; 0.5 >= 0.25 + 0.2; 0.75 >= 0.5 + 0.2; 1.0 >= 0.75 + 0.2.
+ *   viewer     `CameraSet::UpdateCamera @ 00458ae0`: in the head 1; a viewer closer than 0.45 m to the pivot gives t = 1 - (0.2 - d) / -0.25 (decompiled
+ *              `1.0 - (0.2 - fVar2) / -0.24999999`), clamped to 0..1: d 0.45 -> 0, 0.325 -> 0.5 (hand-derived), 0.2 -> 1; farther -> 0. Only the PLAYER is
+ *              faded (the only callers of `CPhysicsObj::SetTranslucencyHierarchical @ 005116c0` are UpdateCamera and SetPlayerWieldLocation).
+ *   hidden     NoDraw 0x20 and Hidden 0x4000 (`CPhysicsObj::set_state @ 00514dd0` -> `set_nodraw @ 0050fca0` / `set_hidden @ 00514c60`).
+ *
+ * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
+ * object never posed and never in `drawables`' drawn set (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
+ */
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { ItemType, PhysicsState } from '@ac/shared';
+import {
+  HIDE_MASK, Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject, type ObjectFeedSources,
+} from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import {
+  LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
+} from '../packages/renderer/src/world/SelectionLighting.ts';
+import { PHYSICS_HIDE_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
+import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { PHYSICS_STATE_KEY, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
+import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
+import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
+import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
+import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+
+const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+
+// ---------------------------------------------------------------------------------------------------------------- the recording layer
+
+interface Mat { l: number; d: number; t: number }
+
+class Layer implements Acgl2ObjectTarget {
+  next = 1;
+  readonly live = new Set<number>();
+  readonly posed = new Set<number>();
+  readonly attached = new Set<number>();
+  readonly mat = new Map<number, Mat>();
+  /** Every material write in order: [kind, handle, part, value]. */
+  readonly log: Array<[string, number, number, number]> = [];
+  hides = 0;
+  create(): number { const h = this.next++; this.live.add(h); this.mat.set(h, { l: -1, d: 1, t: 0 }); return h; }
+  setPose(h: number): boolean { if (this.attached.has(h)) return false; this.posed.add(h); return true; }
+  attach(_holder: number, item: number): boolean { this.attached.add(item); return true; }
+  detach(item: number): boolean { return this.attached.delete(item); }
+  hide(h: number): boolean { this.hides++; this.posed.delete(h); return true; }
+  remove(h: number): boolean { this.live.delete(h); this.posed.delete(h); return true; }
+  isFiled(h: number): boolean { return this.posed.has(h); }
+  setScale(): boolean { return true; }
+  setPhysicsState(): boolean { return true; }
+  setTranslucency(h: number, part: number, t: number): boolean { this.log.push(['t', h, part, t]); this.mat.get(h)!.t = t; return true; }
+  setLuminosity(h: number, part: number, v: number): boolean { this.log.push(['l', h, part, v]); this.mat.get(h)!.l = v; return true; }
+  setDiffuse(h: number, part: number, d: number): boolean { this.log.push(['d', h, part, d]); this.mat.get(h)!.d = d; return true; }
+}
+
+type Fed = FeedObject & { mesh: THREE.Group; lightLevels?: unknown; physicsState: number };
+
+function creature(guid: number, x = 10): Fed {
+  const g = new THREE.Group();
+  g.name = `server_${guid.toString(16)}`;
+  for (let i = 0; i < 4; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); g.add(p); }
+  g.position.set(x, 1, 20);
+  return {
+    guid, setupId: 0x02000001, itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+    wielderId: 0, placement: undefined, translucency: 0, physics: undefined, physicsState: 0,
+  } as unknown as Fed;
+}
+
+/** A layer that only counts (the allocation test: a log array would be the test's own allocation). */
+class CountLayer extends Layer {
+  writes = 0;
+  setTranslucency(): boolean { this.writes++; return true; }
+  setLuminosity(): boolean { this.writes++; return true; }
+  setDiffuse(): boolean { this.writes++; return true; }
+}
+
+function rig(objs: Fed[], layer: Layer = new Layer()): { feed: Acgl2ObjectFeed; layer: Layer; run(n?: number): void; drawn(): THREE.Object3D[] } {
+  const world = new Map<number, FeedObject>();
+  for (const o of objs) world.set(o.guid, o);
+  const sources: ObjectFeedSources = { objects: () => world, frames: () => null };
+  const feed = new Acgl2ObjectFeed(sources);
+  feed.attach(layer);
+  let frame = 0;
+  return {
+    feed, layer,
+    run(n = 1) { for (let i = 0; i < n; i++) feed.update(++frame, KNOBS); },
+    drawn() { const out: THREE.Object3D[] = []; feed.drawables(out); return out; },
+  };
+}
+
+/** The log entries of one kind for the handle, as values. */
+const valuesOf = (layer: Layer, kind: string, h: number): number[] => layer.log.filter((e) => e[0] === kind && e[1] === h).map((e) => e[3]);
+
+// ---------------------------------------------------------------------------------------------------------------- goldens (three, recorded before the change)
+
+describe('goldens: three\'s numbers, derived from the decompiled client', () => {
+  it('selection: the retail levels and flip time (RecvNotice_SmartBoxObjectFound / Global_Loop / ApplyLighting)', () => {
+    expect(LIGHT_HIGH).toEqual({ luminosity: 0.99, diffuse: 1.0 });
+    expect(LIGHT_LOW).toEqual({ luminosity: 0.0, diffuse: 0.35 });
+    expect(SELECTION_FLIP_TIME).toBe(0.2);
+    expect(SELECTION_FLIP_END_COUNT).toBe(5);
+    expect(lightingLevelsForMode('restore')).toBeNull();
+  });
+
+  it('selection: the blink is HIGH at once, then LOW, HIGH, LOW, restore, on frames 4, 8, 12, 16 at 16 frames a second (hand-derived)', () => {
+    const seen: Array<[number, LightingMode]> = [];
+    let f = 0;
+    const sl = new SelectionLighting({ applyLighting: (_g, mode) => { seen.push([f, mode]); } });
+    sl.objectFound(7, SearchReason.Select, 0);
+    for (f = 1; f <= 20; f++) sl.loop(f / 16);
+    expect(seen).toEqual([[0, 'high'], [4, 'low'], [8, 'high'], [12, 'low'], [16, 'restore']]);
+  });
+
+  it('viewer fade: the player\'s translucency from the viewer distance (CameraSet::UpdateCamera)', () => {
+    expect(cameraPlayerTranslucency(true, 5)).toBe(1); // in the head
+    expect(cameraPlayerTranslucency(false, 0.45)).toBe(0);
+    expect(cameraPlayerTranslucency(false, 0.6)).toBe(0);
+    expect(cameraPlayerTranslucency(false, 0.325)).toBeCloseTo(0.5, 12);
+    expect(cameraPlayerTranslucency(false, 0.2)).toBeCloseTo(1, 12);
+    expect(cameraPlayerTranslucency(false, 0.05)).toBe(1);
+  });
+
+  it('hidden: the host\'s mask is exactly NoDraw | Hidden (0x4020), the feed\'s copy of it the same', () => {
+    expect(PHYSICS_HIDE_MASK).toBe(0x4020);
+    expect(HIDE_MASK).toBe(PHYSICS_HIDE_MASK);
+    expect(PhysicsState.NoDraw).toBe(0x20);
+    expect(PhysicsState.Hidden).toBe(0x4000);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- selection
+
+describe('selection blink reaches acgl2 as part luminosity and diffuse', () => {
+  it('the whole blink, driven by SelectionLighting: the layer gets (0.99, 1), (0, 0.35), (0.99, 1), (0, 0.35), then the defaults, once each, and the object is drawn throughout', () => {
+    const a = creature(0x80000001), other = creature(0x80000002, 30);
+    const r = rig([a, other]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid), ho = r.feed.handleOf(other.guid);
+    const sl = new SelectionLighting({ applyLighting: (g, mode) => { if (g === a.guid) a.lightLevels = lightingLevelsForMode(mode) ?? undefined; } });
+    sl.objectFound(a.guid, SearchReason.Select, 0);
+    const drawnWhile: boolean[] = [];
+    for (let f = 1; f <= 20; f++) { sl.loop(f / 16); r.run(1); drawnWhile.push(r.feed.isDrawn(a.guid)); }
+    // objectFound set HIGH before the first run, so the layer saw it on frame 1; the log is per change, not per frame.
+    expect(valuesOf(r.layer, 'l', h)).toEqual([0.99, 0, 0.99, 0, -1]);
+    expect(valuesOf(r.layer, 'd', h)).toEqual([1, 0.35, 1, 0.35, 1]);
+    expect(r.layer.log.filter((e) => e[1] === h && (e[0] === 'l' || e[0] === 'd')).every((e) => e[2] === -1)).toBe(true); // every part of the object
+    expect(r.layer.log.filter((e) => e[1] === ho)).toEqual([]); // the other object is never touched
+    expect(drawnWhile.every((x) => x)).toBe(true); // acgl2 keeps drawing it: the highlight is no longer a reason for three to take it back
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...other.mesh.children]));
+    expect(r.layer.mat.get(h)).toEqual({ l: -1, d: 1, t: 0 });
+  });
+
+  it('a held item selected: its own copy gets the levels, not the holder', () => {
+    const holder = creature(0x80000010), item = creature(0x80000011); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const hh = r.feed.handleOf(holder.guid);
+    expect(r.layer.attached.size).toBe(1);
+    const hi = [...r.layer.attached][0];
+    item.lightLevels = LIGHT_LOW;
+    r.run(2);
+    expect(valuesOf(r.layer, 'l', hi)).toEqual([0]);
+    expect(valuesOf(r.layer, 'd', hi)).toEqual([0.35]);
+    expect(r.layer.log.filter((e) => e[1] === hh)).toEqual([]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- fade
+
+describe('a fade reaches acgl2 as part translucency', () => {
+  it('a whole-object fade written by three\'s own setObjectTranslucency: the layer gets the value, then 1 (every part undrawn), then 0', () => {
+    const a = creature(0x80000020);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    setObjectTranslucency(a.mesh, 0.4); r.run(2);
+    setObjectTranslucency(a.mesh, 1); r.run(2);
+    setObjectTranslucency(a.mesh, 0); r.run(2);
+    expect(valuesOf(r.layer, 't', h)).toEqual([0.4, 1, 0]);
+    expect(r.feed.isDrawn(a.guid)).toBe(true); // at 1 the layer keeps the object filed and draws none of its parts
+  });
+
+  it('a Cloaked object: three leaves its parts as they are, so the layer is not told (the parts are the truth, not the recorded object value)', () => {
+    const a = creature(0x80000021);
+    a.mesh.userData[PHYSICS_STATE_KEY] = 0x100000;
+    const r = rig([a]);
+    r.run(1);
+    setObjectTranslucency(a.mesh, 0.6); r.run(2);
+    expect(r.layer.log).toEqual([]);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  it('per-part translucency (a PartTranslucency hook on one part) stays on three; uniform again, it comes back', () => {
+    const a = creature(0x80000022), b = creature(0x80000023, 40);
+    const r = rig([a, b]);
+    r.run(1);
+    setPartTranslucency(a.mesh.getObjectByName('part_2')!, 0.5); r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(false);
+    expect(new Set(r.drawn())).toEqual(new Set(b.mesh.children));
+    setObjectTranslucency(a.mesh, 0.5); r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(valuesOf(r.layer, 't', r.feed.handleOf(a.guid))).toEqual([0.5]);
+  });
+
+  it('the viewer fade (the camera\'s translucency on a fed object\'s root) is written as the retail value, and combines with the parts\' own', () => {
+    const a = creature(0x80000024);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    applyViewerFade(a.mesh, cameraPlayerTranslucency(false, 0.325)); // 0.5 at 0.325 m (golden above)
+    r.run(2);
+    setObjectTranslucency(a.mesh, 0.5); r.run(2); // three draws the two alphas multiplied: 1 - 0.5 * 0.5
+    applyViewerFade(a.mesh, 0); r.run(2);
+    const v = valuesOf(r.layer, 't', h);
+    expect(v.length).toBe(3);
+    expect(v[0]).toBeCloseTo(0.5, 12);
+    expect(v[1]).toBeCloseTo(0.75, 12);
+    expect(v[2]).toBeCloseTo(0.5, 12);
+  });
+
+  it('a fully faded root (viewer fade 1, root.visible false as three leaves it) is not drawn: unfiled, back when the fade ends', () => {
+    const a = creature(0x80000025);
+    const r = rig([a]);
+    r.run(1);
+    applyViewerFade(a.mesh, cameraPlayerTranslucency(true, 3)); r.run(2); // in the head: 1
+    expect(a.mesh.visible).toBe(false);
+    expect(r.feed.isDrawn(a.guid)).toBe(false);
+    expect(r.drawn()).toEqual([]);
+    applyViewerFade(a.mesh, 0); r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- hidden
+
+describe('hidden objects are never in the layer\'s draw set', () => {
+  for (const [name, bit] of [['Hidden', PhysicsState.Hidden], ['NoDraw', PhysicsState.NoDraw], ['Hidden | NoDraw', PhysicsState.Hidden | PhysicsState.NoDraw]] as const) {
+    it(`${name} on a root three still shows (mesh.visible true): unfiled the frame it is set, never drawn while set, drawn again when it clears`, () => {
+      const a = creature(0x80000030), b = creature(0x80000031, 40);
+      const r = rig([a, b]);
+      r.run(2);
+      const h = r.feed.handleOf(a.guid);
+      expect(r.layer.posed.has(h)).toBe(true); // the control: same root, same frame, no bit
+      a.physicsState = bit;
+      const hides = r.layer.hides;
+      r.run(5);
+      expect(a.mesh.visible).toBe(true);
+      expect(r.layer.hides).toBe(hides + 1);
+      expect(r.layer.posed.has(h)).toBe(false);
+      expect(r.feed.isDrawn(a.guid)).toBe(false);
+      expect(new Set(r.drawn())).toEqual(new Set(b.mesh.children));
+      a.physicsState = 0;
+      r.run(1);
+      expect(r.layer.posed.has(h)).toBe(true);
+      expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    });
+  }
+
+  it('other state bits (Ethereal, LightingOn, Cloaked, Static) do not hide', () => {
+    const a = creature(0x80000032);
+    a.physicsState = PhysicsState.Ethereal | PhysicsState.LightingOn | PhysicsState.Cloaked | PhysicsState.Static;
+    const r = rig([a]);
+    r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  it('a hidden holder takes its held copy with it (set_hidden gives the children NoDraw): the copy is unfiled with the holder', () => {
+    const holder = creature(0x80000033), item = creature(0x80000034); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const hi = [...r.layer.attached][0];
+    holder.physicsState = PhysicsState.Hidden;
+    r.run(2);
+    expect(r.layer.posed.has(r.feed.handleOf(holder.guid))).toBe(false);
+    expect(r.layer.posed.has(hi)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- what the shader receives (acgl2)
+
+describe('part diffuse in the layer\'s part row (the texel the shaders read)', () => {
+  function scene() {
+    const r = worldRig();
+    r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 3 })]);
+    const h = r.w.dyn!.addObject(makeRec(7, [chain, chain], { indices: [4, 9] }));
+    const o = { first: -1, count: -1 };
+    expect(r.w.dyn!.rowsOf(h, o)).toBe(true);
+    return { r, h, first: o.first };
+  }
+
+  it('dq packing: x = block + 4096 * round((1 - d) * 255); the default is the plain block index', () => {
+    expect(diffuseQOf(1)).toBe(0);
+    expect(diffuseQOf(0)).toBe(255);
+    expect(diffuseQOf(0.35)).toBe(166); // round(0.65 * 255) = round(165.75)
+    expect(diffuseOfQ(166)).toBeCloseTo(0.349, 2);
+    expect(DIFFUSE_STEP).toBe(4096);
+    expect(255 * 4096 + 4095).toBeLessThan(2 ** 24); // exact in float32
+  });
+
+  it('setPartDiffuse writes dq into x, keeps the block index, survives a move, and a freed row starts at the default', () => {
+    const { r, h, first } = scene();
+    const dyn = r.w.dyn!;
+    const sh = (): Float32Array => r.a.parts!.tex.shadow;
+    dyn.setObjectPose(h, matrix(50, 0, 50));
+    const block = sh()[first * 16 + 12];
+    expect(block).toBeLessThan(4096);
+    expect(dyn.setPartDiffuse(h, 4, 0.35)).toBe(true);
+    expect(sh()[first * 16 + 12]).toBe(block + 4096 * 166);
+    expect(sh()[(first + 1) * 16 + 12]).toBe(block); // the other part keeps the default
+    expect(dyn.partDiffuseOf(h, 4)).toBeCloseTo(0.349, 2);
+    dyn.setObjectPose(h, matrix(51, 0, 50)); // a move rewrites the block index and keeps dq
+    expect(sh()[first * 16 + 12]).toBe(block + 4096 * 166);
+    dyn.setPartTranslucency(h, 4, 0.5); dyn.setPartLuminosity(h, 4, 0.25); // and the other two channels do not disturb it
+    expect([sh()[first * 16 + 12], sh()[first * 16 + 14], sh()[first * 16 + 15]]).toEqual([block + 4096 * 166, 0.5, 0.25]);
+    expect(dyn.setPartDiffuse(h, -1, 1)).toBe(true);
+    expect([sh()[first * 16 + 12], sh()[(first + 1) * 16 + 12]]).toEqual([block, block]);
+    expect(dyn.setPartDiffuse(h, 4, NaN)).toBe(false);
+    expect(dyn.setPartDiffuse(h, 0, 0.5)).toBe(false); // not a Setup part index of this object
+    dyn.setPartDiffuse(h, -1, 0);
+    expect(dyn.removeObject(h)).toBe(true);
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 3 })]);
+    const h2 = dyn.addObject(makeRec(9, [chain, chain]));
+    dyn.setObjectPose(h2, matrix(50, 0, 50));
+    expect(sh()[first * 16 + 12]).toBe(block);
+  });
+
+  it('a diffuse set before the first pose lands with it', () => {
+    const { r, h, first } = scene();
+    r.w.dyn!.setPartDiffuse(h, 9, 0);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50));
+    const x = r.a.parts!.tex.shadow[(first + 1) * 16 + 12];
+    expect(Math.floor(x / 4096)).toBe(255);
+  });
+
+  it('the mesh and cell vertex shaders multiply the vertex light by the part diffuse, and decode the block index without the dq', () => {
+    const P = { partsPerRow: 256, surfacesPerRow: 512 };
+    for (const src of [meshVertex(P), cellVertex(P)]) {
+      expect(src).toContain('* partDiffuse()');
+      expect(src).toContain('& 4095');
+      expect(src).toContain('>> 12');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- allocation
+
+describe('the material sync allocates nothing per frame once warm', () => {
+  it('80 objects, one blinking and one fading every frame: 0 B per frame in the feed (positive control: an allocating step reads above 100)', () => {
+    const objs: Fed[] = [];
+    for (let i = 0; i < 80; i++) objs.push(creature(0x80000100 + i, i));
+    const counting = new CountLayer();
+    const r = rig(objs, counting);
+    const levels = [LIGHT_HIGH, LIGHT_LOW];
+    const tVals: unknown[] = [];
+    for (let k = 0; k < 90; k++) tVals.push(k / 100);
+    tVals.push({});
+    const parts = objs[1].mesh.children;
+    let n = 0;
+    const step = (): void => {
+      n++;
+      objs[0].lightLevels = levels[n & 1];
+      const t = tVals[n % 90] as number;
+      for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = t;
+      r.feed.update(n, KNOBS);
+    };
+    r.run(3);
+    const res = allocPerFrame(step, { frames: 1000, windows: 8, warmup: 30000 });
+    // Bound: 8 B per frame (the object feed's own allocation test pins the same ceiling for 80 objects); the blink and the fade add calls with already-boxed values.
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    const control = positiveControl({ frames: 1000, windows: 8, warmup: 2000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
+    expect(counting.writes).toBeGreaterThan(1000); // the loop really sent values
+  });
+});
