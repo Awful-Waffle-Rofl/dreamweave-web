@@ -81,7 +81,7 @@ export class AppearanceLib {
     if (!rec) return false;
     this.pendingInput.delete(h);
     const old = this.state.get(h);
-    const has = !!input && ((input.perPartTextureOverrides?.size ?? 0) > 0 || (input.paletteColors?.length ?? 0) > 0 || input.paletteColors !== undefined);
+    const has = !!input && ((input.perPartTextureOverrides?.size ?? 0) > 0 || input.paletteColors !== undefined); // an empty palette array counts, as in surfaceTextureSource
     if (!has) {
       this.dyn.setRemap(h, null);
       if (old) { this.giveBack(old); this.state.delete(h); this.incomplete.delete(h); }

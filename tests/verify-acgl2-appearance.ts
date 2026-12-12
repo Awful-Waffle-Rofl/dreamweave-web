@@ -59,14 +59,15 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; 
   const lib = new ModelLib({ portal }, a.arena!, textures, a.surfaces!);
   a.world!.store = lib;
   const decodes = { plain: 0, palette: 0 };
-  const img = (seed: number, paletted: boolean): { data: Uint8Array; width: number; height: number } => {
-    const data = new Uint8Array(4 * 4 * 4).fill(seed & 255);
+  // TEX_A2 is 8x8, every other texture 4x4: the replacement layer lives in ANOTHER bucket than the model's own, so a draw record that kept the old bucket is wrong
+  const img = (seed: number, paletted: boolean, size = 4): { data: Uint8Array; width: number; height: number } => {
+    const data = new Uint8Array(size * size * 4).fill(seed & 255);
     for (let i = 3; i < data.length; i += 4) data[i] = 255;
-    const image = { data, width: 4, height: 4 };
+    const image = { data, width: size, height: size };
     return paletted ? markPalettedImage(image) : image;
   };
   const dec = lib.decoder as unknown as Record<string, unknown>;
-  dec.getRGBA = (tex: number, pal: number | undefined) => { decodes.plain++; return img(tex + (pal ?? 0), pal !== undefined); };
+  dec.getRGBA = (tex: number, pal: number | undefined) => { decodes.plain++; return img(tex + (pal ?? 0), pal !== undefined, tex === TEX_A2 ? 8 : 4); };
   dec.getRGBAWithPalette = (tex: number, colors: number[]) => { decodes.palette++; return img(tex + colors[5], true); };
   // The model: one mesh, one triangle per surface (ordinals 0..2), as a chain a part can use.
   const positions = new Float32Array(27), normals = new Float32Array(27), uvs = new Float32Array(18), indices = new Uint16Array(9);
@@ -159,6 +160,7 @@ describe('appearance: the draw records receive the object\'s own slot and bucket
     const changed = mine.find((x) => !own.includes(x.slot))!;
     expect(changed.slot).toBe(res[0].slot);
     expect(changed.bucket).toBe(res[0].bucket);
+    expect(changed.bucket).not.toBe(recordsOf(r, rows[0])[0].bucket); // the 8x8 replacement is in another texture array than the model's 4x4 surfaces
     expect(mine.map((x) => x.slot).filter((s) => own.includes(s))).toEqual(own.filter((s) => s !== slotOfSurface(r, S_PALETTED)));
     // the slot's surface record names the layer the image holds (what the shader reads)
     const sh = r.a.surfaces!.tex.shadow;

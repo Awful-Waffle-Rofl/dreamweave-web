@@ -101,13 +101,14 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
   it('per (part, surface): acgl2 resolves the texture and the palette that MaterialFactory asks the TextureManager for, and the same override key means the same image', () => {
     const cs = creatures();
     const dec = lib.decoder;
-    let pairs = 0, withPalette = 0, withTexChange = 0, changed = 0, sameAsOwn = 0, untextured = 0;
+    let bodies = 0, pairs = 0, withPalette = 0, withTexChange = 0, changed = 0, sameAsOwn = 0, untextured = 0;
     const imageOfKey = new Map<string, string>();
     const hashOfP = new Map<string, string>(), pOfHash = new Map<string, string>();
     for (const d of cs) {
       const ov = buildAppearanceOverrides(d, (id) => dec.getPaletteColors(id));
       const rec = recFor(d, ov.partChanges);
-      expect(rec.parts.length, d.name).toBeGreaterThan(10);
+      expect(rec.parts.length, d.name).toBeGreaterThan(0);
+      if (rec.parts.length > 10) bodies++;
       const h = a.world!.dyn!.addObject(rec);
       expect(h, d.name).toBeGreaterThanOrEqual(0);
       expect(app.set(h, { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors })).toBe(true);
@@ -154,6 +155,7 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
       expect(resolved.map((r) => `${r.part}|${r.from}`).sort(), `${d.name}: acgl2 resolves exactly the pairs three.js changes, no more`).toEqual([...seen].sort());
     }
     expect(cs.length).toBeGreaterThanOrEqual(10);
+    expect(bodies).toBeGreaterThanOrEqual(10);                                       // ten or more full bodies (players and humanoid NPCs), not only small things
     expect(pairs).toBeGreaterThan(300);
     expect(withPalette).toBeGreaterThan(300);
     expect(withTexChange).toBeGreaterThan(50);
