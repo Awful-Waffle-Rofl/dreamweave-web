@@ -453,8 +453,8 @@ describe('appearance: review hardening (A3.1 review of #476)', () => {
     r.app.release(h);
     expect(r.lib.overrideStats.inUse).toBe(0);
     // pump with nothing queued: no allocation per call
-    for (let i = 0; i < 2000; i++) r.app.pump();
-    expect(youngGrowth(() => { r.app.pump(); }, 6000)).toBeLessThan(10_000);
+    for (let i = 0; i < 20000; i++) r.app.pump();
+    expect(youngGrowth(() => { r.app.pump(); }, 30000)).toBeLessThan(100_000); // one array per call would be 30000 x 16 bytes or more
     expect(controlGrowth()).toBeGreaterThan(250_000);
   });
 });
