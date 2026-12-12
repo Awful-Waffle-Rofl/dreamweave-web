@@ -16,9 +16,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { GameFilesClient, WORKER_STOPPED_MESSAGE, type WorkerLike } from '../packages/renderer/src/dreamweave/files/GameFilesClient.js';
 import { createWorkerCore, type LockManagerLike } from '../packages/renderer/src/dreamweave/files/workerCore.js';
-import { showFirstRunScreen } from '../packages/renderer/src/dreamweave/files/firstRun.js';
+import { showFirstRunScreen, type FirstRunOptions } from '../packages/renderer/src/dreamweave/files/firstRun.js';
 import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { serializeDatState } from '../packages/renderer/src/dreamweave/files/state.js';
 import { OPFS_DATS_DIR, STATE_FILE_NAME } from '../packages/renderer/src/dreamweave/files/pins.js';
 import type { FromWorker, ToWorker } from '../packages/renderer/src/dreamweave/files/protocol.js';
 import type { AcquisitionProgress, AcquisitionResult } from '../packages/renderer/src/dreamweave/files/types.js';
@@ -101,7 +102,8 @@ describe('GameFilesClient: the job does not wait for persist()', () => {
       workers[0].emit({ type: 'result', id: workers[0].jobId(), result: DONE() });
       expect((await job).state?.storagePersisted).toBe(answer);
       // ...and written to state.json once the job is over.
-      expect(recorded(workers[0])).toEqual([expect.objectContaining({ type: 'record-storage-persisted', value: answer })]);
+      // (null means "not known": nothing to record, and it would not replace a saved answer anyway)
+      expect(recorded(workers[0])).toEqual(answer === null ? [] : [expect.objectContaining({ type: 'record-storage-persisted', value: answer })]);
     }
   });
 
@@ -125,7 +127,9 @@ describe('GameFilesClient: the job does not wait for persist()', () => {
 
   it('a late answer after the worker was dropped spawns no worker; the next start carries it to its job', async () => {
     const d = deferredPersist();
-    const { client, workers } = harness(d.persist);
+    let asks = 0;
+    // The first request is answered by hand; the second never is: only what the client remembers can reach the second job.
+    const { client, workers } = harness(() => (asks++ === 0 ? d.persist() : new Promise<boolean | null>(() => undefined)));
     const job = client.start({ source: 'mega', consent: true });
     await tick();
     workers[0].emit({ type: 'result', id: workers[0].jobId(), result: { ...DONE(), handlesHeld: true } });
@@ -138,6 +142,17 @@ describe('GameFilesClient: the job does not wait for persist()', () => {
     await tick();
     expect(workers).toHaveLength(2);
     expect(workers[1].posted[0]).toMatchObject({ type: 'start-mega', storagePersisted: false });
+  });
+
+  it('an answer that is already in when the job starts (Chrome, Edge) goes out with the job itself', async () => {
+    for (const answer of [true, false]) {
+      const { client, workers } = harness(async () => answer);
+      const job = client.start({ source: 'mega', consent: true });
+      await tick();
+      expect(workers[0].posted[0]).toMatchObject({ type: 'start-mega', storagePersisted: answer });
+      workers[0].emit({ type: 'result', id: workers[0].jobId(), result: DONE(answer) });
+      expect((await job).state?.storagePersisted).toBe(answer);
+    }
   });
 
   it('a persist() that rejects or throws counts as "unknown" and blocks nothing', async () => {
@@ -235,16 +250,68 @@ describe('worker core: record-storage-persisted', () => {
   });
 });
 
+describe('worker core: a job never replaces a saved answer with "not known"', () => {
+  const state = (storagePersisted: boolean | null) => serializeDatState({ v: 1, updatedAt: '2026-12-11T00:00:00.000Z', storagePersisted, files: {} });
+  function seeded(saved: boolean | null | 'none') {
+    const store = new MemoryStore();
+    if (saved !== 'none') store.set([...OPFS_DATS_DIR, STATE_FILE_NAME].join('/'), new TextEncoder().encode(state(saved)));
+    const out: FromWorker[] = [];
+    const locks: LockManagerLike = { request: (_n, _o, cb) => cb({}) };
+    const handle = createWorkerCore({
+      openStore: async () => store, fetch: async () => new Response(null, { status: 500 }), estimate: async () => null,
+      locks, readState: async () => null, post: (m) => out.push(m),
+    });
+    /** Send a job and wait for its result; a mega job (it would retry its fetch for a long time) is cancelled once it has loaded its state. */
+    const run = async (msg: ToWorker): Promise<void> => {
+      const job = handle(msg);
+      if (msg.type === 'start-mega') { await new Promise((r) => setTimeout(r, 150)); await handle({ type: 'cancel', id: 99, discard: false }); }
+      await job;
+    };
+    const resultState = () => (out.find((m) => m.type === 'result') as { result: { state: { storagePersisted: boolean | null } | null } } | undefined)?.result.state?.storagePersisted;
+    const saved2 = () => { const raw = store.get([...OPFS_DATS_DIR, STATE_FILE_NAME].join('/')); return raw ? JSON.parse(new TextDecoder().decode(raw)).storagePersisted : undefined; };
+    return { handle, run, resultState, saved: saved2 };
+  }
+
+  for (const kind of ['import-local', 'start-mega'] as const) {
+    const start = (storagePersisted: boolean | null): ToWorker => kind === 'import-local'
+      ? { type: 'import-local', id: 1, files: [], storagePersisted }
+      : { type: 'start-mega', id: 1, options: { consent: true }, storagePersisted };
+    for (const saved of [true, false]) {
+      it(`${kind}: a pending answer (null) keeps a saved ${saved}`, async () => {
+        const w = seeded(saved);
+        await w.run(start(null));
+        expect(w.resultState()).toBe(saved);
+      });
+    }
+    it(`${kind}: a known answer replaces the saved one; with nothing saved, null stays null`, async () => {
+      const a = seeded(false);
+      await a.run(start(true));
+      expect(a.resultState()).toBe(true);
+      const b = seeded('none');
+      await b.run(start(null));
+      expect(b.resultState()).toBeNull();
+    });
+  }
+
+  it('record-storage-persisted with null keeps the saved answer; a boolean replaces it', async () => {
+    const w = seeded(false);
+    await w.handle({ type: 'record-storage-persisted', id: 2, value: null });
+    expect(w.saved()).toBe(false);
+    await w.handle({ type: 'record-storage-persisted', id: 3, value: true });
+    expect(w.saved()).toBe(true);
+  });
+});
+
 // -- the screens ------------------------------------------------------------------------
 
 const ev = (win: { Event: typeof Event }, el: Element, type: string) => el.dispatchEvent(new win.Event(type));
 
 describe('the first-run screen with persist() pending', () => {
-  async function screen(persist: () => Promise<boolean | null>, doneDelayMs: number) {
+  async function screen(persist: () => Promise<boolean | null>, doneDelayMs: number, extra: Partial<FirstRunOptions> = {}) {
     const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
     const doc = win.document as Document;
     const { client, workers } = harness(persist);
-    const done = showFirstRunScreen(client, { doc, doneDelayMs, busyPollMs: 5 });
+    const done = showFirstRunScreen(client, { doc, doneDelayMs, busyPollMs: 5, ...extra });
     let closed = false;
     void done.then(() => { closed = true; });
     const q = <T extends HTMLElement>(sel: string) => doc.querySelector(sel) as T;
@@ -301,6 +368,52 @@ describe('the first-run screen with persist() pending', () => {
     expect(doc.querySelector('.first-run-continue')).toBeNull();
   });
 
+  it('a refusal between the done timer and the creator closing keeps the screen on Continue instead of closing it', async () => {
+    const d = deferredPersist();
+    let closeCreator!: () => void;
+    const creatorDone = new Promise<'closed'>((r) => { closeCreator = () => r('closed'); });
+    const { startDownload, doc, q, isClosed } = await screen(d.persist, 0, { creator: { label: 'Create a character', open: () => creatorDone } });
+    const w = await startDownload();
+    q<HTMLButtonElement>('.first-run-create-character').click(); // the creator is open when the import ends
+    w.emit({ type: 'result', id: w.jobId(), result: DONE() });
+    await new Promise((r) => setTimeout(r, 20)); // the done timer (0 ms) has fired: leave() now waits for the creator
+    expect(doc.querySelector('.first-run-continue')).toBeNull();
+    d.resolve(false); // the refusal arrives in that window
+    await tick();
+    expect(q<HTMLElement>('.first-run-persist-note').style.display).toBe('');
+    closeCreator();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(isClosed()).toBe(false); // it must not close under the player
+    expect(doc.getElementById('dreamweave-first-run')).not.toBeNull();
+    q<HTMLButtonElement>('.first-run-continue').click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(isClosed()).toBe(true);
+  });
+
+  it('closing the screen unsubscribes from the answer, and a late answer after it changes nothing', async () => {
+    const d = deferredPersist();
+    const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
+    const doc = win.document as Document;
+    const { client, workers } = harness(d.persist);
+    const original = client.onStoragePersisted.bind(client);
+    let subscribed = 0; let unsubscribed = 0;
+    client.onStoragePersisted = (cb) => { subscribed++; const off = original(cb); return () => { unsubscribed++; off(); }; };
+    const done = showFirstRunScreen(client, { doc, doneDelayMs: 0, busyPollMs: 5 });
+    const b = doc.querySelector('.first-run-consent-box') as HTMLInputElement;
+    b.checked = true; ev(win, b, 'change');
+    (doc.querySelector('.first-run-start') as HTMLButtonElement).click();
+    await tick(); await tick();
+    expect(subscribed).toBe(1);
+    expect(unsubscribed).toBe(0);
+    workers[0].emit({ type: 'result', id: workers[0].jobId(), result: DONE() });
+    await done;
+    expect(unsubscribed).toBe(1);
+    d.resolve(false);
+    await tick();
+    expect(doc.getElementById('dreamweave-first-run')).toBeNull();
+    expect(doc.querySelector('.first-run-continue')).toBeNull();
+  });
+
   it('a refusal during the copy shows the note at once', async () => {
     const d = deferredPersist();
     const { startDownload, q } = await screen(d.persist, 0);
@@ -334,6 +447,22 @@ describe('the front door files flow with persist() pending', () => {
     await tick();
     expect(store.get().files).toEqual({ kind: 'ready', persistWarning: true });
     flow.dispose();
+  });
+
+  it('after dispose a refusal changes nothing', async () => {
+    const d = deferredPersist();
+    const { client, workers } = liveClient(d.persist);
+    const store = createStore();
+    const flow = new FilesFlow(store, { client: () => client as unknown as FilesClientLike, pick: async () => [] });
+    flow.setConsent(true);
+    const run = flow.startDownload();
+    await tick();
+    workers[0].emit({ type: 'result', id: workers[0].jobId(), result: DONE() });
+    await run;
+    flow.dispose();
+    d.resolve(false);
+    await tick();
+    expect(store.get().files).toEqual({ kind: 'ready', persistWarning: false });
   });
 
   it('a granted answer after ready leaves the card alone, and a refusal that came before ready is on it', async () => {

@@ -184,18 +184,26 @@ export class GameFilesClient {
     if (!wasActive) this._status = 'checking';
     // After consent (ticking the box, or choosing files), ask for durable storage. The job does NOT wait for the answer:
     // Firefox shows a doorhanger and holds the promise until the player answers it (a headless one never does), and the
-    // import must not sit at 0% meanwhile. The job starts with "unknown" (null); the answer is overlaid on this call's
-    // result if it came in time, and otherwise recorded in state.json and handed to onStoragePersisted when it comes.
+    // import must not sit at 0% meanwhile. The job goes out with the answer if it is already in, else "unknown" (null,
+    // which never replaces a saved answer); a later answer is overlaid on this call's result if it comes in time, and
+    // otherwise recorded in state.json and handed to onStoragePersisted when it comes.
     const epoch = this.stopEpoch;
     let answer: { value: boolean | null } | null = null;
-    this.askPersist().then((value) => {
+    const asked = this.askPersist().then((value) => {
       answer = { value };
       this.knownPersisted = value; // a fact about this browser, kept even if this call was stopped
       if (epoch !== this.stopEpoch) return; // stopped or disposed meanwhile: nothing to update
       for (const cb of [...this.persistListeners]) { try { cb(value); } catch { /* listener bug */ } }
       if (this.jobsRunning === 0) this.recordPersisted(value);
     });
-    const storagePersisted: boolean | null = this.knownPersisted ?? null;
+    // A one-tick head start, not a wait: an answer that comes at once (Chrome, Edge) goes out with the job and lands in the
+    // job's own state write. Anything slower is overlaid / recorded later. A stop during the tick ends the call as before.
+    await Promise.race([asked, new Promise<void>((r) => setTimeout(r, 0))]);
+    if (epoch !== this.stopEpoch) {
+      if (!wasActive) this._status = 'error';
+      return { ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null };
+    }
+    const storagePersisted: boolean | null = (answer as { value: boolean | null } | null)?.value ?? this.knownPersisted ?? null;
     this.jobsRunning++;
     let result: AcquisitionResult | LocalImportResult;
     try {
@@ -226,6 +234,7 @@ export class GameFilesClient {
 
   /** Write the answer into state.json (the worker does it, where no job holds the files). Best effort. */
   private recordPersisted(value: boolean | null): void {
+    if (value === null) return; // "not known" has nothing to record
     // Never spawn a worker just for this: a dropped or failed one is gone, and the next start() carries knownPersisted.
     if (!this.worker || this.workerSpent) return;
     void this.call<CommandResult>('command', (id) => ({ type: 'record-storage-persisted', id, value })).catch(() => { /* a courtesy write */ });

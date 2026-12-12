@@ -359,7 +359,8 @@ export class MegaDownload {
     const { store } = this.deps;
     const keeper = this.keeper = await untilAborted(StateKeeper.load(store, this.archive.pins), signal);
     const state = keeper.state;
-    if (storagePersisted !== undefined) state.storagePersisted = storagePersisted;
+    // null is "not known yet": it never replaces an answer already saved in state.json.
+    if (storagePersisted !== undefined && storagePersisted !== null) state.storagePersisted = storagePersisted;
     let presentBytes = 0;
     let needBytes = 0;
     if (this.folder) await this.prepareFolder(signal);

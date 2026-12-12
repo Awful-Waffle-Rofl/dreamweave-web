@@ -263,7 +263,9 @@ export function createWorkerCore(deps: WorkerCoreDeps): (msg: ToWorker) => Promi
         // tab holds the files, or the worker is spent; the page keeps the answer and sends it again with the next start.
         await afterSettle();
         let result: CommandResult = { ok: false };
-        if (!spent && !job) {
+        // null is "not known": nothing to record, and it must not wipe an answer already saved.
+        if (msg.value === null) result = { ok: true };
+        else if (!spent && !job) {
           try {
             const s = await getStore();
             result = await exclusive<CommandResult>(async () => {
