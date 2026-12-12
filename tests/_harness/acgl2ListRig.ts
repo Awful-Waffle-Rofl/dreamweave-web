@@ -6,7 +6,7 @@
 import { expect } from 'vitest';
 import {
   Acgl2, BatchTable, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, REC_FIRST_INDEX, REC_PART,
-  type ChainRec, type DrawTarget, type FrameInput, type MeshArena, type ModelStore, type World,
+  type Acgl2Init, type ChainRec, type DrawTarget, type FrameInput, type MeshArena, type ModelStore, type World,
 } from '../../packages/acgl2/src/index.js';
 import { createFakeGl } from './acgl2FakeGl.ts';
 
@@ -20,9 +20,10 @@ export interface ListRig {
   geoms: Array<{ geom: Parameters<MeshArena['add']>[0]; resolve: (s: number) => { slot: number; list: 'opaque' | 'clip' | 'alpha' }; row: number }>;
 }
 
-export function listRig(): ListRig {
+/** `init` is passed to the Acgl2 (for example `dynamicParts` to get the dynamic-part band). */
+export function listRig(init: Omit<Acgl2Init, 'gl'> = {}): ListRig {
   const fake = createFakeGl();
-  const a = new Acgl2({ gl: fake.gl });
+  const a = new Acgl2({ gl: fake.gl, ...init });
   expect(a.finishPrograms()).toBeNull();
   const batches = new BatchTable();
   const meshes: ListRig['meshes'] = [];
@@ -44,8 +45,8 @@ export function listRig(): ListRig {
 /** The surface letter of a fixture string -> the pipeline its batch carries. */
 export const PIPE_OF: Record<string, number> = { o: PIPE_MESH_OPAQUE, c: PIPE_MESH_CLIP, a: PIPE_MESH_ALPHA };
 
-/** One arena mesh: `pipelines[k]` is the pipeline of batch k (one triangle per batch). Returns the mesh index. */
-export function addMesh(r: ListRig, pipelines: number[], opts: { ordered?: boolean; radius?: number; bucket?: number } = {}): number {
+/** One arena mesh: `pipelines[k]` is the pipeline of batch k (one triangle per batch); `buckets[k]` (else `bucket`, else 0) its texture bucket. Returns the mesh index. */
+export function addMesh(r: ListRig, pipelines: number[], opts: { ordered?: boolean; radius?: number; bucket?: number; buckets?: number[] } = {}): number {
   const n = pipelines.length;
   const positions = new Float32Array(n * 9);
   const normals = new Float32Array(n * 9).fill(0);
@@ -63,7 +64,7 @@ export function addMesh(r: ListRig, pipelines: number[], opts: { ordered?: boole
   const rec = r.a.arena!.add(geom, resolve);
   const start = r.batches.n;
   r.geoms.push({ geom, resolve, row: start });
-  for (const b of rec.batches) r.batches.push(pipelines[b.surfaceSlot], opts.bucket ?? 0, b.surfaceSlot, b.firstIndex, b.count);
+  for (const b of rec.batches) r.batches.push(pipelines[b.surfaceSlot], opts.buckets?.[b.surfaceSlot] ?? opts.bucket ?? 0, b.surfaceSlot, b.firstIndex, b.count);
   r.meshes.push({ batchStart: start, batchEnd: r.batches.n, ordered: opts.ordered ?? false, cx: 0, cy: 0, cz: 0, radius: opts.radius ?? 1, triangles: n });
   return r.meshes.length - 1;
 }

@@ -148,7 +148,8 @@ and `World.listPlan` is the plan itself; neither is part of the pinned `FrameSta
 
 - Immediates of ONE segment sort by pipeline rank (terrain, punch, opaque, ordered tail, cell program) and texture bucket. They are opaque, depth-tested LESS with depth writes and no blending (retail's `SetSurface`
   @ 0059c4d0 state, `Pipelines.ts`), so any order gives the same pixels except at exactly equal depth, which two coplanar opaque surfaces can only produce in a model that keeps its surface order: such a mesh is
-  `ordered` and keeps its plan order in the tail rank (as before).
+  `ordered` and keeps its plan order in the tail rank (as before): the tail's records sort on one constant bucket, so rows in different texture buckets stay in surface order (the recorded bucket, which the
+  executor binds, stays each row's own). A mesh in an env cell is never in the tail.
 - Segments are NOT merged. A clip surface blends and writes depth, so an immediate drawn after a flushed clip entry is rejected behind it or wins in front of it, which only matches retail when the segment boundary
   is kept (pinned by "an immediate in a cell drawn after a threshold flush follows the flushed clip entries").
 - Terrain and portal punches stay at the head of the list (whole block meshes, not per land cell). The retail terrain draws per land cell in the cell walk; terrain is opaque and depth-writing, so its position
@@ -177,13 +178,15 @@ draws in the alpha pass, after the depth clear, as in M2: whether retail draws i
 - Plan ids: a part's id is `PART_ID_BASE + part index` and an env cell's its ordinal below `PART_ID_BASE` (65536), so the planner's two stamp spaces stay disjoint. At most `MAX_PLANNED_CELLS` env cells are planned a
   frame; the rest are counted in `listStats.cellsRefused`.
 
+- **The cell program comes from the walk, not from the part.** `visitPart(i, cellWalk)` records per part whether the env-cell walk found it, and the records take the cell programs (`PIPE_CELL`, `PIPE_CELL_CLIP`) and the cell rank from that. A dynamic part filed in an env cell carries only `PART_DYNAMIC`, never `PART_CELL`, and still draws with the cell programs, on the cell side of `opaqueSplit`.
+- **Draw once across the two walks (invariant).** `planIndoor` restarts its draw-once stamps after the landscape pass, so a part filed in both a land cell list and an env cell list would be planned twice. `cullCells` therefore never files a part the landscape walk already claimed (it is drawn by the landscape pass, once); a part first found by the cell walk may be in several env cells and is drawn at the first in plan order, as before. No producer files a part in both today; the invariant is pinned by a test, not left to the producers.
 - Dynamic parts (A3.0): a band part goes through the same fill. `World.markDrawn(i)` runs once per drawn part in `visitPart` (the draw-once stamp is the same one), and the object's surface remap is applied to each record's slot and bucket when the plan is converted (`ListFill.remapRow`).
 
-**Allocation.** The planner, plan, per-part records, per-cell and per-block records and the sort scratch are pooled; a frame allocates nothing once they are at working size, except that a part whose level mesh has
-a different batch count than last frame re-allocates its surface array once. `tests/verify-acgl2-list-fill.ts` pins this with a positive control through the fill itself.
+**Allocation.** The planner, plan, per-part records, per-cell and per-block records and the sort scratch are pooled; a frame allocates nothing once they are at working size. A part keeps one surface-kind array per batch count it has drawn (`byLen`), so a degrade flip between two level meshes reuses them (two allocations in the part's life, none per flip).
+`tests/verify-acgl2-list-fill-alloc.ts` pins this in a scene that moves (two alternating cameras: levels flip and per-cell counts change), with the windowed `youngGrowth` probe and positive controls.
 
 **Checks.** `tests/verify-acgl2-list-fill.ts` (hand-built scenes whose expected order is derived from `tests/fixtures/world-geom-draw-order-golden.json`, on the lists and on the executor's draw calls),
-`tests/verify-acgl2-list-fill-dat.ts` (Holtburg: the world's lists against `RetailDrawPlanner` fed the same inputs by an independent builder; needs the dats).
+`tests/verify-acgl2-list-fill-alloc.ts` (zero allocation under a moving camera), `tests/verify-acgl2-list-fill-dat.ts` (Holtburg: the world's lists against `RetailDrawPlanner` fed the same inputs by an independent builder; needs the dats).
 
 ## Dynamic parts (M3, A3.0)
 

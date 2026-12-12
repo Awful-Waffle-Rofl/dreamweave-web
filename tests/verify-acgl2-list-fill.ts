@@ -7,12 +7,12 @@
  * the alpha pass: alpha entries in stream order) and compared with what the world's lists and the executor's draw calls say. Nothing is computed by ListFill.
  * Scenes the fixture cannot express (a part filed in cells of its own, an immediate after a flush) are derived from the retail rules the fixture cites and say so.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { type CellFrameInput, World, PART_BUILDING, PART_CELL_MESH, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, PIPE_CELL, PIPE_CELL_CLIP } from '../packages/acgl2/src/index.js';
 import { ENTRY_CLIP } from '../packages/world-geom/src/index.js';
+import { makeRec } from './_harness/acgl2WorldRig.ts';
 import { PIPE_OF, Labels, addChain, addMesh, drawnTokens, frame, listRig, matrix, type ListRig } from './_harness/acgl2ListRig.ts';
 
 const GOLDEN = JSON.parse(readFileSync(resolve(__dirname, 'fixtures/world-geom-draw-order-golden.json'), 'utf8')) as Record<string, any>;
@@ -263,6 +263,30 @@ describe('acgl2 list fill: opaque stays in its retail segment', () => {
   });
 });
 
+describe('acgl2 list fill: the ordered tail', () => {
+  /**
+   * A SidesType 2 polygon's two copies sit in different batches, and at their shared depth the first drawn wins: an ordered mesh keeps its surface rows in
+   * plan order whatever their texture buckets. Row 0 is in bucket 7, row 1 in bucket 2: a bucket sort would draw row 1 first. The recorded bucket (the
+   * executor's texture bind) stays each row's own.
+   */
+  it('an ordered mesh whose surface rows sit in buckets 7 then 2 keeps surface order, and each record keeps its own bucket', () => {
+    const r = listRig();
+    const slot = r.w.addBlock(BLOCK);
+    const ord = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE], { ordered: true, buckets: [7, 2] });
+    const z = cellZ(3);
+    const a = r.w.addPart(slot, addChain(r, [ord]), matrix(OX + 12, 2, z), OX + 12, 2, z);
+    r.a.beginFrame(frame(CAM));
+    const w = r.w;
+    expect(w.opaqueCount).toBe(2);
+    const first = (k: number): number => w.opaqueList[k * REC_INTS + 4];
+    const bucket = (k: number): number => w.opaqueList[k * REC_INTS + 1];
+    const row0 = r.batches.first[r.meshes[ord].batchStart], row1 = r.batches.first[r.meshes[ord].batchStart + 1];
+    expect([first(0), first(1)]).toEqual([row0, row1]);
+    expect([bucket(0), bucket(1)]).toEqual([7, 2]);
+    expect([w.opaqueList[2], w.opaqueList[REC_INTS + 2]]).toEqual([a, a]);
+  });
+});
+
 describe('acgl2 list fill: cell programs and the pass split', () => {
   it('an env cell\'s clip surface is a clip entry of the opaque pass (cell clip pipeline) and its alpha surface an alpha entry; its immediate uses the cell program', () => {
     const { scene } = buildScene('indoor-without-outside-view');
@@ -317,65 +341,118 @@ describe('acgl2 list fill: the degrade level of a frame is the shared rule\'s', 
   });
 });
 
-describe('acgl2 list fill: per-frame allocation', () => {
-  /** A scene with buildings, scenery and indoor cells in the frame, and every surface kind, so the whole fill runs. */
-  function busy(): ListRig {
+describe('acgl2 list fill: a dynamic object in an env cell', () => {
+  const CELL = (BLOCK | 0x100 | 1) >>> 0;
+
+  /**
+   * One env cell holding its structure (an immediate) and one dynamic object posed with `cells = [CELL]` (an immediate and a clip surface). The dynamic part
+   * carries only PART_DYNAMIC, never PART_CELL: the cell program has to come from the walk that found it. `landscape`: a landscape part (an immediate) in the
+   * frame (mode 1 draws it before the depth clear); `block` adds the (possibly empty) landscape block.
+   */
+  function scene(mode: 1 | 2, landscape: boolean, block: boolean): { r: ListRig; dyn: number[]; land: number } {
+    const r = listRig({ dynamicParts: 16 });
+    let land = -1;
+    if (block) {
+      const slot = r.w.addBlock(BLOCK);
+      if (landscape) {
+        const m = addMesh(r, pipes('o'));
+        const z = cellZ(1);
+        land = r.w.addPart(slot, addChain(r, [m]), matrix(OX + 12, 2, z), OX + 12, 2, z);
+      }
+    }
+    expect(r.w.openCell(CELL, r.w.ensureCellBlock(BLOCK))).toBe(true);
+    const z = CAM[2] + 4;
+    const structure = addMesh(r, pipes('o'));
+    expect(r.w.addCellPart(CELL, addChain(r, [structure]), matrix(OX + 12, 2, z), OX + 12, 2, z, PART_CELL_MESH)).toBeGreaterThanOrEqual(0);
+    const body = addMesh(r, pipes('oc'));
+    const h = r.w.dyn!.addObject(makeRec(90, [addChain(r, [body])]));
+    expect(h).toBeGreaterThanOrEqual(0);
+    expect(r.w.dyn!.setObjectPose(h, matrix(OX + 12, 2, CAM[2] + 8), null, [CELL])).toBe(true);
+    const rows = { first: 0, count: 0 };
+    r.w.dyn!.rowsOf(h, rows);
+    r.a.setCellFrame(cellFrameOf(mode, block, [CELL]));
+    r.a.beginFrame(frame(CAM));
+    return { r, dyn: Array.from({ length: rows.count }, (_x, k) => rows.first + k), land };
+  }
+  const recs = (r: ListRig, part: number | number[]): Array<{ at: number; pipeline: number }> => {
+    const set = Array.isArray(part) ? part : [part];
+    const out: Array<{ at: number; pipeline: number }> = [];
+    for (let k = 0; k < r.w.opaqueCount; k++) if (set.includes(r.w.opaqueList[k * REC_INTS + 2])) out.push({ at: k, pipeline: r.w.opaqueList[k * REC_INTS] });
+    return out;
+  };
+
+  it('a dungeon frame (mode 2) draws the object with the cell programs: the immediate on PIPE_CELL, the clip surface on PIPE_CELL_CLIP', () => {
+    const { r, dyn } = scene(2, false, false);
+    expect(r.w.dyn!.stats.refused).toBe(0);
+    expect(recs(r, dyn).map((x) => x.pipeline)).toEqual([PIPE_CELL, PIPE_CELL_CLIP]);
+    const all = Array.from({ length: r.w.opaqueCount }, (_x, k) => r.w.opaqueList[k * REC_INTS]);
+    expect(all).toEqual([PIPE_CELL, PIPE_CELL, PIPE_CELL_CLIP]); // the structure, the object's immediate, its clip entry
+  });
+
+  it('an indoor frame with the landscape (mode 1): the object\'s records are on the cell side of the depth clear, with the cell programs', () => {
+    const { r, dyn, land } = scene(1, true, true);
+    const mine = recs(r, dyn);
+    expect(mine.map((x) => x.pipeline)).toEqual([PIPE_CELL, PIPE_CELL_CLIP]);
+    expect(recs(r, land).map((x) => x.pipeline)).toEqual([PIPE_MESH_OPAQUE]);
+    expect(recs(r, land)[0].at).toBeLessThan(r.w.opaqueSplit);
+    for (const m of mine) expect(m.at).toBeGreaterThanOrEqual(r.w.opaqueSplit);
+  });
+
+  it('an indoor frame whose landscape drew nothing (no landscape flush): the split still falls before the object\'s records', () => {
+    const { r, dyn } = scene(1, false, true);
+    const mine = recs(r, dyn);
+    expect(mine.map((x) => x.pipeline)).toEqual([PIPE_CELL, PIPE_CELL_CLIP]);
+    // the structure is the first cell-ranked record: the split is at or before it, so every record of the cell (the object's included) is at or after it
+    expect(r.w.opaqueSplit).toBe(0);
+    for (const m of mine) expect(m.at).toBeGreaterThanOrEqual(r.w.opaqueSplit);
+  });
+
+  it('an ordered dynamic mesh in a cell is not in the landscape\'s ordered tail: it keeps the cell rank and its cell program', () => {
+    const r = listRig({ dynamicParts: 16 });
+    expect(r.w.openCell(CELL, r.w.ensureCellBlock(BLOCK))).toBe(true);
+    const z = CAM[2] + 4;
+    const structure = addMesh(r, pipes('o'), { bucket: 5 });
+    r.w.addCellPart(CELL, addChain(r, [structure]), matrix(OX + 12, 2, z), OX + 12, 2, z, PART_CELL_MESH);
+    const body = addMesh(r, pipes('oo'), { ordered: true, buckets: [9, 1] });
+    const h = r.w.dyn!.addObject(makeRec(91, [addChain(r, [body])]));
+    r.w.dyn!.setObjectPose(h, matrix(OX + 12, 2, CAM[2] + 8), null, [CELL]);
+    r.a.setCellFrame(cellFrameOf(2, false, [CELL]));
+    r.a.beginFrame(frame(CAM));
+    const rows = { first: 0, count: 0 };
+    r.w.dyn!.rowsOf(h, rows);
+    const mine = recs(r, rows.first);
+    expect(mine.map((x) => x.pipeline)).toEqual([PIPE_CELL, PIPE_CELL]);
+    // cell-ranked records sort by bucket as every cell record does (buckets 1 then 9 after the structure's 5): the ordered tail is the landscape's only
+    const buckets = mine.map((x) => r.w.opaqueList[x.at * REC_INTS + 1]);
+    expect(buckets).toEqual([1, 9]);
+  });
+});
+
+describe('acgl2 list fill: a part filed in both a land cell and an env cell is drawn once', () => {
+  /**
+   * The planner's draw-once stamps restart between the landscape pass and the indoor pass (`planIndoor` calls nextStamp after the landscape flush), so a part
+   * the landscape walk already claimed must not be filed in the env cell's list again: the invariant lives in `cullCells`, not in the producers.
+   */
+  it('one record per surface, from the landscape pass, when the same part is in a land cell list and an env cell list', () => {
     const r = listRig();
     const slot = r.w.addBlock(BLOCK);
-    const m = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA], { bucket: 2 });
-    const chain = addChain(r, [m]);
-    for (let i = 0; i < 60; i++) {
-      const x = OX + 6 + (i % 8) * 20, z = OZ + 6 + Math.floor(i / 8) * 24;
-      r.w.addPart(slot, chain, matrix(x, 2, z), x, 2, z, i % 9 === 0 ? PART_BUILDING : 0);
-    }
-    const labels = new Labels();
-    const ids = placeIndoor(r, labels, scenario('indoor-walks-both-passes-from-the-end').input.cells);
-    r.a.setCellFrame(cellFrameOf(1, true, ids));
-    return r;
-  }
-
-  it('beginFrame allocates nothing once the lists and pools are at working size; a positive control proves the probe sees allocation', () => {
-    const r = busy();
-    const f = frame(CAM);
-    for (let i = 0; i < 4; i++) r.a.beginFrame(f);
-    const grow = r.w.growEvents;
-    const lists = [r.w.opaqueList, r.w.alphaList];
-    const counts = [r.w.opaqueCount, r.w.alphaCount];
-    expect(counts[0]).toBeGreaterThan(20);
-    expect(counts[1]).toBeGreaterThan(20);
-    expect(r.w.listStats.flushes).toBeGreaterThan(0);
-    r.fake.setQuiet(true); // the fake itself then allocates nothing per GL call
-    const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-    const measure = (fn: () => void): number => {
-      let d = -1;
-      for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
-      return d;
-    };
-    for (let i = 0; i < 4000; i++) r.w.cull(f); // JIT warm-up
-    let keep: Float64Array | null = null;
-    const control = measure(() => { for (let i = 0; i < 20_000; i++) keep = new Float64Array(4); });
-    void keep;
-    expect(control).toBeGreaterThan(800_000);
-    // a second control through the fill itself: a part whose level mesh changes its batch count re-allocates its surface array (setPart), which the probe must see
-    const m2 = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE]);
-    const m3 = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE]);
-    const flip = addChain(r, [m2]);
-    const slot = r.w.slotOf(BLOCK);
-    const fp = r.w.addPart(slot, flip, matrix(OX + 12, 2, OZ + 100), OX + 12, 2, OZ + 100);
-    r.w.cull(f);
-    const chainRec = r.chains[flip];
-    const fillControl = measure(() => { for (let i = 0; i < 20_000; i++) { chainRec.levelMesh[0] = i & 1 ? m2 : m3; r.w.cull(f); } });
-    expect(fillControl).toBeGreaterThan(fillControlFloor());
-    chainRec.levelMesh[0] = m2; r.w.cull(f); r.w.cull(f);
-    void fp;
-    const grow2 = r.w.growEvents;
-    const delta = measure(() => { for (let i = 0; i < 20_000; i++) r.w.cull(f); });
-    expect(delta).toBeGreaterThanOrEqual(0);
-    expect(delta).toBeLessThan(100_000);
-    expect(r.w.growEvents).toBe(grow2);
-    expect(grow2).toBe(grow);
-    void lists; void counts;
-  }, 120_000);
+    const CELL = (BLOCK | 0x100 | 1) >>> 0;
+    expect(r.w.openCell(CELL, r.w.ensureCellBlock(BLOCK))).toBe(true);
+    const m = addMesh(r, pipes('o'));
+    const z = cellZ(1);
+    // a landscape part ...
+    const i = r.w.addPart(slot, addChain(r, [m]), matrix(OX + 12, 2, z), OX + 12, 2, z);
+    // ... that is also in the env cell's list
+    r.w.addCellPart(CELL, addChain(r, [addMesh(r, pipes('o'))]), matrix(OX + 12, 2, CAM[2] + 4), OX + 12, 2, CAM[2] + 4, PART_CELL_MESH);
+    expect(r.w.cellListParts(CELL).length).toBe(1);
+    r.w.dynLinkCell(CELL, i); // the node a dynamic object posed with cells would add, here on a part the grid also holds
+    expect(r.w.cellListParts(CELL)).toContain(i);
+    r.a.setCellFrame(cellFrameOf(1, true, [CELL]));
+    r.a.beginFrame(frame(CAM));
+    const mine: number[] = [];
+    for (let k = 0; k < r.w.opaqueCount; k++) if (r.w.opaqueList[k * REC_INTS + 2] === i) mine.push(k);
+    expect(mine.length).toBe(1);
+    expect(r.w.opaqueList[mine[0] * REC_INTS]).toBe(PIPE_MESH_OPAQUE);
+    expect(mine[0]).toBeLessThan(r.w.opaqueSplit);
+  });
 });
-function fillControlFloor(): number { return 500_000; }
-

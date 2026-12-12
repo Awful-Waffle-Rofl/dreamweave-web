@@ -1090,7 +1090,7 @@ export class World {
     if (this.landscapeDraws) this.cullLandscape(stampNow);
     if (cells) this.cullCells(stampNow);
     fill.cam[0] = camX; fill.cam[1] = camZ;
-    fill.finish(this.flags, this.store.batches, this.landscapeDraws, this.cellMode === 1);
+    fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
     if (dyn !== null) dyn.endFrame(); // after BOTH walks: a bit a walk set is published here
     st.records = this.opaqueCount;
     st.alphaRecords = this.alphaCount;
@@ -1101,7 +1101,7 @@ export class World {
    * A part's first visit in a frame: frustum test, retail degrade level, CYpt, and its surface kinds for the planner. True when the part draws. The caller has
    * already stamped it (so it is tested once however many cell lists hold it) and counts `partsTested`.
    */
-  private visitPart(i: number): boolean {
+  private visitPart(i: number, cellWalk: boolean): boolean {
     const st = this.stats, fill = this.fill, fv = this.fv;
     if (!this.frustum.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) { fill.markHidden(i); return false; }
     const lib = this.store;
@@ -1130,7 +1130,7 @@ export class World {
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
     fill.key[0] = raw; // by array: a double argument would be boxed
-    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered && (this.flags[i] & PART_CELL) === 0, rm);
+    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered && !cellWalk, rm, cellWalk);
     return true;
   }
 
@@ -1187,7 +1187,7 @@ export class World {
           else {
             this.stamp[i] = stampNow;
             st.partsTested++;
-            vis = this.visitPart(i);
+            vis = this.visitPart(i, false);
             if (vis) {
               const pun = this.punchOf[i];
               if (pun >= 0) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
@@ -1221,14 +1221,15 @@ export class World {
         const i = this.nodePart[n];
         let vis: boolean;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
-        if (this.stamp[i] === stampNow) vis = fill.visible(i);
-        else {
+        if (this.stamp[i] === stampNow) {
+          vis = fill.visible(i);
+          // Draw once: a part the landscape walk already claimed is planned in the landscape pass, and the indoor pass (a fresh planner stamp) would draw it again.
+          if (vis && !fill.cellWalked(i)) continue;
+        } else {
           this.stamp[i] = stampNow;
           st.partsTested++;
-          vis = this.visitPart(i);
+          vis = this.visitPart(i, true);
           if (vis) {
-            // HOOK (A3.0, #462, acgl2-dynparts): the dynamic-part band's contract for an env-cell list walk is `claimPart(i)` for the draw-once stamp (this stamp check) and, for a
-            // band row (`i < dyn.cap`), `dyn.partDrawn(i)` here, once the part is known to draw. Not on acgl2 yet: whichever of #459 and #462 lands second wires the call.
             this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
             const pun = this.punchOf[i];
             if (pun >= 0 && punchOn) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
