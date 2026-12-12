@@ -23,13 +23,19 @@ describe('part fade: allocation', () => {
       hs.push(h);
     }
     const f = frame([60, 5, -30]);
+    // The values come from arrays whose elements are heap numbers (a trailing object keeps the arrays out of V8's unboxed-double kind): a double computed in the
+    // loop and passed to a call that is not inlined is boxed by the CALLER (measured 16 bytes a call), which is the probe's own cost and not the API's; the host
+    // passes values it already holds.
+    const tVals: unknown[] = [], lVals: unknown[] = [];
+    for (let k = 0; k < 90; k++) tVals.push(k / 100); // 0..0.89: never 1, so every part keeps drawing
+    for (let k = 0; k < 100; k++) lVals.push(k / 100);
+    tVals.push({}); lVals.push({});
     let n = 0;
     const once = (): void => {
       n++;
       const h = hs[n % hs.length];
-      const t = ((n * 37) % 90) / 100; // 0..0.89: never 1, so every part keeps drawing
-      dyn.setPartTranslucency(h, n % 3, t);
-      dyn.setPartLuminosity(h, -1, ((n * 13) % 100) / 100);
+      dyn.setPartTranslucency(h, n % 3, tVals[(n * 37) % 90] as number);
+      dyn.setPartLuminosity(h, -1, lVals[(n * 13) % 100] as number);
       r.w.cull(f);
     };
     r.fake.setQuiet(true);
