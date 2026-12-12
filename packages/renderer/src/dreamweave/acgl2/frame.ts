@@ -207,9 +207,11 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     resetTo();
     acgl2.invalidateGlState();
     t = d.now();
+    // The after-sky pass (weather) sits between the opaque world and the alpha flush: LScape::draw @ 00506330 runs GameSky::Draw(sky, 1) after the landscape walk and
+    // PView::DrawCells @ 005a4840 flushes the alpha list after LScape::draw, so the landscape's translucent surfaces blend over the weather sheet.
+    if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
     phase = 'drawAlpha';
     acgl2.drawAlpha(target);
-    if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
     frameMs += d.now() - t;
     phase = null;
     resetTo();

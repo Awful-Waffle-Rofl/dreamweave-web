@@ -11,9 +11,11 @@
  *  - `GameSky::UpdatePosition` @ 00506dd0 places every sky object at (0, 0, 0) of the viewer's landblock, a weather object (bit 2) at the viewer.
  *  - The sky-draw flag `GameSky::Draw` raises makes `RenderMeshSubset` @ 0059ca10 light every sky surface (`SetFFLighting(true)`).
  *
- * What is NOT retail here, on purpose: the world is drawn AFTER pass 0 with the host's own depth clear in front of it, and pass 1 draws after the host's alpha pass
- * (so the weather sheet covers the landscape AND the host's objects, where retail draws it between the landscape walk and the alpha flush); a sky object is placed
- * under the viewer horizontally when `follow` is set (DreamWeave, owner ruling 2026-12-02), where retail anchors it at the landblock corner.
+ * What differs from retail, on purpose: the host runs pass 1 after three.js's main pass (its creatures) and before acgl2's alpha list, so the weather sheet covers the
+ * landscape and the host's objects and the alpha list blends over it, as in retail (the alpha list is flushed after `LScape::draw`); a sky object is placed under the
+ * viewer horizontally when `follow` is set (DreamWeave, owner ruling 2026-12-02), where retail anchors it at the landblock corner.
+ * A sky surface is never delayed into the alpha list: `D3DPolyRender::DrawMesh` @ 0059d4a0 takes the delay branch only while the sky-draw flag is clear, so retail draws
+ * every sky surface immediately, in object order, which is what the pass does.
  *
  * The state of every object (drawn, Emissive, Diffuse, opacity, rotation, position, texture scroll) is `@ac/world-geom` `SkyObjectsFrame`, the evaluator the
  * three.js renderer's loop was lifted into; this class owns the models (through ModelLib: arena meshes, surface slots, texture layers) and the draw.
@@ -191,7 +193,8 @@ export class SkyPass {
     const prog = pl[BASE].program;
     this.locate(prog.handle);
     const m = this.m;
-    let curPl = -1, curBucket = -2, draws = 0, drawn = 0;
+    let curPl = BASE, curBucket = -2, draws = 0, drawn = 0;
+    h.executor.applyPipeline(pl[BASE]); // the program is current before any uniform is set (the three pipelines share it)
     for (let i = 0; i < fr.count; i++) {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];

@@ -935,7 +935,7 @@ export class Acgl2 {
   }
 
   /**
-   * The sky (A4.5): pass 0 before the world (call it before `drawOpaque`, on a cleared target), pass 1 after it (after `drawAlpha`). Both after `beginFrame`
+   * The sky (A4.5): pass 0 before the world (call it before `drawOpaque`, on a cleared target), pass 1 after the opaque world and the host's own opaque draws, before `drawAlpha`. Both after `beginFrame`
    * with a `FrameInput.sky`; a pass with nothing to draw costs nothing. Depth test and write are off: the sky never reads or writes depth.
    */
   drawSky(t: DrawTarget, pass: 0 | 1): number {

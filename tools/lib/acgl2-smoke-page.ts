@@ -15,7 +15,7 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
   packVertexColor, type ExecOptions, type ModelLib, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -721,6 +721,72 @@ function main(): unknown {
     pe.err('particles scenario');
     for (const q of [none, one, big, moved, fade]) q.dispose();
     pa.dispose();
+  }
+
+  // ---- sky (A4.5): the real sky program on a real driver. A base-sky triangle (opaque, luminosity 1, no depth) draws the texel colour at a pixel that a depth-tested
+  //      opaque draw would have failed against a nearer surface: the pixel proves the pass drew, lit the surface by its Emissive, and ignored depth. The control group
+  //      draws nothing, and a sky with the weather gate off draws nothing of its after-sky object.
+  const WORLD0 = 1000;
+  const sctx = context();
+  if (!sctx) { results.push({ name: 'sky: fourth context', samples: [], ok: false, note: 'no WebGL2 context' }); }
+  else {
+    const se = env(sctx, errors);
+    const sa = se.a;
+    const sfail = sa.finishPrograms();
+    if (sfail) { out.linkFailure = sfail; return out; }
+    const sred = sa.textures!.acquire('s-red', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+    sa.surfaces!.set(0, { bucket: sred.bucket, layer: sred.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const big = { positions: new Float32Array([-8, -8, 0.5, 8, -8, 0.5, 0, 8, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1] };
+    const sb = sa.arena!.add(big, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    const sBatches = new BatchTable();
+    sBatches.push(PIPE_MESH_OPAQUE, sred.bucket, 0, sb.firstIndex, sb.count);
+    const SKYGFX = 0x01000b00;
+    const slib = {
+      batches: sBatches,
+      meshes: [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 1 }],
+      chains: [{ gfxId: SKYGFX, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+      objectFor: () => ({ objId: SKYGFX, parts: [{ gfxId: SKYGFX, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
+      retainObject() { /* none */ }, releaseObject() { /* none */ },
+    } as unknown as ModelLib;
+    const skyObj = (gfx: number, properties: number) => ({ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties });
+    const skyKey = { begin: 0, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 100, maxBright: 0 }, { objectIndex: 1, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 100, maxBright: 0 }] };
+    const groups = [{ chanceOfOccur: 1, dayName: 'smoke', skyObjects: [skyObj(SKYGFX, 0), skyObj(SKYGFX, 0xD)], skyTime: [skyKey] }, { chanceOfOccur: 1, dayName: 'empty', skyObjects: [], skyTime: [skyKey] }] as never;
+    const sky = new SkyPass(particleHostOf(sa, slib), groups);
+    const sin = { dayGroup: 0, timeOfDay: 0.1, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true };
+    const scam = new Float64Array([WORLD0, 0, 0]);
+    const sdraw = (input: typeof sin, pass: 0 | 1, nearer: boolean): Uint8Array => {
+      sctx.bindFramebuffer(sctx.FRAMEBUFFER, null);
+      sctx.viewport(0, 0, W, H);
+      sctx.clearColor(0, 0, 0, 1); sctx.clearDepth(nearer ? 0 : 1); sctx.depthMask(true); // depth cleared to 0 = nearest: a depth-tested draw fails everywhere
+      sctx.clear(sctx.COLOR_BUFFER_BIT | sctx.DEPTH_BUFFER_BIT | sctx.STENCIL_BUFFER_BIT);
+      sa.invalidateGlState();
+      sa.cache.resetFrame();
+      se.frame({}, [0, 0, 0], [WORLD0, 0, 0]);
+      sky.update(input, scam);
+      const n = sky.draw(pass);
+      se.err(`sky draw pass ${pass} (${n})`);
+      const buf = new Uint8Array(W * H * 4);
+      sctx.readPixels(0, 0, W, H, sctx.RGBA, sctx.UNSIGNED_BYTE, buf);
+      return buf;
+    };
+    const anyLike = (buf: Uint8Array, want: number[]): number => { let n = 0; for (let i = 0; i < W * H; i++) if (near([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2]], want)) n++; return n; };
+    const sred3 = colours[0][1].slice(0, 3);
+    const p0 = sdraw(sin, 0, false);
+    results.push({ name: 'sky: pass 0 draws the base sky at its texel colour (Emissive 1 lights it fully)', samples: [], ok: anyLike(p0, sred3) > 0, note: `${anyLike(p0, sred3)} px` });
+    const p0deep = sdraw(sin, 0, true);
+    results.push({ name: 'sky: the depth buffer is ignored (depth cleared to the nearest value, the pass still draws)', samples: [], ok: anyLike(p0deep, sred3) > 0, note: `${anyLike(p0deep, sred3)} px` });
+    const p1 = sdraw(sin, 1, false);
+    let lit1 = 0; for (let i = 0; i < W * H; i++) if (p1[i * 4] + p1[i * 4 + 1] + p1[i * 4 + 2] > 0) lit1++;
+    results.push({ name: 'sky: pass 1 draws the after-sky (weather) object', samples: [], ok: anyLike(p1, sred3) > 0, note: `nonblack ${lit1}, stats ${JSON.stringify(sky.stats)}, centre ${px(p1, W >> 1, H >> 1)}` });
+    const p1off = sdraw({ ...sin, weatherEnabled: false }, 1, false);
+    results.push({ name: 'sky: control - weather off draws nothing in pass 1', samples: [], ok: anyLike(p1off, sred3) === 0 });
+    const pin = sdraw({ ...sin, playerOutside: false }, 1, false);
+    results.push({ name: 'sky: control - a player indoors draws nothing in pass 1', samples: [], ok: anyLike(pin, sred3) === 0 });
+    const pe0 = sdraw({ ...sin, dayGroup: 1 }, 0, false);
+    results.push({ name: 'sky: control - an empty day group draws nothing', samples: [], ok: anyLike(pe0, sred3) === 0 });
+    se.err('sky scenario');
+    sky.dispose();
+    sa.dispose();
   }
 
   out.glError = errors.length;
