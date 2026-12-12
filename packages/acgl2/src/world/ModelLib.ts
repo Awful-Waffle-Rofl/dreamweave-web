@@ -122,7 +122,11 @@ export interface ObjectRec {
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
-type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean };
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean; triedAt: number };
+
+/** `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). */
+type Acquired = { h: LayerHandle; paletted: boolean } | typeof REFUSED | null;
+const REFUSED = Symbol('refused');
 
 /** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
 export const IDLE_OBJECT_LIMIT = 256;
@@ -175,18 +179,21 @@ export class ModelLib {
     } catch { return null; }
   }
 
-  /** Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). Null: refused, not cached. */
-  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean): { h: LayerHandle; paletted: boolean } | null {
+  /**
+   * Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). `REFUSED` = decoded but the arrays are
+   * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
+   */
+  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean): Acquired {
     const have = this.images.get(id);
     if (have) {
       const h = this.textures.acquire(id, have.key, NO_BYTES);
-      return h ? { h, paletted: have.paletted } : null;
+      return h ? { h, paletted: have.paletted } : REFUSED;
     }
     const img = decode();
     if (!img) return null;
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
     const h = this.textures.acquire(id, key, img.data);
-    if (!h) { this.pressure = true; return null; }
+    if (!h) { this.pressure = true; return REFUSED; }
     const paletted = isPalettedImage(img);
     this.images.set(id, { key, paletted });
     return { h, paletted };
@@ -201,12 +208,12 @@ export class ModelLib {
   private solidAcquire(rgb: number): { id: string; h: LayerHandle } | null {
     const id = `c:${rgb.toString(16)}`;
     const r = this.acquire(id, () => ({ data: new Uint8Array([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255]), width: 1, height: 1 }), false);
-    return r ? { id, h: r.h } : null;
+    return r && r !== REFUSED ? { id, h: r.h } : null;
   }
 
   private missingAcquire(): { id: string; h: LayerHandle } | null {
     const r = this.acquire('c:missing', () => ({ data: new Uint8Array([255, 0, 255, 255]), width: 1, height: 1 }), false);
-    return r ? { id: 'c:missing', h: r.h } : null;
+    return r && r !== REFUSED ? { id: 'c:missing', h: r.h } : null;
   }
 
   /** The surface's slot, delayed list and pipeline for one wrap mode (surface id 0 / unreadable = the magenta missing layer, opaque). */
@@ -226,7 +233,8 @@ export class ModelLib {
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
         const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
-        if (r) { layer = r.h; imageId = id; paletted = r.paletted; } else if (this.pressure) degraded = true;
+        if (r === REFUSED) degraded = true; // decoded, but the arrays are full: retried once a layer is freed
+        else if (r) { layer = r.h; imageId = id; paletted = r.paletted; } // null (undecodable) falls to the solid colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -252,7 +260,7 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded, triedAt: this.textures.layersFreed };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
@@ -280,16 +288,20 @@ export class ModelLib {
   private retryDegraded(): number {
     let upgraded = 0;
     const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
+    const freed = this.textures.layersFreed;
     for (const b of this.bindingBySlot.values()) {
-      if (!b.degraded) continue;
+      // A refusal can only turn into a success after a layer was freed: skip the decode and the acquire when none was since the last try.
+      if (!b.degraded || b.triedAt === freed) continue;
+      b.triedAt = freed;
       const surfaceId = Math.floor(b.key / 2), clamp = (b.key & 1) === 1;
       const s = surfaceId ? this.readSurface(surfaceId) : null;
-      if (!s) continue;
+      if (!s) { b.degraded = false; continue; }
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
-      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) continue;
+      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; continue; }
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
       const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
-      if (!r) continue;
+      if (r === REFUSED) continue; // still full: tried again after the next layer is freed
+      if (!r) { b.degraded = false; continue; } // undecodable: final, never retried
       const old = b.imageId;
       b.imageId = id; b.degraded = false;
       this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));

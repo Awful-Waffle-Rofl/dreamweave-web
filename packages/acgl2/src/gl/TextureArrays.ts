@@ -209,7 +209,11 @@ export class TextureArrays {
     b.free.push(rec.layer);
     b.pending = b.pending.filter((l) => l !== rec.layer);
     this.byId.delete(imageId);
+    this.layersFreed++;
   }
+
+  /** Layers returned to a free list so far (never decreases). A refused `acquire` can only start to succeed after this changes. */
+  layersFreed = 0;
 
   refs(imageId: string | number): number { return this.byId.get(imageId)?.refs ?? 0; }
 

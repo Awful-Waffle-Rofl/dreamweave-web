@@ -100,6 +100,8 @@ interface BlockTerrain {
   /** lod key (side * 16 + dir) -> mesh. */
   meshes: Map<number, { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number }>;
   current: { rec: MeshRec; side: number } | null;
+  /** lod key of `current` (-1 = none). */
+  curKey: number;
 }
 
 const ZERO16 = new Float64Array(16);
@@ -237,7 +239,7 @@ export class World {
   /** Attach terrain data to a block (building the LOD mesh lazily at first draw). */
   setBlockTerrain(slot: number, src: BlockSource): void {
     this.dropTerrain(slot);
-    this.terrain[slot] = { src, meshes: new Map(), current: null };
+    this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
     this.blockHasTerrain[slot] = 1;
     this.lodDirty = true;
     // Height range from the full-resolution heights (the cull sphere); the LOD meshes keep the same extremes (they sample it).
@@ -258,10 +260,10 @@ export class World {
 
   private lodKey(l: BlockLod): number { return l.sideCells * 16 + (l.dir as number); }
 
-  /** Build (once) and select the mesh a block draws at `lod`; writes the block's cell-layer row. */
-  private applyLod(slot: number, lod: BlockLod): void {
+  /** Build (once) the mesh of a block at `lod` and keep it in the block's mesh cache. Null when the block has no terrain or the world has no terrain textures. */
+  private buildLod(slot: number, lod: BlockLod): { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number } | null {
     const t = this.terrain[slot];
-    if (!t || !this.texMerge || !this.terrainTex || !this.cellTex) return;
+    if (!t || !this.texMerge || !this.terrainTex || !this.cellTex) return null;
     const key = this.lodKey(lod);
     let m = t.meshes.get(key);
     if (!m) {
@@ -271,9 +273,18 @@ export class World {
       m = { rec, words: g.words, minY: g.minY, maxY: g.maxY, side: g.side };
       t.meshes.set(key, m);
     }
+    return m;
+  }
+
+  /** Build (once) and select the mesh a block draws at `lod`; writes the block's cell-layer row. */
+  private applyLod(slot: number, lod: BlockLod): void {
+    const m = this.buildLod(slot, lod);
+    if (!m) return;
+    const t = this.terrain[slot]!;
     t.current = { rec: m.rec, side: m.side };
+    t.curKey = this.lodKey(lod);
     this.blockSide[slot] = m.side;
-    this.cellTex.setRow(slot, m.words);
+    this.cellTex!.setRow(slot, m.words);
   }
 
   /** The current terrain mesh of a block (tests, the smoke tool). */
@@ -390,6 +401,7 @@ export class World {
     this.freeSlots.sort((a, b) => b - a);
     while (this.blockCount > 0 && this.blockKey[this.blockCount - 1] < 0) this.blockCount--;
     this.rebuildActive();
+    if (this.lodCompNext < this.lodCompN) this.lodDirty = true; // a plan is in flight: its queue may name this slot
   }
 
   /** Re-file every part of every loaded block (after the neighbour set changed: a block loaded next to existing ones). */
@@ -529,27 +541,100 @@ export class World {
   }
 
   /**
-   * The viewer's block changed (or terrain was added): re-pick every block's terrain LOD. A block with no mesh yet always builds one
-   * (it would otherwise be a hole); a block that only CHANGES level builds at most LOD_BUILDS_PER_FRAME new meshes per call and keeps
-   * drawing its previous mesh until the next frame picks it up (`lodPending`), so a block crossing never costs more than a bounded hitch.
+   * The viewer's block changed (or terrain was added): plan the terrain LOD changes. A block with no mesh yet always builds one at once (it
+   * would otherwise be a hole). A block that only CHANGES level is queued; the queue is grouped into connected components (8-neighbour
+   * adjacency among the changing blocks) ordered nearest-first from the viewer's block, and `runLodPlan` builds a component's meshes
+   * (at most LOD_BUILDS_PER_FRAME per frame) and then switches the WHOLE component in one frame. A block's mesh and seam depend only on its
+   * own offset from the viewer, so a switched block next to a block still on its old mesh is the one way to open a crack: components are
+   * closed under adjacency, so that pair never exists (a changing block next to a non-changing one is consistent by construction).
+   * This allocates once per plan (block count bounded); a frame that only continues a plan allocates only for the meshes it builds.
    */
-  private updateLods(bx: number, by: number): void {
-    let budget = LOD_BUILDS_PER_FRAME;
-    this.lodPending = false;
+  private planLods(bx: number, by: number): void {
+    for (let i = 0; i < this.lodQLen; i++) { this.lodMark[this.lodQ[i]] = 0; this.lodTarget[this.lodQ[i]] = null; }
+    this.lodQLen = 0; this.lodCompN = 0; this.lodCompNext = 0;
+    const cand: number[] = [];
+    const dist = (s: number): number => {
+      const k = this.blockKey[s];
+      const dx = (k >> 8) - bx, dy = (k & 0xff) - by;
+      return Math.max(Math.abs(dx), Math.abs(dy)) * 1e6 + dx * dx + dy * dy;
+    };
     for (let a = 0; a < this.activeCount; a++) {
       const s = this.activeSlots[a];
       if (!this.blockHasTerrain[s]) continue;
+      const t = this.terrain[s];
+      if (!t) continue;
       const k = this.blockKey[s];
       const lod = farLodBlock(this.scheme, (k >> 8) - bx, (k & 0xff) - by);
-      const t = this.terrain[s];
-      if (t && t.current && !t.meshes.has(this.lodKey(lod))) {
-        if (budget <= 0) { this.lodPending = true; continue; }
-        budget--;
+      if (!t.current) { this.applyLod(s, lod); continue; }
+      if (t.curKey === this.lodKey(lod)) continue;
+      this.lodTarget[s] = lod; this.lodMark[s] = 1; cand.push(s);
+    }
+    if (cand.length === 0) return;
+    const d = new Map<number, number>();
+    for (const s of cand) d.set(s, dist(s));
+    cand.sort((x, y) => d.get(x)! - d.get(y)!);
+    const stack = this.lodStack;
+    for (const root of cand) {
+      if (this.lodMark[root] !== 1) continue;
+      const start = this.lodQLen;
+      let sp = 0;
+      stack[sp++] = root; this.lodMark[root] = 2;
+      const members: number[] = [];
+      while (sp > 0) {
+        const s = stack[--sp];
+        members.push(s);
+        const k = this.blockKey[s];
+        const kx = k >> 8, ky = k & 0xff;
+        for (let ox = -1; ox <= 1; ox++) {
+          for (let oy = -1; oy <= 1; oy++) {
+            if ((ox | oy) === 0) continue;
+            const nx = kx + ox, ny = ky + oy;
+            if (nx < 0 || ny < 0 || nx > 255 || ny > 255) continue;
+            const ns = this.slotByKey[nx << 8 | ny];
+            if (ns >= 0 && this.lodMark[ns] === 1) { this.lodMark[ns] = 2; stack[sp++] = ns; }
+          }
+        }
       }
-      this.applyLod(s, lod);
+      members.sort((x, y) => d.get(x)! - d.get(y)!);
+      for (const m of members) this.lodQ[this.lodQLen++] = m;
+      this.lodCompEnd[this.lodCompN++] = start + members.length;
     }
   }
-  private lodPending = false;
+
+  /** Continue the LOD plan: build the next component's missing meshes within the frame's budget, then switch the whole component at once. */
+  private runLodPlan(): void {
+    let budget = LOD_BUILDS_PER_FRAME;
+    while (this.lodCompNext < this.lodCompN) {
+      const start = this.lodCompNext === 0 ? 0 : this.lodCompEnd[this.lodCompNext - 1];
+      const end = this.lodCompEnd[this.lodCompNext];
+      for (let i = start; i < end; i++) {
+        const s = this.lodQ[i];
+        const t = this.terrain[s];
+        const lod = this.lodTarget[s];
+        if (!t || !lod || t.meshes.has(this.lodKey(lod))) continue;
+        if (budget <= 0) return; // the rest of this component builds next frame; nothing of it has switched yet
+        budget--;
+        this.buildLod(s, lod);
+      }
+      for (let i = start; i < end; i++) {
+        const s = this.lodQ[i];
+        const lod = this.lodTarget[s];
+        if (lod && this.terrain[s]) this.applyLod(s, lod);
+        this.lodMark[s] = 0; this.lodTarget[s] = null;
+      }
+      this.lodCompNext++;
+    }
+  }
+  private readonly lodQ = new Int32Array(MAX_BLOCKS);
+  private lodQLen = 0;
+  private readonly lodCompEnd = new Int32Array(MAX_BLOCKS);
+  private lodCompN = 0;
+  private lodCompNext = 0;
+  private readonly lodMark = new Uint8Array(MAX_BLOCKS);
+  private readonly lodStack = new Int32Array(MAX_BLOCKS);
+  private readonly lodTarget: Array<BlockLod | null> = new Array(MAX_BLOCKS).fill(null);
+  /** Blocks still waiting for their LOD switch (tests, stats). */
+  get lodQueued(): number { return this.lodCompNext >= this.lodCompN ? 0 : this.lodQLen - (this.lodCompNext === 0 ? 0 : this.lodCompEnd[this.lodCompNext - 1]); }
 
   /**
    * The CPU half of a frame: frustum, cull, LOD pick and list fill. No GL. Returns nothing; `opaqueList/opaqueCount`,
@@ -566,10 +651,11 @@ export class World {
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
-    if (this.lodDirty || this.lodPending || vbx !== this.viewerBX || vby !== this.viewerBY) {
+    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
       this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
-      this.updateLods(vbx, vby);
+      this.planLods(vbx, vby);
     }
+    if (this.lodCompNext < this.lodCompN) this.runLodPlan();
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
@@ -774,7 +860,7 @@ export class World {
     this.store.rebuildArena?.(arena);
     for (let s = 0; s < this.blockCount; s++) {
       const t = this.terrain[s];
-      if (t) { t.meshes.clear(); t.current = null; }
+      if (t) { t.meshes.clear(); t.current = null; t.curKey = -1; }
     }
     this.lodDirty = true;
     if (this.cellTex) this.cellTex.markLost();
