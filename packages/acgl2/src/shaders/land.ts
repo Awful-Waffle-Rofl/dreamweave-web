@@ -74,8 +74,11 @@ const int SW_C[4] = int[4](0, 3, 2, 1);
 const int SE_C[4] = int[4](1, 0, 3, 2);
 const int NW_C[4] = int[4](3, 2, 1, 0);
 
+// The sampler LOD bias (Frame.sunColor.w) on a textureGrad sample: scaling both gradients by 2^bias moves the LOD by bias. Retail sets it on all 16 sampler
+// stages (RenderDeviceD3D::BeginScene @ 0059fc80), the terrain's alpha-map stage included.
+float lodScale() { return exp2(u_sunColor.w); }
 vec3 terrainTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
-  return ${texelSample(p, 'textureGrad(u_terr, vec3(vec2(ab.x, 1.0 - ab.y) * crop, float(layerPlus1) - 1.0), gx * crop, gy * crop).rgb')};
+  return ${texelSample(p, 'textureGrad(u_terr, vec3(vec2(ab.x, 1.0 - ab.y) * crop, float(layerPlus1) - 1.0), gx * crop * lodScale(), gy * crop * lodScale()).rgb')};
 }
 // Opacity of an overlay: the alpha map's alpha channel inverted (TexMerge alpha 0 = overlay here).
 float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
@@ -84,14 +87,14 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
   vec2 uv = psw + e * ab.x + n * ab.y;
   vec2 gx = e * dpx.x + n * dpx.y;
   vec2 gy = e * dpy.x + n * dpy.y;
-  return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx, gy).a;
+  return 1.0 - textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx * lodScale(), gy * lodScale()).a; // the alpha map's sampler stage takes the bias too (retail sets all 16)
 }
 void main() {
   if (v_side == 0) {
     // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
-    vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y));
+    vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w, v_fog, false), 1.0);
     return;
   }

@@ -39,7 +39,7 @@ export const DEFAULT_DEGRADE_DISTANCE = 50;
 export const STAMP_LIMIT = 0x3fffffff;
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
-import { farLodBlock, type BlockLod } from '@ac/world-geom';
+import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
@@ -109,6 +109,10 @@ export interface FrameInputLike {
   timeSec?: number;
   /** Terrain texture coordinates per 24 m cell (see FrameInput.landscapeTexScale); 1 when omitted. */
   landscapeTexScale?: number;
+  /** Texture LOD bias for every colour sample (see FrameInput.mipBias); 0 when omitted. */
+  mipBias?: number;
+  /** The far-terrain LOD scheme (see FrameInput.farLodScheme); 'retail' when omitted. */
+  farLodScheme?: FarLodScheme;
 }
 
 export interface WorldStats {
@@ -231,7 +235,9 @@ export class World {
   private lodDirty = true;
   private readonly activeSlots = new Int32Array(MAX_BLOCKS);
   private activeCount = 0;
-  private scheme: 'retail' = 'retail';
+  private scheme: FarLodScheme = 'retail';
+  /** The far-terrain LOD scheme the landscape blocks are planned with now (FrameInput.farLodScheme). */
+  get farLodScheme(): FarLodScheme { return this.scheme; }
 
   /** Draw lists. `opaqueList` = sorted records then the ordered tail; the executor reads `opaqueCount` records. */
   opaqueList = new Int32Array(REC_INTS * 4096);
@@ -343,7 +349,8 @@ export class World {
     this.cellTex?.clearRow(slot);
   }
 
-  private lodKey(l: BlockLod): number { return l.sideCells * 16 + (l.dir as number); }
+  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses. */
+  private lodKey(l: BlockLod): number { return blockLodKey(l); }
 
   /** Build (once) the mesh of a block at `lod` and keep it in the block's mesh cache. Null when the block has no terrain or the world has no terrain textures. */
   private buildLod(slot: number, lod: BlockLod): { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number } | null {
@@ -374,6 +381,8 @@ export class World {
 
   /** The current terrain mesh of a block (tests, the smoke tool). */
   terrainMesh(slot: number): { rec: MeshRec; side: number } | null { return this.terrain[slot]?.current ?? null; }
+  /** The `blockLodKey` of the mesh the block's slot draws now (-1: no mesh yet). For the tests and tools: the LOD the block is actually drawn at. */
+  terrainLodKey(slot: number): number { return this.terrain[slot]?.curKey ?? -1; }
 
   // ===================================================================================================== part storage
   private growParts(cap: number): void {
@@ -1130,6 +1139,8 @@ export class World {
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    const scheme = f.farLodScheme ?? 'retail';
+    if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
     if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
       this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
       this.planLods(vbx, vby);
@@ -1192,6 +1203,7 @@ export class World {
           const mesh = meshes[mi];
           st.partsDrawn++;
           const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one)
+          const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
           const ordered = mesh.ordered;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
@@ -1199,7 +1211,7 @@ export class World {
           for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
             const p = batches.pipeline[b];
             let bk = batches.bucket[b], sl = batches.slot[b];
-            if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+            if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
             if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
               if (ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
               else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
@@ -1239,6 +1251,7 @@ export class World {
         const mesh = meshes[mi];
         st.partsDrawn++;
         const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
+        const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];
@@ -1247,7 +1260,7 @@ export class World {
         for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
           const p = CELL_PIPELINE_OF[batches.pipeline[b]];
           let bk = batches.bucket[b], sl = batches.slot[b];
-          if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+          if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
           if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
           else {
             if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
@@ -1425,7 +1438,7 @@ export class World {
   updateUniforms(f: FrameInputLike): void {
     const u = this.uboIn;
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
-    u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
+    u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }

@@ -258,6 +258,35 @@ function main(): unknown {
   frame();
   checkAt('texture: mips are averaged in gamma space (checker -> 128, not 188)', draw(rowsOf(PIPE_MESH_OPAQUE, checkerLayer.bucket, [[1, 6]], mipBatch)), ...centre(1), [128, 128, 128]);
 
+  // 6c. the sampler option rows on a texture whose every mip level is a different colour (red 16, green 8, blue 4, yellow 2, magenta 1), drawn at about
+  //     1.15 texels per pixel (lod ~0.2): Texture Filtering's mip filter and Sharp bias (Frame.mipBias), Environment Texture Detail's base level.
+  {
+    const level = (n: number, c: number[]): Uint8Array => { const o = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) o.set(c, i * 4); return o; };
+    const lc = [[200, 40, 40, 255], [40, 200, 40, 255], [40, 40, 200, 255], [200, 200, 40, 255], [200, 40, 200, 255]];
+    const lay = a.textures!.acquire('levels', { width: 16, height: 16 }, [16, 8, 4, 2, 1].map((n, i) => level(n, lc[i])))!;
+    surf(7, lay);
+    const lodRows = rowsOf(PIPE_MESH_OPAQUE, lay.bucket, [[0, 7]], meshBatch(tri(0.5, 0.93)));
+    const sample = (name: string, mip: 'linear' | 'nearest' | 'none', shift: number, bias: number, want: number[]): void => {
+      a.textures!.setMipFilter(mip); a.textures!.setBaseShift(shift);
+      frame({ mipBias: bias });
+      check(name, draw(lodRows), [{ part: 0, want: want.slice(0, 3) }], `mip ${mip}, base shift ${shift}, bias ${bias}`);
+    };
+    sample('sampler: nearest mips at lod ~0.2 read level 0', 'nearest', 0, 0, lc[0]);
+    sample('sampler: mipBias +1 moves the level (lod ~1.2 reads level 1)', 'nearest', 0, 1, lc[1]);
+    sample('sampler: mipBias -1.4 (Sharp) cannot go below level 0', 'nearest', 0, -1.4, lc[0]);
+    sample('sampler: base shift 1 shows level 1 as the top level', 'nearest', 1, 0, lc[1]);
+    sample('sampler: base shift 2 is floored at the retail minimum size (8 px): a 16 px texture stays at level 1', 'nearest', 2, 0, lc[1]);
+    sample('sampler: retail builds 4 mip levels (ImgTex::CreateD3DTexture): lod ~4.2 reads level 3 (2 px), not the stored level 4 (1 px)', 'nearest', 0, 4, lc[3]);
+    sample('sampler: no mip chain (the 1999 sampler) reads the base level alone: level 0', 'none', 0, 0, lc[0]);
+    sample('sampler: no mip chain with base shift 1 reads level 1', 'none', 1, 0, lc[1]);
+    a.textures!.setMipFilter('linear'); a.textures!.setBaseShift(0); frame({ mipBias: 0 });
+    const tri3 = draw(lodRows);
+    const [tx, ty] = centre(0);
+    const t = px(tri3, tx, ty);
+    results.push({ name: 'sampler: trilinear at lod ~0.2 blends level 0 and level 1 (control: the nearest checks above read pure levels)', samples: [{ name: 'px', x: tx, y: ty, got: t, want: [0, 0, 0], ok: t[1] > 60 && t[0] < 195 && t[0] > 100 }], ok: t[1] > 60 && t[0] < 195 && t[0] > 100 });
+    frame();
+  }
+
   // 6c. detail textures (A4.6): the `mesh` program's building detail, the `cell` program's environment detail. A marked part (PART_DETAIL_BUILDING) multiplies
   //     the second texture sample over its colour (retail's DESTCOLOR / INVSRCALPHA second draw); an unmarked part, a frame with tiling 0, and the alpha pass draw plain.
   {
