@@ -14,12 +14,12 @@ This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) bu
 | `gl/GlStateCache.ts` | Shadow of the GL state the executor depends on; every setter compares first; `invalidate()` forgets everything; counts `glCalls`, program switches, texture binds, draws, triangles. |
 | `gl/Capabilities.ts` | Device limits read once, optional `WEBGL_multi_draw` / `KHR_parallel_shader_compile`, sizes derived from the limits, and the startup self-check (`{ ok, reason }`). |
 | `gl/MeshArena.ts` | One vertex buffer (32 B/vertex), one Uint32 index buffer with pre-offset indices, one VAO; free-list allocator (no compaction), doubling growth with a GPU-side copy. |
-| `gl/TextureArrays.ts` | `TEXTURE_2D_ARRAY` buckets keyed by (width, height, format, wrap), refcounted layers, full mip chains, limits from the device. |
+| `gl/TextureArrays.ts` | `TEXTURE_2D_ARRAY` buckets keyed by (width, height, wrap), plain RGBA8 (no sRGB decode on read), refcounted layers, full mip chains averaged in GAMMA space, limits from the device. |
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
 | `gl/Ubo.ts` | std140 `Frame` and `Blocks` packers (pure) and the two per-frame buffers. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
-| `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch` (+ `gl_DrawID` variants). The colour output and fog are copied from a capture of three's own program (see `common.ts`). |
-| `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache; opt-in `coalesce` and `multidraw`. |
+| `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
+| `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
 | `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes. |
 
 ## Checks
@@ -30,10 +30,33 @@ This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) bu
   checks need a browser, so they run on the main PC, not through the sim queue.
 - What three.js generates for the colour output and fog: `npx tsx tools/acgl2-capture-three-programs.ts`.
 
+## Colour and fog: retail, not three.js
+
+Retail's D3D9 fixed-function pipeline works in gamma space, and so does acgl2: textures are RGBA8 sampled with no sRGB decode,
+mips are averaged in gamma space, the vertex light and `texel * light` are gamma-space, fog is mixed in the same space, and the
+result is written as-is to the sRGB canvas. Only when the target is three's linear render target is the finished colour decoded
+once at the end (`Frame.fogParams.z = 0`). Sun, ambient and fog colours in the Frame block are retail's raw values.
+
+Fog is retail's `FOGVERTEXMODE=LINEAR`: the VERTEX stage computes `(depth - near) / (far - near)` clamped, the fragment stage mixes
+it. D3D interpolates that factor in screen space; the varying carries `vec2(f * w, w)` so the divide in the fragment stage recovers
+the screen-space value exactly (GLSL ES 3.00 has no `noperspective`). three.js does something else (an sRGB round trip and a
+per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and `shaders/common.ts` says why acgl2 differs.
+
+Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
+the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
+programs produce the same depth.
+
+## Host contract (the context is shared with three.js)
+
+Around every acgl2 pass: `renderer.resetState()` AND `acgl2.invalidateGlState()` BEFORE our passes, `renderer.resetState()` AFTER
+them, and `renderer.resetState()` after constructing `Acgl2`. The executor and the upload paths also set what three.js leaves
+behind and our cache owns (frontFace, depth func, alpha-to-coverage, stencil test, the UNPACK_* pixel-store values), so a missed
+reset cannot flip the world inside out or fail an upload; framebuffer, viewport, scissor box and bound buffers are the host's.
+
 ## Rules the code follows because a real driver enforces them
 
 - A buffer ever bound to a non-element target can never be bound to `ELEMENT_ARRAY_BUFFER`: the arena's index buffer is created
-  and written through `ELEMENT_ARRAY_BUFFER` with its VAO bound.
+  and written through `ELEMENT_ARRAY_BUFFER` with its VAO bound (the element binding is per VAO).
+- `texSubImage3D` raises INVALID_OPERATION with `UNPACK_FLIP_Y_WEBGL` or `UNPACK_PREMULTIPLY_ALPHA_WEBGL` set, and flipped float rows
+  put every part at the wrong row: every upload sets the pixel store first (shadowed in the cache).
 - Raw GL calls outside the cache (uploads) call `cache.note()` so `stats.glCalls` is honest.
-- The host resets three.js's own GL state cache after constructing `Acgl2` and after any draw in between; `invalidateGlState()` is
-  the matching call for this package's cache.

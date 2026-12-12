@@ -8,9 +8,9 @@ import type { LinkedProgram } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
-function prog(name: string): LinkedProgram {
+function prog(name: string, hasPass = true): LinkedProgram {
   return { name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation,
-    uMultiPart: { n: `${name}.u_multiPart` } as unknown as WebGLUniformLocation, uPass: { n: `${name}.u_pass` } as unknown as WebGLUniformLocation };
+    uMultiPart: { n: `${name}.u_multiPart` } as unknown as WebGLUniformLocation, uPass: hasPass ? { n: `${name}.u_pass` } as unknown as WebGLUniformLocation : null };
 }
 
 interface Rig {
@@ -27,17 +27,26 @@ function rig(opts: { multiExt?: boolean; coalesce?: boolean; multidraw?: boolean
   const mesh = prog('mesh');
   const meshMulti = prog('meshMulti');
   const punch = prog('punch');
-  const base = { depthTest: true, depthWrite: true, cullBack: true, colorWrite: true, blend: null } as const;
+  const base = { depthTest: true, depthWrite: true, depthFunc: fake.gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
   const gl = fake.gl;
   const pipelines: ExecPipeline[] = [
     { ...base, program: mesh, programMulti: meshMulti, pass: 0 },
     { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } },
     { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } },
     { ...base, program: punch, pass: 0, colorWrite: false },
+    { ...base, program: prog('land', false), pass: 0 },
+    { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL },
   ];
+  // A real VAO with an element buffer, as the arena provides: the fake checks every draw against it (bound buffer, alignment, range).
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const ebo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 1 << 20, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
   const buckets = Array.from({ length: 16 }, (_, i) => ({ bucket: i }) as unknown as WebGLTexture);
   const exec = new Executor(cache, opts.multiExt ? (gl.getExtension('WEBGL_multi_draw') as never) : null, { coalesce: opts.coalesce ?? false, multidraw: opts.multidraw ?? false });
-  const ctx: ExecContext = { vao: { vao: true } as unknown as WebGLVertexArrayObject, pipelines, bucketTexture: (b) => buckets[b] };
+  const ctx: ExecContext = { vao, pipelines, bucketTexture: (b) => buckets[b] };
   fake.log.length = 0;
   return { fake, cache, exec, ctx, pipelines };
 }
@@ -55,9 +64,10 @@ describe('acgl2 Executor: exact call counts', () => {
     // 5 draws, one pipeline, one bucket: parts all different so every draw needs its own uniform2i.
     const l = list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0, 0, 30], [0, 0, 3, 1, 30, 60], [0, 0, 4, 1, 30, 60], [0, 0, 5, 1, 90, 12]]);
     const sum = r.exec.execute(l, 5, r.ctx);
-    // setup, counted by hand: bindVertexArray 1; apply(opaque): useProgram, blend off, depthTest, depthMask, cull on,
-    // cullFace, colorMask, polygonOffset off, u_pass = 9; bucket: activeTexture + bindTexture = 2. Draws: 5 x (uniform2i + drawElements).
-    expect(r.fake.log.length).toBe(1 + 9 + 2 + 5 * 2);
+    // setup, counted by hand: bindVertexArray 1; apply(opaque): useProgram, blend off, depthTest, depthFunc, depthMask, frontFace,
+    // alpha-to-coverage off, stencil off, cull on, cullFace, colorMask, polygonOffset off, u_pass = 13; bucket: activeTexture +
+    // bindTexture = 2. Draws: 5 x (uniform2i + drawElements).
+    expect(r.fake.log.length).toBe(1 + 13 + 2 + 5 * 2);
     expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
     expect(sum.drawCalls).toBe(5);
     expect(r.fake.count('drawElements')).toBe(5);
@@ -69,7 +79,7 @@ describe('acgl2 Executor: exact call counts', () => {
     // opaque x2, alpha x2, opaque x1, in bucket 0 then bucket 1 for the last one.
     const l = list([[0, 0, 1, 0, 0, 3], [0, 0, 2, 0, 0, 3], [2, 0, 3, 0, 0, 3], [2, 0, 4, 0, 0, 3], [0, 1, 5, 0, 0, 3]]);
     r.exec.execute(l, 5, r.ctx);
-    const setup = 1 + 9 + 2;
+    const setup = 1 + 13 + 2;
     // opaque -> alpha (same program): blend on, blendFuncSeparate, blendEquationSeparate, depthMask(false), u_pass(2) = 5
     // alpha -> opaque: blend off, depthMask(true), u_pass(0) = 3 ; bucket 0 -> 1: bindTexture only (unit 2 already active) = 1
     expect(r.fake.log.length).toBe(setup + 5 * 2 + 5 + 3 + 1);
@@ -106,6 +116,30 @@ describe('acgl2 Executor: exact call counts', () => {
   });
 });
 
+describe('acgl2 Executor: state set explicitly per pipeline', () => {
+  it('a context three.js left mirrored, A2C-on, depthFunc NEVER and stencil-on is put right by the first pipeline, once', () => {
+    const r = rig();
+    const gl = r.fake.gl;
+    gl.frontFace(gl.CW); gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.depthFunc(gl.NEVER); gl.enable(gl.STENCIL_TEST);
+    r.cache.invalidate(); // the host's contract: we forget our shadow when three drew in between
+    const mark = r.fake.log.length;
+    r.exec.execute(list([[0, 0, 1, 0, 0, 3], [2, 0, 2, 0, 0, 3]]), 2, r.ctx);
+    const after = r.fake.since(mark);
+    expect(after.filter((c) => c.name === 'frontFace').map((c) => c.args[0])).toEqual([gl.CCW]);
+    expect(after.filter((c) => c.name === 'depthFunc').map((c) => c.args[0])).toEqual([gl.LESS]);
+    expect(after.filter((c) => c.name === 'disable').map((c) => c.args[0])).toEqual(expect.arrayContaining([gl.SAMPLE_ALPHA_TO_COVERAGE, gl.STENCIL_TEST]));
+    // the second pipeline (alpha) re-issued none of the three: only one frontFace / depthFunc call in total
+    expect(after.filter((c) => c.name === 'disable' && c.args[0] === gl.SAMPLE_ALPHA_TO_COVERAGE).length).toBe(1);
+  });
+
+  it('a pipeline carries its own depth func: LEQUAL on the redraw pipeline, LESS on the rest', () => {
+    const r = rig();
+    const gl = r.fake.gl;
+    r.exec.execute(list([[3, -1, 1, 0, 0, 3], [5, 0, 1, 0, 0, 3], [0, 0, 1, 0, 0, 3]]), 3, r.ctx);
+    expect(r.fake.log.filter((c) => c.name === 'depthFunc').map((c) => c.args[0])).toEqual([gl.LESS, gl.LEQUAL, gl.LESS]);
+  });
+});
+
 describe('acgl2 Executor: calls per draw on a realistic list', () => {
   it('1000 sorted draws over ~10 buckets and 3 pipelines stay at or under 2.5 GL calls per draw', () => {
     const r = rig();
@@ -120,9 +154,9 @@ describe('acgl2 Executor: calls per draw on a realistic list', () => {
     expect(rows.length).toBe(1000);
     const sum = r.exec.execute(list(rows), 1000, r.ctx);
     const callsPerDraw = r.cache.stats.glCalls / 1000;
-    // Hand count: 12 setup + 2000 draw calls + 9 bucket changes (bindTexture only) + 4 (opaque->clip) + 3 (clip->alpha) = 2028.
-    expect(r.cache.stats.glCalls).toBe(2028);
-    expect(r.fake.log.length).toBe(2028);
+    // Hand count: 16 setup + 2000 draw calls + 9 bucket changes (bindTexture only) + 4 (opaque->clip) + 3 (clip->alpha) = 2032.
+    expect(r.cache.stats.glCalls).toBe(2032);
+    expect(r.fake.log.length).toBe(2032);
     expect(callsPerDraw).toBeLessThanOrEqual(2.5);
     expect(sum.drawCalls).toBe(1000);
     // Published for the PR report.
@@ -168,6 +202,18 @@ describe('acgl2 Executor: coalesce (opt-in)', () => {
   it('on: triangles are counted per instance', () => {
     const { r } = run([5, 6, 7], true);
     expect(r.cache.stats.triangles).toBe(3 * 10);
+  });
+});
+
+describe('acgl2 Executor: coalesce on the land pipeline', () => {
+  it('blocks 5, 6, 7 on a shared mesh become one instanced draw whose uniform is the base block (the land shader adds gl_InstanceID)', () => {
+    const r = rig({ coalesce: true });
+    r.exec.execute(list([[4, 0, 5, 2, 0, 30], [4, 0, 6, 2, 0, 30], [4, 0, 7, 2, 0, 30]]), 3, r.ctx);
+    const inst = r.fake.log.filter((c) => c.name === 'drawElementsInstanced');
+    expect(inst.length).toBe(1);
+    expect(inst[0].args[4]).toBe(3);
+    expect(r.fake.log.find((c) => c.name === 'uniform2i')!.args.slice(1)).toEqual([5, 2]);
+    expect(r.fake.count('uniform1i')).toBe(0); // land has no u_pass
   });
 });
 

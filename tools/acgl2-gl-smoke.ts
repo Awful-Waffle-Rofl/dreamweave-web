@@ -2,7 +2,8 @@
  * Real-GL smoke test for packages/acgl2: bundles tools/lib/acgl2-smoke-page.ts with esbuild and runs it in a headless browser
  * (SwiftShader), exactly like tools/glsl-compile-check.ts runs its compile page. The page constructs the real Acgl2 core on a
  * real WebGL2 context, draws synthetic lists and reads pixels back: part/surface/layer addressing, lighting, fog, output
- * encode, clip and alpha passes, and that coalesce and multidraw leave the frame byte-identical.
+ * encode, clip and alpha passes, land and punch, state three.js leaves behind, growth of the arena / texture array / data textures,
+ * and that coalesce and multidraw leave the frame byte-identical.
  *
  * Usage: timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json]
  * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser or the run failed.
@@ -25,7 +26,7 @@ async function main(): Promise<number> {
   const prefer = (val('--browser') ?? 'auto') as BrowserPreference;
   const timeoutMs = Number(val('--timeout-ms') ?? 120000);
   const bundle = await build({
-    entryPoints: [process.env.SMOKE_ENTRY ?? 'tools/lib/acgl2-smoke-page.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', write: false, logLevel: 'error',
+    entryPoints: ['tools/lib/acgl2-smoke-page.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', write: false, logLevel: 'error',
   });
   const js = bundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>acgl2-smoke</title></head><body><pre id="glsl-check-result"></pre><script>${js}</script></body></html>`;

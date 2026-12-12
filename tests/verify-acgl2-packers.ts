@@ -238,6 +238,35 @@ describe('acgl2 data textures', () => {
     expect(r.parts.tex.shadow[12]).toBe(4);
   });
 
+  it('a block index outside 0..MAX_BLOCKS-1 (or not an integer) is refused: the shader would read past the Blocks array', () => {
+    const r = rig();
+    expect(() => r.parts.set(0, ID, [0, 0, 0], MAX_BLOCKS)).toThrow(/block index/);
+    expect(() => r.parts.set(0, ID, [0, 0, 0], -1)).toThrow(/block index/);
+    expect(() => r.parts.set(0, ID, [0, 0, 0], 1.5)).toThrow(/block index/);
+    r.parts.set(0, ID, [0, 0, 0], MAX_BLOCKS - 1); // the last valid slot
+    expect(r.parts.tex.shadow[12]).toBe(MAX_BLOCKS - 1);
+  });
+
+  it('every data-texture upload sets the pixel store first, even when three.js left FLIP_Y on', () => {
+    const r = rig();
+    const gl = r.fake.gl;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    r.cache.invalidate();
+    r.parts.set(0, ID, [0, 0, 0], 0);
+    r.surfaces.set(0, { bucket: 0, layer: 0, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const mark = r.fake.log.length;
+    r.parts.flush(); r.surfaces.flush();
+    const names = r.fake.names(mark);
+    expect(names.indexOf('pixelStorei')).toBeLessThan(names.indexOf('texSubImage2D'));
+    expect(r.fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY)).toBe(true);
+    // and a later row-run upload does not repeat them
+    r.parts.set(1, ID, [0, 0, 0], 0);
+    const again = r.fake.log.length;
+    r.parts.flush();
+    expect(r.fake.count('pixelStorei', again)).toBe(0);
+    expect(r.fake.count('texSubImage2D', again)).toBe(1);
+  });
+
   it('surface records share the row-run policy and live on their own unit', () => {
     const r = rig();
     const rec: SurfaceRecord = { bucket: 0, layer: 1, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 };

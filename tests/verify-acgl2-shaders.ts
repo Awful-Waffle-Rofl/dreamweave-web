@@ -1,12 +1,15 @@
 /**
- * @ac/acgl2 shader family: structure of the generated GLSL, and its colour output transform and fog checked against what a real
- * three.js program prints (tools/acgl2-capture-three-programs.ts builds three's own retail-lit materials through the stub GL).
- * Compiling the GLSL in a browser is tools/glsl-compile-check.ts --provider acgl2 (not run from vitest).
+ * @ac/acgl2 shader family: structure of the generated GLSL and the RETAIL colour model (gamma-space modulate, per-vertex linear
+ * fog, one decode at the end for a linear target). acgl2 deliberately does NOT copy three's sRGB round trip or its per-fragment
+ * smoothstep fog; one test keeps the capture of three's program (tools/acgl2-capture-three-programs.ts) to prove the difference
+ * is real. Compiling the GLSL in a browser is tools/glsl-compile-check.ts --provider acgl2 (not run from vitest); pixels are
+ * tools/acgl2-gl-smoke.ts.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { programSources, MULTIDRAW_MAX_RUN, type ProgramSource } from '../packages/acgl2/src/shaders/index.js';
-import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH } from '../packages/acgl2/src/shaders/common.js';
-import { report, type CaptureReport } from '../tools/acgl2-capture-three-programs.ts';
+import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
+import { MAX_BLOCKS } from '../packages/acgl2/src/gl/Capabilities.js';
+import { report } from '../tools/acgl2-capture-three-programs.ts';
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
@@ -67,10 +70,24 @@ describe('acgl2 shader family structure', () => {
     expect(mesh).toContain('u_blockOffset[int(meta.x + 0.5)]');
     const land = byName(base, 'land').vertex;
     expect(land).not.toContain('u_parts');
-    expect(land).toContain('u_blockOffset[u_draw.x]');
+    // land is instanced like mesh/punch: a coalesced run of blocks reads block u_draw.x + gl_InstanceID
+    expect(land).toContain('int blk = u_draw.x + gl_InstanceID;');
+    expect(land).toContain('u_blockOffset[blk]');
     // lighting: the same sum RetailLighting's vertex stage computes; land fixes the ambient scale at 1
     expect(mesh).toContain('u_ambient.rgb * u_ambient.w');
     expect(land).toContain('u_ambient.rgb * 1.0');
+  });
+
+  it('the Blocks array size comes from MAX_BLOCKS, in every program that declares the block', () => {
+    for (const p of multi) {
+      expect(p.vertex, p.name).toContain(`vec4 u_blockOffset[${MAX_BLOCKS}];`);
+      // the depth-only punch fragment has no uniforms at all; every other fragment redeclares the block with the same size
+      if (p.fragment.includes('uniform Blocks')) expect(p.fragment, p.name).toContain(`vec4 u_blockOffset[${MAX_BLOCKS}];`);
+    }
+  });
+
+  it('every vertex shader declares invariant gl_Position (a punch and the redraw over it must produce the same depth)', () => {
+    for (const p of multi) expect(p.vertex, p.name).toContain('invariant gl_Position;');
   });
 
   it('punch is depth-only', () => {
@@ -81,76 +98,60 @@ describe('acgl2 shader family structure', () => {
   });
 });
 
-describe('acgl2 colour output and fog match what three.js generates', () => {
-  let srgb: CaptureReport;
-  let linear: CaptureReport;
-  beforeAll(() => {
-    srgb = report();
-    linear = report({ linear: true });
-  });
+describe('acgl2 colour path is retail\'s gamma-space model', () => {
+  const frag = (n: string): string => byName(programSources({ partsPerRow: 256, surfacesPerRow: 512 }), n).fragment;
 
-  it('three prints, for every retail program, the sRGB encode, the retail light line and the identity output matrix', () => {
-    for (const p of srgb.programs) {
-      expect(p.outputDefines, p.name).not.toContain('TONE_MAPPING');
-      expect(p.outputDefines, p.name).not.toContain('DITHERING');
-      expect(p.outputDefines, p.name).not.toContain('PREMULTIPLIED_ALPHA');
-      expect(norm(p.outputTexelFn), p.name).toContain('return sRGBTransferOETF( vec4( value.rgb * mat3( 1.0000,-0.0000,-0.0000,-0.0000,1.0000,0.0000,0.0000,0.0000,1.0000 ), value.a ) );');
-      expect(p.fragmentTail, p.name).toContain('vec3 acLight = clamp( AC_VERTEX_LIGHT + totalEmissiveRadiance, 0.0, 1.0 );');
-      expect(p.fragmentTail, p.name).toContain('vec3 acTexel = sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) ).rgb;');
-      expect(p.fragmentTail, p.name).toContain('vec3 outgoingLight = acSRGBToLinear( acTexel * acLight );');
-    }
-    for (const p of linear.programs) expect(norm(p.outputTexelFn), p.name).toContain('LinearTransferOETF');
-  });
-
-  it('acgl2\'s colour functions are three\'s, character for character (captured text found inside ours)', () => {
-    const ours = norm(GLSL_COLOR_FUNCS);
-    for (const p of srgb.programs) {
-      expect(norm(p.sRGBTransferOETF).length, 'captured OETF').toBeGreaterThan(40);
-      expect(ours, p.name).toContain(norm(p.sRGBTransferOETF));
-      expect(ours, p.name).toContain(norm(p.acSRGBToLinear));
-    }
-  });
-
-  it('acgl2 runs the same chain in the same order: light clamp, texel encode, light multiply, decode, output encode, then fog', () => {
+  it('texel * clamp(light + emissive) with no sRGB round trip, fog mixed in the same space, one decode at the end', () => {
     const path = norm(GLSL_COLOR_PATH);
     const order = [
-      'clamp( light + vec3(emissive), 0.0, 1.0 )',
-      'sRGBTransferOETF( vec4( texelLinear, 1.0 ) ).rgb',
-      'acSRGBToLinear( acTexel * acLight )',
-      'u_fogParams.z > 0.5 ? sRGBTransferOETF( vec4( outgoingLight, 1.0 ) ).rgb : outgoingLight',
-      'smoothstep( u_fogParams.x, u_fogParams.y, depth )',
-      'mix( c, u_fogColor.rgb, fogFactor )',
+      'vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );',
+      'if (!additive) c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );',
+      'return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );',
     ];
     let at = -1;
-    for (const frag of order) {
-      const i = path.indexOf(frag);
-      expect(i, frag).toBeGreaterThan(at);
+    for (const part of order) {
+      const i = path.indexOf(part);
+      expect(i, part).toBeGreaterThan(at);
       at = i;
     }
-  });
-
-  it('fog: three uses smoothstep(near, far, view depth) per fragment on a depth varying, mixed AFTER the output encode', () => {
-    for (const p of srgb.programs) {
-      expect(p.fragmentTail, p.name).toContain('float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );');
-      expect(p.fragmentTail, p.name).toContain('gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );');
-      const tail = p.fragmentTail;
-      expect(tail.indexOf('linearToOutputTexel( gl_FragColor )'), p.name).toBeLessThan(tail.indexOf('smoothstep( fogNear, fogFar, vFogDepth )'));
-      expect(p.vertexFog, p.name).toContain('vFogDepth = - mvPosition.z;');
-      expect(p.outputDefines, p.name).toContain('USE_FOG');
-      expect(p.outputDefines, p.name).not.toContain('FOG_EXP2');
+    // exactly one transfer function exists (gamma -> linear, for the linear target); no OETF / 0.41666 encode
+    const all = norm(GLSL_COLOR_FUNCS) + path;
+    expect(all).not.toContain('sRGBTransferOETF');
+    expect(all).not.toContain('0.41666');
+    expect((all.match(/pow\(/g) ?? []).length).toBe(1);
+    for (const n of ['mesh', 'land']) {
+      expect(frag(n), n).toContain('retailColor(texel.rgb, v_light');
+      expect(frag(n), n).not.toContain('smoothstep');
     }
-    // ours: the depth varying is clip w (= -view z for a perspective projection)
-    const mesh = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512 }), 'mesh');
-    expect(mesh.vertex).toContain('v_fogDepth = gl_Position.w;');
   });
 
-  it('the clip-list program discards below alphaTest on the sampled alpha, as acgl2\'s pass 1 does', () => {
-    const clip = srgb.programs.find((p) => p.name === 'object-clip-alphatest')!;
-    expect(clip.outputDefines).not.toContain('OPAQUE');
-    const opaque = srgb.programs.find((p) => p.name === 'object')!;
-    expect(opaque.outputDefines).toContain('OPAQUE');
-    // opaque programs force alpha 1 (acgl2 pass 0), the clip program does not
-    const mesh = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512 }), 'mesh').fragment;
+  it('fog is LINEAR in view depth, computed PER VERTEX, and travels as vec2(f * w, w) for screen-space interpolation', () => {
+    expect(norm(GLSL_VERTEX_FOG)).toContain('clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0)');
+    expect(norm(GLSL_VERTEX_FOG)).toContain('u_fogColor.w > 0.5 ?');
+    expect(norm(GLSL_VERTEX_FOG)).toContain('return vec2(f * depth, depth);');
+    for (const n of ['mesh', 'land']) {
+      const p = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512 }), n);
+      expect(p.vertex, n).toContain('out vec2 v_fog;');
+      expect(p.vertex, n).toContain('v_fog = vertexFog(gl_Position.w);');
+      expect(p.fragment, n).toContain('in vec2 v_fog;');
+      expect(p.fragment, n).not.toContain('v_fogDepth');
+      expect(p.vertex, n).not.toContain('smoothstep');
+    }
+  });
+
+  it('additive surfaces skip fog (flags bit 0), the opaque pass forces alpha 1, the clip pass tests the record\'s reference', () => {
+    const mesh = frag('mesh');
+    expect(mesh).toContain('bool additive = mod(s1.w, 2.0) >= 1.0;');
     expect(mesh).toContain('float alpha = u_pass == 0 ? 1.0');
+    expect(mesh).toContain('if (u_pass == 1 && texel.a < s0.z) discard;');
+  });
+
+  it('three\'s program is a DIFFERENT chain (the capture proves it): an sRGB round trip and a per-fragment smoothstep fog', () => {
+    const srgb = report();
+    for (const p of srgb.programs) {
+      expect(p.fragmentTail, p.name).toContain('sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) )');
+      expect(p.fragmentTail, p.name).toContain('float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );');
+      expect(norm(GLSL_COLOR_FUNCS), p.name).not.toContain(norm(p.sRGBTransferOETF));
+    }
   });
 });

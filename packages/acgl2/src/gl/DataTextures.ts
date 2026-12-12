@@ -30,7 +30,7 @@
  */
 import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
-import { PART_TEXELS, SURFACE_TEXELS, partsPerRow, surfacesPerRow } from './Capabilities.js';
+import { MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, partsPerRow, surfacesPerRow } from './Capabilities.js';
 import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './Units.js';
 
 /** Floats per part in the shadow array. */
@@ -140,6 +140,7 @@ export class RowTexture {
     const usedRows = Math.max(1, Math.ceil(this.used / this.itemsPerRow));
     if (!this.tex || this.fullUpload || this.glRows !== this.rows) {
       const old = this.tex;
+      this.cache.unpackDefaults();
       const tex = gl.createTexture();
       this.cache.bindTexture2D(this.unit, tex);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, this.width, this.rows);
@@ -161,7 +162,7 @@ export class RowTexture {
       if (!this.dirty[r]) { r++; continue; }
       let e = r;
       while (e < usedRows && this.dirty[e]) e++;
-      if (!bound) { this.cache.bindTexture2D(this.unit, this.tex); bound = true; }
+      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(this.unit, this.tex); bound = true; }
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, this.width, e - r, gl.RGBA, gl.FLOAT, this.data.subarray(r * this.floatsPerRow, e * this.floatsPerRow));
       this.cache.note();
       this.uploadCalls++;
@@ -186,6 +187,7 @@ export class PartMatrices {
 
   /** Write part `index` (see packPart). */
   set(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
+    if (!Number.isInteger(blockIndex) || blockIndex < 0 || blockIndex >= MAX_BLOCKS) throw new Error(`PartMatrices.set: block index ${blockIndex} outside 0..${MAX_BLOCKS - 1}`);
     packPart(this.tex.item(index), 0, m, blockOrigin, blockIndex);
   }
 

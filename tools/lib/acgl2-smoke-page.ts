@@ -3,9 +3,18 @@
  * Chrome) and reports pixels. Bundled to one IIFE by esbuild; writes JSON into <pre id="glsl-check-result">.
  *
  * It exists because the vitest suite drives a FAKE context: this is the check that the self-check, the UBO and data-texture
- * reads, the texture array, the arena and the three draw modes do what the fake says they do.
+ * reads, the texture array, the arena and the draw modes do what the fake says they do. Scenarios, in order:
+ *   - opaque addressing, lighting, RETAIL's per-vertex linear fog (sampled at a quarter of the range, where smoothstep differs),
+ *     screen-space fog interpolation across a triangle of varying depth, gamma-space mips, linear output
+ *   - clip and alpha passes, the land program (two blocks, ambient scale fixed at 1), punch then a LEQUAL redraw at equal depth
+ *   - state three.js leaves behind (frontFace CW, alpha-to-coverage, depthFunc NEVER, stencil, FLIP_Y / PREMULTIPLY pixel store)
+ *   - coalesce and multidraw leave frames byte-identical (mesh, land, punch)
+ *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
-import { Acgl2, runSelfCheck, type ExecPipeline, type SurfaceRecord } from '../../packages/acgl2/src/index.js';
+import {
+  Acgl2, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  type ExecOptions, type SurfaceRecord,
+} from '../../packages/acgl2/src/index.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -27,19 +36,68 @@ const toPix = (nx: number, ny: number): [number, number] => [Math.min(W - 1, Mat
 
 function near(a: number[], b: number[]): boolean { return a.every((v, i) => Math.abs(v - b[i]) <= TOL); }
 
-function main(): unknown {
+function context(): WebGL2RenderingContext | null {
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
-  const gl = canvas.getContext('webgl2', { antialias: false, depth: true, preserveDrawingBuffer: true }) as WebGL2RenderingContext | null;
+  return canvas.getContext('webgl2', { antialias: false, depth: true, stencil: true, preserveDrawingBuffer: true }) as WebGL2RenderingContext | null;
+}
+
+const eq = (x: Uint8Array, y: Uint8Array): boolean => x.length === y.length && x.every((v, i) => v === y[i]);
+const solid = (r: number, g: number, b: number, al: number, n = 4): Uint8Array => { const u = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) u.set([r, g, b, al], i * 4); return u; };
+const tri = (z: number, uvScale = 1): { positions: Float32Array; normals: Float32Array; uvs: Float32Array; indices: Uint16Array; surfaceIndices: number[] } => ({
+  positions: new Float32Array([-0.2, -0.2, z, 0.2, -0.2, z, 0, 0.2, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+  uvs: new Float32Array([0, 0, uvScale, 0, uvScale / 2, uvScale]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
+});
+
+const FRAME_DEFAULTS = { view: ident(), proj: ident(), sunDir: [0, 0, 1], sunColor: [0, 0, 0], ambient: [1, 1, 1], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0 };
+
+/** Everything but pixels about one Acgl2 on one context, with a draw helper that reads the frame back. */
+function env(gl: WebGL2RenderingContext, errors: string[], init: Partial<ConstructorParameters<typeof Acgl2>[0]> = {}) {
+  const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
+  const a = new Acgl2({ gl, ...init });
+  err('construct');
+  return {
+    a, err,
+    frame(over: Record<string, unknown>, origins: number[], camera: number[]): void {
+      a.ubos!.update({ ...FRAME_DEFAULTS, ...over } as never, origins, origins.length / 3, camera);
+    },
+    /** rows: [pipeline, bucket, part, slot, firstIndex, count]. `pre` runs after the raw clear, before the host's invalidate. */
+    draw(rows: number[][], pre?: () => void): Uint8Array {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clearDepth(1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      pre?.();
+      a.invalidateGlState(); // the host's contract: forget our shadow after anything else touched the context
+      a.cache.resetFrame();
+      const list = new Int32Array(rows.length * 6);
+      rows.forEach((r, i) => list.set(r, i * 6));
+      a.drawList(list, rows.length);
+      err(`drawList x${rows.length}`);
+      const buf = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      return buf;
+    },
+  };
+}
+
+function main(): unknown {
+  const gl = context();
   if (!gl) return { error: 'no WebGL2 context' };
   const out: Record<string, unknown> = { renderer: String(gl.getParameter(gl.RENDERER)) };
   const errors: string[] = [];
-  const err = (label: string): void => { const e = gl.getError(); if (e !== 0) errors.push(`${label}: 0x${e.toString(16)}`); };
   out.errors = errors;
+  const results: ScenarioResult[] = [];
+
+  // F3: a default-flipY three texture leaves these set. The self-check and every upload below must work anyway.
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
   out.rawSelfCheck = runSelfCheck(gl);
-  err('raw self-check');
-  const a = new Acgl2({ gl });
-  err('construct');
+  if (gl.getError() !== 0) errors.push('raw self-check');
+  const e = env(gl, errors);
+  const a = e.a;
   out.health = a.health;
   out.multiDraw = a.caps.multiDraw != null;
   out.parallelCompile = a.caps.parallelShaderCompile;
@@ -47,58 +105,35 @@ function main(): unknown {
   if (!a.health.ok) return out;
   const fail = a.finishPrograms();
   if (fail) { out.linkFailure = fail; return out; }
-  err('finishPrograms');
-  const pipes = a.standardPipelines() as readonly ExecPipeline[];
+  e.err('finishPrograms');
 
-  // ---- content: one small triangle mesh, three solid textures, three surfaces
-  const tex = (r: number, g: number, b: number, al: number): Uint8Array => { const u = new Uint8Array(4 * 4 * 4); for (let i = 0; i < 16; i++) u.set([r, g, b, al], i * 4); return u; };
+  // ---- content: textures, surfaces, three meshes, parts
   const colours: Array<[string, number[]]> = [['red', [200, 40, 40, 255]], ['green', [40, 200, 40, 255]], ['blue', [40, 40, 200, 255]], ['halfAlpha', [200, 200, 40, 128]], ['lowAlpha', [200, 40, 200, 100]]];
-  const layers = colours.map(([name, c]) => a.textures!.acquire(name, { width: 4, height: 4 }, tex(c[0], c[1], c[2], c[3]))!);
-  const surf = (slot: number, img: number, over: Partial<SurfaceRecord> = {}): void => {
-    a.surfaces!.set(slot, { bucket: layers[img].bucket, layer: layers[img].layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0, ...over });
+  const layers = colours.map(([name, c]) => a.textures!.acquire(name, { width: 4, height: 4 }, solid(c[0], c[1], c[2], c[3]))!);
+  const checker = new Uint8Array(8 * 8 * 4);
+  for (let i = 0; i < 64; i++) checker.set(((i % 8) + Math.floor(i / 8)) % 2 === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], i * 4);
+  const checkerLayer = a.textures!.acquire('checker', { width: 8, height: 8 }, checker)!;
+  const surf = (slot: number, img: { bucket: number; layer: number }, over: Partial<SurfaceRecord> = {}): void => {
+    a.surfaces!.set(slot, { bucket: img.bucket, layer: img.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0, ...over });
   };
-  surf(0, 0); surf(1, 1); surf(2, 2); surf(3, 3);
-  surf(4, 4, { alphaRef: 0.5 }); // lowAlpha with a high ref (alpha 100/255 = 0.39 < 0.5: discarded in clip)
-  surf(5, 4, { alphaRef: 0.2 }); // lowAlpha with a low ref: kept in clip
-  const mesh = a.arena!.add({
-    positions: new Float32Array([-0.2, -0.2, 0.5, 0.2, -0.2, 0.5, 0, 0.2, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
-    uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
-  }, () => ({ slot: 0, list: 'opaque' }));
-  const batch = mesh.batches[0];
+  surf(0, layers[0]); surf(1, layers[1]); surf(2, layers[2]); surf(3, layers[3]);
+  surf(4, layers[4], { alphaRef: 0.5 }); // lowAlpha with a high ref (alpha 100/255 = 0.39 < 0.5: discarded in clip)
+  surf(5, layers[4], { alphaRef: 0.2 }); // lowAlpha with a low ref: kept in clip
+  surf(6, checkerLayer);
+  const bucket4 = layers[0].bucket;
+  const meshBatch = (g: ReturnType<typeof tri>) => a.arena!.add(g, () => ({ slot: 0, list: 'opaque' })).batches[0];
+  const batch = meshBatch(tri(0.5));
+  const mipBatch = meshBatch(tri(0.5, 64)); // uv 0..64 over ~13 px: sampled far below the 8x8 texture's last mip
   const ORIGIN = 1e7; // block origin far from the world origin: only an f64 subtraction keeps the part where it should be
   const CAM = [ORIGIN, 0, 0];
   const partX = [-0.6, 0, 0.6];
   partX.forEach((x, i) => a.parts!.set(i, translate(ORIGIN + x, 0, 0), [ORIGIN, 0, 0], 0));
+  const frame = (over: Record<string, unknown> = {}): void => e.frame(over, [ORIGIN, 0, 0], CAM);
+  // rows for a pipeline over the batch: (part, slot)
+  const rowsOf = (pipeline: number, bucket: number, parts: Array<[number, number]>, b = batch): number[][] => parts.map(([p, s]) => [pipeline, bucket, p, s, b.firstIndex, b.count]);
+  const draw = (rows: number[][], pre?: () => void): Uint8Array => e.draw(rows, pre);
 
-  const frame = (over: Record<string, unknown> = {}): void => {
-    a.ubos!.update({
-      view: ident(), proj: ident(), sunDir: [0, 0, 1], sunColor: [0, 0, 0], ambient: [1, 1, 1], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0, ...over,
-    } as never, [ORIGIN, 0, 0], 1, CAM);
-  };
-  const draw = (rows: number[][], pipeline: number): Uint8Array => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    gl.clearColor(0, 0, 0, 1);
-    gl.clearDepth(1);
-    gl.depthMask(true);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    a.invalidateGlState(); // raw clear/viewport/depthMask above: be conservative
-    a.cache.resetFrame();
-    const list = new Int32Array(rows.length * 6);
-    rows.forEach((r, i) => list.set([pipeline, r[0], r[1], r[2], batch.firstIndex, batch.count], i * 6));
-    err('before drawList');
-    a.arena!.upload(a.cache); err('arena.upload');
-    a.textures!.flush(); err('textures.flush');
-    a.parts!.flush(); err('parts.flush');
-    a.surfaces!.flush(); err('surfaces.flush');
-    a.drawList(list, rows.length, pipes);
-    err(`drawList pipeline ${pipeline} x${rows.length}`);
-    const buf = new Uint8Array(W * H * 4);
-    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
-    return buf;
-  };
   const centre = (i: number): [number, number] => toPix(partX[i], -0.1);
-  const results: ScenarioResult[] = [];
   const check = (name: string, buf: Uint8Array, wants: Array<{ part: number; want: number[] }>, note?: string): void => {
     const samples: Sample[] = wants.map(({ part, want }) => {
       const [x, y] = centre(part);
@@ -107,71 +142,213 @@ function main(): unknown {
     });
     results.push({ name, samples, ok: samples.every((s) => s.ok), note });
   };
+  const checkAt = (name: string, buf: Uint8Array, x: number, y: number, want: number[], note?: string): void => {
+    const got = px(buf, x, y);
+    results.push({ name, samples: [{ name: 'px', x, y, got, want, ok: near(got, want) }], ok: near(got, want), note });
+  };
   const mul = (c: number[], l: number): number[] => c.slice(0, 3).map((v) => Math.round(v * l));
   const R = colours[0][1], G = colours[1][1], B = colours[2][1];
+  const rows3 = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1], [2, 2]]);
 
-  // 1. opaque, full ambient, three parts with three surfaces: addressing of parts, surface records, layers
+  // 1. opaque, full ambient, three parts with three surfaces: addressing of parts, surface records, layers; with FLIP_Y and
+  //    PREMULTIPLY set on the context when the first upload ran (a flipped part texture would put every part at the wrong row)
   frame();
-  const rows3 = [[layers[0].bucket, 0, 0], [layers[0].bucket, 1, 1], [layers[0].bucket, 2, 2]];
-  const plain = draw(rows3, 0);
-  check('opaque: part x surface x layer', plain, [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }, { part: 2, want: B.slice(0, 3) }]);
-  const pxOutside = px(plain, ...toPix(0.9, 0.9));
-  results.push({ name: 'opaque: background untouched', samples: [{ name: 'corner', x: 0, y: 0, got: pxOutside, want: [0, 0, 0], ok: near(pxOutside, [0, 0, 0]) }], ok: near(pxOutside, [0, 0, 0]) });
+  const plain = draw(rows3);
+  check('opaque: part x surface x layer (uploads ran with FLIP_Y and PREMULTIPLY set by the host)', plain, [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }, { part: 2, want: B.slice(0, 3) }]);
+  checkAt('opaque: background untouched', plain, ...toPix(0.9, 0.9), [0, 0, 0]);
+  {
+    // control: the failure the pixel-store reset prevents is reachable here (texSubImage3D raises with FLIP_Y set; float rows flip)
+    gl.getError();
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 2, 2, 1);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 2, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(16));
+    const raised = gl.getError();
+    gl.deleteTexture(t);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    results.push({ name: 'control: texSubImage3D with UNPACK_FLIP_Y set raises on this driver (the failure acgl2 must avoid)', samples: [], ok: raised === gl.INVALID_OPERATION, note: `getError 0x${raised.toString(16)}` });
+    a.invalidateGlState();
+  }
 
-  // 2. lighting: ambient 0.25, no sun -> texel * 0.25 (three's chain: encode(decode(texel * light)))
+  // 2. lighting: ambient 0.25, no sun -> texel * 0.25 (gamma-space modulate)
   frame({ ambient: [0.25, 0.25, 0.25] });
-  check('lighting: ambient 0.25', draw(rows3, 0), [{ part: 0, want: mul(R, 0.25) }, { part: 1, want: mul(G, 0.25) }, { part: 2, want: mul(B, 0.25) }]);
+  check('lighting: ambient 0.25', draw(rows3), [{ part: 0, want: mul(R, 0.25) }, { part: 1, want: mul(G, 0.25) }, { part: 2, want: mul(B, 0.25) }]);
 
   // 3. sun: normal +Z, sun toward +Z, ambient 0, sunColor 0.5 -> light 0.5; sun away -> 0
   frame({ ambient: [0, 0, 0], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
-  check('lighting: sun along the normal', draw(rows3, 0), [{ part: 0, want: mul(R, 0.5) }]);
+  check('lighting: sun along the normal', draw(rows3), [{ part: 0, want: mul(R, 0.5) }]);
   frame({ ambient: [0, 0, 0], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, -1] });
-  check('lighting: sun behind the surface', draw(rows3, 0), [{ part: 0, want: [0, 0, 0] }]);
+  check('lighting: sun behind the surface', draw(rows3), [{ part: 0, want: [0, 0, 0] }]);
 
   // 4. object ambient scale multiplies ambient
   frame({ ambient: [0.2, 0.2, 0.2], objectAmbientScale: 2 });
-  check('lighting: objectAmbientScale 2', draw(rows3, 0), [{ part: 0, want: mul(R, 0.4) }]);
+  check('lighting: objectAmbientScale 2', draw(rows3), [{ part: 0, want: mul(R, 0.4) }]);
 
-  // 5. fog: depth = clip.w = 1; smoothstep(0.5, 1.5, 1.0) = 0.5; mixed after the encode
-  frame({ fog: { color: [0, 0, 1], near: 0.5, far: 1.5 } });
-  check('fog: smoothstep at mid depth', draw(rows3, 0), [{ part: 0, want: [R[0] / 2, R[1] / 2, (R[2] + 255) / 2].map(Math.round) }]);
+  // 5. fog, retail's linear per-vertex model: view depth (clip w) is 1.0 here. near 0.75 / far 1.75 puts the sample at 25% of the
+  //    range: linear gives 0.25, smoothstep would give 0.156, so this cannot pass by accident. The fog mixes into the colour after
+  //    the modulate, in the same (gamma) space.
+  const fogMix = (c: number[], fog: number[], f: number): number[] => c.slice(0, 3).map((v, i) => Math.round(v * (1 - f) + fog[i] * 255 * f));
+  frame({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
+  check('fog: linear at 25% of the range (0.25, not smoothstep 0.156)', draw(rows3), [{ part: 0, want: fogMix(R, [0, 0, 1], 0.25) }]);
+  frame({ fog: { color: [0, 0, 1], near: 0.1, far: 0.5 } });
+  check('fog: past far is fully fogged', draw(rows3), [{ part: 0, want: [0, 0, 255] }]);
   frame({ fog: { color: [0, 0, 1], near: 2, far: 3 } });
-  check('fog: nearer than near is unfogged', draw(rows3, 0), [{ part: 0, want: R.slice(0, 3) }]);
+  check('fog: nearer than near is unfogged', draw(rows3), [{ part: 0, want: R.slice(0, 3) }]);
+  frame({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
+  check('fog: an additive surface is not fogged (flags bit 0)', (() => { surf(7, layers[0], { flags: 1 }); return draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 7]])); })(), [{ part: 0, want: R.slice(0, 3) }]);
 
-  // 6. output not sRGB: out = acSRGBToLinear(texel) (the renderer's linear target)
+  // 5b. screen-space interpolation of the vertex fog: a triangle whose vertices sit at view depth 1, 3, 1 (proj: clip.w = z,
+  //     clip.z = 0). D3D interpolates the per-vertex factor linearly in SCREEN space; a plain GLSL varying would be perspective
+  //     correct and give a visibly different factor at the same pixel.
+  {
+    const persp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]; // clip = (x, y, 0, z)
+    const sx = [-0.8, 0.8, 0], sy = [-0.8, -0.8, 0.8], w = [1, 3, 1];
+    const fogMesh = meshBatch({
+      positions: new Float32Array([sx[0] * w[0], sy[0] * w[0], w[0], sx[1] * w[1], sy[1] * w[1], w[1], sx[2] * w[2], sy[2] * w[2], w[2]]),
+      normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
+    });
+    a.parts!.set(10, ident(), [0, 0, 0], 0);
+    e.frame({ proj: persp, fog: { color: [0, 0, 1], near: 0, far: 4 } }, [0, 0, 0], [0, 0, 0]);
+    const buf = draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[10, 0]], fogMesh));
+    const [X, Y] = [W / 2, 8]; // pixel column 32, row 8: just inside the bottom edge (y = -0.8 is row 6.4)
+    const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
+    // screen-space barycentrics of (nx, ny) in the triangle (sx, sy)
+    const d = (sy[1] - sy[2]) * (sx[0] - sx[2]) + (sx[2] - sx[1]) * (sy[0] - sy[2]);
+    const l0 = ((sy[1] - sy[2]) * (nx - sx[2]) + (sx[2] - sx[1]) * (ny - sy[2])) / d;
+    const l1 = ((sy[2] - sy[0]) * (nx - sx[2]) + (sx[0] - sx[2]) * (ny - sy[2])) / d;
+    const l2 = 1 - l0 - l1;
+    const affine = (l0 * w[0] + l1 * w[1] + l2 * w[2]) / 4; // linear in depth per vertex: f = depth / 4
+    const persCorrect = 1 / (l0 / w[0] + l1 / w[1] + l2 / w[2]) / 4;
+    checkAt('fog: per-vertex factor interpolates linearly in SCREEN space', buf, X, Y, fogMix(R, [0, 0, 1], affine),
+      `affine f=${affine.toFixed(3)} (a perspective-correct varying would give ${persCorrect.toFixed(3)})`);
+  }
+
+  // 6. output not sRGB: out = acSRGBToLinear(texel) once at the end (the renderer's linear target)
   frame({ outputSrgb: false });
   const lin = (c: number): number => { const s = c / 255; return Math.round((s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)) * 255); };
-  check('output: linear target', draw(rows3, 0), [{ part: 0, want: R.slice(0, 3).map(lin) }]);
+  check('output: linear target decodes once at the end', draw(rows3), [{ part: 0, want: R.slice(0, 3).map(lin) }]);
+
+  // 6b. gamma-space mips: a black/white checker sampled far below its 8x8 size reads the top mip. Averaged in gamma space that
+  //     is 128; averaged in linear light (the three-style path) it would be 188.
+  frame();
+  checkAt('texture: mips are averaged in gamma space (checker -> 128, not 188)', draw(rowsOf(PIPE_MESH_OPAQUE, checkerLayer.bucket, [[1, 6]], mipBatch)), ...centre(1), [128, 128, 128]);
 
   // 7. clip pass: alpha test against the record's reference, uniform-driven
   frame();
-  check('clip: alpha 100/255 < ref 0.5 is discarded', draw([[layers[4].bucket, 0, 4]], 1), [{ part: 0, want: [0, 0, 0] }]);
-  check('clip: alpha 100/255 >= ref 0.2 is kept (ONE / INV_SRC_ALPHA)', draw([[layers[4].bucket, 0, 5]], 1), [{ part: 0, want: colours[4][1].slice(0, 3) }]);
+  check('clip: alpha 100/255 < ref 0.5 is discarded', draw(rowsOf(PIPE_MESH_CLIP, bucket4, [[0, 4]])), [{ part: 0, want: [0, 0, 0] }]);
+  check('clip: alpha 100/255 >= ref 0.2 is kept (ONE / INV_SRC_ALPHA)', draw(rowsOf(PIPE_MESH_CLIP, bucket4, [[0, 5]])), [{ part: 0, want: colours[4][1].slice(0, 3) }]);
 
   // 8. alpha pass: SRC_ALPHA / INV_SRC_ALPHA over black
-  check('alpha: blends by texel alpha', draw([[layers[3].bucket, 0, 3]], 2), [{ part: 0, want: colours[3][1].slice(0, 3).map((v) => Math.round(v * 128 / 255)) }]);
+  check('alpha: blends by texel alpha', draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, 3]])), [{ part: 0, want: colours[3][1].slice(0, 3).map((v) => Math.round(v * 128 / 255)) }]);
 
-  // 9. the opt-in modes must not change a pixel
-  const modes: Record<string, { coalesce: boolean; multidraw: boolean }> = { plain: { coalesce: false, multidraw: false }, coalesce: { coalesce: true, multidraw: false }, multidraw: { coalesce: false, multidraw: true } };
-  const sameSurface = [[layers[0].bucket, 0, 0], [layers[0].bucket, 1, 0], [layers[0].bucket, 2, 0]];
+  // 9. punch: colour untouched, depth stamped; a LEQUAL redraw at the SAME depth draws, a LESS redraw does not
+  const punchOnly = rowsOf(PIPE_PUNCH, -1, [[0, 0]]);
+  check('punch: writes no colour', draw(punchOnly), [{ part: 0, want: [0, 0, 0] }]);
+  check('punch then a LEQUAL redraw at the same depth: the surface draws (invariant gl_Position)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
+  check('punch then a LESS redraw at the same depth: depth test fails, nothing draws (retail LESS)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0]])]), [{ part: 0, want: [0, 0, 0] }]);
+
+  // 10. land: block-local vertices + Blocks.offset; ambient scale fixed at 1 (objectAmbientScale ignored); blocks 1 and 2 only
+  {
+    const landBatch = meshBatch(tri(0.5));
+    const origins = [ORIGIN, 0, 0, ORIGIN - 0.6, 0, 0, ORIGIN + 0.6, 0, 0];
+    e.frame({ ambient: [0.25, 0.25, 0.25], objectAmbientScale: 2 }, origins, CAM);
+    const landRows = [[PIPE_LAND, bucket4, 1, 0, landBatch.firstIndex, landBatch.count], [PIPE_LAND, bucket4, 2, 1, landBatch.firstIndex, landBatch.count]];
+    check('land: block offset and surface slot per draw; ambient scale 1 (not 2)', draw(landRows), [{ part: 0, want: mul(R, 0.25) }, { part: 2, want: mul(G, 0.25) }]);
+    // coalesce: blocks 1 and 2 on one surface share firstIndex/count -> one instanced draw, block = u_draw.x + gl_InstanceID
+    const same = [[PIPE_LAND, bucket4, 1, 0, landBatch.firstIndex, landBatch.count], [PIPE_LAND, bucket4, 2, 0, landBatch.firstIndex, landBatch.count]];
+    a.setExecutorOptions({ coalesce: false, multidraw: false });
+    const lp = draw(same);
+    a.setExecutorOptions({ coalesce: true });
+    const before = a.cache.stats.draws;
+    const lc = draw(same);
+    check('land: coalesced run puts block 2 where block 2 is (gl_InstanceID)', lc, [{ part: 0, want: mul(R, 0.25) }, { part: 2, want: mul(R, 0.25) }]);
+    results.push({ name: 'land: coalesced frame is byte-identical to the plain loop', samples: [], ok: eq(lp, lc), note: `draws ${before} -> ${a.cache.stats.draws}` });
+    a.setExecutorOptions({ coalesce: false });
+  }
+
+  // 11. state three.js leaves behind: mirrored winding, alpha-to-coverage, a hostile depth func, the stencil test
+  frame();
+  const poisoned = draw(rows3, () => {
+    gl.frontFace(gl.CW); gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.depthFunc(gl.NEVER); gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.NEVER, 0, 0xff);
+  });
+  check('three-left state (frontFace CW, A2C on, depthFunc NEVER, stencil NEVER): pixels still right', poisoned, [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }, { part: 2, want: B.slice(0, 3) }]);
+  results.push({
+    name: 'three-left state: the pipeline set frontFace CCW, depthFunc LESS, A2C off, stencil off', samples: [],
+    ok: gl.getParameter(gl.FRONT_FACE) === gl.CCW && gl.getParameter(gl.DEPTH_FUNC) === gl.LESS && !gl.isEnabled(gl.SAMPLE_ALPHA_TO_COVERAGE) && !gl.isEnabled(gl.STENCIL_TEST),
+    note: `FRONT_FACE ${String(gl.getParameter(gl.FRONT_FACE))} DEPTH_FUNC ${String(gl.getParameter(gl.DEPTH_FUNC))}`,
+  });
+  gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+
+  // 12. the opt-in modes must not change a pixel (mesh, and punch + LEQUAL redraw)
+  const modes: Record<string, Partial<ExecOptions>> = { plain: { coalesce: false, multidraw: false }, coalesce: { coalesce: true, multidraw: false }, multidraw: { coalesce: false, multidraw: true } };
+  const sameSurface = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]]);
+  const punchRedraw = [...rowsOf(PIPE_PUNCH, -1, [[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0], [1, 0], [2, 0]])];
   const frames: Record<string, Uint8Array> = {};
+  const pframes: Record<string, Uint8Array> = {};
   const sums: Record<string, unknown> = {};
   frame();
   for (const [name, o] of Object.entries(modes)) {
-    a.executor.options = { ...o };
-    frames[name] = draw(sameSurface, 0);
+    a.setExecutorOptions(o);
+    const f = a.finishPrograms();
+    if (f) { out.linkFailure = f; return out; }
+    frames[name] = draw(sameSurface);
     sums[name] = { draws: a.stats.draws, glCalls: a.stats.glCalls };
     check(`mode ${name}: three parts, one surface`, frames[name], [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
+    pframes[name] = draw(punchRedraw);
+    check(`mode ${name}: punch then LEQUAL redraw`, pframes[name], [{ part: 0, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
   }
-  const eq = (x: Uint8Array, y: Uint8Array): boolean => x.length === y.length && x.every((v, i) => v === y[i]);
-  results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) });
-  results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw), note: a.caps.multiDraw ? 'extension present' : 'extension absent: ran the fallback loop' });
+  const ext = a.caps.multiDraw ? 'extension present' : 'extension absent: ran the fallback loop';
+  results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) && eq(pframes.plain, pframes.coalesce) });
+  results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw) && eq(pframes.plain, pframes.multidraw), note: ext });
   out.modeStats = sums;
-  err('end');
+  e.err('end of main scenarios');
+  a.dispose();
+
+  // ---- growth on a real driver (F5): arena vertex/index buffers, a texture-array bucket, both data textures
+  const gctx = context();
+  if (!gctx) { results.push({ name: 'growth: second context', samples: [], ok: false, note: 'no second WebGL2 context' }); }
+  else {
+    const g = env(gctx, errors, { arena: { initialVertices: 8, initialIndices: 24 }, textures: { startLayers: 1 } });
+    const ga = g.a;
+    const gfail = ga.finishPrograms();
+    if (gfail) { out.linkFailure = gfail; return out; }
+    const N = 12;
+    const cols: number[][] = Array.from({ length: N }, (_, i) => [30 + (i * 17) % 200, 220 - (i * 23) % 180, 60 + (i * 41) % 190, 255]);
+    const images: Array<{ bucket: number; layer: number }> = [];
+    const meshes: Array<{ firstIndex: number; count: number }> = [];
+    const addOne = (i: number): void => {
+      images.push(ga.textures!.acquire(`g${i}`, { width: 4, height: 4 }, solid(cols[i][0], cols[i][1], cols[i][2], 255))!);
+      meshes.push(ga.arena!.add(tri(0.5), () => ({ slot: 0, list: 'opaque' })).batches[0]);
+      const part = i === N - 1 ? 5000 : i; // the last one lives past the part texture's initial 4096 parts
+      const slot = i === N - 1 ? 8300 : i; // and past the surface texture's initial 8192 slots
+      const cx = -0.75 + 0.5 * (i % 4), cy = -0.6 + 0.6 * Math.floor(i / 4);
+      ga.parts!.set(part, translate(cx, cy, 0), [0, 0, 0], 0);
+      ga.surfaces!.set(slot, { bucket: images[i].bucket, layer: images[i].layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    };
+    const gRows = (n: number): number[][] => Array.from({ length: n }, (_, i) => [PIPE_MESH_OPAQUE, images[i].bucket, i === N - 1 ? 5000 : i, i === N - 1 ? 8300 : i, meshes[i].firstIndex, meshes[i].count]);
+    const cell = (i: number): [number, number] => toPix(-0.75 + 0.5 * (i % 4), -0.6 + 0.6 * Math.floor(i / 4) - 0.1);
+    g.frame({}, [0, 0, 0], [0, 0, 0]);
+    addOne(0); addOne(1);
+    const before = g.draw(gRows(2));
+    const capsBefore = { v: ga.arena!.vertexCapacity, i: ga.arena!.indexCapacity, layers: ga.textures!.layerCapacity(images[0].bucket), partRows: ga.parts!.tex.rowCount, surfRows: ga.surfaces!.tex.rowCount };
+    for (let i = 2; i < N; i++) addOne(i);
+    const after = g.draw(gRows(N));
+    const capsAfter = { v: ga.arena!.vertexCapacity, i: ga.arena!.indexCapacity, layers: ga.textures!.layerCapacity(images[0].bucket), partRows: ga.parts!.tex.rowCount, surfRows: ga.surfaces!.tex.rowCount };
+    const samples: Sample[] = [];
+    for (let i = 0; i < N; i++) { const [x, y] = cell(i); const got = px(after, x, y); samples.push({ name: `mesh${i}`, x, y, got, want: cols[i].slice(0, 3), ok: near(got, cols[i].slice(0, 3)) }); }
+    const grew = capsAfter.v > capsBefore.v && capsAfter.i > capsBefore.i && capsAfter.layers > capsBefore.layers && capsAfter.partRows > capsBefore.partRows && capsAfter.surfRows > capsBefore.surfRows;
+    results.push({ name: 'growth: arena buffers, texture-array layers and both data textures grown past their start; every mesh still draws its own image', samples, ok: grew && samples.every((s) => s.ok), note: `before ${JSON.stringify(capsBefore)} after ${JSON.stringify(capsAfter)}` });
+    // the first two meshes' pixels are unchanged by the growth (the GPU-side copy and the layer re-upload kept their contents)
+    const same = [0, 1].every((i) => { const [x, y] = cell(i); return near(px(before, x, y), px(after, x, y)); });
+    results.push({ name: 'growth: meshes drawn before the growth look the same after it', samples: [], ok: same });
+    g.err('growth scenario');
+    ga.dispose();
+  }
+
   out.glError = errors.length;
   out.results = results;
   out.allOk = results.every((r) => r.ok) && errors.length === 0 && a.health.ok;
-  a.dispose();
   return out;
 }
 

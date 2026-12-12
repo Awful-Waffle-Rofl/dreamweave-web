@@ -153,9 +153,19 @@ function compile(gl: WebGL2RenderingContext, type: number, src: string): WebGLSh
   return s;
 }
 
+/** The pixel-store parameters the check touches (it uploads FLOAT and RGBA32UI texels: they must be at their defaults to be valid). */
+function unpackParams(gl: WebGL2RenderingContext): number[] {
+  return [
+    gl.UNPACK_FLIP_Y_WEBGL, gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.UNPACK_ALIGNMENT,
+    gl.UNPACK_ROW_LENGTH, gl.UNPACK_IMAGE_HEIGHT, gl.UNPACK_SKIP_PIXELS, gl.UNPACK_SKIP_ROWS, gl.UNPACK_SKIP_IMAGES,
+  ];
+}
+
 /**
- * Runs the one-time driver check. Leaves the context's framebuffer, viewport, program, VAO, active unit and unit-0 / unit-1
- * 2D bindings as it found them; the host still resets three.js's own state cache afterwards (it does not know we ran).
+ * Runs the one-time driver check. It restores every piece of context state it touches: draw / read framebuffer, viewport,
+ * program, VAO, active unit, the 2D bindings of units 0..2, uniform-buffer binding point 0, the COPY_WRITE buffer binding, the
+ * BLEND / DEPTH_TEST / SCISSOR_TEST / CULL_FACE enables, the colour mask and the UNPACK_* pixel-store values. It cannot restore
+ * what it cannot read back; the host should still reset three.js's own state cache afterwards (it does not know we ran).
  */
 export function runSelfCheck(gl: WebGL2RenderingContext): SelfCheckResult {
   const saved = {
@@ -165,13 +175,23 @@ export function runSelfCheck(gl: WebGL2RenderingContext): SelfCheckResult {
     prog: gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null,
     vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null,
     unit: gl.getParameter(gl.ACTIVE_TEXTURE) as number,
-    t0: null as WebGLTexture | null,
-    t1: null as WebGLTexture | null,
+    tex: [null, null, null] as Array<WebGLTexture | null>,
+    ubo: (gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 0) ?? null) as WebGLBuffer | null,
+    uboStart: Number(gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, 0) ?? 0),
+    uboSize: Number(gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, 0) ?? 0),
+    copyWrite: gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING) as WebGLBuffer | null,
+    blend: gl.isEnabled(gl.BLEND), depth: gl.isEnabled(gl.DEPTH_TEST), scissor: gl.isEnabled(gl.SCISSOR_TEST), cull: gl.isEnabled(gl.CULL_FACE),
+    colorMask: (gl.getParameter(gl.COLOR_WRITEMASK) ?? [true, true, true, true]) as boolean[],
+    unpack: unpackParams(gl).map((p) => [p, gl.getParameter(p)] as [number, unknown]),
   };
-  gl.activeTexture(gl.TEXTURE0); saved.t0 = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
-  gl.activeTexture(gl.TEXTURE0 + 1); saved.t1 = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null;
+  for (let u = 0; u < 3; u++) { gl.activeTexture(gl.TEXTURE0 + u); saved.tex[u] = gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null; }
   const toDelete: Array<() => void> = [];
   try {
+    // A default-flipY three texture leaves FLIP_Y true, which makes the uploads below invalid (INVALID_OPERATION on RGBA32UI).
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0); gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0); gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
     const vs = compile(gl, gl.VERTEX_SHADER, SELF_CHECK_VS);
     if (typeof vs === 'string') return { ok: false, reason: vs };
     toDelete.push(() => gl.deleteShader(vs));
@@ -238,8 +258,15 @@ export function runSelfCheck(gl: WebGL2RenderingContext): SelfCheckResult {
     gl.useProgram(saved.prog);
     gl.bindVertexArray(saved.vao);
     for (const d of toDelete.reverse()) d();
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, saved.t0);
-    gl.activeTexture(gl.TEXTURE0 + 1); gl.bindTexture(gl.TEXTURE_2D, saved.t1);
+    for (let u = 0; u < 3; u++) { gl.activeTexture(gl.TEXTURE0 + u); gl.bindTexture(gl.TEXTURE_2D, saved.tex[u]); }
     gl.activeTexture(saved.unit);
+    // A buffer bound with bindBufferBase reports start 0 / size 0 (the whole buffer): that is not a valid bindBufferRange size.
+    if (saved.ubo && (saved.uboStart !== 0 || saved.uboSize !== 0)) gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, saved.ubo, saved.uboStart, saved.uboSize);
+    else gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, saved.ubo);
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, saved.copyWrite);
+    const cap = (flag: number, on: boolean): void => { if (on) gl.enable(flag); else gl.disable(flag); };
+    cap(gl.BLEND, saved.blend); cap(gl.DEPTH_TEST, saved.depth); cap(gl.SCISSOR_TEST, saved.scissor); cap(gl.CULL_FACE, saved.cull);
+    gl.colorMask(saved.colorMask[0], saved.colorMask[1], saved.colorMask[2], saved.colorMask[3]);
+    for (const [p, v] of saved.unpack) gl.pixelStorei(p, v as number);
   }
 }

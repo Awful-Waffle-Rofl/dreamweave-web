@@ -22,20 +22,21 @@ describe('acgl2 mip chain', () => {
     expect(mipLevelCount(8, 2)).toBe(4);
     expect(mipLevelCount(1, 1)).toBe(1);
     expect(mipSize(8, 2, 2)).toEqual([2, 1]);
-    const chain = buildMipChain(img(8, 2), 8, 2, false);
+    const chain = buildMipChain(img(8, 2), 8, 2);
     expect(chain.map((c) => c.length / 4)).toEqual([16, 4, 2, 1]);
   });
 
-  it('averages RGB in linear light for sRGB (0 and 255 -> 188) and plainly for linear data (-> 128); alpha is always linear', () => {
+  it('averages every channel in GAMMA space like retail (0 and 255 -> 128, not the 188 a linear-light average gives)', () => {
     const l0 = new Uint8Array([0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255]); // 2x2: columns black/white, alpha 0/255
-    const srgb = buildMipChain(l0, 2, 2, true);
-    expect(Array.from(srgb[1])).toEqual([188, 188, 188, 128]);
-    const lin = buildMipChain(l0, 2, 2, false);
-    expect(Array.from(lin[1])).toEqual([128, 128, 128, 128]);
+    const chain = buildMipChain(l0, 2, 2);
+    expect(Array.from(chain[1])).toEqual([128, 128, 128, 128]);
+    // a hand-computed non-trivial case: one texel 40, three texels 200 -> (40 + 600) / 4 = 160
+    const l1 = new Uint8Array(16).fill(200); l1[0] = 40;
+    expect(buildMipChain(l1, 2, 2)[1][0]).toBe(160);
   });
 
   it('rejects a level-0 of the wrong size', () => {
-    expect(() => buildMipChain(new Uint8Array(10), 2, 2, true)).toThrow();
+    expect(() => buildMipChain(new Uint8Array(10), 2, 2)).toThrow();
   });
 });
 
@@ -46,18 +47,17 @@ describe('acgl2 TextureArrays', () => {
     const b = r.arrays.acquire('b', { width: 8, height: 8 }, img(8, 8))!;
     const c = r.arrays.acquire('c', { width: 16, height: 8 }, img(16, 8))!;
     const d = r.arrays.acquire('d', { width: 8, height: 8, wrap: 'clamp' }, img(8, 8))!;
-    const e = r.arrays.acquire('e', { width: 8, height: 8, format: 'rgba8' }, img(8, 8))!;
     expect([a, b].map((h) => [h.bucket, h.layer])).toEqual([[0, 0], [0, 1]]);
-    expect(new Set([a.bucket, c.bucket, d.bucket, e.bucket]).size).toBe(4);
-    expect(r.arrays.bucketCount).toBe(4);
+    expect(new Set([a.bucket, c.bucket, d.bucket]).size).toBe(3);
+    expect(r.arrays.bucketCount).toBe(3);
     r.arrays.flush();
     const t = r.fake.textures.find((x) => x.storage)!;
     expect(t.storage![1]).toBe(4); // 8x8 -> 4 levels
-    expect(t.storage![2]).toBe(r.fake.gl.SRGB8_ALPHA8);
+    expect(t.storage![2]).toBe(r.fake.gl.RGBA8); // plain RGBA8, no sRGB decode on read (retail samples gamma-space texels)
+    expect(r.fake.textures.some((x) => x.storage && x.storage[2] === r.fake.gl.SRGB8_ALPHA8)).toBe(false);
     expect(t.storage![5]).toBe(16); // START_LAYERS
     const layer1 = t.uploads.filter((u) => u.z === 1);
     expect(layer1.map((u) => [u.level, u.w, u.h, u.bytes])).toEqual([[0, 8, 8, 256], [1, 4, 4, 64], [2, 2, 2, 16], [3, 1, 1, 4]]);
-    expect(r.fake.textures.map((x) => x.storage![2]).includes(r.fake.gl.RGBA8)).toBe(true);
     expect(r.arrays.info(d.bucket).wrap).toBe('clamp');
   });
 
@@ -75,6 +75,28 @@ describe('acgl2 TextureArrays', () => {
     const b = r.arrays.acquire('y', { width: 4, height: 4 }, img(4, 4))!;
     expect(b.layer).toBe(a.layer);
     expect(() => r.arrays.acquire('y', { width: 8, height: 8 }, img(8, 8))).toThrow(/another size/);
+    // the same image id with the same size but another wrap used to hand back the old bucket's layer silently
+    expect(() => r.arrays.acquire('y', { width: 4, height: 4, wrap: 'clamp' }, img(4, 4))).toThrow(/wrap/);
+  });
+
+  it('every upload runs with the pixel-store state it assumes, whatever three.js left behind', () => {
+    const r = rig();
+    const gl = r.fake.gl;
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); // what a default-flipY three texture leaves behind
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    r.cache.invalidate();
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    const mark = r.fake.log.length;
+    r.arrays.flush(); // a texSubImage3D with FLIP_Y set would throw in the fake, as it errors on a real context
+    const names = r.fake.names(mark);
+    expect(names.indexOf('pixelStorei')).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf('pixelStorei')).toBeLessThan(names.indexOf('texSubImage3D'));
+    expect(r.fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY && !u.premultiply)).toBe(true);
+    // a second flush with nothing pending issues no pixel-store calls (the shadow holds)
+    const again = r.fake.log.length;
+    r.arrays.acquire('b', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.flush();
+    expect(r.fake.count('pixelStorei', again)).toBe(0);
   });
 
   it('a later image uploads its one layer without re-creating the texture', () => {
@@ -144,7 +166,7 @@ describe('acgl2 TextureArrays', () => {
   it('rejects a chain with the wrong number of levels', () => {
     const r = rig();
     expect(() => r.arrays.acquire('a', { width: 8, height: 8 }, [img(8, 8), img(4, 4)])).toThrow(/mip levels/);
-    const ok = buildMipChain(img(8, 8), 8, 8, true);
+    const ok = buildMipChain(img(8, 8), 8, 8);
     expect(r.arrays.acquire('a', { width: 8, height: 8 }, ok)).not.toBeNull();
   });
 });

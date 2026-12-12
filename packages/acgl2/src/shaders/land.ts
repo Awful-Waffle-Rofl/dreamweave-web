@@ -10,23 +10,25 @@
  * TerrainRenderer / overlayArray) are the world model's job and plug in at `// M1-5 LAYERS` below.
  */
 import {
-  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
+  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
 export function landVertex(p: ShaderParams): string {
-  return `${GLSL_VERSION}${GLSL_PRECISION}
+  return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}uniform ivec2 u_draw;
-${surfaceFetch(p)}${vertexLight('1.0')}out vec2 v_uv;
+${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('1.0')}out vec2 v_uv;
 out vec3 v_light;
-out float v_fogDepth;
+out vec2 v_fog;
 flat out int v_slot;
 void main() {
-  vec3 rel = a_pos + u_blockOffset[u_draw.x].xyz;
+  // Instanced like the mesh programs: a coalesced run of blocks reads block u_draw.x + gl_InstanceID.
+  int blk = u_draw.x + gl_InstanceID;
+  vec3 rel = a_pos + u_blockOffset[blk].xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fogDepth = gl_Position.w;
+  v_fog = vertexFog(gl_Position.w);
   v_light = vertexLight(normalize(a_normal));
   v_uv = a_uv;
   v_slot = u_draw.y;
@@ -39,7 +41,7 @@ export function landFragment(p: ShaderParams): string {
 ${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 in vec2 v_uv;
 in vec3 v_light;
-in float v_fogDepth;
+in vec2 v_fog;
 flat in int v_slot;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
@@ -47,7 +49,7 @@ ${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y));
   // M1-5 LAYERS: composite the cell's overlay / road layers over \`texel\` here.
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fogDepth, false), 1.0);
+  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, false), 1.0);
 }
 `;
 }

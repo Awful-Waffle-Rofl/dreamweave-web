@@ -33,6 +33,12 @@ export class ProgramSet {
   private failure: string | null = null;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly caps: Capabilities, sources: ProgramSource[]) {
+    this.compile(sources);
+  }
+
+  /** Compile and link more programs (all started before any status is read); resolve them with `finish()`. */
+  compile(sources: ProgramSource[]): void {
+    const gl = this.gl;
     for (const src of sources) {
       const vs = gl.createShader(gl.VERTEX_SHADER)!;
       gl.shaderSource(vs, src.vertex); gl.compileShader(vs);

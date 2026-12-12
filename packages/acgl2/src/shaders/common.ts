@@ -1,24 +1,27 @@
 /**
  * GLSL ES 3.00 building blocks shared by the acgl2 programs.
  *
- * The colour functions below are copied from what three.js generates, as printed by tools/acgl2-capture-three-programs.ts
- * (run it to re-verify; `--json` for the machine form). Captured with the renderer's default sRGB output and no tone mapping,
- * dithering or premultiplied alpha (defines present in three's program: OPAQUE USE_FOG), the retail-lit Lambert fragment ends:
+ * ---- Colour model: RETAIL's, not three.js's (owner ruling for acgl2) -------------------------------------------------------
+ * Retail's D3D9 fixed-function pipeline does everything in gamma space: textures are plain 8-bit (no sRGB decode on read, mips
+ * averaged in gamma space), the vertex light is a gamma-space colour, the stage-0 modulate is `texel * light`, and the result
+ * goes straight to the back buffer. So here: textures are RGBA8, `c = texel * clamp(light + emissive)`, fog is mixed in the same
+ * space, and the result is written as-is when the target is the sRGB canvas (Frame.fogParams.z = 1). Only when the target is
+ * three's LINEAR render target is the finished colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
+ * in the Frame block are therefore retail's raw gamma-space values, not three's converted uniforms.
  *
- *   vec3 acLight = clamp( AC_VERTEX_LIGHT + totalEmissiveRadiance, 0.0, 1.0 );
- *   vec3 acTexel = sRGBTransferOETF( vec4( diffuseColor.rgb, 1.0 ) ).rgb;
- *   vec3 outgoingLight = acSRGBToLinear( acTexel * acLight );
- *   ... gl_FragColor = vec4( outgoingLight, diffuseColor.a );          // diffuseColor.a = 1.0 under OPAQUE
- *   gl_FragColor = linearToOutputTexel( gl_FragColor );                // sRGB output: sRGBTransferOETF(rgb * identity3x3); linear output: LinearTransferOETF
- *   #ifdef USE_FOG
- *     float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );      // vFogDepth = - mvPosition.z (vertex stage); FOG_EXP2 not defined
- *     gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor ); // AFTER the output encode
- *   #endif
- *   // clip-list parts add: if ( diffuseColor.a < alphaTest ) discard;
+ * What three.js does instead (kept for reference, NOT used): `tools/acgl2-capture-three-programs.ts` prints it. With sRGB output
+ * its retail-lit Lambert fragment decodes an SRGB8_ALPHA8 sample to linear, re-encodes it (`sRGBTransferOETF`), multiplies by the
+ * vertex light, decodes again (`acSRGBToLinear`), then encodes for the output, and mixes its fog per FRAGMENT with
+ * `smoothstep(near, far, vFogDepth)` after that encode. That round trip is three-specific and is why acgl2 does not copy it.
  *
- * So three's fog is smoothstep(near, far, view depth) evaluated PER FRAGMENT on an interpolated depth varying, not linear and
- * not per vertex; the programs here do exactly that (`v_fogDepth` = clip w = -view z for a perspective projection).
+ * ---- Fog: retail's per-VERTEX LINEAR fog (FOGVERTEXMODE=LINEAR, FOGTABLEMODE=NONE; SetDefaultD3DStates @ 005a3800) -------------
+ * The vertex stage computes the fog amount `(depth - near) / (far - near)` clamped to 0..1 from the view depth (clip w) and the
+ * fragment stage mixes it over the colour (colour * (1 - f) + fogColor * f). D3D interpolates that per-vertex factor linearly in
+ * SCREEN space; GLSL ES 3.00 varyings are perspective-correct and `noperspective` does not exist, so the factor travels as
+ * `vec2(f * w, w)`: perspective-correct interpolation of both and a divide recovers the screen-space linear value exactly.
  */
+
+import { MAX_BLOCKS } from '../gl/Capabilities.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -38,16 +41,20 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogParams;
 };
 layout(std140) uniform Blocks {
-  vec4 u_blockOffset[64];
+  vec4 u_blockOffset[${MAX_BLOCKS}];
 };
 `;
 
-/** three's sRGBTransferOETF and RetailLighting's acSRGBToLinear, verbatim from the capture. */
-export const GLSL_COLOR_FUNCS = `vec4 sRGBTransferOETF( in vec4 value ) {
-  return vec4( mix( pow( value.rgb, vec3( 0.41666 ) ) * 1.055 - vec3( 0.055 ), value.rgb * 12.92, vec3( lessThanEqual( value.rgb, vec3( 0.0031308 ) ) ) ), value.a );
-}
-vec3 acSRGBToLinear( in vec3 c ) {
+/** Gamma -> linear, used once at the end when the target is three's linear render target (RetailLighting's acSRGBToLinear). */
+export const GLSL_COLOR_FUNCS = `vec3 acSRGBToLinear( in vec3 c ) {
   return mix( c / 12.92, pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), step( 0.04045, c ) );
+}
+`;
+
+/** Vertex-stage fog (see the header): the varying carries vec2(f * w, w). */
+export const GLSL_VERTEX_FOG = `vec2 vertexFog(float depth) {
+  float f = u_fogColor.w > 0.5 ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  return vec2(f * depth, depth);
 }
 `;
 
@@ -116,19 +123,12 @@ export function vertexLight(ambientScale: string): string {
 }
 
 /**
- * Fragment colour path shared by `mesh` and `land` (see the capture comment at the top of this file).
- * `texel` is the SRGB8_ALPHA8 sample (already decoded to linear by the sampler, as three's sRGB map is), `light` the
- * interpolated vertex light, `emissive` the surface luminosity.
+ * Fragment colour path shared by `mesh` and `land` (see the header). `texel` is the plain RGBA8 sample (gamma space), `light` the
+ * interpolated vertex light, `emissive` the surface luminosity, `vfog` the interpolated vertex-fog varying (vec2 f*w, w).
  */
-export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texelLinear, vec3 light, float emissive, float depth, bool additive) {
-  vec3 acLight = clamp( light + vec3(emissive), 0.0, 1.0 );
-  vec3 acTexel = sRGBTransferOETF( vec4( texelLinear, 1.0 ) ).rgb;
-  vec3 outgoingLight = acSRGBToLinear( acTexel * acLight );
-  vec3 c = u_fogParams.z > 0.5 ? sRGBTransferOETF( vec4( outgoingLight, 1.0 ) ).rgb : outgoingLight;
-  if (u_fogColor.w > 0.5 && !additive) {
-    float fogFactor = smoothstep( u_fogParams.x, u_fogParams.y, depth );
-    c = mix( c, u_fogColor.rgb, fogFactor );
-  }
-  return c;
+export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive) {
+  vec3 c = texel * clamp( light + vec3(emissive), 0.0, 1.0 );
+  if (!additive) c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );
+  return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
 `;

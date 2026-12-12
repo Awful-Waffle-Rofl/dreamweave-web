@@ -174,6 +174,17 @@ export class MeshArena {
     }
     const surfaces = Array.from(bySurface.keys()).sort((a, b) => a - b);
 
+    // Everything that can throw runs BEFORE the two allocations: a failed add must not leak vertex or index ranges (the arena
+    // never compacts, so a leaked range is lost for good).
+    for (let t = 0; t < triCount; t++) {
+      for (let k = 0; k < 3; k++) {
+        const v = geom.indices[t * 3 + k];
+        if (v < 0 || v >= baseVerts) throw new Error(`MeshArena.add: triangle ${t} index ${v} out of range (${baseVerts} vertices)`);
+      }
+    }
+    const bindings = new Map<number, SurfaceBinding>();
+    for (const sid of surfaces) bindings.set(sid, resolve(sid));
+
     // Reversed vertex copies for every vertex a double-sided triangle uses.
     const reversedOf = new Int32Array(baseVerts).fill(-1);
     let added = 0;
@@ -181,7 +192,6 @@ export class MeshArena {
       if (!geom.doubleSided?.[t]) continue;
       for (let k = 0; k < 3; k++) {
         const v = geom.indices[t * 3 + k];
-        if (v < 0 || v >= baseVerts) throw new Error(`MeshArena.add: index ${v} out of range (${baseVerts} vertices)`);
         if (reversedOf[v] < 0) reversedOf[v] = baseVerts + added++;
       }
     }
@@ -211,11 +221,10 @@ export class MeshArena {
     const batches: MeshBatch[] = [];
     let w = 0;
     for (const sid of surfaces) {
-      const b = resolve(sid);
+      const b = bindings.get(sid)!;
       const start = w;
       for (const t of bySurface.get(sid)!) {
         const a = geom.indices[t * 3], b1 = geom.indices[t * 3 + 1], c = geom.indices[t * 3 + 2];
-        if (a < 0 || a >= baseVerts || b1 < 0 || b1 >= baseVerts || c < 0 || c >= baseVerts) throw new Error(`MeshArena.add: triangle ${t} index out of range`);
         idx[w++] = vertexBase + a; idx[w++] = vertexBase + b1; idx[w++] = vertexBase + c;
         if (geom.doubleSided?.[t]) {
           idx[w++] = vertexBase + reversedOf[a]; idx[w++] = vertexBase + reversedOf[c]; idx[w++] = vertexBase + reversedOf[b1];

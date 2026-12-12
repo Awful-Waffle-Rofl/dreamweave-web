@@ -4,15 +4,18 @@
  * Every distinct image is one layer of the bucket that matches its size. Layers are reference counted by a caller-chosen image
  * id, freed layers are reused, and a full bucket doubles its layer count (a new texture that re-uploads every live layer from
  * the CPU copy held per layer; GL has no cheap layer copy). Mip chains are complete: the caller gives level 0 (a box-filtered
- * chain is built here, averaging in linear light for 'srgb8a8') or the whole chain.
+ * chain is built here, averaging in GAMMA space like retail's D3D9 mip generation) or the whole chain.
  *
  * Limits (policy follows the renderer's objectBatch/textureArrayGroup.ts, but every number derives from the device):
  *  - layers per bucket <= min(MAX_ARRAY_TEXTURE_LAYERS, floor(MAX_GROUP_BYTES / (w*h*4))); a bucket whose single layer would
  *    exceed MAX_GROUP_BYTES, or an image wider/taller than MAX_TEXTURE_SIZE, is refused (acquire returns null);
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
+ *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
+ *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
+ *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 128 MiB total -> ~341 MiB).
  *
- * Formats: 'srgb8a8' (SRGB8_ALPHA8; what the shaders assume for every colour texture, as three samples its sRGB maps) and
- * 'rgba8' (linear data). Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces).
+ * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
+ * SRGB8_ALPHA8 was dropped with the three-style round trip. Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces).
  *
  * Uploads happen in `flush()`, bound on TEX_UNIT_ARRAY through the state cache so the cache stays truthful.
  */
@@ -20,7 +23,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
 import { TEX_UNIT_ARRAY } from './Units.js';
 
-export type ArrayFormat = 'srgb8a8' | 'rgba8';
+export type ArrayFormat = 'rgba8';
 export type WrapMode = 'repeat' | 'clamp';
 
 export interface ArrayKey {
@@ -50,20 +53,8 @@ export function mipSize(w: number, h: number, level: number): [number, number] {
   return [Math.max(1, w >> level), Math.max(1, h >> level)];
 }
 
-const SRGB_TO_LINEAR = new Float32Array(256);
-for (let i = 0; i < 256; i++) {
-  const c = i / 255;
-  SRGB_TO_LINEAR[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-const LINEAR_TO_SRGB_LUT = new Uint8Array(4097);
-for (let i = 0; i <= 4096; i++) {
-  const l = i / 4096;
-  const c = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
-  LINEAR_TO_SRGB_LUT[i] = Math.max(0, Math.min(255, Math.round(c * 255)));
-}
-
-/** A full mip chain (level 0 first) by 2x2 box filtering; RGB averaged in linear light when `srgb`, alpha always linear. */
-export function buildMipChain(level0: Uint8Array, w: number, h: number, srgb: boolean): Uint8Array[] {
+/** A full mip chain (level 0 first) by 2x2 box filtering, every channel averaged in gamma space (retail's mip generation). */
+export function buildMipChain(level0: Uint8Array, w: number, h: number): Uint8Array[] {
   if (level0.length !== w * h * 4) throw new Error(`buildMipChain: ${level0.length} bytes for ${w}x${h}`);
   const chain: Uint8Array[] = [level0];
   const n = mipLevelCount(w, h);
@@ -78,15 +69,7 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, srgb: bo
         const x0 = Math.min(pw - 1, x * 2), x1 = Math.min(pw - 1, x * 2 + 1);
         const p = [(y0 * pw + x0) * 4, (y0 * pw + x1) * 4, (y1 * pw + x0) * 4, (y1 * pw + x1) * 4];
         const o = (y * cw + x) * 4;
-        for (let c = 0; c < 3; c++) {
-          if (srgb) {
-            const lin = (SRGB_TO_LINEAR[src[p[0] + c]] + SRGB_TO_LINEAR[src[p[1] + c]] + SRGB_TO_LINEAR[src[p[2] + c]] + SRGB_TO_LINEAR[src[p[3] + c]]) * 0.25;
-            dst[o + c] = LINEAR_TO_SRGB_LUT[Math.round(lin * 4096)];
-          } else {
-            dst[o + c] = Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
-          }
-        }
-        dst[o + 3] = Math.round((src[p[0] + 3] + src[p[1] + 3] + src[p[2] + 3] + src[p[3] + 3]) / 4);
+        for (let c = 0; c < 4; c++) dst[o + c] = Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
       }
     }
     chain.push(dst);
@@ -157,7 +140,7 @@ export class TextureArrays {
   }
 
   private bucketFor(key: ArrayKey): Bucket | null {
-    const format = key.format ?? 'srgb8a8';
+    const format = key.format ?? 'rgba8';
     const wrap = key.wrap ?? 'repeat';
     const k = `${key.width}x${key.height}:${format}:${wrap}`;
     const have = this.byKey.get(k);
@@ -183,13 +166,15 @@ export class TextureArrays {
     const known = this.byId.get(imageId);
     if (known) {
       const b = this.buckets[known.bucket];
-      if (b.width !== key.width || b.height !== key.height) throw new Error(`TextureArrays.acquire: image ${String(imageId)} re-acquired with another size`);
+      if (b.width !== key.width || b.height !== key.height || b.format !== (key.format ?? 'rgba8') || b.wrap !== (key.wrap ?? 'repeat')) {
+        throw new Error(`TextureArrays.acquire: image ${String(imageId)} re-acquired with another size, format or wrap`);
+      }
       known.refs++;
       return { bucket: known.bucket, layer: known.layer };
     }
     const b = this.bucketFor(key);
     if (!b) return null;
-    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height, b.format === 'srgb8a8');
+    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height);
     if (chain.length !== b.mipLevels) throw new Error(`TextureArrays.acquire: ${chain.length} mip levels given, ${b.mipLevels} needed for ${b.width}x${b.height}`);
     for (let l = 0; l < chain.length; l++) {
       const [w, h] = mipSize(b.width, b.height, l);
@@ -243,12 +228,14 @@ export class TextureArrays {
   /** Create/grow textures and upload pending layers. Call before the frame's draws. */
   flush(): void {
     const gl = this.gl;
+    let primed = false;
     for (const b of this.buckets) {
       if (b.fullUpload || b.glCapacity !== b.capacity || !b.texture) {
         const old = b.texture;
+        if (!primed) { this.cache.unpackDefaults(); primed = true; }
         const tex = gl.createTexture();
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, b.format === 'srgb8a8' ? gl.SRGB8_ALPHA8 : gl.RGBA8, b.width, b.height, b.capacity);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, gl.RGBA8, b.width, b.height, b.capacity);
         const wrap = b.wrap === 'clamp' ? gl.CLAMP_TO_EDGE : gl.REPEAT;
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -262,6 +249,7 @@ export class TextureArrays {
         b.fullUpload = false;
         if (old) { gl.deleteTexture(old); this.cache.note(); }
       } else if (b.pending.length > 0) {
+        if (!primed) { this.cache.unpackDefaults(); primed = true; }
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
         for (const layer of b.pending) {
           const rec = b.live.get(layer);

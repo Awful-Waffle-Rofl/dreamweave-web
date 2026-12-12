@@ -22,10 +22,15 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'mesh', vertex: meshVertex(base), fragment: meshFragment(base) },
     { name: 'punch', vertex: punchVertex(base), fragment: punchFragment() },
   ];
-  if (p.multiDraw) {
-    const m: ShaderParams = { ...p, multiDraw: true };
-    out.push({ name: 'meshMulti', vertex: meshVertex(m), fragment: meshFragment(m) });
-    out.push({ name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() });
-  }
+  if (p.multiDraw) out.push(...multiProgramSources(p));
   return out;
+}
+
+/** Just the gl_DrawID variants (compiled lazily by Acgl2 when multidraw is switched on). */
+export function multiProgramSources(p: ShaderParams): ProgramSource[] {
+  const m: ShaderParams = { ...p, multiDraw: true };
+  return [
+    { name: 'meshMulti', vertex: meshVertex(m), fragment: meshFragment(m) },
+    { name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() },
+  ];
 }

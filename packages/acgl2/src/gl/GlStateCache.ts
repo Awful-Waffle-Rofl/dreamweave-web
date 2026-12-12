@@ -9,7 +9,8 @@
  * Draw-path helpers (`uniform2i`, `drawElements`, `drawElementsInstanced`, `multiDrawElements`) live here so they are counted
  * in the same place the state calls are. Upload paths in other modules that go around the cache call `note()` per GL call.
  *
- * Scope: only state the executor and the arenas depend on is shadowed (see the fields below). ELEMENT_ARRAY_BUFFER is VAO
+ * Scope: only state the executor, the arenas and the uploads depend on is shadowed (see the fields below; includes frontFace,
+ * alpha-to-coverage and the UNPACK_* pixel-store parameters, which three.js changes and never restores). ELEMENT_ARRAY_BUFFER is VAO
  * state and is never touched while another VAO is bound: bulk uploads use COPY_WRITE_BUFFER / COPY_READ_BUFFER targets.
  */
 
@@ -58,6 +59,9 @@ export class GlStateCache {
   private depthFuncV: number | undefined;
   private cull: boolean | undefined;
   private cullFaceV: number | undefined;
+  private frontFaceV: number | undefined;
+  private a2c: boolean | undefined;
+  private readonly pixelStore = new Map<number, number | boolean>();
   private cmR: boolean | undefined;
   private cmG: boolean | undefined;
   private cmB: boolean | undefined;
@@ -102,7 +106,8 @@ export class GlStateCache {
     this.blendSrcRgb = this.blendDstRgb = this.blendSrcA = this.blendDstA = undefined;
     this.blendEqRgb = this.blendEqA = undefined;
     this.depthTest = undefined; this.depthMaskOn = undefined; this.depthFuncV = undefined;
-    this.cull = undefined; this.cullFaceV = undefined;
+    this.cull = undefined; this.cullFaceV = undefined; this.frontFaceV = undefined; this.a2c = undefined;
+    this.pixelStore.clear();
     this.cmR = this.cmG = this.cmB = this.cmA = undefined;
     this.stencil = undefined;
     this.polyOffset = undefined; this.polyFactor = undefined; this.polyUnits = undefined;
@@ -233,6 +238,21 @@ export class GlStateCache {
     this.stats.glCalls++;
   }
 
+  /** gl.frontFace: three leaves CW set after a mirrored object, so every pipeline sets it explicitly. */
+  frontFace(mode: number): void {
+    if (this.frontFaceV === mode) return;
+    this.gl.frontFace(mode);
+    this.frontFaceV = mode;
+    this.stats.glCalls++;
+  }
+
+  /** SAMPLE_ALPHA_TO_COVERAGE: three enables it per foliage material and leaves it on. */
+  setAlphaToCoverage(on: boolean): void {
+    if (this.a2c === on) return;
+    this.cap(this.gl.SAMPLE_ALPHA_TO_COVERAGE, on);
+    this.a2c = on;
+  }
+
   colorMask(r: boolean, g: boolean, b: boolean, a: boolean): void {
     if (this.cmR === r && this.cmG === g && this.cmB === b && this.cmA === a) return;
     this.gl.colorMask(r, g, b, a);
@@ -284,6 +304,34 @@ export class GlStateCache {
     this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, fb);
     this.drawFb = fb;
     this.stats.glCalls++;
+  }
+
+  // ---------------------------------------------------------------------------------------------------- pixel store
+
+  /** gl.pixelStorei, shadowed (a pixel-store value is context state three.js changes before its own uploads). */
+  pixelStorei(pname: number, value: number | boolean): void {
+    if (this.pixelStore.get(pname) === value) return;
+    this.gl.pixelStorei(pname, value as number);
+    this.pixelStore.set(pname, value);
+    this.stats.glCalls++;
+  }
+
+  /**
+   * Put every UNPACK_* parameter an upload depends on into the state our uploads assume: no flip, no premultiply, no colour
+   * space conversion, tightly packed (alignment 4 is the default and right for the RGBA / RGBA32F rows uploaded), no row length,
+   * image height or skip. Call before every texSubImage*: three.js sets FLIP_Y / PREMULTIPLY per texture and never restores them.
+   */
+  unpackDefaults(): void {
+    const gl = this.gl;
+    this.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    this.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    this.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    this.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    this.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+    this.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    this.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    this.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
   }
 
   // ---------------------------------------------------------------------------------------------------- uniforms and draws

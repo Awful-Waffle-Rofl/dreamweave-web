@@ -5,11 +5,11 @@
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w unused
- *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term); w unused
+ *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term), RETAIL's gamma-space value; w unused
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale
  *                                   (objects multiply the ambient by it, the landscape by 1: RetailLighting.ts retailObjectAmbientScale)
- *   vec4  fogColor        [28..31]  rgb = fog colour exactly as three's `fogColor` uniform holds it; w = 1 when fog is on
- *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = encode to sRGB like three), w = time (s)
+ *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
+ *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target is the sRGB canvas: the gamma-space result is written as-is; 0 = three's linear target: decoded to linear once), w = time (s)
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (binding 1), vec4 offset[MAX_BLOCKS], 1024 bytes ---------------------------------------------------------------

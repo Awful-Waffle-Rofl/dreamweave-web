@@ -7,6 +7,11 @@
  *    (`bufferBytes`). Textures record their storage and every sub-image upload (`textures`).
  *  - Limits (`getParameter`) default to the WebGL2 guaranteed minimums and are overridable; extensions are opt-in; compile
  *    and link results, the parallel-compile completion flag and readPixels bytes are configurable.
+ *  - Real-driver rules the fake enforces (each found by tools/acgl2-gl-smoke.ts or a review, each with a test): a buffer first bound to
+ *    a non-element target cannot become an ELEMENT_ARRAY_BUFFER; the element binding is PER VAO; draws need a bound element buffer,
+ *    an aligned in-range byte offset and a current program; getUniformLocation is null for a name the program does not declare AND
+ *    use (the optimiser drops it); a uniform write with another program's location throws; texSubImage3D with UNPACK_FLIP_Y or
+ *    UNPACK_PREMULTIPLY set throws; every upload records the pixel-store values in force. `strictDraws: false` turns the draw checks off.
  *  - Unknown methods are logged no-ops; unknown ALL_CAPS properties are distinct stable numbers (a handful carry their real
  *    values: arithmetic like TEXTURE0 + unit needs them).
  */
@@ -64,6 +69,8 @@ export interface FakeGlOptions {
   incompleteFramebuffer?: boolean;
   /** Throw from the Nth texelFetch-style draw: used to test that a self-check exception is caught. */
   throwOnDrawArrays?: boolean;
+  /** Check every draw (bound element buffer in the current VAO, aligned in-range offset, current program). Default true. */
+  strictDraws?: boolean;
 }
 
 export interface FakeObject {
@@ -75,7 +82,7 @@ export interface FakeTexture extends FakeObject {
   /** texStorage2D/3D: [target, levels, internalFormat, width, height, depth?] */
   storage: unknown[] | null;
   /** texSubImage2D/3D calls: args as given (without the pixel source) plus the byte length of the source. */
-  uploads: Array<{ target: unknown; level: number; x: number; y: number; z: number; w: number; h: number; d: number; bytes: number }>;
+  uploads: Array<{ target: unknown; level: number; x: number; y: number; z: number; w: number; h: number; d: number; bytes: number; flipY: boolean; premultiply: boolean }>;
   params: Record<string, number>;
 }
 
@@ -108,7 +115,8 @@ const REAL: Record<string, number> = {
   VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, CURRENT_PROGRAM: 0x8b8d,
   FRAMEBUFFER_COMPLETE: 0x8cd5, INVALID_INDEX: 0xffffffff, VIEWPORT: 0x0ba2, ACTIVE_TEXTURE: 0x84e0, VERTEX_ARRAY_BINDING: 0x85b5,
   DRAW_FRAMEBUFFER_BINDING: 0x8ca6, READ_FRAMEBUFFER_BINDING: 0x8caa, TEXTURE_BINDING_2D: 0x8069,
-  COMPLETION_STATUS_KHR: 0x91b1,
+  COMPLETION_STATUS_KHR: 0x91b1, NONE: 0, BROWSER_DEFAULT_WEBGL: 0x9244, CW: 0x0900, CCW: 0x0901,
+  COLOR_WRITEMASK: 0x0c23, UNIFORM_BUFFER_BINDING: 0x8a28, UNIFORM_BUFFER_START: 0x8a29, UNIFORM_BUFFER_SIZE: 0x8a2a, COPY_WRITE_BUFFER_BINDING: 0x8f37,
 };
 
 function byteLength(src: unknown): number {
@@ -149,13 +157,56 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   };
   const buffers = new Map<FakeObject, Uint8Array>();
   const bound = new Map<number, FakeObject | null>();
+  const vaoElement = new Map<FakeObject | null, FakeObject | null>();
+  let currentVao: FakeObject | null = null;
+  let currentProgram: FakeObject | null = null;
+  const programShaders = new Map<FakeObject, FakeObject[]>();
+  const enabled = new Set<number>();
+  let colorMask = [true, true, true, true];
+  const pixelStore = new Map<number, number | boolean>();
+  const uboBindings = new Map<number, { buf: FakeObject | null; start: number; size: number }>();
+  const K = (name: string): number => {
+    let v = consts.get(name);
+    if (v === undefined) { v = nextConst++; consts.set(name, v); }
+    return v;
+  };
+  const getBound = (target: number): FakeObject | null | undefined => (target === REAL.ELEMENT_ARRAY_BUFFER ? vaoElement.get(currentVao) ?? null : bound.get(target));
+  const invalid = (what: string): never => { throw new Error(`fakeGl: INVALID_OPERATION: ${what}`); };
+  const strict = (): boolean => opts.strictDraws !== false;
+  const checkDraw = (count: number, type: unknown, byteOffset: number, label: string): void => {
+    if (!strict()) return;
+    if (!currentProgram) invalid(`${label} with no current program`);
+    const eb = vaoElement.get(currentVao) ?? null;
+    if (!eb) invalid(`${label} with no ELEMENT_ARRAY_BUFFER bound in the current VAO`);
+    if (type !== REAL.UNSIGNED_INT) invalid(`${label}: only UNSIGNED_INT indices are used here`);
+    if (byteOffset % 4 !== 0) invalid(`${label}: byte offset ${byteOffset} is not a multiple of the index size`);
+    const store = buffers.get(eb as FakeObject);
+    if (!store) invalid(`${label}: element buffer has no storage`);
+    if (byteOffset + count * 4 > store!.length) invalid(`${label}: reads ${byteOffset + count * 4} bytes of a ${store!.length}-byte element buffer`);
+  };
+  /** A uniform is queryable only when the program's shader text declares it with `uniform` AND mentions it elsewhere (else the compiler drops it). */
+  const uniformLive = (prog: FakeObject, name: string): boolean => {
+    const text = (programShaders.get(prog) ?? []).map((sh) => shaderSrc.get(sh) ?? '').join('\n');
+    const decl = new RegExp(`\\buniform\\s+(?:(?:highp|mediump|lowp)\\s+)?\\w+\\s+${name}\\b`);
+    if (!decl.test(text)) return false;
+    return (text.match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length >= 2;
+  };
+  const checkUniform = (loc: unknown): void => {
+    const l = loc as { program?: FakeObject } | null;
+    if (l && l.program && l.program !== currentProgram) invalid('uniform write with a location of another program');
+  };
   const firstKind = new Map<FakeObject, 'element' | 'other'>();
+  const shaderSrc = new Map<FakeObject, string>();
   const textures: FakeTexture[] = [];
   const texBound = new Map<number, FakeTexture | null>();
   let activeUnit = REAL.TEXTURE0;
-  const shaderSrc = new Map<FakeObject, string>();
   const multi = {
-    multiDrawElementsWEBGL: (...args: unknown[]): void => { log.push({ name: 'multiDrawElementsWEBGL', args: args.map(snapshot) }); },
+    multiDrawElementsWEBGL: (...args: unknown[]): void => {
+      log.push({ name: 'multiDrawElementsWEBGL', args: args.map(snapshot) });
+      // args: mode, counts, countsOffset, type, offsets, offsetsOffset, drawcount
+      const counts = args[1] as ArrayLike<number>, co = args[2] as number, offsets = args[4] as ArrayLike<number>, oo = args[5] as number;
+      for (let i = 0; i < (args[6] as number); i++) checkDraw(counts[co + i], args[3], offsets[oo + i], `multiDrawElements[${i}]`);
+    },
   };
 
   const methods: Record<string, (...a: unknown[]) => unknown> = {
@@ -169,11 +220,42 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         case REAL.MAX_TEXTURE_IMAGE_UNITS: return limits.maxTextureImageUnits;
         case REAL.UNIFORM_BUFFER_OFFSET_ALIGNMENT: return limits.uniformBufferOffsetAlignment;
         case REAL.VIEWPORT: return new Int32Array([0, 0, 300, 150]);
-        case REAL.ACTIVE_TEXTURE: return REAL.TEXTURE0;
-        case REAL.TEXTURE_BINDING_2D: return null;
-        default: return null;
+        case REAL.ACTIVE_TEXTURE: return activeUnit;
+        case REAL.TEXTURE_BINDING_2D: return texBound.get(activeUnit * 0x100000 + REAL.TEXTURE_2D) ?? null;
+        case REAL.CURRENT_PROGRAM: return currentProgram;
+        case REAL.VERTEX_ARRAY_BINDING: return currentVao;
+        case REAL.COLOR_WRITEMASK: return colorMask.slice();
+        case REAL.COPY_WRITE_BUFFER: return bound.get(REAL.COPY_WRITE_BUFFER) ?? null;
+        default: {
+          if (pixelStore.has(p as number)) return pixelStore.get(p as number);
+          if ((p as number) === K('UNPACK_COLORSPACE_CONVERSION_WEBGL')) return K('BROWSER_DEFAULT_WEBGL');
+          if ((p as number) === K('UNPACK_ALIGNMENT')) return 4;
+          if ((p as number) === K('UNPACK_FLIP_Y_WEBGL') || (p as number) === K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) return false;
+          if (String([...consts.entries()].find(([, v]) => v === p)?.[0] ?? '').startsWith('UNPACK_')) return 0;
+          return null;
+        }
       }
     },
+    getIndexedParameter: (p, i) => {
+      const u = uboBindings.get(i as number);
+      if (p === REAL.UNIFORM_BUFFER_BINDING) return u?.buf ?? null;
+      if (p === REAL.UNIFORM_BUFFER_START) return u?.start ?? 0;
+      if (p === REAL.UNIFORM_BUFFER_SIZE) return u?.size ?? 0;
+      return null;
+    },
+    pixelStorei: (p, v) => { pixelStore.set(p as number, v as number | boolean); },
+    enable: (c) => { enabled.add(c as number); },
+    disable: (c) => { enabled.delete(c as number); },
+    isEnabled: (c) => enabled.has(c as number),
+    colorMask: (...m) => { colorMask = m as boolean[]; },
+    useProgram: (pr) => { currentProgram = pr as FakeObject | null; },
+    bindVertexArray: (v) => { currentVao = v as FakeObject | null; },
+    attachShader: (pr, sh) => { const l = programShaders.get(pr as FakeObject) ?? []; l.push(sh as FakeObject); programShaders.set(pr as FakeObject, l); },
+    uniform1i: (loc) => { checkUniform(loc); },
+    uniform2i: (loc) => { checkUniform(loc); },
+    uniform1iv: (loc) => { checkUniform(loc); },
+    drawElements: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElements'); },
+    drawElementsInstanced: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElementsInstanced'); },
     getExtension: (n) => {
       if (!(opts.extensions ?? []).includes(n as string)) return null;
       return n === 'WEBGL_multi_draw' ? multi : {};
@@ -200,12 +282,13 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         if (!seen) firstKind.set(b, kind);
         else if (kind === 'element' && seen === 'other') throw new Error('fakeGl: INVALID_OPERATION: a buffer first bound to a non-element target cannot be bound to ELEMENT_ARRAY_BUFFER');
       }
-      bound.set(target as number, b);
+      if (target === REAL.ELEMENT_ARRAY_BUFFER) vaoElement.set(currentVao, b);
+      else bound.set(target as number, b);
     },
-    bindBufferBase: (target, _i, buf) => { bound.set(target as number, buf as FakeObject | null); },
-    bindBufferRange: (target, _i, buf) => { bound.set(target as number, buf as FakeObject | null); },
+    bindBufferBase: (target, i, buf) => { bound.set(target as number, buf as FakeObject | null); if (target === REAL.UNIFORM_BUFFER) uboBindings.set(i as number, { buf: buf as FakeObject | null, start: 0, size: 0 }); },
+    bindBufferRange: (target, i, buf, start, size) => { bound.set(target as number, buf as FakeObject | null); if (target === REAL.UNIFORM_BUFFER) uboBindings.set(i as number, { buf: buf as FakeObject | null, start: start as number, size: size as number }); },
     bufferData: (target, sizeOrData) => {
-      const b = bound.get(target as number);
+      const b = getBound(target as number);
       if (!b) return;
       buffers.set(b, typeof sizeOrData === 'number' ? new Uint8Array(sizeOrData) : new Uint8Array(byteLength(sizeOrData)).fill(0));
       if (typeof sizeOrData !== 'number') {
@@ -214,7 +297,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       }
     },
     bufferSubData: (target, offset, data) => {
-      const b = bound.get(target as number);
+      const b = getBound(target as number);
       const store = b ? buffers.get(b) : undefined;
       if (!store) throw new Error('fakeGl: bufferSubData on an unallocated buffer');
       const v = data as ArrayBufferView;
@@ -222,8 +305,8 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       store.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), offset as number);
     },
     copyBufferSubData: (rt, wt, ro, wo, size) => {
-      const src = buffers.get(bound.get(rt as number)!);
-      const dst = buffers.get(bound.get(wt as number)!);
+      const src = buffers.get(getBound(rt as number)!);
+      const dst = buffers.get(getBound(wt as number)!);
       if (!src || !dst) throw new Error('fakeGl: copyBufferSubData on an unallocated buffer');
       dst.set(src.subarray(ro as number, (ro as number) + (size as number)), wo as number);
     },
@@ -233,11 +316,12 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     texStorage3D: (...a) => { const t = texBound.get(activeUnit * 0x100000 + (a[0] as number)); if (t) t.storage = a; },
     texSubImage2D: (...a) => {
       const t = texBound.get(activeUnit * 0x100000 + (a[0] as number));
-      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: 0, w: a[4] as number, h: a[5] as number, d: 1, bytes: byteLength(a[8]) });
+      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: 0, w: a[4] as number, h: a[5] as number, d: 1, bytes: byteLength(a[8]), flipY: pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true, premultiply: pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true });
     },
     texSubImage3D: (...a) => {
+      if (pixelStore.get(K('UNPACK_FLIP_Y_WEBGL')) === true || pixelStore.get(K('UNPACK_PREMULTIPLY_ALPHA_WEBGL')) === true) invalid('texSubImage3D with UNPACK_FLIP_Y_WEBGL or UNPACK_PREMULTIPLY_ALPHA_WEBGL set');
       const t = texBound.get(activeUnit * 0x100000 + (a[0] as number));
-      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: a[4] as number, w: a[5] as number, h: a[6] as number, d: a[7] as number, bytes: byteLength(a[10]) });
+      t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: a[4] as number, w: a[5] as number, h: a[6] as number, d: a[7] as number, bytes: byteLength(a[10]), flipY: false, premultiply: false });
     },
     texParameteri: (target, pname, v) => { const t = texBound.get(activeUnit * 0x100000 + (target as number)); if (t) t.params[String(pname)] = v as number; },
     shaderSource: (s, src) => { shaderSrc.set(s as FakeObject, src as string); },
@@ -256,7 +340,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     },
     getProgramInfoLog: () => (opts.failLink ? 'link failed (fake)' : ''),
     getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : REAL.INVALID_INDEX),
-    getUniformLocation: (p, name) => ({ kind: 'uniformLocation', program: p, name }),
+    getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
     checkFramebufferStatus: () => (opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     readPixels: (...a) => {
       const out = a[6] as Uint8Array;

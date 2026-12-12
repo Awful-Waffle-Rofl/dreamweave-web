@@ -9,24 +9,24 @@
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import {
-  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
 export function meshVertex(p: ShaderParams): string {
-  return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}
+  return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${vertexLight('u_ambient.w')}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}out vec2 v_uv;
 out vec3 v_light;
-out float v_fogDepth;
+out vec2 v_fog;
 flat out int v_slot;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fogDepth = gl_Position.w;
+  v_fog = vertexFog(gl_Position.w);
   v_light = vertexLight(n);
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
@@ -41,7 +41,7 @@ ${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
-in float v_fogDepth;
+in vec2 v_fog;
 flat in int v_slot;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
@@ -52,7 +52,7 @@ ${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
   float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fogDepth, additive), alpha);
+  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha);
 }
 `;
 }

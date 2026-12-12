@@ -6,13 +6,13 @@
 
 import { assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
-import { MeshArena } from './gl/MeshArena.js';
-import { TextureArrays } from './gl/TextureArrays.js';
+import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
+import { TextureArrays, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
-import { programSources } from './shaders/index.js';
+import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { Executor, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 
@@ -76,6 +76,10 @@ export interface Acgl2Init {
   selfCheck?: boolean;
   /** Draw-list executor switches (default both off). */
   executor?: Partial<ExecOptions>;
+  /** Arena starting capacities (tests and the smoke tool shrink them to exercise growth). */
+  arena?: MeshArenaOptions;
+  /** Texture-array limits and starting layers. */
+  textures?: TextureArraysOptions;
 }
 
 export interface Acgl2Health {
@@ -89,9 +93,19 @@ const NOT_IMPLEMENTED = 'acgl2: not implemented until M1-5 (world model); use dr
 /**
  * The GL core. The constructor reads the device limits, runs the self-check, starts compiling the program family (all at once,
  * KHR_parallel_shader_compile when present) and builds the arenas, data textures and uniform buffers. It issues raw GL calls
- * (self-check, program compile, buffer and texture creation): the HOST must reset its own GL state cache (three.js:
- * `renderer.resetState()`) after constructing and again whenever it draws in between; `invalidateGlState()` is the matching call
- * for OUR cache. `beginFrame` / `drawOpaque` / `drawAlpha` stay M1-5; until then `drawList` runs a caller-built list.
+ * (self-check, program compile, buffer and texture creation).
+ *
+ * ---- HOST CONTRACT (the GL context is shared with three.js) -----------------------------------------------------------------
+ * three.js keeps a shadow of GL state and changes state our cache does not own (frontFace after a mirrored object,
+ * alpha-to-coverage, depth func, FLIP_Y / PREMULTIPLY pixel-store values, bound textures and buffers ...). Around every acgl2
+ * pass the host must therefore:
+ *   1. BEFORE our passes: `renderer.resetState()` (so three's leftovers are reset to defaults and its shadow is truthful) AND
+ *      `acgl2.invalidateGlState()` (forget OUR shadow, because three drew in between). The executor and the uploads also set
+ *      the state they depend on explicitly (depth func, frontFace, alpha-to-coverage, stencil, pixel store), so this is belt and
+ *      braces for everything NOT shadowed here (framebuffer, viewport, scissor box, bound buffers ...).
+ *   2. AFTER our passes: `renderer.resetState()` so three re-issues every call against what we left.
+ * Also after constructing `Acgl2` (the constructor issued raw GL) call `renderer.resetState()`.
+ * `beginFrame` / `drawOpaque` / `drawAlpha` stay M1-5; until then `drawList` runs a caller-built list.
  */
 export class Acgl2 {
   readonly gl: WebGL2RenderingContext;
@@ -107,6 +121,9 @@ export class Acgl2 {
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
+  private programFailure: string | null = null;
+  private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  private multiBuilt = false;
 
   constructor(init: Acgl2Init) {
     const gl = init.gl;
@@ -121,11 +138,13 @@ export class Acgl2 {
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos']: Acgl2[K] };
-    mutable.programs = new ProgramSet(gl, this.caps, programSources({
-      partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), multiDraw: this.caps.multiDraw != null,
-    }));
-    mutable.arena = new MeshArena(gl);
-    mutable.textures = new TextureArrays(gl, this.cache, this.caps);
+    this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps) };
+    // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
+    // else lazily in setExecutorOptions (multidraw defaults off).
+    mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
+    this.multiBuilt = this.wantsMulti(init.executor);
+    mutable.arena = new MeshArena(gl, init.arena);
+    mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
@@ -138,14 +157,34 @@ export class Acgl2 {
   /** True when the programs finished linking (poll before the first frame to avoid a blocking link wait). */
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
-  /** Resolve the program links (blocks if one is still running). Returns the failure reason or null. Idempotent. */
+  /** Resolve the program links (blocks if one is still running). Returns the failure reason or null; the same answer on every call. */
   finishPrograms(): string | null {
-    if (!this.programs || this.programsDone) return null;
+    if (!this.programs) return this.programFailure;
+    if (this.programsDone) return this.programFailure;
     const fail = this.programs.finish();
     this.programsDone = true;
-    if (fail) { this.healthState = { ok: false, reason: fail }; return fail; }
+    if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs);
     return null;
+  }
+
+  private wantsMulti(o?: Partial<ExecOptions>): boolean {
+    return !!(o?.multidraw && this.caps.multiDraw);
+  }
+
+  /**
+   * Change the executor switches. Switching multidraw on compiles the gl_DrawID programs the first time (a normal compile and
+   * link; poll `programsReady()` or call `finishPrograms()`), and rebuilds the standard pipeline table: a table obtained earlier
+   * from `standardPipelines()` does not gain the multi programs.
+   */
+  setExecutorOptions(o: Partial<ExecOptions>): void {
+    this.executor.options = { ...this.executor.options, ...o };
+    if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
+      this.multiBuilt = true;
+      this.programs.compile(multiProgramSources(this.shaderParams));
+      this.programsDone = false;
+      this.pipelines = null;
+    }
   }
 
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */

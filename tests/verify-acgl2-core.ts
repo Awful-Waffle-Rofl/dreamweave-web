@@ -77,6 +77,42 @@ describe('acgl2 startup self-check', () => {
     }
   });
 
+  it('restores everything it touches: enables, colour mask, pixel store, bindings of units 0-2, UBO point 0, COPY_WRITE, unit', () => {
+    const fake = createFakeGl();
+    const g = fake.gl;
+    g.enable(g.BLEND); g.enable(g.SCISSOR_TEST); // DEPTH_TEST and CULL_FACE stay off
+    g.colorMask(true, false, true, false);
+    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.pixelStorei(g.UNPACK_ALIGNMENT, 1); g.pixelStorei(g.UNPACK_ROW_LENGTH, 7);
+    const t0 = g.createTexture(), t2 = g.createTexture();
+    g.activeTexture(g.TEXTURE0); g.bindTexture(g.TEXTURE_2D, t0);
+    g.activeTexture(g.TEXTURE0 + 2); g.bindTexture(g.TEXTURE_2D, t2);
+    g.activeTexture(g.TEXTURE0 + 3);
+    const ub = g.createBuffer(); g.bindBufferRange(g.UNIFORM_BUFFER, 0, ub, 256, 64);
+    const cw = g.createBuffer(); g.bindBuffer(g.COPY_WRITE_BUFFER, cw);
+    const prog = g.createProgram(); g.useProgram(prog);
+    const vao = g.createVertexArray(); g.bindVertexArray(vao);
+    const from = fake.log.length;
+    expect(runSelfCheck(g)).toEqual({ ok: true });
+    expect([g.isEnabled(g.BLEND), g.isEnabled(g.DEPTH_TEST), g.isEnabled(g.SCISSOR_TEST), g.isEnabled(g.CULL_FACE)]).toEqual([true, false, true, false]);
+    expect(g.getParameter(g.COLOR_WRITEMASK)).toEqual([true, false, true, false]);
+    expect([g.getParameter(g.UNPACK_FLIP_Y_WEBGL), g.getParameter(g.UNPACK_ALIGNMENT), g.getParameter(g.UNPACK_ROW_LENGTH)]).toEqual([true, 1, 7]);
+    expect(g.getParameter(g.ACTIVE_TEXTURE)).toBe(g.TEXTURE0 + 3);
+    g.activeTexture(g.TEXTURE0); expect(g.getParameter(g.TEXTURE_BINDING_2D)).toBe(t0);
+    g.activeTexture(g.TEXTURE0 + 1); expect(g.getParameter(g.TEXTURE_BINDING_2D)).toBeNull();
+    g.activeTexture(g.TEXTURE0 + 2); expect(g.getParameter(g.TEXTURE_BINDING_2D)).toBe(t2);
+    expect(g.getIndexedParameter(g.UNIFORM_BUFFER_BINDING, 0)).toBe(ub);
+    expect([g.getIndexedParameter(g.UNIFORM_BUFFER_START, 0), g.getIndexedParameter(g.UNIFORM_BUFFER_SIZE, 0)]).toEqual([256, 64]);
+    expect(g.getParameter(g.COPY_WRITE_BUFFER_BINDING)).toBe(cw);
+    expect(g.getParameter(g.CURRENT_PROGRAM)).toBe(prog);
+    expect(g.getParameter(g.VERTEX_ARRAY_BINDING)).toBe(vao);
+    // its own uploads ran with the pixel store at the defaults (the RGBA32UI one is INVALID_OPERATION with FLIP_Y set on a real context)
+    const during = fake.since(from);
+    const flipOff = during.findIndex((c) => c.name === 'pixelStorei' && c.args[0] === g.UNPACK_FLIP_Y_WEBGL && c.args[1] === false);
+    const firstUpload = during.findIndex((c) => c.name === 'texSubImage2D');
+    expect(flipOff).toBeGreaterThanOrEqual(0);
+    expect(flipOff).toBeLessThan(firstUpload);
+  });
+
   it('reports a compile failure, an incomplete target and a thrown error as ok:false with a reason, restoring state', () => {
     const compile = createFakeGl({ failCompileContaining: 'texelFetch' });
     const c = runSelfCheck(compile.gl);
@@ -129,13 +165,30 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(plain.programsReady()).toBe(true);
   });
 
-  it('adds the gl_DrawID variants only when WEBGL_multi_draw exists', () => {
-    const withExt = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl });
-    expect(withExt.finishPrograms()).toBeNull();
-    expect(Array.from(withExt.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
-    const without = new Acgl2({ gl: createFakeGl().gl });
-    without.finishPrograms();
-    expect(Array.from(without.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'punch']);
+  it('the gl_DrawID variants compile only when multidraw is on AND the extension exists (lazily, once)', () => {
+    const off = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl });
+    expect(off.finishPrograms()).toBeNull();
+    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'punch']); // extension present, switch off: no extra compile
+    const on = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
+    expect(on.finishPrograms()).toBeNull();
+    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    // switching it on later compiles them then, rebuilds the table, and a second switch compiles nothing more
+    const fake = createFakeGl({ extensions: ['WEBGL_multi_draw'] });
+    const late = new Acgl2({ gl: fake.gl });
+    late.finishPrograms();
+    const links = fake.count('linkProgram');
+    late.setExecutorOptions({ multidraw: true });
+    expect(late.finishPrograms()).toBeNull();
+    expect(fake.count('linkProgram')).toBe(links + 2);
+    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    expect(late.standardPipelines()![0].programMulti?.name).toBe('meshMulti');
+    late.setExecutorOptions({ multidraw: false }); late.setExecutorOptions({ multidraw: true });
+    expect(fake.count('linkProgram')).toBe(links + 2);
+    // without the extension the switch builds nothing
+    const none = createFakeGl();
+    const n = new Acgl2({ gl: none.gl, executor: { multidraw: true } });
+    n.finishPrograms();
+    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'punch']);
   });
 
   it('a failed self-check leaves the core unusable with the reason, and builds nothing else', () => {
@@ -168,6 +221,8 @@ describe('acgl2 Acgl2 constructor', () => {
     fake.setOptions({ failLink: true });
     const reason = a.finishPrograms();
     expect(reason).toMatch(/failed to link/);
+    // every later call answers the same, not null (a polling host must not read the second call as success)
+    expect(a.finishPrograms()).toBe(reason);
     expect(a.health.ok).toBe(false);
     expect(a.standardPipelines()).toBeNull();
   });
@@ -215,6 +270,8 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(fake.count('drawElements', from)).toBe(1);
     expect(fake.count('bufferSubData', from)).toBeGreaterThanOrEqual(2);
     expect(fake.count('texSubImage2D', from)).toBe(2); // parts + surfaces
+    // the pixel store is set before any upload, whatever three.js left (uploads record the values in force)
+    expect(fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY && !u.premultiply)).toBe(true);
     expect(a.stats.draws).toBe(1);
     expect(a.stats.triangles).toBe(1);
     // Everything the draw path issued went through the cache's counter or was noted by an upload path.

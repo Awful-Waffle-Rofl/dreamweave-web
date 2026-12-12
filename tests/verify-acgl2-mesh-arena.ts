@@ -85,6 +85,85 @@ describe('acgl2 fake context fidelity', () => {
   });
 });
 
+describe('acgl2 fake context: draw and uniform rules a real driver enforces', () => {
+  const prog = (fake: ReturnType<typeof createFakeGl>, vs: string, fs: string) => {
+    const gl = fake.gl;
+    const v = gl.createShader(gl.VERTEX_SHADER)!, f = gl.createShader(gl.FRAGMENT_SHADER)!, p = gl.createProgram()!;
+    gl.shaderSource(v, vs); gl.shaderSource(f, fs); gl.attachShader(p, v); gl.attachShader(p, f);
+    return p;
+  };
+
+  it('the element-array binding is per VAO: indices uploaded with the wrong VAO bound leave the right one empty', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    const a = gl.createVertexArray(), b = gl.createVertexArray();
+    gl.bindVertexArray(a);
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 64, gl.STATIC_DRAW);
+    const p = prog(fake, 'void main(){}', 'void main(){}');
+    gl.useProgram(p);
+    gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0); // VAO a has it
+    gl.bindVertexArray(b);
+    expect(() => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0)).toThrow(/no ELEMENT_ARRAY_BUFFER bound in the current VAO/);
+    gl.bindVertexArray(a);
+    gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0);
+  });
+
+  it('refuses a misaligned offset, a read past the buffer end, a missing program and the wrong index type', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    gl.bindVertexArray(gl.createVertexArray());
+    const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 64, gl.STATIC_DRAW);
+    expect(() => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0)).toThrow(/no current program/);
+    gl.useProgram(prog(fake, 'void main(){}', 'void main(){}'));
+    expect(() => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 2)).toThrow(/multiple of the index size/);
+    expect(() => gl.drawElements(gl.TRIANGLES, 16, gl.UNSIGNED_INT, 4)).toThrow(/64-byte element buffer/);
+    expect(() => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0)).toThrow(/UNSIGNED_INT/);
+    expect(() => gl.drawElementsInstanced(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 3, 2)).toThrow(/multiple/);
+    gl.drawElements(gl.TRIANGLES, 15, gl.UNSIGNED_INT, 4); // exactly to the end
+  });
+
+  it('getUniformLocation is null for a name the program does not declare AND use (the optimiser drops it), live otherwise', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    const p = prog(fake,
+      'uniform ivec2 u_draw;\nuniform ivec2 u_unused;\nlayout(std140) uniform Frame { vec4 u_inBlock; };\nvoid main(){ gl_Position = vec4(float(u_draw.x), u_inBlock.x, 0.0, 1.0); }',
+      'precision highp float;\nuniform highp sampler2D u_tex;\nout vec4 o;\nvoid main(){ o = texture(u_tex, vec2(0.0)); }');
+    expect(gl.getUniformLocation(p, 'u_draw')).not.toBeNull();
+    expect(gl.getUniformLocation(p, 'u_tex')).not.toBeNull();
+    expect(gl.getUniformLocation(p, 'u_unused')).toBeNull(); // declared, never read
+    expect(gl.getUniformLocation(p, 'u_pass')).toBeNull(); // not declared
+    expect(gl.getUniformLocation(p, 'u_inBlock')).toBeNull(); // block members are not uniform locations
+  });
+
+  it('a uniform write with another program\'s location throws; null is a no-op', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    const src = 'uniform int u_pass;\nvoid main(){ gl_Position = vec4(float(u_pass)); }';
+    const p1 = prog(fake, src, 'void main(){}'), p2 = prog(fake, src, 'void main(){}');
+    const l1 = gl.getUniformLocation(p1, 'u_pass');
+    gl.useProgram(p2);
+    expect(() => gl.uniform1i(l1, 1)).toThrow(/another program/);
+    gl.uniform1i(null, 1);
+    gl.useProgram(p1);
+    gl.uniform1i(l1, 1);
+  });
+
+  it('texSubImage3D with FLIP_Y or PREMULTIPLY set throws; uploads record the pixel store in force', () => {
+    const fake = createFakeGl();
+    const gl = fake.gl;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 4, 4, 2);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    expect(() => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 4, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64))).toThrow(/UNPACK_FLIP_Y/);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 4, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(64));
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
+    expect(fake.textures.at(-1)!.uploads[0].flipY).toBe(true);
+  });
+});
+
 describe('acgl2 MeshArena', () => {
   it('indices are pre-offset by each mesh\'s first vertex, across several meshes', () => {
     const r = setup();
@@ -154,6 +233,38 @@ describe('acgl2 MeshArena', () => {
     const bad = strip(1, 1);
     bad.normals = new Float32Array(3);
     expect(() => r.arena.add(bad, resolve)).toThrow(/disagree/);
+  });
+
+  it('a failed add frees nothing it did not take: a bad index or a throwing resolve leaves both free lists untouched', () => {
+    const r = setup({ initialVertices: 64, initialIndices: 96 });
+    const freeV = r.arena.freeVertices, freeI = r.arena.freeIndices;
+    const badIndex = strip(2, 1);
+    (badIndex.indices as Uint16Array)[7] = 77; // second triangle of the second quad, not a double-sided one
+    expect(() => r.arena.add(badIndex, resolve)).toThrow(/out of range/);
+    expect([r.arena.freeVertices, r.arena.freeIndices]).toEqual([freeV, freeI]);
+    expect(() => r.arena.add(strip(2, 1, [1, 2]), (sid) => { if (sid === 2) throw new Error('unknown surface'); return resolve(sid); })).toThrow(/unknown surface/);
+    expect([r.arena.freeVertices, r.arena.freeIndices]).toEqual([freeV, freeI]);
+    expect(r.arena.meshCount).toBe(0);
+    // double-sided meshes too
+    const ds = strip(1, 1, [1], true);
+    (ds.indices as Uint16Array)[1] = 500;
+    expect(() => r.arena.add(ds, resolve)).toThrow(/out of range/);
+    expect([r.arena.freeVertices, r.arena.freeIndices]).toEqual([freeV, freeI]);
+    // and the arena still works afterwards, from offset 0
+    expect(r.arena.add(strip(1, 1), resolve).vertexBase).toBe(0);
+  });
+
+  it('uploaded indices are bound to the arena VAO (not whichever VAO was current), and a draw through it passes the fake\'s checks', () => {
+    const r = setup();
+    const rec = r.arena.add(strip(2, 1), resolve);
+    r.cache.bindVertexArray(null);
+    r.arena.upload(r.cache);
+    const gl = r.fake.gl;
+    gl.useProgram(gl.createProgram());
+    gl.bindVertexArray(r.arena.vertexArray);
+    gl.drawElements(gl.TRIANGLES, rec.batches[0].count, gl.UNSIGNED_INT, rec.batches[0].firstIndex * 4);
+    gl.bindVertexArray(null);
+    expect(() => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0)).toThrow(/no ELEMENT_ARRAY_BUFFER/);
   });
 
   it('growth by doubling keeps every earlier mesh valid and its bytes intact (GPU-side copy, old buffer freed)', () => {

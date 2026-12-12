@@ -13,6 +13,13 @@
  * calls the order implies: per draw only `uniform2i(u_draw)` + `drawElements`, plus the state calls that actually changed (the
  * state cache drops the rest; a repeated (part, slot) on a program skips even the uniform).
  *
+ * ---- Contract ------------------------------------------------------------------------------------------------------------
+ * `execute` binds the arena VAO and the TEX_UNIT_ARRAY bucket texture itself, but NOT the part-matrix / surface-record textures
+ * (units 0 and 1) or the Frame / Blocks uniform buffers: `Acgl2.drawList` binds those before calling it. A caller that runs the
+ * executor directly (the tests do) must bind them first, or any draw reads unbound units; `bucket = -1` (depth-only pipelines) only
+ * skips the array bind. Every pipeline's `apply` sets blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil
+ * test, cull, colour mask and polygon offset explicitly (through the cache, so repeated pipelines cost nothing).
+ *
  * ---- Opt-in switches (both default OFF; kept only if pixels do not change) -----------------------------------------------
  *   coalesce   consecutive records identical in (pipeline, bucket, surface, firstIndex, count) whose parts run base, base+1,
  *              base+2 ... become ONE drawElementsInstanced; the shader reads part = u_draw.x + gl_InstanceID. Parts that are not
@@ -43,6 +50,8 @@ export interface ExecPipeline {
   blend: { src: number; dst: number } | null;
   depthTest: boolean;
   depthWrite: boolean;
+  /** gl.depthFunc for the pipeline (set explicitly every time apply runs; retail's SetSurface uses LESS, see Pipelines.ts). */
+  depthFunc: number;
   /** Back-face culling (CCW front, back culled); false = cull off. */
   cullBack: boolean;
   colorWrite: boolean;
@@ -105,7 +114,12 @@ export class Executor {
       c.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
     } else c.setBlend(false);
     c.setDepthTest(pl.depthTest);
+    c.depthFunc(pl.depthFunc);
     c.depthMask(pl.depthWrite);
+    // State three.js leaves behind and the cache does not otherwise own: winding, alpha-to-coverage, stencil test.
+    c.frontFace(gl.CCW);
+    c.setAlphaToCoverage(false);
+    c.setStencilTest(false);
     c.setCull(pl.cullBack);
     if (pl.cullBack) c.cullFace(gl.BACK);
     c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);

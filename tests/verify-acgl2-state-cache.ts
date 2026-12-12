@@ -7,7 +7,7 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 function rig() {
-  const fake = createFakeGl();
+  const fake = createFakeGl({ strictDraws: false }); // these tests count calls: the draw below has no element buffer
   const cache = new GlStateCache(fake.gl);
   const t1 = fake.gl.createTexture()!;
   const t2 = fake.gl.createTexture()!;
@@ -37,6 +37,9 @@ const SETTERS: Array<{ name: string; a: (r: Rig) => void; b: (r: Rig) => void }>
   { name: 'depthFunc', a: (r) => r.cache.depthFunc(7), b: (r) => r.cache.depthFunc(3) },
   { name: 'setCull', a: (r) => r.cache.setCull(true), b: (r) => r.cache.setCull(false) },
   { name: 'cullFace', a: (r) => r.cache.cullFace(1), b: (r) => r.cache.cullFace(2) },
+  { name: 'frontFace', a: (r) => r.cache.frontFace(r.fake.gl.CCW), b: (r) => r.cache.frontFace(r.fake.gl.CW) },
+  { name: 'setAlphaToCoverage', a: (r) => r.cache.setAlphaToCoverage(false), b: (r) => r.cache.setAlphaToCoverage(true) },
+  { name: 'pixelStorei', a: (r) => r.cache.pixelStorei(r.fake.gl.UNPACK_FLIP_Y_WEBGL, false), b: (r) => r.cache.pixelStorei(r.fake.gl.UNPACK_FLIP_Y_WEBGL, true) },
   { name: 'colorMask', a: (r) => r.cache.colorMask(true, true, true, false), b: (r) => r.cache.colorMask(true, true, true, true) },
   { name: 'setStencilTest', a: (r) => r.cache.setStencilTest(true), b: (r) => r.cache.setStencilTest(false) },
   { name: 'setPolygonOffset', a: (r) => r.cache.setPolygonOffset(true, 1, 2), b: (r) => r.cache.setPolygonOffset(true, 1, 3) },
@@ -142,5 +145,26 @@ describe('acgl2 GlStateCache', () => {
     r.fake.log.length = 0;
     r.cache.useProgram(r.p1);
     expect(r.fake.log.length).toBe(0);
+  });
+});
+
+describe('acgl2 GlStateCache unpackDefaults', () => {
+  it('sets all nine UNPACK_* parameters once, nothing the second time, and again after invalidate()', () => {
+    const r = rig();
+    r.cache.unpackDefaults();
+    const g = r.fake.gl;
+    const sent = r.fake.log.filter((c) => c.name === 'pixelStorei').map((c) => [c.args[0], c.args[1]]);
+    expect(sent).toEqual([
+      [g.UNPACK_FLIP_Y_WEBGL, false], [g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [g.UNPACK_COLORSPACE_CONVERSION_WEBGL, g.NONE],
+      [g.UNPACK_ALIGNMENT, 4], [g.UNPACK_ROW_LENGTH, 0], [g.UNPACK_IMAGE_HEIGHT, 0], [g.UNPACK_SKIP_PIXELS, 0], [g.UNPACK_SKIP_ROWS, 0],
+      [g.UNPACK_SKIP_IMAGES, 0],
+    ]);
+    const n = r.fake.log.length;
+    r.cache.unpackDefaults();
+    expect(r.fake.log.length).toBe(n);
+    r.cache.invalidate();
+    r.cache.unpackDefaults();
+    expect(r.fake.log.length).toBe(n + 9);
+    expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
   });
 });
