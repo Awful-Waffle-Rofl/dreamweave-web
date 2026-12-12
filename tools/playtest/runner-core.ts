@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 
-export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, PREFLIGHT_SKIP: 10 } as const;
+/** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
+export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
 
 /** What the page says it is (meta stamps from tools/lib/agent-build.ts and edition-html.mjs, and the runtime switch). */
 export interface BuildIdentity {
@@ -26,6 +27,8 @@ export interface AgentPort {
   walkTo(target: string): Promise<{ ok: boolean; text: string }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
+  /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
+  attack(target: string): Promise<{ ok: boolean; text: string }>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
 }

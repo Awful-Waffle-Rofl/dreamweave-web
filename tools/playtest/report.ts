@@ -1,0 +1,282 @@
+/**
+ * The playtest run report: `report.json` (schema 1) and `summary.md`, written under `verification/playtest/<utc>-<label>/` (gitignored). Pure
+ * builders and a renderer, plus the three small disk writers (`writeReport`, `writeFailureFiles`, `loadReport`).
+ *
+ *   { schema: 1, runId, label, startedAt, server: { guidesSha, playbookSha }, clientSha, character,
+ *     guides: [ { id, repeat?, tier, mode, attempt, result, flaky, classification, ms,
+ *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms } ],
+ *                 failure: { step, reason, dumpDir } | null, firstFailure?: { step, reason, dumpDir } } ],
+ *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification },
+ *     aborted: { guide, reason } | null, pending: [ids not run] }
+ *
+ * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
+ * own mechanism was not exercised for) | fail | skipped (not run to a verdict: the server refused to track it, the plan has nothing to run, or a chain
+ * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env.
+ * An aborted batch lists the guide it was on in `aborted.guide`; that guide is NOT in `guides`, so `--resume` runs it again.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { GuideMode, StepMode } from './planner.ts';
+import { redactSecrets } from './runner-core.ts';
+import type { GuideTier } from './playbook.ts';
+
+export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped';
+export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env';
+export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env'];
+
+export interface StampDiffEntry {
+  name: string;
+  /** The count before the action, null when the stamp did not exist. */
+  from: number | null;
+  /** The count after, null when it was erased. */
+  to: number | null;
+}
+
+/** `latched`: not checked, because an unplanned earlier effect had already latched a later step (see executor.ts). */
+export type AssertOutcome = 'pass' | 'fail' | 'none' | 'latched';
+export type PostOutcome = AssertOutcome | 'deferred-pass' | 'deferred-fail' | 'deferred-pending';
+
+export interface StepRecord {
+  id: string;
+  mode: StepMode;
+  pre: AssertOutcome;
+  post: PostOutcome;
+  /** One line per action: what it was and what came of it. */
+  actions: string[];
+  /** The stamps the step's agent actions changed (snapshot stamps before and after each one). */
+  stampDiff: StampDiffEntry[];
+  ms: number;
+  /** Set when `pre` is `latched`: the later step that already read done. */
+  latchedBy?: string;
+}
+
+export interface FailureInfo {
+  step: string;
+  reason: string;
+  dumpDir: string | null;
+}
+
+export interface GuideRecord {
+  id: string;
+  /** 1-based round, present only when the run repeats the selection (`--repeat N` with N > 1). */
+  repeat?: number;
+  tier: GuideTier;
+  mode: GuideMode;
+  /** The attempt this record is the result of (2 after one retry). */
+  attempt: number;
+  result: GuideResult;
+  /** Passed (or went wired) on a retry. */
+  flaky: boolean;
+  classification: Classification | null;
+  ms: number;
+  steps: StepRecord[];
+  failure: FailureInfo | null;
+  /** For a flaky guide: the failure of the attempt before the one that held. */
+  firstFailure?: FailureInfo;
+  /** The later step that latched before its turn (an effect the planner does not model); the guide is then `wired`, never `pass`. */
+  latchedBy?: string;
+}
+
+export interface Totals {
+  guides: number;
+  pass: number;
+  wired: number;
+  fail: number;
+  skipped: number;
+  flaky: number;
+  ms: number;
+  byClassification: Record<Classification, number>;
+}
+
+export interface Report {
+  schema: 1;
+  runId: string;
+  label: string;
+  startedAt: string;
+  server: { guidesSha: string | null; playbookSha: string };
+  clientSha: string;
+  character: string;
+  guides: GuideRecord[];
+  totals: Totals;
+  aborted: { guide: string | null; reason: string } | null;
+  /** Guides selected but not run (an abort or --stop-on-fail left them). */
+  pending: string[];
+}
+
+/** The key a record is resumed by: the guide id, plus the round when the run repeats. */
+export const recordKey = (id: string, repeat?: number): string => (repeat !== undefined && repeat > 1 ? `${id}#${repeat}` : id);
+
+export function computeTotals(guides: readonly GuideRecord[]): Totals {
+  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0 } };
+  for (const g of guides) {
+    t[g.result]++;
+    if (g.flaky) t.flaky++;
+    t.ms += g.ms;
+    if (g.classification !== null) t.byClassification[g.classification]++;
+  }
+  return t;
+}
+
+export interface RoundStats {
+  /** Rounds with at least one record or pending guide. */
+  rounds: number;
+  /** Rounds in which every guide held (pass or wired) and none is still pending. */
+  held: number;
+  /** Held rounds in a row from round 1. */
+  streak: number;
+}
+
+/** The round a pending key (`id` or `id#N`) belongs to; a plain id is round 1. */
+const roundOfKey = (k: string): number => { const m = /#(\d+)$/.exec(k); return m ? Number(m[1]) : 1; };
+
+/**
+ * Per-round results of a repeated run, or null when the run did not repeat (no record carries `repeat`). A record with no `repeat` in a repeated run
+ * is round 1; a round with a failed, skipped or still pending guide did not hold.
+ */
+export function roundStats(r: Pick<Report, 'guides' | 'pending'>): RoundStats | null {
+  if (!r.guides.some((g) => g.repeat !== undefined)) return null;
+  const state = new Map<number, boolean>();
+  for (const g of r.guides) {
+    const n = g.repeat ?? 1;
+    state.set(n, (state.get(n) ?? true) && (g.result === 'pass' || g.result === 'wired'));
+  }
+  for (const k of r.pending) state.set(roundOfKey(k), false);
+  const order = [...state.keys()].sort((a, b) => a - b);
+  let streak = 0;
+  for (const n of order) { if (state.get(n) !== true) break; streak++; }
+  return { rounds: order.length, held: order.filter((n) => state.get(n) === true).length, streak };
+}
+
+export interface ReportHeader {
+  runId: string;
+  label: string;
+  startedAt: string;
+  guidesSha: string | null;
+  playbookSha: string;
+  clientSha: string;
+  character: string;
+}
+
+export function buildReport(h: ReportHeader, guides: readonly GuideRecord[], aborted: Report['aborted'], pending: readonly string[]): Report {
+  return {
+    schema: 1, runId: h.runId, label: h.label, startedAt: h.startedAt, server: { guidesSha: h.guidesSha, playbookSha: h.playbookSha }, clientSha: h.clientSha,
+    character: h.character, guides: [...guides], totals: computeTotals(guides), aborted, pending: [...pending],
+  };
+}
+
+/** `<utc>-<label>`: a run id and the run directory's name. The label keeps only [A-Za-z0-9_-]. */
+export function runDirName(utc: string, label: string): string {
+  const l = label.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+  return l === '' ? utc : `${utc}-${l}`;
+}
+
+const sec = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+const cell = (s: string): string => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+
+/** `\uXXXX` (or `\u{X}` above the BMP) for every character outside printable ASCII: a server `name=` is decoded UTF-8 and must not make summary.md non-ASCII. */
+export function asciiEscape(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    out += c >= 0x20 && c <= 0x7e ? ch : c <= 0xffff ? `\\u${c.toString(16).padStart(4, '0')}` : `\\u{${c.toString(16)}}`;
+  }
+  return out;
+}
+
+/** The line at the top of summary.md and the console when guides were selected and none held. */
+export const NOTHING_HELD_WARNING = (t: Totals): string =>
+  `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
+
+/** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
+export function renderSummary(r: Report): string[] {
+  return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
+}
+
+function renderSummaryRaw(r: Report): string[] {
+  const t = r.totals;
+  const out: string[] = [
+    `# Playtest run ${r.runId}`,
+    '',
+    ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
+    `- character: ${r.character}`,
+    `- client: ${r.clientSha}`,
+    `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
+    `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,
+  ];
+  const rs = roundStats(r);
+  if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
+  const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
+  if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
+  if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
+  if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
+  out.push('', '| guide | tier | mode | result | class | try | time | detail |', '|---|---|---|---|---|---|---|---|');
+  for (const g of r.guides) {
+    const f = g.failure ?? g.firstFailure;
+    const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
+    out.push(`| ${cell(recordKey(g.id, g.repeat))} | ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
+  }
+  const failed = r.guides.filter((g) => g.failure !== null);
+  if (failed.length > 0) {
+    out.push('', '## Failures', '');
+    for (const g of failed) {
+      const f = g.failure!;
+      out.push(`- ${recordKey(g.id, g.repeat)} [${g.result}${g.classification ? `, ${g.classification}` : ''}] at ${f.step}: ${f.reason}`);
+      if (f.dumpDir) out.push(`  - details: ${f.dumpDir}`);
+    }
+  }
+  const wired = r.guides.filter((g) => g.result === 'wired');
+  if (wired.length > 0) out.push('', '## Wired (held, but a shortcut stood in for a step)', '', ...wired.map((g) => `- ${recordKey(g.id, g.repeat)} (plan mode ${g.mode})`));
+  return out;
+}
+
+/** The file operations writeReport uses (injectable so a test can fail one halfway). */
+export interface ReportFs {
+  mkdirSync(dir: string, o: { recursive: true }): unknown;
+  writeFileSync(path: string, text: string): unknown;
+  renameSync(from: string, to: string): unknown;
+}
+const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
+
+/**
+ * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
+ * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
+ */
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
+  put('report.json', redactSecrets(JSON.stringify(r, null, 2)) + '\n');
+  put('summary.md', renderSummary(r).join('\n') + '\n');
+}
+
+export class ReportError extends Error {}
+
+/** Parse report.json text for `--resume`. Throws ReportError when it is not a schema 1 report. */
+export function parseReport(text: string): Report {
+  let v: unknown;
+  try { v = JSON.parse(text); } catch (e) { throw new ReportError(`not valid JSON: ${(e as Error).message}`); }
+  const o = v as Partial<Report> | null;
+  if (typeof o !== 'object' || o === null || o.schema !== 1 || !Array.isArray(o.guides) || typeof o.runId !== 'string') throw new ReportError('not a playtest report (schema 1 with runId and guides)');
+  for (const g of o.guides) if (typeof g !== 'object' || g === null || typeof g.id !== 'string' || typeof g.result !== 'string') throw new ReportError('a guide record lacks id or result');
+  return o as Report;
+}
+
+export function loadReport(path: string): Report {
+  return parseReport(readFileSync(path, 'utf8'));
+}
+
+/** The extra files a failure directory gets next to the screenshot and chat tail (those come from runner-core's dumpFailure). Each is optional. */
+export interface FailureFiles {
+  /** `snapshot stamps` lines (name:count), or the reason it could not be taken. */
+  stamps: string;
+  /** `snapshot inv` lines (wcid:count), or the reason. */
+  inv: string;
+  /** The plan that was running. */
+  plan: unknown;
+}
+
+export function writeFailureFiles(dir: string, f: FailureFiles): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'snapshot-stamps.txt'), f.stamps.endsWith('\n') ? f.stamps : `${f.stamps}\n`);
+  writeFileSync(join(dir, 'snapshot-inv.txt'), f.inv.endsWith('\n') ? f.inv : `${f.inv}\n`);
+  writeFileSync(join(dir, 'plan.json'), JSON.stringify(f.plan, null, 2) + '\n');
+}

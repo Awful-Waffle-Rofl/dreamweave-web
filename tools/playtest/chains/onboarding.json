@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "onboarding",
+  "guides": [
+    { "id": "TrainingAcademy", "on": "leave" },
+    { "id": "PathwardenHoltburg", "on": "complete" },
+    { "id": "UnbiddenDoorHoltburg", "on": "complete" },
+    { "id": "UnbiddenDoorShoushi", "on": "complete" },
+    { "id": "UnbiddenDoorSanamar", "on": "complete" },
+    { "id": "UnbiddenDoorYaraq", "on": "complete" },
+    { "id": "FacilityHub" }
+  ]
+}

@@ -314,12 +314,13 @@ export class ShardControl {
    * Repeat `call` until its status is `want` (default PASS) or `timeoutMs` passes (an assert that is still FAIL while the server finishes an
    * emote). Returns the last reply; the caller decides what a non-`want` last reply means.
    */
-  async until(verb: string, args: readonly (string | number)[], o: { want?: ReplyStatus; timeoutMs?: number; everyMs?: number; cancelled?: () => boolean } = {}): Promise<ShardResult> {
+  async until(verb: string, args: readonly (string | number)[], o: { want?: ReplyStatus; timeoutMs?: number; everyMs?: number; cancelled?: () => boolean; stopOn?: readonly ReplyStatus[] } = {}): Promise<ShardResult> {
     const want = o.want ?? 'PASS';
     const start = this.now();
     for (;;) {
       const res = await this.call(verb, args, { cancelled: o.cancelled });
-      if (res.status === want || this.now() - start >= (o.timeoutMs ?? 20_000)) return res;
+      // `stopOn`: a status that will not change by waiting (ERR unknownstep): return it at once instead of polling it for the whole timeout.
+      if (res.status === want || o.stopOn?.includes(res.status) || this.now() - start >= (o.timeoutMs ?? 20_000)) return res;
       await this.sleep(o.everyMs ?? 1500);
     }
   }
