@@ -53,4 +53,44 @@ describe('a second viewport allocates (almost) nothing per frame', () => {
       v.r.fake.setQuiet(false);
     }
   });
+
+  it('the offscreen path (A4.8c.1): offscreen() + render into its target + read into one reused buffer, every frame, stays under the same ceiling; the same positive control is seen', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: { x: 10, y: 20, width: 300, height: 200 }, clearColor: null, cullNone: true });
+    vp.setCamera([0.24, -2.7, 0.88], 0);
+    vp.setLight([0.3, -1.9, 0.65], 2);
+    const hs = [OPAQUE_GFX, ALPHA_GFX, TWO_GFX].map((id) => vp.objects.create({ setupId: id }));
+    for (const h of hs) expect(h).toBeGreaterThanOrEqual(0);
+    const entry = new Float64Array(16);
+    const cam: [number, number, number] = [0.24, -2.7, 0.88];
+    const pos: [number, number, number] = [0, 0, 0];
+    const into = new Uint8Array(64 * 48 * 4); // one caller-owned buffer, reused: what an ImageData's pixels are
+    let n = 0, reads = 0;
+    const once = (): void => {
+      n++;
+      vp.setCamera(cam, (n % 360));
+      for (let k = 0; k < hs.length; k++) { pos[0] = k; pos[1] = (n % 7) * 0.1; vp.objects.setPose(hs[k], creatureEntryInto(entry, pos, n % 360)); }
+      const off = vp.offscreen(64, 48); // asked every frame: the same size returns the kept target
+      vp.render(off.target, n * 0.016);
+      if (off.read(into)) reads++;
+    };
+    once(); // live first (see above): the objects are created with the fake live
+    v.r.fake.setQuiet(true);
+    try {
+      for (let i = 0; i < 30000; i++) once();
+      const delta = youngGrowth(once, 8000);
+      expect(delta).toBeGreaterThanOrEqual(0);
+      // The same measured ceiling as the canvas path (100 B a frame): the offscreen target, its readback (row swap included) and the image-target pipeline table add nothing.
+      expect(delta).toBeLessThan(800_000);
+      expect(controlGrowth()).toBeGreaterThan(250_000);
+      let keep: Float64Array | null = null;
+      const control = youngGrowth(() => { once(); keep = new Float64Array(32); }, 8000);
+      void keep;
+      expect(control).toBeGreaterThan(250_000);
+      expect(vp.drawn.records + vp.drawn.alphaRecords).toBe(4);
+      expect(reads).toBeGreaterThan(30000); // the loop really read back every frame
+    } finally {
+      v.r.fake.setQuiet(false);
+    }
+  });
 });

@@ -60,6 +60,12 @@ export interface AppearanceStats {
   pending: number;
 }
 
+/**
+ * Where an object's remap goes: `(h, remap)`, false for a dead handle. The default is the world band's (`DynamicParts.setRemap`). A viewport object's rows are
+ * read by the VIEWPORT's own fill (`Viewport.setRemap`), so a host with viewports passes a router that picks by the handle's owner (`Acgl2` does).
+ */
+export type RemapSink = (h: number, remap: SurfaceRemap | null) => boolean;
+
 export class AppearanceLib {
   private readonly state = new Map<number, ObjState>();
   private readonly pendingInput = new Map<number, AppearanceInput | null>();
@@ -67,7 +73,10 @@ export class AppearanceLib {
   private readonly incomplete = new Set<number>();
   private triedAt = 0;
 
-  constructor(private readonly dyn: DynamicParts, private readonly lib: ModelLib) {
+  private readonly sink: RemapSink;
+
+  constructor(private readonly dyn: DynamicParts, private readonly lib: ModelLib, sink?: RemapSink) {
+    this.sink = sink ?? ((h, r) => dyn.setRemap(h, r));
     if (dyn.onRemoved) throw new Error('AppearanceLib: the dynamic parts already have a removal listener');
     dyn.onRemoved = (h) => this.drop(h);
   }
@@ -83,7 +92,7 @@ export class AppearanceLib {
     const old = this.state.get(h);
     const has = !!input && ((input.perPartTextureOverrides?.size ?? 0) > 0 || input.paletteColors !== undefined); // an empty palette array counts, as in surfaceTextureSource
     if (!has) {
-      this.dyn.setRemap(h, null);
+      this.sink(h, null);
       if (old) { this.giveBack(old); this.state.delete(h); this.incomplete.delete(h); }
       return true;
     }
@@ -108,7 +117,7 @@ export class AppearanceLib {
         resolved.push({ part: k, partIndex: part.index, from, surfaceId: surf.surfaceId, clamp: surf.clamp, image: ob.key.slice(ob.key.indexOf('|') + 1), slot: ob.slot, bucket: ob.bucket });
       }
     }
-    this.dyn.setRemap(h, pairs.length > 0 ? new SurfaceRemap(pairs) : null);
+    this.sink(h, pairs.length > 0 ? new SurfaceRemap(pairs) : null);
     } catch (e) {
       this.giveBack({ bindings }); // what this call took: the object keeps its previous appearance and remap, nothing is left held
       throw e;
@@ -124,7 +133,7 @@ export class AppearanceLib {
     const old = this.state.get(h);
     this.pendingInput.delete(h);
     if (!old) return;
-    this.dyn.setRemap(h, null);
+    this.sink(h, null);
     this.drop(h);
   }
 

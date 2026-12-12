@@ -23,6 +23,7 @@ import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/det
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
+import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -661,13 +662,20 @@ function main(): unknown {
     // a triangle of 2 m in the XY plane of the part, its normal toward -Z (toward the camera, which looks along +Z)
     const geo = { positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]), normals: new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [0] };
     const b = ga.arena!.add(geo, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    // a second model for the offscreen scenario: the same triangle through the ALPHA pipeline, texel alpha 128 (surface row 7)
+    const imgA = ga.textures!.acquire('vp-alpha', { width: 4, height: 4 }, solid(200, 40, 40, 128))!;
+    ga.surfaces!.set(7, { bucket: imgA.bucket, layer: imgA.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const bA = ga.arena!.add(geo, () => ({ slot: 7, list: 'alpha' })).batches[0];
     const batches = new BatchTable();
     batches.push(PIPE_MESH_OPAQUE, img.bucket, 0, b.firstIndex, b.count);
-    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
-    const chains = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 1, dead: false }];
+    batches.push(PIPE_MESH_ALPHA, imgA.bucket, 7, bA.firstIndex, bA.count);
+    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }, { batchStart: 1, batchEnd: 2, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+    const chains = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 1, dead: false },
+      { gfxId: 0x01000002, degrades: null, levelMesh: Int32Array.from([1]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 1, key: 1, refs: 1, dead: false }];
     ga.world!.store = { batches, meshes, chains } as never;
     const rec: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
-    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: () => rec, objectForParts: () => null } as unknown as ModelLib;
+    const recA: ObjectRec = { objId: 0x01000002, parts: [{ gfxId: 0x01000002, chain: 1, local: Float64Array.from(ident()), index: 0, scale: null }], key: 2, refs: 0 };
+    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: (id: number) => (id === 0x01000002 ? recA : rec), objectForParts: () => null } as unknown as ModelLib;
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
@@ -763,6 +771,76 @@ function main(): unknown {
       results.push({ name: 'viewport particles: the world pass lays out and draws only the world emitter, never the viewport emitter', samples: sw, ok: sw.every((q) => q.ok) && wDraws === 1 && mainP.instanceCount === 1, note: `world draws ${wDraws}, instances ${mainP.instanceCount}` });
       vpP.dispose();
       mainP.dispose();
+    }
+
+    // 5. an offscreen target (A4.8c.1): the picture lands in the framebuffer the core made, not on the canvas, top row first, display-encoded, alpha = coverage.
+    {
+      const OW = 48, OH = 32;
+      const vp = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true }); // the rect is ignored for an image target
+      vp.setCamera([0, -3, 0], 0);
+      vp.setLight([0, 1, 0], 0.5);
+      // the object is above the middle and to the right (AC x east, z up): the camera sees AC +x on the right, so it lands in the upper right of the picture
+      const h = vp.objects.create({ setupId: 0x01000001, objScale: 0.3 });
+      vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0.9, 0, 0.6], 0));
+      const off = vp.offscreen(OW, OH);
+      const into = new Uint8Array(OW * OH * 4); // one caller buffer, reused for every read below
+      const at = (buf: Uint8Array, x: number, y: number): number[] => { const i = (y * OW + x) * 4; return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]; };
+      const near4 = (a: number[], b: number[]): boolean => a.every((v, i) => Math.abs(v - b[i]) <= TOL);
+      const s4 = (name: string, buf: Uint8Array, x: number, y: number, want: number[]): Sample => ({ name, x, y, got: at(buf, x, y), want, ok: near4(at(buf, x, y), want) });
+      const frameOnce = (): void => {
+        // the canvas holds MAIN: an offscreen render must leave it alone
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(MAIN[0] / 255, MAIN[1] / 255, MAIN[2] / 255, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        ga.invalidateGlState();
+        ga.cache.resetFrame();
+        vp.render(off.target, 0);
+        g.err('viewport offscreen render');
+      };
+      frameOnce();
+      const ok1 = off.read(into);
+      g.err('viewport offscreen read');
+      // the colour the host's three.js path puts in the ImageData for the same lit face: the target there holds LINEAR bytes, `copyRenderTargetToImageData` encodes them
+      const linearByte = (c: number): number => { const v = c / 255; return Math.round((v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)) * 255); };
+      const lin = new Uint8Array(4 * 4); // a 4 x 1 strip is enough for the function: the one lit pixel, and a transparent one
+      lin.set([linearByte(LIT[0]), linearByte(LIT[1]), linearByte(LIT[2]), 255], 0);
+      const threePath = new Uint8ClampedArray(4 * 4);
+      copyRenderTargetToImageData(lin, 4, 1, threePath);
+      const three = [threePath[0], threePath[1], threePath[2], threePath[3]];
+      const mirror = at(into, OW - 1 - 36, 8); // where a left-right flip would put the object
+      const flipped = at(into, 36, OH - 1 - 8); // where a top-bottom flip would put it
+      const sm = [s4('figure (upper right): lit texel, alpha 255', into, 36, 8, [...LIT, 255]), s4('figure vs the three.js path (linear target, CPU encode): same colour within tolerance', into, 36, 8, three),
+        s4('surround, top left: transparent', into, 2, 2, [0, 0, 0, 0]), s4('surround, bottom right: transparent', into, OW - 3, OH - 3, [0, 0, 0, 0]),
+        { name: 'no left-right flip: the mirrored place is empty', x: OW - 1 - 36, y: 8, got: mirror, want: [0, 0, 0, 0], ok: near4(mirror, [0, 0, 0, 0]) },
+        { name: 'no top-bottom flip: the vertically mirrored place is empty', x: 36, y: OH - 1 - 8, got: flipped, want: [0, 0, 0, 0], ok: near4(flipped, [0, 0, 0, 0]) }];
+      // the canvas was not drawn to
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const canvasBuf = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, canvasBuf);
+      sm.push({ name: 'the canvas under the offscreen render is untouched', x: 32, y: 32, got: px(canvasBuf, 32, 32), want: MAIN, ok: near(px(canvasBuf, 32, 32), MAIN) });
+      // a second frame with the object moved to the left: the first frame's pixels are gone (the colour is cleared each frame) and the same buffer reads again
+      vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [-0.9, 0, 0.6], 0));
+      frameOnce();
+      const ok2 = off.read(into);
+      sm.push(s4('second frame: the old place is cleared back to transparent', into, 36, 8, [0, 0, 0, 0]), s4('second frame: the object is at its new place', into, OW - 1 - 36, 8, [...LIT, 255]));
+      results.push({ name: 'viewport offscreen: figure alpha 255 and lit colour, surround alpha 0, upright, canvas untouched, cleared each frame, same colour as the three.js path', samples: sm, ok: ok1 && ok2 && sm.every((q) => q.ok), note: `three path ${three}` });
+      vp.dispose();
+
+      // a translucent surface (texel alpha 128) over the transparent clear: alpha is COVERAGE (about 128), not alpha squared (about 64); the colour is premultiplied by it
+      const vpA = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpA.setCamera([0, -3, 0], 0);
+      vpA.setLight([0, 1, 0], 0.5);
+      const hA = vpA.objects.create({ setupId: 0x01000002, objScale: 0.6 });
+      vpA.objects.setPose(hA, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offA = vpA.offscreen(OW, OH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpA.render(offA.target, 0);
+      g.err('viewport offscreen alpha render');
+      const okA = offA.read(into);
+      const sa = [s4('translucent figure: alpha is coverage (128), colour premultiplied (lit x 0.5)', into, 24, 16, [LIT[0] / 2, LIT[1] / 2, LIT[2] / 2, 128])];
+      results.push({ name: 'viewport offscreen: an alpha-blended surface over the transparent clear keeps alpha = coverage', samples: sa, ok: okA && sa.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
+      vpA.dispose();
     }
     ga.dispose();
   }
