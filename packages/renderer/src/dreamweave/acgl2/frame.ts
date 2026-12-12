@@ -87,7 +87,8 @@ export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): bool
  * One outdoor frame drawn by acgl2 and three together, in this order (the host contract in packages/acgl2/README.md):
  *
  *   a. read the target once (framebuffer, size, encoding) while three still has it bound;
- *   b. three pre-pass, sky only (it clears: the caller's autoClear is untouched here);
+ *   b. three pre-pass, sky only, rendered through a private scene that holds the sky roots and the lights (it clears: the caller's autoClear is
+ *      untouched here; the world scene is not hidden, walked or re-lit, see the step in the code);
  *   c. renderer.resetState(), re-set the target, acgl2.invalidateGlState(), acgl2.beginFrame + drawOpaque;
  *   d. renderer.resetState(), re-set the target (resetState rebinds the canvas);
  *   e. three main pass, autoClear OFF, the sky and the ported roots hidden;
