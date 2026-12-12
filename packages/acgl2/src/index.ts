@@ -474,6 +474,8 @@ export class Acgl2 {
   private readonly picker: ObjectLightPicker = { pick: (part) => this.pickPartSet(part) };
   private readonly partSphere = new Float64Array(4);
   private readonly viewerRank = new Float64Array(3);
+  /** Where the player is for ranking the dynamic lights (retail `Render::insert_light @ 0054d1b0` measures from `player_pos`, not from the eye): the viewer light's anchor 2 m below it when it is on, else the camera. */
+  private readonly playerPos = new Float64Array(3);
   /** The sets of this frame by content (the light indices of a set, sorted): an open-addressing table over `setSig` so cells that pick the same lights share one set. */
   private readonly setHash = new Int32Array(512);
   private readonly setSig = new Int32Array(MAX_LIGHT_SETS * 9);
@@ -610,11 +612,11 @@ export class Acgl2 {
   }
 
   /**
-   * Offer one dynamic light to the list: kept (nearest `maxDynamic`, by squared distance from the camera (the player) to its owner's origin `rank[rb ..]`, a later light after
+   * Offer one dynamic light to the list: kept (nearest `maxDynamic`, by squared distance from the player (`playerPos`, not the eye) to its owner's origin `rank[rb ..]`, a later light after
    * an equal one) or dropped. `src[base .. base + 8)` is the light's record (x y z r g b intensity falloff). Arrays and offsets only: a call with doubles allocates.
    */
   private keepDynamic(src: ArrayLike<number>, base: number, rank: ArrayLike<number>, rb: number): void {
-    const cap = this.maxDynamic, cam = this.frameCamera;
+    const cap = this.maxDynamic, cam = this.playerPos;
     const rx = rank[rb] - cam[0], ry = rank[rb + 1] - cam[1], rz = rank[rb + 2] - cam[2];
     const d2 = rx * rx + ry * ry + rz * rz;
     let n = this.dynN;
@@ -682,11 +684,13 @@ export class Acgl2 {
     // The dynamic list (retail `world_lights.sorted_dynamic_lights`): the viewer light and the dynamic lights of objects in the pool cells, nearest the player first
     // (`Render::insert_light` ranks by the owner's origin; the viewer's is the player, 2 m below the light), the nearest `max_dynamic_lights` kept.
     this.dynN = 0;
+    const pp = this.playerPos, vr = this.viewerRank;
     if (this.viewerLightOn) {
-      const v = this.viewerLight, vr = this.viewerRank;
+      const v = this.viewerLight;
       vr[0] = v[0]; vr[1] = v[1] - 2; vr[2] = v[2]; // the player stands 2 m below the viewer light
+      pp[0] = vr[0]; pp[1] = vr[1]; pp[2] = vr[2];
       this.keepDynamic(v, 0, vr, 0);
-    }
+    } else { pp[0] = this.frameCamera[0]; pp[1] = this.frameCamera[1]; pp[2] = this.frameCamera[2]; }
     for (let i = 0; i < od.count; i++) this.keepDynamic(od.data, i * 8, od.rank, i * 3);
     const nDyn = this.dynN;
     this.objectLightStats.dynamicLights = nDyn;

@@ -66,18 +66,26 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
   });
 
   /** The 20 creatures of the golden and the torch-bearer, in their cells (inn) or in the grid (outdoors, 40 m east of each). */
+  /** What `populate` posed, to pose again every frame (the host re-poses every object each frame): handle, entry matrix, cell list. */
+  const posed: Array<{ h: number; e: Float64Array; cells: number[] | null }> = [];
+  const poseAll = (): void => { const so = a.serverObjects!; for (let i = 0; i < posed.length; i++) { const p = posed[i]; so.setPose(p.h, p.e, null, p.cells, p.cells ? 1 : 0); } };
   function populate(indoors: boolean): number[] {
     const so = a.serverObjects!;
     const hs: number[] = [];
+    posed.length = 0;
     for (const o of golden.objects) {
       const h = so.create({ setupId: o.setupId });
       const pos: V3 = indoors ? o.pos : [o.pos[0] + 40, o.pos[1], o.pos[2]];
-      expect(so.setPose(h, entryOf(pos, o.yaw), null, indoors ? [o.cell] : null, indoors ? 1 : 0)).toBe(true);
+      const e = entryOf(pos, o.yaw), cells = indoors ? [o.cell] : null;
+      expect(so.setPose(h, e, null, cells, indoors ? 1 : 0)).toBe(true);
+      posed.push({ h, e, cells });
       hs.push(h);
     }
     if (indoors) {
-      const t = so.create({ setupId: golden.torch.setupId });
-      so.setPose(t, entryOf(golden.torch.pos, 0), null, [golden.torch.cell], 1);
+      const t = so.create({ setupId: golden.torch.setupId, physicsState: 0x800 });
+      const e = entryOf(golden.torch.pos, 0), cells = [golden.torch.cell];
+      so.setPose(t, e, null, cells, 1);
+      posed.push({ h: t, e, cells });
       hs.push(t);
     }
     return hs;
@@ -86,11 +94,15 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
 
   it('an inn frame (cell frame, viewer light, 20 creatures, a torch-bearer, 14 pooled lights) allocates nothing once warm; a positive control proves the probe sees allocation', () => {
     const cam = golden.player;
-    const cf = cellFrameOf(1, false, golden.cells, golden.cells);
+    // The pool alternates between 128 and 129 ids (a size-class crossing of CellIdLookup every frame) and every object is posed again every frame, as the host does.
+    const pad = (n: number): number[] => { const v = golden.cells.slice(); for (let k = 0; v.length < n; k++) v.push(0x86020100 + k); return v; };
+    const cfA = cellFrameOf(1, false, golden.cells, pad(128)), cfB = cellFrameOf(1, false, golden.cells, pad(129));
+    posed.length = 0;
     const target: V3 = [golden.objects[0].pos[0], golden.objects[0].pos[1] + 1, golden.objects[0].pos[2]];
     const fi = lookAt(cam, target, 1);
     const v = golden.viewer.pos;
-    const once = (): void => { a.setCellFrame(cf); a.beginFrame(fi); };
+    let flip = false;
+    const once = (): void => { flip = !flip; a.setCellFrame(flip ? cfA : cfB); poseAll(); a.beginFrame(fi); };
     // The same scene BARE (no object, no viewer light) is the reference: the real-dat pool path has an allocation of its own (about 16 B a frame, measured identical with and
     // without objects, not from this change), so the claim is that objects and dynamic lights ADD nothing to it.
     a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10);

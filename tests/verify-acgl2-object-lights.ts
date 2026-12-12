@@ -5,7 +5,8 @@
  * Expected values come from the retail rule (`Render::remove_object_light @ 0054d450`: a light is kept when d^2 - (falloff + r)^2 < 0.0002) and from the Setup's
  * numbers written down here, not from the code under test. The per-part pick through the real Acgl2 is tests/verify-acgl2-object-lights-dat.ts.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
@@ -76,6 +77,14 @@ const LAMP_SETUP = {
     [1, { color: 0xffffffff, intensity: 1, falloff: 4, viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 } } }],
   ]),
 } as unknown as SetupPartsSource;
+const HOLDER_ID = 0x02000300;
+/** A one-part holder whose part sits at AC (0.5, 0, 1) and which holds at location 1 with the hold frame origin AC (0.1, 0, 0), identity rotations. */
+const HOLDER_SETUP = {
+  parts: [G(2)],
+  placementFrames: new Map([[PLACEMENT_RESTING, { frames: [{ origin: { x: 0.5, y: 0, z: 1 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }], hooks: [] }]]),
+  defaultScale: [], parentIndex: [], connectionPoints: new Map(), lights: new Map(),
+  holdingLocations: new Map([[1, { partId: 0, frame: { origin: { x: 0.1, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } }]]),
+} as unknown as SetupPartsSource;
 const PLAIN_ID = 0x02000200;
 const PLAIN_SETUP = { ...(LAMP_SETUP as object), lights: new Map() } as unknown as SetupPartsSource;
 
@@ -83,7 +92,7 @@ function lights() {
   const r = rig({ dynamicParts: 16 });
   const mesh = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 });
   const chain = addChain(r, [mesh]);
-  const setups = new Map<number, SetupPartsSource>([[LAMP_ID, LAMP_SETUP], [PLAIN_ID, PLAIN_SETUP]]);
+  const setups = new Map<number, SetupPartsSource>([[LAMP_ID, LAMP_SETUP], [PLAIN_ID, PLAIN_SETUP], [HOLDER_ID, HOLDER_SETUP]]);
   const records = new Map<number, ObjectRec>();
   const lib: ServerObjectLib = {
     setupOf: (id) => setups.get(id) ?? null,
@@ -109,7 +118,7 @@ const CELL = [0xa9b40151];
 describe('the lights of a server object (collectLights)', () => {
   it('a lamp posed in a pool cell adds both its lights as DYNAMIC lights: the offset in render axes (x, z, y), the DAT colour bytes / 255, ranked from the object origin', () => {
     const { so, collect } = lights();
-    const h = so.create({ setupId: LAMP_ID });
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     expect(so.setPose(h, entry(100, 5, 200), null, CELL, 1)).toBe(true);
     const { s, d } = collect();
     expect(s.count).toBe(0);
@@ -121,7 +130,7 @@ describe('the lights of a server object (collectLights)', () => {
 
   it('the ObjScale does not enter: the offset is the same at scale 3 (retail Frame::combine of the object frame and the offset)', () => {
     const { so, collect } = lights();
-    const h = so.create({ setupId: LAMP_ID, objScale: 3 });
+    const h = so.create({ setupId: LAMP_ID, objScale: 3, physicsState: PHYSICS_LIGHTING_ON });
     so.setPose(h, entry(100, 5, 200), null, CELL, 1);
     const { d } = collect();
     for (let k = 0; k < 3; k++) expect(d.data[k]).toBeCloseTo([101, 8, 202][k], 12);
@@ -129,19 +138,40 @@ describe('the lights of a server object (collectLights)', () => {
 
   it('rotation turns the offset: a quarter turn about +Y sends render (1, 3, 2) to (2, 3, -1)', () => {
     const { so, collect } = lights();
-    const h = so.create({ setupId: LAMP_ID });
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     const c = Math.cos(Math.PI / 2), s = Math.sin(Math.PI / 2);
     so.setPose(h, Float64Array.from([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]), null, CELL, 1);
     const { d } = collect();
     expect(d.data[0]).toBeCloseTo(2, 9); expect(d.data[1]).toBeCloseTo(3, 9); expect(d.data[2]).toBeCloseTo(-1, 9);
   });
 
-  it('a STATIC object (PhysicsState bit 0x1) puts its lights in the static list', () => {
+  it('Static is sampled when the lights are BUILT (InitLights @ 00518c00 reads owner->state & 1): created with LightingOn|Static the lights stay DYNAMIC (the part array is built under the constructor state, then set_state finds no edge); a LightingOn edge with Static set rebuilds them as static', () => {
     const { so, collect } = lights();
     const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON | PHYSICS_STATIC });
     so.setPose(h, entry(0, 0, 0), null, CELL, 1);
-    const { s, d } = collect();
-    expect([s.count, d.count]).toEqual([2, 0]);
+    let r = collect();
+    expect([r.s.count, r.d.count], 'no edge at creation: built dynamic').toEqual([0, 2]);
+    so.setPhysicsState(h, PHYSICS_LIGHTING_ON); so.setPhysicsState(h, PHYSICS_LIGHTING_ON | PHYSICS_STATIC); // no LightingOn edge: nothing moves
+    r = collect();
+    expect([r.s.count, r.d.count], 'a Static change alone moves nothing').toEqual([0, 2]);
+    so.setPhysicsState(h, 0);                                                      // LightingOn cleared: destroyed
+    expect(collect().d.count).toBe(0);
+    so.setPhysicsState(h, PHYSICS_LIGHTING_ON | PHYSICS_STATIC);                   // the edge: InitLights again, Static set now
+    r = collect();
+    expect([r.s.count, r.d.count], 'rebuilt static').toEqual([2, 0]);
+    so.setPhysicsState(h, PHYSICS_LIGHTING_ON);                                    // Static cleared, no edge: stays static
+    r = collect();
+    expect([r.s.count, r.d.count]).toEqual([2, 0]);
+  });
+
+  it('an object created with no physicsState carries no light (the host that has the server state passes it); an explicit state without LightingOn too', () => {
+    const { so, collect } = lights();
+    const h = so.create({ setupId: LAMP_ID });
+    const h2 = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_STATIC });
+    so.setPose(h, entry(0, 0, 0), null, CELL, 1); so.setPose(h2, entry(1, 0, 0), null, CELL, 1);
+    expect(so.litObjects).toBe(0);
+    const r = collect();
+    expect([r.s.count, r.d.count]).toEqual([0, 0]);
   });
 
   it('LightingOn is the switch: off has no lights, the edge turns them on and off (CPhysicsObj::set_state), a Setup with no LightInfo never has any', () => {
@@ -163,7 +193,7 @@ describe('the lights of a server object (collectLights)', () => {
 
   it('only an object in a pool env cell lights anything: outdoors (no cell), another cell, or a cell that left the pool adds nothing', () => {
     const { so, pool, collect } = lights();
-    const h = so.create({ setupId: LAMP_ID });
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     so.setPose(h, entry(0, 0, 0), null, null, 0);
     expect(collect().d.count).toBe(0);
     so.setPose(h, entry(0, 0, 0), null, [0xa9b40152], 1);
@@ -176,7 +206,7 @@ describe('the lights of a server object (collectLights)', () => {
 
   it('hide takes the lights out until the next pose; remove takes them out for good; an unposed object has none', () => {
     const { so, collect } = lights();
-    const h = so.create({ setupId: LAMP_ID });
+    const h = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     expect(collect().d.count).toBe(0); // created, not posed
     so.setPose(h, entry(0, 0, 0), null, CELL, 1);
     expect(collect().d.count).toBe(2);
@@ -191,7 +221,7 @@ describe('the lights of a server object (collectLights)', () => {
 
   it('the lights follow the pose: a moved object moves its lights, with no allocation once the lists have grown', () => {
     const { so, collect } = lights();
-    const a = so.create({ setupId: LAMP_ID }), b = so.create({ setupId: LAMP_ID });
+    const a = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON }), b = so.create({ setupId: LAMP_ID, physicsState: PHYSICS_LIGHTING_ON });
     so.setPose(a, entry(0, 0, 0), null, CELL, 1); so.setPose(b, entry(50, 0, 0), null, CELL, 1);
     const s = new LightList(), d = new LightList();
     const pool = { hasAt: () => true };
@@ -201,6 +231,64 @@ describe('the lights of a server object (collectLights)', () => {
     d.clear(); so.collectLights(pool, s, d);
     expect(d.data[0]).toBe(11);
     void collect;
+  });
+});
+
+describe('Setup.lights is typed (A3.4)', () => {
+  it('SetupPartsSource.lights is SetupModel.lights, so a rename of the dat-parser field fails the build and not just the dat tests', () => {
+    expectTypeOf<SetupPartsSource['lights']>().toEqualTypeOf<SetupModel['lights'] | undefined>();
+    expectTypeOf<NonNullable<SetupModel['lights']> extends ReadonlyMap<number, { color: number; intensity: number; falloff: number }> ? true : false>().toEqualTypeOf<true>();
+  });
+});
+
+describe('a held lamp (the torch in a hand)', () => {
+  const held = (holderScale: number, itemScale: number) => {
+    const L = lights();
+    const holder = L.so.create({ setupId: HOLDER_ID, objScale: holderScale });
+    const item = L.so.create({ setupId: LAMP_ID, objScale: itemScale, physicsState: PHYSICS_LIGHTING_ON });
+    L.so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    return { ...L, holder, item };
+  };
+  it('lights at the holder part frame x the hold frame x the offset, none of it scaled by either ObjScale but the holder part\'s own position (holder x2, item x3 and x1 land on the same point)', () => {
+    // render axes (x, z, y): holder (10,0,0) + 2 * part (0.5, 1, 0) + hold (0.1, 0, 0) + offset AC (1, 2, 3) = (12.1, 5, 2); the second light AC (0, 0, 1) = (11.1, 3, 0)
+    for (const itemScale of [1, 3]) {
+      const { so, collect, holder, item } = held(2, itemScale);
+      expect(so.attach(holder, item, 1)).toBe(true);
+      const d = collect().d;
+      expect(d.count, `item x${itemScale}`).toBe(2);
+      expect([d.data[0], d.data[1], d.data[2]].map((v) => +v.toFixed(9))).toEqual([12.1, 5, 2]);
+      expect([d.data[8], d.data[9], d.data[10]].map((v) => +v.toFixed(9))).toEqual([11.1, 3, 0]);
+    }
+  });
+  it('follows the holder: a new holder pose moves the light', () => {
+    const { so, collect, holder, item } = held(2, 3);
+    so.attach(holder, item, 1);
+    so.setPose(holder, entry(20, 0, 5), null, CELL, 1);
+    const d = collect().d;
+    expect([d.data[0], d.data[1], d.data[2]].map((v) => +v.toFixed(9))).toEqual([22.1, 5, 7]);
+  });
+  it('holder hide takes the light out, the next pose brings it back; detach takes it out for good; removing the holder removes the item and its light', () => {
+    const { so, collect, holder, item } = held(1, 1);
+    so.attach(holder, item, 1);
+    expect(collect().d.count).toBe(2);
+    so.hide(holder);
+    expect(collect().d.count).toBe(0);
+    so.setPose(holder, entry(10, 0, 0), null, CELL, 1);
+    expect(collect().d.count).toBe(2);
+    expect(so.detach(item)).toBe(true);
+    expect(collect().d.count).toBe(0);
+    expect(so.litObjects, 'a detached item still has its lights, hidden').toBe(1);
+    expect(so.attach(holder, item, 1)).toBe(true);
+    expect(collect().d.count).toBe(2);
+    so.remove(holder);
+    expect([so.litObjects, collect().d.count]).toEqual([0, 0]);
+    expect(so.isLive(item)).toBe(false);
+  });
+  it('an item attached to a holder that is outdoors (no env cell) lights nothing', () => {
+    const { so, collect, holder, item } = held(1, 1);
+    so.setPose(holder, entry(10, 0, 0), null, null, 0);
+    so.attach(holder, item, 1);
+    expect(collect().d.count).toBe(0);
   });
 });
 
@@ -247,5 +335,31 @@ describe('pickObjectLights (Render::minimize_object_lighting @ 0054d480)', () =>
     const s = statics(1, 4); s.data[0] = 6;
     expect(run(dynamics([]), 0, s, 1, 2.5)).toEqual([100]);
     expect(run(dynamics([]), 0, s, 1, 1.5)).toEqual([]);
+  });
+});
+
+describe('CellIdLookup: grow only', () => {
+  const ids = (n: number): Uint32Array => Uint32Array.from({ length: n }, (_v, i) => 0xa9b40100 + i);
+  it('a pool that oscillates across a size class (128 / 129 / 128 / 129 ids) keeps the same tables and still answers exactly', () => {
+    const set = new CellIdLookup();
+    const keys0 = (set as unknown as { keys: Int32Array }).keys;
+    set.reset(ids(128), 128);
+    const k128 = (set as unknown as { keys: Int32Array }).keys;
+    for (const n of [129, 128, 129, 128, 5, 129]) {
+      set.reset(ids(n), n);
+      expect((set as unknown as { keys: Int32Array }).keys, `n=${n}`).toBe(k128);
+      expect(set.has(0xa9b40100 + n - 1)).toBe(true);
+      expect(set.has(0xa9b40100 + n)).toBe(false);
+    }
+    expect(k128.length).toBeGreaterThanOrEqual(keys0.length);
+  });
+  it('and a pool that outgrows the table gets a bigger one that answers for every id', () => {
+    const set = new CellIdLookup();
+    set.reset(ids(10), 10);
+    const small = (set as unknown as { keys: Int32Array }).keys;
+    set.reset(ids(600), 600);
+    expect((set as unknown as { keys: Int32Array }).keys).not.toBe(small);
+    for (let i = 0; i < 600; i++) expect(set.has(0xa9b40100 + i)).toBe(true);
+    expect(set.has(0xa9b40100 + 600)).toBe(false);
   });
 });

@@ -312,23 +312,28 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
 
     /** `n` torch-bearers (one dynamic light each) in the torch's cell, 4 m apart along x, created (so offered) nearest the player first; the first frame of a cell frame over the golden pool. */
     function bearersFrame(n: number, viewerOn: boolean): { owners: V3[]; hs: number[]; cam: V3 } {
-      const so = a.serverObjects!;
       const cam: V3 = [golden.player[0], golden.player[1], golden.player[2]];
-      const owners: V3[] = [], hs: number[] = [];
       const spots: V3[] = [];
       for (let k = 0; k < n; k++) spots.push([golden.torch.pos[0] + 4 * k, golden.torch.pos[1], golden.torch.pos[2]]);
       spots.sort((p, q) => Math.hypot(p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]) - Math.hypot(q[0] - cam[0], q[1] - cam[1], q[2] - cam[2])); // nearest the player offered first
-      for (let k = 0; k < n; k++) {
-        const pos = spots[k];
+      return bearersAt(spots, cam, cam, viewerOn);
+    }
+
+    /** Torch-bearers at `spots` (offered in that order), the camera at `eye`, ranking from the player when the viewer light is on (its anchor, 2 m below it). */
+    function bearersAt(spots: V3[], eye: V3, lookFrom: V3, viewerOn: boolean): { owners: V3[]; hs: number[]; cam: V3 } {
+      const so = a.serverObjects!;
+      const owners: V3[] = [], hs: number[] = [];
+      for (const pos of spots) {
         const h = so.create({ setupId: golden.torch.setupId, physicsState: LIGHTING_ON } as never);
         expect(h).toBeGreaterThanOrEqual(0);
         expect(so.setPose(h, entryOf(pos, 0), null, [golden.torch.cell], 1)).toBe(true);
         owners.push(pos); hs.push(h);
       }
+      void lookFrom;
       a.setCellFrame(cellFrame(1, false, [golden.torch.cell], golden.cells));
       a.setViewerLight(viewerOn, golden.viewer.pos[0], golden.viewer.pos[1], golden.viewer.pos[2], 1, 1, 1, 2.25, 10);
-      a.beginFrame(lookAtFrame(cam, [golden.torch.pos[0], golden.torch.pos[1] + 1, golden.torch.pos[2]]));
-      return { owners, hs, cam };
+      a.beginFrame(lookAtFrame(eye, [golden.torch.pos[0], golden.torch.pos[1] + 1, golden.torch.pos[2]]));
+      return { owners, hs, cam: eye };
     }
 
     it('the cell geometry takes EVERY dynamic light with no reach test (Render::minimize_envcell_lighting @ 0054c170): the viewer light and two bearers\' lights, no static light', () => {
@@ -361,6 +366,26 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
         const kept = bearerLights.map(ownerOf).sort((x, y) => x - y);
         const byDist = owners.map((o, i) => ({ i, d: Math.hypot(o[0] - cam[0], o[1] - cam[1], o[2] - cam[2]) })).sort((x, y) => x.d - y.d).slice(0, 6).map((x) => x.i).sort((x, y) => x - y);
         expect(kept).toEqual(byDist);
+      } finally { for (const h of hs) so.remove(h); }
+    });
+
+    it('the dynamic list is ranked from the PLAYER (Render::insert_light @ 0054d1b0 uses player_pos), not the eye: with the camera 12 m behind and 9 bearers, the kept ones are the nearest the player', () => {
+      const so = a.serverObjects!;
+      const P: V3 = [golden.viewer.pos[0], golden.viewer.pos[1] - 2, golden.viewer.pos[2]];
+      const eye: V3 = [P[0] - 12, P[1], P[2]];
+      const spots: V3[] = [];
+      for (let k = 0; k < 3; k++) spots.push([P[0] + 3 + k, P[1], P[2]]);   // player 3..5, eye 15..17
+      for (let k = 0; k < 6; k++) spots.push([P[0] - 6 - k, P[1], P[2]]);   // player 6..11, eye 6..1
+      const { owners, hs } = bearersAt(spots, eye, eye, true);
+      try {
+        expect(a.objectLightStats.dynamicLights).toBe(7);
+        const { dyn } = lightsOfSet(a.world!.cellMeshLightSet, eye);
+        const ownerOf = (p: V3): number => { let best = 0, bd = Infinity; owners.forEach((o, i) => { const d = Math.hypot(p[0] - o[0], p[1] - o[1], p[2] - o[2]); if (d < bd) { bd = d; best = i; } }); return best; };
+        const kept = dyn.filter((p) => !near(p, golden.viewer)).map(ownerOf).sort((x, y) => x - y);
+        const byPlayer = owners.map((o, i) => ({ i, d: Math.hypot(o[0] - P[0], o[1] - P[1], o[2] - P[2]) })).sort((x, y) => x.d - y.d).slice(0, 6).map((x) => x.i).sort((x, y) => x - y);
+        const byEye = owners.map((o, i) => ({ i, d: Math.hypot(o[0] - eye[0], o[1] - eye[1], o[2] - eye[2]) })).sort((x, y) => x.d - y.d).slice(0, 6).map((x) => x.i).sort((x, y) => x - y);
+        expect(byPlayer).not.toEqual(byEye); // the scene discriminates
+        expect(kept).toEqual(byPlayer);
       } finally { for (const h of hs) so.remove(h); }
     });
 

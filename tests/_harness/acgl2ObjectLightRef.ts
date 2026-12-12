@@ -6,7 +6,7 @@
  *   is every draw after `PView::DrawCells @ 005a4840` calls `Render::useSunlightSet(0)` (the objects in the cells the player sees). The landscape draw runs under
  *   `useSunlightSet(1)` (`SmartBox::RenderNormalMode @ 00453aa0`, `PView::DrawCells`), where the sun is the only active light.
  * - The test is per PART: `Render::viewconeCheck @ 0054c250` (from `RenderDeviceD3D::DrawMesh @ 005a0860`) sets `local_object_center` / `local_object_radius` to the
- *   part's `CGfxObj::drawing_sphere` (the root sphere of the DRAWING BSP, `CGfxObj::UnPack`) times `object_scale`, moved through the part's frame. The GfxObj is the one
+ *   part's `CGfxObj::drawing_sphere` (the root sphere of the DRAWING BSP, `CGfxObj::Serialize @ 00534970`) times `object_scale`, moved through the part's frame. The GfxObj is the one
  *   DRAWN (a part with degrade info draws a level's own GfxObj: level 0 at close range, and its sphere differs from the part's own, 0.1937 against 0.1868 for human part 11):
  *   the caller's `gfxOf` returns it.
  * - Dynamic lights first, in the order of `world_lights.sorted_dynamic_lights` (nearest the player first, `Render::insert_light @ 0054d1b0`), each taken while fewer

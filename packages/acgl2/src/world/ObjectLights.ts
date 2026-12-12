@@ -2,8 +2,11 @@
  * Object lights (A3.4): the lights a server object carries (its Setup's LightInfo) and the retail rule that decides which lights reach an object.
  *
  * Retail (build 11.4186, cited `Name @ addr`):
- *  - `CPartArray::InitLights @ 00518c00` builds one LIGHTOBJ per Setup LightInfo while the object's PhysicsState has LightingOn (0x800); a LIGHTOBJ is STATIC when the
- *    owner's state has Static (0x1). The lights sit in the object's CELL (`CPartArray::AddLightsToCell @ 00517ea0`) and the world lists are fed from the visible env
+ *  - `CPartArray::InitLights @ 00518c00` builds one LIGHTOBJ per Setup LightInfo (it has no LightingOn test of its own); a LIGHTOBJ is STATIC when the
+ *    owner's state has Static (0x1) AT THE MOMENT IT RUNS. It runs from `CPartArray::SetSetupID @ 00519330` (object creation, under the constructor's state 0x00400c08: LightingOn
+ *    set, Static clear) and from `CPhysicsObj::set_state @ 00514dd0` / `set_lights @ 0050fcf0` on a LightingOn (0x800) EDGE only (cleared: `DestroyLights`, set: `InitLights`).
+ *    A server object is created by `ACCObjectMaint::CreateObject @ 00558870`: `CPhysicsObj::makeObject` first, `set_description @ 00514f40` (-> `set_state`) after, so a Static
+ *    bit in the creation state does not make its lights static (no edge), while a later 0x800 off-then-on does. The lights sit in the object's CELL (`CPartArray::AddLightsToCell @ 00517ea0`) and the world lists are fed from the visible env
  *    cells only (`CObjCell::add_static_to_global_lights @ 0052b350` / `add_dynamic_to_global_lights @ 0052b390`), so an object standing in a land cell lights nothing.
  *    `Render::insert_light @ 0054d1b0` ranks a light by the distance from the player to its OWNER's frame, nearest first, and keeps `max_static_lights` /
  *    `max_dynamic_lights` (`degradeLevelDerived`: 40 / 7 at deg_mul 0).
@@ -21,8 +24,8 @@
 /** PhysicsState bits the lights read (`CPartArray::InitLights` / `CPhysicsObj::set_state`). */
 export const PHYSICS_STATIC = 0x1;
 export const PHYSICS_LIGHTING_ON = 0x800;
-/** `CPhysicsObj`'s default state (0x00400c08) has LightingOn: an object whose creator says nothing is lit-on and not static. */
-export const DEFAULT_PHYSICS_STATE = PHYSICS_LIGHTING_ON;
+/** `CPhysicsObj::CPhysicsObj`'s starting state (0x00400c08, `this->state` in the constructor): LightingOn set, Static clear. */
+export const CTOR_PHYSICS_STATE = 0x00400c08;
 
 /** Retail's reach test: `Render::remove_object_light @ 0054c1b0` keeps a point light when `d^2 - (falloff + r)^2 < 0.0002`. */
 export const LIGHT_REACH_EPSILON = 0.0002;
@@ -73,7 +76,8 @@ export class CellIdLookup {
   reset(ids: ArrayLike<number>, n: number): void {
     let cap = 256;
     while (cap < n * 2) cap *= 2;
-    if (cap !== this.keys.length) { this.keys = new Int32Array(cap); this.used = new Uint8Array(cap); this.mask = cap - 1; } else this.used.fill(0);
+    // Grow only: a pool that oscillates around a size class (128 / 129 cells) must not reallocate every crossing. A larger table than needed probes as well.
+    if (cap > this.keys.length) { this.keys = new Int32Array(cap); this.used = new Uint8Array(cap); this.mask = cap - 1; } else this.used.fill(0);
     for (let i = 0; i < n; i++) {
       const k = ids[i] | 0;
       let s = Math.imul(k, 0x9e3779b1) >>> 7 & this.mask;
