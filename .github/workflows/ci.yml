@@ -20,7 +20,7 @@ name: CI
 # push with `node tools/ci-path-filter-lib.mjs <files>`).
 on:
   push:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
@@ -40,7 +40,7 @@ on:
       - '!LICENSE'
       - '!.gitignore'
   pull_request:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
