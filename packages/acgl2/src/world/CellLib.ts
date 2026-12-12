@@ -1,0 +1,233 @@
+/**
+ * Cell library (M2, A2.1): env cells (interiors) as arena meshes, built ONCE per cell and shared by every placement of it.
+ *
+ *  - World-geom `buildCellGeometryData` is the geometry (one expanded vertex buffer, triangles in surface batches in first-use order, cell-local,
+ *    Y up); the textured test is the same one a building mesh uses (an untextured surface drops its polygons: the portal openings and the filler faces).
+ *  - The mesh goes through ModelLib (`addCellObject`): the same refcounted surface slots and texture-array layers every model uses, one chain of one
+ *    level so `World.addPart` can take it like any part. Nothing here duplicates the surface path.
+ *  - One part per cell: `matrix` is the cell's frame through world-geom `acFrameMatrix` (landblock-local, Y up; the loader adds the block offset to
+ *    elements 12 and 14 exactly as it does for a static).
+ *  - Winding: the same as a model's. `buildCellGeometryData` fans each polygon `(first, i, i-1)`, the order `buildGfxObjGeometry` uses, which is
+ *    front-facing for an unmirrored right-handed view; the frame carries the CORE.18 mirror, so two indices are swapped per triangle (the README's
+ *    winding contract). A double-sided polygon (SidesType 1) gets the arena's reversed copy.
+ *  - Vertex colour: `buildCellGeometryData` provides NO baked lighting, so the vertices are white. A later step that bakes the static lights supplies
+ *    colours through `MeshGeometryInput.colors`.
+ *  - The outside-portal punch: the cell's portals to the landscape (`otherCellId` 0xFFFF), each polygon kept when world-geom `retailPortalPunchDrawn`
+ *    admits its cell-local vertices, as a double-sided triangle-fan mesh of its own (arena range `punchFirst` / `punchCount`, the shape
+ *    `World.addPunchMesh` takes). Drawn with the cell's own part matrix.
+ *  - Cell meshes are drawn UNCLIPPED (retail has no clip plane; the owner's "match retail" ruling): nothing here makes a clip.
+ *
+ * Lifetime: `acquire` / `release` count placements of a cell. The last release frees the chain (and with it the mesh, its batch rows, its surface
+ * references and the texture layers only it used) and the punch range. Context loss: `rebuild(arena)` after `ModelLib.rebuildArena`.
+ */
+import { DatReader } from '@ac/dat-parser/DatReader.js';
+import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
+import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
+import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
+import { acFrameMatrix, buildCellGeometryData, retailPortalPunchDrawn } from '@ac/world-geom';
+import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
+import type { ModelLib } from './ModelLib.js';
+
+/** What an EnvCell supplies beyond its structure. */
+export interface CellSource {
+  /** The cell's surface list (full 0x08...... ids). */
+  surfaces: readonly number[];
+  /** The cell's frame inside its landblock (AC axes). */
+  position: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } };
+  cellPortals: ReadonlyArray<{ polygonId: number; otherCellId: number }>;
+}
+
+export interface CellDats {
+  cell: DatFileSource;
+  portal: DatFileSource;
+}
+
+/** The outside-portal id: a portal whose OtherCellId is 0xFFFF leads to the landscape. */
+export const OUTSIDE_CELL = 0xffff;
+
+export interface CellRec {
+  cellId: number;
+  /** Placements holding this record (`acquire` count). */
+  refs: number;
+  /** ModelLib chain index of the cell's mesh, to give to `World.addPart` (-1: the cell has nothing drawable; it may still carry a punch). */
+  chain: number;
+  /** ModelLib mesh index (-1 with `chain`). `lib.meshes[mesh].rec.batches` are the cell's draw batches, `lib.batches` rows [batchStart, batchEnd). */
+  mesh: number;
+  /** The cell's frame, column-major f64, Y up, landblock-local (`acFrameMatrix`). The record owns it; do not modify. */
+  matrix: Float64Array;
+  /** Batches in the mesh (one per distinct (surface, clamp, sidedness) the world-geom build made). */
+  batches: number;
+  /** Source triangles (before the arena's double-sided reversed copies). */
+  triangles: number;
+  /** Source triangles of double-sided polygons (each also has a reversed copy in the arena). */
+  doubleSidedTriangles: number;
+  /** Arena range of the outside-portal punch mesh, both windings (`World.addPunchMesh(punchFirst, punchCount)`); `punchCount` 0 = no punch. */
+  punchFirst: number;
+  punchCount: number;
+  /** Punch polygons kept (those `retailPortalPunchDrawn` admitted). */
+  punchPolygons: number;
+  /** The full surface id of each batch ordinal. */
+  surfaceIds: readonly number[];
+}
+
+/** Environments (the structure shared by many cells) kept for the next cell; the oldest go past this. */
+const ENV_CACHE = 64;
+
+export class CellLib {
+  private readonly cells = new Map<number, CellRec>();
+  /** Each punch's CPU geometry (kept for a lost context) and its current arena mesh id. */
+  private readonly punchGeoms = new Map<CellRec, { geom: MeshGeometryInput; id: number }>();
+  private readonly envs = new Map<number, Environment | null>();
+
+  constructor(
+    private readonly lib: ModelLib,
+    private arena: MeshArena,
+    private readonly dats: CellDats,
+  ) {}
+
+  get liveCells(): number { return this.cells.size; }
+
+  /** The live record of a cell, or undefined. */
+  get(cellId: number): CellRec | undefined { return this.cells.get(cellId >>> 0); }
+
+  /** Place one more use of cell `cellId` (0xAABBCCDD, an EnvCell id): builds it the first time. null when its dat data is missing. */
+  acquire(cellId: number): CellRec | null {
+    const id = cellId >>> 0;
+    const have = this.cells.get(id);
+    if (have) { have.refs++; return have; }
+    const built = this.readCell(id);
+    if (!built) return null;
+    return this.acquireBuilt(id, built.cellStruct, built.source);
+  }
+
+  /**
+   * `acquire` for a cell whose structure the caller already has (a host that parsed the EnvCell itself, or a test). `source` is read once, on the
+   * first acquire of `cellId`.
+   */
+  acquireBuilt(cellId: number, cellStruct: CellStruct, source: CellSource): CellRec {
+    const id = cellId >>> 0;
+    const have = this.cells.get(id);
+    if (have) { have.refs++; return have; }
+
+    const portalIds = new Set<number>();
+    for (const p of source.cellPortals) portalIds.add(p.polygonId);
+    const data = buildCellGeometryData(cellStruct, source.surfaces, (sid) => this.lib.surfaceIsTexturedId(sid), portalIds);
+
+    // One arena mesh: the world-geom batches' triangles, two indices swapped for acgl2's winding, keyed by batch ordinal * 2 + clamp.
+    const idx: number[] = [];
+    const keys: number[] = [];
+    const dbl: boolean[] = [];
+    const surfaceIds: number[] = [];
+    let doubleSidedTriangles = 0;
+    data.batches.forEach((b, ordinal) => {
+      surfaceIds.push(b.surfaceId);
+      const key = ordinal * 2 + (b.clampUV ? 1 : 0);
+      for (let t = 0; t < b.indices.length; t += 3) {
+        idx.push(b.indices[t], b.indices[t + 2], b.indices[t + 1]);
+        keys.push(key);
+        dbl.push(b.bothFaces);
+        if (b.bothFaces) doubleSidedTriangles++;
+      }
+    });
+
+    let chain = -1, mesh = -1;
+    if (idx.length > 0) {
+      const geom: MeshGeometryInput = {
+        positions: data.positions, normals: data.normals, uvs: data.uvs, indices: Uint32Array.from(idx), surfaceIndices: keys, doubleSided: dbl,
+      };
+      ({ chain, mesh } = this.lib.addCellObject(geom, surfaceIds));
+    }
+
+    const punch = this.buildPunch(cellStruct, source);
+    const rec: CellRec = {
+      cellId: id, refs: 1, chain, mesh,
+      matrix: acFrameMatrix(source.position.origin, source.position.orientation, null),
+      batches: data.batches.length, triangles: idx.length / 3, doubleSidedTriangles,
+      punchFirst: 0, punchCount: 0, punchPolygons: punch ? punch.polygons : 0,
+      surfaceIds,
+    };
+    if (punch) {
+      const r = this.arena.add(punch.geom, () => ({ slot: 0, list: 'opaque' }));
+      rec.punchFirst = r.firstIndex; rec.punchCount = r.indexCount;
+      this.punchGeoms.set(rec, { geom: punch.geom, id: r.id });
+    }
+    this.cells.set(id, rec);
+    return rec;
+  }
+
+  /** Give back one placement; the last one frees the cell's mesh, surface references and punch range. */
+  release(rec: CellRec): void {
+    if (rec.refs <= 0 || this.cells.get(rec.cellId) !== rec) return;
+    if (--rec.refs > 0) return;
+    this.cells.delete(rec.cellId);
+    if (rec.chain >= 0) this.lib.releaseCellObject(rec.chain);
+    const pun = this.punchGeoms.get(rec);
+    if (pun) { this.arena.remove(pun.id); this.punchGeoms.delete(rec); rec.punchFirst = 0; rec.punchCount = 0; }
+    rec.chain = -1; rec.mesh = -1;
+  }
+
+  /** Context restore: call after `ModelLib.rebuildArena(arena)`. Re-adds every punch mesh to the fresh arena and updates the records' ranges in place. */
+  rebuild(arena: MeshArena): void {
+    this.arena = arena;
+    for (const [rec, pun] of this.punchGeoms) {
+      const r = arena.add(pun.geom, () => ({ slot: 0, list: 'opaque' }));
+      pun.id = r.id;
+      rec.punchFirst = r.firstIndex; rec.punchCount = r.indexCount;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ internals
+
+  private readCell(id: number): { cellStruct: CellStruct; source: CellSource } | null {
+    let ec: EnvCell;
+    try {
+      const d = this.dats.cell.getFileData(id);
+      if (!d) return null;
+      ec = new EnvCell(new DatReader(d));
+    } catch { return null; }
+    const env = this.environment(ec.environmentId);
+    const cellStruct = env?.cells.get(ec.cellStructure);
+    if (!cellStruct) return null;
+    return { cellStruct, source: ec };
+  }
+
+  private environment(id: number): Environment | null {
+    const have = this.envs.get(id);
+    if (have !== undefined) return have;
+    let env: Environment | null = null;
+    try { const d = this.dats.portal.getFileData(id); env = d ? new Environment(new DatReader(d)) : null; } catch { env = null; }
+    if (this.envs.size >= ENV_CACHE) this.envs.delete(this.envs.keys().next().value as number);
+    this.envs.set(id, env);
+    return env;
+  }
+
+  /** The outside portals' polygons as a double-sided triangle-fan mesh (cell-local, Y up), or null when none is drawn. */
+  private buildPunch(cellStruct: CellStruct, source: CellSource): { geom: MeshGeometryInput; polygons: number } | null {
+    const pos: number[] = [];
+    const idx: number[] = [];
+    let polygons = 0;
+    for (const portal of source.cellPortals) {
+      if (portal.otherCellId !== OUTSIDE_CELL) continue;
+      const poly = cellStruct.polygons.get(portal.polygonId);
+      if (!poly) continue;
+      const vs: Array<{ x: number; y: number; z: number }> = [];
+      let ok = true;
+      for (const vi of poly.vertexIndices) {
+        const v = cellStruct.vertexArray.vertices.get(vi & 0xffff);
+        if (!v) { ok = false; break; }
+        vs.push(v.origin);
+      }
+      if (!ok || vs.length < 3 || !retailPortalPunchDrawn(vs)) continue;
+      const base = pos.length / 3;
+      for (const v of vs) pos.push(v.x, v.z, v.y);
+      for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
+      polygons++;
+    }
+    if (idx.length === 0) return null;
+    const n = pos.length / 3;
+    return {
+      geom: { positions: Float32Array.from(pos), normals: new Float32Array(n * 3), uvs: new Float32Array(n * 2), indices: Uint32Array.from(idx), surfaceIndices: new Uint8Array(idx.length / 3) },
+      polygons,
+    };
+  }
+}
