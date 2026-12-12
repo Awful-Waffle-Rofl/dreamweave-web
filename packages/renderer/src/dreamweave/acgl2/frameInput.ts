@@ -13,6 +13,10 @@ export interface FrameInputSources extends Partial<OptionSources> {
   objectAmbientScale(): number;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
+  /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
+  objectDistance2dSq?(): number;
+  /** Render::particle_distance_2dsq likewise (`FrameInput.particleDistance2dSq`). */
+  particleDistance2dSq?(): number;
   /** Render.DegradeDistance in metres, as the pools select degrade levels with it (DegradeLod.effectiveDegradeDistance). */
   degradeDistance(): number;
   /**
@@ -102,6 +106,8 @@ export class FrameInputBuilder {
 
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
+    this.out.objectDistance2dSq = this.src.objectDistance2dSq ? this.src.objectDistance2dSq() : undefined;
+    this.out.particleDistance2dSq = this.src.particleDistance2dSq ? this.src.particleDistance2dSq() : undefined;
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.anisotropy = this.src.anisotropy();
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.

@@ -106,6 +106,15 @@ export interface FrameInput {
   /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
   degradeDistance?: number;
   /**
+   * `Render::object_distance_2dsq` as the host's degrade controller holds it (A5.4): the squared 2-D distance beyond which every part of an object is measured from the
+   * object's origin. Retail sets it ONLY from `Render::SetDegradeLevelInternal @ 0054c3c0` (called only by `Render::CalcDegLevel @ 0054caf0`'s auto path, from the
+   * controller's `deg_mul`), and starts it at 25.0 UNSQUARED (static initialiser `$E235 @ 007060c0`): never from the user's bias slider, which is what `degMul` becomes
+   * when Adaptive Degrade is off. Omitted: derived from `degMul` (the old behaviour; right only while Adaptive Degrade is on).
+   */
+  objectDistance2dSq?: number;
+  /** `Render::particle_distance_2dsq`, the same rule for particle emitters (startup 16.0 unsquared, `$E237 @ 007060d0`). Omitted: derived from `degMul`. */
+  particleDistance2dSq?: number;
+  /**
    * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
    * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
    * Detail of the EoL region), 0.5 the top-left half (Low). 1 when omitted.

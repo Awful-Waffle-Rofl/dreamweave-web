@@ -63,7 +63,7 @@ export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
   sun: FrameInputSources['sun'];
   ambient: FrameInputSources['ambient'];
   objectAmbientScale(): number;
-  degrade: Pick<DegradeLod, 'bias' | 'effectiveDegradeDistance'>;
+  degrade: Pick<DegradeLod, 'bias' | 'effectiveDegradeDistance' | 'objectDistance2dSq' | 'controller'>;
   textures: OptionSourceDeps['textures'] & Pick<TextureSamplerPrefs, 'landscapeMergedSize' | 'effectiveAnisotropy'>;
 }
 
@@ -76,6 +76,9 @@ export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, '
   return {
     sun: d.sun, ambient: d.ambient, objectAmbientScale: d.objectAmbientScale,
     degMul: () => d.degrade.bias,
+    // Retail's object / particle distance cut-offs come from the controller's deg_mul (SetDegradeLevelInternal @ 0054c3c0), never from the bias slider: same values three reads.
+    objectDistance2dSq: () => d.degrade.objectDistance2dSq,
+    particleDistance2dSq: () => d.degrade.controller.particleDistance2dSq,
     degradeDistance: () => d.degrade.effectiveDegradeDistance,
     landscapeTexScale: () => d.textures.landscapeMergedSize() / 512,
     anisotropy: () => d.textures.effectiveAnisotropy(),

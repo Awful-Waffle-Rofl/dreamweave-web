@@ -325,10 +325,10 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     const f = 1 / Math.tan((60 * Math.PI) / 360), n = 0.5, fa = 2000, asp = 1.5;
     const proj = new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (fa + n) / (n - fa), -1, 0, 0, (2 * fa * n) / (n - fa), 0]);
     // `dist` is how far the viewer stands from the part (z 100), default 140 m.
-    const levelCount = (dist = 140): number => {
+    const levelCount = (dist = 140, over: { objectDistance2dSq?: number } = {}): number => {
       const cam = [96, 0, 100 - dist];
       const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, -cam[0], -cam[1], cam[2], 1]);
-      const fr = { ...r.build(), view, proj, cameraPos: new Float64Array(cam) };
+      const fr = { ...r.build(), ...over, view, proj, cameraPos: new Float64Array(cam) };
       w.cull(fr);
       return w.opaqueCount;
     };
@@ -384,7 +384,7 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
     expect(r.degrade.controller.degMul).toBe(0);
     expect(levelCount(60)).toBe(1); // deg_mul 0: level 0 reaches its 100 m ideal distance
-    expect(odSqOf(world)).toBe(625); // 25 m, retail's ideal object distance
+    expect(odSqOf(world)).toBe(25); // retail starts object_distance_2dsq at 25.0 UNSQUARED ($E235 @ 007060c0) until the first CalcDegLevel update: the controller's value, not 625
 
     tick(r.degrade, 5, 40); // Render::CalcDegLevel @ 0054caf0: "very low" frame rate pushes deg_mul down 0.15 a frame to the clamp
     expect(r.degrade.controller.degMul).toBe(-1);
@@ -404,6 +404,42 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     expect(r.degrade.controller.degMul).toBe(-1);
     expect(levelCount(60)).toBe(2);
     expect(odSqOf(world)).toBe(64);
+  });
+
+  it('object distance: acgl2 holds the value three compares with, for every Adaptive Degrade x slider x controller state (retail takes it from the controller, never from the bias slider)', () => {
+    const { r, levelCount, world } = degradeRig();
+    const stages: Array<[string, () => void]> = [
+      ['startup', () => {}],
+      ['5 fps', () => tick(r.degrade, 5, 40)],
+      ['60 fps', () => tick(r.degrade, 60, 440)],
+    ];
+    const seen = new Set<number>();
+    for (const [name, advance] of stages) {
+      r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
+      advance();
+      for (const adaptive of [true, false]) for (const slider of [-1, -0.5, 0, 0.5, 1]) {
+        r.degrade.setPrefs({ adaptiveDegrade: adaptive, adaptiveDegradeBias: slider, degradeDistance: 0 });
+        levelCount();
+        const label = `${name}, adaptive ${adaptive}, slider ${slider}`;
+        expect(odSqOf(world), label).toBe(r.degrade.objectDistance2dSq);
+        expect(r.build().objectDistance2dSq, label).toBe(r.degrade.objectDistance2dSq);
+        seen.add(odSqOf(world));
+      }
+    }
+    expect([...seen].sort((x, y) => x - y)).toEqual([25, 64, 2500]); // startup 25, deg_mul -1 -> 8 m squared, +1 -> 50 m squared: the cases really differ
+  });
+
+  it('a frame without the host value derives it from degMul, one with it uses it as given, and they switch cleanly both ways (no stale cache)', () => {
+    const { r, levelCount, world } = degradeRig();
+    r.degrade.setPrefs({ adaptiveDegrade: false, adaptiveDegradeBias: 1, degradeDistance: 0 });
+    levelCount(140, { objectDistance2dSq: 49 });
+    expect(odSqOf(world)).toBe(49);
+    levelCount(140, { objectDistance2dSq: undefined });
+    expect(odSqOf(world)).toBe(2500); // derived from degMul 1 (50 m squared)
+    levelCount(140, { objectDistance2dSq: 49 });
+    expect(odSqOf(world)).toBe(49);
+    levelCount(140, { objectDistance2dSq: undefined });
+    expect(odSqOf(world)).toBe(2500); // the same degMul as the frame before the host value: the derived value must come back
   });
 
   it('with Adaptive Degrade off the controller\'s ticks change nothing acgl2 receives: the slider is the bias', () => {

@@ -92,6 +92,8 @@ export interface FrameInputLike {
   degMul: number;
   /** Render.DegradeDistance (0..100 m, the user's Degrade Distance slider); 50 when omitted. */
   degradeDistance?: number;
+  /** `Render::object_distance_2dsq` from the host's controller (see `FrameInput.objectDistance2dSq`); derived from `degMul` when omitted. */
+  objectDistance2dSq?: number;
   outputSrgb: boolean;
   timeSec?: number;
   /** Terrain texture coordinates per 24 m cell (see FrameInput.landscapeTexScale); 1 when omitted. */
@@ -1111,7 +1113,9 @@ export class World {
     }
     if (this.lodCompNext < this.lodCompN) this.runLodPlan();
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
-    if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
+    const hostOd = f.objectDistance2dSq;
+    if (hostOd !== undefined) { this.odSq = hostOd; this.odMul = NaN; } // the host's controller value (retail never derives it from the bias slider): the derived cache below is stale after it
+    else if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
     const dyn = this.dyn;
     if (dyn !== null) dyn.beginFrame();

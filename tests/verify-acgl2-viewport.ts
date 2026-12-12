@@ -12,7 +12,7 @@ import {
   CREATURE_MODE_AMBIENT, CREATURE_MODE_FOV_RADIANS, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, creatureEntryInto, nearForViewDistance, resolveLensInto,
   toLightInto, ViewportSet,
 } from '../packages/acgl2/src/index.js';
-import { frame } from './_harness/acgl2WorldRig.ts';
+import { addMesh, frame } from './_harness/acgl2WorldRig.ts';
 import { ALPHA_GFX, CLIP_GFX, OPAQUE_GFX, TWO_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
 import type { FakeTexture } from './_harness/acgl2FakeGl.ts';
 
@@ -196,6 +196,26 @@ describe('what the GL receives for a viewport', () => {
     expect(stats.alphaRecords).toBe(0);
     const rec = vp.recordsForTest();
     expect(Array.from(rec.opaque.slice(0, REC_INTS))).toEqual([PIPE_MESH_OPAQUE, 0, i, 0, v.r.batches.first[v.r.meshes[0].batchStart], v.r.batches.count[v.r.meshes[0].batchStart]]);
+  });
+
+  it('degrades are disabled in the viewport (CreatureMode::Render @ 004529d0, degrades_disabled = 1): a chain with a far level still draws level 0 at 300 m, where the world pick takes the far level (A5.4)', () => {
+    const v = viewportRig();
+    const near = v.r.chains[v.chainOf.get(OPAQUE_GFX)!].levelMesh[0];
+    const far = addMesh(v.r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE], { slotBase: 0, bucket: 0, radius: 1 });
+    const lod = (g: number, min: number, ideal: number, max: number) => ({ gfxObjId: g, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max }) as never;
+    const chain = v.r.chains[v.chainOf.get(OPAQUE_GFX)!];
+    chain.degrades = [lod(1, 0, 20, 20), lod(2, 20, 1e9, 1e9)];
+    chain.levelMesh = Int32Array.from([near, far]);
+    const vp = v.make({ rect: RECT });
+    vp.setCamera([0, -300, 0], 0);
+    vp.setLight([0, -1, 0], 1);
+    const h = vp.objects.create({ setupId: OPAQUE_GFX });
+    vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    expect(vp.render(TARGET).records).toBe(1); // level 0: one batch (the far level has two)
+    // the same chain through the world's pick, at the same distance, takes the far level: the distance really would have degraded it
+    const slot = v.r.w.addBlock(0x00000000);
+    const i = v.r.w.addPart(slot, v.chainOf.get(OPAQUE_GFX)!, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 96, 0, 100, 1]), 96, 0, 100, 1);
+    expect(v.r.w.pickLevel(i, 96, 0, -200, 0, 625, 0)).toBe(1);
   });
 
   it('draws the opaque records before the alpha-tested (clip) ones, whatever order the objects were made in (the world\'s ranks 2 then 4)', () => {

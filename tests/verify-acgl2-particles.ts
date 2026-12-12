@@ -166,6 +166,24 @@ describe('acgl2 particles - what the draw receives', () => {
   });
 });
 
+describe('acgl2 particles - the particle distance cut-off (A5.4)', () => {
+  const pdOf = (p: Particles): number => (p as unknown as { particleDistance2dSq: number }).particleDistance2dSq;
+
+  it('the host controller\'s particle_distance_2dsq is used as given whatever the frame\'s degMul (the bias slider) says; omitted, it is derived from degMul; the two switch cleanly both ways', () => {
+    const s = setup();
+    s.p.beginFrame({ ...cam(0, 0, 0, 1), particleDistance2dSq: 16 }); // retail's startup 16.0 unsquared, bias slider at +1
+    expect(pdOf(s.p)).toBe(16);
+    s.p.beginFrame({ ...cam(0, 0, 0, -1), particleDistance2dSq: 256 });
+    expect(pdOf(s.p)).toBe(256);
+    s.p.beginFrame(cam(0, 0, 0, 1)); // omitted: derived from degMul 1 (25 m squared = 625)
+    expect(pdOf(s.p)).toBe(625);
+    s.p.beginFrame({ ...cam(0, 0, 0, 1), particleDistance2dSq: 64 });
+    expect(pdOf(s.p)).toBe(64);
+    s.p.beginFrame(cam(0, 0, 0, 1)); // the same degMul as the frame before the host value: the derived value must come back
+    expect(pdOf(s.p)).toBe(625);
+  });
+});
+
 describe('acgl2 particles - the manager', () => {
   it('pacing: under 0.0002 s is dropped, over 2 s is ignored, a long gap runs in 0.2 s chunks and a remainder of 1/30 s or less carries (update_object @ 00515d10)', () => {
     const s = setup();
