@@ -160,8 +160,8 @@ describe('seeds', () => {
 });
 
 describe('acgl2 grid copies (docs/performance-budgets.md, "acgl2 measurement grid")', () => {
-  it('every scene x preset copy equals its High parent except name, preset, tier and notes, and carries the same tier keys', () => {
-    const strip = (s: PerfScenario): Record<string, any> => { const c = clone(s) as unknown as Record<string, any>; delete c.name; delete c.preset; delete c.tier; delete c.notes; return c; };
+  it('every scene x preset copy equals its High parent except name, preset, tier, notes and source.at, and carries the same tier keys', () => {
+    const strip = (s: PerfScenario): Record<string, any> => { const c = clone(s) as unknown as Record<string, any>; delete c.name; delete c.preset; delete c.tier; delete c.notes; delete c.source.at; /* the older eastham copies carry a later capture date */ return c; };
     for (const parent of ['a9b4-census', 'eastham-square', 'inn-a9b4', 'crowd-ml-n40-day']) {
       const p = loadScenario(parent);
       expect(p.preset, parent).toBe('high');

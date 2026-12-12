@@ -766,7 +766,7 @@ acgl2 is judged against three.js on the same scene and preset, one commit and on
 | Holtburg inn interior (`inn-a9b4`) | `inn-a9b4-classic` | `inn-a9b4-low` | `inn-a9b4-medium` | `inn-a9b4` |
 | Marae crowd, 40 Gigas, day (`crowd-ml-n40-day`) | `crowd-ml-n40-day-classic` | `crowd-ml-n40-day-low` | `crowd-ml-n40-day-medium` | `crowd-ml-n40-day` |
 
-The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. `tests/verify-perf-scenario.ts` checks every grid copy against its High parent (equal except name, preset, tier and notes), so a generator change that moves `crowd-ml-n40-day` fails there until the three copies are remade.
+The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. `tests/verify-perf-scenario.ts` checks every grid copy against its High parent (equal except name, preset, tier, notes and the capture date `source.at`), so a generator change that moves `crowd-ml-n40-day` fails there until the three copies are remade.
 
 Run one cell: `bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario <cell> --label <label> --verdict` (queue it as a sim job, see the tool's header). `--arms` must hold `three` and `acgl2`.
 
