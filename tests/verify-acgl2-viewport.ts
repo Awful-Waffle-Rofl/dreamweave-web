@@ -157,6 +157,12 @@ describe('what the GL receives for a viewport', () => {
     const sub = callsOf(v.r.fake.since(from), 'texSubImage2D').filter((c) => c.args[4] === 64);
     expect(sub).toHaveLength(1);
     expect(sub[0].args.slice(2, 6)).toEqual([0, 0, 64, 1]);
+    // ... and it reached the viewport's own one-row texture, on this FIRST render (the texture was made, and its bind shadowed, earlier in the same
+    // render; the shared flushes in between move the active unit, so an upload that trusted the skipped bind went to another unit's texture)
+    const own = v.r.fake.textures.filter((t) => t.storage !== null && t.storage[3] === 64 && t.storage[4] === 1);
+    expect(own).toHaveLength(1);
+    expect(own[0].uploads.filter((u) => u.w === 64 && u.h === 1)).toHaveLength(1);
+    expect(v.r.fake.textures.filter((t) => t !== own[0]).flatMap((t) => t.uploads).filter((u) => u.w === 64 && u.h === 1)).toHaveLength(0);
     expect(vp.lastFrame.cameraPos[0]).toBeCloseTo(0.24, 12);
     expect(vp.lastFrame.cameraPos[1]).toBeCloseTo(0.88, 12);
     expect(vp.lastFrame.cameraPos[2]).toBeCloseTo(-2.7, 12);

@@ -154,7 +154,11 @@ export class FrameUbos {
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.frameData);
     const rows = Math.max(1, Math.ceil(blockCount / BLOCK_TEX_WIDTH));
     this.cache.unpackDefaults();
+    // bindTexture2D returns early when its shadow says the unit already holds the texture, WITHOUT making the unit active, and texSubImage2D goes to
+    // the ACTIVE unit's texture: select the unit explicitly (as DataTextures.flush does). A FrameUbos made earlier in the same frame (a second
+    // viewport's, on its first render) is the case that reaches it: its bind is still in the shadow while a later flush moved the active unit.
     this.cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
+    this.cache.activeTexture(TEX_UNIT_BLOCKS);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BLOCK_TEX_WIDTH, rows, gl.RGBA, gl.FLOAT, this.blocksData, 0); // srcOffset form: no subarray view per frame
     this.blockUploads++;
     this.cache.note(3);

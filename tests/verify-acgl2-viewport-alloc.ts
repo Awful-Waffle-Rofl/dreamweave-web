@@ -28,6 +28,11 @@ describe('a second viewport allocates nothing per frame', () => {
       for (let k = 0; k < hs.length; k++) { pos[0] = k; pos[1] = (n % 7) * 0.1; vp.objects.setPose(hs[k], creatureEntryInto(entry, pos, n % 360)); }
       vp.render(TARGET, n * 0.016);
     };
+    // One frame with the fake GL live first: in quiet mode every method is a no-op returning undefined, so a GL object created inside the quiet
+    // window is `undefined`, and the shared flushes that create theirs lazily (the arena's buffers, the texture arrays, the part and surface
+    // textures, this viewport's block texture) would then re-take their "no object yet" path every frame (a fresh subarray view, a Map iterator,
+    // a reallocation): about 245 bytes a frame of garbage that is the fake's, not the renderer's. A real context returns real objects.
+    once();
     v.r.fake.setQuiet(true);
     try {
       for (let i = 0; i < 30000; i++) once(); // JIT warm-up (the compiler's own garbage must be done before the probe), and the lists reach their size
