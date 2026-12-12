@@ -18,7 +18,8 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
   const mk = (name: string) => { const m = new THREE.Mesh(); m.name = name; scene.add(m); return m; };
   const sky = mk('sky'), skyGroup = mk('skyGroup'), terrain = mk('terrain'), building = mk('building'), punch = mk('punch');
   const player = mk('player'), tree = mk('tree');
-  const sun = new THREE.DirectionalLight(); scene.add(sun);
+  const sun = new THREE.DirectionalLight(); sun.name = 'sun'; scene.add(sun);
+  const skyScene = new THREE.Scene();
   const log: Ev[] = [];
   let currentRt: THREE.WebGLRenderTarget | null = opts.rt ?? null;
   let autoClearNow = true;
@@ -31,6 +32,12 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     getRenderTarget: () => currentRt,
     setRenderTarget: (rt) => { currentRt = rt; log.push(rt ? 'setRenderTarget(rt)' : 'setRenderTarget(canvas)'); },
     render: (s) => {
+      if (s === skyScene) {
+        // the sky pre-pass through the private scene: what it holds, and that the WORLD scene's own flags are untouched while it draws
+        log.push(`render(skyScene:${s.children.map((c) => c.name).join(',')} world=${state()} autoClear=${autoClearNow} rt=${currentRt ? 1 : 0})`);
+        renderer.renders.push({ visible: s.children.map((c) => c.name).join(','), autoClear: autoClearNow, rt: currentRt !== null, bg: (s as THREE.Scene).background !== null });
+        return;
+      }
       if (s !== scene) { log.push(`render(empty autoClear=${autoClearNow})`); renderer.renders.push({ visible: '', autoClear: autoClearNow, rt: currentRt !== null, bg: (s as THREE.Scene).background !== null }); return; }
       log.push(`render(${state()} autoClear=${autoClearNow} rt=${currentRt ? 1 : 0})`);
       renderer.renders.push({ visible: state(), autoClear: autoClearNow, rt: currentRt !== null, bg: scene.background !== null });
@@ -44,15 +51,15 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     invalidateGlState: () => { log.push('invalidateGlState'); },
   };
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
-  const run = () => drawAcgl2Frame({
+  const run = (o: { skyScene?: boolean } = {}) => drawAcgl2Frame({
     renderer, scene, camera, acgl2,
-    sky: [sky, skyGroup], ported: [terrain, building, punch],
+    sky: [sky, skyGroup], ported: [terrain, building, punch], skyScene: o.skyScene ? skyScene : null,
     input: (srgb) => builder.build(srgb),
     readFramebuffer: () => { log.push('readFramebuffer'); return (opts.fb ?? null) as WebGLFramebuffer | null; },
     emptyScene: new THREE.Scene(), now: () => 0,
   });
   const all = [sky, skyGroup, terrain, building, punch, player, tree];
-  return { scene, camera, renderer, acgl2, log, run, all, state, autoClear: () => autoClearNow, currentRt: () => currentRt, sky, terrain };
+  return { scene, camera, renderer, acgl2, log, run, all, state, autoClear: () => autoClearNow, currentRt: () => currentRt, sky, terrain, skyScene, sun };
 }
 
 const CANVAS_FRAME = [
@@ -206,6 +213,72 @@ describe('acgl2 host frame order', () => {
     r.run();
     expect(seen).toEqual([false, false]);
     expect(r.log.filter((e) => e === 'info.reset')).toHaveLength(1);
+  });
+});
+
+describe('acgl2 host frame: the sky pre-pass through a private scene', () => {
+  const WORLD = 'building,player,punch,sky,skyGroup,terrain,tree';
+  it('renders the lights and the sky roots in a private scene while the world scene is left exactly as it was (nothing hidden, nothing walked)', () => {
+    const r = rig();
+    r.run({ skyScene: true });
+    expect(r.log[2]).toBe('render(skyScene:sun,sky,skyGroup world=' + WORLD + ' autoClear=true rt=0)');
+    // the rest of the frame is the legacy frame: opaque, then the main pass without the sky and the ported roots, then alpha
+    expect(r.log.slice(0, 2)).toEqual(CANVAS_FRAME.slice(0, 2));
+    expect(r.log.slice(3)).toEqual(CANVAS_FRAME.slice(3));
+    expect(r.renderer.renders[1].visible).toBe('player,tree');
+  });
+
+  it('never reparents: every sky root keeps the world scene as its parent, and the private scene is empty again afterwards', () => {
+    const r = rig();
+    const seen: Array<{ parentsOk: boolean }> = [];
+    const real = r.renderer.render;
+    r.renderer.render = (s, c) => { if (s === r.skyScene) seen.push({ parentsOk: r.skyScene.children.every((k) => (k === r.sun ? k.parent === r.scene : k.parent === r.scene)) }); return real(s, c); };
+    r.run({ skyScene: true });
+    expect(seen).toEqual([{ parentsOk: true }]);
+    expect(r.skyScene.children).toHaveLength(0);
+    expect(r.all.every((o) => o.parent === r.scene)).toBe(true);
+    expect(r.state()).toBe(WORLD);
+  });
+
+  it('the pre-pass keeps what the clear and the programs read from the world scene: background, fog, environment (so the sky draws and clears as before)', () => {
+    const r = rig();
+    r.scene.fog = new THREE.Fog(0x445566, 10, 100);
+    r.scene.environment = new THREE.Texture();
+    let seen: { bg: unknown; fog: unknown; env: unknown } | null = null;
+    const real = r.renderer.render;
+    r.renderer.render = (s, c) => { if (s === r.skyScene) seen = { bg: r.skyScene.background, fog: r.skyScene.fog, env: r.skyScene.environment }; return real(s, c); };
+    r.run({ skyScene: true });
+    expect(seen).toEqual({ bg: r.scene.background, fog: r.scene.fog, env: r.scene.environment });
+    expect(r.renderer.renders[0].bg).toBe(true);
+    expect(r.renderer.renders[1].bg).toBe(false); // the main pass still runs without the background
+  });
+
+  it('empties the private scene and restores everything when the pre-pass render throws', () => {
+    const r = rig();
+    const real = r.renderer.render;
+    r.renderer.render = (s, c) => { if (s === r.skyScene) throw new Error('sky boom'); return real(s, c); };
+    expect(() => r.run({ skyScene: true })).toThrow('sky boom');
+    expect(r.skyScene.children).toHaveLength(0);
+    expect(r.state()).toBe(WORLD);
+    expect(r.autoClear()).toBe(true);
+    expect(r.renderer.info.autoReset).toBe(true);
+  });
+
+  it('a stopAfter of sky returns right after the private pre-pass', () => {
+    const r = rig();
+    const f = drawAcgl2Frame({
+      renderer: r.renderer, scene: r.scene, camera: r.camera, acgl2: r.acgl2, sky: [r.sky], ported: [], skyScene: r.skyScene, stopAfter: 'sky',
+      input: () => ({}) as never, readFramebuffer: () => null, emptyScene: new THREE.Scene(), now: () => 0,
+    });
+    expect(f.frameMs).toBe(0);
+    expect(r.log.filter((e) => e.startsWith('render('))).toHaveLength(1);
+    expect(r.log.some((e) => e.startsWith('beginFrame'))).toBe(false);
+  });
+
+  it('legacy: with no private scene the pre-pass is the old hide-everything render of the world scene', () => {
+    const r = rig();
+    r.run();
+    expect(r.log[2]).toBe('render(sky,skyGroup autoClear=true rt=0)');
   });
 });
 

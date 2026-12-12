@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { callNearCasterHook, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
+import { callNearCasterHook, casterExclusion, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
 import { indoorShadowSkip, shadowIndoorSkipOn } from './indoorSkip.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
@@ -366,7 +366,9 @@ export class ShadowFrame {
       m.visible = true;
       revealed.push(m);
     }
+    const exclusion = casterExclusion;
     try {
+      exclusion.begin?.();
       this.drawCascade(this.near);
       if (p.far) {
         hideNearOnly();
@@ -375,6 +377,7 @@ export class ShadowFrame {
     } catch (err) {
       this.drawError = { err };
     } finally {
+      try { exclusion.end?.(); } catch (err) { this.drawError ??= { err }; }
       for (let i = 0; i < revealed.length; i++) revealed[i].visible = false;
       revealed.length = 0;
     }
