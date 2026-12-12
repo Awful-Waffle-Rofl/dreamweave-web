@@ -29,9 +29,10 @@
  */
 import * as THREE from 'three';
 import { markSharedMaterial } from '../models/MaterialOwnership.js';
+import { PORTAL_PUNCH_D3D_Z, PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom/portalPunch.js';
 
-/** The stencil bit the punch writes and terrain tests. */
-export const PORTAL_PUNCH_STENCIL_BIT = 0x80;
+// The pure rule and constants live in @ac/world-geom (shared with the acgl2 renderer); re-exported so existing importers are unchanged.
+export { PORTAL_PUNCH_D3D_Z, PORTAL_PUNCH_STENCIL_BIT, retailPortalPunchDrawn } from '@ac/world-geom/portalPunch.js';
 
 /** Terrain base meshes: the first opaque draws after the sky (renderOrder −100 / −50 + i). */
 export const TERRAIN_RENDER_ORDER = -10;
@@ -39,35 +40,9 @@ export const TERRAIN_RENDER_ORDER = -10;
 /** After the terrain, ahead of every other opaque object (renderOrder 0): mark pass; erase pass at +1. */
 export const PORTAL_PUNCH_RENDER_ORDER = -5;
 
-/**
- * DrawPortalPolyInternal's z for the punch pass (maxZ1 = 7, bit 0 set):
- * ___real_3f7fffef = 0.99999899 in D3D's [0, 1] depth range, i.e.
- * 2·z − 1 in GL's [−1, 1] NDC.
- */
-export const PORTAL_PUNCH_D3D_Z = 0.99999899;
 const PORTAL_PUNCH_NDC_Z = 2 * PORTAL_PUNCH_D3D_Z - 1;
 
-/** DrawPortalPolyInternal's guard constants (±12.0, ___real_4028000000000000). */
-const RETAIL_PORTAL_EDGE = 12;
-
 interface Vec3 { x: number; y: number; z: number }
-
-/**
- * DrawPortalPolyInternal skips a portal polygon whose vertices ALL lie on
- * x = 12, x = −12, y = 12 or y = −12 (model-local coords). True when the
- * polygon is drawn.
- */
-export function retailPortalPunchDrawn(localVerts: readonly Vec3[]): boolean {
-  if (localVerts.length === 0) return false;
-  let allXPos = true, allXNeg = true, allYPos = true, allYNeg = true;
-  for (const v of localVerts) {
-    if (v.x !== RETAIL_PORTAL_EDGE) allXPos = false;
-    if (v.x !== -RETAIL_PORTAL_EDGE) allXNeg = false;
-    if (v.y !== RETAIL_PORTAL_EDGE) allYPos = false;
-    if (v.y !== -RETAIL_PORTAL_EDGE) allYNeg = false;
-  }
-  return !allXPos && !allXNeg && !allYPos && !allYNeg;
-}
 
 /**
  * Make a terrain overlay material skip pixels a portal punch marked. three.js only
