@@ -51,6 +51,12 @@ export interface MeshGeometryInput {
   uvs: Float32Array;
   /** Optional per-vertex RGBA8 colour words (see `packVertexColor`), one per vertex. Omitted = white. */
   colors?: ArrayLike<number>;
+  /**
+   * Optional colour of each vertex's REVERSED copy (the copy a double-sided triangle gets, on the negated normal), one word per BASE vertex like `colors`.
+   * Omitted = the reversed copy keeps `colors[v]`. A baked cell wants this: retail lights the back copy of a SidesType 1 polygon with -N
+   * (`D3DPolyRender::ConstructMesh` @ 0059dfa0 `copyVert(..., -1)`), so its baked static light is not the front's. Ignored without `colors`.
+   */
+  backColors?: ArrayLike<number>;
   indices: ArrayLike<number>;
   /** Per triangle: the surface id the triangle belongs to. */
   surfaceIndices: ArrayLike<number>;
@@ -133,7 +139,25 @@ export class RangeAllocator {
 
 interface Staged {
   voff: number; verts: Float32Array;
-  ioff: number; idx: Uint32Array;
+  /** Absent for a colour-only re-stage (`updateColors`): the indices are already on the GPU. */
+  ioff: number; idx?: Uint32Array;
+}
+
+/** What `updateColors` needs from a mesh added with `recolorable`: its CPU vertex words and which vertex got which reversed copy. */
+interface Recolorable {
+  voff: number; ioff: number;
+  verts: Float32Array;
+  baseVerts: number;
+  /** Per base vertex: the vertex index (mesh-relative) of its reversed copy, or -1. */
+  reversedOf: Int32Array;
+}
+
+export interface MeshAddOptions {
+  /**
+   * Keep the mesh's CPU vertex words so `updateColors` can rewrite its colours later (a baked env cell, rebaked when the static light count
+   * changes). Costs `VERTEX_BYTES * vertexCount` of CPU memory for the life of the mesh; every other mesh keeps no CPU copy.
+   */
+  recolorable?: boolean;
 }
 
 export interface MeshArenaOptions {
@@ -146,6 +170,7 @@ export class MeshArena {
   private readonly iAlloc: RangeAllocator;
   private readonly meshes = new Map<number, MeshRec>();
   private readonly staged = new Map<number, Staged>();
+  private readonly recolorable = new Map<number, Recolorable>();
   private nextId = 1;
 
   private vbo: WebGLBuffer | null = null;
@@ -172,11 +197,12 @@ export class MeshArena {
 
   mesh(id: number): MeshRec | undefined { return this.meshes.get(id); }
 
-  add(geom: MeshGeometryInput, resolve: (surfaceId: number) => SurfaceBinding): MeshRec {
+  add(geom: MeshGeometryInput, resolve: (surfaceId: number) => SurfaceBinding, opts: MeshAddOptions = {}): MeshRec {
     const baseVerts = geom.positions.length / 3;
     const triCount = (geom.indices.length / 3) | 0;
     if (geom.normals.length !== geom.positions.length || geom.uvs.length !== baseVerts * 2) throw new Error('MeshArena.add: attribute arrays disagree');
     if (geom.colors && geom.colors.length !== baseVerts) throw new Error('MeshArena.add: attribute arrays disagree (colors)');
+    if (geom.backColors && geom.backColors.length !== baseVerts) throw new Error('MeshArena.add: attribute arrays disagree (backColors)');
     if (geom.surfaceIndices.length < triCount) throw new Error('MeshArena.add: surfaceIndices shorter than the triangle count');
 
     // Group triangles by surface id, ascending (retail's batch order).
@@ -231,7 +257,7 @@ export class MeshArena {
         verts[q] = verts[o]; verts[q + 1] = verts[o + 1]; verts[q + 2] = verts[o + 2];
         verts[q + 3] = -verts[o + 3]; verts[q + 4] = -verts[o + 4]; verts[q + 5] = -verts[o + 5];
         verts[q + 6] = verts[o + 6]; verts[q + 7] = verts[o + 7];
-        words[q + VERTEX_COLOR_WORD] = words[o + VERTEX_COLOR_WORD];
+        words[q + VERTEX_COLOR_WORD] = geom.colors && geom.backColors ? geom.backColors[v] >>> 0 : words[o + VERTEX_COLOR_WORD];
       }
     }
 
@@ -256,6 +282,7 @@ export class MeshArena {
     const rec: MeshRec = { id: this.nextId++, vertexBase, vertexCount, firstIndex, indexCount, batches };
     this.meshes.set(rec.id, rec);
     this.staged.set(rec.id, { voff: vertexBase, verts, ioff: firstIndex, idx });
+    if (opts.recolorable) this.recolorable.set(rec.id, { voff: vertexBase, ioff: firstIndex, verts, baseVerts, reversedOf });
     return rec;
   }
 
@@ -264,8 +291,29 @@ export class MeshArena {
     if (!rec) return false;
     this.meshes.delete(id);
     this.staged.delete(id);
+    this.recolorable.delete(id);
     this.vAlloc.release(rec.vertexBase, rec.vertexCount);
     this.iAlloc.release(rec.firstIndex, rec.indexCount);
+    return true;
+  }
+
+  /**
+   * Rewrite the colour words of a mesh added with `recolorable` (one word per BASE vertex, like `MeshGeometryInput.colors`; `backColors` for the reversed
+   * copies, default = the same words) and stage the mesh's vertex range for the next `upload()`. No allocation besides the staging entry: the CPU words
+   * are edited in place. Returns false for an unknown mesh or one added without `recolorable`; throws on a wrong length (nothing is written then).
+   */
+  updateColors(id: number, colors: ArrayLike<number>, backColors?: ArrayLike<number>): boolean {
+    const r = this.recolorable.get(id);
+    if (!r) return false;
+    if (colors.length !== r.baseVerts || (backColors && backColors.length !== r.baseVerts)) throw new Error('MeshArena.updateColors: colour array length != the mesh\'s base vertex count');
+    const words = new Uint32Array(r.verts.buffer, r.verts.byteOffset, r.verts.length);
+    const back = backColors ?? colors;
+    for (let v = 0; v < r.baseVerts; v++) {
+      words[v * VERTEX_FLOATS + VERTEX_COLOR_WORD] = colors[v] >>> 0;
+      const q = r.reversedOf[v];
+      if (q >= 0) words[q * VERTEX_FLOATS + VERTEX_COLOR_WORD] = back[v] >>> 0;
+    }
+    if (!this.staged.has(id)) this.staged.set(id, { voff: r.voff, verts: r.verts, ioff: r.ioff });
     return true;
   }
 
@@ -302,7 +350,7 @@ export class MeshArena {
     if (this.staged.size > 0) {
       const all = Array.from(this.staged.values());
       this.flushRanges(all.map((s) => ({ off: s.voff * VERTEX_BYTES, data: new Uint8Array(s.verts.buffer, s.verts.byteOffset, s.verts.byteLength) })), this.vbo!, cache, gl.COPY_WRITE_BUFFER);
-      this.flushRanges(all.map((s) => ({ off: s.ioff * 4, data: new Uint8Array(s.idx.buffer, s.idx.byteOffset, s.idx.byteLength) })), this.ibo!, cache, gl.ELEMENT_ARRAY_BUFFER);
+      this.flushRanges(all.filter((s) => s.idx).map((s) => ({ off: s.ioff * 4, data: new Uint8Array(s.idx!.buffer, s.idx!.byteOffset, s.idx!.byteLength) })), this.ibo!, cache, gl.ELEMENT_ARRAY_BUFFER);
       this.staged.clear();
     }
 
@@ -365,6 +413,6 @@ export class MeshArena {
     if (this.ibo) gl.deleteBuffer(this.ibo);
     if (this.vao) gl.deleteVertexArray(this.vao);
     this.vbo = this.ibo = null; this.vao = null;
-    this.meshes.clear(); this.staged.clear();
+    this.meshes.clear(); this.staged.clear(); this.recolorable.clear();
   }
 }

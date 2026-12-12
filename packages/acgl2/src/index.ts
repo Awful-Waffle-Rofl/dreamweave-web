@@ -38,6 +38,7 @@ export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, DEFAULT_DEGRADE_DISTANCE, 
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { Frustum } from './world/Frustum.js';
+export * from './world/CellBake.js';
 
 export interface FrameStats {
   draws: number;
