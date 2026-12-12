@@ -52,7 +52,7 @@ describe('No duplicate inline decoders remain (FAITHFUL.156)', () => {
     'packages/renderer/src/world/ServerObjectManager.ts',
     'packages/renderer/src/world/EnvCellRenderer.ts',
     'packages/renderer/src/world/DungeonCollision.ts',
-    'packages/renderer/src/terrain/LandblockMesh.ts',
+    'packages/world-geom/src/LandblockMesh.ts',
   ];
 
   for (const path of consumers) {
