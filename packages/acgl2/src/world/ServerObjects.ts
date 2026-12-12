@@ -157,6 +157,9 @@ export class ServerObjects {
 
   isLive(h: number): boolean { return this.lookup(h) !== null; }
 
+  /** Whether any part of the object is filed in a cell list now (`DynamicParts.isFiled`): false for a dead handle, an unposed or hidden object, one that touches nothing loaded. An attached item reports its own filing. */
+  isFiled(h: number): boolean { return this.lookup(h) !== null && this.dyn.isFiled(h); }
+
   /** The ObjDesc the object was created with (null: none), for A3.1. */
   descOf(h: number): ObjDesc | null { return this.lookup(h)?.desc ?? null; }
 

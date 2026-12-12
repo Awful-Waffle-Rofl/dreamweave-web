@@ -13,6 +13,36 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
   return new URLSearchParams(search).get('acgl2filter')?.trim().toLowerCase() === 'linear' ? 'linear' : 'gamma';
 }
 
+/**
+ * The server-object feed's switches (objectFeed.ts). `?acgl2objects=0` (also `off`, `false`, `no`) turns the whole feed off: acgl2 draws no server object and three draws them all;
+ * `?acgl2skip=creature,player,item,held` leaves the named kinds on three (a creature is any non-player Creature, an item is everything else in the world, held is
+ * what a creature carries); `?acgl2recolour=1` makes acgl2 draw objects that carry palette or texture changes too, in their base colours (a measurement switch:
+ * until the A3.1 appearance layer lands those objects would look wrong, so they stay on three by default). All of them are also `__ac.acgl2.knobs.objects`, read every frame.
+ */
+export interface Acgl2ObjectKnobs {
+  off: boolean;
+  skipPlayer: boolean;
+  skipCreature: boolean;
+  skipItem: boolean;
+  skipHeld: boolean;
+  recolour: boolean;
+}
+
+export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
+  const q = new URLSearchParams(search);
+  const flag = (v: string | null): boolean => v !== null && /^(1|true|on|yes)$/i.test(v.trim());
+  const objects = q.get('acgl2objects');
+  const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
+  return {
+    off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
+    skipPlayer: skip.has('player'),
+    skipCreature: skip.has('creature'),
+    skipItem: skip.has('item'),
+    skipHeld: skip.has('held'),
+    recolour: flag(q.get('acgl2recolour')),
+  };
+}
+
 /** Per-frame numbers acgl2 reports (`__ac.acgl2.stats`; names are the contract tools/lib/perf-frame-recorder.ts and pixel-twin-lib.ts read). */
 export interface Acgl2HandleStats {
   draws: number;
@@ -55,6 +85,8 @@ export interface Acgl2Knobs {
   keepShadowCasters: boolean;
   /** Render the sky pre-pass through the world scene with everything else hidden, as before the host-tax work (the A/B arm `acgl2-legacy`). */
   legacyPrepass: boolean;
+  /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
+  objects: Acgl2ObjectKnobs;
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -66,8 +98,8 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-export function createAcgl2Handle(): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false } };
+export function createAcgl2Handle(search = ''): Acgl2Handle {
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

@@ -1,0 +1,446 @@
+import type * as THREE from 'three';
+import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
+import type { ServerObject } from '../../world/ServerObjectManager.js';
+import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
+import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
+import type { Acgl2ObjectKnobs } from './switch.js';
+
+/**
+ * The host's server-object feed for acgl2 (M3, A3.3): creatures, NPCs, players, items on the ground and the items they hold are POSED into acgl2's
+ * dynamic band every frame from the three.js objects the host already runs, and three stops drawing exactly the ones acgl2 took.
+ *
+ * Nothing here moves or animates anything: the object's place is its three.js root's position and rotation (the physics body writes them), the part
+ * frames are the animation player's own (`frames(guid)`: the same `getPartTransforms()` that poses three's part nodes), the env cell is the one the
+ * host stamped on the root (`userData.objCellId`), and whether the object is drawn at all is the root's `visible` as the host's cell, offscreen and
+ * hide rules left it. A held item is the host's `wielded_<ParentLocation>` copy on the holder's part, found there: acgl2 attaches its own copy to the
+ * holder's holding location (the layer follows the holder from then on).
+ *
+ * WHAT STAYS ON THREE (never hidden, so never lost):
+ *   - an object acgl2 refused (`create` returned -1 or threw: unknown Setup, no drawable part, band full), retried on a backoff;
+ *   - an object whose pose acgl2 could not file (its sphere touches no loaded block, or the env cell it stands in is not one acgl2 holds);
+ *   - a holder that has a held copy acgl2 did not take (the copy is drawn by hanging under the holder's part: hiding the part hides the copy), and
+ *     a held copy that carries a light (hiding its part would put the light out);
+ *   - an object whose look acgl2 cannot reproduce yet: a recoloured / retextured one (A3.1 builds that; `recolour` knob draws them anyway,
+ *     wrong), a translucent or cloaked one, and the one the player has selected (the highlight is a material copy).
+ *   - every kind the knobs turned off.
+ *
+ * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
+ * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
+ * subtree would break picking and every reader of the part matrices. `drawables` appends them for the host frame to hide for three's main pass.
+ *
+ * Allocation: after warm-up an `update` allocates nothing (the maps are walked with member callbacks, the pose matrix and the cell id are scratch
+ * buffers, records are pooled by the maps that hold them). A new object, a held copy and a rebuilt appearance allocate their records once.
+ */
+
+/** Part rows to reserve in acgl2's dynamic band when the host feeds objects: `RECOMMENDED_DYNAMIC_PARTS` of @ac/acgl2 (a test pins them equal; this package cannot import it at runtime). */
+export const ACGL2_DYNAMIC_PARTS = 4096;
+
+/** Frames before an object acgl2 refused is asked again; the wait doubles after each refusal up to OBJECT_REFUSED_RETRY_MAX. */
+export const OBJECT_REFUSED_RETRY_FRAMES = 30;
+export const OBJECT_REFUSED_RETRY_MAX = 960;
+
+export type ObjectKind = 'player' | 'creature' | 'item' | 'held';
+export const OBJECT_KINDS: readonly ObjectKind[] = ['player', 'creature', 'item', 'held'];
+
+/** A part frame as the animation player gives it (AC axes). Structural: `@ac/dat-parser` `Frame` and acgl2's `PoseFrame` both satisfy it. */
+export interface FeedFrame {
+  readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+  readonly orientation: { readonly x: number; readonly y: number; readonly z: number; readonly w: number };
+}
+
+/** The ObjDesc slice the feed hands acgl2's `create` (the host's `ServerObject` is assignable). */
+export interface FeedDesc {
+  readonly animPartChanges?: ReadonlyArray<{ readonly partIndex: number; readonly partId: number }>;
+  readonly textureChanges?: ReadonlyArray<{ readonly partIndex: number; readonly oldTexture: number; readonly newTexture: number }>;
+  readonly basePalette?: number;
+  readonly subPalettes?: ReadonlyArray<{ readonly paletteId: number; readonly offset: number; readonly length: number }>;
+}
+
+/** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
+export interface Acgl2ObjectTarget {
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null }): number;
+  setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
+  attach(holder: number, item: number, location: number, placement?: number): boolean;
+  detach(item: number): boolean;
+  hide(h: number): boolean;
+  remove(h: number): boolean;
+  /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
+  isFiled(h: number): boolean;
+}
+
+/** The slice of the host's `ServerObject` the feed reads. */
+export type FeedObject = Pick<ServerObject,
+  'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'mesh' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
+  'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | 'lightingCopies' | 'physics'>;
+
+export interface ObjectFeedSources {
+  /** The host's live server objects by guid (`ServerObjectManager.getAllObjects()`, the map itself: it is walked every frame). */
+  objects(): ReadonlyMap<number, FeedObject>;
+  /** The animation player's part frames for the object now (indexed by Setup part index, AC axes), null = rest pose. Valid until the next step: read, never kept. */
+  frames(guid: number): ArrayLike<FeedFrame | null | undefined> | null;
+  /** Whether acgl2 holds this env cell (the cell feed took its `loadCell`); a cell it refused draws nothing, so an object in it stays on three. Absent: every cell counts. */
+  cellHeld?(cellId: number): boolean;
+}
+
+export interface ObjectFeedCounts {
+  /** Objects tracked, and how many of them acgl2 holds / drew last frame / refused. */
+  tracked: number; held: number; drawn: number; refused: number;
+  /** Held copies attached, and held copies acgl2 did not take (their holders stay on three). */
+  copies: number; copiesRefused: number;
+  /** Cumulative calls and faults. */
+  creates: number; removes: number; faults: number;
+}
+
+class HeldRec {
+  h = -1;
+  seen = true;
+  ok = false;
+  constructor(readonly node: THREE.Object3D, readonly guid: number) {}
+}
+
+class ObjRec {
+  h = -1;
+  gen = 0;
+  kind: ObjectKind = 'item';
+  /** What the acgl2 object was created from; a change rebuilds it. */
+  mesh: THREE.Object3D | null = null;
+  scale = 1;
+  placement: number | undefined = undefined;
+  setupId = 0;
+  basePalette = 0;
+  subPalettes: unknown = null;
+  textureChanges: unknown = null;
+  animPartChanges: unknown = null;
+  /** Posed and filed on the last update: three's part nodes are hidden this frame. */
+  posed = false;
+  retryAt = 0;
+  retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  readonly held: HeldRec[] = [];
+}
+
+const PART_PREFIX = 'part_';
+const WIELDED_PREFIX = 'wielded_';
+
+/** A cell id names an env cell (a building interior or a dungeon room) when its low 16 bits are 0x0100..0xFFFE. */
+function isEnvCell(id: number): boolean {
+  const c = id & 0xffff;
+  return c >= 0x0100 && c < 0xffff;
+}
+
+/** The ParentLocation of a `wielded_<n>` node name, or -1. Reads the characters; allocates nothing. */
+function wieldedLocationOf(name: string): number {
+  let n = 0;
+  for (let i = WIELDED_PREFIX.length; i < name.length; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    n = n * 10 + d;
+  }
+  return name.length > WIELDED_PREFIX.length ? n : -1;
+}
+
+export class Acgl2ObjectFeed {
+  private target: Acgl2ObjectTarget | null = null;
+  private readonly recs = new Map<number, ObjRec>();
+  private frame = 0;
+  private gen = 0;
+  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false };
+  /** The records posed and filed this update, in walk order (the host hides their parts). */
+  private readonly drawnRecs: ObjRec[] = [];
+  private readonly entry = new Float64Array(16);
+  private readonly cellBuf = new Int32Array(1);
+  private creates = 0;
+  private removes = 0;
+  private faults = 0;
+  private refusedNow = 0;
+  private copiesNow = 0;
+  private copiesRefusedNow = 0;
+
+  constructor(private readonly sources: ObjectFeedSources, private readonly onError: (where: string, err: unknown) => void = () => {}) {}
+
+  /** Start feeding `target`. A second attach replaces the first; the next `update` creates every object the host has then. */
+  attach(target: Acgl2ObjectTarget): void {
+    if (this.target !== null && this.target !== target) this.forgetAll();
+    this.target = target;
+  }
+
+  /** Stop feeding and drop the books WITHOUT calling the target (it is gone or failed). */
+  detach(): void {
+    this.target = null;
+    this.forgetAll();
+  }
+
+  /** Take every object back out of acgl2 (the switch went off): the target stays attached and the next `update` builds them again. */
+  release(): void {
+    const t = this.target;
+    if (t) {
+      this.recs.forEach((rec) => { if (rec.h >= 0) this.removeFrom(t, rec.h); });
+    }
+    this.forgetAll();
+  }
+
+  get attached(): boolean { return this.target !== null; }
+
+  get counts(): ObjectFeedCounts {
+    let held = 0;
+    this.recs.forEach((r) => { if (r.h >= 0) held++; });
+    return {
+      tracked: this.recs.size, held, drawn: this.drawnRecs.length, refused: this.refusedNow,
+      copies: this.copiesNow, copiesRefused: this.copiesRefusedNow,
+      creates: this.creates, removes: this.removes, faults: this.faults,
+    };
+  }
+
+  /** Whether acgl2 holds an acgl2 object for this guid (a test and debug read). */
+  handleOf(guid: number): number { return this.recs.get(guid)?.h ?? -1; }
+
+  /** Whether the object's parts are hidden from three this frame (acgl2 drew it). */
+  isDrawn(guid: number): boolean { return this.recs.get(guid)?.posed === true; }
+
+  /**
+   * One frame, BEFORE acgl2's `beginFrame`: create what is new, rebuild what changed its look, pose what is drawn, take out what is gone. A fault in one
+   * object takes that object out of acgl2 and leaves it on three (retried later); it never stops the others.
+   */
+  update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
+    this.drawnRecs.length = 0;
+    this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0;
+    this.frame = frameNo;
+    this.knobs = knobs;
+    if (!this.target) return;
+    if (knobs.off) { this.release(); return; }
+    this.gen++;
+    this.sources.objects().forEach(this.visit);
+    this.recs.forEach(this.dropStale);
+  }
+
+  /** Append the three.js nodes acgl2 drew this frame (the `part_N` children of each drawn object) to `out`: the host hides them for three's main pass. */
+  drawables(out: THREE.Object3D[]): void {
+    const list = this.drawnRecs;
+    for (let i = 0; i < list.length; i++) {
+      const mesh = list[i].mesh;
+      if (!mesh) continue;
+      const kids = mesh.children;
+      for (let k = 0; k < kids.length; k++) {
+        const c = kids[k];
+        if (c.visible && c.name.startsWith(PART_PREFIX)) out.push(c);
+      }
+    }
+  }
+
+  // ---- the walk ------------------------------------------------------------------------------------------------------------------
+
+  private readonly visit = (obj: FeedObject, guid: number): void => {
+    try {
+      const mesh = obj.mesh;
+      // A carried or wielded item is drawn as its holder's copy; an object with no parts has nothing to draw. Neither is stamped: a record it had goes.
+      if (!mesh || obj.wielderId) return;
+      const rec = this.recs.get(guid);
+      if (rec) rec.gen = this.gen;
+      this.visitOne(obj, guid, mesh, rec);
+    } catch (err) {
+      this.faults++;
+      this.onError('object', err);
+      const now = this.recs.get(guid);
+      if (now) { now.gen = this.gen; this.fault(now); }
+    }
+  };
+
+  private visitOne(obj: FeedObject, guid: number, mesh: THREE.Object3D, rec0: ObjRec | undefined): void {
+    let rec = rec0;
+    const t = this.target!;
+    if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; this.recs.delete(guid); }
+    const kind = kindOf(obj);
+    const take = this.wants(kind, obj, mesh);
+    const live = mesh.visible && !obj.lostCell && !obj.outOfWorld;
+    if (!take || !live) {
+      // Not drawn by acgl2 this frame: whatever it holds is unfiled (three draws it, or nobody should).
+      if (rec) { rec.gen = this.gen; this.unfile(rec); }
+      return;
+    }
+    if (!rec) { rec = new ObjRec(); rec.gen = this.gen; this.recs.set(guid, rec); }
+    if (rec.h < 0) {
+      if (this.frame < rec.retryAt) { this.refusedNow++; return; }
+      if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; return; }
+    }
+    // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
+    const complete = this.syncCopies(t, rec, obj, mesh);
+    if (!complete) { this.unfile(rec); return; }
+    const cell = this.cellOf(mesh);
+    if (cell !== 0 && this.sources.cellHeld && !this.sources.cellHeld(cell >>> 0)) { this.unfile(rec); return; }
+    let nCells = 0;
+    if (cell !== 0) { this.cellBuf[0] = cell | 0; nCells = 1; }
+    this.writeEntry(mesh);
+    const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
+    if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
+    rec.posed = true;
+    this.drawnRecs.push(rec);
+  }
+
+  private readonly dropStale = (rec: ObjRec, guid: number): void => {
+    if (rec.gen === this.gen) return;
+    this.recs.delete(guid);
+    this.teardown(rec);
+  };
+
+  // ---- policy --------------------------------------------------------------------------------------------------------------------
+
+  /** Whether acgl2 should draw this object (the knobs, and the looks it cannot reproduce yet). */
+  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D): boolean {
+    const k = this.knobs;
+    if (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem) return false;
+    if (!k.recolour && recoloured(obj)) return false;
+    if ((obj.translucency ?? 0) > 0) return false;
+    const live = mesh.userData[TRANSLUCENCY_KEY];
+    if (typeof live === 'number' && live > 0) return false;
+    if (obj.lightingCopies) return false;
+    return true;
+  }
+
+  private changed(rec: ObjRec, obj: FeedObject, mesh: THREE.Object3D): boolean {
+    return rec.mesh !== mesh || rec.setupId !== obj.setupId || rec.scale !== mesh.scale.x || rec.placement !== obj.placement
+      || rec.basePalette !== obj.basePalette || rec.subPalettes !== obj.subPalettes
+      || rec.textureChanges !== obj.textureChanges || rec.animPartChanges !== obj.animPartChanges;
+  }
+
+  // ---- create / remove -----------------------------------------------------------------------------------------------------------
+
+  private build(t: Acgl2ObjectTarget, rec: ObjRec, obj: FeedObject, mesh: THREE.Object3D, kind: ObjectKind): boolean {
+    let h = -1;
+    this.creates++;
+    try {
+      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj });
+    } catch (err) { this.faults++; this.onError('create', err); }
+    if (h < 0) {
+      rec.retryAt = this.frame + rec.retryDelay;
+      rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
+      return false;
+    }
+    rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = mesh.scale.x; rec.placement = obj.placement; rec.setupId = obj.setupId;
+    rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
+    rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+    return true;
+  }
+
+  /** Take the object (and, with it, its held copies) out of acgl2. */
+  private teardown(rec: ObjRec): void {
+    const t = this.target;
+    if (t && rec.h >= 0) this.removeFrom(t, rec.h);
+    rec.h = -1; rec.posed = false; rec.held.length = 0;
+  }
+
+  private removeFrom(t: Acgl2ObjectTarget, h: number): void {
+    this.removes++;
+    try { t.remove(h); } catch (err) { this.faults++; this.onError('remove', err); }
+  }
+
+  /** The object threw: out of acgl2 (three draws it), asked again on the backoff. */
+  private fault(rec: ObjRec): void {
+    this.teardown(rec);
+    rec.retryAt = this.frame + rec.retryDelay;
+    rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
+  }
+
+  /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
+  private unfile(rec: ObjRec): void {
+    if (!rec.posed) return;
+    rec.posed = false;
+    const t = this.target;
+    if (t && rec.h >= 0) { try { t.hide(rec.h); } catch (err) { this.faults++; this.onError('hide', err); this.fault(rec); } }
+  }
+
+  private forgetAll(): void {
+    this.recs.clear();
+    this.drawnRecs.length = 0;
+  }
+
+  // ---- held copies ---------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Make acgl2's attachments equal the `wielded_*` copies hanging on the holder's parts. True when every copy is attached (so the holder may be drawn by
+   * acgl2 without losing one), false when one is not.
+   */
+  private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, _holder: FeedObject, mesh: THREE.Object3D): boolean {
+    const held = rec.held;
+    for (let i = 0; i < held.length; i++) held[i].seen = false;
+    let complete = true;
+    const parts = mesh.children;
+    for (let p = 0; p < parts.length; p++) {
+      const part = parts[p];
+      if (!part.name.startsWith(PART_PREFIX)) continue;
+      const kids = part.children;
+      for (let k = 0; k < kids.length; k++) {
+        const node = kids[k];
+        if (!node.name.startsWith(WIELDED_PREFIX)) continue;
+        const guid = node.userData.wieldedGuid;
+        if (typeof guid !== 'number') continue;
+        let hr: HeldRec | undefined;
+        for (let i = 0; i < held.length; i++) if (held[i].node === node) { hr = held[i]; break; }
+        if (!hr) { hr = new HeldRec(node, guid); held.push(hr); this.attachCopy(t, rec, hr, node); }
+        hr.seen = true;
+        if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
+      }
+    }
+    for (let i = held.length - 1; i >= 0; i--) {
+      const hr = held[i];
+      if (hr.seen) continue;
+      if (hr.h >= 0) this.removeFrom(t, hr.h);
+      held.splice(i, 1);
+    }
+    return complete;
+  }
+
+  /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false for as long as this copy node lives (a rebuilt copy is a new node). */
+  private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D): void {
+    hr.ok = false;
+    const item = this.sources.objects().get(hr.guid);
+    const loc = wieldedLocationOf(node.name);
+    if (!item || loc < 0 || this.knobs.skipHeld) return;
+    if (!this.knobs.recolour && recoloured(item)) return;
+    if ((item.translucency ?? 0) > 0 || objectLightsOf(node).length > 0) return;
+    const placement = node.userData[WIELDED_PLACEMENT_KEY];
+    const place = typeof placement === 'number' ? placement : undefined;
+    let h = -1;
+    this.creates++;
+    try {
+      h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item });
+      if (h >= 0) {
+        hr.h = h;
+        if (t.attach(rec.h, h, loc, place)) hr.ok = true;
+      }
+    } catch (err) { this.faults++; this.onError('attach', err); }
+    if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
+  }
+
+  // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
+
+  /** The object's env cell (full id) as the host stamped it on the root, or 0 outdoors. */
+  private cellOf(mesh: THREE.Object3D): number {
+    const id = mesh.userData.objCellId;
+    return typeof id === 'number' && isEnvCell(id) ? id : 0;
+  }
+
+  /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
+  private writeEntry(mesh: THREE.Object3D): void {
+    const p = mesh.position, q = mesh.quaternion, m = this.entry;
+    const x = q.x, y = q.y, z = q.z, w = q.w;
+    const x2 = x + x, y2 = y + y, z2 = z + z;
+    const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
+    m[0] = 1 - (yy + zz); m[1] = xy + wz; m[2] = xz - wy; m[3] = 0;
+    m[4] = xy - wz; m[5] = 1 - (xx + zz); m[6] = yz + wx; m[7] = 0;
+    m[8] = xz + wy; m[9] = yz - wx; m[10] = 1 - (xx + yy); m[11] = 0;
+    m[12] = p.x; m[13] = p.y; m[14] = p.z; m[15] = 1;
+  }
+}
+
+/** The kind of a world object for the per-kind opt-out. */
+export function kindOf(obj: Pick<FeedObject, 'itemType' | 'objectDescFlags'>): ObjectKind {
+  if ((obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0) return 'player';
+  if ((obj.itemType & ItemType.Creature) !== 0) return 'creature';
+  return 'item';
+}
+
+/** Whether the object's look carries a palette or texture change (acgl2's A3.1 appearance layer draws those; until it lands they draw in their base colours). */
+export function recoloured(obj: Pick<FeedObject, 'subPalettes' | 'textureChanges'>): boolean {
+  // A base palette alone changes nothing: three builds a palette only when sub-palettes ride on it (ServerObjectManager.buildMesh).
+  return (obj.subPalettes?.length ?? 0) > 0 || (obj.textureChanges?.length ?? 0) > 0;
+}
