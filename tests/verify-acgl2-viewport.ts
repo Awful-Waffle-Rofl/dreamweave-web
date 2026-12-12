@@ -9,11 +9,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  CREATURE_MODE_AMBIENT, CREATURE_MODE_FOV_RADIANS, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, REC_INTS, creatureEntryInto, nearForViewDistance, resolveLensInto,
+  CREATURE_MODE_AMBIENT, CREATURE_MODE_FOV_RADIANS, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, creatureEntryInto, nearForViewDistance, resolveLensInto,
   toLightInto, ViewportSet,
 } from '../packages/acgl2/src/index.js';
 import { frame } from './_harness/acgl2WorldRig.ts';
-import { ALPHA_GFX, OPAQUE_GFX, TWO_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
+import { ALPHA_GFX, CLIP_GFX, OPAQUE_GFX, TWO_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const RECT = { x: 40, y: 30, width: 200, height: 100 };
@@ -66,6 +66,18 @@ describe('viewport lens and light helpers (hand-derived)', () => {
     // the model's forward is three +z (AC +y): column 2 of the matrix
     expect([m[8], m[9], m[10]].map((v) => Math.round(v * 1e9) / 1e9)).toEqual([1, 0, 0]);
     expect([m[12], m[13], m[14]]).toEqual([1, 3, 2]); // AC (x, y, z) -> (x, z, y)
+  });
+
+  it('the heading is a proper rotation about the vertical: at 90 the model\'s right (AC +x, three +x) turns to AC -y (three -z)', () => {
+    const m = creatureEntryInto(new Float64Array(16), [0, 0, 0], 90);
+    const r9 = (v: number): number => Math.round(v * 1e9) / 1e9 + 0;
+    expect([m[0], m[1], m[2]].map(r9)).toEqual([0, 0, -1]); // column 0: where three +x goes
+    expect([m[4], m[5], m[6]].map(r9)).toEqual([0, 1, 0]); // the vertical is kept
+    // at an arbitrary heading the 3x3 block is orthonormal with determinant +1 (hand: a rotation, not a reflection or shear)
+    const q = creatureEntryInto(new Float64Array(16), [0, 0, 0], 37);
+    const det = q[0] * (q[5] * q[10] - q[9] * q[6]) - q[4] * (q[1] * q[10] - q[9] * q[2]) + q[8] * (q[1] * q[6] - q[5] * q[2]);
+    expect(det).toBeCloseTo(1, 12);
+    expect(q[0] * q[8] + q[1] * q[9] + q[2] * q[10]).toBeCloseTo(0, 12);
   });
 });
 
@@ -183,6 +195,19 @@ describe('what the GL receives for a viewport', () => {
     expect(stats.alphaRecords).toBe(0);
     const rec = vp.recordsForTest();
     expect(Array.from(rec.opaque.slice(0, REC_INTS))).toEqual([PIPE_MESH_OPAQUE, 0, i, 0, v.r.batches.first[v.r.meshes[0].batchStart], v.r.batches.count[v.r.meshes[0].batchStart]]);
+  });
+
+  it('draws the opaque records before the alpha-tested (clip) ones, whatever order the objects were made in (the world\'s ranks 2 then 4)', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    vp.setCamera([0, -10, 0], 0);
+    const clip = vp.objects.create({ setupId: CLIP_GFX });
+    const opaque = vp.objects.create({ setupId: OPAQUE_GFX });
+    vp.objects.setPose(clip, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    vp.objects.setPose(opaque, creatureEntryInto(new Float64Array(16), [0, 1, 0], 0));
+    expect(vp.render(TARGET).records).toBe(2);
+    const rec = vp.recordsForTest();
+    expect([rec.opaque[0], rec.opaque[REC_INTS]]).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]);
   });
 
   it('draws opaque records before alpha ones, and the alpha ones back to front by sort-centre distance', () => {

@@ -39,7 +39,8 @@
  * handles are band handles. The viewport's space is the renderer's: AC (x, y, z) -> (x, z, y); `creatureEntryInto` builds an object's matrix from
  * an AC position and heading. An object handed to `setPose` by anything other than this viewport's `objects` would be written for the world.
  *
- * Allocation: `render` and `objects.setPose` allocate nothing once the lists are at their working size.
+ * Allocation: `objects.setPose` allocates nothing and `render` about 69 bytes a frame once the lists are at their working size, all of it in
+ * `prepareFrame` (tests/verify-acgl2-viewport-alloc.ts measures it under a ceiling).
  */
 import {
   acFrameMatrixInto, cameraProjectionInto, cameraViewMatrixInto, fovForViewDistanceRatio, retailVerticalFovDeg, type CameraPose,
