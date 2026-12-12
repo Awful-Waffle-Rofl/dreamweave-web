@@ -675,7 +675,7 @@ export class Acgl2 {
     const t = this.lightTable, d = pool.data;
     for (let i = 0; i < pool.count; i++) {
       const o = i * 8;
-      this.lightIdx[i] = t.addLight(d[o], d[o + 1], d[o + 2], d[o + 3], d[o + 4], d[o + 5], d[o + 6], d[o + 7], true);
+      this.lightIdx[i] = t.addLightFrom(d, o, true);
     }
     const nl = pool.count, nd = w.drawnCellCount;
     this.cellsDrawnN = nd;
@@ -691,8 +691,7 @@ export class Acgl2 {
     const nDyn = this.dynN;
     this.objectLightStats.dynamicLights = nDyn;
     for (let j = 0; j < nDyn; j++) {
-      const s = j * 4, src = this.dynSrcArr[j]!, b = this.dynBase[j];
-      this.dynIdx[j] = t.addLight(this.dynSel[s], this.dynSel[s + 1], this.dynSel[s + 2], src[b + 3], src[b + 4], src[b + 5], src[b + 6], this.dynSel[s + 3], false);
+      this.dynIdx[j] = t.addLightFrom(this.dynSrcArr[j]!, this.dynBase[j], false);
     }
     this.setHash.fill(0);
     w.cellMeshLightSet = -1; // the set tables restart every beginFrame
