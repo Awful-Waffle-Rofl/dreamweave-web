@@ -35,6 +35,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `world/CellLoader.ts` | Cell filing (A2.2): `loadCell` builds a cell through CellLib and files its mesh part and its stabs (`ModelLib.objectFor` + `World.addCellObject`) into the cell's part list and the lists of the cells each stab reaches into (world-geom `cellStaticSpill`, per stab); `unloadCell` gives it all back. Implements the host's `Acgl2CellFeed` (`Acgl2.loadCell` / `unloadCell` / `setCellFrame`). |
 | `world/WorldLoader.ts` | Dat -> world: a landblock's terrain, LandblockInfo statics and buildings and generated scenery, placed exactly as the three.js path places them. Owns the block slots: a full world refuses (or, with a focus, evicts the farthest block for a nearer one). |
 | `world/Terrain.ts` | One arena mesh per block at its retail LOD (`LandblockMesh` / `buildLandblockLod`, wound so the ground faces up under the host's mirrored view), the per-cell layer words (`planCellLayers`, the planner the three.js path shares) and the cell-layer texture (8 blocks per row). |
+| `particles/ParticleEmitter.ts`, `particles/Particles.ts` | Particle emitters (A4.4): the host seam over the shared `@ac/world-geom` `ParticleEmitterSim` (the same simulation three.js runs), the retail update pacing, and the instanced draw (`shaders/particle.ts`). See "Particles" below. |
 | `world/Frustum.ts`, `world/Math4.ts` | f64 frustum planes from view-projection; 4x4 helpers. |
 
 ## Using it (host call order)
@@ -153,6 +154,50 @@ What the host's per-frame feed (A3.3) calls. `acgl2.serverObjects` (a `ServerObj
 - **Appearance seam (A3.1).** Only AnimPartChanges are applied. `descOf(h)` returns the ObjDesc whole, and `onObjDesc(h, desc, rec)` is called after each create that carries one: build the `SurfaceRemap` there and `world.dyn.setRemap(h, remap)`. Nothing in this layer reads a texture or a palette.
 - **Not modelled.** An ObjDescEvent that changes the part set (remove and create again; the held items go with the holder, so re-attach), animated parts of a held item, an item held by an item, `DynamicParts` for a bare GfxObj with holding locations. `world.dyn.partWorldInto(h, k, out)` is the f64 world matrix of a part as last posed.
 - **Checks.** `tests/verify-acgl2-server-objects.ts` (hand-built Setups against three's `matrixWorld`: part set, ObjScale, placement, every holding location x holder transform x scales x item placement x rest/animated, follow-the-holder, lifecycle, zero allocation with a positive control) and `tests/verify-acgl2-server-objects-dat.ts` (the 65 CreateObjects recorded in `tests/fixtures/ac-session-001.bin` on the real dats, the recorded wielded spear on its holder, every holding location of the recorded holders; needs the dats).
+
+## Particles (A4.4)
+
+`acgl2.particles` (null until `attachDats`): `start(emitterInfoId | info, parent, partIndex, offset, { rng, inLandCell })` returns an emitter handle (0 = refused),
+`stop(h)` (the StopParticle hook: the live particles play out), `destroy(h)` (the owner went away), `update(dt)` once per frame after the parents were posed, and
+`beginFrame` (called by `Acgl2.beginFrame`) lays the live particles out as instances for the camera. `drawOpaque` ends with the opaque and clip batches of the
+particle meshes, `drawAlpha` with the alpha-family batches. `parent` is a dynamic-object handle (`partIndex` = the object's part ROW, -1 = row 0), `{ staticPart }`
+(a World part row) or `{ matrix }` (a column-major world matrix the host keeps current). `offset` is the hook offset in AC axes in the parent's frame.
+**The A3.3 seam**: the host feed calls `start` when a CreateParticleEmitter / PlayScript hook fires, `stop` / `destroy` for StopParticle / DestroyParticle, nothing else.
+
+Simulation: `ParticleEmitterSim` (`packages/world-geom/src/particleKinematics.ts`, C4.2), unchanged. `tests/verify-acgl2-particles-golden.ts` drives the acgl2
+`ParticleEmitter` through the same scenarios as the three.js `ParticleSystem` and must reproduce the digests recorded from the ORIGINAL three.js code
+(`tests/_harness/worldGeomParticleGoldenValues.ts`): hand-built emitters of every particle type always, sampled real portal.dat emitters with the dat.
+
+Draw: every particle is an instance of the emitter's HW GfxObj (`hw_gfxobj_id`; its degrade chain picks the level per particle, a billboard level re-orients it,
+an INVALID level draws nothing). One instance is 36 B: camera-relative position (f64 difference of the sim's f32 world position), scale, orientation xyzw, opacity. The
+`particle` program is the `mesh` program with those per-instance inputs; it reads the surface's translucency, the particle's own fade multiplies it. One staging
+buffer (`DEFAULT_INSTANCE_CAPACITY` = 16384 instances) is uploaded once a frame; past it the particles are dropped and counted (`stats.dropped`).
+
+Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ address`):
+- The cap is the emitter's own `max_particles`: `ParticleEmitter::SetInfo @ 0051ce90` allocates that many particle parts; `EmitParticle @ 0051d010` finds a free one.
+  Retail has no global emitter or particle cap. No HW GfxObj means no emitter (`SetInfo`), so `start` returns 0.
+- A particle is an ordinary `CPhysicsPart` of a private particle object (`makeParticleObject @ 00512640`, `CPartArray::CreateParticle @ 005194f0`,
+  `CSetup::makeParticleSetup @ 005201f0`) drawn through the part path (`CPhysicsPart::Draw @ 0050d7a0`, `RenderMeshSubset @ 0059ca10`); translucent, additive and
+  clip-map surfaces go to the delayed alpha list (`s_AlphaDelayMask`) sorted by part viewer distance. The alpha batches here are sorted far to near by emitter
+  distance, and by particle distance inside an emitter when the batch's blend is order dependent (additive blends commute and skip the sort).
+- A fading particle (`start_trans`, `final_trans` or `trans_rand` nonzero) draws opaque and clip surfaces as SRCALPHA/INVSRCALPHA with the test and the depth write
+  off (`SetSurface` state of a faded part): the particle program maps those batches to `PIPE_MESH_ALPHA`.
+- `CPhysicsObj::ShouldDrawParticles @ 0050fe60`: an emitter whose object is farther than the emitter's degrade distance (`GfxObjDegradeInfo::get_max_degrade_distance @ 0051e2d0`,
+  100 m with no chain) takes `ParticleEmitter::UpdateParticles @ 0051d180`'s degraded-out branch: persistent emitters freeze, bounded ones keep ageing and count
+  emissions (`RecordParticleEmission @ 0051c870`) without creating them. `update` does the same with the distance of the last `beginFrame`'s camera (the land cell's
+  2-D distance beyond 50 m, `UpdateObjCell`).
+- Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s waits, one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
+  chunks, a final remainder of `MIN_QUANTUM` (1/30 s) or less carries. `update(dt)` applies this once for all emitters (retail applies it per object).
+
+Differences from retail that remain (each is a place the shared simulation, pinned by the three.js goldens, or this draw differs):
+1. `GetRandomOffset @ 005174a0` draws z, y, x; the simulation draws x, y, z. Same distribution, different stream order.
+2. Retail lifespans are `max(0, ...)` (`GetRandomLifespan @ 00517210`); the simulation clamps at 0.01 s, so a zero-lifespan particle lives a frame longer.
+3. Retail kills with `lifespan <= lifetime` and stops on `total_particles != 0`; the simulation tests `> 0` for the count.
+4. Retail integrates in x87/float32; the simulation in doubles and writes f32 outputs (about 4 mm at the world edge, the same as three.js).
+5. The in-view half of `ShouldDrawParticles` (the object's cell being in view) is not modelled: an emitter behind the camera still simulates and is laid out.
+6. Particles are drawn after the world's alpha list (not interleaved with it by distance), lit by the sun and ambient only: the env-cell light pool (A3.4) is not applied, and
+   emitters of the sky pass are not covered.
+7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
 ## Known limitations (M1)
 

@@ -416,7 +416,7 @@ export class Particles {
 
   private growRecords(): void {
     const n = this.recCap * 2;
-    const g32 = (a: Int32Array): Int32Array => { const b = new Int32Array(n); b.set(a); return b; };
+    const g32 = (a: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> => { const b = new Int32Array(n); b.set(a); return b; };
     this.recPipe = g32(this.recPipe); this.recBucket = g32(this.recBucket); this.recSlot = g32(this.recSlot); this.recFirst = g32(this.recFirst);
     this.recCount = g32(this.recCount); this.recInst = g32(this.recInst); this.recN = g32(this.recN);
     const k = new Float64Array(n); k.set(this.recKey); this.recKey = k;

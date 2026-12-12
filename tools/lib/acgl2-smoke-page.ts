@@ -15,9 +15,10 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  packVertexColor, type ExecOptions, type SurfaceRecord,
+  Acgl2, BatchTable, Particles, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  packVertexColor, type ExecOptions, type ModelLib, type ParticleHost, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
+import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
@@ -581,6 +582,80 @@ function main(): unknown {
     results.push({ name: 'growth: meshes drawn before the growth look the same after it', samples: [], ok: same });
     g.err('growth scenario');
     ga.dispose();
+  }
+
+
+  // ---- particles (A4.4): the real instanced draw on a real driver. One Still particle of a one-triangle mesh; the pixel proves the instance attributes (position,
+  //      scale, opacity) reach the vertex stage, the divisor-1 pointers read the right instance, and a fading particle goes through the blended pipeline.
+  const pctx = context();
+  if (!pctx) { results.push({ name: 'particles: third context', samples: [], ok: false, note: 'no WebGL2 context' }); }
+  else {
+    const pe = env(pctx, errors);
+    const pa = pe.a;
+    const pfail = pa.finishPrograms();
+    if (pfail) { out.linkFailure = pfail; return out; }
+    const red = pa.textures!.acquire('p-red', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+    pa.surfaces!.set(0, { bucket: red.bucket, layer: red.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const pbatch = pa.arena!.add(tri(0.5), () => ({ slot: 0, list: 'opaque' })).batches[0];
+    const pBatches = new BatchTable();
+    pBatches.push(PIPE_MESH_OPAQUE, red.bucket, 0, pbatch.firstIndex, pbatch.count);
+    const HWID = 0x01000777;
+    const plib = {
+      batches: pBatches,
+      meshes: [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 1, triangles: 1 }],
+      chains: [{ gfxId: HWID, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+      objectFor: () => ({ objId: HWID, parts: [{ gfxId: HWID, chain: 0, local: new Float64Array(16), index: 0, scale: null }], key: 0, refs: 0 }),
+      retainObject() { /* none */ }, releaseObject() { /* none */ },
+    } as unknown as ModelLib;
+    const phost = Object.create(pa) as ParticleHost;
+    Object.defineProperty(phost, 'lib', { value: plib });
+    const emitter = (over: Record<string, unknown>): ParticleEmitterInfo => ({
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: HWID, gfxObjId: 0, ...over,
+    }) as unknown as ParticleEmitterInfo;
+    const WORLD = 1000; // the particle's world position: far from the origin, so the camera-relative f64 subtraction is exercised (f32 spacing here is 6e-5)
+    const pdraw = (parts: Particles, pass: 0 | 1): Uint8Array => {
+      pctx.bindFramebuffer(pctx.FRAMEBUFFER, null);
+      pctx.viewport(0, 0, W, H);
+      pctx.clearColor(0, 0, 0, 1); pctx.clearDepth(1); pctx.depthMask(true);
+      pctx.clear(pctx.COLOR_BUFFER_BIT | pctx.DEPTH_BUFFER_BIT | pctx.STENCIL_BUFFER_BIT);
+      pa.invalidateGlState();
+      pa.cache.resetFrame();
+      pe.frame({}, [0, 0, 0], [WORLD, 0, 0]);
+      parts.beginFrame({ cameraPos: [WORLD, 0, 0], degMul: 0 });
+      parts.draw(pass);
+      pe.err(`particles draw pass ${pass}`);
+      const buf = new Uint8Array(W * H * 4);
+      pctx.readPixels(0, 0, W, H, pctx.RGBA, pctx.UNSIGNED_BYTE, buf);
+      return buf;
+    };
+    const centreP = toPix(0, -0.1), farP = toPix(0.3, -0.18);
+    const r3 = colours[0][1].slice(0, 3);
+    const none = new Particles(phost, { getFileData: () => null });
+    checkAt('particles: control - no emitter draws nothing', pdraw(none, 0), centreP[0], centreP[1], [0, 0, 0]);
+    const one = new Particles(phost, { getFileData: () => null });
+    one.start(emitter({}), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    const b1 = pdraw(one, 0);
+    checkAt('particles: an opaque particle of scale 1 draws the surface colour at its place', b1, centreP[0], centreP[1], r3);
+    checkAt('particles: ... and not outside its own triangle (scale 1 spans +-0.2)', b1, farP[0], farP[1], [0, 0, 0]);
+    const big = new Particles(phost, { getFileData: () => null });
+    big.start(emitter({ startScale: 2, finalScale: 2 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    checkAt('particles: the instance scale reaches the vertex stage (scale 2 covers the pixel scale 1 did not)', pdraw(big, 0), farP[0], farP[1], r3);
+    const moved = new Particles(phost, { getFileData: () => null });
+    moved.start(emitter({}), { matrix: translate(WORLD + 0.6, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    const bm = pdraw(moved, 0);
+    const mp = toPix(0.6, -0.1);
+    checkAt('particles: a particle 0.6 m from the camera in x draws at x = 0.6 (camera-relative position, f64 difference)', bm, mp[0], mp[1], r3);
+    checkAt('particles: ... and leaves the centre empty', bm, centreP[0], centreP[1], [0, 0, 0]);
+    const fade = new Particles(phost, { getFileData: () => null });
+    fade.start(emitter({ startTrans: 0.5, finalTrans: 0.5 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    results.push({ name: 'particles: a fading emitter has no opaque-pass record (its batches go to the blended pipeline)', samples: [], ok: (() => { pdraw(fade, 0); return fade.recordCount(0) === 0 && fade.recordCount(1) === 1; })() });
+    checkAt('particles: a fading particle blends: opacity 0.5 over black is half the surface colour', pdraw(fade, 1), centreP[0], centreP[1], mul(r3, 0.5));
+    results.push({ name: 'particles: the second pass of a plain emitter draws nothing (its batches are opaque)', samples: [], ok: (() => { const q = pdraw(one, 1); const g = px(q, centreP[0], centreP[1]); return near(g, [0, 0, 0]); })() });
+    pe.err('particles scenario');
+    for (const q of [none, one, big, moved, fade]) q.dispose();
+    pa.dispose();
   }
 
   out.glError = errors.length;
