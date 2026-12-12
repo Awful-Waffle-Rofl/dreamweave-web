@@ -25,6 +25,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { grantHoldsLiveLocks, readSchedulerGrant, type GrantDeps } from './scheduler-grant.ts';
+import { LAB_ROOT_DIRNAME } from '../perf-firefox.ts';
 import { ALT_PROBE_ARGS, gpuBusyMaxPctFrom, gpuBusyReason, parseAltProbe, parseGpuUtil, parseNetstatListeners, perfHostFrom, perfHostProblem, type PerfHost } from './perf-host.ts';
 
 export interface RunResult { code: number; stdout: string }
@@ -62,6 +63,11 @@ export function idleMinSecsFrom(env: NodeJS.ProcessEnv = process.env): number {
   if (!Number.isFinite(n) || n < 0) throw new Error(`${IDLE_MIN_ENV}=${JSON.stringify(raw)} is not a valid idle minimum: give a non-negative number of seconds (0 turns the idle check off for the run), or unset it for the default ${IDLE_MIN_SECS}`);
   return n;
 }
+/**
+ * The ports an EDGE live run needs free: Vite 3215 and the lab Edge's debugging port 9345. Every tool drops the ones its own run uses (perf-ablate `preflightPorts`: the game
+ * server and the attached Edge). The lab Firefox's BiDi port 9346 is NOT here: an idle lab Firefox does not disturb an Edge run, so an Edge run must not skip because one is up;
+ * a Firefox run adds it (perf-ablate `preflightPorts`) unless it is the run's own attach endpoint.
+ */
 export const DEFAULT_PORTS = [3215, 9345];
 export const LIVE_STACK_LOCK = '/tmp/dw-live-stack.lock';
 export const VITEST_LOCK_DIR = '/tmp/acjs-vitest.lock';
@@ -85,6 +91,12 @@ using System; using System.Runtime.InteropServices;
 public static class PfCon { [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId(); }
 "@; Add-Type -TypeDefinition $s; [PfCon]::WTSGetActiveConsoleSessionId(); (Get-Process explorer | Select-Object -ExpandProperty SessionId | Sort-Object -Unique) -join ','; (Get-Process -Id $PID).SessionId`;
 export const CPU_PS = '(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average';
+/**
+ * How many OTHER Firefox browsers are running (a FACT for the record of a Firefox-lane run, never a skip reason): firefox.exe processes whose parent is not itself a firefox.exe
+ * (the content and utility children of any one browser are not counted) and whose command line does not name the lab's profile folder. The lab Firefox's own main process names
+ * it (`--profile ...\\perf-lab-ff\\dw-perf-ff`), so it is not counted; the owner's own Firefox, whatever its profile, is. Prints one integer.
+ */
+export const FIREFOX_COUNT_PS = `$p = @(Get-CimInstance Win32_Process -Filter "Name='firefox.exe'"); $ids = @($p | ForEach-Object { $_.ProcessId }); @($p | Where-Object { $ids -notcontains $_.ParentProcessId -and $_.CommandLine -notmatch '${LAB_ROOT_DIRNAME}' }).Count`;
 
 export interface PreflightOpts {
   run?: Runner;
@@ -121,6 +133,8 @@ export interface PreflightOpts {
    * exclusive scheduler grant (see SCHEDULER_ADVISORY_CHECKS), never by a tool's own flags.
    */
   advisoryChecks?: readonly string[];
+  /** Record how many other Firefox browsers are running as the fact `otherFirefoxProcesses` (a Firefox-lane run). One more check that, like the Windows CPU reading, can never skip or fail the run. */
+  recordFirefoxProcesses?: boolean;
 }
 
 /**
@@ -156,6 +170,8 @@ export function gpuCheckLimitMs(o: { gpuSamples?: number; gpuMaxSamples?: number
 }
 export const CHECK_NAMES = ['bridge health', 'Windows idle time', 'acclient.exe check', 'ss port check', 'Windows port check', 'session check', 'Windows CPU'] as const;
 /** The alt PC's checks (PERF_HOST=alt): no acclient and no console-session check, the probe for idle (and the CPU fact), netstat for listeners, and the GPU-busy gate. */
+/** The extra fact check of a Firefox-lane run (PreflightOpts.recordFirefoxProcesses). */
+export const FIREFOX_CHECK_NAME = 'Firefox processes';
 export const ALT_CHECK_NAMES = ['bridge health', 'alt probe idle time', 'ss port check', 'netstat port check', 'GPU busy'] as const;
 const defaultLog = (line: string): void => { try { process.stderr.write(`${line}\n`); } catch { /* a closed log pipe must not fail a preflight */ } };
 
@@ -175,6 +191,8 @@ export interface PreflightFacts {
   freeRamGb?: number | null;
   /** Under a scheduler grant only (absent otherwise): the advisory checks that could not run on this host (SCHEDULER_ADVISORY_CHECKS). */
   advisoryUnavailable?: string[];
+  /** Only when the run asked (`recordFirefoxProcesses`, a Firefox-lane run; the key is absent otherwise, so an Edge run's recorded facts are unchanged): how many other Firefox browsers were running (FIREFOX_COUNT_PS), null when the count could not be read. A fact, never a reason. */
+  otherFirefoxProcesses?: number | null;
 }
 export interface PreflightResult { ok: boolean; reasons: string[]; errors: string[]; facts: PreflightFacts }
 
@@ -421,8 +439,19 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       }
     },
   ];
-  const checks = host === 'alt' ? altChecks : mainChecks;
-  const checkNames: readonly string[] = host === 'alt' ? ALT_CHECK_NAMES : CHECK_NAMES;
+  // Facts the record carries and the run never depends on: a check that cannot run is logged, never an error and never a reason.
+  const factOnly = new Set<string>(['Windows CPU', FIREFOX_CHECK_NAME]);
+  const firefoxFactCheck = async (to: number): Promise<void> => {
+    const r = await bounded(run('powershell.exe', ['-NoProfile', '-Command', FIREFOX_COUNT_PS], to), to + 500, FIREFOX_CHECK_NAME);
+    const n = parseDecimal(exited0(r, FIREFOX_CHECK_NAME));
+    if (n === null || !Number.isInteger(n) || n < 0) throw new Error(`${FIREFOX_CHECK_NAME}: unparseable output ${JSON.stringify(r.stdout.slice(0, 80))}`);
+    facts.otherFirefoxProcesses = n;
+  };
+  if (opts.recordFirefoxProcesses) facts.otherFirefoxProcesses = null;
+  // The count runs powershell.exe on THIS machine: under PERF_HOST=alt the browser runs on the alt PC, so it would count the main PC's Firefoxes. There the fact stays null (not measured here).
+  const countFirefox = opts.recordFirefoxProcesses && host !== 'alt';
+  const checks = [...(host === 'alt' ? altChecks : mainChecks), ...(countFirefox ? [firefoxFactCheck] : [])];
+  const checkNames: readonly string[] = [...(host === 'alt' ? ALT_CHECK_NAMES : CHECK_NAMES), ...(countFirefox ? [FIREFOX_CHECK_NAME] : [])];
   if (host === 'alt') {
     facts.host = 'alt'; facts.gpuBusyPct = null; facts.freeRamGb = null;
     log(`preflight: host alt (PERF_HOST): idle from the altpc probe, ports from netstat.exe, GPU busy gate; acclient and console-session checks skipped`);
@@ -441,7 +470,7 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
       await bounded(c(to), to + 1000, name);
       log(`preflight check ${name}: ok (${secs()} s)`);
     } catch (e) {
-      if (name === 'Windows CPU') { log(`preflight check ${name}: UNAVAILABLE (${(e as Error).message}; a fact for the record only, not an error)`); return; }
+      if (factOnly.has(name)) { log(`preflight check ${name}: UNAVAILABLE (${(e as Error).message}; a fact for the record only, not an error)`); return; }
       if (opts.advisoryChecks?.includes(name)) {
         log(`preflight check ${name}: UNAVAILABLE on this host (${(e as Error).message}); advisory under a scheduler grant, whose own quiet gate stands in`);
         (facts.advisoryUnavailable ??= []).push(name);
@@ -459,13 +488,13 @@ export async function preflight(opts: PreflightOpts = {}): Promise<PreflightResu
   if (first === 'cap') {
     const stuck = [...running];
     for (const name of stuck) {
-      if (name === 'Windows CPU') continue;
+      if (factOnly.has(name)) continue;
       if (opts.advisoryChecks?.includes(name)) { (facts.advisoryUnavailable ??= []).push(name); continue; } // a host that cannot run it may hang instead of failing: the same "unavailable"
       errors.push(`${name}: preflight overall cap of ${overallMs / 1000} s exceeded while this check was still running`);
     }
     log(`preflight: OVERALL CAP of ${overallMs / 1000} s hit; still running: ${stuck.join(', ')}`);
   } else {
-    (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && checkNames[i] !== 'Windows CPU') errors.push(`${checkNames[i]}: ${(r.reason as Error).message}`); });
+    (first as PromiseSettledResult<void>[]).forEach((r, i) => { if (r.status === 'rejected' && !factOnly.has(checkNames[i]!)) errors.push(`${checkNames[i]}: ${(r.reason as Error).message}`); });
   }
 
   facts.busyPorts = ports.filter((p) => listening.has(p));

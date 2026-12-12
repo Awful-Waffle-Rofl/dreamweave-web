@@ -105,6 +105,26 @@ describe('recorded data is not trivial', () => {
   });
 });
 
+describe('a browser with no CPU profile (the Firefox lane)', () => {
+  it('records `profile: "unavailable (firefox)"` on the scenario, shows it in the report, and diffs no profile', async () => {
+    const f = fake([0, 0]);
+    const runner: SessionRunner = async (req) => {
+      const run = await f.runner(req);
+      for (const d of Object.values(run.scenarios)) if (d.profile) d.profile = 'unavailable (firefox)';
+      return run;
+    };
+    const { result } = await runAb(CFG, deps({ requests: f.requests, runner }));
+    const r = result.scenarios[SC[0].name];
+    expect(r.profile).toBe('unavailable (firefox)');
+    expect(r.profileMovers).toBeUndefined();
+    expect(formatReport(result).join('\n')).toContain('profile: unavailable (firefox)');
+    // the control: an Edge run (an object profile) has movers and no `profile` note, so its result is unchanged
+    const edge = await runAb(CFG, deps(fake([0, 0])));
+    expect(edge.result.scenarios[SC[0].name].profile).toBeUndefined();
+    expect(edge.result.scenarios[SC[0].name].profileMovers).toBeDefined();
+  });
+});
+
 describe('order and the early stops', () => {
   it('runs the ABBA sequence in pairs: base,cand / cand,base / base,cand ...', async () => {
     const f = fake([FLOOR_VALUE * 1.8, FLOOR_VALUE * 1.8]); // undecided until the last look: see the extension test

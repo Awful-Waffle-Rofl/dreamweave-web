@@ -25,6 +25,8 @@ import { capturePixels, encodeCapture } from './perf-pixels.ts';
 import { gotoFailureText, gotoScenarioTask, needsLocalOnly, type GotoResult, type PerfPage, type PerfScenario } from './perf-scenario.ts';
 import { CrowdSpawnError, CrowdTargetError, assertLocalCrowdTarget, cleanupCrowdIfAny, hasCrowd, spawnCrowdTask, type CrowdCleanupResult, type CrowdSpawnResult } from './crowd-spawn.ts';
 import { runLive, type LockOpts, type PreflightOpts } from './perf-preflight.ts';
+import type { OpenFirefoxPerfSession } from './perf-session-firefox.ts';
+import { BrowserSessionError, PROFILE_UNAVAILABLE_FIREFOX, sameFirefoxMajor, type BrowserName } from './perf-browser.ts';
 import {
   DEFAULT_POP_RADIUS_M, DEFAULT_POP_TOLERANCE_PCT, PROFILE_WINDOW_S, RunStop, seriesOfFrames,
   type SessionRequest, type SessionRun, type SessionRunner, type SessionScenarioData,
@@ -41,6 +43,14 @@ export interface LiveRunnerDeps {
   log: (s: string) => void;
   /** Extra preflight / lock options, read at each session (the CLI needs the static server's port, known only after it starts). */
   live?: () => PreflightOpts & LockOpts;
+  /** `--browser` (default edge). `firefox`: each session logs in to the lab Firefox over BiDi (perf-session-firefox.ts), with no CPU throttle and no CPU profile. */
+  browser?: BrowserName;
+  /** The lab Firefox's BiDi endpoint (`--attach-bidi` / AC_ATTACH_BIDI); absent = the lab default. Only read in a Firefox run. */
+  attachBidi?: string;
+  /** The installed firefox.exe's version the floor key was built from (perf-ab machineInfo). A Firefox session whose lab Firefox has a different MAJOR version stops the run with exit 3. Absent = no check. */
+  expectFirefoxVersion?: string;
+  /** Test seam: the Firefox lane's session opener (default perf-session-firefox's openFirefoxPerfSession). */
+  openFirefox?: OpenFirefoxPerfSession;
   /** Test seams: the browser part of a session, and the lock-then-preflight wrapper (default perf-preflight runLive). */
   body?: (a: SessionBodyArgs) => Promise<SessionRun>;
   runLive?: typeof runLive;
@@ -96,8 +106,25 @@ export function guardCrowdSession(scenarios: readonly PerfScenario[], url: strin
   }
 }
 
-async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest, symbolicator: Symbolicator, log: (m: string) => void): Promise<SessionScenarioData> {
-  const pp = asPerfPage(page);
+/**
+ * What only a CDP browser can do: CPU throttle and a CPU profile. The Edge session passes them (`edgeHooks`); the Firefox lane passes none, so a throttled scenario is
+ * refused (perf-ab refuses it earlier, with exit 64, before any lock) and the profile is recorded as unavailable.
+ */
+export interface CdpHooks {
+  setThrottle(rate: number): Promise<void>;
+  captureProfile(opts: { ms: number; throttle: number }): ReturnType<typeof captureProfile>;
+}
+
+export const edgeHooks = (page: Page): CdpHooks => ({
+  setThrottle: (rate) => setThrottle(page, rate),
+  captureProfile: (o) => captureProfile(page, o),
+});
+
+/** What a Firefox session adds to every scenario's context (the timer step the check measured, microseconds). Absent for Edge, so an Edge result is unchanged. */
+export interface SessionExtras { timerStepUs?: number }
+
+export async function measureScenario(page: PerfPage, s: PerfScenario, req: SessionRequest, symbolicator: Symbolicator, log: (m: string) => void, cdp?: CdpHooks, extras: SessionExtras = {}): Promise<SessionScenarioData> {
+  const pp = page;
   let went: GotoResult;
   let spawned: CrowdSpawnResult | null = null;
   try {
@@ -117,7 +144,8 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     timeoutMs: 60_000,
   });
   // The recorder window: throttle applies only when the scenario asks for it.
-  if (s.measure.throttle > 1) await setThrottle(page, s.measure.throttle);
+  if (s.measure.throttle > 1 && !cdp) throw new RunStop(64, `${s.name}: measure.throttle ${s.measure.throttle} needs CDP CPU throttling, which this browser does not have (the Firefox lane refuses such a scenario before the run)`);
+  if (s.measure.throttle > 1) await cdp!.setThrottle(s.measure.throttle);
   let rec: FrameRecording | null;
   try {
     await page.evaluate(installFrameRecorderTask());
@@ -126,7 +154,7 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
     rec = (await page.evaluate(readFrameRecorderTask())) as FrameRecording | null;
     await page.evaluate(uninstallFrameRecorderTask());
   } finally {
-    if (s.measure.throttle > 1) await setThrottle(page, 1).catch(() => undefined);
+    if (s.measure.throttle > 1) await cdp?.setThrottle(1).catch(() => undefined);
   }
   if (!rec || rec.frames.length === 0) throw new RunStop(3, `${s.name}: the frame recorder recorded no frames`);
   // One more fingerprint now the window is over: a crowd that wandered off, expired (lifespan) or was joined by a stranger while it recorded is a different scene.
@@ -137,12 +165,14 @@ async function measureScenario(page: Page, s: PerfScenario, req: SessionRequest,
   const data: SessionScenarioData = {
     ...seriesOfFrames(rec.frames), fingerprint: settled.fingerprint, ...(populationDrift.length ? { populationDrift } : {}),
     context: {
-      ...rec.context, populationSettled: settled.settled, frames: rec.frames.length, ...(after ? { populationEndTotal: after.total } : {}),
+      ...rec.context, populationSettled: settled.settled, frames: rec.frames.length, ...(after ? { populationEndTotal: after.total } : {}), ...(extras.timerStepUs !== undefined ? { timerStepUs: extras.timerStepUs } : {}),
       ...(crowd ? { crowd: { planned: crowd.planned, spawned: crowd.spawned, spawnMs: crowd.ms, lifespanS: crowd.lifespanS ?? null } } : {}),
     },
   };
-  if (req.profile) {
-    const cap = await captureProfile(page, { ms: PROFILE_WINDOW_S * 1000, throttle: s.measure.throttle });
+  if (req.profile && !cdp) {
+    data.profile = PROFILE_UNAVAILABLE_FIREFOX; // the Firefox lane: no CDP, so no CPU profile (a Gecko profile needs its own parser and symbolicator: a follow-up)
+  } else if (req.profile && cdp) {
+    const cap = await cdp.captureProfile({ ms: PROFILE_WINDOW_S * 1000, throttle: s.measure.throttle });
     data.profile = Object.fromEntries(selfMsPerFrame(cap.profile, cap.frames, { symbolicator }));
     if (!symbolicator.hasMaps) log(`[perf-ab] ${s.name}: no sourcemaps found in the build: profile keys are minified names`);
   }
@@ -179,26 +209,49 @@ export async function sessionGameUrl(first: Pick<PerfScenario, 'pins'>, env: Nod
 /** The browser part of one live session (login, scenarios, captures). Overridable in `LiveRunnerDeps.body` so the runner's lock, env and ports handling is testable without a browser. */
 export async function liveSessionBody({ req, dir, deps }: SessionBodyArgs): Promise<SessionRun> {
   const t0 = Date.now();
-  const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./game-session.ts');
   const url = await sessionGameUrl(req.scenarios[0]);
   guardCrowdSession(req.scenarios, url);
-  const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
-  closeOwnPageWithBrowser(browser, page);
+  let perfPage: PerfPage, closeSession: () => Promise<void>, hooks: CdpHooks | undefined, extras: SessionExtras = {}, firefox: { version: string | undefined } | null = null;
+  if (deps.browser === 'firefox') {
+    // The lab Firefox over BiDi: no Playwright page, no CDP (no throttle, no profile). A refused session (the timer check, a held or silent lab Firefox) stops the run with its perf-lab code.
+    const openFirefoxPerfSession = deps.openFirefox ?? (await import('./perf-session-firefox.ts')).openFirefoxPerfSession;
+    try {
+      const ff = await openFirefoxPerfSession({ url, cb: 'perf-ab', viewport: { width: 1568, height: 775 }, attach: deps.attachBidi });
+      perfPage = ff.page; closeSession = ff.close; extras = { timerStepUs: ff.timerStepUs }; firefox = { version: ff.browser.version };
+    } catch (e) {
+      if (e instanceof BrowserSessionError) throw new RunStop(e.exitCode, e.message);
+      throw e;
+    }
+  } else {
+    const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./game-session.ts');
+    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ab', needsStaff: true, timing: true, viewport: { width: 1568, height: 775 }, ...sessionArgs() });
+    closeOwnPageWithBrowser(browser, page);
+    perfPage = asPerfPage(page); hooks = edgeHooks(page); closeSession = async () => { await browser.close().catch(() => undefined); };
+  }
   try {
+    // Everything that can throw after the session opened is inside this try, so the finally below always ends it (a throwing `log` used to leak the one BiDi session).
+    if (firefox) {
+      deps.log(`[perf-ab] browser firefox ${firefox.version ?? '(version unknown)'}, performance.now() step ${extras.timerStepUs?.toFixed(0)} us`);
+      // The floor key carries the INSTALLED firefox.exe's version (read before the lock, perf-ab machineInfo). The lab Firefox that answered must be that install: a lab Firefox
+      // started before an update still runs the old build, and its numbers would land in the new version's floor.
+      if (deps.expectFirefoxVersion && !sameFirefoxMajor(firefox.version, deps.expectFirefoxVersion)) {
+        throw new RunStop(3, `the lab Firefox reports version ${firefox.version ?? '(none)'} but the installed firefox.exe is ${deps.expectFirefoxVersion} (major versions differ): the floor key would name a browser that did not measure. Restart the lab Firefox (perf-firefox.ts restart) and rerun`);
+      }
+    }
     const symbolicator = Symbolicator.fromDir(dir);
     const scenarios: Record<string, SessionScenarioData> = {};
     for (const s of req.scenarios) {
-      try { scenarios[s.name] = await measureScenario(page, s, req, symbolicator, deps.log); }
+      try { scenarios[s.name] = await measureScenario(perfPage, s, req, symbolicator, deps.log, hooks, extras); }
       // A scenario with population.spawn: its crowd goes at the end of ITS measurement (also when the measurement threw), before the next scenario or the logout.
       finally {
-        const cleaned: CrowdCleanupResult | null = await cleanupCrowdIfAny(asPerfPage(page), s, (m) => deps.log(`[perf-ab] ${m}`));
+        const cleaned: CrowdCleanupResult | null = await cleanupCrowdIfAny(perfPage, s, (m) => deps.log(`[perf-ab] ${m}`));
         const ctx = scenarios[s.name]?.context;
         if (cleaned && ctx && typeof ctx.crowd === 'object' && ctx.crowd) (ctx.crowd as Record<string, unknown>).cleanupMs = cleaned.ms;
       }
     }
     return { scenarios, wallMs: Date.now() - t0, note: { side: req.side, index: req.index, sha: req.sha } };
   } finally {
-    await browser.close().catch(() => undefined);
+    await closeSession();
   }
 }
 

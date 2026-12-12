@@ -11,7 +11,7 @@
 import { runInNewContext } from 'node:vm';
 import { WebSocket as WsClient, WebSocketServer } from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, importGameFilesFirefox, type EnterFirefoxDeps, type FirefoxPage } from '../tools/lib/game-session-firefox.ts';
+import { ANSWER_PERSIST_JS, DEFAULT_ATTACH_BIDI, FirefoxEnterError, enterWorldFirefox, importGameFilesFirefox, type EnterFirefoxDeps, type FirefoxPage } from '../tools/lib/game-session-firefox.ts';
 import { BidiClosedError, BidiSessionBusyError, type BidiConsoleMessage } from '../tools/lib/bidi-page.ts';
 import { FIRST_RUN_SNAPSHOT_JS, type FirstRunSnapshot } from '../tools/lib/dw-game-files.ts';
 import { IN_WORLD_JS, LOGIN_SNAPSHOT_JS } from '../tools/lib/game-session.ts';
@@ -33,6 +33,9 @@ class FakePage {
   readonly setFilesCalls: Array<{ selector: string; files: string[] }> = [];
   viewport: [number, number] | null = null;
   continueClicks = 0;
+  persistAnswered = 0;
+  /** What the override expression answers (true = it took effect). */
+  persistResult: unknown = true;
   browserName = 'firefox';
   browserVersion: string | undefined = '162.0';
   /** What the page says for each page-side source. A function sees the virtual clock. */
@@ -60,6 +63,7 @@ class FakePage {
     if (js.includes('onCharacterCreated')) { this.creates.push(js); return true; }
     if (js === IN_WORLD_JS) return this.inWorld(this.clock);
     if (js === APPEAR_JS) return true;
+    if (js === ANSWER_PERSIST_JS) { this.events.push('persist-answered'); this.persistAnswered++; return this.persistResult; }
     if (js === FIRST_RUN_SNAPSHOT_JS) return this.firstRun(this.clock, this.setAt === null ? null : this.clock - this.setAt);
     if (js === LOGIN_SNAPSHOT_JS) return { screen: 'connecting', hasAc: true };
     if (js === STAFF_CHECK_JS) return this.staff;
@@ -188,6 +192,71 @@ describe('the first-run game-file import', () => {
     expect(win.page.setFilesCalls[0].files[0]).toBe(`C:\\Users\\jdoe\\dw-files\\${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
   });
 
+  // The first live smoke: AC_DW_FILES_DIR=/home/<user>/ace-dats under WSL with WSL_DISTRO_NAME NOT in the environment (a job runner's shell). The raw Linux path reached the Windows
+  // Firefox and input.setFiles refused it (NS_ERROR_FILE_UNRECOGNIZED_PATH). /proc/version says WSL regardless of the environment.
+  const WSL_KERNEL = 'Linux version 6.6.87.2-microsoft-standard-WSL2 (root@build) (gcc) #1 SMP';
+  const UNC = (p: string): string => `\\\\wsl.localhost\\Ubuntu${p.replace(/\//g, '\\')}`;
+  it('WSL without WSL_DISTRO_NAME (told by /proc/version): the files reach setFiles as Windows UNC paths, never as /home/... paths', async () => {
+    const r = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats' }, { procVersion: () => WSL_KERNEL, toWindows: UNC });
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    const files = r.page.setFilesCalls[0].files;
+    expect(files).toEqual(ALL_ROLES.map((role) => `\\\\wsl.localhost\\Ubuntu\\home\\jdoe\\ace-dats\\${DAT_FILE_NAMES[role]}`));
+    expect(files.some((f) => f.startsWith('/'))).toBe(false);
+  });
+  it('WSL told by WSL_INTEROP alone maps too, and native Linux (neither the variables nor a Microsoft kernel) keeps the host path without calling wslpath', async () => {
+    const interop = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats', WSL_INTEROP: '/run/WSL/1_interop' }, { procVersion: () => '', toWindows: UNC });
+    interop.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, interop.deps);
+    expect(interop.page.setFilesCalls[0].files[0]).toMatch(/^\\\\wsl\.localhost\\/);
+    const native = rig({ AC_DW_FILES_DIR: '/home/jdoe/ace-dats' }, { procVersion: () => 'Linux version 6.5.0-generic (buildd@lcy02) (gcc 13)', toWindows: () => { throw new Error('must not be called'); } });
+    native.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, native.deps);
+    expect(native.page.setFilesCalls[0].files[0]).toBe(`/home/jdoe/ace-dats/${DAT_FILE_NAMES[ALL_ROLES[0]]}`);
+  });
+  it('an explicit importStallMs ends a stalled import that early (60 s), where the default waits 180 s; the page is closed', async () => {
+    const r = rig(env);
+    r.page.firstRun = () => snap({ progressLine: 'Copying game files: 41%' });
+    await expect(enterWorldFirefox({ url: URL_, importStallMs: 60_000 }, r.deps)).rejects.toThrow(/first-run import stalled: the progress line has not changed for 6\d s/);
+    expect(r.page.closes).toBe(1);
+    expect(r.page.clock).toBeLessThan(90_000);
+  });
+
+  it('answers navigator.storage.persist() BEFORE the files are set: the headless lab Firefox never settles that prompt, and the client awaits it before its worker starts (the 0% stall of the second live smoke)', async () => {
+    const r = rig(env);
+    r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, r.deps);
+    expect(r.page.persistAnswered).toBe(1);
+    expect(r.page.events.indexOf('persist-answered')).toBeGreaterThan(-1);
+    expect(r.page.events.indexOf('persist-answered')).toBeLessThan(r.page.events.indexOf('setFiles'));
+    // no first-run screen: nothing to import, nothing overridden
+    const none = rig(env);
+    none.page.firstRun = () => snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, none.deps);
+    expect(none.page.persistAnswered).toBe(0);
+  });
+  it('a persist() override that did not take effect (false, or a rejected evaluate) logs one line naming the likely 0% stall, and the import still goes on to setFiles', async () => {
+    for (const how of ['false', 'rejects'] as const) {
+      const r = rig(env);
+      r.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+      if (how === 'false') r.page.persistResult = false;
+      else r.page.evalHook = (js) => { if (js === ANSWER_PERSIST_JS) throw new Error('page gone'); };
+      await enterWorldFirefox({ url: URL_ }, r.deps);
+      expect(r.logs.filter((l) => /could not override navigator\.storage\.persist\(\).*0%/.test(l)), how).toHaveLength(1);
+      expect(r.page.setFilesCalls, how).toHaveLength(1);
+    }
+    // the working override logs nothing of the kind
+    const ok = rig(env);
+    ok.page.firstRun = (_t, since) => since === null ? snap() : snap({ inputPresent: false });
+    await enterWorldFirefox({ url: URL_ }, ok.deps);
+    expect(ok.logs.some((l) => /could not override/.test(l))).toBe(false);
+  });
+  it('the persist() override really settles the call in a page whose persist() never does', async () => {
+    const fake = { storage: { persist: () => new Promise<boolean>(() => undefined) } };
+    const ran = runInNewContext(ANSWER_PERSIST_JS, { navigator: fake });
+    expect(ran).toBe(true);
+    await expect(Promise.race([fake.storage.persist(), new Promise((res) => setTimeout(() => res('pending'), 50))])).resolves.toBe(false);
+  });
   it('skips the import when the page has no first-run screen (files already stored)', async () => {
     const r = rig(env);
     r.page.firstRun = () => snap({ inputPresent: false });

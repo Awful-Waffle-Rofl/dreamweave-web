@@ -91,8 +91,13 @@ export interface MachineParts {
   gpus: readonly string[];
   /** Video driver version(s) of the real adapters, any order. */
   drivers: readonly string[];
-  /** The browser the sessions run in (the attached Edge's version string). */
-  edge: string;
+  /** The attached Edge's version string. Required for an Edge key (no `browser`, or `browser.name === 'edge'`); a Firefox key ignores it, so an Edge update does not touch Firefox floors. */
+  edge?: string;
+  /**
+   * The browser the sessions run in, when it is NOT Edge. It enters the hash only for a non-Edge browser (`{name, version}` replaces `edge`), so every Edge floor on disk keeps its
+   * key: the Edge body is byte-for-byte the one origin/main hashed before this field existed (tests/verify-perf-browser-flag.ts pins that with golden hashes).
+   */
+  browser?: { name: string; version: string };
 }
 
 const VIRTUAL_GPU_RE = /microsoft|remote|virtual|basic render|basic display|indirect display|parsec|vmware|vbox|citrix|rdp/i;
@@ -102,9 +107,19 @@ export function realGpuNames(names: readonly string[]): string[] {
   return [...new Set(names.map((n) => n.trim()).filter((n) => n && !VIRTUAL_GPU_RE.test(n)))].sort();
 }
 
-/** Short stable id of the box: host, real GPUs (sorted), their driver versions (sorted) and the Edge version. A driver or browser update gets a new floor. */
+/** Short stable id of the box: host, real GPUs (sorted), their driver versions (sorted) and the browser version (Edge's, or `browser`'s for any other browser). A driver or browser update gets a new floor. */
 export function machineFingerprint(m: MachineParts): string {
-  const body = JSON.stringify({ host: m.host, gpus: realGpuNames(m.gpus), drivers: [...new Set(m.drivers.map((d) => d.trim()).filter(Boolean))].sort(), edge: m.edge.trim() });
+  const common = { host: m.host, gpus: realGpuNames(m.gpus), drivers: [...new Set(m.drivers.map((d) => d.trim()).filter(Boolean))].sort() };
+  let body: string;
+  if (m.browser && m.browser.name !== 'edge') {
+    if (!m.browser.version.trim()) throw new Error(`machineFingerprint: ${m.browser.name} has no version: a key without one would not change on a browser update`);
+    body = JSON.stringify({ ...common, browser: { name: m.browser.name, version: m.browser.version.trim() } });
+  } else {
+    // The Edge body: exactly the keys and order origin/main hashed, with nothing added (a new key here would orphan every stored Edge floor).
+    const edge = m.browser?.name === 'edge' ? m.browser.version : m.edge;
+    if (edge === undefined) throw new Error('machineFingerprint: an Edge key needs the Edge version');
+    body = JSON.stringify({ ...common, edge: edge.trim() });
+  }
   return createHash('sha1').update(body).digest('hex').slice(0, 10);
 }
 

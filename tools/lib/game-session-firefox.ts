@@ -46,12 +46,12 @@ import { ACCOUNT_SETUP_EXIT, STAFF_CHECK_JS, accountOf, staffSetupProblem, staff
 import { LOGIN_REFUSED_RE, queueContext, queueStaffRefusal } from './queue-context.ts';
 import { FIRST_RUN_SNAPSHOT_JS, browserDirFor, browserFilePaths, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { BidiClosedError, BidiGamePage, BidiSessionBusyError, type BidiGamePageOptions } from './bidi-page.ts';
-import { DEFAULT_FIREFOX_PORT } from '../perf-firefox.ts';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { DEFAULT_LAB_BIDI_URL } from '../perf-firefox.ts';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** The BiDi endpoint of the lab Firefox on its default port; `AC_ATTACH_BIDI` or `opts.attach` override it. */
-export const DEFAULT_ATTACH_BIDI = `ws://127.0.0.1:${DEFAULT_FIREFOX_PORT}/session`;
+export const DEFAULT_ATTACH_BIDI = DEFAULT_LAB_BIDI_URL;
 
 /** The slice of `BidiGamePage` this file uses (a fake page implements exactly this). */
 export type FirefoxPage = Pick<BidiGamePage, 'evaluate' | 'waitForTimeout' | 'goto' | 'setViewport' | 'setFiles' | 'onConsole' | 'close' | 'screenshot' | 'browserName' | 'browserVersion'>;
@@ -62,6 +62,11 @@ export class FirefoxEnterError extends Error {
 }
 
 export interface EnterFirefoxOptions {
+  /**
+   * Called once, right after the BiDi session exists and `page.close` is the closer that ends it (session.end, then the claim release): BEFORE the login wait, which can run
+   * up to 360 s. A caller that must end the session on SIGINT / SIGTERM (perf-session-firefox) installs its hook here, so a signal during the login is covered too.
+   */
+  onPage?: (close: () => Promise<void>) => void;
   url?: string;
   /** Cache-buster tag (`cb=`), one per script so server logs are attributable. */
   cb?: string;
@@ -88,6 +93,8 @@ export interface EnterFirefoxOptions {
   /** The import's own limits (default: AC_DW_IMPORT_TIMEOUT_MS or 30 min; 120 s for the screen to appear). */
   importTimeoutMs?: number;
   importAppearMs?: number;
+  /** The import fails when the progress line has not changed for this long (default: stallCheck's 180 s). */
+  importStallMs?: number;
   /** Passed to `BidiGamePage.connect` (the WebSocket factory and timeouts; tests only). */
   bidi?: BidiGamePageOptions;
 }
@@ -106,6 +113,8 @@ export interface EnterFirefoxDeps {
   queue?: () => ReturnType<typeof queueContext>;
   /** The game-files directory as the HOST sees it. */
   files?: { isDir(dir: string): boolean; list(dir: string): string[]; sizeMb(dir: string, name: string): number };
+  /** The text of /proc/version (default: read it; '' when unreadable). Only used to tell WSL from native Linux when WSL_DISTRO_NAME is not in the environment. */
+  procVersion?: () => string;
 }
 
 export interface FirefoxWorld {
@@ -126,6 +135,26 @@ const realFiles: NonNullable<EnterFirefoxDeps['files']> = {
   list: (d) => readdirSync(d),
   sizeMb: (d, n) => Math.round(statSync(join(d, n)).size / (1024 * 1024)),
 };
+
+/**
+ * True when this process runs under WSL: platform linux and WSL_DISTRO_NAME or WSL_INTEROP set, or /proc/version names Microsoft. The env variables are NOT reliable: a tool started
+ * from a job runner or a non-interactive shell often has neither (the first live smoke ran with WSL_DISTRO_NAME empty, so the raw /home/... path reached the Windows Firefox,
+ * NS_ERROR_FILE_UNRECOGNIZED_PATH), while /proc/version always says so on WSL. The lab Firefox is a Windows process, so a Linux path must always be mapped.
+ */
+export function runsUnderWsl(env: Readonly<Record<string, string | undefined>>, platform: string, procVersion: () => string): boolean {
+  if (platform !== 'linux') return false;
+  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) return true;
+  return /microsoft|wsl/i.test(procVersion());
+}
+const realProcVersion = (): string => { try { return readFileSync('/proc/version', 'utf8'); } catch { return ''; } };
+
+/**
+ * Page expression: answer `navigator.storage.persist()` with false at once. The game client awaits that call BEFORE it starts the import worker (GameFilesClient.start), and in a
+ * headless Firefox the persistent-storage permission is "prompt" with no UI to answer it, so the promise never settles: the first-run screen sits at "Copying game files: 0%."
+ * forever, with no console error (measured against the lab Firefox 162.0: pending after 10 s, import at 11% 9 s after the override). An honest false makes the client record
+ * storagePersisted=false and show its Continue button, which the loop below clicks. The lab profile is not evicted, so nothing is lost. Instance-level: the override dies with the page.
+ */
+export const ANSWER_PERSIST_JS = "(() => { try { navigator.storage.persist = async () => false; return true; } catch (e) { return false; } })()";
 
 /** A page error caused by the document navigating away or reloading mid-poll (retried next poll, like the Edge path's filter). */
 const NAVIGATION_ERROR_RE = /Execution context was destroyed|navigat|Target (page, context or browser )?closed|frame was detached|no such frame|no such (node|realm)|discarded|context (was )?(destroyed|gone)|realm .*(destroyed|gone)/i;
@@ -154,7 +183,7 @@ async function pollTruthy(page: FirefoxPage, js: string, o: { timeoutMs: number;
  * unset), 'not-needed' (no first-run screen) or 'imported'. Throws when the directory lacks a required file (before touching the page), neither the screen
  * nor the engine appears, the page reports an error, the import stalls (stallCheck) or the timeout passes.
  */
-export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutMs?: number; appearMs?: number } = {}, deps: EnterFirefoxDeps = {}): Promise<DwImportResult> {
+export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutMs?: number; appearMs?: number; stallMs?: number } = {}, deps: EnterFirefoxDeps = {}): Promise<DwImportResult> {
   const env = deps.env ?? process.env;
   const dir = env.AC_DW_FILES_DIR;
   if (!dir) return 'disabled';
@@ -173,8 +202,13 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
   log(`feeding ${plan.chosen.length} local files to the first-run screen: ${sizes.join(', ')}${plan.ignored.length ? ` (ignored: ${plan.ignored.join(', ')})` : ''}`);
   const t0 = now();
   // Firefox reads its own disk: the paths are in ITS spelling (C:\... for the Windows Firefox), never streamed through this client.
-  const browserDir = browserDirFor(dir, env, deps.platform ?? process.platform, deps.toWindows ?? wslWindowsPath);
+  const platform = deps.platform ?? process.platform;
+  const wsl = runsUnderWsl(env, platform, deps.procVersion ?? realProcVersion);
+  const browserDir = browserDirFor(dir, wsl && !env.WSL_DISTRO_NAME ? { ...env, WSL_DISTRO_NAME: 'wsl' } : env, platform, deps.toWindows ?? wslWindowsPath);
   log(`lab Firefox: it reads the files itself from ${browserDir}`);
+  // A failed override (the expression says false, or the evaluate rejects) does not stop the run, but names the likely cause of the 0% stall that would follow. A dead socket surfaces at setFiles just below.
+  const overridden = await page.evaluate(ANSWER_PERSIST_JS).catch(() => undefined);
+  if (overridden !== true) log('could not override navigator.storage.persist(); the import may stall at 0% (the client waits for that prompt)');
   await page.setFiles('.first-run-file-input', browserFilePaths(plan.chosen, browserDir));
   let lastLine = '', lastLogAt = 0, stall = newStallState(now());
   for (;;) {
@@ -182,7 +216,7 @@ export async function importGameFilesFirefox(page: FirefoxPage, opts: { timeoutM
     const snap = await evalOr(page, FIRST_RUN_SNAPSHOT_JS, null) as FirstRunSnapshot | null;
     if (snap) {
       if (snap.progressLine && snap.progressLine !== lastLine && now() - lastLogAt >= 5000) { log(snap.progressLine); lastLine = snap.progressLine; lastLogAt = now(); }
-      const sc = stallCheck(stall, snap, now());
+      const sc = stallCheck(stall, snap, now(), opts.stallMs ? { unchangedMs: opts.stallMs } : {});
       stall = sc.state;
       const step = firstRunStep(snap);
       if (step.kind === 'done') { log(`first-run screen closed after ${Math.round((now() - t0) / 1000)} s`); return 'imported'; }
@@ -235,6 +269,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
   let closeP: Promise<void> | null = null;
   const close = (): Promise<void> => closeP ??= (async () => { try { await baseClose(); } finally { releaseClaim(); } })();
   page.close = close;
+  opts.onPage?.(close);
   /** Close (session.end first), then exit: the only way this file leaves the process. */
   const bail = async (code: number): Promise<never> => { await close().catch(() => undefined); exit(code); throw new Exited(code); };
 
@@ -250,7 +285,7 @@ export async function enterWorldFirefox(opts: EnterFirefoxOptions = {}, deps: En
     });
     const createCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url), env); // the explicit name wins inside
     await page.goto(url, { waitUntil: 'domcontentloaded' });
-    await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs }, deps);
+    await importGameFilesFirefox(page, { timeoutMs: opts.importTimeoutMs, appearMs: opts.importAppearMs, stallMs: opts.importStallMs }, deps);
     const t0 = now(); // after the import: `ms` is the login, not the minutes-long file copy
     // createCharacterIfNeeded only calls page.evaluate (and swallows its errors), so the BiDi page stands in for the Playwright one.
     const create = createCharacter ? createCharacterIfNeeded(createCharacter) as unknown as (p: FirefoxPage) => Promise<void> : undefined;

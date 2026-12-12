@@ -31,7 +31,11 @@ import { join } from 'node:path';
 export const FIREFOX_EXE_WSL = '/mnt/c/Program Files/Mozilla Firefox/firefox.exe';
 export const FIREFOX_EXE_WIN = 'C:\\Program Files\\Mozilla Firefox\\firefox.exe';
 export const DEFAULT_FIREFOX_PORT = 9346;
+/** The lab Firefox's BiDi endpoint on its default port. The ONE definition: game-session-firefox (DEFAULT_ATTACH_BIDI) and perf-browser (DEFAULT_ATTACH_BIDI_URL) re-export it. */
+export const DEFAULT_LAB_BIDI_URL = `ws://127.0.0.1:${DEFAULT_FIREFOX_PORT}/session`;
 export const DEFAULT_FIREFOX_PROFILE = 'dw-perf-ff';
+/** The folder (under the Windows user profile) that holds every lab Firefox profile; a command line that names it is a lab process, never the owner's. */
+export const LAB_ROOT_DIRNAME = 'perf-lab-ff';
 export const DEFAULT_WAIT_S = 60;
 export const FIREFOX_RECORD_DIR = join(homedir(), 'perf-lab', 'firefox');
 export const EXIT_OK = 0, EXIT_START_FAILED = 2, EXIT_NO_ANSWER = 3, EXIT_BUSY = 10, EXIT_USAGE = 64;
@@ -90,7 +94,7 @@ export function parseFirefoxArgs(argv: readonly string[]): FirefoxOptions {
 }
 
 /** The lab folder under the Windows user profile: `<home>\perf-lab-ff` holds one folder per profile name plus `downloads`. */
-export function labRoot(userProfileWin: string): string { return `${userProfileWin.replace(/\\+$/, '')}\\perf-lab-ff`; }
+export function labRoot(userProfileWin: string): string { return `${userProfileWin.replace(/\\+$/, '')}\\${LAB_ROOT_DIRNAME}`; }
 export function profileWinPath(userProfileWin: string, name: string): string { return `${labRoot(userProfileWin)}\\${name}`; }
 export function downloadsWinPath(userProfileWin: string): string { return `${labRoot(userProfileWin)}\\downloads`; }
 
