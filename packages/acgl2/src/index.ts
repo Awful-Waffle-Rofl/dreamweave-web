@@ -7,7 +7,7 @@
 import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
-import { TextureArrays, type FilterSpace, type TextureArraysOptions } from './gl/TextureArrays.js';
+import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
@@ -26,7 +26,7 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { degradeLevelDerived } from '@ac/world-geom';
+import { degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
@@ -106,6 +106,39 @@ export interface FrameInput {
    * extension = isotropic). 1 when omitted.
    */
   anisotropy?: number;
+  /**
+   * Retail's Texture Filtering as the mip filter it picks (RenderDeviceD3D::SetSamplerFilterMode @ 005a3350): 'linear' (Trilinear, Sharp, Anisotropic; the
+   * default), 'nearest' (Bilinear: the mip filter drops to POINT) or 'none' (a sampler with no mips, the AC1999 client). Every texture array.
+   */
+  mipFilter?: MipFilter;
+  /**
+   * The texture LOD bias every colour sample adds: retail's Sharp filtering is -1.4 (RenderDeviceD3D::BeginScene @ 0059fc80 -> SetSamplerMipmapLODBias),
+   * every other choice 0 (the default; [?] retail reads that value from a field of `Render::m_pRenderer` whose initial value is not traced). Every colour sample
+   * and the terrain's alpha maps take it (retail sets it on all 16 sampler stages).
+   */
+  mipBias?: number;
+  /**
+   * Environment Texture Detail as retail's texture scale (Render::UpdateFromPreferences @ 0054d850 -> ImgTex::CreateD3DTexture @ 0053edb0 allocates every
+   * object / building / env-cell texture at `size >> scale`, floored at min_tex_size): a power-of-two shift, 0 = full size (the default). Applied as the base mip
+   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. Very High's highres
+   * level (the HiFi dat) is not read by acgl2: the host sends 0 there, as it does for High.
+   */
+  environmentTextureShift?: number;
+  /**
+   * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
+   * retail's bands; 'medium' and 'high' draw the finer ones (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
+   */
+  farLodScheme?: FarLodScheme;
+  /**
+   * PENDING: the AC1999 Landscape Detail Textures box. Retail's landscape detail pass is off in the ToD / EoL client and acgl2 draws none, so it is only carried
+   * into `Acgl2.options`. true when omitted.
+   */
+  landscapeDetailTextures?: boolean;
+  /**
+   * PENDING: Multiple Pass Alpha (D3DPolyRender::DrawMesh @ 0059d4a0 sends the alpha-flagged meshes to the delayed alpha list only when it is on). Alpha order is
+   * M4 scope, so acgl2 only records it in `Acgl2.options`. false when omitted.
+   */
+  multiPassAlpha?: boolean;
   /**
    * The "Environment Detail Textures" option (Render.BuildingDetailTextures, default ON in the EoL client): true draws the region's detail texture over
    * building shells and env-cell structure (A4.6, README "Detail textures"). Omitted = false, so a caller that never heard of the option draws what it drew before.
@@ -281,6 +314,7 @@ export class Acgl2 {
     this.multiBuilt = this.wantsMulti(init.executor);
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
+    mutable.textures.setMaxMipLevels(RETAIL_MAX_MIP_LEVELS); // retail builds at most 4 levels per object / building / env-cell texture (ImgTex::CreateD3DTexture @ 0053edb0)
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
@@ -367,7 +401,7 @@ export class Acgl2 {
     this.world.store = lib;
     const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64, filterSpace: this.filterSpace });
     const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
-    terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso);
+    terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso); terr.setMipFilter(this.wantMip); alpha.setMipFilter(this.wantMip);
     this.terrainArrays = { terr, alpha };
     const tt = new TerrainTextures(terr, alpha, lib.decoder);
     const texMerge = dats.region.terrainInfo.landSurfaces.texMerge;
@@ -706,6 +740,14 @@ export class Acgl2 {
 
   /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
   private wantAniso = 1;
+  /** The mip filter last asked for, for the same reason. */
+  private wantMip: MipFilter = 'linear';
+
+  /**
+   * The graphics options the last frame carried that acgl2 does not act on (the 1999 landscape detail box: retail's pass is off in the EoL client; Multiple
+   * Pass Alpha: alpha order is M4): read by the steps that will and by the host-contract tests. Written in place each `beginFrame`.
+   */
+  readonly options = { landscapeDetailTextures: true, multiPassAlpha: false };
 
   /** Every texture array: the model/surface textures and both terrain arrays (colour and alpha maps; three filters its landscape alpha maps like the rest). */
   private setAnisotropy(level: number): void {
@@ -716,6 +758,14 @@ export class Acgl2 {
     this.detail?.setAnisotropy(level);
   }
 
+  /** The mip filter, on every texture array (retail's sampler filter mode applies to every draw). */
+  private setMipFilter(mode: MipFilter): void {
+    this.wantMip = mode;
+    this.textures?.setMipFilter(mode);
+    this.terrainArrays?.terr.setMipFilter(mode);
+    this.terrainArrays?.alpha.setMipFilter(mode);
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
@@ -724,6 +774,10 @@ export class Acgl2 {
     this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
+    this.setMipFilter(f.mipFilter ?? 'linear');
+    this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    const o = this.options;
+    o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
     const det = this.detail;
     if (det) w.setDetailTilings(f.detailTexturing ? det.tiling('building') : 0, f.detailTexturing ? det.tiling('environment') : 0);

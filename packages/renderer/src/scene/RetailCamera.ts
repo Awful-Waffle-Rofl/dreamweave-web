@@ -108,48 +108,9 @@ export function cameraPlayerTranslucency(inHead: boolean, viewerToPivot: number)
   return Math.max(0, Math.min(1, t));
 }
 
-/**
- * The shortest boom a collision clip leaves (m). Retail has no minimum: the viewer sphere stops where it first touches
- * (SmartBox::update_viewer @ 00453ce0) and the player fades out as it closes (CameraSet::UpdateCamera). The viewer
- * never sits exactly on the pivot only because the look-at direction degenerates there. The old 0.5 m floor put the eye
- * up to 0.45 m inside a wall the player stood against.
- */
-export const CAMERA_MIN_BOOM = 0.05;
-
-/**
- * BUG.bunker-camera-in-head — whether the viewer's path begins in an env cell.
- * SmartBox::update_viewer @ 00453ce0 starts the viewer sphere in the player's
- * cell: an outdoor cell as is; from an env cell, CPhysicsObj::AdjustPosition
- * places the pivot in the cell (or one it sees) containing it, and failing
- * that, for a SeenOutside cell, outside (ACE PhysicsObj.AdjustPosition,
- * PhysicsObj.cs:232-262; a sealed cell keeps the player's). `pivotCellId` is
- * the env cell containing the pivot, 0 for none.
- */
-export function viewerBeginsIndoors(playerCellId: number, pivotCellId: number, playerCellSeenOutside: boolean): boolean {
-  if ((playerCellId & 0xffff) < 0x100) return false;
-  return pivotCellId !== 0 || !playerCellSeenOutside;
-}
-
-/**
- * BUG.bunker-camera-in-head — the boom distance at which a viewer that began
- * in an env cell first reaches the land cells (the terrain, building shells,
- * scenery and land objects), or Infinity when it never does within `maxDist`.
- * CTransition steps the viewer sphere along the boom in steps of its radius
- * (calc_num_steps; the IsViewer last step takes the remainder), and at each
- * step CEnvCell::find_transit_cells @ 0052c820 adds the land cells
- * (CLandCell::add_all_outside_cells) only when the sphere lies within its
- * radius of an outside portal's plane (ACE EnvCell.cs:311-371).
- * `reachesLand(t)` answers that for the sphere centred `t` along the boom
- * (DungeonCollision.viewerReachesLand). About maxDist / radius probes a frame,
- * and only while the player is in an env cell.
- */
-export function viewerLandFrom(maxDist: number, radius: number, reachesLand: (t: number) => boolean): number {
-  if (!(maxDist >= 0) || !(radius > 0)) return Infinity;
-  for (let t = 0; ; t = Math.min(t + radius, maxDist)) {
-    if (reachesLand(t)) return t;
-    if (t >= maxDist) return Infinity;
-  }
-}
+// The boom's constants and cell rule are three-free (@ac/world-geom cameraBoom.ts, shared with the acgl2 renderer); everything
+// imports them from here. CAMERA_MIN_BOOM: the shortest boom a collision clip leaves (retail has no minimum).
+export { CAMERA_MIN_BOOM, viewerBeginsIndoors, viewerLandFrom } from '@ac/world-geom/cameraBoom.js';
 
 // ── CORE.18.b.a.a — stiffness lag, the zoom step, slope alignment ─────────
 
