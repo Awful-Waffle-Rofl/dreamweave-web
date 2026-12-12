@@ -11,3 +11,5 @@ export * from './surfaceState.js';
 export * from './degrade.js';
 export * from './lightingMath.js';
 export * from './acFrame.js';
+export * from './TextureDecoder.js';
+export * from './terrainLayers.js';
