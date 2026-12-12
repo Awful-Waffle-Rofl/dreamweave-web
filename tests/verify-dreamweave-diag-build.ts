@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { agentHtml } from '../tools/lib/agent-build.ts';
 import { diagBuild, diagBuildConfig, diagHtml, STRIPPED_CONSOLE_CALLS } from '../tools/lib/diag-build.ts';
 import { DW_DIAG_BUILD } from '../packages/renderer/src/dreamweave/diagBuild.js';
 import { debugGlobalsEnabled, exposeDebugGlobal, setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
@@ -94,7 +95,7 @@ describe('the acjs-diag stamp and the release refusal', () => {
         const dist = join(tmp, `dist-${tag}`);
         mkdirSync(join(dist, 'assets'), { recursive: true });
         writeFileSync(join(dist, 'assets', 'a.js'), '//');
-        writeFileSync(join(dist, 'index.html'), diag === null ? page : diagHtml(page, 'dreamweave', diag));
+        writeFileSync(join(dist, 'index.html'), agentHtml(diag === null ? page : diagHtml(page, 'dreamweave', diag), 'dreamweave', false));
         const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--site', resolve(ROOT, 'deploy/web/site-dreamweave'),
           '--out', join(tmp, `out-${tag}`), '--build', `b-${tag}`, '--env', resolve(ROOT, 'deploy/web/env/dreamweave.json')],
           { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });

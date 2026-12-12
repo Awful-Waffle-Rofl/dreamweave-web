@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
 import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
+import { agentBuild, agentBuildConfig, agentHtml } from './tools/lib/agent-build';
 import { threeCountersPlugin } from './tools/lib/three-counters';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { applyEdition } from './tools/lib/edition-html.mjs';
@@ -58,11 +59,15 @@ export default defineConfig(({ command }) => {
   // DreamWeave fork: whether this bundle keeps its debug and diagnostics code (tools/lib/diag-build.ts).
   const keepDiag = diagBuild(command, edition);
   const diag = diagBuildConfig(keepDiag);
+  // DreamWeave fork: whether this bundle may expose the page agent API (tools/lib/agent-build.ts): only an upstream build, or a DreamWeave
+  // test build made with ACJS_AGENT_TEST_BUILD=1 (never deployed).
+  const agent = agentBuild(command, edition, keepDiag);
   return {
   define: {
     'import.meta.env.VITE_ACJS_BUILD_ID': JSON.stringify(buildId),
     ...(edition ? { 'import.meta.env.VITE_ACJS_EDITION': JSON.stringify(edition) } : {}),
     ...diag.define,
+    ...agentBuildConfig(agent).define,
   },
   ...(diag.esbuild ? { esbuild: diag.esbuild } : {}),
   // headFromStatPlugin: a dev HEAD for a DAT answers from stat instead of
@@ -72,7 +77,9 @@ export default defineConfig(({ command }) => {
   // threeCountersPlugin: null unless ACJS_THREE_COUNTERS=1 at build time (a measurement build, tools/lib/three-counters.ts; never shipped).
   plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null, threeCountersPlugin(),
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
-    { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin],
+    { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin,
+    // DreamWeave fork: index.html says whether this bundle may expose the agent API (tools/lib/agent-build.ts agentHtml), serve and build.
+    { name: 'acjs-agent-html', transformIndexHtml: (html: string) => agentHtml(html, edition, agent) } as Plugin],
   root: resolve(__dirname, 'packages/renderer'),
   // Dev serves the DATs (and the weenie side-files) straight out of dat/.
   // A production build must NOT copy them into the bundle (1.4 GB of DATs +

@@ -244,7 +244,7 @@ describe('6. the DreamWeave image ships no webAC site', () => {
         mkdirSync(join(dist, 'assets'), { recursive: true });
         writeFileSync(join(dist, 'assets', 'a.js'), '//');
         // A DreamWeave bundle is also stamped without diagnostics (acjs-diag off), as vite.config.ts stamps the real one.
-        writeFileSync(join(dist, 'index.html'), `<html><head>${stamp ? `<meta name="acjs-edition" content="${stamp}" />` : ''}${stamp === 'dreamweave' ? '<meta name="acjs-diag" content="off" />' : ''}</head></html>`);
+        writeFileSync(join(dist, 'index.html'), `<html><head>${stamp ? `<meta name="acjs-edition" content="${stamp}" />` : ''}${stamp === 'dreamweave' ? '<meta name="acjs-diag" content="off" /><meta name="acjs-agent" content="off" />' : ''}</head></html>`);
         const out = join(tmp, `out-${Math.random().toString(36).slice(2)}`);
         const r = spawnSync('node', [resolve(ROOT, 'tools/build-web-release.mjs'), '--dist', dist, '--site', resolve(ROOT, 'deploy/web/site-dreamweave'), '--out', out, '--build', 'x1', '--env', resolve(ROOT, envFile)],
           { env: { PATH: process.env.PATH ?? '', HOME: tmp }, encoding: 'utf8' });
@@ -270,7 +270,7 @@ describe('6b. the release builder defaults to DreamWeave\'s own site and cache',
     const dist = join(tmp, 'dist');
     mkdirSync(join(dist, 'assets'), { recursive: true });
     writeFileSync(join(dist, 'assets', 'dw.js'), '//');
-    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /><meta name="acjs-diag" content="off" /></head></html>');
+    writeFileSync(join(dist, 'index.html'), '<html><head><meta name="acjs-edition" content="dreamweave" /><meta name="acjs-diag" content="off" /><meta name="acjs-agent" content="off" /></head></html>');
     return dist;
   };
   const list = (d: string, base = d): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? list(join(d, e.name), base) : [join(d, e.name).slice(base.length + 1)]));

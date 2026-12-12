@@ -4,8 +4,10 @@
 // (DREAMWEAVE_WORKERS below) must have an emitted chunk `<stem>-<hash>.js`. Vite only bundles an asset
 // or worker referenced as new URL(<string or template literal>, import.meta.url); a variable
 // first argument works in dev and vitest but 404s in production.
-// Usage: node tools/check-built-assets.mjs [outDir] [--root <dir>]   (outDir default dist/web, reads <outDir>/assets; root default = this repo)
-import { existsSync, readdirSync, statSync } from 'node:fs';
+// A DreamWeave player bundle must also be free of the page agent API (findAgentSurface below; owner ruling 2026-12-11).
+// Usage: node tools/check-built-assets.mjs [outDir] [--root <dir>] [--expect-agent]   (outDir default dist/web, reads <outDir>/assets; root default = this repo;
+//   --expect-agent: the positive control, for an agent TEST build: the page must be stamped acjs-agent=on and the markers must be present)
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,8 +70,49 @@ export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS
   });
 }
 
+/** The literals only the page agent API's exposure branch carries (main.ts `if (DW_AGENT_BUILD && exposeApi)`): the window property and the dataset marker (a property name survives minification). */
+export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi'];
+
+/**
+ * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: only a page stamped
+ * `acjs-edition=dreamweave` is checked (upstream's bundle keeps the API). The agent stamp is `acjs-agent` (on|off; vite.config.ts,
+ * tools/lib/agent-build.ts). Scans assets/*.js only, never the .map files (a source map carries the source text, which names the markers).
+ * Returns { applies, stamp, hits: [{ file, marker }], problems: string[] }; a DreamWeave page with no acjs-agent stamp is a problem
+ * (fails closed). `expectAgent` inverts the check: the stamp must be `on` and every marker must be found (a positive control for the test build).
+ */
+export function findAgentSurface(outDir, { expectAgent = false } = {}) {
+  const result = { applies: false, stamp: null, hits: [], problems: [] };
+  const indexPath = join(outDir, 'index.html');
+  if (!existsSync(indexPath)) return result; // not a page we can identify (the image and release tooling fail a missing index.html themselves)
+  const html = readFileSync(indexPath, 'utf8');
+  const edition = /<meta name="acjs-edition" content="([a-z]+)"/.exec(html)?.[1] ?? null;
+  if (edition !== 'dreamweave') return result;
+  result.applies = true;
+  result.stamp = /<meta name="acjs-agent" content="([a-z]+)"/.exec(html)?.[1] ?? null;
+  const assets = join(outDir, 'assets');
+  const jsFiles = existsSync(assets) ? readdirSync(assets).filter((f) => f.endsWith('.js')).sort() : [];
+  if (jsFiles.length === 0) result.problems.push(`no assets/*.js in ${outDir}: nothing was scanned`);
+  const found = new Set();
+  for (const f of jsFiles) {
+    const text = readFileSync(join(assets, f), 'utf8');
+    for (const marker of AGENT_MARKERS) if (text.includes(marker)) { result.hits.push({ file: f, marker }); found.add(marker); }
+  }
+  if (result.stamp === null) result.problems.push('index.html has no acjs-agent stamp (a DreamWeave page must say on or off; built before the stamp existed?)');
+  if (expectAgent) {
+    if (result.stamp !== 'on') result.problems.push(`expected an agent test build stamped acjs-agent=on, got ${result.stamp ?? '(none)'}`);
+    for (const m of AGENT_MARKERS) if (!found.has(m)) result.problems.push(`expected marker ${m} in assets/*.js (the positive control), found none`);
+  } else {
+    if (result.stamp === 'on') result.problems.push('index.html is stamped acjs-agent=on: an agent TEST build is never a player bundle and must not deploy');
+    for (const m of AGENT_MARKERS) if (found.has(m)) result.problems.push(`the page agent API marker ${m} is in the bundle (${result.hits.filter((h) => h.marker === m).map((h) => h.file).join(', ')})`);
+  }
+  return result;
+}
+
 function main() {
   const args = process.argv.slice(2);
+  const ei = args.indexOf('--expect-agent');
+  const expectAgent = ei >= 0;
+  if (expectAgent) args.splice(ei, 1);
   const ri = args.indexOf('--root');
   let rootArg;
   if (ri >= 0) {
@@ -102,6 +145,13 @@ function main() {
     console.error("Start each worker with new Worker(new URL('<string literal>', import.meta.url), { type: 'module', name }); a variable URL is not bundled. A chunk over its ceiling means the worker's import graph grew.");
     process.exit(1);
   }
+  const agent = findAgentSurface(outDir, { expectAgent });
+  if (agent.problems.length > 0) {
+    console.error(`check-built-assets: the DreamWeave bundle in ${outDir} fails the page agent API check${expectAgent ? ' (--expect-agent)' : ''}:`);
+    for (const p of agent.problems) console.error(`  ${p}`);
+    process.exit(1);
+  }
+  if (agent.applies) console.log(`check-built-assets: agent API check OK (DreamWeave page, acjs-agent=${agent.stamp}${expectAgent ? ', markers present as expected' : ', no marker in assets/*.js'})`);
   console.log(`check-built-assets: OK, ${findSourceFonts(root).length} source font(s) and ${DREAMWEAVE_WORKERS.length} worker chunk(s) all emitted in ${assetsDir}`);
 }
 

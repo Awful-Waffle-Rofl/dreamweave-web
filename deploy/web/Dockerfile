@@ -26,6 +26,7 @@ COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
+COPY tools/lib/agent-build.ts ./tools/lib/agent-build.ts
 # DreamWeave fork: and the env-gated three.js counters transform (inert unless ACJS_THREE_COUNTERS=1) and its runtime.
 COPY tools/lib/three-counters.ts ./tools/lib/three-counters.ts
 COPY tools/lib/three-counters-runtime.js ./tools/lib/three-counters-runtime.js
@@ -45,6 +46,9 @@ ARG EDITION
 RUN ACJS_BUILD_ID="$ACJS_BUILD_ID" VITE_ACJS_EDITION="$EDITION" npx vite build
 # A font referenced with a non-literal new URL() works in dev but is not bundled: fail the image build (tools/check-built-assets.mjs).
 RUN node tools/check-built-assets.mjs dist/web
+# DreamWeave fork: and without the page agent API: check-built-assets.mjs (above) scans the built JS for its markers and refuses acjs-agent=on; this line refuses it again by stamp.
+RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-agent" content="off"' dist/web/index.html; then \
+      echo "dist/web/index.html is not stamped acjs-agent=off: the DreamWeave image must not ship an agent test build" >&2; exit 1; fi
 # DreamWeave fork: the DreamWeave bundle must be the one without diagnostics (vite.config.ts stamps acjs-diag; tools/lib/diag-build.ts).
 RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" content="off"' dist/web/index.html; then \
       echo "dist/web/index.html is not stamped acjs-diag=off: the DreamWeave image must not ship a diagnostics build" >&2; exit 1; fi
