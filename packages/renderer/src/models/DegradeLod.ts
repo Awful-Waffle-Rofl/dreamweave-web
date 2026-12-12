@@ -12,7 +12,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import {
   DegradeMode, INVALID_DID, LAND_CELL_SIZE, MAX_CELL_2D_DEGRADE_DISTANCE, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ,
   STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, landCellCenterInto, landCellViewerDistanceInto, selectDegradeLevel,
-  type DegradeLevelDerived, type DegradePrefs,
+  type DegradeChain as WorldGeomDegradeChain, type DegradeLevelDerived, type DegradePrefs,
 } from '@ac/world-geom/degrade.js';
 
 // The level selection, deg_mul derived values and cell-distance maths are three-free and live in @ac/world-geom
@@ -191,13 +191,8 @@ export class DegMulController {
   }
 }
 
-/** Per-GfxObj degrade chain: the DAT levels and their GfxObj IDs (0 = INVALID). */
-export interface DegradeChain {
-  /** The 0x11 file id (= the owning GfxObj's DIDDegrade). */
-  infoId: number;
-  degrades: GfxObjLOD[];
-  /** degrades[i].gfxObjId, INVALID_DID for "draw nothing". */
-  levelIds: number[];
+/** Per-GfxObj degrade chain (the three-free shape lives in @ac/world-geom degrade.ts), with `sortCenter` narrowed to a Vector3. */
+export interface DegradeChain extends WorldGeomDegradeChain {
   /** Level-0 GfxObj sort center in three.js part-local space (AC x,z,y → x,y,z). */
   sortCenter: THREE.Vector3;
 }
@@ -550,7 +545,7 @@ export class DegradeLod {
   }
 
   /** Select a level for one part at `distance` (already divided by scale z). */
-  levelFor(chain: DegradeChain, distance: number): number {
+  levelFor(chain: WorldGeomDegradeChain, distance: number): number {
     return selectDegradeLevel(chain.degrades, distance, this.effectiveDegradeDistance, this.bias, this.forceLevel, this.disabled);
   }
 

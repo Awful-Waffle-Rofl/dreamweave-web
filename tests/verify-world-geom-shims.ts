@@ -17,6 +17,8 @@ import * as geomMerge from '@ac/world-geom/TexMergeCodes.js';
 import * as shimMerge from '@ac/renderer/terrain/TexMergeCodes.js';
 import * as geomSetup from '@ac/world-geom/SetupModelGroup.js';
 import * as shimSetup from '@ac/renderer/models/SetupModelGroup.js';
+import * as geomGates from '@ac/world-geom/buildingGates.js';
+import * as shimGates from '@ac/renderer/world/buildingCells.js';
 
 const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
   ['LruMap', geomLru, shimLru],
@@ -26,6 +28,7 @@ const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> =
   ['farLod', geomFar, shimFar],
   ['TexMergeCodes', geomMerge, shimMerge],
   ['SetupModelGroup', geomSetup, shimSetup],
+  ['buildingGates (renderer world/buildingCells.ts)', geomGates, shimGates],
 ];
 
 describe('@ac/world-geom shims', () => {

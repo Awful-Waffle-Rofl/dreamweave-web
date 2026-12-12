@@ -16,3 +16,4 @@ export * from './terrainLayers.js';
 export * from './gatePortalPoly.js';
 export * from './portalFlood.js';
 export * from './doorwayFlood.js';
+export * from './buildingGates.js';

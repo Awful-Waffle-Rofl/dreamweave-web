@@ -4,12 +4,11 @@
  * re-exports it) so the portal flood in portalFlood.ts needs no renderer import.
  */
 
-/** Anything with x, y, z (a plain object or a three Vector3). */
-export interface Vec3Like {
-  x: number;
-  y: number;
-  z: number;
-}
+import type { Vec3Like } from './degrade.js';
+
+// The one Vec3Like (x, y, z) lives in degrade.ts; re-exported so importers of this file keep their name, and the index's two
+// `export *` lines then name the same declaration.
+export type { Vec3Like };
 
 /** Plane n*p + d, AC world coordinates (x east, y north, z up). */
 export interface GatePlane {

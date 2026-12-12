@@ -51,6 +51,20 @@ export function landCellViewerDistanceInto(pos: Vec3Like, viewer: Vec3Like, outC
   return Math.sqrt(dx * dx + dz * dz);
 }
 
+/**
+ * Per-GfxObj degrade chain, three-free: the DAT levels and their GfxObj IDs (0 = INVALID). The three.js renderer's
+ * `DegradeChain` (renderer models/DegradeLod.ts) narrows `sortCenter` to a Vector3.
+ */
+export interface DegradeChain {
+  /** The 0x11 file id (= the owning GfxObj's DIDDegrade). */
+  infoId: number;
+  degrades: GfxObjLOD[];
+  /** degrades[i].gfxObjId, INVALID_DID for "draw nothing". */
+  levelIds: number[];
+  /** Level-0 GfxObj sort center in part-local Y-up space (AC x,z,y -> x,y,z). */
+  sortCenter: Vec3Like;
+}
+
 /** GfxObjInfo.degrade_mode values consumed by CPhysicsPart::calc_draw_frame. */
 export enum DegradeMode {
   /** Draw the part in its own frame. */
