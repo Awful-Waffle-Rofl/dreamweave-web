@@ -207,6 +207,34 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   Known limit: a large compressed binary is scanned as text and can produce a stray email-shaped hit (about one
   per 15 MB of random bytes, none in this tree's real images and fonts); a waiver cannot live inside a binary, so
   the only exit is the one-off override.
+- **Credentials (Layer A, no personal file needed):** a credential written as a value is flagged on added lines AND
+  inside gzip files. Shapes: `name=value`, a colon or spaced equals between name and value, an `Authorization` header with a Bearer or Basic value, a
+  URL-encoded `name%3Dvalue`, `"name": "value"` in JSON (also JSON escaped inside a string, `\"name\":\"value\"`), with
+  quoted values holding any character, and values of one character. Names: `password`, `passwd`, `passphrase`, `pwd`,
+  `secret`, `token`, `auth`, `authorization`, `authentication`, `auth_cookie|token|key|secret|header|code`, and `api|access|secret|private|signing|master|encryption`
+  `key`, with any prefix (`DB_PASSWORD`, `access_token`, `client_secret`) and a `_hash`/`_value` suffix. Both lists are
+  exported (`CRED_NAMES`, `CRED_KEY_KINDS`) and pinned against trace-redact's `SECRET_NAMES` in both directions by a
+  test; the scanner is `.mjs` and cannot import the `.ts`. A bare `key` and a bare `pass` are out on purpose (`cacheKey`,
+  `PASS=FAIL`); identity names (`account`, `user`, `login`) are not credentials on their own. Passes: an empty value,
+  `REDACTED`, `<...>`, `***`, `xxx`, `${VAR}`/`$VAR`, `…`, type words (`string`, `number`), client string-table ids
+  (upper-case `ID_...`), Chrome `SyncToken`/`sync_token` fields (word or camel boundary only), a `? 'password' : 'x'`
+  ternary, and, in CODE files only, a bare value after a SPACED separator that has no digit or symbol in it
+  (a type annotation, a call or a member access). In data files (`.md .json .jsonc .yml .yaml .env .ini .toml .txt .conf .cfg`,
+  `.env*`, `Config.js`/`settings*.js`) a bare word is a value: a letters-only password after a colon is a hit. Also names `auth_cookie`,
+  `authentication`. A hit prints the name, plus 3 characters
+  of a value of 8 or more; a shorter value is never echoed. Fix: write `REDACTED`, move the secret to local config or
+  an environment variable, or (a fixture that needs a fake one) build it from pieces or put
+  `privacy-scan: allow <name>=<value>` on the line (works for every shape; the quoted JSON spelling is accepted too; not
+  inside a gzip file). A lab game account's password is a real credential. `--history` runs this rule too, without the
+  waiver.
+- **Gzip files:** every file the range adds or modifies that ends in `.gz`, or that git calls binary and starts with
+  the gzip bytes `1f 8b` (so a renamed one is still caught), is unpacked (64 MB cap, `DREAMWEAVE_PRIVACY_GZ_MAX_BYTES`
+  overrides it for tests; a gzip inside a gzip is unpacked again, three levels at most) and its text goes through
+  Layer A, Layer B and the credential rule, per commit and on the net diff, reported as `<path> (gzip):<line>`. A file
+  that is over the cap, nested deeper, or not valid gzip (an LFS pointer, say) is a finding (`[gzip]`), never a silent
+  pass: regenerate it with the secrets redacted BEFORE compressing (`tools/slice-trace.ts` does). A waiver cannot live
+  inside a gzip file. Other archives (`.zip`, `.tgz`) are not unpacked. `--history` also unpacks them.
+  The diff scan alone cannot see inside compressed content, which is how a trace fixture once carried a lab password.
 - **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
   JavaScript syntax with `[[:digit:]]`-style classes and `\<` `\>` word edges translated; `(?i)` is not supported),
   read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default `~/.config/dreamweave/private-patterns.txt` (keep it mode 600).
@@ -346,6 +374,15 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   and a run that is still not in the state exits 8 without measuring. `--require god` deliberately LEAVES the character
   in god mode and owes no `@ungod` (it writes no god-owed marker; owner ruling 2026-12-09). Other tools' god / ungod
   behaviour is not ours to block.
+- A live tool that does not enter the world through `enterWorld` (`tools/lib/game-session.ts`) owes its two side jobs
+  itself: launch the browser through `openSession` so the persistent profile and its lock apply, and call
+  `importDreamWeaveFilesIfRequested` after the first page load. Without the import a fresh profile sits on the
+  first-run screen until the tool times out [rec dreamweave-web #424 review, finding F1].
+- The sim manager's page (`AC_BASE` under a grant) is a PLAYER build. A tool that needs the agent test build
+  (`ACJS_AGENT_TEST_BUILD=1`, see `docs/agent-play.md`) is submitted with `--no-page` and serves its own page; with the
+  manager's page it sees `acjs-agent=off` [rec 2026-12-12 sim dry run of tools/playtest/phase0-gate.ts, exit 3].
+  Sim stacks have no game server of their own: they all talk to the owner's local ACE, so a run that needs new server
+  code waits for the owner's server to be rebuilt.
 
 ## Shell
 

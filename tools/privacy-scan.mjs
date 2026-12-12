@@ -8,7 +8,8 @@
  *   --layer-a-only   skip Layer B without a notice (CI: the personal file cannot exist there)
  *   --repo <dir>     repository to scan (default: the current directory)
  *
- * What is scanned: the added lines (binary files included, as text), the message of every new commit, and the
+ * What is scanned: the added lines (binary files included, as text), the text inside every .gz file added or
+ * modified (unpacked up to 64 MB; an unreadable or larger one is a finding), a credential written as a value, the message of every new commit, and the
  * path of every file added or renamed to. --pre-push also scans the author and committer identity of every new
  * commit, annotated tag messages and the pushed ref names; a PR run does not (an outside contributor's own
  * address is theirs to publish).
@@ -25,11 +26,14 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { loadLayerB, patternsPath, scanDiffStream, scanLayerA, scanLayerB } from './privacy-scan-lib.mjs';
+import { gunzipSync } from 'node:zlib';
+import { loadLayerB, patternsPath, scanCredentials, scanDiffStream, scanLayerA, scanLayerB } from './privacy-scan-lib.mjs';
 
 const ZERO = '0'.repeat(40);
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_PRINTED = 60;
+/** A gzip file is unpacked up to this many bytes (DREAMWEAVE_PRIVACY_GZ_MAX_BYTES overrides it, for tests); more is a finding. */
+const GZ_MAX_BYTES = () => Number(process.env.DREAMWEAVE_PRIVACY_GZ_MAX_BYTES) || 64 * 1024 * 1024;
 const NO_FETCH = () => process.env.DREAMWEAVE_PRIVACY_NO_FETCH === '1';
 
 function git(repo, args) {
@@ -169,6 +173,52 @@ function scanRefMetadata(repo, ref, sha, collect) {
   }
 }
 
+const GZ_MAX_DEPTH = 3;
+const isGzip = (buf) => buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+
+/**
+ * Scan every gzip file the range adds or modifies, as the text it holds. git's diff shows a .gz as binary noise,
+ * so the line scan cannot see inside one. A file is gzip when its name ends in .gz OR its first two bytes are 1f 8b
+ * (a renamed file is still unpacked); a gzip inside a gzip is unpacked again, up to GZ_MAX_DEPTH levels. Unreadable,
+ * over-cap and too-deeply-nested files are findings, never a silent pass. `rev` is where to read the blob from.
+ */
+function scanGzips(repo, rev, paths, collect, finding) {
+  const cap = GZ_MAX_BYTES();
+  for (const path of paths) {
+    const label = `${path} (gzip)`;
+    const r = spawnSync('git', ['-C', repo, 'show', `${rev}:${path}`], { maxBuffer: 1024 * 1024 * 1024 });
+    if (r.status !== 0) throw new Error(`git show ${rev.slice(0, 10)}:${path} failed: ${String(r.stderr || '').trim()}`);
+    let buf = r.stdout;
+    if (!/\.gz$/i.test(path) && !isGzip(buf)) continue;
+    let depth = 0;
+    let failed = false;
+    while (true) {
+      try {
+        buf = gunzipSync(buf, { maxOutputLength: cap });
+      } catch (e) {
+        const tooBig = /** @type {NodeJS.ErrnoException} */ (e).code === 'ERR_BUFFER_TOO_LARGE';
+        finding(label, tooBig ? `gzip file unpacks past the ${cap}-byte cap, so it cannot be scanned` : `not a readable gzip file (${e.code || e.message}; an LFS pointer, a truncated or renamed file?), so it cannot be scanned`);
+        failed = true;
+        break;
+      }
+      if (!isGzip(buf)) break;
+      if (++depth >= GZ_MAX_DEPTH) { finding(label, `gzip nested more than ${GZ_MAX_DEPTH} levels deep, so it cannot be scanned`); failed = true; break; }
+    }
+    if (failed) continue;
+    buf.toString('utf8').split('\n').forEach((l, i) => collect(label, i + 1, l, null, false));
+  }
+}
+
+/** Paths the range adds or modifies that git calls binary (numstat prints `-` for them) or that end in .gz. */
+function gzCandidates(numstat) {
+  const out = new Set();
+  for (const l of numstat.split('\n')) {
+    const m = /^(-|\d+)\t(-|\d+)\t(.+)$/.exec(l);
+    if (m && (m[1] === '-' || /\.gz$/i.test(m[3]))) out.add(m[3]);
+  }
+  return [...out];
+}
+
 async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) {
   const hits = [];
   const collect = (file, line, text, commit, waiver = true) => {
@@ -176,6 +226,7 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
     for (const t of text.includes('\0') ? [text, text.replace(/\0/g, '')] : [text]) {
       const have = (layer, h) => hits.some((x) => x.file === file && x.line === line && x.layer === layer && x.text === h.text);
       for (const h of scanLayerA(t, { waiver })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
+      if (!String(file).endsWith('(file name)')) for (const h of scanCredentials(t, { waiver, file })) if (!have('A', h)) hits.push({ file, line, layer: 'A', commit, ...h });
       if (layerB.regexes.length) for (const h of scanLayerB(t, layerB.regexes, layerB.lines)) if (!have('B', h)) hits.push({ file, line, layer: 'B', commit, ...h });
     }
   };
@@ -196,6 +247,19 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
   const g = gitLines(repo, ['diff', ...common, '--ignore-submodules', diffBase, head]);
   await scanDiffStream(g.lines, (file, line, text) => collect(file, line, text, null));
   await g.done;
+  // Gzip content: each commit's own copy (a value added in one commit and removed in the next), then the net result.
+  {
+    const per = gitOut(repo, ['log', '--no-merges', '--no-renames', '--numstat', '--diff-filter=AM', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream)]);
+    let sha = null;
+    const chunks = new Map();
+    for (const l of per.split('\n')) {
+      if (l.startsWith('COMMIT:')) { sha = l.slice(7); continue; }
+      if (sha && l) chunks.set(sha, `${chunks.get(sha) || ''}${l}\n`);
+    }
+    for (const [c, ns] of chunks) scanGzips(repo, c, gzCandidates(ns), (f, ln, t, _c, w) => collect(f, ln, t, c, w), (f, t) => hits.push({ file: f, line: null, layer: 'A', commit: c, kind: 'gzip', text: t }));
+    const net = base === EMPTY_TREE ? [] : gzCandidates(gitOut(repo, ['diff', '--numstat', '--no-renames', '--diff-filter=AM', '--ignore-submodules', diffBase, head]));
+    scanGzips(repo, head, net, collect, (f, t) => hits.push({ file: f, line: null, layer: 'A', commit: null, kind: 'gzip', text: t }));
+  }
   scanMetadata(repo, base, diffBase, head, upstream, identity, collect);
   if (ref) scanRefMetadata(repo, ref, head, collect);
   // The net diff repeats most of what the per-commit pass found: keep one report per file and text.
@@ -246,11 +310,27 @@ async function history(o, layerB) {
   const hits = [];
   const commits = new Set();
   await scanDiffStream(g.lines, (file, line, text, commit) => {
-    const all = scanLayerA(text).map((h) => ({ file, line, layer: 'A', commit, ...h }));
+    const all = [...scanLayerA(text), ...scanCredentials(text, { file })].map((h) => ({ file, line, layer: 'A', commit, ...h }));
     if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes, layerB.lines).map((h) => ({ file, line, layer: 'B', commit, ...h })));
     for (const h of all) { hits.push(h); commits.add(commit); }
   });
   await g.done;
+  // Gzip contents of the same commits (a diff shows a .gz as noise).
+  const add = (commit) => (file, line, text) => {
+    const all = [...scanLayerA(text), ...scanCredentials(text, { waiver: false, file })].map((h) => ({ file, line, layer: 'A', commit, ...h }));
+    if (layerB.regexes.length) all.push(...scanLayerB(text, layerB.regexes, layerB.lines).map((h) => ({ file, line, layer: 'B', commit, ...h })));
+    for (const h of all) { hits.push(h); commits.add(commit); }
+  };
+  let sha = null;
+  const chunks = new Map();
+  for (const l of gitOut(o.repo, ['log', '--first-parent', '--no-renames', '--numstat', '--diff-filter=AM', '-n', String(n), '--format=COMMIT:%H', o.rev]).split('\n')) {
+    if (l.startsWith('COMMIT:')) { sha = l.slice(7); continue; }
+    if (sha && l) chunks.set(sha, `${chunks.get(sha) || ''}${l}\n`);
+  }
+  for (const [c, ns] of chunks) {
+    const a = add(c);
+    scanGzips(o.repo, c, gzCandidates(ns), (f, ln, t) => a(f, ln, t), (f, t) => { hits.push({ file: f, line: null, layer: 'A', commit: c, kind: 'gzip', text: t }); commits.add(c); });
+  }
   const byKind = {};
   for (const h of hits) byKind[`${h.layer}:${h.kind}`] = (byKind[`${h.layer}:${h.kind}`] || 0) + 1;
   console.log(JSON.stringify({ commitsScanned: n, commitsWithHits: commits.size, hitLines: hits.length, byKind }, null, 2));
@@ -308,8 +388,19 @@ async function main() {
   }
   console.error(`BLOCKED: ${hits.length} private-looking value(s) in what this push adds (the repository is PUBLIC):`);
   report(hits);
-  console.error('Remove or replace them (jdoe, /home/jdoe and 192.168.1.50 are the usual placeholders), then push again.');
-  console.error('A documented example in file content that must look real: add "privacy-scan: allow <the exact value>" on the same line (Layer A only).');
+  const kinds = new Set(hits.map((h) => h.kind));
+  const other = [...kinds].some((k) => k !== 'credential' && k !== 'gzip');
+  if (other) {
+    console.error('Remove or replace them (jdoe, /home/jdoe and 192.168.1.50 are the usual placeholders), then push again.');
+    console.error('A documented example in file content that must look real: add "privacy-scan: allow <the exact value>" on the same line (Layer A only).');
+  }
+  if (kinds.has('credential')) {
+    console.error('A credential: write REDACTED instead of the value, or move the secret to local config or an environment variable (a lab account password is a credential too).');
+    console.error('A fixture that needs a fake one: build the string from pieces, or add "privacy-scan: allow <name>=<value>" on the same line (not inside a gzip file).');
+  }
+  if (kinds.has('gzip')) {
+    console.error('A [gzip] finding: regenerate the file as a plain gzip under the cap with the secrets redacted BEFORE compressing (tools/slice-trace.ts redacts), or store it uncompressed. An allow marker cannot live inside a gzip file.');
+  }
   console.error('Override, loudly: DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 git push ...');
   return 1;
 }
