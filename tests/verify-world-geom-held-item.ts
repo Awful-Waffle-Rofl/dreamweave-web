@@ -19,7 +19,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
 import * as THREE from 'three';
 import { acFrameMatrix, mul4Into, type AcFrameVec3 } from '@ac/world-geom/acFrame.js';
-import { heldItemMatrix, heldItemMatrixInto, heldItemPartMatrixInto, type HeldHoldFrame } from '@ac/world-geom/heldItem.js';
+import { heldItemMatrix, heldItemMatrixInto, heldItemPartMatrixInto, type HeldHoldFrame, type HeldPartFrame } from '@ac/world-geom/heldItem.js';
 import { getPartPlacements, PLACEMENT_RESTING } from '@ac/world-geom/SetupModelGroup.js';
 import { SetupModelRenderer } from '../packages/renderer/src/models/SetupModelRenderer.js';
 import type { ModelRenderer } from '../packages/renderer/src/models/ModelRenderer.js';
@@ -30,7 +30,7 @@ import { heapGrowthBytes, leastGrowth } from './_harness/heapGrowth.js';
 const EPS = 1e-6;
 
 /** An AC frame (and optional part scale) as a world-geom matrix. */
-const frameMatrix = (f: HeldHoldFrame, scale?: AcFrameVec3 | null): Float64Array => acFrameMatrix(f.origin, f.orientation, scale);
+const frameMatrix = (f: HeldHoldFrame | HeldPartFrame, scale?: AcFrameVec3 | null): Float64Array => acFrameMatrix(f.origin, f.orientation, scale);
 
 const maxDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
   let m = 0;
@@ -71,14 +71,14 @@ const chainOf = (x: RootXform, partScale?: AcFrameVec3 | null): AcFrameVec3 => (
 });
 
 /** SetupModelRenderer's poseSetupPart and part scale swap (both private there), for hand-built nodes. */
-function poseNode(node: THREE.Object3D, frame: HeldHoldFrame, scale?: AcFrameVec3 | null): void {
+function poseNode(node: THREE.Object3D, frame: HeldPartFrame, scale?: AcFrameVec3 | null): void {
   const o = frame.origin, q = frame.orientation;
   node.position.set(o.x, o.z, o.y);
   node.quaternion.set(-q.x, -q.z, -q.y, q.w);
   if (scale) node.scale.set(scale.x, scale.z, scale.y);
 }
 
-interface PartSpec { frame: HeldHoldFrame; scale?: AcFrameVec3 | null }
+interface PartSpec { frame: HeldPartFrame; scale?: AcFrameVec3 | null }
 
 interface HeldRig {
   rx: RootXform;
@@ -251,9 +251,13 @@ describe('the Into forms allocate nothing per call', () => {
     const part = leastGrowth(() => { heldItemPartMatrixInto(out, partW, ITEM_PARTS[1].frame, ITEM_PARTS[1].scale); }, 200000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = heldItemMatrix(partW, hold, 1.3, chain); }, 200000);
     expect(control).toBeGreaterThan(1_000_000);
-    expect(withChain).toBeLessThan(131072);
-    expect(noChain).toBeLessThan(131072);
-    expect(part).toBeLessThan(131072);
+    // Idle readings (200000 calls, min of 3 runs, measured on sim): 22-60 KB, from the probe's own getHeapStatistics results
+    // and GC timing. A real per-call allocation reads 8 MB or more (an array literal 7.9 MB, a Float64Array(16) 35 MB; a boxed
+    // double per call alone is 1.6 MB), so 1 MB has ~17x headroom over idle and still catches all of them.
+    const LIMIT = 1_048_576;
+    expect(withChain).toBeLessThan(LIMIT);
+    expect(noChain).toBeLessThan(LIMIT);
+    expect(part).toBeLessThan(LIMIT);
   });
 });
 

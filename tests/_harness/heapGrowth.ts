@@ -3,6 +3,10 @@
  * @ac/world-geom). It reads V8's used heap, so it sees every allocation (arrays, objects, boxed floats), unlike
  * allocCounter.ts, which counts three.js math objects only. Pair a probe of the function under test with a positive
  * control that allocates one 16-element array per call: the control must read well above zero, or the probe is blind.
+ *
+ * Not yet shared with tests/verify-rend-per-frame-allocations.ts, which keeps its own private `heapGrowthBytes` (same window
+ * scheme, but no warm-up and no min-of-3, and its limits are calibrated to that: 8 B/frame over 40000 frames). Moving it here
+ * changes what its numbers mean, so it needs a re-measure; keep the two window schemes in step until then.
  */
 import * as v8 from 'node:v8';
 

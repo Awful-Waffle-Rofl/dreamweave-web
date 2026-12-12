@@ -24,6 +24,8 @@ import { acFrameMatrixInto, mul4Into, type AcFrameQuat, type AcFrameVec3 } from 
 
 /** A holding location's frame (SetupModel.holdingLocations[loc].frame): origin and orientation in AC axes. */
 export interface HeldHoldFrame { origin: AcFrameVec3; orientation: AcFrameQuat }
+/** A part's frame at a placement (getPartPlacements' `frame`): the same origin and orientation shape as a holding frame. */
+export type HeldPartFrame = HeldHoldFrame;
 
 /** Scratch for the divided hold frame: module-owned so the Into forms allocate nothing. */
 const scratchOrigin: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
@@ -84,7 +86,7 @@ export function heldItemMatrix(
 export function heldItemPartMatrixInto<T extends { [i: number]: number }>(
   out: T,
   heldRoot: ArrayLike<number>,
-  partFrame: HeldHoldFrame,
+  partFrame: HeldPartFrame,
   partScale?: AcFrameVec3 | null,
 ): T {
   acFrameMatrixInto(scratchLocal, partFrame.origin, partFrame.orientation, partScale);
