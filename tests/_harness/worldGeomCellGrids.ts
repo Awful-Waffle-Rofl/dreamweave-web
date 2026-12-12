@@ -243,6 +243,28 @@ export function syntheticCases(): CellCase[] {
     out.push({ name: 'synth-holes-all-portals', cellStruct, surfaces, portalPolygonIds: all });
   }
 
+  // 2b. Hole-box edge paths (addHoleBox): vertex ids above 0xFFFF (the `& 0xFFFF` mask), a polygon whose vertices are ALL missing (no box:
+  // the min > max guard), one missing vertex among present ones (skipped, the box spans the rest), a 2-vertex untextured polygon (dropped
+  // before addHoleBox: the `< 3` guard), and the same cell with one of them named a portal.
+  {
+    const vertices = new Map<number, Vtx>([
+      [0, vtx(0, 0, 0)], [1, vtx(1, 0, 0.5)], [2, vtx(1, 1, 2)], [3, vtx(0, 1.5, 2)],
+      [5, vtx(3, 3, 3)], [6, vtx(4, 3.5, 3.25)],
+    ]);
+    const polygons = new Map<number, ReturnType<typeof poly>>([
+      [1, poly([0, 1, 2, 3], 1)], // a textured wall, so the cell has a mesh
+      [10, poly([0x10000 | 0, 0x10000 | 1, 0x10000 | 2, 3], 0)],
+      [11, poly([90, 91, 92], 0)],
+      [12, poly([5, 6, 99], 0)],
+      [13, poly([5, 6], 0)],
+      [14, poly([0x20005, 0x30006, 0x40001], 0)],
+    ]);
+    const cellStruct = { vertexArray: { vertices }, polygons };
+    const surfaces = [0x08000010, 0x08000002];
+    out.push({ name: 'synth-holes-edge', cellStruct, surfaces, portalPolygonIds: new Set<number>() });
+    out.push({ name: 'synth-holes-edge-portal-10', cellStruct, surfaces, portalPolygonIds: new Set([10]) });
+  }
+
   // 3. Degenerate: nothing drawable (every polygon untextured or too short).
   {
     const vertices = new Map<number, Vtx>([[0, vtx(0, 0, 0)], [1, vtx(1, 0, 0)], [2, vtx(0, 1, 0)]]);

@@ -55,18 +55,18 @@ interface CellFurniture {
 
 const _viewerLocal = new THREE.Vector3();
 
-/**
- * EnvCellRenderer — converts EnvCell dungeon geometry into Three.js objects.
- * Loads the Environment's CellStruct, builds BufferGeometry from its vertices
- * and polygons, and positions the cell using its Frame data.
- * Also renders static objects (torches, furniture, etc.) inside each cell.
- */
 /** The backdrop clip's hole-box cap and merge now live in @ac/world-geom (cellGeometry); re-exported for the existing import sites. */
 export { HOLE_BOX_CAP, finishHoleBoxes };
 
 /** Calls of staticSpillCells a cell whose data was not loaded waits before it is computed again. */
 export const SPILL_RETRY_CALLS = 120;
 
+/**
+ * EnvCellRenderer — converts EnvCell dungeon geometry into Three.js objects.
+ * Loads the Environment's CellStruct, builds BufferGeometry from its vertices
+ * and polygons, and positions the cell using its Frame data.
+ * Also renders static objects (torches, furniture, etc.) inside each cell.
+ */
 export class EnvCellRenderer {
   private portalDb: DatDatabase;
   private cellDb: DatDatabase;
@@ -388,7 +388,6 @@ export class EnvCellRenderer {
     // and the duplicate vertex buffers. tools/probe-cell-merge-ab.ts: 0 px.
     const bands = new Map<number, { indices: number[]; groups: Array<{ start: number; count: number }>; materials: THREE.Material[] }>();
     for (const { surfaceId, clampUV, bothFaces, indices } of data.batches) {
-
       // CORE.17.e — Material.clone() drops onBeforeCompile, so re-apply the
       // retail shading patch to the per-cell copy. CORE.17.h.g.c.b — cell
       // structure geometry is what RenderDeviceD3D::DrawEnvCell @ 0059f170

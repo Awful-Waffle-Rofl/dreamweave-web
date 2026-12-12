@@ -24,6 +24,14 @@ export const SYNTH_GOLDEN: Record<string, CellDigest> = {
     "wrapper": "1cd4665aaa273882379043cdbf8c0bd6",
     "pure": "4e3c85ab588d7c408c16b438e180c90b"
   },
+  "synth-holes-edge": {
+    "wrapper": "acf2116514adbf5f62cb187c5080630b",
+    "pure": "76450da01af474c0a0a51305fd60d9a5"
+  },
+  "synth-holes-edge-portal-10": {
+    "wrapper": "4cc66bed81c0ab070e8816aa4f38f171",
+    "pure": "f8d755606a1204fb6cf6d5f3ad2855c4"
+  },
   "synth-nothing-drawable": {
     "wrapper": "93ee0df94746dc18667117a0663915ec",
     "pure": "415089949856d592889aed97e2b0f47c"

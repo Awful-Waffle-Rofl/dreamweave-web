@@ -66,6 +66,10 @@ describe('@ac/world-geom cellGeometry - synthetic cells vs the pre-extraction bu
     expect(holes('synth-holes-24-two-portals')).toHaveLength(6); // 22 boxes, past the cap: one union
     expect(holes('synth-holes-10')).toHaveLength(9 * 6); // 9 boxes, kept
     expect(holes('synth-holes-all-portals')).toBeUndefined();
+    // Edge paths of addHoleBox: boxes for polygons 10 (ids above 0xFFFF masked), 12 (one missing vertex) and 14 (masked ids); none for 11
+    // (every vertex missing), 13 (two vertices, below the 3-vertex minimum). Naming polygon 10 a portal leaves two.
+    expect(holes('synth-holes-edge')).toHaveLength(3 * 6);
+    expect(holes('synth-holes-edge-portal-10')).toHaveLength(2 * 6);
     expect(viaWrapper(byName.get('synth-nothing-drawable')!, source).group.children).toHaveLength(0);
     expect(viaWrapper(byName.get('synth-empty')!, source).group.children).toHaveLength(0);
   });
