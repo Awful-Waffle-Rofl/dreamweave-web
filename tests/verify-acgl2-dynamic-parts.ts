@@ -483,7 +483,10 @@ describe('dynamic parts: env cell filing', () => {
     expect(r.w.cellListParts(cellId(0, 0, 0x0102))).toEqual([]);
     r.w.dyn!.hideObject(h);
     expect(r.w.nodeCount).toBe(nodes0);
-    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]);
+    expect(r.w.dyn!.filedCells(0)).toEqual([]);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]); // the same cells as before the hide: it is filed again
+    expect(r.w.cellListParts(A)).toEqual([0]);
+    expect(r.w.nodeCount).toBe(nodes0 + 1);
     r.w.dyn!.removeObject(h);
     expect(r.w.nodeCount).toBe(nodes0);
     expect(r.w.cellListHead(A)).toBe(-1);
@@ -512,6 +515,27 @@ describe('dynamic parts: env cell filing', () => {
     expect(r.w.cellListParts(A)).toEqual([i]);
     r.w.cull(frame([3 * 192 + 6, 5, 3 * 192 - 30])); // the cell-only block went with the cell and came back: the row is bound to the new slot
     expect(r.w.blockOf[i]).toBe(r.w.slotOf(A));
+  });
+
+  it('closing the last cell of a terrain-less block frees the grid nodes a dynamic part had in it, and the part is bound again when the block returns', () => {
+    const r = rig();
+    const slot = r.w.ensureCellBlock(blockId(3, 3));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const A = cellId(3, 3, 0x0100);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const nodes0 = r.w.nodeCount;
+    const h = r.w.dyn!.addObject(makeRec(84, [c]));
+    r.w.dyn!.setObjectPose(h, matrix(3 * 192 + 6, 0, 3 * 192 + 6)); // outdoors by the host's say, over the cell-only block: filed in its grid lists
+    expect(actualLists(r, 0).length).toBeGreaterThan(0);
+    expect(r.w.nodeCount).toBeGreaterThan(nodes0);
+    expect(r.w.removeCell(A)).toBe(true); // the block was held only by this cell: the slot is freed with it
+    expect(r.w.slotOf(A)).toBe(-1);
+    expect(r.w.nodeCount).toBe(nodes0);
+    expect(r.w.dyn!.stats.filedNodes).toBe(0);
+    const back = r.w.addBlock(blockId(3, 3));
+    r.w.cull(frame([3 * 192 + 6, 5, 3 * 192 - 30]));
+    expect(r.w.blockOf[0]).toBe(back);
+    expect(actualLists(r, 0).length).toBeGreaterThan(0);
   });
 
   it('survives a block unload and reload with its cell filing untouched (the cell lists are not the grid)', () => {
@@ -625,7 +649,7 @@ describe('dynamic parts: no allocation per frame', () => {
       for (let i = 0; i < 6000; i++) once(); // JIT warm-up; node pool, lists and per-part records reach their working size
       expect(r.w.dyn!.stats.refiles).toBeGreaterThanOrEqual(0);
       const growth = r.w.growEvents;
-      const delta = youngGrowth(() => { for (let i = 0; i < 6000; i++) once(); });
+      const delta = youngGrowth(once, 6000);
       expect(delta).toBeGreaterThanOrEqual(0);
       expect(delta).toBeLessThan(100_000);
       expect(r.w.growEvents).toBe(growth);
@@ -633,8 +657,7 @@ describe('dynamic parts: no allocation per frame', () => {
       expect(controlGrowth()).toBeGreaterThan(250_000);
       // positive control 2: one 32-float scratch allocated per frame inside this very loop is visible
       let keep: Float64Array | null = null;
-      let control = -1;
-      for (let k = 0; k < 3; k++) control = Math.max(control, youngGrowth(() => { for (let i = 0; i < 6000; i++) { once(); keep = new Float64Array(32); } }));
+      const control = youngGrowth(() => { once(); keep = new Float64Array(32); }, 6000);
       void keep;
       expect(control).toBeGreaterThan(250_000);
       expect(r.w.dyn!.stats.posed).toBe(30 * 4); // every part really moved in that loop: the zero is not an idle loop's
