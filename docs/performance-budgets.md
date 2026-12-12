@@ -754,3 +754,25 @@ from the viewer distance (floored at 0) before the per-level range test, so the 
   new, and gate-on with the building shell on the old land-cell pick via `acDebug.setBuildingPartDistance(false)`, so the old and new exterior switch distances can be compared
   in one frame set). Both switches update in the frame loop, so the probe lets real frames run after each toggle before it reads the framebuffer.
 - Streamed DATs: a building whose lower-level GfxObj was not resident when its landblock built gets its record when the file lands (`onDatMissResolved`), not at the next load.
+
+## acgl2 measurement grid and verdict rule (M5 A5.0)
+
+acgl2 is judged against three.js on the same scene and preset, one commit and one machine, with the vsync-free A/B (`tools/acgl2-ab-uncapped.ts`, method in `tools/lib/acgl2-ab-lib.ts`). A cell is one scene on one graphics preset (`GfxPreset`: `classic`, `low`, `medium`, `high`; tier rows in `qualityTiers.ts` `TIER_ROWS`). Each cell is its own scenario file that differs from its High parent in `name`, `preset`, `tier` and `notes` only.
+
+| scene | classic | low | medium | high |
+|---|---|---|---|---|
+| Holtburg outdoor census (`a9b4-census`) | `a9b4-census-classic` | `a9b4-census-low` | `a9b4-census-medium` | `a9b4-census` |
+| Eastham square (`eastham-square`) | `eastham-square-classic` | `eastham-square-low` | `eastham-square-medium` | `eastham-square` |
+| Holtburg inn interior (`inn-a9b4`) | `inn-a9b4-classic` | `inn-a9b4-low` | `inn-a9b4-medium` | `inn-a9b4` |
+| Marae crowd, 40 Gigas, day (`crowd-ml-n40-day`) | `crowd-ml-n40-day-classic` | `crowd-ml-n40-day-low` | `crowd-ml-n40-day-medium` | `crowd-ml-n40-day` |
+
+The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. If the generator's n40-day scene changes, regenerate the three copies from it (name, preset, tier and notes are the only edits).
+
+Run one cell: `bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario <cell> --label <label> --verdict` (queue it as a sim job, see the tool's header). `--arms` must hold `three` and `acgl2`.
+
+**The verdict rule.** For each rep the tool takes the chunk mean of each arm and forms the paired delta `acgl2 - three`, for the CPU column (the loop returns) and the CPU+GPU-sync column (after a 1x1 `readPixels`). Over the n reps of a cell it reports the mean, the sample sd, the one-sided 95% upper bound `mean + t(0.95, n-1) * sd / sqrt(n)` (Student t) and "acgl2 faster in k of n".
+
+- CPU rule (the default, the only one that counts): the upper bound is below 0 AND k >= ceil(0.75 n). A candidate that wins on average but loses too many reps fails; one that wins most reps but is slower on average fails.
+- CPU+GPU-sync rule (counts only with `--verdict-gpu`): the upper bound is at most `--gpu-tolerance-ms` (default 0.2 ms). It has no k requirement.
+- Both columns are always computed and printed; `--verdict-gpu` only decides whether the second one can fail the cell. The owner has not yet decided whether GPU counts, so the default is CPU only.
+- Fewer than 2 paired reps never passes. Exit code 4 means the verdict failed (the run itself was fine); `verdictFor` in the lib is the same rule for tools that aggregate several `uncapped.json` files.

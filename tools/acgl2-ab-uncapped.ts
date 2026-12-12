@@ -11,6 +11,9 @@
  * between chunks (default reps x arms x 15 s); the run stops with exit 3 when it passes.
  *
  * As a sim job (give it --budget, the tool's own ceiling does not cover a hang inside one chunk): `sim submit --class batch --no-page --budget 40m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts ...`
+ * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
+ * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs both arms in `--arms`. By default only the CPU column decides;
+ * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails.
  * Output: <runs-dir>/<label>/uncapped.json (every chunk, frame by frame) and the markdown table on stdout.
  *
  * `--profile <arms>`: after the timing reps, a CDP CPU profile of `--profile-chunks` chunks (default 5) per named arm, written to
@@ -24,7 +27,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, mean, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, formatVerdictTable, mean, validateArms, verdictFor, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -45,6 +48,9 @@ async function main(): Promise<number> {
   const profileArms = arg('profile', '').split(',').filter(Boolean);
   const profileChunks = Number(arg('profile-chunks', '5'));
   validateArms(arms);
+  const verdictGpu = process.argv.includes('--verdict-gpu');
+  const verdict = verdictGpu || process.argv.includes('--verdict');
+  if (verdict && !(arms.includes('three') && arms.includes('acgl2'))) { console.error('[ab] --verdict needs the three and acgl2 arms in --arms'); return 2; }
   if (profileArms.length > 0) validateArms(profileArms);
   const reps = balancedReps(reps0, arms.length);
   const budgetMin = Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length))));
@@ -87,6 +93,12 @@ async function main(): Promise<number> {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'uncapped.json'), JSON.stringify({ scenario: scenarioName, chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records }) + '\n');
       console.log(`${scenarioName} (${label}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
+      let verdictFailed = false;
+      if (verdict) {
+        const v = verdictFor(records, 'three', 'acgl2', { rule: verdictGpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: Number(arg('gpu-tolerance-ms', '0.2')) });
+        console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset})`, verdict: v }])}`);
+        verdictFailed = !v.pass;
+      }
       for (const arm of profileArms) {
         const real = session.rawPage as Page;
         const cdp = await real.context().newCDPSession(real);
@@ -109,7 +121,7 @@ async function main(): Promise<number> {
           await cdp.detach().catch(() => undefined);
         }
       }
-      return 0;
+      return verdictFailed ? 4 : 0;
     } finally {
       try { if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
         try { await session?.close(); } finally { await deps.closeOwnPages(); }
