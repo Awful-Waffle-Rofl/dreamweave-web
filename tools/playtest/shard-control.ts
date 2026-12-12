@@ -16,6 +16,7 @@
  * Everything here is injectable (the sender, the chat source, the clock), so the parser and the waiting logic are tested with fakes
  * (tests/verify-playtest-shard-control.ts); only `acDebugSender`, `FileChatTail` and `PageConsoleChatSource` touch a real page or file.
  */
+import { randomBytes } from 'node:crypto';
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
 /** The reply prefix ACE stamps on every /test line (`AutoTestReply.Prefix`). */
@@ -73,18 +74,17 @@ export function percentEncode(s: string): string {
   return out;
 }
 
+/** The daemon's chat log writes `<iso time> <chat text>`; the text is what the game showed. */
+const LOG_TIME = /^\d{4}-\d\d-\d\dT[\d:.]+Z /;
+
 /**
- * Parse one chat line. The line may carry anything before the prefix (the daemon's chat log puts a timestamp there, the game may put a channel
- * tag); the prefix must start the line or follow a space. Null for a line that is not a /test reply (other chat, a half line, an unknown status).
+ * Parse one chat line. The prefix must START the chat text (after the daemon log's timestamp, which is stripped): a line another player
+ * typed arrives as `Bob says, "..."` or `You say, "..."`, so a prefix inside speech is never a reply. Null for a line that is not a
+ * /test reply (other chat, a half line, an unknown status).
  */
-export function parseReplyLine(text: string, prefix: string = REPLY_PREFIX): ReplyLine | null {
-  let at = -1;
-  for (let from = 0; ;) {
-    const i = text.indexOf(prefix, from);
-    if (i < 0) break;
-    if ((i === 0 || text[i - 1] === ' ') && (text.length === i + prefix.length || text[i + prefix.length] === ' ')) { at = i; break; }
-    from = i + 1;
-  }
+export function parseReplyLine(line: string, prefix: string = REPLY_PREFIX): ReplyLine | null {
+  const text = line.replace(LOG_TIME, '');
+  const at = text.startsWith(prefix) && (text.length === prefix.length || text[prefix.length] === ' ') ? 0 : -1;
   if (at < 0) return null;
   const raw = text.slice(at).replace(/\s+$/, '');
   const toks = raw.split(' ').filter((t) => t.length > 0);
@@ -204,8 +204,13 @@ export function acDebugSender(page: Pick<EvalPage, 'evaluate'>): ChatSender {
       d.sendChat(t);
       return true;
     }, text);
-    if (!ok) throw new Error('window.acDebug.sendChat is not on this page: open it with ?debug on a VITE_ACJS_URL_OVERRIDES=1 build, or on the Vite dev server');
+    if (!ok) throw new SenderUnavailable('window.acDebug.sendChat is not on this page: open it with ?debug on a VITE_ACJS_URL_OVERRIDES=1 build, or on the Vite dev server');
   };
+}
+
+/** The chat line cannot be sent from this page (no `window.acDebug.sendChat`): a setup problem, not a quest failure. */
+export class SenderUnavailable extends Error {
+  constructor(message: string) { super(message); this.name = 'SenderUnavailable'; }
 }
 
 export class ShardTimeout extends Error {
@@ -224,7 +229,7 @@ export interface ShardControlOptions {
   /** Per call, ms (default 8000). */
   timeoutMs?: number;
   pollMs?: number;
-  /** Prefix of the generated seq tokens (letters, digits, `_`, `-`; the whole token is at most 16 characters). */
+  /** Prefix of the generated seq tokens (at most 8 of letters, digits, `_`, `-`). Default `g` + 4 random base36 characters per instance, so a seq cannot be guessed. */
   seqPrefix?: string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -235,6 +240,15 @@ export interface CallOptions {
   /** A PEND reply (placements still loading) is retried this many times, `pendDelayMs` apart. Default 0. */
   pendRetries?: number;
   pendDelayMs?: number;
+  /** Checked before each send and each retry; true throws, so a timed-out step stops talking to the server. */
+  cancelled?: () => boolean;
+}
+
+/** `g` + 4 random base36 characters (crypto), fresh per ShardControl. */
+export function randomSeqPrefix(bytes: (n: number) => Buffer = randomBytes): string {
+  let out = 'g';
+  for (const b of bytes(4)) out += (b % 36).toString(36);
+  return out;
 }
 
 export class ShardControl {
@@ -246,15 +260,13 @@ export class ShardControl {
   private readonly seqPrefix: string;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
-  /** Parsed reply lines whose seq has not been claimed yet, by seq (a reply can be read before its caller starts waiting). */
-  private pending = new Map<string, ReplyLine[]>();
 
   constructor(private readonly opts: ShardControlOptions) {
     this.command = opts.command ?? DEFAULT_COMMAND;
     this.prefix = opts.replyPrefix ?? REPLY_PREFIX;
     this.timeoutMs = opts.timeoutMs ?? 8000;
     this.pollMs = opts.pollMs ?? 100;
-    this.seqPrefix = opts.seqPrefix ?? 'g';
+    this.seqPrefix = opts.seqPrefix ?? randomSeqPrefix();
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     if (!/^[A-Za-z0-9_-]{0,8}$/.test(this.seqPrefix)) throw new Error('seqPrefix must be at most 8 of letters, digits, _ and -');
@@ -267,6 +279,7 @@ export class ShardControl {
   async call(verb: string, args: readonly (string | number)[] = [], o: CallOptions = {}): Promise<ShardResult> {
     const retries = o.pendRetries ?? 0;
     for (let attempt = 0; ; attempt++) {
+      if (o.cancelled?.()) throw new Error('cancelled');
       const res = await this.callOnce(verb, args, o.timeoutMs ?? this.timeoutMs);
       if (res.status !== 'PEND' || attempt >= retries) return res;
       await this.sleep(o.pendDelayMs ?? 1500);
@@ -277,23 +290,21 @@ export class ShardControl {
     for (const a of [verb, ...args]) if (!/^[\x21-\x7e]+$/.test(String(a))) throw new Error(`argument "${a}" must be printable ASCII with no spaces`);
     const seq = this.nextSeq();
     const line = `${this.command} #${seq} ${[verb, ...args].join(' ')}`;
+    const seen: string[] = [];
+    // Whatever is already in the chat was said before this command existed: it can never be its reply.
+    for (const old of await this.opts.chat.poll()) seen.push(old);
     await this.opts.send(line);
     const start = this.now();
-    const mine: ReplyLine[] = this.pending.get(seq) ?? [];
-    this.pending.delete(seq);
-    const seen: string[] = [];
+    const mine: ReplyLine[] = [];
     for (;;) {
-      const done = assemblePages(mine);
-      if (done) return done;
       for (const text of await this.opts.chat.poll()) {
         const r = parseReplyLine(text, this.prefix);
-        if (!r) { seen.push(text); continue; }
-        if (r.seq === seq) mine.push(r);
-        else if (r.seq !== null) { const list = this.pending.get(r.seq) ?? []; list.push(r); this.pending.set(r.seq, list); }
-        else seen.push(text); // a reply with no seq (`-`): ours would have echoed ours, so it belongs to someone else
+        // Only a reply to THIS command: its seq, and its verb (ACE answers `assert step` with `assert-step`; a closed gate or a parse error says `gate` / `-`).
+        if (r && r.seq === seq && replyVerbMatches(verb, r)) mine.push(r);
+        else seen.push(text);
       }
-      const again = assemblePages(mine);
-      if (again) return again;
+      const done = assemblePages(mine);
+      if (done) return done;
       if (this.now() - start >= timeoutMs) throw new ShardTimeout(line, this.now() - start, seen.slice(-10));
       await this.sleep(this.pollMs);
     }
@@ -303,11 +314,11 @@ export class ShardControl {
    * Repeat `call` until its status is `want` (default PASS) or `timeoutMs` passes (an assert that is still FAIL while the server finishes an
    * emote). Returns the last reply; the caller decides what a non-`want` last reply means.
    */
-  async until(verb: string, args: readonly (string | number)[], o: { want?: ReplyStatus; timeoutMs?: number; everyMs?: number } = {}): Promise<ShardResult> {
+  async until(verb: string, args: readonly (string | number)[], o: { want?: ReplyStatus; timeoutMs?: number; everyMs?: number; cancelled?: () => boolean } = {}): Promise<ShardResult> {
     const want = o.want ?? 'PASS';
     const start = this.now();
     for (;;) {
-      const res = await this.call(verb, args);
+      const res = await this.call(verb, args, { cancelled: o.cancelled });
       if (res.status === want || this.now() - start >= (o.timeoutMs ?? 20_000)) return res;
       await this.sleep(o.everyMs ?? 1500);
     }
@@ -315,6 +326,12 @@ export class ShardControl {
 
   /** The last chat lines the source saw, for a failure dump. */
   recentChat(count = 30): string[] { return this.opts.chat.recent(count); }
+}
+
+/** Whether a reply's verb answers the verb that was sent: the first word of ACE's `verb-subverb` equals it, or it is a gate / parse-error ERR. */
+export function replyVerbMatches(sent: string, r: Pick<ReplyLine, 'verb' | 'status'>): boolean {
+  if (r.verb.split('-')[0] === sent) return true;
+  return r.status === 'ERR' && (r.verb === 'gate' || r.verb === '-');
 }
 
 /** A one-line description of a reply, for logs and failure messages. */
