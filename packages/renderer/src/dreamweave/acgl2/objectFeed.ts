@@ -470,8 +470,10 @@ export class Acgl2ObjectFeed {
         const item = this.sources.objects().get(hr.guid as number);
         const eligible = this.heldEligible(item, node);
         if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
-        if (eligible && !hr.wasEligible && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
-        if (eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt))) this.attachCopy(t, rec, hr, node, item!);
+        // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
+        const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
+        if (due && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
+        if (due) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
         if (hr.ok && item) { const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); } }

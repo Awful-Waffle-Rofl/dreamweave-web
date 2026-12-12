@@ -391,7 +391,10 @@ export class TextureArrays {
         if (old) { gl.deleteTexture(old); this.cache.note(); }
       } else if (b.pending.length > 0) {
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
+        // bindTextureArray returns early when its shadow already holds the texture, WITHOUT making the unit active, and the uploads and
+        // texParameter calls act on the ACTIVE unit's texture: select the unit explicitly (as DataTextures.flush does).
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
+        this.cache.activeTexture(TEX_UNIT_ARRAY);
         for (const layer of b.pending) {
           const rec = b.live.get(layer);
           if (rec) this.uploadLayer(b, rec);
@@ -400,6 +403,7 @@ export class TextureArrays {
         this.applySampler(b);
       } else if (this.samplerDirty(b)) {
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
+        this.cache.activeTexture(TEX_UNIT_ARRAY); // as above: the bind may have been skipped
         this.applySampler(b);
       }
     }

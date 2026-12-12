@@ -15,9 +15,10 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  packVertexColor, type ExecOptions, type SurfaceRecord,
+  Acgl2, BatchTable, Particles, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
+import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
@@ -646,6 +647,143 @@ function main(): unknown {
     results.push({ name: 'growth: meshes drawn before the growth look the same after it', samples: [], ok: same });
     g.err('growth scenario');
     ga.dispose();
+  }
+
+
+  // ---- second viewport (A4.8): a lit triangle in a rect of the canvas, over a main frame the viewport must not touch outside its rect
+  {
+    const g = env(gl, errors, { dynamicParts: 64 });
+    const ga = g.a;
+    ga.finishPrograms();
+    g.err('viewport finishPrograms');
+    const img = ga.textures!.acquire('vp', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+    ga.surfaces!.set(0, { bucket: img.bucket, layer: img.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    // a triangle of 2 m in the XY plane of the part, its normal toward -Z (toward the camera, which looks along +Z)
+    const geo = { positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]), normals: new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [0] };
+    const b = ga.arena!.add(geo, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    const batches = new BatchTable();
+    batches.push(PIPE_MESH_OPAQUE, img.bucket, 0, b.firstIndex, b.count);
+    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+    const chains = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 1, dead: false }];
+    ga.world!.store = { batches, meshes, chains } as never;
+    const rec: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
+    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: () => rec, objectForParts: () => null } as unknown as ModelLib;
+    const host: ViewportHost = {
+      gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
+      arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
+      get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
+    };
+    const MAIN: number[] = [10, 20, 30];
+    const run = (scale: number, clearColor: [number, number, number, number] | null): Uint8Array => {
+      const vp = new Viewport(host, { rect: { x: 16, y: 16, width: 32, height: 32 }, cullNone: true, clearColor });
+      vp.setCamera([0, -3, 0], 0);
+      vp.setLight([0, 1, 0], 0.5); // travels along +y AC: lights the faces that face the camera
+      const h = vp.objects.create({ setupId: 0x01000001, objScale: scale });
+      vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.clearColor(MAIN[0] / 255, MAIN[1] / 255, MAIN[2] / 255, 1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      ga.invalidateGlState(); // the host's contract
+      ga.cache.resetFrame();
+      vp.render({ framebuffer: null }, 0);
+      g.err('viewport render');
+      const buf = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      vp.dispose();
+      return buf;
+    };
+    const sample = (name: string, buf: Uint8Array, x: number, y: number, want: number[]): Sample => ({ name, x, y, got: px(buf, x, y), want, ok: near(px(buf, x, y), want) });
+    // texel (200, 40, 40) x (ambient 0.3 + light 0.5 x dot(n, toLight) 1) = x 0.8
+    const LIT = [160, 32, 32];
+    // 1. an object far larger than the rect: the rect is filled with the lit texel, everything outside is the main frame's
+    const big = run(30, null);
+    const s1 = [sample('rect centre', big, 32, 32, LIT), sample('rect corner (inside)', big, 17, 17, LIT), sample('rect corner (inside)', big, 46, 46, LIT),
+      sample('left of the rect', big, 15, 32, MAIN), sample('below the rect', big, 32, 15, MAIN), sample('above the rect', big, 32, 48, MAIN), sample('far corner', big, 60, 60, MAIN)];
+    results.push({ name: 'viewport: a huge object fills its rect and nothing outside it (scissor and frustum agree)', samples: s1, ok: s1.every((s) => s.ok) });
+    // 2. a small object with no clear colour: the rect keeps what was there (retail draws over the UI), the object is lit
+    const small = run(0.3, null);
+    const s2 = [sample('object', small, 32, 32, LIT), sample('rect, off the object (kept)', small, 20, 32, MAIN), sample('outside the rect', small, 8, 32, MAIN)];
+    results.push({ name: 'viewport: a small object over a kept background (no colour clear)', samples: s2, ok: s2.every((s) => s.ok) });
+    // 3. with a clear colour the rect is cleared first
+    const cleared = run(0.3, [0, 0, 0, 1]);
+    const s3 = [sample('object', cleared, 32, 32, LIT), sample('rect, off the object (cleared)', cleared, 20, 32, [0, 0, 0]), sample('outside the rect', cleared, 8, 32, MAIN)];
+    results.push({ name: 'viewport: a clear colour clears the rect only', samples: s3, ok: s3.every((s) => s.ok) });
+    ga.dispose();
+  }
+
+  // ---- particles (A4.4): the real instanced draw on a real driver. One Still particle of a one-triangle mesh; the pixel proves the instance attributes (position,
+  //      scale, opacity) reach the vertex stage, the divisor-1 pointers read the right instance, and a fading particle goes through the blended pipeline.
+  const pctx = context();
+  if (!pctx) { results.push({ name: 'particles: third context', samples: [], ok: false, note: 'no WebGL2 context' }); }
+  else {
+    const pe = env(pctx, errors);
+    const pa = pe.a;
+    const pfail = pa.finishPrograms();
+    if (pfail) { out.linkFailure = pfail; return out; }
+    const red = pa.textures!.acquire('p-red', { width: 4, height: 4 }, solid(200, 40, 40, 255))!;
+    pa.surfaces!.set(0, { bucket: red.bucket, layer: red.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const pbatch = pa.arena!.add(tri(0.5), () => ({ slot: 0, list: 'opaque' })).batches[0];
+    const pBatches = new BatchTable();
+    pBatches.push(PIPE_MESH_OPAQUE, red.bucket, 0, pbatch.firstIndex, pbatch.count);
+    const HWID = 0x01000777;
+    const plib = {
+      batches: pBatches,
+      meshes: [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 1, triangles: 1 }],
+      chains: [{ gfxId: HWID, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+      objectFor: () => ({ objId: HWID, parts: [{ gfxId: HWID, chain: 0, local: new Float64Array(16), index: 0, scale: null }], key: 0, refs: 0 }),
+      retainObject() { /* none */ }, releaseObject() { /* none */ },
+    } as unknown as ModelLib;
+    const phost = particleHostOf(pa, plib);
+    const emitter = (over: Record<string, unknown>): ParticleEmitterInfo => ({
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: HWID, gfxObjId: 0, ...over,
+    }) as unknown as ParticleEmitterInfo;
+    const WORLD = 1000; // the particle's world position: far from the origin, so the camera-relative f64 subtraction is exercised (f32 spacing here is 6e-5)
+    let lastDraws = -1;
+    const pdraw = (parts: Particles, pass: 0 | 1): Uint8Array => {
+      pctx.bindFramebuffer(pctx.FRAMEBUFFER, null);
+      pctx.viewport(0, 0, W, H);
+      pctx.clearColor(0, 0, 0, 1); pctx.clearDepth(1); pctx.depthMask(true);
+      pctx.clear(pctx.COLOR_BUFFER_BIT | pctx.DEPTH_BUFFER_BIT | pctx.STENCIL_BUFFER_BIT);
+      pa.invalidateGlState();
+      pa.cache.resetFrame();
+      pe.frame({}, [0, 0, 0], [WORLD, 0, 0]);
+      parts.beginFrame({ cameraPos: [WORLD, 0, 0], degMul: 0 });
+      lastDraws = parts.draw(pass);
+      pe.err(`particles draw pass ${pass}`);
+      const buf = new Uint8Array(W * H * 4);
+      pctx.readPixels(0, 0, W, H, pctx.RGBA, pctx.UNSIGNED_BYTE, buf);
+      return buf;
+    };
+    const centreP = toPix(0, -0.1), farP = toPix(0.2, -0.28);
+    const r3 = colours[0][1].slice(0, 3);
+    const none = new Particles(phost, { getFileData: () => null });
+    checkAt('particles: control - no emitter draws nothing', pdraw(none, 0), centreP[0], centreP[1], [0, 0, 0]);
+    const one = new Particles(phost, { getFileData: () => null });
+    one.start(emitter({}), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const b1 = pdraw(one, 0);
+    checkAt('particles: an opaque particle of scale 1 draws the surface colour at its place', b1, centreP[0], centreP[1], r3, `draws ${lastDraws}, instances ${one.instanceCount}`);
+    checkAt('particles: ... and not outside its own triangle (scale 1 stops at y = -0.2)', b1, farP[0], farP[1], [0, 0, 0]);
+    const big = new Particles(phost, { getFileData: () => null });
+    big.start(emitter({ startScale: 1.6, finalScale: 1.6 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    checkAt('particles: the instance scale reaches the vertex stage (scale 1.6 covers the pixel scale 1 did not)', pdraw(big, 0), farP[0], farP[1], r3);
+    const moved = new Particles(phost, { getFileData: () => null });
+    moved.start(emitter({}), { matrix: translate(WORLD + 0.6, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const bm = pdraw(moved, 0);
+    const mp = toPix(0.6, -0.1);
+    checkAt('particles: a particle 0.6 m from the camera in x draws at x = 0.6 (camera-relative position, f64 difference)', bm, mp[0], mp[1], r3);
+    checkAt('particles: ... and leaves the centre empty', bm, centreP[0], centreP[1], [0, 0, 0]);
+    const fade = new Particles(phost, { getFileData: () => null });
+    fade.start(emitter({ startTrans: 0.5, finalTrans: 0.5 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    results.push({ name: 'particles: a fading emitter has no opaque-pass record (its batches go to the blended pipeline)', samples: [], ok: (() => { pdraw(fade, 0); return fade.recordCount(0) === 0 && fade.recordCount(1) === 1; })() });
+    checkAt('particles: a fading particle blends: opacity 0.5 over black is half the surface colour', pdraw(fade, 1), centreP[0], centreP[1], mul(r3, 0.5));
+    results.push({ name: 'particles: the second pass of a plain emitter draws nothing (its batches are opaque)', samples: [], ok: (() => { const q = pdraw(one, 1); const g = px(q, centreP[0], centreP[1]); return near(g, [0, 0, 0]); })() });
+    pe.err('particles scenario');
+    for (const q of [none, one, big, moved, fade]) q.dispose();
+    pa.dispose();
   }
 
   out.glError = errors.length;
