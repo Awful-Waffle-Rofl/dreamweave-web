@@ -9,8 +9,8 @@
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
-import { UBO_BINDING_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
-import { TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
+import { UBO_BINDING_FRAME } from './Units.js';
+import { TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
   name: string;
@@ -78,13 +78,12 @@ export class ProgramSet {
         if (i !== gl.INVALID_INDEX) gl.uniformBlockBinding(h, i, binding);
       };
       bind('Frame', UBO_BINDING_FRAME);
-      bind('Blocks', UBO_BINDING_BLOCKS);
       // Sampler uniforms are program state: set once now (the program must be current to set them).
       const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
       gl.useProgram(h);
       const setI = (name: string, v: number): void => { const l = gl.getUniformLocation(h, name); if (l) gl.uniform1i(l, v); };
       setI('u_parts', TEX_UNIT_PARTS); setI('u_surfaces', TEX_UNIT_SURFACES); setI('u_tex', TEX_UNIT_ARRAY);
-      setI('u_terr', TEX_UNIT_TERRAIN); setI('u_alpha', TEX_UNIT_ALPHA); setI('u_cells', TEX_UNIT_CELLS);
+      setI('u_terr', TEX_UNIT_TERRAIN); setI('u_alpha', TEX_UNIT_ALPHA); setI('u_cells', TEX_UNIT_CELLS); setI('u_blocks', TEX_UNIT_BLOCKS);
       gl.useProgram(prev);
       this.programs.set(p.src.name, {
         name: p.src.name, handle: h,

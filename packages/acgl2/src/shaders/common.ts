@@ -5,9 +5,9 @@
  * Retail's D3D9 fixed-function pipeline does everything in gamma space: textures are plain 8-bit (no sRGB decode on read, mips
  * averaged in gamma space), the vertex light is a gamma-space colour, the stage-0 modulate is `texel * light`, and the result
  * goes straight to the back buffer. So here: textures are RGBA8, `c = texel * clamp(light + emissive)`, fog is mixed in the same
- * space, and the result is written as-is when the target stores display-encoded values (Frame.fogParams.z = 1): the canvas, or the 8-bit
- * RGBA8 scene target, which holds display-encoded bytes (GfxPipeline.ts). Only a LINEAR HalfFloat HDR target takes the finished
- * colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
+ * space, and the result is written as-is when the target stores display-encoded values (Frame.fogParams.z = 1): the canvas, or any scene
+ * target three.js treats as sRGB whatever its storage format (GfxPipeline.ensureTargets tags the Enhanced scene target sRGB in both its 8-bit
+ * and HalfFloat forms). Only a target three.js treats as LINEAR takes the finished colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
  * in the Frame block are therefore retail's raw gamma-space values, not three's converted uniforms.
  *
  * What three.js does instead (kept for reference, NOT used): `tools/acgl2-capture-three-programs.ts` prints it. With sRGB output
@@ -22,7 +22,7 @@
  * `vec2(f * w, w)`: perspective-correct interpolation of both and a divide recovers the screen-space linear value exactly.
  */
 
-import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -32,7 +32,7 @@ precision highp sampler2D;
 precision highp sampler2DArray;
 `;
 
-/** Frame and Blocks uniform blocks; layouts documented in gl/Ubo.ts. */
+/** The Frame uniform block (layout documented in gl/Ubo.ts) and, in vertex shaders, `blockOffset(i)`: the block-offset texture fetch. */
 export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   mat4 u_viewProj;
   vec4 u_sunDir;
@@ -41,9 +41,11 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogColor;
   vec4 u_fogParams;
 };
-layout(std140) uniform Blocks {
-  vec4 u_blockOffset[${MAX_BLOCKS}];
-};
+`;
+
+/** Vertex-stage block-offset fetch: xyz = block origin minus camera, w = the block's terrain cells per side. */
+export const GLSL_BLOCK_OFFSETS = `uniform sampler2D u_blocks;
+vec4 blockOffset(int i) { return texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0); }
 `;
 
 /** Gamma -> linear, used once at the end when the target is three's linear render target (RetailLighting's acSRGBToLinear). */
@@ -81,7 +83,7 @@ export function multiDrawHeader(p: ShaderParams): string {
  */
 export function partFetch(p: ShaderParams): string {
   const partExpr = p.multiDraw ? 'u_multiPart[gl_DrawID]' : 'u_draw.x + gl_InstanceID';
-  return `uniform sampler2D u_parts;
+  return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
 uniform ivec2 u_draw;
 ${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const int PARTS_PER_ROW = ${p.partsPerRow};
 // Part texels: row0 (m00 m01 m02 tx), row1, row2, meta (blockIndex). Translation is relative to the part's block origin.
@@ -94,9 +96,13 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec4 meta = texelFetch(u_parts, t + ivec2(3, 0), 0);
   vec4 p = vec4(pos, 1.0);
   vec3 w = vec3(dot(r0, p), dot(r1, p), dot(r2, p));
-  // Normal through the rotation/uniform-scale part of the affine, renormalised (parts carry rotation and uniform scale only).
-  nrmWorld = normalize(vec3(dot(r0.xyz, nrm), dot(r1.xyz, nrm), dot(r2.xyz, nrm)));
-  return w + u_blockOffset[int(meta.x + 0.5)].xyz;
+  // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths
+  // (what three.js does for an instance matrix). A Setup part may carry a non-uniform scale (29 of 1297 Holtburg parts do); for a uniform scale this
+  // is the plain rotation after the normalise.
+  vec3 sc2 = vec3(dot(vec3(r0.x, r1.x, r2.x), vec3(r0.x, r1.x, r2.x)), dot(vec3(r0.y, r1.y, r2.y), vec3(r0.y, r1.y, r2.y)), dot(vec3(r0.z, r1.z, r2.z), vec3(r0.z, r1.z, r2.z)));
+  vec3 ns = nrm / max(sc2, vec3(1e-12));
+  nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));
+  return w + blockOffset(int(meta.x + 0.5)).xyz;
 }
 `;
 }

@@ -4,7 +4,7 @@
 // (-x, -z, -y, w), index winding reversed. This package must not import three.js or anything from
 // @ac/renderer; tools/check-acgl2-boundary.ts fails CI if either enters the compile graph.
 
-import { assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
+import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
 import { TextureArrays, type TextureArraysOptions } from './gl/TextureArrays.js';
@@ -13,7 +13,7 @@ import { FrameUbos } from './gl/Ubo.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
-import { Executor, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
+import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { World, type ModelStore } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
@@ -32,9 +32,9 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, type ModelStore, type WorldStats } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
-export { ModelLib, BatchTable, type ChainRec, type MeshEntry, type ObjectRec } from './world/ModelLib.js';
+export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { Frustum } from './world/Frustum.js';
 
 export interface FrameStats {
@@ -47,6 +47,12 @@ export interface FrameStats {
   partsDrawn: number;
   cullMs: number;
   submitMs: number;
+  /** Landblock slots in use and the capacity (MAX_BLOCKS). */
+  blocksLoaded: number;
+  blocksCapacity: number;
+  /** Cumulative block requests refused for lack of a slot (`loadBlock` returned false), and loaded blocks evicted for a nearer one. Non-zero = terrain is missing. */
+  blocksRefused: number;
+  blocksEvicted: number;
 }
 
 export interface FrameInput {
@@ -61,7 +67,13 @@ export interface FrameInput {
     fog: { color: Float32Array; near: number; far: number } | null;
   };
   degMul: number;
-  /** true = the target stores display-encoded values (canvas, or the 8-bit RGBA8 scene target); false = a linear HalfFloat HDR target only. */
+  /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
+  degradeDistance?: number;
+  /**
+   * true = the target holds display-encoded (sRGB) values: the canvas, or any scene target three.js treats as sRGB whatever its storage format
+   * (the Enhanced scene target is tagged sRGB in both its 8-bit and HalfFloat forms). false = only a target three.js treats as linear. The host
+   * sets it by three's own encode rule.
+   */
   outputSrgb: boolean;
   frameNo: number;
   /** Seconds, for animated surfaces (UV scroll); 0 when omitted. */
@@ -128,7 +140,9 @@ export interface Acgl2Dats extends LoaderSources {
  * ---- HOST CALL ORDER (M1-6) ------------------------------------------------------------------------------------------------
  *   once:    `new Acgl2({ gl })`, `finishPrograms()`, `attachDats({ cell, portal, region })`, then renderer.resetState().
  *   streaming: `loadBlock(landblockId, objects)` for every terrain block of the grid (objects = inside the object ring),
- *            `unloadBlock(id)`, and `setObjectsLoaded(id, bool)` as the ring moves.
+ *            `unloadBlock(id)`, and `setObjectsLoaded(id, bool)` as the ring moves. `loadBlock` returns false for a block with no file AND for
+ *            a full world (MAX_BLOCKS slots): `stats.blocksRefused` counts those, and a non-zero count means terrain is missing.
+ *            `setFocus(id)` (optional) says which block "nearest" is measured from when full (default: the last frame's camera block).
  *   per frame: renderer.resetState(); acgl2.invalidateGlState(); `beginFrame(frame)`; `drawOpaque(target)` (terrain, punch, opaque
  *            + clip objects); the host draws what it still owns between the two (sky, creatures, particles); `drawAlpha(target)`;
  *            renderer.resetState(); read `stats`.
@@ -270,13 +284,21 @@ export class Acgl2 {
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
 
-  /** Load a landblock's terrain (and its statics, buildings and scenery when `objects`). Needs `attachDats`. */
+  /**
+   * Load a landblock's terrain (and its statics, buildings and scenery when `objects`). Needs `attachDats`.
+   * Returns false when the block has no file OR the world is full (MAX_BLOCKS slots, enough for Landscape Draw Distance 25) and the block is
+   * not nearer the focus than the farthest loaded block: that is counted in `stats.blocksRefused`, and a host must treat a non-zero count
+   * as missing terrain. A nearer block evicts the farthest (`stats.blocksEvicted`).
+   */
   loadBlock(landblockId: number, objects: boolean): boolean {
     if (!this.loader) throw new Error('acgl2: attachDats first');
     return this.loader.loadBlock(landblockId, objects) !== null;
   }
 
   unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
+
+  /** The landblock "nearest" is measured from when the world is full (the player's block). Optional: the last frame's camera block is the default. */
+  setFocus(landblockId: number): void { this.loader?.setFocus(landblockId); }
 
   /** Move a block in or out of the object ring: its objects load or unload, its terrain stays. */
   setObjectsLoaded(landblockId: number, on: boolean): void {
@@ -286,8 +308,10 @@ export class Acgl2 {
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
   get profile(): boolean { return this.world?.profile ?? false; }
-  set profile(on: boolean) { if (this.world) this.world.profile = on; }
+  set profile(on: boolean) { if (this.world) this.world.profile = on; if (!on) this.submitMs = 0; }
 
+  /** The executor context, reused every frame; `bucketTexture` reads the CURRENT texture arrays (they are replaced on a context restore). */
+  private readonly execCtx: ExecContext = { vao: null, pipelines: [], bucketTexture: (b) => (this.textures ? this.textures.texture(b) : null) };
   private frameBegun = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
@@ -333,8 +357,9 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
-    const tex = this.textures;
-    this.executor.execute(list, count, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
+    const ctx = this.execCtx;
+    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    this.executor.execute(list, count, ctx);
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
@@ -397,6 +422,10 @@ export class Acgl2 {
       partsDrawn: this.world?.stats.partsDrawn ?? 0,
       cullMs: this.world?.stats.cullMs ?? 0,
       submitMs: this.submitMs,
+      blocksLoaded: this.world?.liveBlocks ?? 0,
+      blocksCapacity: MAX_BLOCKS,
+      blocksRefused: this.loader?.refused ?? 0,
+      blocksEvicted: this.loader?.evicted ?? 0,
     };
   }
 

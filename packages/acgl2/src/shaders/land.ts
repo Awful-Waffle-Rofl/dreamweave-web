@@ -1,11 +1,12 @@
 /**
- * `land` program: terrain, drawn per block. `u_draw.x` = block index: it selects Blocks.offset[] (vertices are block-local, so the
- * draw needs no part matrix) and the block's row in the cell-layer texture. Blocks.offset[].w = the block's cells per side (8, 4, 2, 1).
+ * `land` program: terrain, drawn per block. `u_draw.x` = block index: it selects the block's texel in the block-offset texture (vertices are
+ * block-local, so the draw needs no part matrix) and its 128-texel span in the cell-layer texture (8 blocks per row). The offset texel's w =
+ * the block's cells per side (8, 4, 2, 1).
  *
  * Lighting is CLandBlockStruct::calc_lighting's sum, per vertex: clamp01(sun * max(0, N.L) + ambient * level) with the ambient scale
  * fixed at 1 (RetailLighting 'landscape' kind), the same colour path as `mesh`.
  *
- * A block whose Blocks.offset.w is 0 (packed without cell layers) takes the legacy path: the surface record named by u_draw.y, plain uv.
+ * A block whose block-offset w is 0 (packed without cell layers) takes the legacy path: the surface record named by u_draw.y, plain uv.
  *
  * ---- Terrain layers (retail's TexMerge, done per fragment) -----------------------------------------------------------------
  * The fragment finds its cell from the block-local position, reads that cell's two RGBA32UI texels (world-geom terrainLayers.ts
@@ -17,8 +18,9 @@
  * lights and fogs each overlay on its own and blends the results: the same value when the light is the same, which it is up to the
  * per-quad normal three recomputes for an overlay). Gradients come from the continuous block-local position, so mip selection has no seam at a cell edge.
  */
+import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import {
-  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
+  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
 export function landVertex(_p: ShaderParams): string {
@@ -26,7 +28,7 @@ export function landVertex(_p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}uniform ivec2 u_draw;
+${GLSL_BLOCKS}${GLSL_BLOCK_OFFSETS}uniform ivec2 u_draw;
 ${GLSL_VERTEX_FOG}${vertexLight('1.0')}out vec2 v_local;
 out vec2 v_uv;
 out vec3 v_light;
@@ -37,7 +39,7 @@ flat out int v_slot;
 void main() {
   // Instanced like the mesh programs: a coalesced run of blocks reads block u_draw.x + gl_InstanceID.
   int blk = u_draw.x + gl_InstanceID;
-  vec4 bo = u_blockOffset[blk];
+  vec4 bo = blockOffset(blk);
   vec3 rel = a_pos + bo.xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
@@ -86,7 +88,7 @@ float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
 }
 void main() {
   if (v_side == 0) {
-    // A block packed without cell layers (Blocks.offset.w = 0): the base texture of the surface record in u_draw.y, plain uv.
+    // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y));
@@ -103,8 +105,9 @@ void main() {
   vec2 gx = vec2(dpx.x, -dpx.y), gy = vec2(dpy.x, -dpy.y);
   float crop = v_side < 8 ? 0.25 : 1.0;
   int cell = ci.x * v_side + ci.y;
-  uvec4 t0 = texelFetch(u_cells, ivec2(cell * 2, v_block), 0);
-  uvec4 t1 = texelFetch(u_cells, ivec2(cell * 2 + 1, v_block), 0);
+  int cellRowX = (v_block & ${CELL_BLOCKS_PER_ROW - 1}) * ${CELL_TEXELS_PER_BLOCK};
+  uvec4 t0 = texelFetch(u_cells, ivec2(cellRowX + cell * 2, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);
+  uvec4 t1 = texelFetch(u_cells, ivec2(cellRowX + cell * 2 + 1, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);
   uint h = t0.x;
   uint baseL = t0.w & 0xffffu;
   vec3 c = baseL > 0u ? terrainTexel(baseL, ab, gx, gy, crop) : vec3(0.5);

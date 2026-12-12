@@ -9,5 +9,7 @@ export const TEX_UNIT_TERRAIN = 3;
 export const TEX_UNIT_ALPHA = 4;
 export const TEX_UNIT_CELLS = 5;
 
+/** The block-offset texture (RGBA32F, vertex stage only: the `land` and part-fetch vertex shaders). */
+export const TEX_UNIT_BLOCKS = 6;
+
 export const UBO_BINDING_FRAME = 0;
-export const UBO_BINDING_BLOCKS = 1;

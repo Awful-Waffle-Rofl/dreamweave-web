@@ -1,5 +1,6 @@
 /**
- * std140 uniform blocks: pure packers plus the two buffers that hold them (updated once per frame with bufferSubData).
+ * The Frame uniform block (std140) and the block-offset data texture: pure packers plus the GL objects that hold them (updated once per
+ * frame with bufferSubData / texSubImage2D).
  *
  * ---- Frame (binding 0), 144 bytes, floats [index] ---------------------------------------------------------------------
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
@@ -9,16 +10,17 @@
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale
  *                                   (objects multiply the ambient by it, the landscape by 1: RetailLighting.ts retailObjectAmbientScale)
  *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
- *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR the 8-bit RGBA8 scene target: the gamma-space result is written as-is; 0 = only a linear HalfFloat HDR target: decoded to linear once), w = time (s)
+ *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR any scene target three.js treats as sRGB, whatever its storage format: the gamma-space result is written as-is; 0 = only a target three.js treats as linear: decoded to linear once), w = time (s)
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
- * ---- Blocks (binding 1), vec4 offset[MAX_BLOCKS], 1024 bytes ---------------------------------------------------------------
- *   offset[i].xyz = block i's origin MINUS the camera, computed in f64 and stored f32; w = the block's `extra` value (the land program's
- *   cells per side; 0 when none is given).
+ * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
+ *   texel.xyz = block i's origin MINUS the camera, computed in f64 and stored f32; w = the block's `extra` value (the land program's
+ *   cells per side; 0 when none is given). A texture rather than a uniform block: MAX_BLOCKS (2688) x 16 bytes is 43008, over the 16384
+ *   bytes a UBO is guaranteed (see Capabilities.MAX_BLOCKS). Only the rows holding live slots are uploaded each frame.
  */
 import type { GlStateCache } from './GlStateCache.js';
-import { MAX_BLOCKS } from './Capabilities.js';
-import { UBO_BINDING_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
+import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, MAX_BLOCKS } from './Capabilities.js';
+import { TEX_UNIT_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
 
 export const FRAME_FLOATS = 36;
 export const FRAME_BYTES = FRAME_FLOATS * 4;
@@ -87,8 +89,8 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
  * subtraction done in f64 before the f32 store. Entries past `count` are zeroed.
  */
 export function packBlocks(out: Float32Array, origins: ArrayLike<number>, count: number, cameraPos: ArrayLike<number>, extra?: ArrayLike<number>): void {
-  if (count > MAX_BLOCKS) throw new Error(`packBlocks: ${count} blocks, the UBO holds ${MAX_BLOCKS}`);
-  out.fill(0, 0, BLOCKS_FLOATS);
+  if (count > MAX_BLOCKS) throw new Error(`packBlocks: ${count} blocks, the block texture holds ${MAX_BLOCKS}`);
+  out.fill(0, count * 4, BLOCKS_FLOATS);
   for (let i = 0; i < count; i++) {
     out[i * 4] = origins[i * 3] - cameraPos[0];
     out[i * 4 + 1] = origins[i * 3 + 1] - cameraPos[1];
@@ -97,43 +99,53 @@ export function packBlocks(out: Float32Array, origins: ArrayLike<number>, count:
   }
 }
 
-/** The two per-frame uniform buffers. */
+/** The per-frame GPU inputs: the Frame uniform buffer and the block-offset texture. */
 export class FrameUbos {
   readonly frameBuffer: WebGLBuffer;
-  readonly blocksBuffer: WebGLBuffer;
+  readonly blocksTexture: WebGLTexture;
   private readonly frameData = new Float32Array(FRAME_FLOATS);
   private readonly blocksData = new Float32Array(BLOCKS_FLOATS);
+  /** texSubImage2D uploads of the block texture so far (tests). */
+  blockUploads = 0;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache) {
     this.frameBuffer = gl.createBuffer()!;
-    this.blocksBuffer = gl.createBuffer()!;
+    this.blocksTexture = gl.createTexture()!;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.frameBuffer);
     gl.bufferData(gl.COPY_WRITE_BUFFER, FRAME_BYTES, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.blocksBuffer);
-    gl.bufferData(gl.COPY_WRITE_BUFFER, BLOCKS_BYTES, gl.DYNAMIC_DRAW);
-    cache.note(5);
+    cache.unpackDefaults();
+    cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, BLOCK_TEX_WIDTH, BLOCK_TEX_ROWS);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    cache.note(9);
   }
 
-  /** Pack and upload both blocks (one bufferSubData each), then bind them to their binding points through the cache. */
+  /** Pack and upload both (one bufferSubData and one texSubImage2D over the live rows), then bind them through the cache. */
   update(frame: FrameUboInput, blockOrigins: ArrayLike<number>, blockCount: number, cameraPos: ArrayLike<number>, blockExtra?: ArrayLike<number>): void {
     const gl = this.gl;
     packFrame(this.frameData, frame);
     packBlocks(this.blocksData, blockOrigins, blockCount, cameraPos, blockExtra);
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.frameBuffer);
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.frameData);
-    gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.blocksBuffer);
-    gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, this.blocksData);
-    this.cache.note(4);
+    const rows = Math.max(1, Math.ceil(blockCount / BLOCK_TEX_WIDTH));
+    this.cache.unpackDefaults();
+    this.cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BLOCK_TEX_WIDTH, rows, gl.RGBA, gl.FLOAT, this.blocksData, 0); // srcOffset form: no subarray view per frame
+    this.blockUploads++;
+    this.cache.note(3);
     this.bind();
   }
 
   bind(): void {
     this.cache.bindBufferBase(UBO_BINDING_FRAME, this.frameBuffer);
-    this.cache.bindBufferBase(UBO_BINDING_BLOCKS, this.blocksBuffer);
+    this.cache.bindTexture2D(TEX_UNIT_BLOCKS, this.blocksTexture);
   }
 
   dispose(): void {
     this.gl.deleteBuffer(this.frameBuffer);
-    this.gl.deleteBuffer(this.blocksBuffer);
+    this.gl.deleteTexture(this.blocksTexture);
   }
 }

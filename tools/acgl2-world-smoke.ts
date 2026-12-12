@@ -97,9 +97,15 @@ async function main(): Promise<number> {
   const over = res.overview as { png?: string; frames?: unknown[]; coverage?: unknown } | undefined;
   const overPng = over?.png;
   if (over) delete over.png;
+  const fine = res.overviewFine as { png?: string } | undefined, coarse = res.overviewCoarse as { png?: string } | undefined;
+  const finePng = fine?.png, coarsePng = coarse?.png;
+  delete res.overviewFine; delete res.overviewCoarse;
+  const tp = res.terrainPixel as { png?: string } | undefined;
+  const tpPng = tp?.png;
+  if (tp) delete tp.png;
   const pngPath = val('--png');
   const save = (data: string | undefined, path: string): void => { if (data) { writeFileSync(path, Buffer.from(data.replace(/^data:image\/png;base64,/, ''), 'base64')); console.log(`wrote ${path}`); } };
-  if (pngPath) { save(png, pngPath); save(overPng, pngPath.replace(/\.png$/, '') + '.overview.png'); }
+  if (pngPath) { save(png, pngPath); save(overPng, pngPath.replace(/\.png$/, '') + '.overview.png'); save(tpPng, pngPath.replace(/\.png$/, '') + '.terrain-diff.png'); save(finePng, pngPath.replace(/\.png$/, '') + '.overview-fine.png'); save(coarsePng, pngPath.replace(/\.png$/, '') + '.overview-coarse.png'); }
   if (args.includes('--json')) { console.log(JSON.stringify(res, null, 2)); return res.allOk ? 0 : 1; }
   if (res.error) { console.error(`acgl2-world-smoke: page error: ${String(res.error)}`); return 1; }
   console.log(`renderer: ${String(res.renderer)}  health: ${JSON.stringify(res.health)}  page load: ${String(res.loadMs)} ms`);
@@ -108,6 +114,7 @@ async function main(): Promise<number> {
   console.log(`coverage: ${JSON.stringify(res.coverage)}`);
   for (const [i, f] of (over?.frames ?? []).entries()) console.log(`overview frame ${i + 1}: ${JSON.stringify(f)}`);
   console.log(`overview coverage: ${JSON.stringify(over?.coverage)}`);
+  console.log(`terrain pixel check: ${JSON.stringify(tp)}`);
   console.log(`GL errors: ${(res.errors as string[]).length === 0 ? 'none' : (res.errors as string[]).join('; ')}`);
   console.log(res.allOk ? 'PASS' : 'FAIL');
   return res.allOk ? 0 : 1;
