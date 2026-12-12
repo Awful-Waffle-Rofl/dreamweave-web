@@ -22,8 +22,8 @@ it('probe', () => {
   };
   pose(); vp.setCamera(cam, 0);
   v.r.fake.setQuiet(true);
-  for (const k of ['a_const', 'a_const', 'b_time', 'c_roll', 'd_pose', 'e_all', 'a_const', 'b_time']) {
-    for (let i = 0; i < 20000; i++) variants[k]();
-    console.log('PROBE', k, youngGrowth(variants[k], 6000));
+  for (const k of ['e_all', 'e_all', 'e_all', 'a_const', 'e_all']) {
+    for (let i = 0; i < 300000; i++) variants[k]();
+    console.log('PROBE', k, youngGrowth(variants[k], 6000), youngGrowth(variants[k], 6000), youngGrowth(variants[k], 6000));
   }
 });
