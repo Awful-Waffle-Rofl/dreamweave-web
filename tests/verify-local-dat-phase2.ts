@@ -238,6 +238,8 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
     expect(r.sd.portal.getFileData(TEXTURE_NOT_A_ROOT)).toBeNull(); // a miss ...
     await r.sd.store.ensure([fileKey('portal', TEXTURE_NOT_A_ROOT)]);
     expect(r.sd.portal.getFileData(TEXTURE_NOT_A_ROOT)).not.toBeNull(); // ... then there
+    // ... and an on-demand file read after the prefetch is an ordinary LRU unit: only the prefetch's own files are pinned.
+    expect((r.sd.store as LocalDatStore).stats.pinnedBytes).toBe(3 * 24);
   });
 
   it('the splash is handed over from a small early read of its own files, BEFORE the eager set loads', async () => {

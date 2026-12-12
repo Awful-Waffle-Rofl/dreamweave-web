@@ -370,8 +370,7 @@ export async function prefetchPortalRoots(
   const before = { files: sd.store.stats.cacheObjects, bytes: sd.store.stats.cacheBytes };
   // Pinned: these are one-shot consumers' inputs (pre-world screens, chargen after a logout, a terrain rebuild on a settings
   // toggle) that read them synchronously long after the boot and re-ensure nothing, so the LRU must never take them.
-  // The roots are pinned first (so nothing lands unpinned), then every file the walk reached.
-  pin(keys);
+  // Every file the walk reached is pinned once the walk is done (the prefetch is far under the cap, so nothing is evicted meanwhile).
   try {
     const walked = await sd.closure.ensure(keys, FetchPriority.Prefetch); // the hosted set's prefetch priority for these
     pin(walked.keys);
