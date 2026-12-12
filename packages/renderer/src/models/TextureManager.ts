@@ -1,36 +1,16 @@
 import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
-import { DatReader } from '@ac/dat-parser/DatReader.js';
-import { Texture, SurfacePixelFormat } from '@ac/dat-parser/file-types/Texture.js';
-import { SurfaceTexture } from '@ac/dat-parser/file-types/SurfaceTexture.js';
-import { Palette } from '@ac/dat-parser/file-types/Palette.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { LruMap } from '../utils/LruMap.js';
-import { textureSamplerPrefs, isPalettedImage, markPalettedImage, type TextureKind, type HiResSource, type RgbaImage } from './TextureSamplerPrefs.js';
+import { textureSamplerPrefs, isPalettedImage, type TextureKind, type HiResSource, type RgbaImage } from './TextureSamplerPrefs.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
+import { TextureDecoder, hashPaletteColors, type SurfaceTextureLevel } from '@ac/world-geom/TextureDecoder.js';
 
-/** Which SurfaceTexture level to decode: the portal level (retail's High, the last entry) or level 0 (the highres level). */
-export type SurfaceTextureLevel = 'portal' | 'hires';
-
-/**
- * ASSESS: stable 64-bit-ish hash of a composite palette's colors so
- * palette-swapped textures can be cached by content. Two independent
- * FNV-1a passes (different offset bases) keep the collision probability
- * negligible for the few thousand distinct palettes a session sees.
- */
-export function hashPaletteColors(colors: number[]): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0xcbf29ce4;
-  for (let i = 0; i < colors.length; i++) {
-    const c = colors[i] >>> 0;
-    h1 = Math.imul(h1 ^ (c & 0xffff), 0x01000193);
-    h1 = Math.imul(h1 ^ (c >>> 16), 0x01000193);
-    h2 = Math.imul(h2 ^ (c >>> 16), 0x01000193);
-    h2 = Math.imul(h2 ^ (c & 0xffff), 0x01000193);
-  }
-  return `${(h1 >>> 0).toString(36)}.${(h2 >>> 0).toString(36)}.${colors.length}`;
-}
+// The dat -> RGBA decode moved to @ac/world-geom (TextureDecoder, shared with the acgl2 renderer);
+// these two stay importable from here.
+export { hashPaletteColors };
+export type { SurfaceTextureLevel };
 
 /**
  * TextureManager — on-demand texture loading from portal.dat with caching.
@@ -49,10 +29,14 @@ export function hashPaletteColors(colors: number[]): string {
  * portal level (the last entry, retail's High) otherwise. A 0x06 id is
  * resolved portal.dat first, then client_highres.dat (ACViewer's
  * TextureCache chain).
+ *
+ * The three.js-free half (dat texture -> RGBA, palettes, level selection and
+ * the decoded-image LRU) is a TextureDecoder; this class owns it and adds the
+ * THREE.DataTexture wrapping, sampler prefs and sweep/dispose bookkeeping.
  */
 export class TextureManager {
-  private portalDb: DatFileSource;
-  private highResDb: DatDatabase | null = null;
+  /** The shared three.js-free decoder (also used by the acgl2 renderer). */
+  private readonly decoder: TextureDecoder;
   private textureCache = new Map<number, THREE.DataTexture>();
   /**
    * RENDER.sampler-clamp — the TEXADDRESS_CLAMP twins of `textureCache`
@@ -60,16 +44,11 @@ export class TextureManager {
    * (D3DPolyRender::SetSurface @ 0059c4d0 with no stippled polygon).
    */
   private clampedTextureCache = new Map<number, THREE.DataTexture>();
-  /** SurfaceTexture id → its level list (highest detail first), parsed once. */
-  private surfaceLevelCache = new Map<number, number[] | null>();
-  // ASSESS: bounded leak backstops (fresh-eyes audit 2026-06-10). Capacities
-  // are generous on purpose — normal play should never evict; only multi-hour
-  // sessions touching huge swaths of content hit the cap.
+  // ASSESS: bounded leak backstop (fresh-eyes audit 2026-06-10). The capacity
+  // is generous on purpose - normal play should never evict; only multi-hour
+  // sessions touching huge swaths of content hit the cap. (The decoder's
+  // palette and RGBA caches carry the same kind of backstop.)
   //
-  // paletteCache: a Palette is ≤2048 numbers (~16KB as JS array); 512 entries
-  // covers far more distinct 0x04 palettes than any session loads (~8MB worst
-  // case) and a miss just re-parses from the in-memory portal DAT.
-  private paletteCache = new LruMap<number, number[]>(512);
   // paletteTextureCache: composite-palette character textures, keyed by
   // surfaceTextureId + palette-content hash. Each dressed character resolves
   // ~10-20 of these; 1024 ≈ 50+ concurrently-distinct appearances. Evicted
@@ -83,7 +62,6 @@ export class TextureManager {
   private paletteTextureCache = new LruMap<string, THREE.DataTexture>(1024);
   /** Every texture this manager created and has not yet released (sweep() disposes the non-live ones). */
   private readonly owned = new Set<THREE.DataTexture>();
-  private rgbaCache = new Map<string, { width: number; height: number; data: Uint8Array }>();
 
   // LRU order lives in the cache Maps themselves (ES Map iteration is
   // insertion order): a touch re-inserts the key at the end, eviction takes
@@ -93,39 +71,25 @@ export class TextureManager {
 
   /** Max entries before eviction (0 = unlimited) */
   private maxTextureEntries: number;
-  private maxRgbaEntries: number;
 
   constructor(portalDb: DatFileSource, maxTextureEntries = 2048, maxRgbaEntries = 4096, highResDb: DatDatabase | null = null) {
-    this.portalDb = portalDb;
-    this.highResDb = highResDb;
+    this.decoder = new TextureDecoder(portalDb, maxRgbaEntries, highResDb);
     this.maxTextureEntries = maxTextureEntries;
-    this.maxRgbaEntries = maxRgbaEntries;
   }
 
   /** Mount (or unmount) client_highres.dat. Already-decoded level-0 images stay cached. */
   setHighResDb(db: DatDatabase | null): void {
-    this.highResDb = db;
+    this.decoder.setHighResDb(db);
   }
 
   /** The mounted client_highres.dat, if any. */
   get highRes(): DatDatabase | null {
-    return this.highResDb;
-  }
-
-  /** A 0x06 Texture file's bytes: portal.dat first, then client_highres.dat. */
-  private readTextureFile(textureId: number): ArrayBuffer | null {
-    return this.portalDb.getFileData(textureId) ?? this.highResDb?.getFileData(textureId) ?? null;
+    return this.decoder.highRes;
   }
 
   /** A SurfaceTexture's level list (highest detail first), or null when the 0x05 file is absent. */
   getSurfaceTextureLevels(surfaceTextureId: number): number[] | null {
-    const cached = this.surfaceLevelCache.get(surfaceTextureId);
-    if (cached !== undefined) return cached;
-    const epoch = datMissEpoch();
-    const stData = this.portalDb.getFileData(surfaceTextureId);
-    const levels = stData ? SurfaceTexture.read(new DatReader(stData)).textures : null;
-    if (noDatMissSince(epoch)) this.surfaceLevelCache.set(surfaceTextureId, levels);
-    return levels;
+    return this.decoder.getSurfaceTextureLevels(surfaceTextureId);
   }
 
   /**
@@ -136,17 +100,12 @@ export class TextureManager {
    * in portal.dat or client_highres.dat.
    */
   resolveLevelTextureId(surfaceTextureId: number, level: SurfaceTextureLevel): number | null {
-    const levels = this.getSurfaceTextureLevels(surfaceTextureId);
-    if (!levels || levels.length === 0) return null;
-    if (level === 'portal') return levels[levels.length - 1];
-    if (levels.length < 2) return null;
-    const l0 = levels[0];
-    return this.portalDb.hasFile(l0) || (this.highResDb?.hasFile(l0) ?? false) ? l0 : null;
+    return this.decoder.resolveLevelTextureId(surfaceTextureId, level);
   }
 
   /** Whether a SurfaceTexture has a highres (level-0) entry that can be drawn now. */
   hasHighResLevel(surfaceTextureId: number): boolean {
-    return this.resolveLevelTextureId(surfaceTextureId, 'hires') !== null;
+    return this.decoder.hasHighResLevel(surfaceTextureId);
   }
 
   /**
@@ -159,14 +118,6 @@ export class TextureManager {
     const levels = this.getSurfaceTextureLevels(surfaceTextureId);
     if (!levels || levels.length < 2) return undefined;
     return decode;
-  }
-
-  /** Touch an RGBA cache key (move to the most-recently-used end). */
-  private touchRgba(key: string): void {
-    const v = this.rgbaCache.get(key);
-    if (v === undefined) return;
-    this.rgbaCache.delete(key);
-    this.rgbaCache.set(key, v);
   }
 
   /**
@@ -202,14 +153,6 @@ export class TextureManager {
         const evictKey = cache.keys().next().value as number;
         cache.delete(evictKey);
       }
-    }
-  }
-
-  /** Evict least recently used RGBA entries when over limit. */
-  private evictRgba(): void {
-    if (this.maxRgbaEntries <= 0) return;
-    while (this.rgbaCache.size > this.maxRgbaEntries) {
-      this.rgbaCache.delete(this.rgbaCache.keys().next().value as string);
     }
   }
 
@@ -322,18 +265,7 @@ export class TextureManager {
    * Get RGBA pixel data using a composite palette.
    */
   getRGBAWithPalette(surfaceTextureId: number, paletteColors: number[], isClipMap = false, level: SurfaceTextureLevel = 'portal'): { width: number; height: number; data: Uint8Array } | null {
-    const texId = this.resolveLevelTextureId(surfaceTextureId, level);
-    if (texId === null) return null;
-    const texData = this.readTextureFile(texId);
-    if (!texData) return null;
-
-    const texture = Texture.read(new DatReader(texData));
-
-    // Use composite palette if the texture is palette-indexed
-    if (texture.defaultPaletteId !== null) {
-      return markPalettedImage(texture.toRGBAWithPalette(paletteColors, isClipMap));
-    }
-    return texture.toRGBA();
+    return this.decoder.getRGBAWithPalette(surfaceTextureId, paletteColors, isClipMap, level);
   }
 
   /**
@@ -344,64 +276,14 @@ export class TextureManager {
    * converts to RGBA.
    */
   getRGBA(surfaceTextureId: number, paletteId?: number, isClipMap = false, level: SurfaceTextureLevel = 'portal'): { width: number; height: number; data: Uint8Array } | null {
-    const key = `${surfaceTextureId}:${paletteId ?? 0}:${isClipMap ? 'c' : 'n'}${level === 'hires' ? ':h' : ''}`;
-    const cached = this.rgbaCache.get(key);
-    if (cached) {
-      this.touchRgba(key);
-      return cached;
-    }
-
-    const texId = this.resolveLevelTextureId(surfaceTextureId, level);
-    if (texId === null) return null;
-    const epoch = datMissEpoch();
-    const texData = this.readTextureFile(texId);
-    if (!texData) return null;
-
-    const texture = Texture.read(new DatReader(texData));
-
-    let rgba: { width: number; height: number; data: Uint8Array };
-
-    // Apply palette if needed and available
-    if (paletteId && texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(paletteId);
-      if (colors) {
-        rgba = texture.toRGBAWithPalette(colors, isClipMap);
-      } else {
-        rgba = texture.toRGBA();
-      }
-    } else if (texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(texture.defaultPaletteId);
-      if (colors) {
-        rgba = texture.toRGBAWithPalette(colors, isClipMap);
-      } else {
-        rgba = texture.toRGBA();
-      }
-    } else {
-      rgba = texture.toRGBA();
-    }
-    if (texture.defaultPaletteId !== null) markPalettedImage(rgba);
-
-    // RELEASE.streaming-regression-gate — decoded without a streamed palette: not cached (getTexture).
-    if (!noDatMissSince(epoch)) return rgba;
-    this.rgbaCache.set(key, rgba);
-    this.touchRgba(key);
-    this.evictRgba();
-    return rgba;
+    return this.decoder.getRGBA(surfaceTextureId, paletteId, isClipMap, level);
   }
 
   /**
    * Load and cache palette colors from a palette ID (0x04xxxxxx).
    */
   getPaletteColors(paletteId: number): number[] | null {
-    const cached = this.paletteCache.get(paletteId);
-    if (cached) return cached;
-
-    const data = this.portalDb.getFileData(paletteId);
-    if (!data) return null;
-
-    const palette = Palette.read(new DatReader(data));
-    this.paletteCache.set(paletteId, palette.colors);
-    return palette.colors;
+    return this.decoder.getPaletteColors(paletteId);
   }
 
   /** The highres (level-0) RGBA of a SurfaceTexture, or null when it has none (see getRGBA). */
@@ -415,41 +297,13 @@ export class TextureManager {
    * the texture directly.
    */
   getDirectRGBA(textureId: number, paletteId?: number): { width: number; height: number; data: Uint8Array } | null {
-    const key = `direct:${textureId}:${paletteId ?? 0}`;
-    const cached = this.rgbaCache.get(key);
-    if (cached) {
-      this.touchRgba(key);
-      return cached;
-    }
-
-    const epoch = datMissEpoch();
-    const texData = this.readTextureFile(textureId);
-    if (!texData) return null;
-
-    const texture = Texture.read(new DatReader(texData));
-
-    let rgba: { width: number; height: number; data: Uint8Array };
-    if (paletteId && texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(paletteId);
-      rgba = colors ? texture.toRGBAWithPalette(colors) : texture.toRGBA();
-    } else if (texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(texture.defaultPaletteId);
-      rgba = colors ? texture.toRGBAWithPalette(colors) : texture.toRGBA();
-    } else {
-      rgba = texture.toRGBA();
-    }
-
-    // RELEASE.streaming-regression-gate — decoded without a streamed palette: not cached (getTexture).
-    if (!noDatMissSince(epoch)) return rgba;
-    this.rgbaCache.set(key, rgba);
-    this.touchRgba(key);
-    this.evictRgba();
-    return rgba;
+    return this.decoder.getDirectRGBA(textureId, paletteId);
   }
 
   /**
    * Get RGBA pixel data from any icon/texture ID, auto-detecting whether
-   * it's a SurfaceTexture, direct Texture, or other type.
+   * it's a SurfaceTexture, direct Texture, or other type. (Dispatches through
+   * this.getRGBA / this.getDirectRGBA, which callers and tests may override.)
    */
   getIconRGBA(iconId: number, paletteId?: number): { width: number; height: number; data: Uint8Array } | null {
     const fileType = (iconId >> 24) & 0xFF;
@@ -481,12 +335,7 @@ export class TextureManager {
    * This avoids async decoding — the JPEG bytes become a data:image/jpeg URL.
    */
   getJPEGDataURL(textureId: number): string | null {
-    const texData = this.portalDb.getFileData(textureId);
-    if (!texData) return null;
-
-    const texture = Texture.read(new DatReader(texData));
-    if (!texture.isJPEG) return null;
-    return texture.getJPEGDataURL();
+    return this.decoder.getJPEGDataURL(textureId);
   }
 
   /**
@@ -494,38 +343,7 @@ export class TextureManager {
    * For non-JPEG textures, returns the same as getDirectRGBA synchronously.
    */
   async getDirectRGBAAsync(textureId: number, paletteId?: number): Promise<{ width: number; height: number; data: Uint8Array } | null> {
-    const key = `direct:${textureId}:${paletteId ?? 0}`;
-    const cached = this.rgbaCache.get(key);
-    if (cached) {
-      this.touchRgba(key);
-      return cached;
-    }
-
-    const epoch = datMissEpoch();
-    const texData = this.readTextureFile(textureId);
-    if (!texData) return null;
-
-    const texture = Texture.read(new DatReader(texData));
-
-    let rgba: { width: number; height: number; data: Uint8Array };
-    if (texture.isJPEG) {
-      rgba = await texture.toRGBAAsync();
-    } else if (paletteId && texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(paletteId);
-      rgba = colors ? texture.toRGBAWithPalette(colors) : texture.toRGBA();
-    } else if (texture.defaultPaletteId !== null) {
-      const colors = this.getPaletteColors(texture.defaultPaletteId);
-      rgba = colors ? texture.toRGBAWithPalette(colors) : texture.toRGBA();
-    } else {
-      rgba = texture.toRGBA();
-    }
-
-    // RELEASE.streaming-regression-gate — decoded without a streamed palette: not cached (getTexture).
-    if (!noDatMissSince(epoch)) return rgba;
-    this.rgbaCache.set(key, rgba);
-    this.touchRgba(key);
-    this.evictRgba();
-    return rgba;
+    return this.decoder.getDirectRGBAAsync(textureId, paletteId);
   }
 
   /**
@@ -573,18 +391,12 @@ export class TextureManager {
     this.textureCache.clear();
     this.clampedTextureCache.clear();
     this.paletteTextureCache.clear();
-    this.paletteCache.clear();
-    this.rgbaCache.clear();
-    this.surfaceLevelCache.clear();
+    this.decoder.clear();
   }
 
   /** Get total memory usage estimate (RGBA bytes cached). */
   get estimatedMemoryBytes(): number {
-    let total = 0;
-    for (const entry of this.rgbaCache.values()) {
-      total += entry.data.byteLength;
-    }
-    return total;
+    return this.decoder.estimatedMemoryBytes;
   }
 
   /** Get cache statistics for debugging. */
@@ -592,10 +404,10 @@ export class TextureManager {
     return {
       textures: this.textureCache.size,
       paletteTextures: this.paletteTextureCache.size,
-      rgbaEntries: this.rgbaCache.size,
-      palettes: this.paletteCache.size,
+      rgbaEntries: this.decoder.rgbaEntryCount,
+      palettes: this.decoder.paletteEntryCount,
       estimatedMB: Math.round(this.estimatedMemoryBytes / (1024 * 1024) * 10) / 10,
-      highResMounted: this.highResDb !== null,
+      highResMounted: this.decoder.highRes !== null,
     };
   }
 }
