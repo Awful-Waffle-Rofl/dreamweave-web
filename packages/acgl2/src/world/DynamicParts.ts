@@ -290,6 +290,21 @@ export class DynamicParts {
     return true;
   }
 
+  /**
+   * Part `k` (its position in `ObjectRec.parts`, not the Setup part index) of object `h`: the f64 world matrix it was last posed with (Y-up,
+   * block origin included, column-major) copied into `out`. False for a dead handle, a `k` out of range, or a part that is not posed (never posed, or
+   * hidden since). Allocates nothing. For the host's diagnostics and the tests; the GPU row is the same matrix as float32 relative to its block.
+   */
+  partWorldInto(h: number, k: number, out: { [i: number]: number }): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0 || !(k >= 0 && k < this.objCount[x])) return false;
+    const i = this.objFirst[x] + k;
+    if (this.posedRow[i] !== 1) return false;
+    const o = i * 16;
+    for (let c = 0; c < 16; c++) out[c] = this.worldM[o + c];
+    return true;
+  }
+
   /** First fit, lowest address. -1 when no free extent holds `n` rows. */
   private takeRun(n: number): number {
     const e = this.freeExt;

@@ -24,8 +24,8 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import {
-  TextureDecoder, buildGfxObjGeometry, getPartPlacements, acFrameMatrix, surfaceDrawState, surfaceDelayList, surfaceIsTextured,
-  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, type RgbaImage,
+  TextureDecoder, buildGfxObjGeometry, resolveSetupParts, acFrameMatrix, surfaceDrawState, surfaceDelayList, surfaceIsTextured,
+  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, type RgbaImage, type ResolvedSetupPart,
 } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../gl/MeshArena.js';
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
@@ -129,8 +129,8 @@ export interface ObjectPart {
 export interface ObjectRec {
   objId: number;
   parts: ObjectPart[];
-  /** Library bookkeeping: the key in the object cache and the number of live parts placed from this record (0 = idle, evictable). */
-  key: number;
+  /** Library bookkeeping: the key in the object cache (a number for the Resting-frame records, a string for an ObjDesc variant) and the number of live parts placed from this record (0 = idle, evictable). */
+  key: number | string;
   refs: number;
 }
 
@@ -176,7 +176,7 @@ export class ModelLib {
   private readonly meshByKey = new Map<number, number>();
   readonly chains: ChainRec[] = [];
   private readonly chainByKey = new Map<number, number>();
-  private readonly objects = new Map<number, ObjectRec | null>();
+  private readonly objects = new Map<number | string, ObjectRec | null>();
   private readonly surfaceBindings = new Map<number, Binding>();
   private readonly bindingBySlot = new Map<number, Binding>();
   /** Texture images this library holds layers for: size/wrap key and whether the image is paletted. A refused (null) acquire is never recorded. */
@@ -668,20 +668,44 @@ export class ModelLib {
     } else if (hi === PortalFileType.Setup) {
       let setup: SetupModel | null = null;
       try { const d = this.src.portal.getFileData(objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
-      if (setup) {
-        const parts: ObjectPart[] = [];
-        for (const pl of getPartPlacements(setup)) {
-          const chain = this.chainFor(pl.gfxObjId, building);
-          if (chain < 0) continue;
-          made.push(chain);
-          parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale), index: pl.partIndex, scale: pl.scale ?? null });
-        }
-        if (parts.length > 0) rec = { objId, parts, key, refs: 0 };
-      }
+      if (setup) rec = this.recFromParts(objId, key, resolveSetupParts(setup), building, made);
     }
+    return this.registerRec(key, rec, made);
+  }
+
+  /**
+   * A server object's record (A3.2): a Setup's parts as `resolveSetupParts` resolved them for one ObjDesc (its AnimPartChanges) and one placement key, so
+   * each part's GfxObj is the replacement and each `local` is the placement frame. `variantKey` names the (placement, changes) pair: the same key returns
+   * the same record (shared, refcounted and evicted like every other); null = the Resting frames with no change, which IS `objectFor(objId, false)`.
+   * `parts` is what `resolveSetupParts(setup, placement, { partChanges })` returned for the Setup `objId` (the caller keeps it: it also holds the parts
+   * that have no geometry, which a holding location may still name). Null when no part has geometry.
+   */
+  objectForParts(objId: number, variantKey: string | null, parts: readonly ResolvedSetupPart[]): ObjectRec | null {
+    if (variantKey === null) return this.objectFor(objId, false);
+    const key = `${objId}|${variantKey}`;
+    const have = this.objects.get(key);
+    if (have !== undefined) return have;
+    const made: number[] = [];
+    return this.registerRec(key, this.recFromParts(objId, key, parts, false, made), made);
+  }
+
+  /** The parts of a resolved Setup that have geometry, as an object record (not yet registered). Chains built for a record that ends up empty are listed in `made`. */
+  private recFromParts(objId: number, key: number | string, resolved: readonly ResolvedSetupPart[], building: boolean, made: number[]): ObjectRec | null {
+    const parts: ObjectPart[] = [];
+    for (const pl of resolved) {
+      const chain = this.chainFor(pl.gfxObjId, building);
+      if (chain < 0) continue;
+      made.push(chain);
+      parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale), index: pl.partIndex, scale: pl.scale ?? null });
+    }
+    return parts.length > 0 ? { objId, parts, key, refs: 0 } : null;
+  }
+
+  /** Record `rec` (or its absence) under `key`: a record starts idle (until a part is placed from it); chains built for no record are evicted. */
+  private registerRec(key: number | string, rec: ObjectRec | null, made: number[]): ObjectRec | null {
     if (rec) {
       for (const p of rec.parts) this.chains[p.chain].refs++;
-      this.idle.add(rec); // until a part is placed from it
+      this.idle.add(rec); // until a part is placed
     } else {
       for (const c of made) if (this.chains[c].refs === 0 && !this.chains[c].dead) this.evictChain(c);
     }

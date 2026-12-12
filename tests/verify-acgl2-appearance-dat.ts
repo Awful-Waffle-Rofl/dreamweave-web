@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent } from '@ac/network';
-import { Acgl2, AppearanceLib, ModelLib, RECOMMENDED_DYNAMIC_PARTS, REC_INTS, type ObjectRec } from '../packages/acgl2/src/index.js';
+import { Acgl2, AppearanceLib, ModelLib, RECOMMENDED_DYNAMIC_PARTS, REC_INTS, ServerObjects, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { hashPaletteColors, resolveSetupParts } from '../packages/world-geom/src/index.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { MaterialFactory, overrideCacheKey } from '../packages/renderer/src/models/MaterialFactory.js';
@@ -193,5 +193,42 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
     }
     expect(overrideRecords).toBeGreaterThan(5);
     expect(w.opaqueCount).toBeGreaterThan(5);
+  });
+  it('wired through the A3.2 seam (ServerObjects.onObjDesc): created with the corpus ObjDesc the player is recoloured in the draw records, and removing it gives every reference back', () => {
+    const d = creatures().find((c) => c.name === '+TestChar')!;
+    const w = a.world!;
+    w.addBlock(blockId(0, 0));
+    const so = new ServerObjects(w.dyn!, lib);
+    so.onObjDesc = (h, desc) => {
+      const ov = buildAppearanceOverrides(desc as AppearanceData, (id) => lib.decoder.getPaletteColors(id));
+      app.set(h, { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors });
+    };
+    const before = app.stats;
+    const h = so.create({ setupId: d.setupId, desc: d });
+    expect(h).toBeGreaterThanOrEqual(0);
+    const resolved = app.resolvedOf(h);
+    expect(resolved.length).toBeGreaterThan(20);
+    expect(app.stats.objects).toBe(before.objects + 1);
+    expect(so.setPose(h, matrix(60, 0, 40))).toBe(true);
+    w.cull(frame([60, 6, -10], { degMul: 0 }));
+    const o = { first: 0, count: 0 }; w.dyn!.rowsOf(h, o);
+    let overrideRecords = 0, changedParts = 0;
+    for (let k = 0; k < o.count; k++) {
+      const mine = resolved.filter((r) => r.part === k);
+      if (mine.length > 0) changedParts++;
+      for (let n = 0; n < w.opaqueCount; n++) {
+        const x = n * REC_INTS;
+        if (w.opaqueList[x + 2] !== o.first + k) continue;
+        for (const r of mine) {
+          expect(w.opaqueList[x + 3], `part ${k}: slot ${r.from} was remapped away`).not.toBe(r.from);
+          if (w.opaqueList[x + 3] === r.slot) { expect(w.opaqueList[x + 1]).toBe(r.bucket); overrideRecords++; }
+        }
+      }
+    }
+    expect(changedParts).toBeGreaterThan(10);
+    expect(overrideRecords).toBeGreaterThan(5);
+    expect(so.remove(h)).toBe(true);
+    expect(app.resolvedOf(h)).toHaveLength(0);
+    expect(app.stats).toEqual(before);
   });
 });

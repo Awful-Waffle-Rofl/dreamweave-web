@@ -21,6 +21,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
 | `gl/Lights.ts` | The std140 `Lights` block (binding 1, 14352 B): 256 point lights (camera-relative position, range = falloff x 1.5, colour x intensity, static flag) and 192 light sets of 8 indices, the CPU `LightTable` that fills it each frame and the `LightUbo` that uploads the used part. Limits and what happens past them are in the file header: nothing throws, extras are dropped and counted. |
 | `gl/Ubo.ts` | The std140 `Frame` block, and the block-offset texture (RGBA32F, one texel per landblock slot: origin minus camera, cells per side): pure packers and the two per-frame GPU objects. |
+| `gl/DetailTextures.ts` | The two detail images (building = terrain_desc list index 1, environment = index 2; A4.6) as mipped REPEAT textures on units 7 and 8, one GL texture when both name the same image, plus the tiling each kind reads. `tiling = 0` is off. See "Detail textures" below. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
 | `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch`, `cell` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
@@ -29,6 +30,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `world/Billboard.ts` | Part-pose helpers for the billboard degrade modes (matrix decompose and compose, `Matrix4.decompose` / `compose` arithmetic, allocation free). The rotation is `@ac/world-geom` `billboardRotationInto`. |
 | `world/DynamicParts.ts` | Dynamic parts (A3.0): server objects the host animates and poses per frame. A contiguous band of part rows, `setObjectPose` (object x part composed on the CPU), cell filing that re-files only when the touched-cell set changes, a per-object surface remap applied at list fill, a drawn-last-frame bitmap. See "Dynamic parts" below. |
 | `world/Appearance.ts` | Appearance -> surfaces (A3.1): an ObjDesc's per-part texture changes and composite palette become per-object surface slots and shared texture layers, and the object's `SurfaceRemap`. See "Appearance" below. |
+| `world/ServerObjects.ts` | Server objects (A3.2): CreateObject (Setup, ObjScale, placement, ObjDesc AnimPartChanges) -> a dynamic-band object through world-geom `resolveSetupParts`, and held items (wielded weapons, shields, torches) attached to a holder's holding location through `heldItemMatrixInto`, recomposed on every pose of the holder. See "Server objects" below. |
 | `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture the arrays refused (decoded, but no room) is never cached as missing: its binding keeps the magenta layer and is retried on the next load, but only after a layer was actually freed since the last try; a texture that cannot be decoded at all falls to a solid colour for good and is never retried. |
 | `world/CellLib.ts` | Env cells (A2.1): `buildCellGeometryData` -> one arena mesh + one-level chain per cell through `ModelLib.addCellObject` (same refcounted surface path), the cell frame as one `acFrameMatrix`, and the outside-portal punch mesh (`retailPortalPunchDrawn`). `acquire` / `release` per placement. Filed into the World by `CellLoader` (A2.2); not drawn yet. |
 | `world/CellLoader.ts` | Cell filing (A2.2): `loadCell` builds a cell through CellLib and files its mesh part and its stabs (`ModelLib.objectFor` + `World.addCellObject`) into the cell's part list and the lists of the cells each stab reaches into (world-geom `cellStaticSpill`, per stab); `unloadCell` gives it all back. Implements the host's `Acgl2CellFeed` (`Acgl2.loadCell` / `unloadCell` / `setCellFrame`). |
@@ -152,11 +154,24 @@ Creatures, players and items are posed by the HOST (AnimationPlayer / MotionMana
 - **Not in the frame path.** `set`, `queue`, `pump` and `release` are object events (the decode happens there, `TextureDecoder` being synchronous); the cull only reads the `SurfaceRemap` (`findAt`, no allocation: `tests/verify-acgl2-appearance.ts`).
 - **Pins.** `tests/verify-acgl2-appearance.ts` (no dats: the draw records, per-part pairs, sharing, grace and its bound, 1000-cycle churn, ObjDesc change, queue, full arrays, no allocation) and `tests/verify-acgl2-appearance-dat.ts` (real CreateObject / ObjDesc from the packet corpus against the real `MaterialFactory`'s requests and `overrideCacheKey`).
 
+## Server objects (M3, A3.2)
+
+What the host's per-frame feed (A3.3) calls. `acgl2.serverObjects` (a `ServerObjects`; null until `attachDats`, and null when `dynamicParts` is 0) sits over `world.dyn`; `world.dyn` stays the pose and draw layer and is still reachable for `setRemap`, `drawnLastFrameOf`, `stats`.
+
+- **Create.** `h = serverObjects.create({ setupId, objScale?, placement?, desc? })`. The parts are world-geom `resolveSetupParts(setup, placement, { partChanges })`: the ObjDesc's `animPartChanges` are the replacement GfxObj per Setup part index (a change equal to the Setup's own GfxObj, or to a part index the Setup lacks, is ignored), `placement` is the host's placement key (`serverObjectPlacement` in the renderer; Resting when omitted; a missing key falls back to Default). The record is made by `ModelLib.objectForParts` once per distinct (Setup, placement, effective changes) and shared, refcounted and evicted like every other; no change at Resting is the shared `objectFor(id, false)` record. A part with no geometry has no row (`ObjectRec.parts` omits it) but stays in `resolvedOf(h)`. -1 = unknown Setup, no drawable part, or no contiguous run in the band (`world.dyn.stats.refused`).
+- **ObjScale is the layer's, not the host's.** `setPose(h, entry, frames?, cells?, nCells?)` takes `entry` WITHOUT the ObjScale (rotation and translation, Y-up, block origin included) and multiplies the scale in (`entry x diag(s, s, s)`, what three's `group.scale` does). A scale that is not finite and > 0 is 1. Everything else is `world.dyn.setObjectPose`. `cells` is copied (one scratch array may serve every object); `frames` is kept by reference for the holder's items, so it must be a per-object array that stays unchanged until that object's next `setPose`.
+- **Held items.** `attach(holder, item, location, placement?)`: `location` is the ParentLocation (a key of the holder Setup's `holdingLocations`; the part it names may have no geometry), `placement` the item's own placement frame (the ParentEvent's; omitted keeps the placement it was created with). The item is its own band object: its record, its `SurfaceRemap` and its drawn bit are its own. From then on it is posed only through its holder (`setPose(item)` returns false) at `heldItemMatrixInto(holder part world x holding frame x item ObjScale)` with the chain `holder ObjScale x part scale` divided out (retail does not scale a child by its holder), in the holder's cells. It is posed at once when the holder already has a pose, else it stays unfiled until the first one. Every `setPose` of the holder recomposes its items; a pose that changes no matrix writes nothing (the band's compare). An attached item cannot hold items (retail parents to the creature, three.js does the same), and an item has one holder: attaching it again moves it.
+- **Hide / detach / remove.** `hide(holder)` unfiles it and its items until its next pose; an attached item is hidden by detaching it (`detach(item)`: unfiled until `setPose(item)`). `remove(holder)` removes its items too: they are the holder's COPY of the item (the host's world object stays the host's), as the three.js path destroys the copies with the holder. Removing an item detaches it first.
+- **Appearance seam (A3.1).** Only AnimPartChanges are applied. `descOf(h)` returns the ObjDesc whole, and `onObjDesc(h, desc, rec)` is called after each create that carries one: build the `SurfaceRemap` there and `world.dyn.setRemap(h, remap)`. Nothing in this layer reads a texture or a palette.
+- **Not modelled.** An ObjDescEvent that changes the part set (remove and create again; the held items go with the holder, so re-attach), animated parts of a held item, an item held by an item, `DynamicParts` for a bare GfxObj with holding locations. `world.dyn.partWorldInto(h, k, out)` is the f64 world matrix of a part as last posed.
+- **Checks.** `tests/verify-acgl2-server-objects.ts` (hand-built Setups against three's `matrixWorld`: part set, ObjScale, placement, every holding location x holder transform x scales x item placement x rest/animated, follow-the-holder, lifecycle, zero allocation with a positive control) and `tests/verify-acgl2-server-objects-dat.ts` (the 65 CreateObjects recorded in `tests/fixtures/ac-session-001.bin` on the real dats, the recorded wielded spear on its holder, every holding location of the recorded holders; needs the dats).
+
 ## Known limitations (M1)
 
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
   (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
   order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
+- The billboard pass runs only on frames that draw the landscape (`landscapeDraws`); a dungeon-view frame (cell mode 2, or the landscape switched off) poses no outdoor billboard part, and the first landscape frame after it poses them for the camera of that frame.
 - Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
 - Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
   still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
@@ -215,6 +230,48 @@ per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
 the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
 programs produce the same depth.
+
+## Detail textures (A4.6): buildings and env cells only
+
+Retail facts (decomp build 11.4186, cited as `Name @ addr`):
+
+- **Landscape detail is off in the end-of-retail client.** `SmartBox::SetDetailTexturing @ 00451df0` passes the preference to
+  `LScape::SetDetailTexturing @ 00506b40` as (landscape, building, environment, object = 0), and `Render::UpdateFromPreferences @ 0054d850`
+  forces the landscape flag false. So only buildings and env cells get detail. The dat does name a landscape detail texture (terrain_desc list
+  index 0) and the three.js path has a 1999-era landscape pass behind its own checkbox; acgl2 implements neither (retail wins).
+- **One option row** drives both: "Environment Detail Textures" (`Render.BuildingDetailTextures`, `m_RenderPrefs.EnvironmentDetailTextures`).
+- **Where the id comes from:** the region's `terrainDesc[i].terrainTex.detailTexGID` / `detailTexTiling`; `LScape::SetDetailTexturing` reads list
+  index 1 for buildings and 2 for environment, `GenerateDetailSurface @ 00506230` builds the surface (an invalid id gives none).
+- **Which surfaces:** `RenderDeviceD3D::DrawBuilding @ 0059f2a0` (building parts) and `DrawEnvCell @ 0059f170` (the cell structure only) set
+  `Render::curr_detail_surface` with blend DESTCOLOR / INVSRCALPHA; `DrawPartCell @ 005a07a0` clears it, so statics, scenery, objects and cell
+  stabs get none.
+- **How:** `D3DPolyRender::RenderMeshSubset @ 0059ca10` draws every subset a second time through `ACRender::SetDetailSurfaceInternal @ 006b6280`
+  (detail image, WRAP, trilinear, blend 9 / 6, depth LESSEQUAL), texture coordinate set 1 = set 0 x tiling (`SetDetailTiling @ 0059c150`),
+  stage-0 ops from `SetSurface @ 0059c4d0` (MODULATE with the lit diffuse). Equation, in gamma space:
+  `out = detail.rgb * L * dst + dst * (1 - detail.a)`, L the lit vertex colour, dst what the first draw wrote. No distance fade
+  (`ACRender::get_alpha_for_z @ 006b6230`, 10 m to 50 m, is only on the immediate-mode paths).
+- **Not in three's version** (`DetailTexturing.ts`, which clamps `texel * L * (1 + detail * L - alpha)` and ignores both): the fixed-function fog
+  applies to the second draw's source colour too (so fogged pixels are modulated by the fogged detail), and an alpha-tested (clip) subset keeps
+  its alpha test for the second draw, against the DETAIL alpha. acgl2 follows retail on both ([drv] from the state set-up above; not compared
+  against a retail frame).
+
+Does retail's second draw actually run? (resolved statically from the decomp, after a review asked; no live probing): yes. `RenderMeshSubset` gates it on
+`MeshBuffer.detailTilingFactorSet` != 0, and the field looks write-once-by-itself in the Ghidra body, but `ConstructMesh @ 0059dfa0` stores its tiling
+argument there as its last store (0059e982), 1.0 for a GfxObj (`CGfxObj::InitLoad @ 005346b0`) and 3.0 for an env cell (`CEnvCell::UnPack @ 0052d470`);
+`copyVert @ 0059c080` fills UV set 1 with the same factor x UV and `SetDetailTiling @ 0059c150` rescales it to the current tiling. The single-pass branch is
+dead (`trysinglepass @ 008ed064` is a never-written .bss static), so every detailed subset takes the DESTCOLOR two-pass route modelled here. `use_built_mesh`
+is 1 whenever the client runs (`DBCache::IsRunTime()`) and the build succeeded; the poly-list route of `DrawEnvCell` (a single-pass BLENDCURRENTALPHA lerp,
+a different equation) is only the fallback for a failed build and is not modelled. Landscape is never re-enabled: every caller of
+`LScape::SetDetailTexturing` passes 0 for it (`ResetDetailTexturing @ 00453070`, `LScape::ChangeRegion @ 00506cb0`) or the forced-false preference. Fog:
+the second draw leaves D3DRS_FOGENABLE as `SetSurface` set it for the base draw (`SetFFFogAlphaDisabled @ 005a2f30` is SetRenderState 28), so the detail
+source is fogged like the base colour [drv from D3D9 semantics, not compared against a retail frame].
+
+How acgl2 does it, with no extra draw call: the `mesh` and `cell` programs take a second texture sample in the same fragment. A building shell
+part carries `PART_DETAIL_BUILDING` (512) in part-meta y (outside the light-set ranges, which the mesh program ignores); the cell program tells the
+cell structure from a stab by the light-set range already in that texel. The Frame block grew to 160 B: `u_detailTiling` (x building, y
+environment, 0 = off) is the scale and the enable flag at once, set from `FrameInput.detailTexturing` (omitted = off). The sampler `u_detail` is
+unit 7 (mesh) or 8 (cell). The land and punch programs have no detail path. The alpha pass is not detailed: retail modulates the framebuffer
+after a translucent blend, which a per-fragment fold cannot reproduce (known difference). Detail UV is raw UV x tiling (no scroll, no mip bias).
 
 ## Winding contract (mirrored view, CCW front)
 
