@@ -402,6 +402,8 @@ export class TextureDecoder {
    * Get RGBA pixel data from any icon/texture ID, auto-detecting whether
    * it's a SurfaceTexture, direct Texture, or other type.
    */
+  // TextureManager keeps its own copy of this dispatch (and of getIconRGBAAsync) so that an instance
+  // override of its getRGBA / getDirectRGBA is honoured (verify-phase38); keep the two in step.
   getIconRGBA(iconId: number, paletteId?: number): RgbaImage | null {
     const fileType = (iconId >> 24) & 0xFF;
     if (fileType === PortalFileType.SurfaceTexture) {
@@ -470,7 +472,8 @@ export class TextureDecoder {
   }
 
   /**
-   * Async version of getIconRGBA that handles JPEG textures.
+   * Async version of getIconRGBA that handles JPEG textures. (TextureManager has a twin that
+   * dispatches through its own overridable methods; see getIconRGBA.)
    */
   async getIconRGBAAsync(iconId: number, paletteId?: number): Promise<RgbaImage | null> {
     const fileType = (iconId >> 24) & 0xFF;
