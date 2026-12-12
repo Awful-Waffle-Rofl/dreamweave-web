@@ -99,7 +99,7 @@ function lights() {
     objectForParts: (id) => lib.objectFor(id, false),
   };
   const so = new ServerObjects(r.w.dyn!, lib);
-  const pool = { ids: new Set<number>([0xa9b40151]), has(id: number) { return this.ids.has(id >>> 0); } };
+  const pool = { ids: new Set<number>([0xa9b40151]), has(id: number) { return this.ids.has(id >>> 0); }, hasAt(a: ArrayLike<number>, i: number) { return this.has(a[i]); } };
   const collect = () => { const s = new LightList(), d = new LightList(); so.collectLights(pool, s, d); return { s, d }; };
   return { so, pool, collect };
 }
@@ -194,7 +194,7 @@ describe('the lights of a server object (collectLights)', () => {
     const a = so.create({ setupId: LAMP_ID }), b = so.create({ setupId: LAMP_ID });
     so.setPose(a, entry(0, 0, 0), null, CELL, 1); so.setPose(b, entry(50, 0, 0), null, CELL, 1);
     const s = new LightList(), d = new LightList();
-    const pool = { has: () => true };
+    const pool = { hasAt: () => true };
     so.collectLights(pool, s, d);
     expect(d.count).toBe(4);
     so.setPose(a, entry(10, 0, 0), null, CELL, 1);
@@ -217,7 +217,7 @@ describe('pickObjectLights (Render::minimize_object_lighting @ 0054d480)', () =>
     return { sel, idx };
   };
   const run = (d: { sel: Float64Array; idx: Int32Array }, nd: number, s: { data: Float64Array; idx: Int32Array }, ns: number, r = 0.5): number[] => {
-    const out = new Int32Array(8);
+    const out = new Int32Array(16); // room to spare: a cap that let a ninth light through must show
     const n = pickObjectLights(d.sel, d.idx, nd, s.data, s.idx, ns, [0, 0, 0, r], out);
     return Array.from(out.subarray(0, n));
   };
@@ -233,7 +233,7 @@ describe('pickObjectLights (Render::minimize_object_lighting @ 0054d480)', () =>
   });
   it('a light that does not reach is skipped and does not use a slot: of statics at x = 1..10 with falloff 4 and sphere radius 0.5, only those within 4.5 are taken', () => {
     expect(run(dynamics([]), 0, statics(10, 4), 10)).toEqual([100, 101, 102, 103]);
-    expect(run(dynamics([20, 3]), 2, statics(10, 4), 10, 0.5)).toEqual([201, 100, 101, 102, 103]); // dynamic x = 20 (falloff 100) reaches: 20 < 100.5. All four static within 4.5.
+    expect(run(dynamics([20, 3]), 2, statics(10, 4), 10, 0.5)).toEqual([200, 201, 100, 101, 102, 103]); // both dynamic lights (falloff 100) reach; four statics within 4.5
   });
   it('a dynamic light out of reach is dropped, a static one behind it still counts', () => {
     const d = dynamics([50], 10); // 50 > 10 + 0.5

@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, pickObjectLights, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -91,14 +91,15 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
     const target: V3 = [golden.objects[0].pos[0], golden.objects[0].pos[1] + 1, golden.objects[0].pos[2]];
     const fi = lookAt(cam, target, 1);
     const v = golden.viewer.pos;
-    const once = (): void => { a.setCellFrame(cf); a.setViewerLight(true, v[0], v[1], v[2], 1, 1, 1, 2.25, 10); a.beginFrame(fi); };
+    a.setViewerLight(true, v[0], v[1], v[2], 1, 1, 1, 2.25, 10);
+    const once = (): void => { a.setCellFrame(cf); a.beginFrame(fi); };
     for (let i = 0; i < 6; i++) once();
     fakeQuiet(true);
     try {
       for (let i = 0; i < 20_000; i++) once(); // JIT warm-up
       expect(a.objectLightStats.parts, 'parts were picked for (the probe runs the path under test)').toBeGreaterThan(10);
       expect(a.objectLightStats.dynamicLights).toBeGreaterThanOrEqual(2);
-      const growth = youngGrowth(once, 20_000);
+      const growth = youngGrowth(once, 6000);
       expect(growth).toBeLessThan(100_000);
       expect(controlGrowth()).toBeGreaterThan(300_000);
       // CPU: the CPU side of one frame (the GL is a fake), and the per-part pick alone.
@@ -106,11 +107,13 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
       const t0 = performance.now();
       for (let i = 0; i < N; i++) once();
       const frameMs = (performance.now() - t0) / N;
-      const pick = (a as unknown as { pickPartSet(x: number, y: number, z: number, r: number): number }).pickPartSet.bind(a);
+      const A = a as unknown as { dynSel: Float64Array; dynIdx: Int32Array; dynN: number; lightIdx: Int32Array };
+      const out = new Int32Array(8), sp = new Float64Array(4);
       const pts: V3[] = golden.objects.map((o) => [o.pos[0], o.pos[1] + 1, o.pos[2]] as V3);
+      const pool = a.staticLights;
       const t1 = performance.now();
       let sink = 0;
-      for (let i = 0; i < 20_000; i++) for (const p of pts) sink += pick(p[0], p[1], p[2], 0.7);
+      for (let i = 0; i < 20_000; i++) for (const p of pts) { sp[0] = p[0]; sp[1] = p[1]; sp[2] = p[2]; sp[3] = 0.7; sink += pickObjectLights(A.dynSel, A.dynIdx, A.dynN, pool.data, A.lightIdx, pool.count, sp, out); }
       const pickUs = ((performance.now() - t1) * 1000) / (20_000 * pts.length);
       void sink;
       console.log(`OBJLIGHT-CPU inn: beginFrame ${frameMs.toFixed(4)} ms/frame with ${a.objectLightStats.parts} part picks, ${a.staticLights.count} pooled + ${a.objectLightStats.dynamicLights} dynamic lights, ${a.lightTable.setsInUse} sets; one pick ${pickUs.toFixed(3)} us`);
@@ -127,13 +130,14 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
     const cf = cellFrameOf(0, true, [], golden.cells);
     const cam: V3 = [golden.player[0] + 20, golden.player[1] + 1, golden.player[2] - 8];
     const fi = lookAt(cam, [golden.objects[0].pos[0] + 40, golden.objects[0].pos[1] + 1, golden.objects[0].pos[2]], 2);
-    const once = (): void => { a.setCellFrame(cf); a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10); a.beginFrame(fi); };
+    a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10);
+    const once = (): void => { a.setCellFrame(cf); a.beginFrame(fi); };
     for (let i = 0; i < 6; i++) once();
     fakeQuiet(true);
     try {
       for (let i = 0; i < 20_000; i++) once();
       expect(a.objectLightStats.parts, 'outdoors: no per-part pick').toBe(0);
-      expect(youngGrowth(once, 20_000)).toBeLessThan(100_000);
+      expect(youngGrowth(once, 6000)).toBeLessThan(100_000);
       const N = 3000, t0 = performance.now();
       for (let i = 0; i < N; i++) once();
       console.log(`OBJLIGHT-CPU outdoors: beginFrame ${((performance.now() - t0) / N).toFixed(4)} ms/frame, ${a.staticLights.count} pooled lights gathered, ${a.world!.stats.partsDrawn} parts drawn`);

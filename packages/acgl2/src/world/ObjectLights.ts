@@ -43,6 +43,14 @@ export class LightList {
   rank = new Float64Array(3 * 16);
   count = 0;
   clear(): void { this.count = 0; }
+  /** Reserve the next record and return its index; the caller writes `data[i * 8 ..]` and `rank[i * 3 ..]` (no call with eleven double arguments, which allocates unless it is inlined). Re-read `data`/`rank` after the call: they may have grown. */
+  next(): number {
+    if ((this.count + 1) * LIGHT_FLOATS > this.data.length) {
+      const d = new Float64Array(this.data.length * 2); d.set(this.data); this.data = d;
+      const k = new Float64Array(this.rank.length * 2); k.set(this.rank); this.rank = k;
+    }
+    return this.count++;
+  }
   add(x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number, rx: number, ry: number, rz: number): void {
     if ((this.count + 1) * LIGHT_FLOATS > this.data.length) {
       const d = new Float64Array(this.data.length * 2); d.set(this.data); this.data = d;
@@ -73,6 +81,8 @@ export class CellIdLookup {
       this.keys[s] = k; this.used[s] = 1;
     }
   }
+  /** `has(ids[i])` with the id read here: an id above 2^30 passed as an argument is a boxed double unless the call is inlined. */
+  hasAt(ids: ArrayLike<number>, i: number): boolean { return this.has(ids[i]); }
   has(id: number): boolean {
     const k = id | 0;
     let s = Math.imul(k, 0x9e3779b1) >>> 7 & this.mask;

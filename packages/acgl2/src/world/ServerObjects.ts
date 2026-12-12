@@ -212,7 +212,7 @@ export class ServerObjects {
    * from the object's origin. A hidden, unposed or removed object adds nothing; an object with no env cell (outdoors) adds nothing, as in retail, where only the
    * visible env cells feed the world light lists. A held item is in its holder's cells. Allocation free once the lists have grown.
    */
-  collectLights(inPool: { has(cellId: number): boolean }, statics: LightList, dynamics: LightList): void {
+  collectLights(inPool: { hasAt(ids: ArrayLike<number>, i: number): boolean }, statics: LightList, dynamics: LightList): void {
     const lit = this.lit;
     for (let n = 0; n < lit.length; n++) {
       const o = lit[n];
@@ -220,14 +220,16 @@ export class ServerObjects {
       const src = o.holder !== null ? o.holder : o;
       const cells = src.lastCells;
       let inCell = false;
-      if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.has(cells[k])) { inCell = true; break; }
+      if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.hasAt(cells, k)) { inCell = true; break; }
       if (!inCell) continue;
       const defs = o.lightDefs!, e = o.entryS, inv = 1 / o.scale;
       const list = (o.physicsState & PHYSICS_STATIC) !== 0 ? statics : dynamics;
       for (let d = 0; d + LIGHT_FLOATS <= defs.length; d += LIGHT_FLOATS) {
         const ox = defs[d] * inv, oy = defs[d + 1] * inv, oz = defs[d + 2] * inv; // entryS carries the ObjScale: divide it back out of the offset
-        list.add(e[0] * ox + e[4] * oy + e[8] * oz + e[12], e[1] * ox + e[5] * oy + e[9] * oz + e[13], e[2] * ox + e[6] * oy + e[10] * oz + e[14],
-          defs[d + 3], defs[d + 4], defs[d + 5], defs[d + 6], defs[d + 7], e[12], e[13], e[14]);
+        const i = list.next(), dd = list.data, rk = list.rank, q = i * LIGHT_FLOATS, p = i * 3;
+        dd[q] = e[0] * ox + e[4] * oy + e[8] * oz + e[12]; dd[q + 1] = e[1] * ox + e[5] * oy + e[9] * oz + e[13]; dd[q + 2] = e[2] * ox + e[6] * oy + e[10] * oz + e[14];
+        dd[q + 3] = defs[d + 3]; dd[q + 4] = defs[d + 4]; dd[q + 5] = defs[d + 5]; dd[q + 6] = defs[d + 6]; dd[q + 7] = defs[d + 7];
+        rk[p] = e[12]; rk[p + 1] = e[13]; rk[p + 2] = e[14];
       }
     }
   }
