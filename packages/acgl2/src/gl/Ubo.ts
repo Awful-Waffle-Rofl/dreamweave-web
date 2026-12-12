@@ -9,7 +9,8 @@
  *                                   24 m cell: 1 = the whole image once, 2 = twice, 0.5 = its top-left half; FrameInput.landscapeTexScale, 1 when omitted)
  *   vec4  sunColor        [20..23]  rgb = sunlight colour * brightness (CLandBlockStruct::calc_lighting's sunlight term), RETAIL's gamma-space value; w unused
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale
- *                                   (objects multiply the ambient by it, the landscape by 1: RetailLighting.ts retailObjectAmbientScale)
+ *                                   (objects AND the env cells multiply the ambient by it, the landscape by 1: `SmartBox::SetWorldAmbientLight` @ 004530a0 is the one render ambient of
+ *                                   everything but the landscape's own per-vertex lighting; RetailLighting.ts retailObjectAmbientScale)
  *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
  *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR any scene target three.js treats as sRGB, whatever its storage format: the gamma-space result is written as-is; 0 = only a target three.js treats as linear: decoded to linear once), w = time (s)
  *   vec4  detail          [36..39]  x = BUILDING detail tiling, y = ENVIRONMENT detail tiling (the region's detail_tex_tiling), each 0 when that kind is off (the option is off, or

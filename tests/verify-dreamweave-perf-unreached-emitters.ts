@@ -377,7 +377,7 @@ describe('the emitter keeps simulating while its draw is left out', () => {
   it('particles age and respawn as before, so the emitter is in step the frame its cell is reached', () => {
     const w = threeRooms();
     const gate = gateFor(w);
-    const live = (): number => (w.c.system as unknown as { particles: unknown[] }).particles.length;
+    const live = (): number => (w.c.system as unknown as { sim: { particles: unknown[] } }).sim.particles.length;
     let inside = -1;
     for (let i = 0; i < 12; i++) {
       gate.draw(camera(), false, () => { inside = drawCensus(w.scene).nodes; });
