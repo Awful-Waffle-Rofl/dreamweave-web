@@ -296,8 +296,11 @@ describe('removeBrowserCopy', () => {
     expect(no).toEqual({ ok: false, errorCode: 'not-vouched', error: 'The browser copy was kept: no game folder is bound.' });
     expect(snapshot(s.store)).toEqual(before);
     expect((await run(s)).ok).toBe(true);
+    const indexKey = 'dreamweave/dat-index/v1/cell-0123456789abcdef.idx';
+    s.store.set(indexKey, new Uint8Array(4)); // a cached directory of the browser copy
     const yes = await removeBrowserCopy(s.store, { vouch: folderVouch(s), pins: s.pins });
     expect(yes.ok).toBe(true);
+    expect(s.store.get(indexKey)).toBeUndefined();
     expect([...yes.removed!].sort()).toEqual(REQ.map((r) => DAT_FILE_NAMES[r]).sort());
     for (const r of REQ) expect(s.store.get(datKey(DAT_FILE_NAMES[r]))).toBeUndefined();
     const st = parseDatState(new TextDecoder().decode(s.store.get(datKey(STATE_FILE_NAME))!), s.pins);

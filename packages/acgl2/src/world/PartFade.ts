@@ -33,7 +33,7 @@
  *
  * ---- Flags -----------------------------------------------------------------------------------------------------------------
  *  PART_FADED    the part's `has_alpha`: the draw-list fill puts its opaque subsets in the alpha list and its clip subsets in the clip list as alpha
- *                (`fadedPipeline`). `World.flags[i] & PART_FADED` is the per-part input a list fill reads.
+ *                (`fadedPipeline`). `World.flags[i] & PART_FADED` is the per-part input `World.visitPart` hands to `ListFill.setPart`, which classifies the part's rows.
  *  PART_UNDRAWN  t == 1: the part draws nothing and is not counted as drawn.
  */
 

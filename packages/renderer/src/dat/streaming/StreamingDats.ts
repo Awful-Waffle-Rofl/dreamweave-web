@@ -25,15 +25,23 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { PackRole } from '@ac/dat-parser/streaming/DatSetFormat.js';
-import { DatClosure, layoutArtIds } from './DatClosure.js';
+import { type ClosureStore, DatClosure, layoutArtIds } from './DatClosure.js';
 import { type CacheHedgePolicy, DEFAULT_CACHE_HEDGE, DatStore, boundedHas, type DatStoreOptions, FetchPriority, type FileKey, type MissScope, fileKey, splitFileKey } from './DatStore.js';
 import { type ObjectCache, NullObjectCache, OpfsObjectCache, SlowReadObjectCache } from './ObjectCache.js';
 import { streamHandlerCost } from '../../telemetry/MainThreadCost.js';
 import { type BootWatchEnv, startBootWatch } from './BootWatch.js';
 import { CHARGEN_LAYOUTS, hasWorldSplit, inWorldLayoutIds } from './WorldSplit.js';
 
+/**
+ * What main.ts and the closure walker use of a streaming store: the hosted DatStore, or the local file store
+ * (dreamweave/localDats/store.ts), which has no network and no pointer of its own.
+ */
+export type StreamingStore = ClosureStore
+  & Pick<DatStore, 'stats' | 'request' | 'scoped' | 'pendingFileLoads' | 'activeLoads' | 'db'>
+  & { readonly pointer: { readonly set: string } };
+
 export interface StreamingDats {
-  store: DatStore;
+  store: StreamingStore;
   closure: DatClosure;
   portal: DatDatabase;
   cell: DatDatabase;
@@ -109,6 +117,9 @@ export interface StreamingDats {
    */
   readonly bootReport: StreamingBootReport;
 }
+
+/** What openStreamingDats returns: a StreamingDats whose store is the hosted DatStore (packs, the network link and the rest). */
+export type HostedStreamingDats = StreamingDats & { store: DatStore };
 
 /**
  * The LayoutDescs the pre-world screens draw (art fetched before open()
@@ -272,7 +283,7 @@ async function wholeWorldPackCached(store: DatStore, scope: StreamScope, cacheHa
 
 /** Awaited before the character screen. */
 const FIRST: PackRole[] = ['boot', 'local', 'skeleton'];
-export async function openStreamingDats(opts: OpenStreamingOptions): Promise<StreamingDats> {
+export async function openStreamingDats(opts: OpenStreamingOptions): Promise<HostedStreamingDats> {
   const watch = startBootWatch(opts.watchEnv);
   try {
     return await openStreamingDatsWatched(opts, watch);
@@ -281,7 +292,7 @@ export async function openStreamingDats(opts: OpenStreamingOptions): Promise<Str
   }
 }
 
-async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: ReturnType<typeof startBootWatch>): Promise<StreamingDats> {
+async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: ReturnType<typeof startBootWatch>): Promise<HostedStreamingDats> {
   const t0 = performance.now();
   let splashMs = 0;
   const bootPacksHook = (s: DatStore): void => {
@@ -507,6 +518,6 @@ export function rebuildOnArrival(
 }
 
 /** Resolves once every file a scope missed is resident (or known absent). */
-export function whenResident(store: DatStore, scope: MissScope): Promise<void> {
+export function whenResident(store: Pick<StreamingStore, 'ensure'>, scope: MissScope): Promise<void> {
   return store.ensure(scope.keys, FetchPriority.Critical);
 }

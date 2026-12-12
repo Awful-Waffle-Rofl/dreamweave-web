@@ -44,6 +44,7 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
@@ -827,6 +828,9 @@ export class Acgl2 {
     this.cache.invalidate();
     this.executor.reset();
   }
+
+  /** What the retail list fill counted in the last `beginFrame` (list entries, flushes by reason, drops, segments). Not part of `FrameStats`, whose host keys are pinned. */
+  get listStats(): Readonly<import('./world/ListFill.js').ListStats> | null { return this.world?.listStats ?? null; }
 
   get stats(): FrameStats {
     const s = this.cache.stats;

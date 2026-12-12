@@ -8,6 +8,7 @@ import type { Vec3 } from '../../../agent/cellPath.js';
 import { guardAutoPlayWorker } from '../../automationEntry.js';
 import { PlannerClient, defaultMakeWorker, type GraphHandOff, type PlannerClientDeps, type PlannerDats, type PlannerWorkerLike } from './plannerClient.js';
 import type { ApSpans } from '../apSpans.js';
+import { ensureEnvCells, type CellRequester } from '../../streaming/cellResidency.js';
 import type { TourPlan } from './protocol.js';
 
 /** What the holder reads of the page. */
@@ -25,9 +26,15 @@ export interface PlannerHolderDeps {
   timeoutMs?: number;
 }
 
-/** The two files of a DatDatabase-shaped source as the planner's reads. */
-export function datsOf(cellDb: Pick<DatDatabase, 'getFileData'>, portalDb: Pick<DatDatabase, 'getFileData'>): PlannerDats {
-  return { cell: (id) => cellDb.getFileData(id), portal: (id) => portalDb.getFileData(id) };
+/**
+ * The two files of a DatDatabase-shaped source as the planner's reads. `store` is the streamed set's store (main.ts:
+ * `worldStreamingDats?.store`): with one, a cell the store has not loaded yet is awaited before the
+ * `need` is answered, so the worker never records it as absent. Without one (whole dats) the reads are as they always were.
+ */
+export function datsOf(cellDb: Pick<DatDatabase, 'getFileData'>, portalDb: Pick<DatDatabase, 'getFileData'>, store?: CellRequester | null): PlannerDats {
+  const dats: PlannerDats = { cell: (id) => cellDb.getFileData(id), portal: (id) => portalDb.getFileData(id) };
+  if (store) dats.ready = (ids) => ensureEnvCells(store, ids);
+  return dats;
 }
 
 export interface PlannerHolder {
