@@ -164,6 +164,17 @@ export class RowTexture {
     return this.data.subarray(index * f, index * f + f);
   }
 
+  /**
+   * Like `item(index)` (grows the texture, marks the row dirty) but returns the float offset of the item inside `shadow` instead of a subarray view,
+   * so a per-frame writer allocates nothing. Read `shadow` AFTER this call: growth replaces the array.
+   */
+  itemOffset(index: number): number {
+    this.ensure(index + 1);
+    this.dirty[Math.floor(index / this.itemsPerRow)] = 1;
+    if (index >= this.used) this.used = index + 1;
+    return index * this.texelsPerItem * 4;
+  }
+
   /** Upload what changed: one texSubImage2D per run of dirty rows (or a whole re-upload after the texture grew). */
   flush(): void {
     const gl = this.gl;
@@ -256,6 +267,18 @@ export class PartMatrices {
     if (meta.lightSet !== undefined) row[13] = meta.lightSet;
     if (meta.translucency !== undefined) row[14] = meta.translucency;
     if (meta.luminosity !== undefined) row[15] = meta.luminosity;
+  }
+
+  /**
+   * Re-pose an already placed part, in place: texels 0-2 (the affine) and the block index are rewritten, the part's light set, translucency and
+   * luminosity are carried over unchanged. Allocates nothing (a per-frame writer: billboard parts), and marks only the part's row dirty, so it
+   * coalesces with every other row write into the same `flush()` upload. The part must have been placed with `set`.
+   */
+  setPose(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
+    if (index >= this.metaLive.length || this.metaLive[index] === 0) throw new Error(`PartMatrices.setPose: part ${index} has not been placed with set()`);
+    const o = this.tex.itemOffset(index);
+    const row = this.tex.shadow; // after itemOffset: growth replaces the array
+    packPart(row, o, m, blockOrigin, blockIndex, row[o + 13], row[o + 14], row[o + 15]);
   }
 
   /** The part index is being freed: its next `set` starts from the default meta again. */
