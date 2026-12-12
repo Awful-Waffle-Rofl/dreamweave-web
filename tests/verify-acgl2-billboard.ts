@@ -662,13 +662,13 @@ describe('acgl2 billboard parts: per-frame allocation', () => {
     expect(oriented).toBeGreaterThan(30);
 
     const both = (): void => { r.w.cull(f1); r.w.cull(f2); };
-    const delta = allocPerFrame(both, { warmup: 20_000 });
+    const delta = allocPerFrame(both, {});
     expect(delta.dirty, describeAlloc(delta)).toBeLessThan(30);
     expect(Math.abs(delta.bytesPerFrame), describeAlloc(delta)).toBeLessThan(1); // one 16-byte box a frame reads 16
     // The positive controls, through the same probe: an empty loop of allocations, and the same pass with one object allocated per frame (what a per-part {x,y,z} would cost).
     expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     let sink: Float64Array | null = null;
-    const withLeak = allocPerFrame(() => { r.w.cull(f1); sink = new Float64Array(4); }, { warmup: 2000 });
+    const withLeak = allocPerFrame(() => { r.w.cull(f1); sink = new Float64Array(4); }, {});
     void sink;
     expect(withLeak.bytesPerFrame, describeAlloc(withLeak)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   }, 120_000);

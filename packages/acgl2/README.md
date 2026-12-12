@@ -305,7 +305,7 @@ scenery pool's arithmetic within 1e-5.
 
 ## Allocation rules
 
-A per-frame path allocates nothing once warm. These are the V8 rules behind that, each measured with `tests/_harness/allocProbe.ts` (bytes per frame; windows that ran a GC are discarded; the empty-body noise floor and a positive control are reported) on node 22.22.1 (V8 12.4), in a fresh process and again inside vitest. `tests/verify-acgl2-alloc-probe.ts` pins the ones marked (pinned) and fails if a V8 upgrade changes them. Only the measured lines are stated as fact.
+A per-frame path allocates nothing once warm. These are the V8 rules behind that, each measured with `tests/_harness/allocProbe.ts` (bytes per frame; windows that ran a GC are discarded; the empty-body noise floor and a positive control are reported) on node 22.22.1 (V8 12.4), in a fresh process and again inside vitest; the micro rules (the table rows other than the Holtburg tier-up one) were also re-measured on node 20.20.2, which is what CI runs, and matched. The pins are not gated by version on purpose: a failure on a new V8 is the tripwire, and the failure message carries `process.version` and the V8 version. `tests/verify-acgl2-alloc-probe.ts` pins the ones marked (pinned) and fails if a V8 upgrade changes them. Only the measured lines are stated as fact.
 
 | Pattern in a frame path | Measured | Do instead |
 |---|---|---|
@@ -319,6 +319,8 @@ A per-frame path allocates nothing once warm. These are the V8 rules behind that
 | code that has not tiered up yet | the Holtburg inn frame read 31577 B/frame in the first 500 frames, 369 B at about 2000 frames, 0 B from about 10000 | warm up 20000+ frames before the first window |
 
 Measuring, and what went wrong before:
+- The probe reads V8's new space only. Typed-array backing stores, large objects and external memory are not counted: a per-frame `new Float64Array(20000)` read 184 B/frame, the same as `new Float64Array(64)` (measured, node 22 and 20). Read a per-frame typed-array construction as "allocates", not as a byte count.
+- `bytesPerFrame` is the mean over the clean windows, with the median and the worst window beside it: 16 KB allocated every 5000 frames read 0.000 as a median and is 3.3 B/frame as a mean. A path that refreshes every P frames needs windows of at least 2P frames. A body that scavenges in every window throws rather than returning NaN.
 - `youngGrowth.ts` read the young generation across windows and summed the windows that grew. A window that scavenged reads low or negative (a one-Float64Array-per-frame loop read +466552, +466616, then -1461056 in consecutive windows), so the sum moved with the GC schedule, and the two single-reading probes (`verify-acgl2-cell-light.ts`, `verify-acgl2-billboard.ts`) accepted a window that scavenged and then grew. `allocProbe.ts` wraps each window in `v8.GCProfiler`, which reports synchronously how many GCs ran inside it, and throws those windows away.
 - Reading `getHeapSpaceStatistics()` costs a constant 2496 B (2272 B on the first read) in this node, not the 2.5 KB to 50 KB some reports gave.
 - The quiet fake GL (`fake.setQuiet(true)`) returns undefined from create calls, so a lazily created GL object is created again every frame and inflates the reading: run live frames before going quiet.

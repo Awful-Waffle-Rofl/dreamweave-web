@@ -28,9 +28,25 @@ describe('allocProbe: the probe itself', () => {
     expect(ctl.bytesPerFrame).toBeGreaterThan(empty.bytesPerFrame + 100 * (empty.noiseFloor + 1));
   }, 60_000);
 
+  it('an allocation that happens only every 5000 frames reads 0 as a median and above the limit as the mean (the number every zero assertion uses)', () => {
+    let k = 0;
+    let keep: number[] | null = null;
+    const r = allocPerFrame(() => { if (++k % 5000 === 0) keep = new Array(2000).fill(1.5); }, { warmup: 5000 });
+    void keep;
+    expect(r.medianBytesPerFrame, describeAlloc(r)).toBeLessThan(LIMIT); // the typical window holds none: why a median-only probe was blind
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT); // 16 KB per 5000 frames = 3.3 B/frame
+    expect(r.maxBytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT);
+  }, 60_000);
+
+  it('a body that scavenges in every window throws instead of returning NaN', () => {
+    let keep: number[] | null = null;
+    expect(() => allocPerFrame(() => { keep = new Array(8000).fill(1.5); }, { warmup: 100, warmupCap: 4000, maxDirty: 6 })).toThrow(/free of a GC/);
+    void keep;
+  }, 60_000);
+
   it('a window that ran a GC is thrown away, not averaged in: a 600000-frame allocating window scavenges, is counted dirty, and no reading comes from it', () => {
     let keep: Float64Array | null = null;
-    const r = allocPerFrame(() => { keep = new Float64Array(4); }, { frames: 600_000, windows: 1, warmup: 1000, maxDirty: 3 });
+    const r = allocPerFrame(() => { keep = new Float64Array(4); }, { frames: 600_000, windows: 1, warmup: 1000, warmupCap: 1, maxDirty: 3, allowIncomplete: true });
     void keep;
     expect(r.dirty, describeAlloc(r)).toBeGreaterThan(0);
     for (const w of r.windows) expect(w).toBeGreaterThan(100); // any window that did survive is a true reading, never a scavenge-lowered one
@@ -39,7 +55,7 @@ describe('allocProbe: the probe itself', () => {
 
 describe('allocProbe: the V8 allocation rules the acgl2 README states', () => {
   const F = 2000;
-  const measure = (step: () => void) => allocPerFrame(step, { frames: F, warmup: 40_000 });
+  const measure = (step: () => void) => allocPerFrame(step, { frames: F });
   const cnt = new Float64Array(1);
   const next = (): number => { cnt[0] += 0.37; return cnt[0]; };
 
@@ -69,6 +85,7 @@ describe('allocProbe: the V8 allocation rules the acgl2 README states', () => {
     const int32 = new Map<number, number>([[0xa9b40101 | 0, 1]]);
     const sink = new Int32Array(1);
     expect(measure(() => { sink[0] += raw.get(ids[0])!; }).bytesPerFrame).toBeGreaterThan(12);
+    expect(measure(() => { sink[0] += raw.get(ids[0] >>> 0)!; }).bytesPerFrame).toBeGreaterThan(12);
     expect(Math.abs(measure(() => { sink[0] += int32.get(ids[0] | 0)!; }).bytesPerFrame)).toBeLessThan(LIMIT);
   }, 60_000);
 
@@ -88,10 +105,15 @@ describe('acgl2 beginFrame + setCellFrame allocate nothing whatever size the cel
       expect(s.a.world!.opaqueCount).toBeGreaterThan(0);
       s.fake.setQuiet(true);
       try {
-        const r = allocPerFrame(s.step, { warmup: 30_000 });
+        const r = allocPerFrame(s.step, {});
         expect(r.dirty, describeAlloc(r)).toBeLessThan(30);
         expect(Math.abs(r.bytesPerFrame), describeAlloc(r)).toBeLessThan(LIMIT);
         expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+        // The control through the scene's own step: a probe that goes blind only on a heavy body is caught here.
+        let keep: Float64Array | null = null;
+        const withLeak = allocPerFrame(() => { s.step(); keep = new Float64Array(4); }, {});
+        void keep;
+        expect(withLeak.bytesPerFrame, describeAlloc(withLeak)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
       } finally {
         s.fake.setQuiet(false);
       }
@@ -105,7 +127,9 @@ describe('acgl2 beginFrame + setCellFrame allocate nothing whatever size the cel
     const n = s.cellFrame.drawn.count;
     const sink = new Int32Array(1);
     const walk = (): void => { for (let i = 0; i < n; i++) sink[0] += w.cellListHeadAt(ids, i); };
-    const r = allocPerFrame(walk, { warmup: 30_000 });
+    const r = allocPerFrame(walk, {});
+    expect(r.dirty, describeAlloc(r)).toBeLessThan(30);
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     expect(sink[0]).not.toBe(0);
     expect(Math.abs(r.bytesPerFrame), describeAlloc(r)).toBeLessThan(LIMIT);
   }, 60_000);

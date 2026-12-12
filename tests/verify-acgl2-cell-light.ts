@@ -321,12 +321,12 @@ describe('acgl2 Lights: the per-frame path allocates nothing once warm', () => {
     for (let i = 0; i < 5; i++) once();
     fake.setQuiet(true); // the fake itself then allocates nothing per GL call
     try {
-      const r = allocPerFrame(once, { warmup: 3000 });
+      const r = allocPerFrame(once, {});
       expect(r.dirty, describeAlloc(r)).toBeLessThan(30);
       expect(Math.abs(r.bytesPerFrame), describeAlloc(r)).toBeLessThan(1); // one 16-byte box a frame reads 16
       // The positive control: the same frame with one object allocated per frame, through the same probe.
       let keep: unknown = null;
-      const control = allocPerFrame(() => { once(); keep = { a: t.lightCount, b: () => keep }; }, { warmup: 3000 });
+      const control = allocPerFrame(() => { once(); keep = { a: t.lightCount, b: () => keep }; }, {});
       void keep;
       expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(48); // an object plus a closure: 96 measured
     } finally {
