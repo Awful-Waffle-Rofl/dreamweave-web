@@ -33,5 +33,5 @@
     "buildId": "seed",
     "at": "2026-12-03T00:00:00.000Z"
   },
-  "notes": "M1-8 scratch (uncommitted): a9b4-census on the Classic preset (census row classic@ldd5 rows)."
+  "notes": "a9b4-census-classic is the same view and pins as a9b4-census on the Classic preset (its tier rows: landscapeDrawDistance 5, degradeDistance 25, adaptiveDegrade true, adaptiveDegradeBias -0.5, from TIER_ROWS.classic in packages/renderer/src/dreamweave/gfx/qualityTiers.ts), for the acgl2 renderer's Classic-preset A/B against three.js."
 }

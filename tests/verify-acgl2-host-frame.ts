@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2FrameError, drawAcgl2Frame, targetIsDisplayEncoded, type Acgl2FrameApi, type FrameRenderer } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
+import { ObjectLightCarrier } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 
 type Ev = string;
@@ -273,6 +274,47 @@ describe('acgl2 host frame: the sky pre-pass through a private scene', () => {
     expect(f.frameMs).toBe(0);
     expect(r.log.filter((e) => e.startsWith('render('))).toHaveLength(1);
     expect(r.log.some((e) => e.startsWith('beginFrame'))).toBe(false);
+  });
+
+  // The cost this change removes: three keeps ONE lights state per scene, and its version moves whenever the set of lit lights moves. A no-GL
+  // model of that: render() does what three's render does first (scene.updateMatrixWorld, which is where an ObjectLightCarrier syncs its
+  // visibility from its owner), then counts the lights it can reach through visible nodes and bumps that scene's version when the count changed.
+  // The REAL ObjectLightCarrier is used, so a carrier whose owner is hidden during a pass really does switch off.
+  function litVersions(skyScene: boolean) {
+    const r = rig();
+    const owner = r.all.find((o) => o.name === 'player')!; // not ported, not sky: drawn by three's main pass, hidden by the legacy pre-pass
+    const carrier = new ObjectLightCarrier(owner);
+    carrier.add(new THREE.PointLight());
+    r.scene.add(carrier);
+    const version = new Map<THREE.Object3D, { n: number; v: number }>();
+    const lit = (o: THREE.Object3D): number => (o.visible ? ((o as THREE.Light).isLight ? 1 : 0) + o.children.reduce((a, c) => a + lit(c), 0) : 0);
+    const real = r.renderer.render;
+    r.renderer.render = (s, c) => {
+      s.updateMatrixWorld();
+      const n = lit(s);
+      const prev = version.get(s);
+      version.set(s, { n, v: prev ? prev.v + (prev.n === n ? 0 : 1) : 0 });
+      return real(s, c);
+    };
+    const v = () => ({ world: version.get(r.scene)?.v ?? 0, sky: version.get(r.skyScene)?.v ?? 0 });
+    return { r, v, frame: () => r.run({ skyScene }) };
+  }
+
+  it('the world scene\'s light-state version stays put across the pre-pass: the carrier of a three-drawn object is not switched off and on again every frame', () => {
+    const m = litVersions(true);
+    m.frame(); // frame 0 settles the carrier
+    const after0 = m.v();
+    for (let i = 0; i < 4; i++) m.frame();
+    expect(m.v()).toEqual(after0);
+    expect(after0.sky).toBe(0); // the private scene sees the same lights every frame too
+  });
+
+  it('control: the legacy pre-pass moves the world scene\'s light-state version twice every frame (the model sees the cost this change removes)', () => {
+    const m = litVersions(false);
+    m.frame();
+    const after0 = m.v().world;
+    for (let i = 0; i < 4; i++) m.frame();
+    expect(m.v().world - after0).toBe(8);
   });
 
   it('legacy: with no private scene the pre-pass is the old hide-everything render of the world scene', () => {

@@ -152,6 +152,8 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       skyScene.background = scene.background;
       skyScene.fog = scene.fog;
       skyScene.environment = scene.environment;
+      // Not copied: environmentIntensity/Rotation, backgroundIntensity/Rotation/Blurriness. Nothing in the host sets them or an environment map
+      // today (the background is a plain Colour), so the pre-pass and the world scene agree. Copy them here when one is introduced.
       try { renderer.render(skyScene, camera); } finally { kids.length = 0; }
     } else {
       // Everything but the sky roots and the lights is hidden (a light's visibility changes the program variants).

@@ -33,5 +33,5 @@
     "buildId": "seed",
     "at": "2026-12-03T00:00:00.000Z"
   },
-  "notes": "M1-8 scratch (uncommitted): a9b4-census on the Low preset (TIER_ROWS.low rows)."
+  "notes": "a9b4-census-low is the same view and pins as a9b4-census on the Low preset (its tier rows: landscapeDrawDistance 8, degradeDistance 50, adaptiveDegrade true, adaptiveDegradeBias 0, from TIER_ROWS.low in packages/renderer/src/dreamweave/gfx/qualityTiers.ts), for the acgl2 renderer's Low-preset A/B against three.js."
 }

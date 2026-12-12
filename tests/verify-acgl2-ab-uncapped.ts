@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, chunkTaskJs, formatTable, mean, pairedDelta, quantile, sampleSd, summarizeArms,
+  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, mean, pairedDelta, quantile, sampleSd, summarizeArms, validateArms,
   type ChunkRecord,
 } from '../tools/lib/acgl2-ab-lib.ts';
 
@@ -60,6 +60,58 @@ describe('armOrder', () => {
     for (let rep = 0; rep < 6; rep++) armOrder(rep, as).forEach((a, p) => { pos.get(a)![p]++; });
     for (const c of pos.values()) expect(c).toEqual([2, 2, 2]);
     expect(armOrder(3, ['solo'])).toEqual(['solo']);
+  });
+});
+
+describe('balancedReps', () => {
+  it('rounds the reps up to a whole Williams square: a multiple of the arm count (twice that for an odd count)', () => {
+    expect(balancedReps(20, 6)).toBe(24);
+    expect(balancedReps(24, 6)).toBe(24);
+    expect(balancedReps(1, 6)).toBe(6);
+    expect(balancedReps(5, 5)).toBe(10);
+    expect(balancedReps(10, 5)).toBe(10);
+    expect(balancedReps(11, 5)).toBe(20);
+    expect(balancedReps(7, 1)).toBe(7);
+    expect(balancedReps(0, 6)).toBe(6);
+  });
+  it('over the rounded count every arm sits in every position, and follows every other arm, equally often (the 20-rep default of the six arms did not)', () => {
+    const tally = (as: string[], reps: number) => {
+      const n = as.length;
+      const pos = new Map<string, number[]>(as.map((a) => [a, new Array<number>(n).fill(0)]));
+      const follows = new Map<string, number>();
+      for (let rep = 0; rep < reps; rep++) {
+        const o = armOrder(rep, as);
+        o.forEach((a, p) => { pos.get(a)![p]++; });
+        for (let i = 1; i < n; i++) follows.set(`${o[i - 1]}>${o[i]}`, (follows.get(`${o[i - 1]}>${o[i]}`) ?? 0) + 1);
+      }
+      return { pos: [...pos.values()].flat(), follows: [...follows.values()], pairs: follows.size };
+    };
+    for (const [n, asked] of [[6, 20], [6, 7], [4, 9], [5, 7], [3, 4]] as const) {
+      const as = ['a', 'b', 'c', 'd', 'e', 'f'].slice(0, n);
+      const t = tally(as, balancedReps(asked, n));
+      expect(new Set(t.pos).size).toBe(1);
+      expect(t.pairs).toBe(n * (n - 1));
+      expect(new Set(t.follows).size).toBe(1);
+    }
+    // the unrounded 20 reps is NOT balanced: the check above can fail
+    const bad = tally(['a', 'b', 'c', 'd', 'e', 'f'], 20);
+    expect(new Set(bad.pos).size).toBeGreaterThan(1);
+  });
+});
+
+describe('validateArms and the wall-clock budget', () => {
+  it('accepts the known arms and refuses an unknown, repeated or empty list before any timed run', () => {
+    expect(() => validateArms(DEFAULT_ARMS)).not.toThrow();
+    expect(() => validateArms(['three', 'acgl2-legacy'])).not.toThrow();
+    expect(() => validateArms(['three', 'acgl'])).toThrow(/unknown arm 'acgl'/);
+    expect(() => validateArms(['three', 'three'])).toThrow(/named twice/);
+    expect(() => validateArms([])).toThrow(/no arms/);
+  });
+  it('the default budget is 15 s per chunk, and the budget is spent exactly at its minute count', () => {
+    expect(defaultBudgetMin(24, 6)).toBe(36);
+    expect(budgetSpent(0, 36)).toBe(false);
+    expect(budgetSpent(36 * 60_000 - 1, 36)).toBe(false);
+    expect(budgetSpent(36 * 60_000, 36)).toBe(true);
   });
 });
 

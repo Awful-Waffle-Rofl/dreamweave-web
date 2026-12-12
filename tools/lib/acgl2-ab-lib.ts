@@ -56,6 +56,37 @@ export function armOrder(rep: number, arms: readonly string[]): string[] {
   return n % 2 === 1 && cycle % 2 === 1 ? order.reverse() : order;
 }
 
+/**
+ * The reps a run must do for its arm order to stay balanced: `reps` rounded UP to a whole number of Williams squares (n reps for an even
+ * arm count, 2n for an odd one). Over any other count some arms sit in some positions, or follow some arms, one time more than the rest.
+ */
+export function balancedReps(reps: number, n: number): number {
+  if (n <= 1) return Math.max(1, Math.ceil(reps));
+  const period = n % 2 === 0 ? n : 2 * n;
+  return Math.max(1, Math.ceil(reps / period)) * period;
+}
+
+/** Throws at once on an unknown, repeated or missing arm name, so a typo costs nothing instead of a whole timed run. */
+export function validateArms(names: readonly string[]): void {
+  if (names.length === 0) throw new Error('no arms named');
+  const seen = new Set<string>();
+  for (const name of names) {
+    armSpec(name);
+    if (seen.has(name)) throw new Error(`arm '${name}' named twice`);
+    seen.add(name);
+  }
+}
+
+/** The wall-clock ceiling of a run in minutes when `--budget-min` is not given: 15 s per chunk, several times what a chunk takes. */
+export function defaultBudgetMin(reps: number, nArms: number): number {
+  return (reps * nArms * 15) / 60;
+}
+
+/** True once a run that started `elapsedMs` ago has used up its `budgetMin` minutes (checked between chunks). */
+export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
+  return elapsedMs >= budgetMin * 60_000;
+}
+
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const s = armSpec(arm);
