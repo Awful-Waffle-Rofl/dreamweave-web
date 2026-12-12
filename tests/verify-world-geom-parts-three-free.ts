@@ -9,6 +9,8 @@ vi.mock('three', () => { throw new Error('@ac/world-geom must not import three')
 
 import { surfaceTextureSource } from '@ac/world-geom/surfaceState.js';
 import { resolveSetupParts, anchoredPartIndices } from '@ac/world-geom/setupParts.js';
+import { billboardRotationInto, isBillboardMode } from '@ac/world-geom/billboard.js';
+import { StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom/staticAnimation.js';
 
 const ID = { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
 
@@ -34,5 +36,22 @@ describe('world-geom surfaceTextureSource and resolveSetupParts: three-free', ()
     expect(parts[0].scale).toEqual({ x: 1, y: 2, z: 3 });
     expect(parts[1].scale).toBeUndefined();
     expect(anchoredPartIndices(setup as never)).toEqual(new Set([2]));
+  });
+});
+
+describe('world-geom billboardRotationInto and StaticDefaultAnimation: three-free', () => {
+  it('billboardRotationInto runs on plain objects', () => {
+    const out = billboardRotationInto(2, { x: 0, y: 0, z: 0, w: 1 }, { x: 0, y: 0, z: 5 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 });
+    expect(out).toEqual({ x: 0, y: 0, z: 0, w: 1 });
+    expect(isBillboardMode(2)).toBe(true);
+  });
+
+  it('StaticDefaultAnimation steps a plain animation', () => {
+    const f = (z: number) => ({ origin: { x: 0, y: 0, z }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
+    const anim = { id: 1, flags: 0, numParts: 1, numFrames: 2, posFrames: [], partFrames: [{ frames: [f(0)], hooks: [] }, { frames: [f(1)], hooks: [] }] };
+    const sda = new StaticDefaultAnimation(anim as never);
+    expect(sda.pose()).toHaveLength(1);
+    expect(sda.step(1 / 30)).toHaveLength(1);
+    expect(staticStepAllowed(1 / 30)).toBe(true);
   });
 });
