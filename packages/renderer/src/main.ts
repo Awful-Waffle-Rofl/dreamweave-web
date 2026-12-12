@@ -193,6 +193,8 @@ import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } fro
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
+import { Acgl2FeedHub, landblockObserverFor, teeBlockPool } from './dreamweave/acgl2/feed.js';
+import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -561,7 +563,7 @@ import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
-import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2703,8 +2705,15 @@ async function main() {
   // move through instanceMatrix) — freeze them once attached (the per-cell
   // furniture pools under an EnvCell group are NOT frozen here: their parent
   // is placed after the mesh exists).
-  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
-  const poolRemove = (m: THREE.Object3D) => sceneManager.scene.remove(m);
+  // DreamWeave acgl2 (dreamweave/acgl2, debug builds only; the page never carries any of it otherwise): the pooled scenery and
+  // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
+  const acgl2Page = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
+  const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
+  const acgl2PortedMeshes = new Set<THREE.Object3D>();
+  // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
+  if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
+  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); if (acgl2Page) acgl2PortedMeshes.add(m); };
+  const poolRemove = (m: THREE.Object3D) => { sceneManager.scene.remove(m); if (acgl2Page) acgl2PortedMeshes.delete(m); };
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
   const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
   // PERF.1 (part-bucket slice) — building exteriors pool. Separate from
@@ -2846,12 +2855,15 @@ async function main() {
   };
   const landblockObjects = new LandblockObjectStreamer({
     cellDb,
-    addToScene: o => { sceneManager.add(o); rendererWarmup?.noteAdded(o); },
-    removeFromScene: o => { sceneManager.scene.remove(o); },
+    addToScene: o => { sceneManager.add(o); rendererWarmup?.noteAdded(o); if (acgl2Page && o.name === 'portal_punch') acgl2PortedMeshes.add(o); },
+    removeFromScene: o => { sceneManager.scene.remove(o); if (acgl2Page) acgl2PortedMeshes.delete(o); },
     setTerrainVisible: v => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,
     buildingInstancer,
-    sceneryPool, staticsPool, buildingsPool,
+    // Debug builds: every block add / remove is also told to acgl2's world feed (dreamweave/acgl2/feed.ts); otherwise the pools as they were.
+    sceneryPool: acgl2Hub ? teeBlockPool(sceneryPool, 'scenery', acgl2Hub) : sceneryPool,
+    staticsPool: acgl2Hub ? teeBlockPool(staticsPool, 'static', acgl2Hub) : staticsPool,
+    buildingsPool: acgl2Hub ? teeBlockPool(buildingsPool, 'building', acgl2Hub) : buildingsPool,
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -24361,6 +24373,39 @@ async function main() {
       postChat: (text) => gameUI.addSystemMessage(text),
       storage: tierStorage,
     });
+  }
+
+  // DreamWeave acgl2 (dreamweave/acgl2/install.ts), debug builds only, default OFF: `?acgl2=1` or `acDebug.setAcgl2(bool)` draws outdoor
+  // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
+  if (DW_DIAG_BUILD && acgl2Hub) {
+    const skyRoots: THREE.Object3D[] = [];
+    const portedRoots: THREE.Object3D[] = [];
+    const acgl2Install: Acgl2Installation = installAcgl2({
+      host: sceneManager, search: window.location.search, debugBag: debugBag(), hub: acgl2Hub,
+      roots: {
+        sky: () => { skyRoots.length = 0; skyRoots.push(skybox.skyObject); if (skybox.skyObjectsGroup) skyRoots.push(skybox.skyObjectsGroup); return skyRoots; },
+        ported: () => {
+          portedRoots.length = 0;
+          for (const m of terrainRenderer.poolMeshes()) portedRoots.push(m);
+          for (const m of pooledBuildingMeshes) portedRoots.push(m);
+          for (const m of acgl2PortedMeshes) portedRoots.push(m);
+          return portedRoots;
+        },
+      },
+      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.controller.degMul },
+      // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
+      // Classic only for now: the Enhanced pipeline (frameHook) adds sky layers (Veil, cloud detail) that draw with depthTest off and so
+      // belong in the pre-pass, which the host does not know them for yet; until they are listed as sky roots the whole frame stays three's.
+      outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible && sceneManager.frameHook === null,
+      load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
+    });
+    const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
+    if (dbg) {
+      /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */
+      dbg.setAcgl2 = (on: boolean) => acgl2Install.setEnabled(on === true);
+      /** The acgl2 host's report: switch, health, why it fell back, the world feed. */
+      dbg.acgl2Info = () => acgl2Install.info();
+    }
   }
 
   // VISUAL.72 — restore the persisted Field of View to the main camera on load.

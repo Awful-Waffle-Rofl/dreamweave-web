@@ -229,6 +229,12 @@ export class TerrainRenderer {
     this.attacher = attacher;
   }
 
+  /** DreamWeave acgl2 (dreamweave/acgl2/feed.ts): told which landblocks TerrainManager just loaded and unloaded, as the data loads (before any deferred visuals). Null = nothing. */
+  private landblockObserver: ((loaded: readonly number[], unloaded: readonly number[]) => void) | null = null;
+  setLandblockObserver(observer: ((loaded: readonly number[], unloaded: readonly number[]) => void) | null): void {
+    this.landblockObserver = observer;
+  }
+
   /** Register a callback fired once per unloaded landblock (see `detacher`). */
   setLandblockDetacher(detacher: ((fileId: number) => void) | null): void {
     this.detacher = detacher;
@@ -934,6 +940,7 @@ export class TerrainRenderer {
   update(worldX: number, worldZ: number, opts?: { deferVisuals?: boolean }): { added: number; removed: number } {
     const defer = opts?.deferVisuals === true;
     const { loaded, unloaded } = this.terrainManager.update(worldX, worldZ);
+    if (this.landblockObserver && (loaded.length > 0 || unloaded.length > 0)) this.landblockObserver(loaded, unloaded);
     if (this.pendingVisualCount > 0) {
       for (const id of unloaded) this.deferredVisuals.delete(id);
       // Built at the LOD they were deferred at; the re-LOD below moves any whose LOD changed.
@@ -1368,6 +1375,7 @@ export class TerrainRenderer {
    * Remove all terrain meshes from the scene.
    */
   clear(): void {
+    if (this.landblockObserver && this.meshes.size > 0) this.landblockObserver([], [...this.meshes.keys()]);
     this.deferredVisuals.clear();
     this.deferredFlush = false;
     for (const mesh of this.meshes.values()) mesh.geometry.dispose();

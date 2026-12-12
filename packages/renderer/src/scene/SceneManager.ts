@@ -378,9 +378,16 @@ export class SceneManager {
 
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
+  /**
+   * DreamWeave acgl2 (dreamweave/acgl2/install.ts, debug builds only): draws an OUTDOOR world frame in place of the plain one;
+   * `plain` is the ordinary single three.js pass for a frame it hands back. Never called with an indoor view. Null (the default) = the plain draw.
+   */
+  worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null = null;
+  private readonly plainDraw = (): void => { this.renderer?.render(this.scene, this.camera); };
   private readonly drawWorld = (): void => {
     if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial);
-    else this.renderer?.render(this.scene, this.camera);
+    else if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera, this.plainDraw);
+    else this.plainDraw();
   };
 
   private framePresented = false;

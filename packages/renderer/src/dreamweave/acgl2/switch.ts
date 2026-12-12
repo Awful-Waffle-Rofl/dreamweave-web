@@ -1,0 +1,43 @@
+/** The URL spellings of the acgl2 switch: `?acgl2=1` (also `true`, `on`, `yes`) turns it on, anything else (or no parameter) is off. */
+export function acgl2Requested(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2');
+  if (raw === null) return false;
+  return /^(1|true|on|yes)$/i.test(raw.trim());
+}
+
+/** Per-frame numbers acgl2 reports (`__ac.acgl2.stats`; names are the contract tools/lib/perf-frame-recorder.ts and pixel-twin-lib.ts read). */
+export interface Acgl2HandleStats {
+  draws: number;
+  glCalls: number;
+  programSwitches: number;
+  textureBinds: number;
+  triangles: number;
+  partsTested: number;
+  partsDrawn: number;
+  cullMs: number;
+  submitMs: number;
+}
+
+/** `window.__ac.acgl2`. Present (even while off) on a page that can draw with acgl2, absent on one that cannot. */
+export interface Acgl2Handle {
+  /** The acgl2 path is on and drawing outdoor frames. False while off, after a failure and while acgl2 is not yet built. */
+  enabled: boolean;
+  /** CPU ms acgl2 spent last frame (beginFrame + drawOpaque + drawAlpha); 0 on a frame three drew alone. */
+  frameMs: number;
+  stats: Acgl2HandleStats;
+}
+
+export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs'] as const;
+
+export function zeroStats(): Acgl2HandleStats {
+  return { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 };
+}
+
+export function createAcgl2Handle(): Acgl2Handle {
+  return { enabled: false, frameMs: 0, stats: zeroStats() };
+}
+
+/** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
+export function copyStats(into: Acgl2HandleStats, from: Readonly<Acgl2HandleStats>): void {
+  for (const k of ACGL2_STAT_KEYS) into[k] = from[k];
+}
