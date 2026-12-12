@@ -1,9 +1,8 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "types": [],
-    "outDir": "../../dist/acgl2"
+    "composite": false,
+    "types": []
   },
   "include": ["src/**/*.ts"]
 }
