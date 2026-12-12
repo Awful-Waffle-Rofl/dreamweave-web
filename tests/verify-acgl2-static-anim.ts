@@ -289,7 +289,7 @@ describe('static animations: SetOmega spin (Frame::grotate per step, retail)', (
   function partFrames(steps: number, dtSec: number): Float64Array[] {
     const sda = new StaticDefaultAnimation(plainAnim(PARTS, 14));
     const out: Float64Array[] = [];
-    for (let j = 1; j <= steps; j++) { const f = sda.step(dtSec)[0]; out.push(acFrameMatrix(f.origin, f.orientation, null)); }
+    for (let j = 1; j <= steps; j++) { const f = sda.step(dtSec)[0]; out.push(acFrameMatrix(f.origin, f.orientation, SCALES[0])); }
     return out;
   }
 

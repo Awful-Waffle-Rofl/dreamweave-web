@@ -206,12 +206,13 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     for (let i = w.dynCap; i < w.partLimit; i++) if (w.alive[i] && setupGfx.has(w.store.chains[w.chainOf[i]].gfxId)) staticRowsOfSetup++;
     expect(staticRowsOfSetup, 'no Resting-pose static row of an animated Setup').toBe(0);
     // Moving the block's objects out of the ring frees the band; their return holds them again.
+    // (`held` also counts the block's animated SCENERY, which is not in `expected`; this is the only block loaded, so everything held goes and returns.)
     a.setObjectsLoaded(id, false);
-    expect(sa.stats.held).toBe(held - expected.length);
+    expect(sa.stats.held).toBe(0);
     a.setObjectsLoaded(id, true);
     expect(sa.stats.held).toBe(held);
     a.unloadBlock(id);
-    expect(sa.stats.held).toBe(held - expected.length);
+    expect(sa.stats.held).toBe(0);
   });
 
   it('with animatedStatics off (or no band) an animated static is a Resting-pose static row, as before A4.3', () => {
