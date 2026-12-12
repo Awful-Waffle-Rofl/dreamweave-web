@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { hashPaletteColors, markPalettedImage } from '../packages/world-geom/src/index.js';
 import {
   Acgl2, AppearanceLib, ModelLib, OVERRIDE_GRACE_LIMIT, RECOMMENDED_DYNAMIC_PARTS, SurfaceRemap, REC_INTS, TextureArrays,
-  type AppearanceInput,
+  type AppearanceInput, type OverrideBinding,
 } from '../packages/acgl2/src/index.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { blockId, frame, matrix } from './_harness/acgl2WorldRig.ts';
@@ -43,6 +43,8 @@ interface Rig {
   decodes: { plain: number; palette: number };
   chain: number;
   fake: ReturnType<typeof createFakeGl>;
+  /** The fake portal's files: a test can add a surface and build a second model from it. */
+  files: Map<number, Uint8Array>;
 }
 
 function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; dynamicParts?: number } = {}): Rig {
@@ -78,10 +80,17 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; 
   }
   const { chain } = lib.addCellObject({ positions, normals, uvs, indices, surfaceIndices: [0, 2, 4] }, [S_PALETTED, S_PLAIN, S_CLIP]);
   decodes.plain = 0; decodes.palette = 0; // the model's own three surfaces decoded above; what is counted from here is the appearance's
-  return { a, lib, app: new AppearanceLib(a.world!.dyn!, lib), decodes, chain, fake };
+  return { a, lib, app: new AppearanceLib(a.world!.dyn!, lib), decodes, chain, fake, files };
 }
 
 /** An object of `n` parts, every part the model above (so every part draws the same three surfaces), Setup part indices 0..n-1. */
+/** A one-triangle model over one new surface file (4x4 texture `tex`), built after the rig: its own surface needs a layer of its own. */
+function addTinyModel(r: Rig, surfaceId: number, tex: number): void {
+  r.files.set(surfaceId, surfaceBytes(0x2, tex, 0));
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), normals = new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]);
+  r.lib.addCellObject({ positions, normals, uvs: new Float32Array(6), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [0] }, [surfaceId]);
+}
+
 function addCreature(r: Rig, n = 3, objId = 0x02000001, indices?: number[]): number {
   const parts = Array.from({ length: n }, (_, k) => ({ gfxId: 0x01000000 + k, chain: r.chain, local: matrix(0, 0, 0), index: indices?.[k] ?? k, scale: null }));
   // chains[].refs is the owner of the part list in a real library; the hand-built record borrows the chain, so count its uses
@@ -385,6 +394,68 @@ describe('appearance: a full texture array degrades to the model\'s surface and 
     expect(r.app.retryRefused()).toBe(1);
     expect(r.app.complete(c)).toBe(true);
     expect(r.app.resolvedOf(c)).toHaveLength(3);
+  });
+});
+
+describe('appearance: review hardening (A3.1 review of #476)', () => {
+  it('F2: a refused model layer reclaims the grace list on the next beginLoad, so the degraded binding upgrades instead of waiting on unrelated frees', () => {
+    const r = rig({ textures: { maxGroupBytes: 9 * 4 * 4 * 4, startLayers: 2 } });
+    r.lib.overrideGraceLimit = 64;
+    const a = addCreature(r, 1), old = addCreature(r, 1, 0x02000003);
+    r.app.set(a, { paletteColors: palette(20) });
+    r.app.set(old, { paletteColors: palette(21) });               // the bucket is full: 3 model + 3 + 3
+    r.a.world!.dyn!.removeObject(old);                            // 3 layers idle in grace
+    expect(r.lib.overrideStats.grace).toBe(3);
+    addTinyModel(r, 0x08000010, 0x06000020);                      // its own surface is refused: degraded
+    expect(r.lib.stats.degradedBindings).toBe(1);
+    expect(r.lib.stats.pressure).toBe(true);
+    r.lib.beginLoad();
+    expect(r.lib.overrideStats.grace).toBe(0);
+    expect(r.lib.stats.degradedBindings).toBe(0);
+  });
+
+  it('F3: two different palettes that hash alike get two bindings (distinct id, own layer), the same palette content shares one, and both are given back', () => {
+    const r = rig();
+    const from = slotOfSurface(r, S_PALETTED);
+    const p1 = palette(1), p2 = palette(2), p1again = p1.slice();
+    const b1 = r.lib.overrideFor(from, undefined, p1, 'COLLIDE') as OverrideBinding;
+    const b2 = r.lib.overrideFor(from, undefined, p2, 'COLLIDE') as OverrideBinding;
+    const b3 = r.lib.overrideFor(from, undefined, p1again, 'COLLIDE') as OverrideBinding;
+    expect(b2).not.toBe(b1);
+    expect(b2.key).not.toBe(b1.key);
+    expect(b2.imageId).not.toBe(b1.imageId);
+    expect(b2.slot).not.toBe(b1.slot);
+    expect(b3).toBe(b1);                                          // same content: shared, not a third binding
+    expect(b1.refs).toBe(2);
+    expect(r.decodes.palette).toBe(2);                            // one decode per distinct palette
+    expect(r.lib.overrideStats.bindings).toBe(2);
+    // the stored palette is a private copy: changing the caller's array later cannot turn a hit into a miss
+    p1[5] ^= 1;
+    expect(r.lib.overrideFor(from, undefined, p1again, 'COLLIDE')).toBe(b1);
+    for (const b of [b1, b1, b1, b2]) r.lib.releaseOverride(b);
+    r.lib.flushGrace();
+    expect(r.lib.overrideStats.bindings).toBe(0);
+  });
+
+  it('F4: a throw midway through set() gives back what that call took and leaves the previous appearance alone; an empty pump allocates nothing', () => {
+    const r = rig();
+    const h = addCreature(r, 3);
+    r.app.set(h, { paletteColors: palette(30) });
+    const before = r.lib.overrideStats.inUse, held = r.app.stats.held, resolved = r.app.resolvedOf(h);
+    let n = 0;
+    const real = r.lib.slotSurface.bind(r.lib);
+    r.lib.slotSurface = (slot: number) => { if (++n === 4) throw new Error('boom'); return real(slot); };
+    expect(() => r.app.set(h, { paletteColors: palette(31) })).toThrow('boom');
+    r.lib.slotSurface = real;
+    expect(r.lib.overrideStats.inUse).toBe(before);               // only the previous appearance's bindings are in use: nothing leaked
+    expect(r.app.stats.held).toBe(held);
+    expect(r.app.resolvedOf(h)).toBe(resolved);
+    r.app.release(h);
+    expect(r.lib.overrideStats.inUse).toBe(0);
+    // pump with nothing queued: no allocation per call
+    for (let i = 0; i < 2000; i++) r.app.pump();
+    expect(youngGrowth(() => { r.app.pump(); }, 6000)).toBeLessThan(10_000);
+    expect(controlGrowth()).toBeGreaterThan(250_000);
   });
 });
 

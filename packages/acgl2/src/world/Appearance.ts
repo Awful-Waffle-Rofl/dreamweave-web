@@ -93,6 +93,7 @@ export class AppearanceLib {
     const resolved: ResolvedSurface[] = [];
     const pairs: Array<{ from: number; toSlot: number; toBucket: number; part: number }> = [];
     let refused = 0;
+    try {
     for (let k = 0; k < rec.parts.length; k++) {
       const part = rec.parts[k];
       const tex = input!.perPartTextureOverrides?.get(part.index);
@@ -101,13 +102,17 @@ export class AppearanceLib {
         const ob = this.lib.overrideFor(from, tex, palette, hash);
         if (ob === null) continue;
         if (ob === OVERRIDE_REFUSED) { refused++; continue; }
+        bindings.push(ob); // before anything else can throw: the reference overrideFor just took is on the list the catch gives back
         const surf = this.lib.slotSurface(from)!;
-        bindings.push(ob);
         pairs.push({ from, toSlot: ob.slot, toBucket: ob.bucket, part: k });
         resolved.push({ part: k, partIndex: part.index, from, surfaceId: surf.surfaceId, clamp: surf.clamp, image: ob.key.slice(ob.key.indexOf('|') + 1), slot: ob.slot, bucket: ob.bucket });
       }
     }
     this.dyn.setRemap(h, pairs.length > 0 ? new SurfaceRemap(pairs) : null);
+    } catch (e) {
+      this.giveBack({ bindings }); // what this call took: the object keeps its previous appearance and remap, nothing is left held
+      throw e;
+    }
     if (old) this.giveBack(old); // after the new references are held: an image both objects' sets name is never released in between
     this.state.set(h, { input: input!, bindings, resolved, refused });
     if (refused > 0) { this.incomplete.add(h); this.triedAt = this.lib.layersFreed; } else this.incomplete.delete(h);
@@ -133,7 +138,7 @@ export class AppearanceLib {
     this.giveBack(old);
   }
 
-  private giveBack(st: ObjState): void {
+  private giveBack(st: { bindings: OverrideBinding[] }): void {
     for (const b of st.bindings) this.lib.releaseOverride(b);
   }
 
@@ -148,8 +153,9 @@ export class AppearanceLib {
 
   /** Resolve up to `maxObjects` queued appearances (oldest request first), then retry the objects the arrays had no room for when a layer was freed since. Returns how many were resolved. */
   pump(maxObjects = 1): number {
+    if (this.pendingInput.size === 0) { this.retryRefused(); return 0; } // nothing queued: no allocation (the host may call this every frame)
     let done = 0;
-    for (const h of [...this.pendingInput.keys()]) {
+    for (const h of this.pendingInput.keys()) { // deleting the visited key while iterating a Map is safe
       if (done >= maxObjects) break;
       const input = this.pendingInput.get(h) ?? null;
       this.pendingInput.delete(h);

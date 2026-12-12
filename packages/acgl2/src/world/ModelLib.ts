@@ -152,7 +152,16 @@ export interface OverrideBinding {
   readonly bucket: number;
   /** The image id the layer is held under (what `releaseImage` gives back). */
   readonly imageId: string;
+  /** The composite palette the layer was decoded with (a private copy; undefined for a palette-file image): a key hit is confirmed against it. */
+  readonly palette: number[] | undefined;
   refs: number;
+}
+
+function samePalette(a: ReadonlyArray<number> | undefined, b: ReadonlyArray<number> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 /** `overrideFor` outcome: the texture arrays are full even after the grace list was flushed. */
 export const OVERRIDE_REFUSED = Symbol('override-refused');
@@ -405,13 +414,19 @@ export class ModelLib {
     if (!src) return null;
     const clamp = (b.key & 1) === 1;
     const pal = src.paletteColors ? paletteHash : String(src.paletteId ?? 0);
-    const imageId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-    if (imageId === b.imageId) return null;
-    const key = `${b.key}|${imageId}`;
-    const have = this.overrides.get(key);
-    if (have) {
-      if (have.refs++ === 0) this.overrideGrace.delete(key);
-      return have;
+    const plainId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${clamp ? 1 : 0}`;
+    if (plainId === b.imageId) return null;
+    // One binding per (surface, wrap, image). The palette hash is a key, not a proof: a hit is confirmed against the palette itself, and two different
+    // palettes that hash alike get distinct ids (`#n`), so neither wears the other's colours.
+    let key = `${b.key}|${plainId}`, imageId = plainId;
+    for (let n = 1; ; n++) {
+      const have = this.overrides.get(key);
+      if (!have) break;
+      if (samePalette(have.palette, src.paletteColors)) {
+        if (have.refs++ === 0) this.overrideGrace.delete(key);
+        return have;
+      }
+      key = `${b.key}|${plainId}#${n}`; imageId = `${plainId}#${n}`;
     }
     const decode = (): RgbaImage | null => {
       try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; }
@@ -430,7 +445,7 @@ export class ModelLib {
     const slot = this.freeSlots.pop() ?? this.nextSlot++;
     this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
     delete this.slotBucket[slot];
-    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, refs: 1 };
+    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, palette: src.paletteColors?.slice(), refs: 1 };
     this.overrides.set(key, ob);
     return ob;
   }
@@ -742,6 +757,7 @@ export class ModelLib {
   beginLoad(): void {
     const p = this.pressure;
     this.pressure = false;
+    if (p) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
     this.collect(p ? 0 : IDLE_OBJECT_LIMIT);
     this.retryDegraded();
   }
