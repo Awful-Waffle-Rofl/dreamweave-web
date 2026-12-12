@@ -29,24 +29,88 @@ export type CellMode = typeof CELL_MODE_OUTDOORS | typeof CELL_MODE_INDOOR_VIEW 
 export interface CellViewRect { x0: number; y0: number; x1: number; y1: number }
 
 /**
- * One frame of cell visibility. Reused: the same object, sets and rects every frame (valid until the next `update`).
+ * A set of cell ids that is rebuilt every frame WITHOUT allocating: the members are a typed array plus a count (iterate `ids[0 .. count)`), and
+ * membership is a generation-stamped Map that is never cleared. `reset()` only bumps the generation, so a refill touches existing Map keys (no
+ * table rebuild: V8's Set/Map `clear()` swaps in a fresh table and a refill past a few entries reallocates it, a few KB per busy frame).
+ * Stamps of ids that left the host are dropped with `forget` (the hub does it on unload) and by an amortised sweep.
+ */
+export class CellIdSet {
+  ids = new Uint32Array(64);
+  count = 0;
+  private readonly stamp = new Map<number, number>();
+  private gen = 1;
+  private sweepAt = 4096;
+
+  reset(): void {
+    this.gen++;
+    this.count = 0;
+    if (this.stamp.size > this.sweepAt) this.sweep();
+  }
+  add(id: number): void {
+    if (this.stamp.get(id) === this.gen) return;
+    this.stamp.set(id, this.gen);
+    if (this.count === this.ids.length) { const g = new Uint32Array(this.ids.length * 2); g.set(this.ids); this.ids = g; }
+    this.ids[this.count++] = id;
+  }
+  has(id: number): boolean { return this.stamp.get(id) === this.gen; }
+  forget(id: number): void { this.stamp.delete(id); }
+  private readonly dropOld = (g: number, id: number): void => { if (g !== this.gen) this.stamp.delete(id); };
+  private sweep(): void {
+    this.stamp.forEach(this.dropOld);
+    this.sweepAt = Math.max(4096, this.stamp.size * 4);
+  }
+}
+
+/** The flood's clip rectangles of this frame: parallel arrays (`ids[i]` has the rect `vals[4i .. 4i+4)` = x0, y0, x1, y1), `count` in use. Same no-allocation scheme as CellIdSet. */
+export class CellRects {
+  readonly members = new CellIdSet();
+  ids = new Uint32Array(16);
+  vals = new Float64Array(64);
+  count = 0;
+  private readonly slot = new Map<number, number>();
+  reset(): void { this.members.reset(); this.count = 0; }
+  set(id: number, x0: number, y0: number, x1: number, y1: number): void {
+    let i: number;
+    if (this.members.has(id)) i = this.slot.get(id)!;
+    else {
+      this.members.add(id);
+      if (this.count === this.ids.length) {
+        const gi = new Uint32Array(this.ids.length * 2); gi.set(this.ids); this.ids = gi;
+        const gv = new Float64Array(this.vals.length * 2); gv.set(this.vals); this.vals = gv;
+      }
+      i = this.count++;
+      this.ids[i] = id;
+      this.slot.set(id, i);
+    }
+    const o = i * 4;
+    this.vals[o] = x0; this.vals[o + 1] = y0; this.vals[o + 2] = x1; this.vals[o + 3] = y1;
+  }
+  /** The index of the cell's rect in `ids` / `vals`, or -1 when the cell has none this frame (it draws unclipped). */
+  indexOf(id: number): number { return this.members.has(id) ? this.slot.get(id)! : -1; }
+  forget(id: number): void { this.members.forget(id); this.slot.delete(id); }
+}
+
+/**
+ * One frame of cell visibility. Reused: the same object and sets every frame (valid until the next `update`; copy what is kept).
  *
- * - `drawnCells`: the cells whose three groups are visible this frame (surface cells with `mesh.visible`; dungeon groups the cell flood
- *   draws). The census contract: acgl2 draws exactly these.
- * - `viewRects`: the cells clipped to a portal-flood rectangle (indoor view only: the cells the flood from the camera's cell reaches). A
- *   drawn cell with no rect draws unclipped, depth-tested with the landscape, as three does.
- * - `openGateCells`: drawn surface cells that belong to their block's building-portal stab set (visible through an open doorway gate).
+ * - `drawn`: the cells whose three groups are visible this frame (surface cells with `mesh.visible`; dungeon groups the cell flood draws). The census
+ *   contract: acgl2 draws exactly these.
+ * - `rects`: the cells clipped to a portal-flood rectangle (indoor view only: the cells the flood from the camera's cell reaches). A drawn cell with
+ *   no rect draws unclipped, depth-tested with the landscape, as three does.
+ * - `openGate`: drawn surface cells that belong to their block's building-portal stab set (visible through an open doorway gate).
  * - `landscape`: whether the landscape draws this frame (false in a dungeon and in a sealed or portal-less indoor view).
- * - `pool`: the cells whose DAT lights count this frame (retail's visible_cell_table: the viewer's cell and its PVS).
+ * - `pool`: the cells whose DAT lights count this frame. Indoor view: the viewer's cell and its PVS. Dungeon: every streamed cell unless the source says
+ *   otherwise (retail's light table is not narrowed by the view flood: CEnvCell::add_dynamic_lights @ 0052d410 walks the whole `visible_cell_table`),
+ *   so a lamp in a cell the flood hides still lights what is drawn.
  */
 export interface CellFrame {
   mode: CellMode;
   frameNo: number;
   landscape: boolean;
-  readonly drawnCells: Set<number>;
-  readonly viewRects: Map<number, CellViewRect>;
-  readonly openGateCells: Set<number>;
-  readonly pool: Set<number>;
+  readonly drawn: CellIdSet;
+  readonly rects: CellRects;
+  readonly openGate: CellIdSet;
+  readonly pool: CellIdSet;
 }
 
 /** The slice of `landblockObjects.surfaceCellRegistry` the feed reads (SurfaceCellBlock). */
@@ -55,11 +119,10 @@ export interface SurfaceBlockLike {
   readonly stabSet: ReadonlySet<number>;
 }
 
-/** The slice of `sceneManager.indoorView` the feed reads (IndoorViewContext). `cellClip` is the flood's rectangles, keyed by the low 16 bits. */
+/** The slice of `sceneManager.indoorView` the feed reads (IndoorViewContext). The flood's rectangles are NOT on it: they come from `CellFrameSources.indoorClip`. */
 export interface IndoorViewLike {
   readonly blockKey: number;
   readonly cells: ReadonlySet<number>;
-  readonly cellClip?: ReadonlyMap<number, CellViewRect>;
 }
 
 /** The slice of DungeonRenderer + DungeonCellFlood the feed reads. */
@@ -70,7 +133,7 @@ export interface DungeonFeedSource {
   cells(): ReadonlyMap<number, { visible: boolean }>;
   /** DungeonCellFlood.drawnCells(camera): the env cells (low 16 bits) the rule draws, null when the rule has no answer (every streamed group then draws). */
   drawnCells(camera: THREE.Camera): ReadonlySet<number> | null;
-  /** The cells (low 16 bits) whose DAT lights count (the player cell's PVS); absent: the drawn cells. */
+  /** The cells (low 16 bits) whose DAT lights count; absent: every streamed cell (retail does not narrow its light table by the view flood). */
   pool?(): ReadonlySet<number> | null;
 }
 
@@ -78,71 +141,90 @@ export interface CellFrameSources {
   /** blockKey ((bx << 8) | by) -> that block's surface cells. */
   surface(): ReadonlyMap<number, SurfaceBlockLike>;
   indoorView(): IndoorViewLike | null;
+  /**
+   * The CURRENT frame's portal-flood rectangles of the indoor view, keyed by cell index (low 16 bits), or null (no view, no portal data). three computes
+   * them inside `renderIndoorView`, after the feed would run, so the host's source runs the same flood now: `floodIndoorClips(sceneManager.indoorView,
+   * camera, ownMap)` (scene/IndoorView.ts), which is the very call `renderIndoorView` makes. Needs the camera's matrices final (`updateMatrixWorld`).
+   */
+  indoorClip(camera: THREE.Camera): ReadonlyMap<number, CellViewRect> | null;
   dungeon: DungeonFeedSource;
   /** Whether the landscape draws this frame while the camera is outdoors or in an indoor view (a dungeon never has it). */
   landscape(camera: THREE.Camera): boolean;
 }
 
-/** Frames between retries of a cell acgl2 refused (a refused cell is otherwise left alone; its data may simply not be loaded yet). */
+/** Frames before a cell acgl2 refused (or whose load threw) is asked again; counted per cell from its own last attempt. */
 export const CELL_REFUSED_RETRY_FRAMES = 30;
 
-export interface CellFeedCounts { loaded: number; refused: number; loads: number; unloads: number }
+/** `loads` counts loadCell calls acgl2 ACCEPTED; `loadCalls` every call (retries included); `unloads` the unloadCell calls made. */
+export interface CellFeedCounts { loaded: number; refused: number; loads: number; loadCalls: number; unloads: number }
 
 /**
  * Keeps acgl2's cell model equal to the host's loaded cells and hands it the per-frame snapshot.
  *
  * LOADED cells = every surface cell mesh in the registry (built on demand and retired by the streamer) plus every streamed dungeon cell
  * group. They are diffed once per `update` against what acgl2 was told: a new cell is `loadCell`d, a vanished one `unloadCell`d, so a walk in and
- * out of buildings and through a dungeon portal pairs every load with one unload (nothing leaks). Like the world hub, acgl2 is built lazily:
- * `attach` replays every cell loaded so far, `detach` just stops (acgl2 is gone or disposing). A target that throws is reported through
- * `onError` and never reaches the caller.
+ * out of buildings and through a dungeon portal pairs every load with one unload (nothing leaks). A `loadCell` that returns false OR throws is a
+ * refusal (retried after CELL_REFUSED_RETRY_FRAMES); one bad cell never stops the others, and an `unloadCell` that throws is reported and forgotten.
+ * `attach` starts fresh books (acgl2 is built lazily, or rebuilt): the next `update` loads every cell the host has THEN, so a cell that went away
+ * while detached is never loaded. `detach` drops the target and the books.
  *
- * Allocation: after warm-up an `update` allocates nothing of its own (the frame, its sets and map, the rect objects and the bookkeeping are
- * reused; the traversals use `forEach` with member callbacks). Call it once per frame, after the camera is final and after the three-side rules
- * ran (`applySurfaceCellVisibility`, `updateIndoorView`'s flood, `DungeonCellFlood.apply`), and BEFORE the dungeon rule's `restore()`: it reads
- * the visibility they wrote and `drawnCells`.
+ * Allocation: after warm-up an `update` allocates nothing: the frame's collections are typed arrays plus generation-stamped membership maps that are
+ * never cleared (CellIdSet), the bookkeeping maps only update existing keys, and the traversals use `forEach` with member callbacks.
+ *
+ * Call it once per frame, after the camera is final and after the three-side rules ran (`applySurfaceCellVisibility`, `updateIndoorView`,
+ * `DungeonCellFlood.apply`), and BEFORE the dungeon rule's `restore()`: it reads the visibility they wrote and `drawnCells`. When building the frame throws,
+ * `setCellFrame` is skipped (acgl2 keeps the last good frame).
  */
 export class Acgl2CellFeedHub {
   private target: Acgl2CellFeed | null = null;
   /** Every host cell -> the sync generation that last saw it. */
   private readonly seen = new Map<number, number>();
-  /** Cells the target took (loadCell true), and the ones it refused. */
+  /** Cells the target took, and the ones it refused (id -> tick of the last attempt). */
   private readonly told = new Set<number>();
-  private readonly refusedIds = new Set<number>();
+  private readonly refused = new Map<number, number>();
   private gen = 0;
+  private tick = 0;
   private loads = 0;
+  private loadCalls = 0;
   private unloads = 0;
-  private sinceRetry = 0;
 
   private readonly frame: CellFrame = {
     mode: CELL_MODE_OUTDOORS, frameNo: 0, landscape: true,
-    drawnCells: new Set<number>(), viewRects: new Map<number, CellViewRect>(), openGateCells: new Set<number>(), pool: new Set<number>(),
+    drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet(),
   };
-  /** Rect objects handed out in `frame.viewRects`, reused across frames. */
-  private readonly rectPool: CellViewRect[] = [];
-  private rectsUsed = 0;
   // Per-update scratch read by the visitors (members, so the visitors exist once).
   private curPrefix = 0;
+  private curGen = 0;
   private curBlockStab: ReadonlySet<number> | null = null;
   private curPool: ReadonlySet<number> | null = null;
   private curDrawn: ReadonlySet<number> | null = null;
   private curAnyInDrawn = false;
-  private curIndoorBlock = 0;
 
   constructor(private readonly onError: (where: string, err: unknown) => void = () => {}) {}
 
+  /** Start feeding `target` (a second attach replaces the first). The next `update` loads every cell the host has at that moment. */
   attach(target: Acgl2CellFeed): void {
     this.target = target;
-    this.told.clear();
-    this.refusedIds.clear();
-    this.seen.forEach(this.replayVisit);
+    this.forgetAll();
   }
 
-  detach(): void { this.target = null; }
+  detach(): void {
+    this.target = null;
+    this.forgetAll();
+  }
+
+  private forgetAll(): void {
+    this.seen.forEach(this.forgetStamp);
+    this.seen.clear();
+    this.told.clear();
+    this.refused.clear();
+  }
 
   get attached(): boolean { return this.target !== null; }
 
-  get counts(): CellFeedCounts { return { loaded: this.told.size, refused: this.refusedIds.size, loads: this.loads, unloads: this.unloads }; }
+  get counts(): CellFeedCounts {
+    return { loaded: this.told.size, refused: this.refused.size, loads: this.loads, loadCalls: this.loadCalls, unloads: this.unloads };
+  }
 
   /** The last frame built (reused object): for the debug report and tests. */
   get lastFrame(): Readonly<CellFrame> { return this.frame; }
@@ -151,63 +233,67 @@ export class Acgl2CellFeedHub {
   update(sources: CellFrameSources, camera: THREE.Camera, frameNo: number): void {
     const target = this.target;
     if (!target) return;
-    try { this.sync(sources, target); } catch (err) { this.onError('sync', err); }
-    try { this.build(sources, camera, frameNo); } catch (err) { this.onError('build', err); }
+    this.tick++;
+    try { this.sync(sources); } catch (err) { this.onError('sync', err); }
+    let built = false;
+    try { this.build(sources, camera, frameNo); built = true; } catch (err) { this.onError('build', err); } finally {
+      this.curBlockStab = null; this.curPool = null; this.curDrawn = null;
+    }
+    if (!built) return;
     try { target.setCellFrame(this.frame); } catch (err) { this.onError('setCellFrame', err); }
   }
 
   // ---- load / unload -------------------------------------------------------------------------------------------------------------
 
-  private sync(sources: CellFrameSources, target: Acgl2CellFeed): void {
-    const gen = ++this.gen;
-    this.curGen = gen;
+  private sync(sources: CellFrameSources): void {
+    this.curGen = ++this.gen;
     sources.surface().forEach(this.visitBlock);
     if (sources.dungeon.active()) sources.dungeon.cells().forEach(this.visitDungeonCell);
-    // Unload what vanished (deleting during forEach is defined for Map).
-    this.unloadTarget = target;
-    this.seen.forEach(this.dropStale);
-    if (++this.sinceRetry >= CELL_REFUSED_RETRY_FRAMES) {
-      this.sinceRetry = 0;
-      this.refusedIds.forEach(this.retryRefused);
-    }
+    this.seen.forEach(this.dropStale);              // deleting during Map.forEach is defined
+    this.refused.forEach(this.retryRefused);
   }
-
-  private curGen = 0;
-  private unloadTarget: Acgl2CellFeed | null = null;
 
   private readonly visitBlock = (block: SurfaceBlockLike, blockKey: number): void => {
     this.curPrefix = ((blockKey & 0xffff) << 16) >>> 0;
     block.meshes.forEach(this.visitSurfaceCell);
   };
-  private readonly visitSurfaceCell = (_m: { visible: boolean }, idx: number): void => { this.note(((this.curPrefix | idx) >>> 0)); };
+  private readonly visitSurfaceCell = (_m: { visible: boolean }, idx: number): void => { this.note((this.curPrefix | idx) >>> 0); };
   private readonly visitDungeonCell = (_g: { visible: boolean }, id: number): void => { this.note(id >>> 0); };
 
   /** A host cell exists this generation: new to the target -> load it. */
   private note(id: number): void {
     this.seen.set(id, this.curGen);
-    if (this.told.has(id) || this.refusedIds.has(id)) return;
+    if (this.told.has(id) || this.refused.has(id)) return;
     this.request(id);
   }
 
+  /** Ask the target to load `id`; a refusal or a throw both leave it in `refused` (retried on its own clock). */
   private request(id: number): void {
     const t = this.target;
     if (!t) return;
-    this.loads++;
-    if (t.loadCell(id)) { this.told.add(id); this.refusedIds.delete(id); } else this.refusedIds.add(id);
+    this.loadCalls++;
+    let ok = false;
+    try { ok = t.loadCell(id); } catch (err) { this.onError('loadCell', err); }
+    if (ok) { this.loads++; this.told.add(id); this.refused.delete(id); } else this.refused.set(id, this.tick);
   }
 
-  private readonly retryRefused = (id: number): void => { this.request(id); };
-
-  private readonly replayVisit = (_gen: number, id: number): void => { try { this.request(id); } catch (err) { this.onError('replay', err); } };
+  private readonly retryRefused = (at: number, id: number): void => {
+    if (this.tick - at >= CELL_REFUSED_RETRY_FRAMES) this.request(id);
+  };
 
   private readonly dropStale = (gen: number, id: number): void => {
     if (gen === this.curGen) return;
     this.seen.delete(id);
-    this.refusedIds.delete(id);
+    this.refused.delete(id);
+    this.frame.drawn.forget(id); this.frame.openGate.forget(id); this.frame.pool.forget(id); this.frame.rects.forget(id);
     if (this.told.delete(id)) {
       this.unloads++;
-      this.unloadTarget?.unloadCell(id);
+      try { this.target?.unloadCell(id); } catch (err) { this.onError('unloadCell', err); }
     }
+  };
+
+  private readonly forgetStamp = (_gen: number, id: number): void => {
+    this.frame.drawn.forget(id); this.frame.openGate.forget(id); this.frame.pool.forget(id); this.frame.rects.forget(id);
   };
 
   // ---- the frame -----------------------------------------------------------------------------------------------------------------
@@ -215,11 +301,10 @@ export class Acgl2CellFeedHub {
   private build(sources: CellFrameSources, camera: THREE.Camera, frameNo: number): void {
     const f = this.frame;
     f.frameNo = frameNo;
-    f.drawnCells.clear();
-    f.viewRects.clear();
-    f.openGateCells.clear();
-    f.pool.clear();
-    this.rectsUsed = 0;
+    f.drawn.reset();
+    f.rects.reset();
+    f.openGate.reset();
+    f.pool.reset();
 
     if (sources.dungeon.active()) {
       f.mode = CELL_MODE_DUNGEON;
@@ -231,11 +316,8 @@ export class Acgl2CellFeedHub {
       this.curAnyInDrawn = false;
       if (drawn && drawn.size > 0) sources.dungeon.cells().forEach(this.probeDungeonDrawn);
       sources.dungeon.cells().forEach(this.collectDungeon);
-      const pool = sources.dungeon.pool?.() ?? null;
-      this.curPool = pool;
+      this.curPool = sources.dungeon.pool?.() ?? null;
       sources.dungeon.cells().forEach(this.collectDungeonPool);
-      this.curDrawn = null;
-      this.curPool = null;
       return;
     }
 
@@ -244,10 +326,9 @@ export class Acgl2CellFeedHub {
     f.landscape = sources.landscape(camera);
     sources.surface().forEach(this.collectSurfaceBlock);
     if (iv) {
-      this.curIndoorBlock = iv.blockKey & 0xffff;
-      this.curPrefix = (this.curIndoorBlock << 16) >>> 0;
+      this.curPrefix = ((iv.blockKey & 0xffff) << 16) >>> 0;
       iv.cells.forEach(this.addIndoorPool);
-      iv.cellClip?.forEach(this.addViewRect);
+      sources.indoorClip(camera)?.forEach(this.addViewRect);
     }
   }
 
@@ -257,33 +338,26 @@ export class Acgl2CellFeedHub {
   private readonly collectDungeon = (g: { visible: boolean }, id: number): void => {
     const drawn = this.curDrawn;
     const byRule = drawn !== null && drawn.size > 0 && this.curAnyInDrawn;
-    if (byRule ? drawn!.has(id & 0xffff) : g.visible) this.frame.drawnCells.add(id >>> 0);
+    if (byRule ? drawn!.has(id & 0xffff) : g.visible) this.frame.drawn.add(id >>> 0);
   };
-  /** The pool: the source's cells (low 16 bits) when it has them, else the drawn cells. */
   private readonly collectDungeonPool = (_g: { visible: boolean }, id: number): void => {
     const pool = this.curPool;
-    if (pool ? pool.has(id & 0xffff) : this.frame.drawnCells.has(id >>> 0)) this.frame.pool.add(id >>> 0);
+    if (!pool || pool.has(id & 0xffff)) this.frame.pool.add(id >>> 0);
   };
 
   private readonly collectSurfaceBlock = (block: SurfaceBlockLike, blockKey: number): void => {
     this.curPrefix = ((blockKey & 0xffff) << 16) >>> 0;
     this.curBlockStab = block.stabSet;
     block.meshes.forEach(this.collectSurfaceCell);
-    this.curBlockStab = null;
   };
   private readonly collectSurfaceCell = (m: { visible: boolean }, idx: number): void => {
     if (!m.visible) return;
     const id = (this.curPrefix | idx) >>> 0;
-    this.frame.drawnCells.add(id);
-    if (this.curBlockStab!.has(idx)) this.frame.openGateCells.add(id);
+    this.frame.drawn.add(id);
+    if (this.curBlockStab!.has(idx)) this.frame.openGate.add(id);
   };
   private readonly addIndoorPool = (idx: number): void => { this.frame.pool.add((this.curPrefix | idx) >>> 0); };
   private readonly addViewRect = (r: CellViewRect, idx: number): void => {
-    const id = ((this.curIndoorBlock << 16) | idx) >>> 0;
-    let o = this.rectPool[this.rectsUsed];
-    if (!o) { o = { x0: 0, y0: 0, x1: 0, y1: 0 }; this.rectPool.push(o); }
-    this.rectsUsed++;
-    o.x0 = r.x0; o.y0 = r.y0; o.x1 = r.x1; o.y1 = r.y1;
-    this.frame.viewRects.set(id, o);
+    this.frame.rects.set((this.curPrefix | idx) >>> 0, r.x0, r.y0, r.x1, r.y1);
   };
 }

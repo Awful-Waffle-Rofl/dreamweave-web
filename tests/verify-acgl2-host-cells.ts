@@ -14,15 +14,24 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
+import * as v8 from 'node:v8';
+import * as vm from 'node:vm';
 import * as THREE from 'three';
 import {
   Acgl2CellFeedHub, CELL_MODE_DUNGEON, CELL_MODE_INDOOR_VIEW, CELL_MODE_OUTDOORS, CELL_REFUSED_RETRY_FRAMES,
   type Acgl2CellFeed, type CellFrame, type CellFrameSources, type CellViewRect, type IndoorViewLike, type SurfaceBlockLike,
 } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
+import { cellPortalGraph, floodIndoorClips, floodIndoorView, type CellPortalData, type ClipRect } from '../packages/renderer/src/scene/IndoorView.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonCellFlood, setDungeonCellFloodOverride } from '../packages/renderer/src/dreamweave/perf/dungeonCellFlood.js';
 import { UnreachedFlood } from '../packages/renderer/src/dreamweave/perf/unreachedCells.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+
+/** A gc function for this process: the runner is not started with --expose-gc, so switch it on at runtime and take it from a fresh context. */
+function gcFn(): () => void {
+  v8.setFlagsFromString('--expose-gc');
+  return vm.runInNewContext('gc') as () => void;
+}
 
 const CAMERA = new THREE.PerspectiveCamera();
 const BLOCK_A = 0x5a40;   // blockKey (bx << 8) | by
@@ -30,18 +39,28 @@ const BLOCK_B = 0x5a41;
 const full = (blockKey: number, idx: number): number => (((blockKey & 0xffff) << 16) | idx) >>> 0;
 const DUNGEON_LB = 0x5950;
 
+/** An acgl2 side that records nothing (the recording fake copies every frame, which would be the allocation measured). */
+class NullFeed implements Acgl2CellFeed {
+  frames = 0;
+  loadCell(): boolean { return true; }
+  unloadCell(): void { /* none */ }
+  setCellFrame(): void { this.frames++; }
+}
+
 /** The acgl2 side: records the calls and keeps the loaded set; a frame is copied on receipt (the host reuses it). */
 class FakeAcgl2 implements Acgl2CellFeed {
   readonly loaded = new Set<number>();
   readonly log: string[] = [];
   readonly frames: Array<{ mode: number; frameNo: number; landscape: boolean; drawn: number[]; open: number[]; pool: number[]; rects: Array<[number, number, number, number, number]> }> = [];
   refuse = new Set<number>();
+  throwFor = new Set<number>();
   throwOn: 'load' | 'unload' | 'frame' | null = null;
   doubleLoads = 0;
   doubleUnloads = 0;
   loadCell(id: number): boolean {
     if (this.throwOn === 'load') throw new Error('load boom');
     this.log.push(`+${id.toString(16)}`);
+    if (this.throwFor.has(id)) throw new Error('load boom');
     if (this.refuse.has(id)) return false;
     if (this.loaded.has(id)) this.doubleLoads++;
     this.loaded.add(id);
@@ -54,11 +73,10 @@ class FakeAcgl2 implements Acgl2CellFeed {
   }
   setCellFrame(f: CellFrame): void {
     if (this.throwOn === 'frame') throw new Error('frame boom');
-    this.frames.push({
-      mode: f.mode, frameNo: f.frameNo, landscape: f.landscape,
-      drawn: [...f.drawnCells].sort((a, b) => a - b), open: [...f.openGateCells].sort((a, b) => a - b), pool: [...f.pool].sort((a, b) => a - b),
-      rects: [...f.viewRects].map(([id, r]) => [id, r.x0, r.y0, r.x1, r.y1] as [number, number, number, number, number]).sort((a, b) => a[0] - b[0]),
-    });
+    const list = (set: { ids: Uint32Array; count: number }): number[] => Array.from(set.ids.subarray(0, set.count)).sort((x, y) => x - y);
+    const rects: Array<[number, number, number, number, number]> = [];
+    for (let i = 0; i < f.rects.count; i++) rects.push([f.rects.ids[i], f.rects.vals[i * 4], f.rects.vals[i * 4 + 1], f.rects.vals[i * 4 + 2], f.rects.vals[i * 4 + 3]]);
+    this.frames.push({ mode: f.mode, frameNo: f.frameNo, landscape: f.landscape, drawn: list(f.drawn), open: list(f.openGate), pool: list(f.pool), rects: rects.sort((x, y) => x[0] - y[0]) });
   }
   get last() { return this.frames[this.frames.length - 1]; }
 }
@@ -67,7 +85,8 @@ interface Mesh { visible: boolean }
 /** The page's three-side state the feed reads: the streamer's registry, the indoor view, the dungeon's groups. */
 class World {
   readonly registry = new Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>();
-  indoor: (IndoorViewLike & { cellClip?: Map<number, CellViewRect> }) | null = null;
+  indoor: IndoorViewLike | null = null;
+  clip: ReadonlyMap<number, CellViewRect> | null = null;
   groups = new Map<number, THREE.Group>();
   inDungeon = false;
   landscape = true;
@@ -87,6 +106,7 @@ class World {
     return {
       surface: () => this.registry as unknown as ReadonlyMap<number, SurfaceBlockLike>,
       indoorView: () => this.indoor,
+      indoorClip: () => this.clip,
       landscape: () => this.landscape,
       dungeon: {
         active: () => this.inDungeon,
@@ -161,41 +181,75 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(fake.log.filter((l) => l === `-${full(BLOCK_A, 0x100).toString(16)}`).length).toBe(2);
   });
 
-  it('a late attach replays every cell the host already has, once; a second attach replays into the new target only', () => {
+  it('attach starts fresh books: nothing is loaded until the next update, which loads what the host has THEN (a cell dropped while detached is never loaded); a second attach reloads the whole set into the new target only', () => {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101]);
     const hub = new Acgl2CellFeedHub();
     hub.update(w.sources(), CAMERA, 1);                    // detached: reads nothing, tells nothing
     const a = new FakeAcgl2();
     hub.attach(a);
-    expect(a.log).toEqual([]);                             // nothing was seen while detached
+    expect(a.log).toEqual([]);
     hub.update(w.sources(), CAMERA, 2);
     expect([...a.loaded].sort()).toEqual([full(BLOCK_A, 0x100), full(BLOCK_A, 0x101)]);
     const b = new FakeAcgl2();
-    hub.attach(b);                                         // acgl2 rebuilt: the new target gets the whole set
-    expect([...b.loaded].sort()).toEqual([full(BLOCK_A, 0x100), full(BLOCK_A, 0x101)]);
-    w.registry.delete(BLOCK_A);
+    hub.attach(b);                                         // acgl2 rebuilt
+    expect(b.log).toEqual([]);
     hub.update(w.sources(), CAMERA, 3);
-    expect(b.loaded.size).toBe(0);
-    expect(a.loaded.size).toBe(2);                         // the old target is not told
+    expect([...b.loaded].sort()).toEqual([full(BLOCK_A, 0x100), full(BLOCK_A, 0x101)]);
+    expect(b.doubleLoads).toBe(0);
+    // F6 ghost: detach, the host drops the cell, re-attach: the dead cell is never asked for.
     hub.detach();
     expect(hub.attached).toBe(false);
+    w.registry.delete(BLOCK_A);
+    const c = new FakeAcgl2();
+    hub.attach(c);
+    hub.update(w.sources(), CAMERA, 4);
+    expect(c.log).toEqual([]);
+    expect(b.loaded.size).toBe(2);                         // the detached target is not told anything
+    expect(hub.counts).toMatchObject({ loaded: 0, refused: 0 });
   });
 
-  it('a refused cell is not counted as loaded, is retried on the retry interval, and is never unloaded if acgl2 never took it', () => {
+  it('a detached hub does not keep the old target alive', async () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100]);
+    const hub = new Acgl2CellFeedHub();
+    let target: FakeAcgl2 | null = new FakeAcgl2();
+    const ref = new WeakRef(target);
+    hub.attach(target);
+    hub.update(w.sources(), CAMERA, 1);
+    hub.detach();
+    target = null;
+    await new Promise((r) => setTimeout(r, 0));          // a WeakRef target stays alive until the creating job ends
+    const gc = gcFn();
+    gc();
+    expect(ref.deref()).toBeUndefined();
+  });
+
+  it('a refused cell is not counted as loaded, is retried 30 frames after ITS OWN last attempt, and is never unloaded if acgl2 never took it', () => {
     const w = new World();
     w.block(BLOCK_A, [0x100], [0x100, 0x101]);
     const fake = new FakeAcgl2();
     fake.refuse.add(full(BLOCK_A, 0x101));
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
-    hub.update(w.sources(), CAMERA, 1);
-    expect(hub.counts).toMatchObject({ loaded: 1, refused: 1 });
-    for (let i = 2; i <= CELL_REFUSED_RETRY_FRAMES - 1; i++) hub.update(w.sources(), CAMERA, i);
-    expect(fake.log.filter((l) => l === `+${full(BLOCK_A, 0x101).toString(16)}`).length).toBe(1);
+    const asks = (id: number): number => fake.log.filter((l) => l === `+${id.toString(16)}`).length;
+    const refusedId = full(BLOCK_A, 0x101);
+    for (let i = 1; i <= 10; i++) hub.update(w.sources(), CAMERA, i);     // refused on tick 1
+    expect(hub.counts).toMatchObject({ loaded: 1, refused: 1, loads: 1 });
+    w.registry.get(BLOCK_A)!.meshes.set(0x102, { visible: false });       // a second cell, refused LATER (tick 11)
+    fake.refuse.add(full(BLOCK_A, 0x102));
+    hub.update(w.sources(), CAMERA, 11);
+    for (let i = 12; i <= CELL_REFUSED_RETRY_FRAMES; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks(refusedId)).toBe(1);                                       // tick 30: 29 frames after its attempt, not yet
+    hub.update(w.sources(), CAMERA, 31);                                   // tick 31: 30 after tick 1
+    expect(asks(refusedId)).toBe(2);
+    expect(asks(full(BLOCK_A, 0x102))).toBe(1);                            // the later cell keeps its own clock (due at tick 41)
+    for (let i = 32; i <= 41; i++) hub.update(w.sources(), CAMERA, i);
+    expect(asks(full(BLOCK_A, 0x102))).toBe(2);
     fake.refuse.clear();
-    hub.update(w.sources(), CAMERA, CELL_REFUSED_RETRY_FRAMES);
-    expect(hub.counts).toMatchObject({ loaded: 2, refused: 0 });
+    for (let i = 42; i <= 80; i++) hub.update(w.sources(), CAMERA, i);
+    expect(hub.counts).toMatchObject({ loaded: 3, refused: 0 });
+    expect(hub.counts.loadCalls).toBeGreaterThan(hub.counts.loads);       // loads = accepted only
     // A refused cell the host drops meanwhile is forgotten without an unload.
     const w2 = new World();
     w2.block(BLOCK_A, [0x100], [0x100]);
@@ -210,20 +264,74 @@ describe('Acgl2CellFeedHub: load / unload pairing over a walk', () => {
     expect(h2.counts).toMatchObject({ loaded: 0, refused: 0 });
   });
 
-  it('a throwing target is reported through onError and never reaches the caller; the other calls of that frame still happen', () => {
+  it('F2: one throwing loadCell is a refusal, never starving the other cells or the unloads; it is retried on the retry clock', () => {
     const w = new World();
-    w.block(BLOCK_A, [0x100], [0x100]);
+    w.block(BLOCK_A, [0x100], [0x100, 0x101, 0x102]);
+    w.block(BLOCK_B, [0x100], [0x100]);
+    const errs: string[] = [];
+    const fake = new FakeAcgl2();
+    fake.throwFor.add(full(BLOCK_A, 0x100));
+    const hub = new Acgl2CellFeedHub((where) => errs.push(where));
+    hub.attach(fake);
+    for (let i = 1; i <= 5; i++) hub.update(w.sources(), CAMERA, i);
+    expect([...fake.loaded].sort()).toEqual([full(BLOCK_A, 0x101), full(BLOCK_A, 0x102), full(BLOCK_B, 0x100)]);
+    expect(hub.counts).toMatchObject({ loaded: 3, refused: 1 });
+    expect(errs).toEqual(['loadCell']);                    // once, not every frame
+    w.registry.delete(BLOCK_B);                            // an unload still happens while the poisoned cell sits in the registry
+    hub.update(w.sources(), CAMERA, 6);
+    expect(fake.loaded.has(full(BLOCK_B, 0x100))).toBe(false);
+    fake.throwFor.clear();
+    for (let i = 7; i <= 40; i++) hub.update(w.sources(), CAMERA, i);
+    expect(fake.loaded.has(full(BLOCK_A, 0x100))).toBe(true);
+    w.registry.clear();
+    hub.update(w.sources(), CAMERA, 41);
+    expect(fake.loaded.size).toBe(0);
+    expect(fake.doubleUnloads).toBe(0);
+  });
+
+  it('a throwing unloadCell is reported and forgotten (no retry, no double unload); a throwing setCellFrame is reported and never reaches the caller', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
     const errs: string[] = [];
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub((where) => errs.push(where));
     hub.attach(fake);
-    fake.throwOn = 'load';
-    expect(() => hub.update(w.sources(), CAMERA, 1)).not.toThrow();
-    expect(errs).toEqual(['sync']);
-    expect(fake.frames.length).toBe(1);        // the frame was still delivered
-    fake.throwOn = 'frame';
+    hub.update(w.sources(), CAMERA, 1);
+    fake.throwOn = 'unload';
+    w.registry.clear();
     expect(() => hub.update(w.sources(), CAMERA, 2)).not.toThrow();
+    expect(errs).toEqual(['unloadCell', 'unloadCell']);
+    fake.throwOn = null;
+    hub.update(w.sources(), CAMERA, 3);
+    expect(hub.counts).toMatchObject({ loaded: 0, refused: 0 });
+    fake.throwOn = 'frame';
+    expect(() => hub.update(w.sources(), CAMERA, 4)).not.toThrow();
     expect(errs).toContain('setCellFrame');
+  });
+
+  it('F3: a throw while BUILDING the frame skips setCellFrame (acgl2 keeps its last good frame) and the next good frame is delivered whole', () => {
+    const w = new World();
+    w.inDungeon = true;
+    const A = full(DUNGEON_LB, 0x100);
+    w.setGroups([A]);
+    let boom = false;
+    const errs: string[] = [];
+    const fake = new FakeAcgl2();
+    const hub = new Acgl2CellFeedHub((where) => errs.push(where));
+    hub.attach(fake);
+    const src = w.sources();
+    src.dungeon.drawnCells = () => { if (boom) throw new Error('flood boom'); return new Set([0x100]); };
+    hub.update(src, CAMERA, 1);
+    expect(fake.frames.length).toBe(1);
+    expect(fake.last.drawn).toEqual([A]);
+    boom = true;
+    hub.update(src, CAMERA, 2);
+    expect(errs).toEqual(['build']);
+    expect(fake.frames.length).toBe(1);                    // nothing half-built was sent
+    boom = false;
+    hub.update(src, CAMERA, 3);
+    expect(fake.frames.length).toBe(2);
+    expect(fake.last.drawn).toEqual([A]);
   });
 });
 
@@ -306,103 +414,178 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
     // Three: B's group is visible (lamp kept) but its mesh is hidden; C's whole group is hidden. So three draws only A's geometry.
     expect([w.groups.get(A)!.visible, w.groups.get(B)!.visible, litMesh.visible, w.groups.get(C)!.visible]).toEqual([true, true, false, false]);
     expect(fake.last.drawn).toEqual([A]);
+    // F4: the lit hidden cell B is NOT drawn but its lamp still counts: the pool is every streamed cell, not the flood's drawn set.
+    expect(fake.last.pool).toEqual([A, B, C]);
     rule.restore();
   });
 
-  it('indoor view: the flood rectangles arrive as full ids and COPIES, the pool is the viewer PVS, the landscape flag follows the host', () => {
+  it('F4: a pool() source narrows the dungeon pool to its cells (low 16 bits)', () => {
     const w = new World();
-    w.block(BLOCK_A, [0x100], [0x100, 0x101, 0x102]);
-    applySurfaceCellVisibility(w.registry as unknown as Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>, BLOCK_A, new Set([0x101, 0x102]));
-    const clip = new Map<number, CellViewRect>([[0x101, { x0: -1, y0: -1, x1: 1, y1: 1 }], [0x102, { x0: -0.5, y0: -0.25, x1: 0.5, y1: 0.75 }]]);
-    w.indoor = { blockKey: BLOCK_A, cells: new Set([0x101, 0x102]), cellClip: clip };
+    w.inDungeon = true;
+    const A = full(DUNGEON_LB, 0x100), B = full(DUNGEON_LB, 0x101), C = full(DUNGEON_LB, 0x102);
+    w.setGroups([A, B, C]);
+    const src = w.sources();
+    src.dungeon.pool = () => new Set([0x101, 0x102]);
     const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
     hub.attach(fake);
-    hub.update(w.sources(), CAMERA, 1);
+    hub.update(src, CAMERA, 1);
+    expect(fake.last.pool).toEqual([B, C]);
+  });
+
+  it('F1 indoor view through the REAL path: the clip rectangles are the CURRENT frame flood of the real indoor view context (no cellClip on it), arrive as full ids, and are what renderIndoorView would flood', () => {
+    // A real cell graph (cellPortalGraph over synthetic cell data) and the real IndoorView flood, from a real camera. The context is shaped like
+    // sceneManager.indoorView: blockKey, cells, viewerCell, portalGraph - and NO cellClip.
+    const quad = (x: number): { x: number; y: number; z: number }[] => [{ x, y: -1, z: 0 }, { x, y: 1, z: 0 }, { x, y: 1, z: 2 }, { x, y: -1, z: 2 }];
+    const PORTALS: Record<number, { x: number; flags: number; other: number }[]> = {
+      0x101: [{ x: 10, flags: 0, other: 0x102 }], 0x102: [{ x: 10, flags: 2, other: 0x101 }, { x: 20, flags: 0, other: 0x103 }], 0x103: [{ x: 20, flags: 2, other: 0x102 }],
+    };
+    const cellData = (cellId: number): CellPortalData | null => {
+      const ps = PORTALS[cellId & 0xffff];
+      if (!ps) return null;
+      const vertices = new Map<number, { origin: { x: number; y: number; z: number } }>();
+      const polygons = new Map<number, { vertexIndices: number[] }>();
+      const cellPortals: { flags: number; polygonId: number; otherCellId: number }[] = [];
+      let vi = 0;
+      ps.forEach((p, i) => {
+        const idx: number[] = [];
+        for (const v of quad(p.x)) { vertices.set(vi, { origin: v }); idx.push(vi++); }
+        polygons.set(i, { vertexIndices: idx });
+        cellPortals.push({ flags: p.flags, polygonId: i, otherCellId: p.other });
+      });
+      return { cellStruct: { vertexArray: { vertices }, polygons }, position: { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, outsidePortalPolygonIds: [], cellPortals } as unknown as CellPortalData;
+    };
+    const graph = cellPortalGraph([0x101, 0x102, 0x103], cellData)!;
+    expect(graph).toBeTruthy();
+    const cam = new THREE.PerspectiveCamera(65, 16 / 9, 0.1, 500);
+    cam.position.set(5, 1, 0);
+    cam.lookAt(50, 1, 0);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101, 0x102, 0x103]);
+    applySurfaceCellVisibility(w.registry as unknown as Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>, BLOCK_A, new Set([0x101, 0x102, 0x103]));
+    const ctx = { blockKey: BLOCK_A, cells: new Set([0x101, 0x102, 0x103]), viewerCell: 0x101, portalGraph: graph };
+    expect('cellClip' in ctx).toBe(false);
+    w.indoor = ctx;
+    const own = new Map<number, ClipRect>();
+    const src = w.sources();
+    src.indoorClip = (c) => floodIndoorClips(ctx, c, own);          // the host's source: the flood renderIndoorView makes, now
+
+    const fake = new FakeAcgl2();
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(fake);
+    hub.update(src, cam, 1);
+    const want = floodIndoorView(0x101, graph, cam, new Map());
+    expect(want.size).toBe(3);                                       // the flood reaches all three cells from here
     expect(fake.last.mode).toBe(CELL_MODE_INDOOR_VIEW);
-    expect(fake.last.landscape).toBe(true);
-    expect(fake.last.pool).toEqual([full(BLOCK_A, 0x101), full(BLOCK_A, 0x102)]);
-    expect(fake.last.rects).toEqual([[full(BLOCK_A, 0x101), -1, -1, 1, 1], [full(BLOCK_A, 0x102), -0.5, -0.25, 0.5, 0.75]]);
+    expect(fake.last.rects.map((r) => r[0])).toEqual([full(BLOCK_A, 0x101), full(BLOCK_A, 0x102), full(BLOCK_A, 0x103)]);
+    for (const [id, x0, y0, x1, y1] of fake.last.rects) {
+      const r = want.get(id & 0xffff)!;
+      expect([x0, y0, x1, y1]).toEqual([r.x0, r.y0, r.x1, r.y1]);
+    }
+    // The CURRENT frame: turn the camera away and the very next update shows the new flood (cells 0x102/0x103 drop out), not last frame's.
+    cam.lookAt(-50, 1, 0);
+    cam.updateMatrixWorld();
+    cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
+    hub.update(src, cam, 2);
+    expect(fake.last.rects.map((r) => r[0])).toEqual([full(BLOCK_A, 0x101)]);
+    expect(hub.lastFrame.rects.indexOf(full(BLOCK_A, 0x103))).toBe(-1);
+    // Unplugged source (the old wiring: nothing on the context): no rects at all - the check above would fail.
+    src.indoorClip = () => null;
+    hub.update(src, cam, 3);
+    expect(fake.last.rects).toEqual([]);
+    expect(fake.last.pool).toEqual([0x101, 0x102, 0x103].map((i) => full(BLOCK_A, i)));
     expect(fake.last.drawn).toEqual(threeVisible(w));
-    // A copy: the host's flood rewrites its own rects in place the next frame.
-    const delivered = hub.lastFrame.viewRects.get(full(BLOCK_A, 0x102))!;
-    clip.get(0x102)!.x0 = 99;
-    expect(delivered.x0).toBe(-0.5);
-    // A frame with no indoor view drops the rects and the pool.
+    // No portal data: the helper answers null and leaves `out` alone.
+    expect(floodIndoorClips({ portalGraph: undefined, viewerCell: 0x101 }, cam, own)).toBeNull();
+    // A frame with no indoor view drops the rects and the pool; the landscape flag follows the host.
     w.indoor = null; w.landscape = false;
-    hub.update(w.sources(), CAMERA, 2);
+    hub.update(w.sources(), cam, 4);
     expect([fake.last.mode, fake.last.landscape, fake.last.rects, fake.last.pool]).toEqual([CELL_MODE_OUTDOORS, false, [], []]);
+  });
+
+  it('rect values are copied into the frame (the host flood rewrites its own rects in place the next frame)', () => {
+    const w = new World();
+    w.block(BLOCK_A, [0x100], [0x100, 0x101]);
+    const clip = new Map<number, CellViewRect>([[0x101, { x0: -0.5, y0: -0.25, x1: 0.5, y1: 0.75 }]]);
+    w.indoor = { blockKey: BLOCK_A, cells: new Set([0x101]) };
+    w.clip = clip;
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(new FakeAcgl2());
+    hub.update(w.sources(), CAMERA, 1);
+    const f = hub.lastFrame;
+    const i = f.rects.indexOf(full(BLOCK_A, 0x101));
+    clip.get(0x101)!.x0 = 99;
+    expect([f.rects.vals[i * 4], f.rects.vals[i * 4 + 1], f.rects.vals[i * 4 + 2], f.rects.vals[i * 4 + 3]]).toEqual([-0.5, -0.25, 0.5, 0.75]);
   });
 });
 
 describe('Acgl2CellFeedHub: no per-frame allocation', () => {
-  /** Counts Set and Map constructions while `fn` runs (new Set()/new Map() in the code under test resolve the globals at call time). */
-  function collectionsMadeBy(fn: () => void): number {
-    const RealSet = globalThis.Set, RealMap = globalThis.Map;
-    let made = 0;
-    class CountingSet<T> extends RealSet<T> { constructor(it?: Iterable<T> | null) { super(it); made++; } }
-    class CountingMap<K, V> extends RealMap<K, V> { constructor(it?: Iterable<readonly [K, V]> | null) { super(it); made++; } }
-    (globalThis as { Set: unknown }).Set = CountingSet;
-    (globalThis as { Map: unknown }).Map = CountingMap;
-    try { fn(); } finally { (globalThis as { Set: unknown }).Set = RealSet; (globalThis as { Map: unknown }).Map = RealMap; }
-    return made;
+  /** A gc function for this process (the runner is not started with --expose-gc). */
+  function gcAvailable(): () => void { return gcFn(); }
+
+  /** Bytes of heap growth per call of `fn`: the sum of positive `heapUsed` steps between calls after a forced gc (a scavenge shows as a negative step and is skipped). */
+  function heapGrowthPerCall(fn: (i: number) => void, n: number): number {
+    const gc = gcAvailable();
+    for (let i = 0; i < 50; i++) fn(i);
+    gc();
+    let prev = process.memoryUsage().heapUsed, sum = 0;
+    for (let i = 0; i < n; i++) { fn(i); const h = process.memoryUsage().heapUsed; if (h > prev) sum += h - prev; prev = h; }
+    return sum / n;
   }
 
-  function busyWorld(): World {
+  function busyWorld(cells: number): World {
     const w = new World();
-    w.block(BLOCK_A, [0x100], [0x100, 0x101, 0x102]);
-    applySurfaceCellVisibility(w.registry as unknown as Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>, BLOCK_A, new Set([0x101, 0x102]));
-    w.indoor = { blockKey: BLOCK_A, cells: new Set([0x101, 0x102]), cellClip: new Map([[0x101, { x0: -1, y0: -1, x1: 1, y1: 1 }], [0x102, { x0: 0, y0: 0, x1: 0.5, y1: 0.5 }]]) };
+    const idx = Array.from({ length: cells }, (_, i) => 0x100 + i);
+    w.block(BLOCK_A, [0x100, 0x101], idx);
+    applySurfaceCellVisibility(w.registry as unknown as Map<number, { meshes: Map<number, Mesh>; stabSet: Set<number> }>, BLOCK_A, new Set(idx.slice(1)));
+    w.indoor = { blockKey: BLOCK_A, cells: new Set(idx.slice(1)) };
+    w.clip = new Map(idx.slice(1).map((c) => [c, { x0: -1, y0: -1, x1: 1, y1: 1 }]));
     return w;
   }
 
-  it('the frame, its sets, its map and its rect objects are the same objects every frame, and a steady-state update constructs no Set or Map', () => {
-    const w = busyWorld();
-    const fake = new FakeAcgl2();
+  it('a 50-cell indoor frame grows the heap by under 512 bytes per update (fixed arrays, never-cleared stamp maps), and the frame object and its collections never change', () => {
+    const w = busyWorld(50);
     const hub = new Acgl2CellFeedHub();
-    hub.attach(fake);
-    hub.update(w.sources(), CAMERA, 1);                    // warm-up
-    const f = hub.lastFrame;
-    const parts = [f.drawnCells, f.viewRects, f.openGateCells, f.pool];
-    const rect = f.viewRects.get(full(BLOCK_A, 0x102));
+    hub.attach(new NullFeed());
     const src = w.sources();
-    const made = collectionsMadeBy(() => { for (let i = 2; i < 200; i++) hub.update(src, CAMERA, i); });
-    expect(made).toBe(0);
+    hub.update(src, CAMERA, 1);
+    const f = hub.lastFrame;
+    const parts = [f.drawn, f.rects, f.openGate, f.pool];
+    const perFrame = heapGrowthPerCall((i) => hub.update(src, CAMERA, i + 2), 4000);
+    expect(perFrame).toBeLessThan(512);
     expect(hub.lastFrame).toBe(f);
-    expect([hub.lastFrame.drawnCells, hub.lastFrame.viewRects, hub.lastFrame.openGateCells, hub.lastFrame.pool]).toEqual(parts);
-    parts.forEach((p, i) => expect([f.drawnCells, f.viewRects, f.openGateCells, f.pool][i]).toBe(p));
-    expect(hub.lastFrame.viewRects.get(full(BLOCK_A, 0x102))).toBe(rect);
-    expect(hub.lastFrame.drawnCells.size).toBe(3);
+    expect([f.drawn, f.rects, f.openGate, f.pool]).toEqual(parts);
+    parts.forEach((p, i) => expect([hub.lastFrame.drawn, hub.lastFrame.rects, hub.lastFrame.openGate, hub.lastFrame.pool][i]).toBe(p));
+    expect(f.drawn.count).toBe(50);
   });
 
-  it('a dungeon frame is allocation-free too, and the same holds with a cell streamed in and out (only the bookkeeping grows)', () => {
+  it('a dungeon frame is allocation-free too (the real DungeonCellFlood in the loop)', () => {
     const w = new World();
     w.inDungeon = true;
     const rule = w.makeRule();
-    const ids = [0x100, 0x101, 0x102].map((i) => full(DUNGEON_LB, i));
+    const ids = Array.from({ length: 40 }, (_, i) => full(DUNGEON_LB, 0x100 + i));
     w.setGroups(ids);
-    w.floodCells = new Set([0x100, 0x101]);
+    w.floodCells = new Set(ids.slice(0, 25).map((x) => x & 0xffff));
     w.player = ids[0];
-    const fake = new FakeAcgl2();
     const hub = new Acgl2CellFeedHub();
-    hub.attach(fake);
+    hub.attach(new NullFeed());
     const src = w.sources();
-    for (let i = 1; i <= 3; i++) { rule.beginFrame(); rule.apply(CAMERA); hub.update(src, CAMERA, i); rule.restore(); }
-    const f = hub.lastFrame;
-    const made = collectionsMadeBy(() => {
-      for (let i = 4; i < 100; i++) { rule.beginFrame(); rule.apply(CAMERA); hub.update(src, CAMERA, i); rule.restore(); }
-    });
-    expect(made).toBe(0);
-    expect(hub.lastFrame).toBe(f);
-    expect(hub.lastFrame.drawnCells.size).toBe(2);
+    const one = (i: number): void => { rule.beginFrame(); rule.apply(CAMERA); hub.update(src, CAMERA, i + 1); rule.restore(); };
+    const baseline = heapGrowthPerCall((i) => { rule.beginFrame(); rule.apply(CAMERA); rule.restore(); }, 2000);   // the three-side rule's own cost, not ours
+    const withFeed = heapGrowthPerCall(one, 4000);
+    expect(withFeed - baseline).toBeLessThan(512);
+    expect(hub.lastFrame.drawn.count).toBe(25);
   });
 
-  it('positive control: a builder that makes fresh sets each frame IS caught by the same measurement', () => {
-    const naive = (): CellFrame => ({ mode: 0, frameNo: 1, landscape: true, drawnCells: new Set<number>(), viewRects: new Map<number, CellViewRect>(), openGateCells: new Set<number>(), pool: new Set<number>() });
-    const made = collectionsMadeBy(() => { for (let i = 0; i < 10; i++) naive(); });
-    expect(made).toBe(40);
-    // ...and the identity check separates it from the hub.
-    expect(naive().drawnCells).not.toBe(naive().drawnCells);
+  it('positive control: the previous scheme (Set/Map clear() and refill) grows the heap by KBs per frame under the same measurement', () => {
+    const ids = Array.from({ length: 50 }, (_, i) => full(BLOCK_A, 0x100 + i));
+    const s = new Set<number>(), m = new Map<number, CellViewRect>(), o = new Set<number>(), p = new Set<number>();
+    const rect = { x0: 0, y0: 0, x1: 1, y1: 1 };
+    const leaky = (): void => { s.clear(); m.clear(); o.clear(); p.clear(); for (const id of ids) { s.add(id); m.set(id, rect); o.add(id); p.add(id); } };
+    expect(heapGrowthPerCall(leaky, 4000)).toBeGreaterThan(2048);
   });
 });
 
