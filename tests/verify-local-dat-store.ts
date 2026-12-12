@@ -181,9 +181,9 @@ describe('local stream decision', () => {
 });
 
 describe('the phase table', () => {
-  it('phase 1: portal and local whole, cell and highres ranged', () => {
-    expect(rolesWithMode(LOCAL_DAT_PHASE, 'whole')).toEqual(['portal', 'local']);
-    expect(rolesWithMode(LOCAL_DAT_PHASE, 'ranged')).toEqual(['cell', 'highres']);
+  it('the active phase (2): local whole, portal, cell and highres ranged', () => {
+    expect(rolesWithMode(LOCAL_DAT_PHASE, 'whole')).toEqual(['local']);
+    expect(rolesWithMode(LOCAL_DAT_PHASE, 'ranged')).toEqual(['portal', 'cell', 'highres']);
     expect(LOCAL_DAT_PHASE.cell.grouping).toBe('landblock');
   });
 
