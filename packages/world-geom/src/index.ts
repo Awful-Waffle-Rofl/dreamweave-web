@@ -7,3 +7,6 @@ export * from './SetupModelGroup.js';
 export * from './LruMap.js';
 export * from './TextureDecoder.js';
 export * from './terrainLayers.js';
+export * from './gatePortalPoly.js';
+export * from './portalFlood.js';
+export * from './doorwayFlood.js';
