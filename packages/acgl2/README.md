@@ -121,7 +121,7 @@ The `cell` program reads the BAKED static light from the vertex colour; `world/C
 - **Ids are int32 keys.** Cell ids above 2^31 read from a Uint32Array are doubles and box on a `Map.get`; the world keys its cell tables by `id | 0` so a frame allocates nothing.
 - **Executor.** `execute(list, count, ctx, first)` runs records `[first, count)`: the indoor view's two segments.
 
-Limitations: dynamic lights are not fed (only DAT static lights); the landscape's alpha draws in the alpha pass, after the indoor view's depth clear; animated stabs are not filed (three keeps drawing them); a stab lit per cell rather than per object; three's shadow pass still sees the cell geometry; the indoor view's three-drawn objects share one main pass instead of three's per-cell passes.
+The viewer light (`setViewerLight`, retail `SmartBox::viewer_light`: white, intensity 2.25, falloff 10, 2 m above the player, in the player's cell) is the one dynamic light fed: it lights the drawn cells' geometry (their own one-light set) and rides as the last entry of every stab-object set (the nearest 7 pooled lights come first). Limitations: other dynamic lights (spell and projectile lights) are not fed (only DAT static lights and the viewer light); the landscape's alpha draws in the alpha pass, after the indoor view's depth clear; animated stabs are not filed (three keeps drawing them); a stab lit per cell rather than per object; three's shadow pass still sees the cell geometry; the indoor view's three-drawn objects share one main pass instead of three's per-cell passes.
 
 ## Known limitations (M1)
 

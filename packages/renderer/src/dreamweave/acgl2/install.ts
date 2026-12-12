@@ -35,6 +35,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setCellFrame?(frame: CellFrame): void;
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
+  /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
+  setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
 }
 
@@ -85,6 +87,11 @@ export interface Acgl2InstallDeps {
     hub: Acgl2CellFeedHub;
     sources: CellFrameSources;
     drawables(frame: Readonly<CellFrame>, out: THREE.Object3D[]): void;
+    /**
+     * The viewer light this frame: fills `out` [x, y, z, r, g, b, intensity, falloff] (world position, colour 0..1, the DAT-style falloff: the range is 1.5 times it)
+     * and returns whether it is on. Absent: acgl2 draws the cells without the viewer light.
+     */
+    viewerLight?(out: Float64Array): boolean;
   };
   /** Builds the Acgl2 (a dynamic import of @ac/acgl2 in main.ts, so a deployed bundle carries none of it); resolves once. */
   load(): Promise<Acgl2Factory>;
@@ -171,6 +178,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let cellState: Acgl2Info['cellFeed'] = 'none';
   let cellFrameNo = 0;
   const hidden: THREE.Object3D[] = [];
+  const viewerOut = new Float64Array(8);
   let disposed = false;
   let contextLost = false;
   let lastFocus = -1;
@@ -291,6 +299,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     let ported: readonly THREE.Object3D[] = feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS;
     if (cellState === 'attached' && deps.cells) {
       deps.cells.hub.update(deps.cells.sources, camera, ++cellFrameNo);
+      if (a.setViewerLight && deps.cells.viewerLight) {
+        const on = deps.cells.viewerLight(viewerOut), v = viewerOut;
+        a.setViewerLight(on, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+      }
       if (ported !== NO_ROOTS) {
         hidden.length = 0;
         for (const o of ported) hidden.push(o);

@@ -16,7 +16,7 @@ import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationD
 const STATS: FrameStats = { draws: 7, glCalls: 9, programSwitches: 1, textureBinds: 1, triangles: 10, partsTested: 3, partsDrawn: 3, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 10, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function fakeAcgl2(withCells: boolean) {
+function fakeAcgl2(withCells: boolean, withViewer = false) {
   const calls: string[] = [];
   const frames: Array<{ mode: number; drawn: number[] }> = [];
   const a: Acgl2Instance & { calls: string[]; frames: typeof frames } = {
@@ -29,6 +29,7 @@ function fakeAcgl2(withCells: boolean) {
   if (withCells) {
     a.loadCell = (id) => { calls.push(`loadCell ${id.toString(16)}`); return true; };
     a.unloadCell = (id) => { calls.push(`unloadCell ${id.toString(16)}`); };
+    if (withViewer) a.setViewerLight = (on, x, y, z, r, g, b, i, f) => { calls.push(`viewer ${on} ${[x, y, z, r, g, b, i, f].join(',')}`); };
     a.setCellFrame = (f: CellFrame) => { calls.push('setCellFrame'); frames.push({ mode: f.mode, drawn: Array.from(f.drawn.ids.subarray(0, f.drawn.count)) }); };
   }
   return a;
@@ -72,7 +73,7 @@ describe('acgl2 cell drawables: what three skips for a cell acgl2 drew', () => {
   });
 });
 
-function rig(withCells: boolean, outdoors: boolean) {
+function rig(withCells: boolean, outdoors: boolean, viewer: { on: boolean } | null = null) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
@@ -93,7 +94,7 @@ function rig(withCells: boolean, outdoors: boolean) {
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
   };
   const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
-  const a = fakeAcgl2(withCells);
+  const a = fakeAcgl2(withCells, viewer !== null);
   const cellHub = new Acgl2CellFeedHub();
   const cellsMap = new Map<number, { visible: boolean }>([[0x59500101, { visible: true }]]);
   const sources: CellFrameSources = {
@@ -106,7 +107,10 @@ function rig(withCells: boolean, outdoors: boolean) {
     roots: { sky: () => [sky], ported: () => [land] },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => state.outdoors,
-    cells: { hub: cellHub, sources, drawables: createAcgl2CellDrawables({ surface: () => undefined, dungeon: (id) => (id === 0x59500101 ? c.g : undefined) }) },
+    cells: {
+      hub: cellHub, sources, drawables: createAcgl2CellDrawables({ surface: () => undefined, dungeon: (id) => (id === 0x59500101 ? c.g : undefined) }),
+      ...(viewer ? { viewerLight: (out: Float64Array) => { out.set([1, 2, 3, 1, 1, 1, 2.25, 10]); return viewer.on; } } : {}),
+    },
     load: () => Promise.resolve(() => a), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
@@ -129,6 +133,21 @@ describe('acgl2 install with the cell feed', () => {
     expect([r.land, r.c.geom, r.c.pool, r.c.plainMesh, r.c.animMesh].every((o) => o.visible)).toBe(true); // restored
     expect(r.renders).toContain('main');
     expect(r.inst.handle.stats.draws).toBe(7);
+  });
+
+  it('the viewer light is read from the host and handed to acgl2 after the cell frame and before the frame begins; off when the host says so; a host without it hands nothing', async () => {
+    const on = rig(true, false, { on: true });
+    expect(await on.enable()).toBe(true);
+    on.frame();
+    expect(on.a.calls).toEqual(['loadCell 59500101', 'setCellFrame', 'viewer true 1,2,3,1,1,1,2.25,10', 'begin', 'opaque', 'alpha']);
+    const off = rig(true, false, { on: false });
+    expect(await off.enable()).toBe(true);
+    off.frame();
+    expect(off.a.calls[2]).toBe('viewer false 1,2,3,1,1,1,2.25,10');
+    const none = rig(true, false);
+    expect(await none.enable()).toBe(true);
+    none.frame();
+    expect(none.a.calls.some((c) => c.startsWith('viewer'))).toBe(false);
   });
 
   it('an instance without the cell feed leaves the cell hub detached and a non-outdoor frame three\'s, exactly as before', async () => {

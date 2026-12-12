@@ -15,6 +15,7 @@ import {
 } from '../packages/acgl2/src/index.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
+import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
@@ -126,7 +127,7 @@ class Ids {
   has(id: number): boolean { for (let i = 0; i < this.count; i++) if (this.ids[i] === id) return true; return false; }
 }
 function cellFrame(mode: number, landscape: boolean, drawn: number[], pool: number[] = []): CellFrameInput & { drawn: Ids; pool: Ids } {
-  return { mode, frameNo: 1, landscape, drawn: new Ids().set(drawn), rects: { count: 0 }, openGate: { count: 0 }, pool: new Ids().set(pool) };
+  return { mode, frameNo: 1, landscape, drawn: new Ids().set(drawn), rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: new Ids().set(pool) };
 }
 
 function frameInput(cam: [number, number, number], frameNo = 1): FrameInput {
@@ -378,6 +379,49 @@ describe('acgl2 cell frame: lighting', () => {
     r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_B]));
     r.a.beginFrame(frameInput(CAM));
     expect(r.a.staticLights.count).toBe(0);
+  });
+
+  it('the viewer light (retail SmartBox::viewer_light) is one DYNAMIC light: the drawn cells\' geometry reads a set of it alone, every stab set carries it; off, the geometry keeps no set', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const sh = r.a.parts!.tex.shadow;
+    const t = r.a.lightTable;
+    const f32 = new Float32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+    const i32 = new Int32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+    const setOf = (s: number): number[] => Array.from(i32.subarray((LIGHT_SETS_OFFSET + s * LIGHT_SET_BYTES) >> 2, ((LIGHT_SETS_OFFSET + s * LIGHT_SET_BYTES) >> 2) + LIGHT_SET_SIZE)).filter((x) => x >= 0);
+    const meshOf = (id: number): number => r.w.cellOwnedParts(id).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    // On: the pooled lamp of A is light 0, the viewer light 1.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A, CELL_B], [CELL_A]));
+    r.a.setViewerLight(true, OX + 11, 1.5, OZ + 11, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(2);
+    const o = (LIGHTS_OFFSET + 1 * LIGHT_BYTES) >> 2;
+    // position (relative to the camera), range = falloff * 1.5, colour * intensity, w = 0 (dynamic)
+    expect(f32[o + 3]).toBeCloseTo(15, 5);
+    expect([f32[o + 4], f32[o + 5], f32[o + 6], f32[o + 7]]).toEqual([2.25, 2.25, 2.25, 0]);
+    for (const id of [CELL_A, CELL_B]) {
+      const mset = sh[meshOf(id) * 16 + 13];
+      expect(mset, `the cell geometry of ${id.toString(16)} reads a set`).toBeGreaterThanOrEqual(0);
+      expect(mset).toBeLessThan(LIGHT_SET_OBJECT_BASE - 64);
+      expect(setOf(mset), 'the viewer light alone').toEqual([1]);
+      for (const i of r.w.cellOwnedParts(id)) {
+        if (r.w.flags[i] & PART_CELL_MESH) continue;
+        const v = sh[i * 16 + 13] - LIGHT_SET_OBJECT_BASE;
+        expect(setOf(v), `stab ${i}: the viewer light is in the set`).toContain(1);
+      }
+    }
+    expect(setOf(sh[r.w.cellOwnedParts(CELL_A).find((i) => !(r.w.flags[i] & PART_CELL_MESH))! * 16 + 13] - LIGHT_SET_OBJECT_BASE)).toEqual([0, 1]); // A's lamp, then the viewer light
+    // Off: nothing of it is left in the frame.
+    r.a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(1);
+    expect(sh[meshOf(CELL_A) * 16 + 13]).toBe(-1);
+    // A viewer light with no pooled lamp at all still reaches the geometry and the stabs.
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], []));
+    r.a.setViewerLight(true, OX + 11, 1.5, OZ + 11, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(t.lightCount).toBe(1);
+    expect(setOf(sh[meshOf(CELL_A) * 16 + 13])).toEqual([0]);
   });
 
   it('a pool count change rebakes the cell and the new colours reach the GPU vertex buffer; an unchanged count does not rebake', () => {

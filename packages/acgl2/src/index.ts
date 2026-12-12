@@ -367,6 +367,10 @@ export class Acgl2 {
   private readonly pickIdx = new Int32Array(8);
   private readonly pickD = new Float64Array(8);
   private readonly centre = new Float64Array(3);
+  /** The viewer light (retail `SmartBox::viewer_light`, a dynamic point light riding the player): x, y, z (world), r, g, b, intensity, falloff. */
+  private readonly viewerLight = new Float64Array(8);
+  private viewerLightOn = false;
+  private readonly viewerPick = new Int32Array(1);
   private readonly sealedAmbient = Float32Array.from(SEALED_CELL_AMBIENT);
   private lastDegMul = NaN;
   private maxStatic = 40;
@@ -444,7 +448,19 @@ export class Acgl2 {
   }
 
   /** The host's feed went away: draw the landscape alone again. */
-  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; }
+  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; this.viewerLightOn = false; }
+
+  /**
+   * The viewer light for this frame (call before `beginFrame`, with the cell frame): retail adds one white DYNAMIC point light to the player's cell every
+   * frame (`SmartBox::set_viewer` @ 00452c40: intensity `s_fViewerLightIntensity`, falloff `s_fViewerLightFalloff`, 2 m above the player), and the cell draw
+   * lights cell geometry and objects with the dynamic lights, so a wall near the player is lit by it. `on` false (the host's rule: the player is in a cell)
+   * leaves it out. `falloff` is the DAT-style falloff (the range is 1.5 times it). Scalars, so a frame allocates nothing.
+   */
+  setViewerLight(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void {
+    this.viewerLightOn = on;
+    const v = this.viewerLight;
+    v[0] = x; v[1] = y; v[2] = z; v[3] = r; v[4] = g; v[5] = b; v[6] = intensity; v[7] = falloff;
+  }
 
   /**
    * Per frame, after the camera is known and before the cull: the dungeon ambient, the pooled static lights (nearest `max_static_lights` of the cells in the pool),
@@ -472,7 +488,16 @@ export class Acgl2 {
     }
     const nl = pool.count, nd = w.drawnCellCount;
     this.cellsDrawnN = nd;
-    if (nl > 0) {
+    // The viewer light: one dynamic light, in a set of its own for the cell geometry and as the last entry of every object set (after the nearest 7 static lights).
+    let vi = -1;
+    w.cellMeshLightSet = -1; // the set tables restart every beginFrame
+    if (this.viewerLightOn) {
+      const v = this.viewerLight;
+      vi = t.addLight(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], false);
+      if (vi >= 0) { this.viewerPick[0] = vi; w.cellMeshLightSet = t.addSet(this.viewerPick, 1); }
+    }
+    if (nl > 0 || vi >= 0) {
+      const cap = vi >= 0 ? 7 : 8;
       const pick = this.pickIdx, pd = this.pickD, c = this.centre;
       for (let k = 0; k < nd; k++) {
         if (!w.drawnCellCentre(k, c)) continue;
@@ -483,11 +508,12 @@ export class Acgl2 {
           const o = i * 8;
           const dx = d[o] - c[0], dy = d[o + 1] - c[1], dz = d[o + 2] - c[2];
           const dist = dx * dx + dy * dy + dz * dz;
-          if (np === 8 && !(dist < pd[7])) continue;
-          let j = np < 8 ? np++ : 7;
+          if (np === cap && !(dist < pd[cap - 1])) continue;
+          let j = np < cap ? np++ : cap - 1;
           while (j > 0 && pd[j - 1] > dist) { pd[j] = pd[j - 1]; pick[j] = pick[j - 1]; j--; }
           pd[j] = dist; pick[j] = li;
         }
+        if (vi >= 0) pick[np++] = vi;
         w.setDrawnCellLightSet(k, np > 0 ? t.addSet(pick, np) : -1);
       }
     }

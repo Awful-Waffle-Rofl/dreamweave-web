@@ -694,9 +694,12 @@ export class World {
       this.cellDraw = new Int32Array(n); this.cellSetOf = new Int32Array(n);
     }
     for (let k = 0; k < count; k++) { this.cellDraw[k] = ids[k] | 0; this.cellSetOf[k] = -1; }
-    this.cellDrawN = count;
+    this.cellDrawN = count; this.cellMeshLightSet = -1;
     this.cellMode = mode; this.cellLandscape = landscape; this.cellFrameOn = true;
   }
+
+  /** The light set the drawn cells' GEOMETRY reads (-1: none). The cell program applies only dynamic lights from it (the static ones are baked): the viewer light. Reset by `setCellDraw`. */
+  cellMeshLightSet = -1;
 
   /** Forget the cell frame: the world draws the landscape alone again (the host detached its feed). */
   clearCellDraw(): void { this.cellFrameOn = false; this.cellDrawN = 0; this.cellMode = 0; this.cellLandscape = true; }
@@ -984,6 +987,7 @@ export class World {
     const fr = this.frustum, st = this.stats;
     const lib = this.store, batches = lib.batches, meshes = lib.meshes, chains = lib.chains;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
+    const meshSet = this.cellMeshLightSet;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
@@ -999,7 +1003,7 @@ export class World {
         const mesh = meshes[mi];
         st.partsDrawn++;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
-        if (!isMesh) this.parts.setLightSetFast(i, objSet);
+        this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];
         if (pun >= 0 && punchOn) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
         let dsq = -1;
