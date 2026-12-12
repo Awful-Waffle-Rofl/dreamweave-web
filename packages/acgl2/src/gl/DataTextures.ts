@@ -14,10 +14,11 @@
  *     x  blockIndex     index into the block-offset texture (the part's landblock slot)
  *     y  lightSet       index of the part's light set in the Lights block (gl/Lights.ts), -1 = none (sun only / no point lights). An integer in -1..MAX_LIGHT_SETS-1.
  *     z  translucency   PART translucency 0..1, 0 = none; multiplies the alpha pass's alpha by (1 - z) on top of the surface's own translucency
- *     w  luminosity     PART luminosity override 0..1: >= 0 replaces the surface record's luminosity for this part, < 0 (default -1) = no override
+ *     w  luminosity     PART luminosity 0..1 (the part material's emissive; -1, the default, = no part material = 0). The surface record's own luminosity
+ *                       wins when it is above 0 and the part's value is used only otherwise (RenderMeshSubset @ 0059ca10; see world/PartFade.ts).
  *   For a `mesh` part, `y` = PART_DETAIL_BUILDING (512) marks a building shell part: it takes the BUILDING detail texture (A4.6).
- *   The defaults (-1, 0, -1) are M1's behaviour: no light set, no extra translucency, the surface's own luminosity. Only the `cell` program reads
- *   y, z and w today; `mesh` / `land` / `punch` read x alone (their outdoor parts are sun-lit and carry the defaults).
+ *   The defaults (-1, 0, -1) are M1's behaviour: no light set, no extra translucency, the surface's own luminosity. The `cell` program reads y, z and w;
+ *   the `mesh` program reads z and w (A4.0: a dynamic object's translucency and luminosity) and y only for PART_DETAIL_BUILDING; `land` / `punch` read x alone.
  * Rotation/scale are in the world frame; (tx,ty,tz) is the part origin relative to ITS BLOCK's origin, computed in f64 by
  * `packPart` and stored f32. The vertex shader adds Blocks.offset[blockIndex] (= block origin - camera, f64 then f32), so
  * vertex positions stay camera-relative and f32-precise at any distance from the world origin. (The spec's 3 texels per part
@@ -310,6 +311,20 @@ export class PartMatrices {
     const sh = this.tex.shadow;
     if (sh[index * 16 + 13] === value) return;
     this.tex.item(index)[13] = value;
+  }
+
+  /**
+   * `setLighting({ translucency, luminosity })` for a hot path (A4.0: the dynamic band writes it with every row it places): no object, no validation (the
+   * caller passes a clamped translucency and a luminosity that is -1 or in 0..1), and a write (and a dirty row) only when a value changes. The row must have
+   * been placed with `set`; an unplaced row is ignored, so the caller keeps the values and writes them after its first `set`.
+   */
+  setFadeFast(index: number, translucency: number, luminosity: number): void {
+    if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
+    const sh = this.tex.shadow, o = index * 16;
+    if (sh[o + 14] === translucency && sh[o + 15] === luminosity) return;
+    this.tex.itemOffset(index); // marks the row dirty without the subarray view `item` would allocate
+    const row = this.tex.shadow;
+    row[o + 14] = translucency; row[o + 15] = luminosity;
   }
 
   /** Mark part `index` (drawn by the `mesh` program) as a building shell part: it takes the building detail texture (PART_DETAIL_BUILDING). Writes only when it changes. */

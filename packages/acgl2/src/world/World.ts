@@ -30,6 +30,7 @@ import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
+import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
@@ -59,7 +60,7 @@ const OBJECT_HEIGHT_PAD = 128;
 /** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
 export interface ModelStore {
   readonly batches: BatchTable;
-  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'>>;
+  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'> & Partial<Pick<MeshEntry, 'lx' | 'ly' | 'lz' | 'lradius'>>>;
   readonly chains: ReadonlyArray<ChainRec>;
   /** Context restore: re-add every mesh to the fresh arena and rewrite the batch rows' ranges in place. */
   rebuildArena?(arena: MeshArena): void;
@@ -123,6 +124,14 @@ interface BlockTerrain {
 const ZERO16 = new Float64Array(16);
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+/**
+ * Per-part light choice for the objects drawn in env cells (A3.4, retail `Render::minimize_object_lighting` @ 0054d480). `pick` gets the part's index (its world drawing sphere is `lcx/lcy/lcz/lrad`; a call with doubles for arguments allocates when it is not inlined) and
+ * returns the light set it is drawn with: a set index (>= 0), -1 when no light reaches it, or PICK_NO_ROOM (the Lights block has no set left: the caller keeps the
+ * cell's own set). Allocation free.
+ */
+export interface ObjectLightPicker { pick(part: number): number }
+export const PICK_NO_ROOM = -2;
+
 export class World {
   // ------------------------------------------------------------------------------------------------------ blocks
   readonly slotByKey = new Int16Array(65536).fill(-1);
@@ -142,6 +151,10 @@ export class World {
   private cap = 0;
   cx!: Float64Array; cy!: Float64Array; cz!: Float64Array;
   sx!: Float64Array; sy!: Float64Array; sz!: Float64Array;
+  /** The part's retail DRAWING sphere in world space (centre, radius): what retail's per-object light choice tests (A3.4). */
+  lcx!: Float64Array; lcy!: Float64Array; lcz!: Float64Array; lrad!: Float64Array;
+  /** Set by the host of the lights (`Acgl2`): picks a light set per object part in the drawn cells. Null = every object of a cell takes its cell's set. */
+  objectLights: ObjectLightPicker | null = null;
   ox!: Float64Array; oy!: Float64Array; oz!: Float64Array;
   rad!: Float32Array; invScale!: Float32Array;
   chainOf!: Int32Array; blockOf!: Int32Array; stamp!: Int32Array; nextInBlock!: Int32Array; punchOf!: Int32Array;
@@ -384,6 +397,7 @@ export class World {
     const u8 = (a: Uint8Array | undefined): Uint8Array => { const n = new Uint8Array(cap); if (a) n.set(a); return n; };
     this.cx = f64(this.cx); this.cy = f64(this.cy); this.cz = f64(this.cz);
     this.sx = f64(this.sx); this.sy = f64(this.sy); this.sz = f64(this.sz);
+    this.lcx = f64(this.lcx); this.lcy = f64(this.lcy); this.lcz = f64(this.lcz); this.lrad = f64(this.lrad);
     this.ox = f64(this.ox); this.oy = f64(this.oy); this.oz = f64(this.oz);
     this.rad = f32(this.rad); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
@@ -485,6 +499,15 @@ export class World {
     return true;
   }
 
+  /** The drawing sphere of part `i` placed by world matrix `m` (`scale` = its largest axis scale): retail `viewconeCheck` moves `drawing_sphere` through the part's frame. */
+  setLightSphere(i: number, m: ArrayLike<number>, mesh: { cx: number; cy: number; cz: number; radius: number; lx?: number; ly?: number; lz?: number; lradius?: number }, scale: number): void {
+    const lx = mesh.lx ?? mesh.cx, ly = mesh.ly ?? mesh.cy, lz = mesh.lz ?? mesh.cz; // a store without a drawing sphere (a test's) falls back to the bounding sphere
+    this.lcx[i] = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+    this.lcy[i] = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+    this.lcz[i] = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+    this.lrad[i] = (mesh.lradius ?? mesh.radius) * scale;
+  }
+
   /** The part row itself (arrays, matrix texture): not yet linked to a block chain or filed in any cell list. -1 when the block has no slot or the chain is invalid. */
   private newPart(slot: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags: number, punch: number): number {
     const c = this.store.chains[chain];
@@ -499,6 +522,7 @@ export class World {
     this.cy[i] = m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13];
     this.cz[i] = m[2] * mesh.cx + m[6] * mesh.cy + m[10] * mesh.cz + m[14];
     this.rad[i] = mesh.radius * Math.max(sx, sy, sz);
+    this.setLightSphere(i, m, mesh, Math.max(sx, sy, sz));
     this.sx[i] = m[0] * c.sortX + m[4] * c.sortY + m[8] * c.sortZ + m[12];
     this.sy[i] = m[1] * c.sortX + m[5] * c.sortY + m[9] * c.sortZ + m[13];
     this.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
@@ -1141,12 +1165,20 @@ export class World {
     }
     const mi = chain.levelMesh[level];
     if (mi < 0) { fill.markHidden(i); return false; }
+    const fl = this.flags[i];
+    if ((fl & PART_UNDRAWN) !== 0) {
+      // translucency 1: CPhysicsPart::Draw @ 0050d7a0 returns before drawing (A4.0), so no record and no `partsDrawn`; but the part passed the frustum and the level pick, so
+      // `drawnLastFrame` (visibility, the bit a host gates animation on) still reads it as drawn: a fade-in from t = 1 must keep ticking to lower t.
+      this.markDrawn(i);
+      fill.markHidden(i);
+      return false;
+    }
     const mesh = lib.meshes[mi];
     st.partsDrawn++;
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
     fill.key[0] = raw; // by array: a double argument would be boxed
-    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk);
+    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
     return true;
   }
 
@@ -1220,6 +1252,13 @@ export class World {
     }
   }
 
+  /** The light set a cell part is drawn with: the cell mesh's (the dynamic lights), or for an object's part the per-part pick (retail `minimize_object_lighting`), else the cell's own set. */
+  private partLightSet(i: number, isMesh: boolean, meshSet: number, objSet: number, picker: ObjectLightPicker | null): number {
+    if (isMesh) return meshSet;
+    if (picker !== null) { const s = picker.pick(i); if (s !== PICK_NO_ROOM) return LIGHT_SET_OBJECT_BASE + s; }
+    return objSet;
+  }
+
   /**
    * The drawn env cells' parts (M2, A2.5): each drawn cell's list is walked and a part is tested once (a stab spilling into two drawn cells is found twice), then
    * it is a candidate of every drawn cell that holds it (the planner draws it once). The cell's own mesh part is its STRUCTURE; stabs are its parts. Cell parts are
@@ -1230,6 +1269,7 @@ export class World {
     const st = this.stats, fill = this.fill;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
     const meshSet = this.cellMeshLightSet;
+    const picker = this.objectLights;
     const planned = fill.plannedCells;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
@@ -1241,12 +1281,14 @@ export class World {
           vis = fill.visible(i);
           // Draw once: a part the landscape walk already claimed is planned in the landscape pass, and the indoor pass (a fresh planner stamp) would draw it again.
           if (vis && !fill.cellWalked(i)) continue;
+          // A part this walk already visited (found in a second drawn cell) keeps the set the first visit gave it; one the LANDSCAPE walk claimed is drawn by the landscape pass (the
+          // `mesh` program, sun only, retail's useSunlightSet(1)), which reads no light set.
         } else {
           this.stamp[i] = stampNow;
           st.partsTested++;
           vis = this.visitPart(i, true);
           if (vis) {
-            this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
+            this.parts.setLightSetFast(i, this.partLightSet(i, isMesh, meshSet, objSet, picker));
             const pun = this.punchOf[i];
             if (pun >= 0 && punchOn) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
           }

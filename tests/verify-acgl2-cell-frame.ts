@@ -570,7 +570,7 @@ describe('acgl2 cell frame: lighting', () => {
     expect(r.a.stats.cellSetsDropped).toBe(0);
     expect(r.a.cellStats.cells).toBe(250);
     expect(r.a.stats.cellsDrawn).toBe(250);
-    expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(4); // the viewer set, and the few distinct (4 lamps + viewer) sets
+    expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(8); // A3.4: per-PART sets join the per-cell fallback sets (the stabs of cells with a lamp pick a different set from the others); still a handful, not 250. The viewer set, and the few distinct (4 lamps + viewer) sets
     const sh = r.a.parts!.tex.shadow;
     const last = r.w.cellOwnedParts(ids[249]).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
     expect(sh[last * 16 + 13]).toBeGreaterThanOrEqual(0);

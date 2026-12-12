@@ -17,6 +17,11 @@
  *   world.dyn.hideObject(h)                       unfile it (it draws nothing until the next `setObjectPose`)
  *   world.dyn.removeObject(h)                     free its rows, its cell nodes and its model references
  *   world.dyn.setRemap(h, remap | null)           per-object surface remap, applied at draw-list fill (A3.1 builds the remaps)
+ *   world.dyn.setPartTranslucency(h, part, t)     part translucency 0..1 (A4.0, retail CPhysicsPart::SetTranslucency): `part` is a SETUP part index (the
+ *                                                 `ObjectPart.index`, what a PartTranslucency hook names), -1 = every part. 1 = the part is not drawn; above 0
+ *                                                 it is drawn with alpha x (1 - t) from the alpha list (see PartFade.ts). The object-level floor
+ *                                                 (`translucencyOriginal`) and the Cloaked rule belong to the host.
+ *   world.dyn.setPartLuminosity(h, part, v)       part luminosity 0..1 (CPhysicsPart::SetLuminosity); a negative value clears it. A luminous SURFACE wins.
  *   world.dyn.drawnLastFrame / drawnLastFrameOf(h) which objects the most recent `cull` drew (>= 1 part past the frustum and level pick)
  *   world.dyn.stats                               counters (below); `Acgl2.uploadStats` is the upload cost
  *
@@ -36,13 +41,18 @@
  * `World.markDrawn(i)` for a part it draws (the drawn bit and the remap), as `World.cull` does for the grid.
  *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
- * Hidden parts, per-part translucency / lighting (`PartMatrices.setLighting` on the part row works), shadows, particles. A remap changes a batch's
- * surface slot and texture bucket, never its pipeline.
+ * Hidden parts (as opposed to hideObject), shadows, particles. A remap changes a batch's surface slot and texture bucket, never its pipeline.
+ *
+ * ---- Translucency and luminosity (A4.0) -----------------------------------------------------------------------------------
+ * The values live in two per-row arrays here (so they can be set before the object is first posed, and survive a re-bind to another block slot) and in
+ * the row's texel 3 (z, w) once the row is placed: `refile` writes them with every row it writes, `PartMatrices.setFadeFast` only when they changed. The
+ * flags `PART_FADED` / `PART_UNDRAWN` on `World.flags[row]` are what the draw-list fill reads. Setting them allocates nothing and touches no cell list.
  */
 import { acFrameMatrixInto } from '@ac/world-geom';
 import type { PartMatrices } from '../gl/DataTextures.js';
 import type { ObjectRec } from './ModelLib.js';
 import { mul4 } from './Math4.js';
+import { PART_FADED, PART_UNDRAWN, clampUnit, fadeBitsOf } from './PartFade.js';
 import type { World } from './World.js';
 
 /** A part frame as the animation system gives it: AC axes (Z up), origin and orientation quaternion. Structural: no import from the renderer. */
@@ -166,6 +176,9 @@ export class DynamicParts {
   // band rows
   private readonly partObj: Int32Array;
   private readonly posedRow: Uint8Array;
+  /** Per band row: the part's translucency (0..1) and luminosity (-1 = none) as the host last set them (A4.0). */
+  private readonly partT: Float32Array;
+  private readonly partL: Float32Array;
   private readonly rowSlot: Int32Array;
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
@@ -194,6 +207,8 @@ export class DynamicParts {
     this.objRemap = new Array<SurfaceRemap | null>(cap).fill(null);
     this.partObj = new Int32Array(cap).fill(-1);
     this.posedRow = new Uint8Array(cap);
+    this.partT = new Float32Array(cap);
+    this.partL = new Float32Array(cap).fill(-1);
     this.rowSlot = new Int32Array(cap).fill(-1);
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
@@ -224,6 +239,7 @@ export class DynamicParts {
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
+      this.partT[i] = 0; this.partL[i] = -1;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
@@ -375,6 +391,50 @@ export class DynamicParts {
     return true;
   }
 
+  /**
+   * Set part translucency (A4.0). `part` is a Setup part index (`ObjectPart.index`), or -1 for every part. `t` is clamped to 0..1 (the part-level call in
+   * retail takes any float; the object-level floor is the host's). False for a dead handle, a part the object has no row for, or a NaN. Allocates nothing.
+   */
+  setPartTranslucency(h: number, part: number, t: number): boolean {
+    if (!(t === t)) return false;
+    return this.setFade(h, part, clampUnit(t), true);
+  }
+
+  /** Set part luminosity (A4.0): 0..1, a negative value clears it (the part has no material of its own). Same addressing as `setPartTranslucency`. */
+  setPartLuminosity(h: number, part: number, v: number): boolean {
+    if (!(v === v)) return false;
+    return this.setFade(h, part, v < 0 ? -1 : v > 1 ? 1 : v, false);
+  }
+
+  /** The translucency / luminosity the host last set for `part` (a Setup part index) of `h`; NaN for a dead handle or an unknown part. */
+  partTranslucencyOf(h: number, part: number): number { return this.fadeOf(h, part, this.partT); }
+  partLuminosityOf(h: number, part: number): number { return this.fadeOf(h, part, this.partL); }
+
+  private fadeOf(h: number, part: number, arr: Float32Array): number {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return NaN;
+    const rec = this.objRec[x]!, first = this.objFirst[x];
+    for (let k = 0; k < rec.parts.length; k++) if (rec.parts[k].index === part) return arr[first + k];
+    return NaN;
+  }
+
+  private setFade(h: number, part: number, v: number, isT: boolean): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
+    let found = false;
+    for (let k = 0; k < n; k++) {
+      if (part !== -1 && rec.parts[k].index !== part) continue;
+      found = true;
+      const i = first + k;
+      if (isT) this.partT[i] = v; else this.partL[i] = v;
+      const w = this.w;
+      w.flags[i] = (w.flags[i] & ~(PART_FADED | PART_UNDRAWN)) | fadeBitsOf(this.partT[i]);
+      if (this.rowSlot[i] >= 0) this.parts.setFadeFast(i, this.partT[i], this.partL[i]);
+    }
+    return found;
+  }
+
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
   hideObject(h: number): boolean {
     const x = this.slotOfHandle(h);
@@ -394,6 +454,7 @@ export class DynamicParts {
     w.cy[i] = m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13];
     w.cz[i] = m[2] * mesh.cx + m[6] * mesh.cy + m[10] * mesh.cz + m[14];
     w.rad[i] = mesh.radius * Math.max(sx, sy, sz);
+    w.setLightSphere(i, m, mesh, Math.max(sx, sy, sz));
     w.sx[i] = m[0] * c.sortX + m[4] * c.sortY + m[8] * c.sortZ + m[12];
     w.sy[i] = m[1] * c.sortX + m[5] * c.sortY + m[9] * c.sortZ + m[13];
     w.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
@@ -474,6 +535,7 @@ export class DynamicParts {
       const bo = this.origin, so = slot * 3;
       bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
       this.parts.set(i, m, bo, slot);
+      this.parts.setFadeFast(i, this.partT[i], this.partL[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
       this.rowSlot[i] = slot; w.blockOf[i] = slot;
     }
   }

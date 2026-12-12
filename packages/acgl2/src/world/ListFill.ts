@@ -36,6 +36,7 @@ import {
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { BatchTable } from './ModelLib.js';
 import type { SurfaceRemap } from './DynamicParts.js';
+import { fadedPipeline } from './PartFade.js';
 
 /** Plan ids below this are indoor cells (their ordinal in the drawn list); a part's plan id is `PART_ID_BASE + part index`. */
 export const PART_ID_BASE = 1 << 16;
@@ -123,6 +124,8 @@ export class ListFill {
   /** First batch row of the level mesh the part draws. */
   private batch0 = new Int32Array(0);
   private orderedFlag = new Uint8Array(0);
+  /** 1 when the part is `PART_FADED` this frame (A4.0; set by `setPart`): its rows draw with the alpha state and an opaque row goes to the alpha list. */
+  private fadedFlag = new Uint8Array(0);
   /** 1 when this frame's visit of the part came from the env-cell walk (the cell programs apply), 0 from the landscape walk. Not the part's `PART_CELL` flag: a dynamic part filed in an env cell carries only `PART_DYNAMIC`. */
   private cellFlag = new Uint8Array(0);
   /** The part's ordinal inside its dynamic object (the index into the object's parts), -1 when it has no surface remap: the key of a per-part remap pair (`SurfaceRemap.findAt`). */
@@ -173,7 +176,7 @@ export class ListFill {
   ensure(cap: number): void {
     if (this.visFlag.length >= cap) return;
     const u8 = (a: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => { const n = new Uint8Array(cap); n.set(a); return n; };
-    this.visFlag = u8(this.visFlag); this.orderedFlag = u8(this.orderedFlag); this.cellFlag = u8(this.cellFlag);
+    this.visFlag = u8(this.visFlag); this.orderedFlag = u8(this.orderedFlag); this.cellFlag = u8(this.cellFlag); this.fadedFlag = u8(this.fadedFlag);
     const b = new Int32Array(cap); b.set(this.batch0); this.batch0 = b;
     const o = new Int32Array(cap).fill(-1); o.set(this.ordOf); this.ordOf = o;
     while (this.remapOf.length < cap) this.remapOf.push(null);
@@ -198,7 +201,7 @@ export class ListFill {
    * Record part `i`'s drawable state for this frame: its surface kinds (one per batch row of the level mesh it draws), the first batch row, whether
    * the mesh keeps its surface order, and `sortKey` = CYpt (retail's viewer distance to the part's sort centre, before the Y-scale of the degrade rule).
    */
-  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean, remap: SurfaceRemap | null, ordinal: number, cellWalk: boolean): void {
+  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean, remap: SurfaceRemap | null, ordinal: number, cellWalk: boolean, faded: boolean): void {
     const sortKey = this.key[0];
     let rec = this.partObj[i];
     if (rec === undefined) { rec = new PartRec(); this.partObj[i] = rec; }
@@ -211,9 +214,11 @@ export class ListFill {
     const pipe = batches.pipeline;
     for (let k = 0; k < n; k++) {
       const p = pipe[batchStart + k];
-      surf[k] = p === PIPE_MESH_OPAQUE ? SURFACE_IMMEDIATE : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
+      // A FADED part (A4.0, PartFade.ts) has a material with alpha: retail's DrawMesh (0059d4a0) sends an opaque subset to the ALPHA list, leaves a clip subset in the
+      // CLIP list and an alpha subset in the alpha list. `classifySurface(mask, { materialHasAlpha })` in @ac/world-geom is the same rule.
+      surf[k] = p === PIPE_MESH_OPAQUE ? (faded ? SURFACE_ALPHA : SURFACE_IMMEDIATE) : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
     }
-    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.remapOf[i] = remap; this.ordOf[i] = ordinal;
+    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.fadedFlag[i] = faded ? 1 : 0; this.remapOf[i] = remap; this.ordOf[i] = ordinal;
   }
 
   /** A land / punch record (terrain, a portal punch): drawn first, in the first segment, ranked LAND then PUNCH. */
@@ -481,6 +486,7 @@ export class ListFill {
     const part = this.partOf(plan, e), b = this.rowOf(plan, e);
     let pl = batches.pipeline[b];
     if (this.cellFlag[part] !== 0) pl = CELL_PIPELINE_OF[pl];
+    if (this.fadedFlag[part] !== 0) pl = fadedPipeline(pl); // a faded part's rows draw with the alpha state (a clip row keeps its place in the clip segment)
     const o = at * REC_INTS;
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
     dst[o] = pl; dst[o + 1] = this.rmBucket; dst[o + 2] = part; dst[o + 3] = this.rmSlot; dst[o + 4] = batches.first[b]; dst[o + 5] = batches.count[b];

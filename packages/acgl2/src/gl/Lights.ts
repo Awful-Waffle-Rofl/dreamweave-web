@@ -120,6 +120,17 @@ export class LightTable {
     return i;
   }
 
+  /** `addLight` for a point light read from `rec[o ..]` as [x y z r g b intensity falloff] (the pool's and the lists' record): no scalar arguments, so a frame boxes no double. */
+  addLightFrom(rec: ArrayLike<number>, o: number, isStatic: boolean): number {
+    if (this.count >= MAX_LIGHTS) { this.droppedLights++; return -1; }
+    const i = this.count++;
+    const p = (LIGHTS_OFFSET + i * LIGHT_BYTES) >> 2;
+    const f = this.f32, intensity = rec[o + 6];
+    f[p] = rec[o] - this.cx; f[p + 1] = rec[o + 1] - this.cy; f[p + 2] = rec[o + 2] - this.cz; f[p + 3] = rec[o + 7] * HARDWARE_LIGHT_RANGE_ADJUST;
+    f[p + 4] = rec[o + 3] * intensity; f[p + 5] = rec[o + 4] * intensity; f[p + 6] = rec[o + 5] * intensity; f[p + 7] = isStatic ? 1 : 0;
+    return i;
+  }
+
   /**
    * Add a light set: the first `n` entries of `lightIndices` (at most LIGHT_SET_SIZE; an entry that is not the index of a live light is skipped).
    * Returns the set index, or -1 when the table is full (counted): write -1 into the part's y channel then.

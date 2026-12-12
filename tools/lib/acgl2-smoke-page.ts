@@ -366,6 +366,42 @@ function main(): unknown {
   // 8. alpha pass: SRC_ALPHA / INV_SRC_ALPHA over black
   check('alpha: blends by texel alpha', draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, 3]])), [{ part: 0, want: colours[3][1].slice(0, 3).map((v) => Math.round(v * 128 / 255)) }]);
 
+  // 8b. part fade (A4.0): the part row's texel 3 (z translucency, w luminosity), hand-derived from retail (world/PartFade.ts). Ambient 0.25 on the red surface (200, 40, 40),
+  //     alpha pass over black: colour = texel * 0.25, alpha = texelAlpha (1) * (1 - surface translucency) * (1 - part translucency); the blend is SRC_ALPHA / INV_SRC_ALPHA.
+  {
+    frame({ ambient: [0.25, 0.25, 0.25] });
+    const part = (t: number, lum: number): void => a.parts!.setLighting(0, { translucency: t, luminosity: lum });
+    const fadeRows = (slot: number): number[][] => rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, slot]]);
+    const lit = (c: number[], light: number, alpha: number): number[] => c.slice(0, 3).map((v) => Math.round(v * light * alpha));
+    for (const t of [0, 0.5, 1]) {
+      part(t, -1);
+      check(`part fade: alpha pass at part translucency ${t} = texel x 0.25 x (1 - ${t}) over black`, draw(fadeRows(0)), [{ part: 0, want: lit(R, 0.25, 1 - t) }]);
+      check(`part fade: the next part (translucency 0) is unaffected at ${t}`, draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.25, 1) }]);
+    }
+    surf(10, layers[0], { translucency: 0.5 });
+    part(0.5, -1);
+    check('part fade: surface translucency 0.5 and part translucency 0.5 multiply (alpha 0.25)', draw(fadeRows(10)), [{ part: 0, want: lit(R, 0.25, 0.25) }]);
+    part(0, -1);
+    check('part fade: control - surface translucency 0.5 alone (alpha 0.5), so the product above is not the surface factor alone', draw(fadeRows(10)), [{ part: 0, want: lit(R, 0.25, 0.5) }]);
+    // luminosity: retail's emissive is `surface > 0 ? surface : part`, summed into the light before the clamp
+    surf(11, layers[0], { luminosity: 0.25 });
+    const opaqueRow = (slot: number): number[][] => rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, slot]]);
+    part(0, -1);
+    check('part luminosity: none (-1) = the lit colour (light 0.25)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    part(0, 0.5);
+    check('part luminosity: 0.5 on a plain surface lifts the light to 0.75', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.75, 1) }]);
+    part(0, 1);
+    check('part luminosity: 1 clamps the light at 1 (the texel itself)', draw(opaqueRow(0)), [{ part: 0, want: R.slice(0, 3) }]);
+    part(0, 0.5);
+    check('part luminosity: a luminous SURFACE (0.25) wins over the part (0.5): light 0.25 + 0.25, not 0.25 + 0.5 (RenderMeshSubset @ 0059ca10)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    part(0, 0);
+    check('part luminosity: part 0 does not cancel a luminous surface (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    part(0, -1);
+    check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    part(0, -1);
+    frame(); // the scenarios below expect the default frame (ambient 1)
+  }
+
   // 9. punch: colour untouched, depth stamped; a LEQUAL redraw at the SAME depth draws, a LESS redraw does not
   const punchOnly = rowsOf(PIPE_PUNCH, -1, [[0, 0]]);
   check('punch: writes no colour', draw(punchOnly), [{ part: 0, want: [0, 0, 0] }]);

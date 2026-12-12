@@ -25,7 +25,7 @@ interface Rig {
   a: Acgl2;
   w: World;
   batches: BatchTable;
-  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; triangles: number }>;
+  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; lx?: number; ly?: number; lz?: number; lradius?: number; triangles: number }>;
   chains: ChainRec[];
 }
 

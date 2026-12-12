@@ -13,7 +13,10 @@ import type { DegradeChain } from './degrade.js';
 import { getPartPlacements, PLACEMENT_RESTING } from './SetupModelGroup.js';
 
 /** What the part resolution reads of a Setup (a SetupModel, or any object with these fields). */
-export type SetupPartsSource = Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex' | 'holdingLocations' | 'connectionPoints'>;
+export type SetupPartsSource = Pick<SetupModel, 'parts' | 'placementFrames' | 'defaultScale' | 'parentIndex' | 'holdingLocations' | 'connectionPoints'> & {
+  /** The Setup's LightInfo (A3.4: the lights an object carries); optional because the part resolvers do not read it. Typed from `SetupModel`, so a rename there fails the build. */
+  lights?: SetupModel['lights'];
+};
 
 /** An ObjDesc's changes to a Setup's parts. */
 export interface SetupPartOverrides {
