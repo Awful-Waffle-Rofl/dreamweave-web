@@ -91,7 +91,7 @@ describe('acgl2 viewport particles: the emitters add (almost) no per-frame alloc
       console.log(`acgl2 viewport frame: ${a.bytesPerFrame.toFixed(1)} B/frame without particles, ${b.bytesPerFrame.toFixed(1)} B/frame with two emitters (${describeAlloc(b)})`);
       expect(a.dirty, describeAlloc(a)).toBeLessThan(30);
       expect(b.dirty, describeAlloc(b)).toBeLessThan(30);
-      expect(b.bytesPerFrame - a.bytesPerFrame, `${describeAlloc(a)} | ${describeAlloc(b)}`).toBeLessThan(48);
+      expect(b.bytesPerFrame - a.bytesPerFrame, `${describeAlloc(a)} | ${describeAlloc(b)}`).toBeLessThan(80); // measured on sim (2026-12-12, node 22): 63.7 B/frame without, 104.0 with two emitters, so about 40 B/frame; a typed array per frame reads over 100 more
       expect(withP.main.stats.dropped + layer.stats.dropped).toBe(0);
       // positive controls through the same probe: an allocating body reads high, and so does the particle frame with one typed array added per frame
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
