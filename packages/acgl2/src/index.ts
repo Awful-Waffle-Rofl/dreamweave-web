@@ -17,7 +17,7 @@ import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
-import { World, type ModelStore } from './world/World.js';
+import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { ServerObjects } from './world/ServerObjects.js';
@@ -25,6 +25,7 @@ import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
+import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, lightReaches } from './world/ObjectLights.js';
 import { degradeLevelDerived } from '@ac/world-geom';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
@@ -418,6 +419,24 @@ export class Acgl2 {
   private readonly viewerLight = new Float64Array(8);
   private viewerLightOn = false;
   private readonly viewerPick = new Int32Array(1);
+  // ---- object lights (A3.4)
+  /** The cells of the host's pool as a lookup: a server object's lights count only while its env cell is in it. */
+  private readonly poolLookup = new CellIdLookup();
+  /** The lights of server objects in the pool cells this frame, static and dynamic. */
+  private readonly objStatic = new LightList();
+  private readonly objDynamic = new LightList();
+  /** The dynamic lights kept this frame (retail `max_dynamic_lights`, nearest the player first): world x, y, z, falloff, and each one's index in the Lights block. */
+  private readonly dynSel = new Float64Array(16 * 4);
+  private readonly dynRank = new Float64Array(16);
+  private readonly dynIdx = new Int32Array(16);
+  private readonly dynSrcArr: Array<ArrayLike<number> | null> = new Array(16).fill(null);
+  private readonly dynBase = new Int32Array(16);
+  private dynN = 0;
+  private maxDynamic = 7;
+  private readonly partPick = new Int32Array(OBJECT_LIGHT_SLOTS);
+  /** Counters of the per-part pick (reset every `prepareCells`): parts picked for, sets that had no room (the part keeps its cell's set). */
+  readonly objectLightStats = { parts: 0, noRoom: 0, dynamicLights: 0, objectStatic: 0, objectDynamic: 0 };
+  private readonly picker: ObjectLightPicker = { pick: (cx, cy, cz, r) => this.pickPartSet(cx, cy, cz, r) };
   /** The sets of this frame by content (the light indices of a set, sorted): an open-addressing table over `setSig` so cells that pick the same lights share one set. */
   private readonly setHash = new Int32Array(512);
   private readonly setSig = new Int32Array(MAX_LIGHT_SETS * 9);
@@ -506,10 +525,11 @@ export class Acgl2 {
     if (n > this.poolIds.length) { let c = this.poolIds.length; while (c < n) c *= 2; this.poolIds = new Int32Array(c); }
     for (let i = 0; i < n; i++) this.poolIds[i] = frame.pool.ids[i] | 0;
     this.poolN = n;
+    this.poolLookup.reset(this.poolIds, n);
   }
 
   /** The host's feed went away: draw the landscape alone again. */
-  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; this.viewerLightOn = false; }
+  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; this.poolLookup.reset(this.poolIds, 0); this.viewerLightOn = false; }
 
   /**
    * The viewer light for this frame (call before `beginFrame`, with the cell frame): retail adds one white DYNAMIC point light to the player's cell every
@@ -553,6 +573,50 @@ export class Acgl2 {
   }
 
   /**
+   * Offer one dynamic light to the list: kept (nearest `maxDynamic`, by squared distance `rank` from the player to its owner, a later light after an equal one) or dropped.
+   * `src[base .. base + 8)` is the light's record (x y z r g b intensity falloff).
+   */
+  private keepDynamic(x: number, y: number, z: number, falloff: number, rank: number, src: ArrayLike<number>, base = 0): void {
+    const cap = this.maxDynamic;
+    let n = this.dynN;
+    if (cap <= 0 || (n === cap && !(rank < this.dynRank[n - 1]))) return;
+    let j = n < cap ? n++ : n - 1;
+    const sel = this.dynSel, rk = this.dynRank, sa = this.dynSrcArr, bs = this.dynBase;
+    while (j > 0 && rk[j - 1] > rank) {
+      rk[j] = rk[j - 1]; sa[j] = sa[j - 1]; bs[j] = bs[j - 1];
+      sel[j * 4] = sel[(j - 1) * 4]; sel[j * 4 + 1] = sel[(j - 1) * 4 + 1]; sel[j * 4 + 2] = sel[(j - 1) * 4 + 2]; sel[j * 4 + 3] = sel[(j - 1) * 4 + 3];
+      j--;
+    }
+    rk[j] = rank; sa[j] = src; bs[j] = base; sel[j * 4] = x; sel[j * 4 + 1] = y; sel[j * 4 + 2] = z; sel[j * 4 + 3] = falloff;
+    this.dynN = n;
+  }
+
+  /**
+   * Retail `Render::minimize_object_lighting @ 0054d480` for one part of an object in a drawn cell (called by the cull per part): up to 8 lights, the dynamic ones first
+   * and then the pooled static ones, each only when it reaches the part's drawing sphere (`lightReaches`). Returns the light set (shared by content with every other part
+   * that picked the same lights), -1 for none, or PICK_NO_ROOM when the set table is full.
+   */
+  private pickPartSet(cx: number, cy: number, cz: number, r: number): number {
+    const pk = this.partPick, st = this.objectLightStats;
+    let np = 0;
+    const sel = this.dynSel, nd = this.dynN;
+    for (let j = 0; j < nd && np < OBJECT_LIGHT_SLOTS; j++) {
+      const li = this.dynIdx[j];
+      if (li >= 0 && lightReaches(sel[j * 4], sel[j * 4 + 1], sel[j * 4 + 2], sel[j * 4 + 3], cx, cy, cz, r)) pk[np++] = li;
+    }
+    const pool = this.staticLights, d = pool.data;
+    for (let i = 0; i < pool.count && np < OBJECT_LIGHT_SLOTS; i++) {
+      const li = this.lightIdx[i];
+      if (li >= 0 && lightReaches(d[i * 8], d[i * 8 + 1], d[i * 8 + 2], d[i * 8 + 7], cx, cy, cz, r)) pk[np++] = li;
+    }
+    st.parts++;
+    if (np === 0) return -1;
+    const s = this.setFor(pk, np);
+    if (s < 0) { st.noRoom++; return PICK_NO_ROOM; }
+    return s;
+  }
+
+  /**
    * Per frame, after the camera is known and before the cull: the dungeon ambient, the pooled static lights (nearest `max_static_lights` of the cells in the pool),
    * the rebake of cells whose pool count changed, and the Lights block (the pool as static lights, one set per drawn cell for the cell's objects).
    */
@@ -561,9 +625,15 @@ export class Acgl2 {
     this.cellsDrawnN = 0;
     if (!w.cellFrameActive) { w.ambientOverride = null; return; }
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
-    if (f.degMul !== this.lastDegMul) { this.lastDegMul = f.degMul; this.maxStatic = degradeLevelDerived(f.degMul).maxStaticLights; }
+    if (f.degMul !== this.lastDegMul) { const dl = degradeLevelDerived(f.degMul); this.lastDegMul = f.degMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     const pool = this.staticLights;
-    this.cellLightGather.gather(this.poolIds, this.poolN, f.cameraPos, this.maxStatic, pool);
+    // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
+    const os = this.objStatic, od = this.objDynamic;
+    os.clear(); od.clear();
+    this.serverObjects?.collectLights(this.poolLookup, os, od);
+    this.cellLightGather.gather(this.poolIds, this.poolN, f.cameraPos, this.maxStatic, pool, os);
+    const ost = this.objectLightStats;
+    ost.parts = 0; ost.noRoom = 0; ost.objectStatic = os.count; ost.objectDynamic = od.count;
     // Every DRAWN cell whose bake is at another pooled count is rebaked now, before anything draws, unthrottled (retail burns a mesh's static light as it draws it, D3DPolyRender::
     // SetStaticLightingVertexColors: a building of 100+ cells must not light up 8 a frame, and a cell loaded this frame, which `bake` lit against the last frame's pool, must not
     // draw stale). The cells that are loaded but not drawn (a dungeon holds 600+) are left to the throttled update, or to their first draw.
@@ -578,22 +648,41 @@ export class Acgl2 {
     }
     const nl = pool.count, nd = w.drawnCellCount;
     this.cellsDrawnN = nd;
-    // The viewer light: one dynamic light, in a set of its own for the cell geometry and as the last entry of every object set (after the nearest 7 static lights).
-    let vi = -1;
-    this.setHash.fill(0);
-    w.cellMeshLightSet = -1; // the set tables restart every beginFrame
+    // The dynamic list (retail `world_lights.sorted_dynamic_lights`): the viewer light and the dynamic lights of objects in the pool cells, nearest the player first
+    // (`Render::insert_light` ranks by the owner's origin; the viewer's is the player, 2 m below the light), the nearest `max_dynamic_lights` kept.
+    const cam = f.cameraPos;
+    this.dynN = 0;
     if (this.viewerLightOn) {
       const v = this.viewerLight;
-      vi = t.addLight(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], false);
-      if (vi >= 0) { this.viewerPick[0] = vi; w.cellMeshLightSet = this.setFor(this.viewerPick, 1); }
+      this.keepDynamic(v[0], v[1], v[2], v[7], (v[0] - cam[0]) ** 2 + (v[1] - 2 - cam[1]) ** 2 + (v[2] - cam[2]) ** 2, v);
     }
-    if (nl > 0 || vi >= 0) {
-      const cap = vi >= 0 ? 7 : 8;
+    for (let i = 0; i < od.count; i++) {
+      const o = i * 8, q = i * 3;
+      this.keepDynamic(od.data[o], od.data[o + 1], od.data[o + 2], od.data[o + 7], (od.rank[q] - cam[0]) ** 2 + (od.rank[q + 1] - cam[1]) ** 2 + (od.rank[q + 2] - cam[2]) ** 2, od.data, o);
+    }
+    const nDyn = this.dynN;
+    this.objectLightStats.dynamicLights = nDyn;
+    for (let j = 0; j < nDyn; j++) {
+      const s = j * 4, src = this.dynSrcArr[j]!, b = this.dynBase[j];
+      this.dynIdx[j] = t.addLight(this.dynSel[s], this.dynSel[s + 1], this.dynSel[s + 2], src[b + 3], src[b + 4], src[b + 5], src[b + 6], this.dynSel[s + 3], false);
+    }
+    this.setHash.fill(0);
+    w.cellMeshLightSet = -1; // the set tables restart every beginFrame
+    // The cell's own geometry takes every dynamic light with no reach test (`Render::minimize_envcell_lighting @ 0054c170`; the hardware has 8 slots).
+    if (nDyn > 0) {
+      const pk = this.partPick; let m = 0;
+      for (let j = 0; j < nDyn && m < OBJECT_LIGHT_SLOTS; j++) if (this.dynIdx[j] >= 0) pk[m++] = this.dynIdx[j];
+      if (m > 0) w.cellMeshLightSet = this.setFor(pk, m);
+    }
+    // The fallback set of the objects of a drawn cell (used only when the per-part set table is full): the dynamic lights and the nearest pooled static lights to the cell centre.
+    w.objectLights = this.picker;
+    if (nl > 0 || nDyn > 0) {
+      const cap = Math.max(0, OBJECT_LIGHT_SLOTS - nDyn);
       const pick = this.pickIdx, pd = this.pickD, c = this.centre;
       for (let k = 0; k < nd; k++) {
         if (!w.drawnCellCentre(k, c)) continue;
         let np = 0;
-        for (let i = 0; i < nl; i++) {
+        for (let i = 0; i < nl && cap > 0; i++) {
           const li = this.lightIdx[i];
           if (li < 0) continue;
           const o = i * 8;
@@ -604,7 +693,7 @@ export class Acgl2 {
           while (j > 0 && pd[j - 1] > dist) { pd[j] = pd[j - 1]; pick[j] = pick[j - 1]; j--; }
           pd[j] = dist; pick[j] = li;
         }
-        if (vi >= 0) pick[np++] = vi;
+        for (let j = 0; j < nDyn && np < OBJECT_LIGHT_SLOTS; j++) if (this.dynIdx[j] >= 0) pick[np++] = this.dynIdx[j];
         w.setDrawnCellLightSet(k, np > 0 ? this.setFor(pick, np) : -1);
       }
     }

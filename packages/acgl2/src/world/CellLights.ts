@@ -11,6 +11,7 @@
  * `StaticLightPool` that `CellBakeCache` bakes against and `Acgl2` also feeds to the Lights block for the cells' objects.
  */
 import { MAX_STATIC_LIGHTS, STATIC_LIGHT_STRIDE, type StaticLightPool } from './CellBake.js';
+import type { LightList } from './ObjectLights.js';
 
 /** Floats per light in a store entry: x, y, z, r, g, b, intensity, falloff (the `StaticLightPool.add` order). */
 export const CELL_LIGHT_FLOATS = STATIC_LIGHT_STRIDE;
@@ -38,17 +39,19 @@ export class CellLightGather {
    * Fill `out` (cleared first) with the nearest `cap` lights (cap <= MAX_STATIC_LIGHTS) of the cells `ids[0 .. count)` to `cam`, nearest first; equal distances keep
    * the order they were met in. Allocates nothing. Returns the number of lights taken.
    */
-  gather(ids: ArrayLike<number>, count: number, cam: ArrayLike<number>, cap: number, out: StaticLightPool): number {
+  gather(ids: ArrayLike<number>, count: number, cam: ArrayLike<number>, cap: number, out: StaticLightPool, extra: LightList | null = null): number {
     out.clear();
     const limit = cap < MAX_STATIC_LIGHTS ? (cap < 0 ? 0 : cap) : MAX_STATIC_LIGHTS;
     if (limit === 0) return 0;
     const cx = cam[0], cy = cam[1], cz = cam[2];
     const bd = this.bestD, ba = this.bestArr, bo = this.bestOff;
     let n = 0;
-    for (let c = 0; c < count; c++) {
-      const arr = this.store.get(ids[c]);
+    for (let c = 0; c <= count; c++) {
+      // `extra` (the static lights of server objects standing in the pool cells, A3.4) is met last, as one more source of the same records.
+      const arr = c < count ? this.store.get(ids[c]) : extra !== null && extra.count > 0 ? extra.data : undefined;
       if (!arr) continue;
-      for (let o = 0; o + CELL_LIGHT_FLOATS <= arr.length; o += CELL_LIGHT_FLOATS) {
+      const end = c < count ? arr.length : extra!.count * CELL_LIGHT_FLOATS;
+      for (let o = 0; o + CELL_LIGHT_FLOATS <= end; o += CELL_LIGHT_FLOATS) {
         const dx = arr[o] - cx, dy = arr[o + 1] - cy, dz = arr[o + 2] - cz;
         const d = dx * dx + dy * dy + dz * dz;
         if (n === limit && !(d < bd[n - 1])) continue;

@@ -347,6 +347,7 @@ export class DynamicParts {
     w.cy[i] = m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13];
     w.cz[i] = m[2] * mesh.cx + m[6] * mesh.cy + m[10] * mesh.cz + m[14];
     w.rad[i] = mesh.radius * Math.max(sx, sy, sz);
+    w.setLightSphere(i, m, mesh, Math.max(sx, sy, sz));
     w.sx[i] = m[0] * c.sortX + m[4] * c.sortY + m[8] * c.sortZ + m[12];
     w.sy[i] = m[1] * c.sortX + m[5] * c.sortY + m[9] * c.sortZ + m[13];
     w.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
