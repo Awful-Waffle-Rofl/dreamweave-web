@@ -78,10 +78,16 @@ export const GLSL_COLOR_FUNCS = `vec3 acSRGBToLinear( in vec3 c ) {
  * part's value (texel 3 w, -1 = none) is used. Mirrored by `emissiveOf` in PartFade.ts. The alpha factor (1 - part translucency, texel 3 z) is applied
  * where `alpha` is computed.
  */
-export const GLSL_PART_FADE = `float partEmissive( float surfaceLum, float partLum ) {
+export const GLSL_PART_EMISSIVE = `float partEmissive( float surfaceLum, float partLum ) {
   return surfaceLum > 0.0 ? surfaceLum : max( partLum, 0.0 );
 }
 `;
+/** The part's alpha factor: CMaterial::SetTranslucencySimple stores 1 - t (the part material's alpha), which multiplies the texel alpha. */
+export const GLSL_PART_ALPHA = `float partAlpha( float partT ) {
+  return 1.0 - partT;
+}
+`;
+export const GLSL_PART_FADE = GLSL_PART_EMISSIVE + GLSL_PART_ALPHA;
 
 /** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
 export function texelSample(p: ShaderParams, rgb: string): string {

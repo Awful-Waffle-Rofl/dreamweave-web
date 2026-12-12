@@ -17,7 +17,7 @@ import {
   PART_FADED, PART_UNDRAWN, PIPE_CELL, PIPE_CELL_ALPHA, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS,
   emissiveOf, fadeBitsOf, fadedPipeline, partAlphaOf, ServerObjects, type ServerObjectLib,
 } from '../packages/acgl2/src/index.js';
-import { GLSL_PART_FADE } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_PART_ALPHA, GLSL_PART_EMISSIVE } from '../packages/acgl2/src/shaders/common.js';
 import { meshFragment, meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellFragment } from '../packages/acgl2/src/shaders/cell.js';
 import { setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.js';
@@ -53,6 +53,15 @@ describe('part fade: the retail rules as pure functions', () => {
     expect(partAlphaOf(1)).toBe(0);
   });
 
+  it('the shader\'s part alpha term (the shipped GLSL partAlpha, evaluated) is 1 - t, equal to partAlphaOf to single precision', () => {
+    const alpha = glslFunction(GLSL_PART_ALPHA) as (t: number) => number;
+    for (const t of [0, 0.25, 0.5, 0.3, 0.9, 1]) {
+      expect(alpha(t), `t ${t}`).toBeCloseTo(partAlphaOf(t), 6);
+      expect(alpha(t), `t ${t}`).toBeCloseTo(1 - t, 12);
+    }
+    expect(alpha(0.5) * 0.8).toBeCloseTo(0.4, 12); // texel alpha 0.8 under part translucency 0.5: the product the fragment writes
+  });
+
   it('emissive: a surface with luminosity above 0 wins over the part; the part is used otherwise; -1 is no material (0)', () => {
     // (surface, part) -> RenderMeshSubset @ 0059ca10: `0 < surface.luminosity` overwrites the material's Emissive.rgb for that subset
     const table: Array<[number, number, number]> = [
@@ -60,7 +69,7 @@ describe('part fade: the retail rules as pure functions', () => {
       [0.25, -1, 0.25], [0.25, 0, 0.25], [0.25, 0.5, 0.25], [0.25, 1, 0.25],
       [1, 0.5, 1],
     ];
-    const glsl = glslFunction(GLSL_PART_FADE);
+    const glsl = glslFunction(GLSL_PART_EMISSIVE);
     for (const [s, p, want] of table) {
       expect(emissiveOf(s, p), `ts (${s}, ${p})`).toBe(want);
       expect(glsl(s, p), `glsl (${s}, ${p})`).toBe(want);
@@ -73,7 +82,7 @@ describe('part fade: the retail rules as pure functions', () => {
     for (const f of [mf, cf]) {
       expect(f).toContain('float partEmissive(');
       expect(f).toContain('partEmissive(s0.w, v_part.y)');
-      expect(f.replace(/\s+/g, ' ')).toContain('texel.a * (1.0 - s1.x) * (1.0 - v_part.x)');
+      expect(f.replace(/\s+/g, ' ')).toContain('texel.a * (1.0 - s1.x) * partAlpha(v_part.x)');
     }
     expect(mf).not.toContain('v_part.y >= 0.0'); // the old "part overrides the surface" rule
     expect(cf).not.toContain('v_part.y >= 0.0');
@@ -150,7 +159,7 @@ describe('part fade: what the draw-list fill receives (landscape walk)', () => {
     expect(partRows(r, first)).toEqual([]);
     expect(partRows(r, first + 1)).toEqual([]);
     expect(r.w.stats.partsDrawn).toBe(0);
-    expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(false);
+    expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(true); // visibility, not "emitted a record": a host that skips the animation of an undrawn object must still tick a fade-in from t = 1
     r.w.dyn!.setPartTranslucency(h, 4, 0.25);
     r.w.cull(cam);
     expect(partRows(r, first).length).toBe(3);

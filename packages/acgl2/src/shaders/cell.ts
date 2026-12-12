@@ -110,7 +110,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DET
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);
+${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's

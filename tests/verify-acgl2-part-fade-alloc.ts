@@ -18,7 +18,7 @@ import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 
 describe('part fade: allocation', () => {
-  it('setPartTranslucency / setPartLuminosity and a cull over faded parts allocate nothing once warm', () => {
+  it('setPartTranslucency / setPartLuminosity and a cull over faded parts allocate within a loose bound once warm (a measurement, see the header)', () => {
     const r = rig();
     r.w.addBlock(blockId(0, 0));
     const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA], { radius: 3 })]);

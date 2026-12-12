@@ -122,8 +122,9 @@ export class ListFill {
   /** First batch row of the level mesh the part draws. */
   private batch0 = new Int32Array(0);
   private orderedFlag = new Uint8Array(0);
-  /** 1 when this frame's visit of the part came from the env-cell walk (the cell programs apply), 0 from the landscape walk. Not the part's `PART_CELL` flag: a dynamic part filed in an env cell carries only `PART_DYNAMIC`. */
+  /** 1 when the part is `PART_FADED` this frame (A4.0; set by `setPart`): its rows draw with the alpha state and an opaque row goes to the alpha list. */
   private fadedFlag = new Uint8Array(0);
+  /** 1 when this frame's visit of the part came from the env-cell walk (the cell programs apply), 0 from the landscape walk. Not the part's `PART_CELL` flag: a dynamic part filed in an env cell carries only `PART_DYNAMIC`. */
   private cellFlag = new Uint8Array(0);
   /** The part's ordinal inside its dynamic object (the index into the object's parts), -1 when it has no surface remap: the key of a per-part remap pair (`SurfaceRemap.findAt`). */
   private ordOf = new Int32Array(0);

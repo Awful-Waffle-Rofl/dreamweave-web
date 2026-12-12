@@ -1138,7 +1138,13 @@ export class World {
     const mi = chain.levelMesh[level];
     if (mi < 0) { fill.markHidden(i); return false; }
     const fl = this.flags[i];
-    if ((fl & PART_UNDRAWN) !== 0) { fill.markHidden(i); return false; } // translucency 1: CPhysicsPart::Draw @ 0050d7a0 returns before drawing (A4.0)
+    if ((fl & PART_UNDRAWN) !== 0) {
+      // translucency 1: CPhysicsPart::Draw @ 0050d7a0 returns before drawing (A4.0), so no record and no `partsDrawn`; but the part passed the frustum and the level pick, so
+      // `drawnLastFrame` (visibility, the bit a host gates animation on) still reads it as drawn: a fade-in from t = 1 must keep ticking to lower t.
+      this.markDrawn(i);
+      fill.markHidden(i);
+      return false;
+    }
     const mesh = lib.meshes[mi];
     st.partsDrawn++;
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
