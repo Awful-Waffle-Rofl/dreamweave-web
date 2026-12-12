@@ -650,7 +650,7 @@ function main(): unknown {
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
       ga.invalidateGlState(); // the host's contract
       ga.cache.resetFrame();
-      vp.render({ framebuffer: null, width: W, height: H }, 0);
+      vp.render({ framebuffer: null }, 0);
       g.err('viewport render');
       const buf = new Uint8Array(W * H * 4);
       gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, buf);

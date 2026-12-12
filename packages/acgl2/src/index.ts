@@ -369,7 +369,8 @@ export class Acgl2 {
    */
   createPortalTunnel(rect: ViewportRect): PortalTunnel {
     if (!this.viewports || !this.portalDat) throw new Error('acgl2: attachDats first (and a non-zero dynamicParts)');
-    return new PortalTunnel(this.viewports.create({ rect }), this.portalDat);
+    const set = this.viewports, vp = set.create({ rect });
+    return new PortalTunnel(vp, this.portalDat, () => set.destroy(vp)); // the tunnel owns its viewport: dispose frees it
   }
 
   /** Whether the GL core is usable: false after a failed self-check, a device under the WebGL2 minimums or a link failure. */

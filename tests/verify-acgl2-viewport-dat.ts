@@ -24,6 +24,7 @@ vi.setConfig({ testTimeout: 300_000, hookTimeout: 300_000 });
 
 describe.skipIf(!HAS_DATS)('acgl2 portal tunnel vs the three.js tunnel (real dats)', () => {
   let a: Acgl2;
+  let fake: ReturnType<typeof createFakeGl>;
   let tunnel: PortalTunnel;
   let group: THREE.Object3D;
   let anim: Animation;
@@ -32,7 +33,8 @@ describe.skipIf(!HAS_DATS)('acgl2 portal tunnel vs the three.js tunnel (real dat
     const portalDb = openDat(DAT_PATHS.portal);
     const cellDb = openDat(DAT_PATHS.cell);
     const region = new RegionDesc(new DatReader(portalDb.getFileData(0x13000000)!));
-    a = new Acgl2({ gl: createFakeGl().gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
+    fake = createFakeGl();
+    a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb, region } as unknown as Acgl2Dats);
     tunnel = a.createPortalTunnel({ x: 0, y: 0, width: 1280, height: 720 });
@@ -71,5 +73,17 @@ describe.skipIf(!HAS_DATS)('acgl2 portal tunnel vs the three.js tunnel (real dat
         for (let c = 0; c < 12; c++) expect(Math.abs(got[c] - want[c]), `t=${t} part ${k} element ${c}`).toBeLessThan(1e-4);
       }
     }
+  });
+
+  it('dispose is terminal and frees the viewport the core made for it: the set is empty, its uniform buffer and block texture are deleted', () => {
+    tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 }); // the viewport's FrameUbos exists
+    const deletedBuf = fake.deleted('buffer').length, deletedTex = fake.deleted('texture').length;
+    expect(a.viewports!.count).toBe(1);
+    tunnel.dispose();
+    expect(a.viewports!.count).toBe(0);
+    expect(fake.deleted('buffer').length - deletedBuf).toBe(1);
+    expect(fake.deleted('texture').length - deletedTex).toBe(1);
+    expect(() => tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 })).toThrow(/disposed/);
+    expect(() => tunnel.viewport.render(TARGET)).toThrow(/disposed/);
   });
 });

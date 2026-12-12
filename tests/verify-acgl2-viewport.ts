@@ -14,6 +14,7 @@ import {
 } from '../packages/acgl2/src/index.js';
 import { frame } from './_harness/acgl2WorldRig.ts';
 import { ALPHA_GFX, CLIP_GFX, OPAQUE_GFX, TWO_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
+import type { FakeTexture } from './_harness/acgl2FakeGl.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const RECT = { x: 40, y: 30, width: 200, height: 100 };
@@ -247,6 +248,64 @@ describe('what the GL receives for a viewport', () => {
     expect(v.r.w.alphaCount).toBe(0);
     expect(v.r.w.dyn!.drawnLastFrameOf(h)).toBe(false);
     expect(v.r.w.dyn!.stats.posed).toBe(0);
+  });
+
+  it('the main frame after a viewport, with NO invalidateGlState between, re-issues its own target, Frame buffer and block texture', () => {
+    const { v, vp } = posed();
+    const a = v.r.a;
+    vp.render(TARGET);
+    const from = v.r.fake.log.length;
+    a.beginFrame(frame([0, 0, -10]));
+    a.drawOpaque(TARGET);
+    const log = v.r.fake.since(from);
+    // the viewport left its rect, its Frame buffer and its block texture in the cache shadow: the world must not take them for its own
+    expect(callsOf(log, 'viewport').map((c) => c.args)).toContainEqual([0, 0, TARGET.width, TARGET.height]);
+    expect(callsOf(log, 'bindBufferBase').some((c) => c.args[2] === a.ubos!.frameBuffer)).toBe(true);
+    expect(callsOf(log, 'bindTexture').some((c) => c.args[1] === a.ubos!.blocksTexture)).toBe(true);
+  });
+
+  it('setRect refuses an empty rect (a minimised window) as create does, and keeps the last good one', () => {
+    const { vp } = posed();
+    expect(() => vp.setRect({ x: 0, y: 0, width: 300, height: 0 })).toThrow(/positive width and height/);
+    expect(() => vp.setRect({ x: 0, y: 0, width: -1, height: 10 })).toThrow(/positive width and height/);
+    expect(vp.rect).toEqual(RECT);
+    vp.setRect({ x: 1, y: 2, width: 3, height: 4 });
+    expect(vp.rect).toEqual({ x: 1, y: 2, width: 3, height: 4 });
+  });
+
+  it('the Frame block carries the world\'s texture LOD bias unless the viewport sets its own', () => {
+    const { v, vp } = posed();
+    v.r.a.beginFrame({ ...frame([0, 0, -10]), mipBias: -0.5 });
+    vp.render(TARGET);
+    expect(lastFrameBlock(v.r.fake.log)![23]).toBe(-0.5); // Frame.sunColor.w
+    vp.mipBias = 0.25;
+    vp.render(TARGET);
+    expect(lastFrameBlock(v.r.fake.log)![23]).toBe(0.25);
+  });
+
+  it('context loss and restore: the next render makes a new block texture, uploads to it, re-uploads the part rows and still draws the object', () => {
+    const v = viewportRig();
+    const a = v.r.a;
+    (a as unknown as { lib: unknown }).lib = v.host.lib; // the core's own viewport set needs a model library (attachDats in a host)
+    const vp = a.viewports!.create({ rect: RECT });
+    const h = vp.objects.create({ setupId: OPAQUE_GFX });
+    vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [1, 2, 3], 90));
+    expect(vp.render(TARGET).records).toBe(1);
+    const recBefore = Array.from(vp.recordsForTest().opaque);
+    const blockTex = (): FakeTexture[] => v.r.fake.textures.filter((t) => t.storage !== null && t.storage[3] === 64 && t.storage[4] === 1);
+    const old = blockTex();
+    expect(old).toHaveLength(1);
+    a.restoreContext();
+    expect(a.finishPrograms()).toBeNull();
+    const from = v.r.fake.log.length;
+    expect(vp.render(TARGET).records).toBe(1);
+    const fresh = blockTex().filter((t) => t !== old[0]);
+    expect(fresh).toHaveLength(1); // a new FrameUbos: the old handles died with the context
+    expect(fresh[0].uploads.filter((u) => u.w === 64 && u.h === 1)).toHaveLength(1);
+    const partsTex = a.parts!.tex.texture as unknown as FakeTexture;
+    expect(callsOf(v.r.fake.since(from), 'texSubImage2D').length).toBeGreaterThan(1);
+    expect(partsTex.uploads.length).toBeGreaterThan(0); // the part rows went up again from their CPU copy
+    expect(Array.from(vp.recordsForTest().opaque).slice(0, 4)).toEqual(recBefore.slice(0, 4)); // same pipeline, bucket, part row and slot
   });
 
   it('hide draws nothing, remove frees the rows, dispose removes every object', () => {

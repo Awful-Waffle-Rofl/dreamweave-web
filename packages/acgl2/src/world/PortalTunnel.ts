@@ -22,7 +22,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import type { PoseFrame } from './DynamicParts.js';
-import { CREATURE_MODE_AMBIENT, type AcVec3, type Viewport, type ViewportDrawStats } from './Viewports.js';
+import { CREATURE_MODE_AMBIENT, type AcVec3, type Viewport, type ViewportDrawStats, type ViewportTarget } from './Viewports.js';
 
 /** The client's DidMapper (`DBObj::GetDIDByEnum`'s table). */
 export const PORTAL_DID_MAPPER = 0x25000010;
@@ -88,10 +88,19 @@ export class PortalTunnel {
   private static readonly IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   readonly dids: { setup: number; animation: number };
 
-  constructor(readonly viewport: Viewport, private readonly dat: PortalTunnelDat) {
+  private disposed = false;
+
+  /**
+   * `onDispose` is the owner's release of `viewport` (Acgl2.createPortalTunnel passes `viewports.destroy(viewport)`: the tunnel owns the viewport it
+   * was made with, and `dispose` frees it, its uniform objects and its band rows). A tunnel built on a viewport the caller keeps passes none.
+   */
+  constructor(readonly viewport: Viewport, private readonly dat: PortalTunnelDat, private readonly onDispose?: () => void) {
     this.dids = resolvePortalDids(dat);
     viewport.cullNone = true;
     viewport.far = PORTAL_FAR;
+    // Black, unlike retail's depth-only Clear(4) for a UI viewport: portal space has no world frame or UI behind the tunnel, and the three.js tunnel
+    // clears to black (PortalSpaceRenderer: `renderer.setClearColor(0x000000, 1)`; the GAP.81 note in GameUI.ts AC_COLORS.loadingBg cites the
+    // retail reference screenshot whose throat samples near black). A deviation from the CreatureMode default, on purpose.
     viewport.clearColor = [0, 0, 0, 1];
     viewport.setCamera(PORTAL_CAMERA_POSITION, 0);
     viewport.setLight(PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY);
@@ -144,7 +153,8 @@ export class PortalTunnel {
   }
 
   /** Draw one frame of the tunnel into the viewport's rect. */
-  render(target: { framebuffer: WebGLFramebuffer | null; width: number; height: number }, f: PortalTunnelFrame): ViewportDrawStats {
+  render(target: ViewportTarget, f: PortalTunnelFrame): ViewportDrawStats {
+    if (this.disposed) throw new Error('acgl2: portal tunnel disposed');
     if (!this.ready) this.build();
     if (this.ready) {
       const frame = this.running ? this.frameAt(f.nowMs) : 0;
@@ -156,8 +166,12 @@ export class PortalTunnel {
     return this.viewport.render(target, 0);
   }
 
+  /** Terminal: removes the object, releases the viewport through the owner's callback; `render` throws afterwards. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     if (this.handle >= 0) this.viewport.objects.remove(this.handle);
     this.handle = -1; this.anim = null; this.startMs = null; this.lastFrame = -1;
+    this.onDispose?.();
   }
 }

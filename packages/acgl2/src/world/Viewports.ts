@@ -281,6 +281,9 @@ export interface ViewportInit {
   far?: number;
 }
 
+/** Where a viewport draws: the host's framebuffer (null = the canvas). The rect is in its pixels. */
+export interface ViewportTarget { framebuffer: WebGLFramebuffer | null }
+
 export interface ViewportDrawStats { records: number; alphaRecords: number; objects: number; parts: number }
 
 const KEY_BUCKETS = 1 << 12;
@@ -303,6 +306,8 @@ export class Viewport {
   lightOn = false;
   readonly cameraPos: [number, number, number] = [0, 0, 0];
   rollDeg = 0;
+  /** Texture LOD bias of the viewport's samples (Frame.sunColor.w); null = follow the world's last frame (`World.frameMipBias`), as the host's option sets it. */
+  mipBias: number | null = null;
   /** What the last `render` drew. */
   readonly drawn: ViewportDrawStats = { records: 0, alphaRecords: 0, objects: 0, parts: 0 };
   /** The Frame block of the last render, for inspection (tests). */
@@ -346,12 +351,16 @@ export class Viewport {
     this.objects = new ServerObjects(this.band, host.lib);
     this.frameIn = {
       view: this.lastFrame.view, proj: this.lastFrame.proj, sunDir: this.lastFrame.sunDir, sunColor: this.lastFrame.sunColor, ambient: this.lastFrame.ambient,
-      objectAmbientScale: 1, fog: null, outputSrgb: this.outputSrgb, time: 0,
+      objectAmbientScale: 1, fog: null, outputSrgb: this.outputSrgb, time: 0, mipBias: 0,
     };
   }
 
   // ------------------------------------------------------------------------------------------------------------- setup
-  setRect(rect: ViewportRect): void { this.rect.x = rect.x; this.rect.y = rect.y; this.rect.width = rect.width; this.rect.height = rect.height; }
+  /** Move or resize the rect. An empty rect (a minimised window) is refused, as `ViewportSet.create` refuses it: its aspect would be NaN or infinite. */
+  setRect(rect: ViewportRect): void {
+    if (!(rect.width > 0 && rect.height > 0)) throw new Error('acgl2: a viewport needs a rect with a positive width and height');
+    this.rect.x = rect.x; this.rect.y = rect.y; this.rect.width = rect.width; this.rect.height = rect.height;
+  }
 
   /** CreatureMode::SetCameraPosition + SetCameraDirection((0, roll, 0)): the camera at AC `position`, rolled about the view axis. */
   setCamera(position: AcVec3, rollDeg = 0): void {
@@ -404,6 +413,7 @@ export class Viewport {
     f.ambient[0] = this.ambient; f.ambient[1] = this.ambient; f.ambient[2] = this.ambient;
     this.frameIn.outputSrgb = this.outputSrgb;
     this.frameIn.time = timeSec;
+    this.frameIn.mipBias = this.mipBias ?? this.host.world.frameMipBias;
   }
 
   private pipelines(): readonly ExecPipeline[] | null {
@@ -418,7 +428,7 @@ export class Viewport {
    * alpha back to front, and the state is left scissored OFF. The target is the host's (a framebuffer, or null for the canvas) and the rect is in
    * its pixels. Call between `renderer.resetState()` and `invalidateGlState()` as for the world's passes.
    */
-  render(target: { framebuffer: WebGLFramebuffer | null; width: number; height: number }, timeSec = 0): ViewportDrawStats {
+  render(target: ViewportTarget, timeSec = 0): ViewportDrawStats {
     if (this.disposed) throw new Error('acgl2: viewport disposed');
     const h = this.host, cache = h.cache, gl = h.gl;
     const pl = this.pipelines();
