@@ -604,6 +604,9 @@ export class ModelLib {
     return { meshes, chains, objects, idleObjects: this.idle.size, bindings: this.bindingBySlot.size, degradedBindings: degraded, pressure: this.pressure };
   }
 
+  /** The arena the library's meshes live in now (replaced by `rebuildArena`). */
+  get meshArena(): MeshArena { return this.arena; }
+
   /** Parsed GfxObj (not cached): the punch builder reads a building part's drawing BSP once. */
   gfxObj(id: number): GfxObj | null { return this.loadGfx(id); }
   setupOf(objId: number): SetupModel | null {

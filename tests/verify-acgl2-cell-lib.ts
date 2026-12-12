@@ -7,7 +7,7 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Acgl2, CellLib, MeshArena, ModelLib, type CellRec } from '../packages/acgl2/src/index.js';
+import { Acgl2, CellLib, MeshArena, ModelLib, type CellRec, type PunchRegistry } from '../packages/acgl2/src/index.js';
 import { buildCellGeometryData, retailPortalPunchDrawn, surfaceIsTextured } from '../packages/world-geom/src/index.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
@@ -74,13 +74,21 @@ function expectedDrawCounts(batches: ReadonlyArray<{ surfaceId: number; clampUV:
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
 
-interface Rig { a: Acgl2; lib: ModelLib; cells: CellLib; arena: MeshArena; gl: WebGL2RenderingContext }
+/** A punch table that records what it is told (World's addPunchMesh / setPunchMesh). */
+class FakePunches implements PunchRegistry {
+  first: number[] = []; count: number[] = [];
+  addPunchMesh(first: number, count: number): number { this.first.push(first); this.count.push(count); return this.first.length - 1; }
+  setPunchMesh(id: number, first: number, count: number): void { this.first[id] = first; this.count[id] = count; }
+}
+
+interface Rig { a: Acgl2; lib: ModelLib; cells: CellLib; arena: MeshArena; gl: WebGL2RenderingContext; punches: FakePunches }
 function rig(portal: DatFileSource = NO_DAT, cell: DatFileSource = NO_DAT): Rig {
   const fake = createFakeGl();
   const a = new Acgl2({ gl: fake.gl });
   expect(a.finishPrograms()).toBeNull();
   const lib = new ModelLib({ portal }, a.arena!, a.textures!, a.surfaces!);
-  return { a, lib, cells: new CellLib(lib, a.arena!, { cell, portal }), arena: a.arena!, gl: fake.gl };
+  const punches = new FakePunches();
+  return { a, lib, cells: new CellLib(lib, { cell, portal }, punches), arena: a.arena!, gl: fake.gl, punches };
 }
 
 function used(r: Rig) {
@@ -205,17 +213,83 @@ describe('CellLib - synthetic cell (no dats)', () => {
     expect(rec.refs).toBe(1001);
   });
 
-  it('context loss: after ModelLib.rebuildArena + CellLib.rebuild the cell mesh and the punch live in the fresh arena', () => {
+  it('context loss: after ModelLib.rebuildArena + CellLib.rebuild the cell batch rows, the mesh and the registered punch live in the fresh arena', () => {
     const r = rig();
     const rec = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, src);
-    const fresh = new MeshArena(r.gl);
+    const oldFirst = rec.punchFirst;
+    const fresh = new MeshArena(r.gl, { initialVertices: 64, initialIndices: 4096 }); // a different layout from the first arena, so stale ranges would differ
+    fresh.add({ positions: new Float32Array(9 * 3), normals: new Float32Array(9 * 3), uvs: new Float32Array(9 * 2), indices: [0, 1, 2], surfaceIndices: [0] }, () => ({ slot: 0, list: 'opaque' }));
     r.lib.rebuildArena(fresh);
-    r.cells.rebuild(fresh);
-    expect(fresh.meshCount).toBe(2); // the cell mesh and the punch
-    const punch = Array.from({ length: 4 }, (_, i) => fresh.mesh(i + 1)).find((m) => m && m.firstIndex === rec.punchFirst);
+    expect(() => r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, src)).toThrow(/rebuild/); // the pair must run together
+    r.cells.rebuild();
+    expect(rec.punchFirst).not.toBe(oldFirst);
+    // The cell's batch rows point at the fresh arena's batches.
+    const m = r.lib.meshes[rec.mesh];
+    const fm = fresh.mesh(m.rec.id)!;
+    expect(fm).toBeDefined();
+    expect(fm.batches.length).toBe(m.batchEnd - m.batchStart);
+    fm.batches.forEach((b, i) => {
+      expect(r.lib.batches.first[m.batchStart + i]).toBe(b.firstIndex);
+      expect(r.lib.batches.count[m.batchStart + i]).toBe(b.count);
+    });
+    // The punch: registered id re-pointed at the fresh range.
+    expect(fresh.meshCount).toBe(3); // the filler, the cell mesh and the punch
+    const punch = Array.from({ length: 6 }, (_, i) => fresh.mesh(i + 1)).find((p) => p && p.firstIndex === rec.punchFirst);
     expect(punch?.indexCount).toBe(rec.punchCount);
+    expect(r.punches.first[rec.punchId]).toBe(rec.punchFirst);
+    expect(r.punches.count[rec.punchId]).toBe(rec.punchCount);
     r.cells.release(rec);
-    expect(fresh.meshCount).toBe(0);
+    expect(fresh.meshCount).toBe(1);
+  });
+
+  it('writeWorldMatrix copies and offsets by the landblock of the cell id; rec.matrix is never touched', () => {
+    const r = rig();
+    const rec = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, src);
+    const before = Array.from(rec.matrix);
+    const out = new Float64Array(16);
+    r.cells.writeWorldMatrix(rec, out);
+    r.cells.writeWorldMatrix(rec, out); // twice: the offset must not accumulate anywhere
+    expect(Array.from(rec.matrix)).toEqual(before);
+    expect(out[12]).toBe(before[12] + 0xa9 * 192);
+    expect(out[14]).toBe(before[14] + 0xb4 * 192);
+    for (const k of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15]) expect(out[k]).toBe(before[k]);
+  });
+
+  it('punch ids: registered once per cell, recycled across acquire / release churn (the registry does not grow), re-pointed to empty on release', () => {
+    const r = rig();
+    const a = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, src);
+    const id = a.punchId;
+    expect(id).toBeGreaterThanOrEqual(0);
+    expect(r.punches.first[id]).toBe(a.punchFirst);
+    expect(r.punches.count[id]).toBe(a.punchCount);
+    const again = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, src);
+    expect(again.punchId).toBe(id);
+    r.cells.release(again); r.cells.release(a);
+    expect(r.punches.count[id]).toBe(0); // a stale part would draw nothing
+    for (let i = 0; i < 50; i++) { const c = r.cells.acquireBuilt(0xa9b40101 + (i % 3), sc.cellStruct, src); r.cells.release(c); }
+    expect(r.punches.first.length).toBe(1);
+    // Two live cells use two ids.
+    const x = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, src), y = r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, src);
+    expect(new Set([x.punchId, y.punchId]).size).toBe(2);
+    expect(r.punches.first.length).toBe(2);
+  });
+
+  it('a cell whose only drawable polygon is a landscape portal (no chain) frees its punch on release', () => {
+    // Surface 0x08000010 is a solid-colour surface (type 1, no image): untextured, so the build drops the polygon, as a real portal opening.
+    const surf = new DataView(new ArrayBuffer(20)); surf.setUint32(0, 1, true);
+    const portal: DatFileSource = { getFileData: (id) => (id === 0x08000010 ? surf.buffer : null), hasFile: (id) => id === 0x08000010 };
+    const r = rig(portal);
+    const vertices = new Map<number, V>([[0, vtx(0, 0, 0)], [1, vtx(2, 0, 0)], [2, vtx(2, 0, 2)], [3, vtx(0, 0, 2)]]);
+    const cs = { vertexArray: { vertices }, polygons: new Map([[7, poly([0, 1, 2, 3], 0)]]) } as unknown as CellStruct;
+    const only = { surfaces: [0x08000010], position: POSITION, cellPortals: [{ polygonId: 7, otherCellId: 0xffff }] };
+    const base = used(r);
+    const rec = r.cells.acquireBuilt(0xa9b40101, cs, only);
+    expect(rec.chain).toBe(-1);
+    expect(rec.punchCount).toBeGreaterThan(0);
+    expect(r.arena.meshCount).toBe(base.arenaMeshes + 1); // the punch alone
+    r.cells.release(rec);
+    expect(used(r)).toEqual(base);
+    expect(r.arena.meshCount).toBe(0);
   });
 });
 

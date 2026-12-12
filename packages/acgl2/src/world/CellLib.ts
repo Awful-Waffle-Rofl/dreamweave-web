@@ -17,13 +17,24 @@
  *    `World.addPunchMesh` takes). Drawn with the cell's own part matrix.
  *  - Cell meshes are drawn UNCLIPPED (retail has no clip plane; the owner's "match retail" ruling): nothing here makes a clip.
  *
+ * World matrix: `writeWorldMatrix(rec, out)` COPIES `rec.matrix` into `out` and adds the cell's landblock offset (derived from the cell id). Never add the
+ * offset into `rec.matrix` itself: the record is shared by every placement, so a second add would drift the cell by a block per reload.
+ *
+ * Punch registration: given a `PunchRegistry` (a `World`), CellLib registers each cell's punch range itself and keeps the id in `CellRec.punchId`. Ids
+ * are recycled (a released cell's id is re-pointed at an empty range and reused by the next cell), so `World`'s append-only punch table is bounded by the
+ * peak number of cells alive at once, not by acquire / release churn. Draw a cell part with `punch = rec.punchId`.
+ *
+ * Arena: CellLib has no arena of its own; it reads `lib.meshArena`. Context loss: `ModelLib.rebuildArena(arena)` THEN `CellLib.rebuild()`, which re-adds
+ * the punch meshes and re-points the registered ids (`setPunchMesh`). Forgetting `rebuild()` throws on the next `acquire` / `release`.
+ *
  * Lifetime: `acquire` / `release` count placements of a cell. The last release frees the chain (and with it the mesh, its batch rows, its surface
- * references and the texture layers only it used) and the punch range. Context loss: `rebuild(arena)` after `ModelLib.rebuildArena`.
+ * references and the texture layers only it used) and the punch range and id.
  */
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
+import { BLOCK_SIZE } from './World.js';
 import { acFrameMatrix, buildCellGeometryData, retailPortalPunchDrawn } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import type { ModelLib } from './ModelLib.js';
@@ -45,6 +56,12 @@ export interface CellDats {
 /** The outside-portal id: a portal whose OtherCellId is 0xFFFF leads to the landscape. */
 export const OUTSIDE_CELL = 0xffff;
 
+/** The punch table a drawer owns (`World`): append a range, re-point one. */
+export interface PunchRegistry {
+  addPunchMesh(first: number, count: number): number;
+  setPunchMesh(id: number, first: number, count: number): void;
+}
+
 export interface CellRec {
   cellId: number;
   /** Placements holding this record (`acquire` count). */
@@ -64,6 +81,8 @@ export interface CellRec {
   /** Arena range of the outside-portal punch mesh, both windings (`World.addPunchMesh(punchFirst, punchCount)`); `punchCount` 0 = no punch. */
   punchFirst: number;
   punchCount: number;
+  /** The id CellLib registered the punch under in the `PunchRegistry` (the `punch` argument of `World.addPart`); -1 = no punch, or no registry. */
+  punchId: number;
   /** Punch polygons kept (those `retailPortalPunchDrawn` admitted). */
   punchPolygons: number;
   /** The full surface id of each batch ordinal. */
@@ -79,11 +98,37 @@ export class CellLib {
   private readonly punchGeoms = new Map<CellRec, { geom: MeshGeometryInput; id: number }>();
   private readonly envs = new Map<number, Environment | null>();
 
+  /** The arena the punch meshes are in; must be `lib.meshArena` (checked). */
+  private arena: MeshArena;
+  private readonly freePunchIds: number[] = [];
+
   constructor(
     private readonly lib: ModelLib,
-    private arena: MeshArena,
     private readonly dats: CellDats,
-  ) {}
+    private readonly punches: PunchRegistry | null = null,
+  ) {
+    this.arena = lib.meshArena;
+  }
+
+  private checkArena(): void {
+    if (this.lib.meshArena !== this.arena) throw new Error('CellLib: ModelLib.rebuildArena ran without CellLib.rebuild()');
+  }
+
+  /** The world matrix of a placement: `rec.matrix` copied into `out` (16 numbers) with the cell's landblock offset added. `rec.matrix` is not touched. */
+  writeWorldMatrix(rec: CellRec, out: Float64Array): Float64Array {
+    out.set(rec.matrix);
+    out[12] += ((rec.cellId >>> 24) & 0xff) * BLOCK_SIZE;
+    out[14] += ((rec.cellId >>> 16) & 0xff) * BLOCK_SIZE;
+    return out;
+  }
+
+  private registerPunch(first: number, count: number): number {
+    if (!this.punches) return -1;
+    const id = this.freePunchIds.pop();
+    if (id === undefined) return this.punches.addPunchMesh(first, count);
+    this.punches.setPunchMesh(id, first, count);
+    return id;
+  }
 
   get liveCells(): number { return this.cells.size; }
 
@@ -105,6 +150,7 @@ export class CellLib {
    * first acquire of `cellId`.
    */
   acquireBuilt(cellId: number, cellStruct: CellStruct, source: CellSource): CellRec {
+    this.checkArena();
     const id = cellId >>> 0;
     const have = this.cells.get(id);
     if (have) { have.refs++; return have; }
@@ -143,12 +189,13 @@ export class CellLib {
       cellId: id, refs: 1, chain, mesh,
       matrix: acFrameMatrix(source.position.origin, source.position.orientation, null),
       batches: data.batches.length, triangles: idx.length / 3, doubleSidedTriangles,
-      punchFirst: 0, punchCount: 0, punchPolygons: punch ? punch.polygons : 0,
+      punchFirst: 0, punchCount: 0, punchId: -1, punchPolygons: punch ? punch.polygons : 0,
       surfaceIds,
     };
     if (punch) {
       const r = this.arena.add(punch.geom, () => ({ slot: 0, list: 'opaque' }));
       rec.punchFirst = r.firstIndex; rec.punchCount = r.indexCount;
+      rec.punchId = this.registerPunch(r.firstIndex, r.indexCount);
       this.punchGeoms.set(rec, { geom: punch.geom, id: r.id });
     }
     this.cells.set(id, rec);
@@ -158,21 +205,27 @@ export class CellLib {
   /** Give back one placement; the last one frees the cell's mesh, surface references and punch range. */
   release(rec: CellRec): void {
     if (rec.refs <= 0 || this.cells.get(rec.cellId) !== rec) return;
+    this.checkArena();
     if (--rec.refs > 0) return;
     this.cells.delete(rec.cellId);
     if (rec.chain >= 0) this.lib.releaseCellObject(rec.chain);
     const pun = this.punchGeoms.get(rec);
-    if (pun) { this.arena.remove(pun.id); this.punchGeoms.delete(rec); rec.punchFirst = 0; rec.punchCount = 0; }
+    if (pun) {
+      this.arena.remove(pun.id); this.punchGeoms.delete(rec); rec.punchFirst = 0; rec.punchCount = 0;
+      if (rec.punchId >= 0) { this.punches!.setPunchMesh(rec.punchId, 0, 0); this.freePunchIds.push(rec.punchId); rec.punchId = -1; }
+    }
     rec.chain = -1; rec.mesh = -1;
   }
 
-  /** Context restore: call after `ModelLib.rebuildArena(arena)`. Re-adds every punch mesh to the fresh arena and updates the records' ranges in place. */
-  rebuild(arena: MeshArena): void {
+  /** Context restore: call after `ModelLib.rebuildArena`. Re-adds every punch mesh to the library's fresh arena, updates the records' ranges in place and re-points the registered punch ids. */
+  rebuild(): void {
+    const arena = this.lib.meshArena;
     this.arena = arena;
     for (const [rec, pun] of this.punchGeoms) {
       const r = arena.add(pun.geom, () => ({ slot: 0, list: 'opaque' }));
       pun.id = r.id;
       rec.punchFirst = r.firstIndex; rec.punchCount = r.indexCount;
+      if (rec.punchId >= 0) this.punches!.setPunchMesh(rec.punchId, r.firstIndex, r.indexCount);
     }
   }
 
