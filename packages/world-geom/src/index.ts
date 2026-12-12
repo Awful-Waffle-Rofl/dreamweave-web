@@ -21,3 +21,4 @@ export * from './buildingGates.js';
 export * from './portalPunch.js';
 export * from './portalViews.js';
 export * from './cellStaticSpill.js';
+export * from './heldItem.js';
