@@ -27,3 +27,4 @@ export * from './billboard.js';
 export * from './AnimationPlayer.js';
 export * from './SequenceFrame.js';
 export * from './staticAnimation.js';
+export * from './particleKinematics.js';

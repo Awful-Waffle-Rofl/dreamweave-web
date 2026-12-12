@@ -9,7 +9,7 @@ import { fallbackParticleGfx } from '../../packages/renderer/src/effects/Particl
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import {
   CELL_THREE, Digest, HOOK_OFFSET, MAX_DEGRADE_DISTANCE, framePose, seedOf, viewerFor, withSeededRandom,
-  type EmitterInfo, type Scenario,
+  syntheticEmitters, type EmitterInfo, type Scenario,
 } from './worldGeomParticleGrids.js';
 
 export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario): string {
@@ -56,4 +56,22 @@ export function runRenderer(emitterName: string, info: EmitterInfo, sc: Scenario
     sys.dispose();
     return d.result();
   });
+}
+
+/**
+ * How many random draws constructing a ParticleSystem takes BEFORE its first emission: three.js generates a UUID for each
+ * material, mesh, geometry and group it builds, from Math.random, so in the renderer path they sit in front of the sim's
+ * draws on the same seeded stream (and the goldens include them). The pure path burns the same number first. Measured with
+ * a counting stub and no initial burst, so it is the count for any emitter (the draws are independent of the emitter's data).
+ */
+export function constructionDraws(): number {
+  const orig = Math.random;
+  let n = 0;
+  Math.random = () => { n++; return 0.5; };
+  try {
+    const info = { ...syntheticEmitters()[0].info, initialParticles: 0 };
+    const gfx = fallbackParticleGfx(1);
+    new ParticleSystem(info as ParticleEmitterInfo, 0xffffff, { gfx }).dispose();
+  } finally { Math.random = orig; }
+  return n;
 }
