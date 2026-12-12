@@ -64,7 +64,8 @@ export interface FeedDesc {
 
 /** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
 export interface Acgl2ObjectTarget {
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null }): number;
+  /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState?: number }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
@@ -74,12 +75,14 @@ export interface Acgl2ObjectTarget {
   isFiled(h: number): boolean;
   /** The object's ObjScale changed after create (a holder rescaled live, a script's scale ramp): the layer multiplies it into the pose and into its held items' chain. */
   setScale(h: number, objScale: number): boolean;
+  /** The host's PhysicsState changed after create (`CPhysicsObj::set_state`; #482). Optional: a layer without object lights lacks it. */
+  setPhysicsState?(h: number, state: number): boolean;
 }
 
 /** The slice of the host's `ServerObject` the feed reads. */
 export type FeedObject = Pick<ServerObject,
   'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'mesh' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
-  'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | 'lightingCopies' | 'physics'>;
+  'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | 'lightingCopies' | 'physics' | 'physicsState'>;
 
 /** What the feed gives `appearance.set`: the converted ObjDesc (renderer `buildAppearanceOverrides`, minus the part changes, which `create` takes). */
 export interface FeedAppearance { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] }
@@ -123,6 +126,8 @@ class HeldRec {
   dressedSub: unknown = null;
   dressedTex: unknown = null;
   dressedRecoloured = false;
+  /** The PhysicsState the copy's object got. */
+  physicsState = 0;
   /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
   guid: unknown = null;
   constructor(readonly node: THREE.Object3D, guid: number) { this.guid = guid; }
@@ -148,6 +153,8 @@ class ObjRec {
   cellId = 0;
   cellVer = -1;
   cellOk = true;
+  /** The PhysicsState the layer last got (create, then `setPhysicsState` on a change). */
+  physicsState = 0;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   readonly held: HeldRec[] = [];
@@ -157,6 +164,9 @@ const PART_PREFIX = 'part_';
 const WIELDED_PREFIX = 'wielded_';
 
 /** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
+/** The host's PhysicsState as an int32 (0 when the object has none). */
+function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
+
 function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
 
 /**
@@ -335,6 +345,8 @@ export class Acgl2ObjectFeed {
     }
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
+    const ps = stateOf(obj);
+    if (ps !== rec.physicsState) { rec.physicsState = ps; if (t.setPhysicsState) t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(mesh.scale.x);
     if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
@@ -377,7 +389,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj });
+      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj) });
     } catch (err) { this.faults++; this.onError('create', err); }
     if (h < 0) {
       rec.retryAt = this.frame + rec.retryDelay;
@@ -385,7 +397,7 @@ export class Acgl2ObjectFeed {
       return false;
     }
     if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
-    rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
+    rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
     return true;
@@ -458,6 +470,7 @@ export class Acgl2ObjectFeed {
         if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
+        if (hr.ok && item) { const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; if (t.setPhysicsState) t.setPhysicsState(hr.h, ps); } }
         if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
       }
     }
@@ -497,6 +510,7 @@ export class Acgl2ObjectFeed {
   /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
   private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D, item: FeedObject): void {
     hr.ok = false;
+    hr.physicsState = stateOf(item);
     hr.dressedSub = item.subPalettes; hr.dressedTex = item.textureChanges; hr.dressedRecoloured = recoloured(item);
     const loc = wieldedLocationOf(node.name);
     if (loc < 0) return;
@@ -505,7 +519,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item });
+      h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item, physicsState: stateOf(item) });
       if (h >= 0) {
         hr.h = h;
         if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;

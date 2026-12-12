@@ -100,12 +100,13 @@ class FakeLayer implements Acgl2ObjectTarget {
   /** `setScale` calls, in order. */
   scaleCalls: Array<[number, number]> = [];
   record = true;
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown }): number {
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number }): number {
     if (this.throwCreate) throw new Error('create fault');
     if (this.refuseSetups.has(init.setupId)) return -1;
     const h = this.next++;
     this.creates++;
     this.live.set(h, { setupId: init.setupId, scale: init.objScale, placement: init.placement, desc: init.desc ?? null });
+    this.states.set(h, init.physicsState);
     return h;
   }
   setPose(h: number, entry: ArrayLike<number>, frames?: unknown, cells?: ArrayLike<number> | null, nCells?: number): boolean {
@@ -132,7 +133,10 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h); }
+  /** What `create` was given as `physicsState` per handle, and every `setPhysicsState` call. */
+  states = new Map<number, number | undefined>(); stateCalls: Array<[number, number]> = [];
   refuseScale = false;
+  setPhysicsState(h: number, st: number): boolean { if (!this.live.has(h)) return false; this.states.set(h, st); this.stateCalls.push([h, st]); return true; }
   setScale(h: number, s: number): boolean {
     const o = this.live.get(h);
     if (!o || this.refuseScale) return false;
@@ -970,6 +974,44 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.feed.handleOf(holder.guid)).toBe(h);
     expect(r.layer.scaleCalls).toEqual([[h, 3]]);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('N8: the host\'s PhysicsState is passed at create (objects and held copies) and a later change calls setPhysicsState once; no change, no call', () => {
+    const holder = plain(0x80000180, 0x02000010, ItemType.Creature, 50);
+    (holder as { physicsState: number }).physicsState = 0x800 | 0x1; // LightingOn | Static
+    const item = plain(0x80000181, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    (item as { physicsState: number }).physicsState = 0x800;
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const free = plain(0x80000182, 0x02000001, ItemType.Misc, 90);
+    (free as { physicsState: number }).physicsState = 0x80000000 | 0x800; // above 2^31: an int32 to the layer
+    const r = rig([holder, item, free]);
+    r.run(3);
+    const hh = r.feed.handleOf(holder.guid), fh = r.feed.handleOf(free.guid);
+    expect(r.layer.states.get(hh)).toBe(0x801);
+    expect(r.layer.states.get(fh)).toBe((0x80000000 | 0x800) | 0);
+    const itemH = [...r.layer.attached.keys()][0];
+    expect(r.layer.states.get(itemH)).toBe(0x800);
+    expect(r.layer.stateCalls).toEqual([]);
+    (holder as { physicsState: number }).physicsState = 0x801 & ~0x800; // LightingOn cleared
+    (item as { physicsState: number }).physicsState = 0x800 | 0x1;
+    r.run(3);
+    expect(r.layer.stateCalls).toEqual([[hh, 0x1], [itemH, 0x801]]);
+    r.run(3);
+    expect(r.layer.stateCalls.length).toBe(2);
+  });
+
+  it('N8: a layer without setPhysicsState (before #482) is fed the same and does not throw', () => {
+    const a = plain(0x80000190, 0x02000001, ItemType.Creature, 10);
+    (a as { physicsState: number }).physicsState = 0x800;
+    const r = rig([a]);
+    (r.layer as { setPhysicsState?: unknown }).setPhysicsState = undefined;
+    r.run(2);
+    (a as { physicsState: number }).physicsState = 0;
+    r.run(2);
+    expect(r.errors).toEqual([]);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
   it('N1: a layer that refuses setScale (dead handle) leaves the object on three for that frame', () => {
