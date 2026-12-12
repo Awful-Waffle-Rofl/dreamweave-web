@@ -13,6 +13,7 @@ type Ev = string;
 
 function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame' | 'drawOpaque' | 'drawAlpha' | null; fb?: object | null } = {}) {
   const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xc3d0dc); // the live Enhanced scene has a Colour background (the fog grey)
   const camera = new THREE.PerspectiveCamera();
   const mk = (name: string) => { const m = new THREE.Mesh(); m.name = name; scene.add(m); return m; };
   const sky = mk('sky'), skyGroup = mk('skyGroup'), terrain = mk('terrain'), building = mk('building'), punch = mk('punch');
@@ -22,7 +23,7 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
   let currentRt: THREE.WebGLRenderTarget | null = opts.rt ?? null;
   let autoClearNow = true;
   const state = () => scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).map((c) => c.name).sort().join(',');
-  const renderer: FrameRenderer & { renders: Array<{ visible: string; autoClear: boolean; rt: boolean }> } = {
+  const renderer: FrameRenderer & { renders: Array<{ visible: string; autoClear: boolean; rt: boolean; bg: boolean }> } = {
     renders: [],
     get autoClear() { return autoClearNow; }, set autoClear(v: boolean) { autoClearNow = v; },
     info: { autoReset: true, reset: () => { log.push('info.reset'); } },
@@ -30,9 +31,9 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     getRenderTarget: () => currentRt,
     setRenderTarget: (rt) => { currentRt = rt; log.push(rt ? 'setRenderTarget(rt)' : 'setRenderTarget(canvas)'); },
     render: (s) => {
-      if (s !== scene) { log.push(`render(empty autoClear=${autoClearNow})`); renderer.renders.push({ visible: '', autoClear: autoClearNow, rt: currentRt !== null }); return; }
+      if (s !== scene) { log.push(`render(empty autoClear=${autoClearNow})`); renderer.renders.push({ visible: '', autoClear: autoClearNow, rt: currentRt !== null, bg: (s as THREE.Scene).background !== null }); return; }
       log.push(`render(${state()} autoClear=${autoClearNow} rt=${currentRt ? 1 : 0})`);
-      renderer.renders.push({ visible: state(), autoClear: autoClearNow, rt: currentRt !== null });
+      renderer.renders.push({ visible: state(), autoClear: autoClearNow, rt: currentRt !== null, bg: scene.background !== null });
     },
     getDrawingBufferSize: (t) => t.set(800, 600),
   };
@@ -81,6 +82,23 @@ describe('acgl2 host frame order', () => {
     expect(r.renderer.renders[1].visible).toBe('player,tree');
     expect(r.renderer.renders[0].autoClear).toBe(true); // the pre-pass is the clearing pass
     expect(r.renderer.renders[1].autoClear).toBe(false);
+  });
+
+  it('three\'s main pass runs with NO scene.background (a Colour background forces three to clear colour and depth, erasing the sky and acgl2\'s pass); the pre-pass keeps it; it is restored', () => {
+    const r = rig();
+    const bg = r.scene.background;
+    r.run();
+    expect(r.renderer.renders[0].bg).toBe(true); // the pre-pass is the clearing pass: the background is part of it
+    expect(r.renderer.renders[1].bg).toBe(false); // the main pass
+    expect(r.scene.background).toBe(bg);
+    // and it is restored when the main pass itself throws
+    const r2 = rig();
+    const bg2 = r2.scene.background;
+    const real = r2.renderer.render;
+    let n = 0;
+    r2.renderer.render = (s, c) => { if (s === r2.scene && ++n === 2) throw new Error('three main pass boom'); return real(s, c); };
+    expect(() => r2.run()).toThrow('three main pass boom');
+    expect(r2.scene.background).toBe(bg2);
   });
 
   it('restores every hide, autoClear and info flag after a good frame', () => {

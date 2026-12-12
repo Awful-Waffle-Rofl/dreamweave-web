@@ -19,9 +19,10 @@ describe('acgl2 URL switch', () => {
 });
 
 describe('__ac.acgl2 handle', () => {
-  it('has exactly enabled, frameMs and stats with the nine agreed counters plus the four block-capacity ones, all zero at start', () => {
+  it('has exactly enabled, frameMs, stats and the debug knobs, with the nine agreed counters plus the four block-capacity ones, all zero at start', () => {
     const h = createAcgl2Handle();
-    expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'stats']);
+    expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none' }); // every knob off = the normal frame
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.

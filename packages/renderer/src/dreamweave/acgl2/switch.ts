@@ -30,6 +30,17 @@ export interface Acgl2Handle {
   /** CPU ms acgl2 spent last frame (beginFrame + drawOpaque + drawAlpha); 0 on a frame three drew alone. */
   frameMs: number;
   stats: Acgl2HandleStats;
+  /** Diagnosis switches for tools/acgl2-live-probe.ts (all false = the normal frame): a debug build only, read once per frame. */
+  knobs: Acgl2Knobs;
+  /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
+  forceAllObjects?(): number;
+}
+
+export interface Acgl2Knobs {
+  /** Do not hide the ported roots from three's main pass (three draws its own world as well as acgl2). */
+  noPorted: boolean;
+  /** Return from the frame early, after the named step (the rest of the frame is not drawn): what the frame holds at that point. */
+  stopAfter: 'none' | 'sky' | 'opaque' | 'main';
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -42,7 +53,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats() };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none' } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

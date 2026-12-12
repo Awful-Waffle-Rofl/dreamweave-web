@@ -118,6 +118,8 @@ async function main(): Promise<unknown> {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x000000, 300, 1800);
   scene.fog.color.setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace);
+  // The live Enhanced scene has a Colour background (the fog grey): three clears colour AND depth for it even with autoClear off, which erased the sky and acgl2's pass in the first live run.
+  scene.background = new THREE.Color().setRGB(SKY[0], SKY[1], SKY[2], THREE.SRGBColorSpace);
   const sun = new THREE.DirectionalLight(); sun.position.set(35, 82, 45); sun.color.setRGB(1, 0.97, 0.9); sun.intensity = 1; scene.add(sun);
   const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.35, 0.35, 0.4); ambient.intensity = 1; scene.add(ambient);
   const dir = new THREE.Vector3(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]).normalize();

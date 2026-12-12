@@ -102,6 +102,10 @@ reset cannot flip the world inside out or fail an upload; framebuffer, viewport,
 The stencil buffer is the host's too: acgl2 draws with the target's own depth/stencil attachment, and the host's autoClear / clear is
 what empties it.
 
+**A three.js pass drawn after acgl2 must not clear.** `autoClear = false` is not enough: a Colour `scene.background` makes three clear colour AND
+depth for that render whatever `autoClear` says (WebGLBackground forces it), which erases everything drawn before it. The live Enhanced scene
+has one (the fog grey), so the host sets `scene.background = null` for its main pass and restores it afterwards (`drawAcgl2Frame`).
+
 **The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the
 meshes are wound for that and the executor's front face is fixed (CCW, back faces culled). A host whose camera carries the mirror in
 its projection instead (dreamweave-web's CORE.18 `mirrorCameraX` puts a clip-x reflection into `camera.projectionMatrix`) converts:

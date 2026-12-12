@@ -23,6 +23,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setFocus?(landblockId: number): void;
   unloadBlock(landblockId: number): void;
   setObjectsLoaded(landblockId: number, on: boolean): void;
+  /** Debug report only (optional: a fake has none): the world model's block and part counts. */
+  readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   dispose(): void;
@@ -95,6 +97,8 @@ export interface Acgl2Info {
   /** True between `webglcontextlost` and a successful restore: three draws everything meanwhile. */
   contextLost: boolean;
   feed: Acgl2FeedHub['counts'];
+  /** The world model's own counts (blocks it holds, parts it has placed), null while not built or without the report. */
+  world: { liveBlocks: number; partLimit: number } | null;
 }
 
 /** The methods acgl2 must have for the host to feed it (checked by shape, since the instance is built from a dynamic import). */
@@ -186,6 +190,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     a.profile = true; // cullMs / submitMs for the perf tools (a debug page)
     instance = a;
+    handle.forceAllObjects = () => hub.forceObjects();
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     renderer.resetState(); // the loader's uploads issued raw GL
     feedState = 'attached';
@@ -218,7 +223,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
-        ported: feedState === 'attached' ? deps.roots.ported() : NO_ROOTS,
+        ported: feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS,
+        stopAfter: handle.knobs.stopAfter,
         setVisible: deps.setVisible,
         input: (srgb) => inputs.build(srgb),
         readFramebuffer, emptyScene, now,
@@ -289,6 +295,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
       healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, contextLost, feed: hub.counts,
+      world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
     }),
     dispose() {
       setEnabled(false);

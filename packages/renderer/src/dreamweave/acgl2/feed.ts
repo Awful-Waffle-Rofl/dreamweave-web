@@ -64,6 +64,12 @@ export class Acgl2FeedHub {
     return { landblocks: this.terrain.size, objects, refused: this.refusedIds.size };
   }
 
+  /** Debug: ask the target for the objects of every block whose terrain is loaded (the probe's "every block with objects" experiment). */
+  forceObjects(): number {
+    for (const id of this.terrain) this.guard('forceObjects', () => { if (this.refusedIds.has(id) || !this.target) this.request(id); else this.target.setObjectsLoaded(id, true); });
+    return this.terrain.size;
+  }
+
   terrainLoaded(fileId: number): void {
     this.terrain.add(fileId);
     this.guard('loadBlock', () => this.request(fileId));

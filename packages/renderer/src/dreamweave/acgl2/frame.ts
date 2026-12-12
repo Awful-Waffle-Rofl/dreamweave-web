@@ -42,6 +42,8 @@ export interface Acgl2FrameDeps {
    * full-scene matrix walks; the quiet setter leaves the subtree marked stale and the next scene walk catches it up once.
    */
   setVisible?(o: THREE.Object3D, v: boolean): void;
+  /** Debug (the live probe): return right after the named step; the later steps are not drawn. */
+  stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
 }
 
 export type Acgl2Phase = 'beginFrame' | 'drawOpaque' | 'drawAlpha';
@@ -136,6 +138,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       hide(child);
     }
     try { renderer.render(scene, camera); } finally { unhide(); }
+    if (d.stopAfter === 'sky') { resetTo(); finished = true; return { frameMs }; }
 
     // c. opaque.
     resetTo();
@@ -147,14 +150,20 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     acgl2.drawOpaque(target);
     frameMs += d.now() - t;
     phase = null;
+    if (d.stopAfter === 'opaque') { resetTo(); finished = true; return { frameMs }; }
 
     // d, e. three's main pass: no clear, no sky, none of the ported roots.
     resetTo();
     renderer.autoClear = false;
     for (const o of sky) hide(o);
     for (const o of d.ported) hide(o);
-    try { renderer.render(scene, camera); } finally { unhide(); renderer.autoClear = prevAutoClear; }
+    // A scene.background Colour makes three clear colour AND depth before it draws, whatever autoClear says (WebGLBackground forces the
+    // clear for a Color background): it would erase the sky and everything acgl2 just drew. The live Enhanced scene has one (the fog grey).
+    const background = scene.background;
+    scene.background = null;
+    try { renderer.render(scene, camera); } finally { scene.background = background; unhide(); renderer.autoClear = prevAutoClear; }
     mainPassDone = true;
+    if (d.stopAfter === 'main') { resetTo(); finished = true; return { frameMs }; }
 
     // f. alpha.
     resetTo();
