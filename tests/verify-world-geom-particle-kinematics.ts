@@ -75,6 +75,10 @@ describe('@ac/world-geom particleKinematics - hand-built emitters vs the pre-ext
   const cases = G.syntheticEmitters();
   const keys = cases.flatMap((c) => G.SCENARIOS.map((sc) => G.caseKey(c.name, sc.name)));
 
+  it('the renderer path takes the construction draws the goldens were recorded with', () => {
+    expect(constructionDraws(), 'the goldens were recorded with 24 construction draws (three.js UUIDs, drawn from the seeded stream ahead of the first emission); if this moved, three.js or the ParticleSystem constructor changed (a new Group, Mesh or geometry) - the kinematics did not').toBe(24);
+  });
+
   it('pins every hand-built case (the golden table is complete)', () => {
     expect(keys.sort()).toEqual(Object.keys(SYNTH_PARTICLE_GOLDEN).sort());
     expect(new Set(cases.map((c) => c.info.particleType))).toEqual(new Set(G.ALL_PARTICLE_TYPES));
@@ -152,6 +156,22 @@ describe('@ac/world-geom particleKinematics - hand-built emitters vs the pre-ext
     // Idle readings on sim (200000 calls, min of 3): tens of KB from the probe's own heap reads; a boxed double per particle is 64 MB.
     expect(g).toBeLessThan(1_048_576);
     expect(gd).toBeLessThan(1_048_576);
+  });
+
+  it('an emitting step stays under a per-step bound with the renderer\'s own rng closure', () => {
+    // One emission per step (cap not reached, short lives), so every step kills, draws ~17 numbers and lays out. V8 boxes some of the
+    // doubles the non-inlined rng closure returns: measured ~150 B per step on sim. 512 B per step is the bound; it catches a per-emission
+    // object or array (hundreds of bytes more) without pretending the injected rng is free.
+    const info: G.EmitterInfo = { ...cases.find((x) => x.name === 'synth:t4:short-local')!.info, maxParticles: 20, initialParticles: 20 };
+    const sim = new ParticleEmitterSim(info, () => Math.random(), G.HOOK_OFFSET);
+    sim.setFrameQuat(0.1, 0.2, 0.3, Math.sqrt(1 - 0.14));
+    sim.setFrameOrigin(1, 2, 3);
+    sim.setFrameCell(576, 0, 960);
+    sim.burst();
+    const frames = 200000;
+    const g = leastGrowth(() => { sim.advance(0.01); sim.stepActive(); sim.updateOutputs(); }, frames);
+    expect(sim.totalEmitted).toBeGreaterThan(frames);
+    expect(g).toBeLessThan(frames * 512);
   });
 });
 
