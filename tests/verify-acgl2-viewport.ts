@@ -150,11 +150,13 @@ describe('what the GL receives for a viewport', () => {
     expect(c[3]).toBeCloseTo(5, 5);
   });
 
-  it('the block offset is origin minus camera: the viewport\'s one block sits at -camera (three space)', () => {
+  it('the viewport owns a one-row block texture (64 slots, one live), uploaded once per render, and its camera position is the retail (0.24, 0.88, -2.7) in three space', () => {
     const { v, vp } = posed();
+    const from = v.r.fake.log.length;
     vp.render(TARGET);
-    const ups = v.r.fake.textures.flatMap((t) => t.uploads).filter((u) => u.w === 64 && u.h === 1 && u.d === 1);
-    expect(ups.length).toBeGreaterThan(0); // the block-offset texture of the viewport is one row of 64 texels, not the world's 42
+    const sub = callsOf(v.r.fake.since(from), 'texSubImage2D').filter((c) => c.args[4] === 64);
+    expect(sub).toHaveLength(1);
+    expect(sub[0].args.slice(2, 6)).toEqual([0, 0, 64, 1]);
     expect(vp.lastFrame.cameraPos[0]).toBeCloseTo(0.24, 12);
     expect(vp.lastFrame.cameraPos[1]).toBeCloseTo(0.88, 12);
     expect(vp.lastFrame.cameraPos[2]).toBeCloseTo(-2.7, 12);
