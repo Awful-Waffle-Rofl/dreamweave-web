@@ -137,7 +137,8 @@ export function planCellLayers(view: CellView, texMerge: LayerTexMerge, parts: P
     for (let row = 0; row < side; row++) {
       const cell = col * side + row;
       const cb = cell * 4;
-      const baseType = view.cellTerrainTypes[cell] ?? 0;
+      // A view that never fills cellTerrainTypes (a hand-built test view) plans with base type 0, as the old collectors never read it.
+      const baseType = view.cellTerrainTypes?.[cell] ?? 0;
       plan.baseType[cell] = baseType;
       plan.baseTex[cell] = texOf.get(baseType) ?? 0;
 
@@ -162,8 +163,8 @@ export function planCellLayers(view: CellView, texMerge: LayerTexMerge, parts: P
       }
 
       // Roads: a cell with no road corner has none; every corner road is the opaque road texture; else up to two alpha-mapped codes.
-      const mask = view.cellRoadMasks[cell];
-      if (wantRoads && mask !== 0 && mask !== undefined) {
+      const mask = wantRoads ? view.cellRoadMasks[cell] : 0;
+      if (mask !== 0 && mask !== undefined) {
         const { rCodes, allRoad } = roadCodes(roadCornersFromMask(mask));
         if (allRoad) {
           plan.roadFull[cell] = 1;

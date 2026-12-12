@@ -146,6 +146,19 @@ describe('planCellLayers (hand-derived cells)', () => {
     expect(roadsOnly.roadMask[3]).toBe(1);
   });
 
+  it('plans a half from a view that only fills that half\'s arrays (the renderer\'s test stubs do)', () => {
+    const full = view({ 5: { types: [1, 1, 1, 2] }, 3: { roadMask: 0b1000 } });
+    const noRoad = { ...full } as Partial<CellView>;
+    delete noRoad.cellRoadMasks;
+    delete noRoad.cellTerrainTypes;
+    const blend = planCellLayers(noRoad as CellView, MERGE, { roads: false });
+    expect(blend.blendMask[5]).toBe(1);
+    expect(blend.baseType[5]).toBe(0);
+    const noBlendArrays = { ...full } as Partial<CellView>;
+    delete noBlendArrays.cellTerrainTypes;
+    expect(planCellLayers(noBlendArrays as CellView, MERGE, { blend: false }).roadMask[3]).toBe(1);
+  });
+
   it('is deterministic and does not retain its inputs', () => {
     const v = view({ 20: { types: [3, 4, 5, 6] }, 3: { roadMask: 0b1011 } });
     const a = planCellLayers(v, MERGE), b = planCellLayers(v, MERGE);
