@@ -219,7 +219,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(cell.vertex).not.toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // the geometry-takes-the-bare-ambient form is gone
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
     expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);');
-    expect(cell.fragment).toContain('float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;');
+    expect(cell.fragment).toContain('float emissive = partEmissive(s0.w, v_part.y);'); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10)
     expect(cell.fragment).toContain('retailColor(texel.rgb, v_light, emissive, v_fog, additive)');
   });
 

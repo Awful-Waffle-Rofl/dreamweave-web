@@ -397,6 +397,8 @@ function main(): unknown {
     check('part luminosity: part 0 does not cancel a luminous surface (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     part(0, -1);
     check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    part(0, -1);
+    frame(); // the scenarios below expect the default frame (ambient 1)
   }
 
   // 9. punch: colour untouched, depth stamped; a LEQUAL redraw at the SAME depth draws, a LESS redraw does not

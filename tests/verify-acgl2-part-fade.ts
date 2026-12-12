@@ -133,8 +133,11 @@ describe('part fade: what the draw-list fill receives (landscape walk)', () => {
     expect(pipelinesOf(op)).toEqual([PIPE_MESH_ALPHA]); // the clip batch, drawn with the alpha state: no test, no depth write
     expect(pipelinesOf(al).sort()).toEqual([PIPE_MESH_ALPHA, PIPE_MESH_ALPHA]); // the opaque batch and the alpha batch
     expect(new Set([...op, ...al].map((x) => x[5])).size).toBe(3); // three distinct batches (index counts differ per triangle range): none lost, none doubled
-    // the clip row is sorted after the opaque rows of other parts (its rank is the clip rank), not into the alpha list
-    expect(rows(r.w.opaqueList, r.w.opaqueCount).findIndex((x) => x[2] === first)).toBeGreaterThanOrEqual(0);
+    // the clip row keeps the clip segment's place: after the opaque rows of the sibling part (an opaque row has a lower rank), not before them
+    const order = rows(r.w.opaqueList, r.w.opaqueCount);
+    const clipAt = order.findIndex((x) => x[2] === first), opaqueAt = order.findIndex((x) => x[2] === first + 1 && x[0] === PIPE_MESH_OPAQUE);
+    expect(opaqueAt).toBeGreaterThanOrEqual(0);
+    expect(clipAt).toBeGreaterThan(opaqueAt);
     // the sibling part (Setup index 9) is not faded
     expect(pipelinesOf(partRows(r, first + 1)).sort()).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA].sort());
   });

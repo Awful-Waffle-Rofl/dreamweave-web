@@ -14,8 +14,9 @@
  *  Draw:     RenderDeviceD3D::SetCurrentMaterial @ 0059fee0 (called by CPhysicsPart::Draw) installs the material and takes diffuse and ambient from it
  *            (SetFFDiffuseColorSource FromMaterial), so the vertex alpha of an object's mesh is replaced by 1 - t; stage 0 alpha is
  *            MODULATE(texture, diffuse) (D3DPolyRender::SetSurface @ 0059c4d0, SetStageFFAlphaSource stage 0). The output alpha is therefore
- *            textureAlpha x (1 - t). How the surface's OWN translucency (Surface.Translucency, `curr_alpha`) reaches a textured mesh draw is not visible
- *            in the decompilation (an x87 argument of the `_ftol2` in SetSurface); acgl2 and three both multiply it in, and so does this module's shader.
+ *            textureAlpha x (1 - t). The surface's OWN translucency is a separate, OPEN question: SetSurface computes `curr_alpha` = (1 - translucency) * 255
+ *            (disassembly 0059c792-0059c7a6) but only returns it, and RenderMeshSubset @ 0059ca10 discards the return, so the code read shows no alpha reaching
+ *            a textured mesh draw from it. acgl2 and three both multiply (1 - surface translucency) in anyway, and so does the shader here; see the README.
  *  List:     D3DPolyRender::DrawMesh @ 0059d4a0, per subset, in this order: (1) not while drawing the sky, with s_AlphaDelayMask != 0 (0x820d88 = 14) and
  *            no detail surface; (2) a surface whose tag is in the mask goes to its own list (clip tag 8 -> the CLIP list, alpha / translucent tags -> the
  *            ALPHA list); (3) otherwise `s_AlphaDelayMask & 4` with the current material set and `has_alpha` -> AddMeshToAlphaList @ 0059c230 with
