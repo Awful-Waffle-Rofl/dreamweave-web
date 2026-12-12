@@ -554,6 +554,18 @@ describe('acgl2 particles - the manager', () => {
     expect(s.p.stats.refused).toBe(1);
   });
 
+  it('more records than the initial record capacity (256): growing the record arrays keeps the indices already written', () => {
+    const s = setup([PIPE_MESH_OPAQUE]);
+    for (let k = 0; k < 300; k++) {
+      expect(s.p.start(info({ maxParticles: 1, initialParticles: 1, startTrans: 0, finalTrans: 0 }), { matrix: matrix(k * 0.01, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: false })).toBeGreaterThan(0);
+    }
+    s.p.beginFrame(cam(0, 0, 5));
+    expect(s.p.recordCount(0)).toBe(300);
+    const seen = new Set<number>();
+    for (let i = 0; i < 300; i++) seen.add(s.p.recordInfo(0, i).instFirst);
+    expect(seen.size).toBe(300); // one instance run per emitter, each record pointing at its own
+  });
+
   it('capacity: instances that do not fit the staging buffer are dropped and counted, nothing throws', () => {
     const s = setup([PIPE_MESH_ALPHA], 2);
     s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });

@@ -521,7 +521,8 @@ export class Particles {
     const k = new Float64Array(n); k.set(this.recKey); this.recKey = k;
     this.alphaKeys = new Float64Array(n);
     const lnd = new Uint8Array(n); lnd.set(this.recLand); this.recLand = lnd;
-    this.opaqueIdx = new Uint32Array(n); this.alphaIdx = new Uint32Array(n);
+    const oi = new Uint32Array(n); oi.set(this.opaqueIdx); this.opaqueIdx = oi; // the indices written so far belong to this frame's records
+    const ai = new Uint32Array(n); ai.set(this.alphaIdx); this.alphaIdx = ai;
     this.recCap = n;
   }
 
@@ -654,7 +655,8 @@ export class Particles {
         const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
         this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
         this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
-        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; // the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance) this.recLand[q] = s.inLandCell ? 1 : 0;
+        // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)
+        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; this.recLand[q] = s.inLandCell ? 1 : 0;
         if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
       }
     }
