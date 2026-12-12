@@ -17,6 +17,7 @@ export * from './terrainLayers.js';
 export * from './gatePortalPoly.js';
 export * from './portalFlood.js';
 export * from './doorwayFlood.js';
+export * from './buildingGates.js';
 export * from './portalPunch.js';
 export * from './portalViews.js';
 export * from './cellStaticSpill.js';
