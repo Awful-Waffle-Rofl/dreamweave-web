@@ -15,7 +15,8 @@
  * NOT verified live: that Edda's Give emote for 1000084 pays out without the boss stamp (the emote reads unconditional); the live run is the check.
  */
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
-import { describeResult, ShardTimeout } from './shard-control.ts';
+import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
+import { readSchedulerGrant, type GrantDeps } from '../lib/scheduler-grant.ts';
 
 export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, PREFLIGHT_SKIP: 10 } as const;
 
@@ -47,12 +48,14 @@ export interface BuildIdentity {
   apiExposed: boolean;
   /** `document.documentElement.dataset.dwAgentApi`. */
   apiDataset: string | null;
+  /** `typeof window.acDebug.sendChat === 'function'`: the page can send the bot's `@test` lines (dev server, or `?debug` on a URL-overrides build). */
+  canSend: boolean;
 }
 
 /** Run in the page. */
 export const IDENTITY_JS = `(() => {
   const meta = (n) => { const m = document.querySelector('meta[name="' + n + '"]'); return m ? m.getAttribute('content') : null; };
-  return { edition: meta('acjs-edition'), agent: meta('acjs-agent'), apiExposed: !!window.__acAgent, apiDataset: document.documentElement.dataset.dwAgentApi || null };
+  return { edition: meta('acjs-edition'), agent: meta('acjs-agent'), apiExposed: !!window.__acAgent, apiDataset: document.documentElement.dataset.dwAgentApi || null, canSend: !!(window.acDebug && typeof window.acDebug.sendChat === 'function') };
 })()`;
 
 /** Null when this is the agent-enabled DreamWeave TEST build; else why it is not. */
@@ -63,6 +66,128 @@ export function identityProblem(id: BuildIdentity): string | null {
   if (!id.apiExposed) bad.push('window.__acAgent is not exposed (open the page with ?agent)');
   if (id.apiDataset !== 'exposed') bad.push(`dataset.dwAgentApi is ${JSON.stringify(id.apiDataset)}, want "exposed"`);
   return bad.length ? bad.join('; ') : null;
+}
+
+/** Null when the page can send chat as the bot; else the setup problem (exit 2, before the first send). */
+export function senderProblem(id: BuildIdentity): string | null {
+  return id.canSend ? null : 'window.acDebug.sendChat is not on the page: open it with ?debug on a VITE_ACJS_URL_OVERRIDES=1 build, or serve it with the Vite dev server';
+}
+
+// ---- F3: the shard this gate logs in to must be local ----
+
+/** Hosts the gate refuses whatever else is true (the public client and the DreamWeave sites). */
+export const DENIED_HOSTS: readonly string[] = ['playwebac.com', 'acdreamweave.com'];
+
+export function isDeniedHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return DENIED_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
+/** localhost, loopback, or an RFC1918 address. */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1') return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b, c, d] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/** The hosts a URL-ish value names: its own, and the `bridge=` parameter's. Null when it does not parse. */
+export function hostsOf(value: string): string[] | null {
+  try {
+    const u = new URL(value);
+    const out = [u.hostname];
+    const bridge = u.searchParams.get('bridge');
+    if (bridge) { const b = hostsOf(bridge); if (!b) return null; out.push(...b); }
+    return out;
+  } catch { return null; }
+}
+
+/**
+ * Null when every page, base and bridge this run would touch is local (localhost, loopback, RFC1918) or, outside the deny list, covered by a valid
+ * sim grant (SIM_GRANT + its file, the machine the queue gave this job). Else the reason, for exit 2 BEFORE any navigation: a page's autologin
+ * starts at goto, so the identity check is too late to protect a live shard.
+ */
+export function shardTargetProblem(values: ReadonlyArray<{ label: string; value: string | undefined }>, env: NodeJS.ProcessEnv = process.env, grantDeps: GrantDeps = {}): string | null {
+  const granted = readSchedulerGrant(env, grantDeps).grant !== null;
+  const bad: string[] = [];
+  for (const { label, value } of values) {
+    if (value === undefined || value.trim() === '') continue;
+    const hosts = hostsOf(value);
+    if (!hosts) { bad.push(`${label}=${JSON.stringify(value)} does not parse as a URL, so its host cannot be checked`); continue; }
+    for (const h of hosts) {
+      if (isDeniedHost(h)) bad.push(`${label} names ${h}, a public DreamWeave / playwebac host`);
+      else if (!isLocalHost(h) && !granted) bad.push(`${label} names ${h}: not localhost, loopback or a private (RFC1918) address, and no valid sim grant covers it`);
+    }
+  }
+  return bad.length ? `refusing to log in: automated playtests run on local and sim shards only. ${bad.join('; ')}` : null;
+}
+
+/** Null when the worktree has no `dat` symlink; else why serving Vite from it is refused (CLAUDE.md: a `dat` link to ~/ace-dats can loop and kill Vite's watcher). */
+export function datLinkProblem(isSymlink: boolean): string | null {
+  return isSymlink ? 'the worktree root has a `dat` symlink: remove it before serving Vite from here (a link to a dat folder that holds a self-loop kills the Vite watcher with ELOOP and the page never opens), or serve elsewhere and pass AC_BASE' : null;
+}
+
+// ---- F6: waiting for Vite, and an overall deadline ----
+
+/** Poll `probe` until it is true, `ms` passes, or `died()` says the server process is gone (no point waiting out the clock on a crashed Vite). */
+export async function waitForHttp(o: { probe: () => Promise<boolean>; ms: number; died: () => boolean; sleep?: (ms: number) => Promise<void>; now?: () => number; everyMs?: number }): Promise<'up' | 'timeout' | 'died'> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const end = now() + o.ms;
+  while (now() < end) {
+    if (o.died()) return 'died';
+    if (await o.probe()) return 'up';
+    await sleep(o.everyMs ?? 1000);
+  }
+  return o.died() ? 'died' : 'timeout';
+}
+
+/** Run `fn`; if it has not finished in `ms`, resolve `onDeadline` instead (the caller's cleanups still run, `fn` is told through `signal`). */
+export async function withDeadline<T>(ms: number, fn: (signal: { expired: boolean }) => Promise<T>, onDeadline: () => T): Promise<T> {
+  const signal = { expired: false };
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const dead = new Promise<T>((resolve) => { t = setTimeout(() => { signal.expired = true; resolve(onDeadline()); }, ms); });
+  try { return await Promise.race([fn(signal), dead]); } finally { if (t) clearTimeout(t); }
+}
+
+// ---- F1: page boot order ----
+
+export interface BootPorts {
+  goto(): Promise<void>;
+  /** The meta stamps, read right after goto (the API is not up yet). */
+  readIdentity(): Promise<BuildIdentity>;
+  /** importDreamWeaveFilesIfRequested: feeds AC_DW_FILES_DIR to the first-run screen (a fresh profile sits there forever otherwise). Throws on failure. */
+  importFiles(): Promise<void>;
+  inWorld(): Promise<boolean>;
+  sleep?(ms: number): Promise<void>;
+  now?(): number;
+  log(line: string): void;
+}
+
+/**
+ * goto -> identity (meta stamps: wrong build is exit 3) -> import the game files -> wait for the world. Null when the character is in the world,
+ * else the exit and why. The import must sit between goto and the in-world wait.
+ */
+export async function bootPage(p: BootPorts, worldMs = 300_000): Promise<{ exit: number; message: string } | null> {
+  const now = p.now ?? Date.now;
+  const sleep = p.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  await p.goto();
+  const early = await p.readIdentity();
+  if (early.edition !== 'dreamweave' || early.agent !== 'on') {
+    return { exit: EXIT.WRONG_BUILD, message: `wrong build: ${identityProblem({ ...early, apiExposed: true, apiDataset: 'exposed' })}` };
+  }
+  try { await p.importFiles(); } catch (e) {
+    return { exit: EXIT.SETUP, message: `importing the game files failed: ${(e as Error).message}. Set AC_DW_FILES_DIR to a folder holding the client dats (a Windows path for an attached Windows browser), and AC_BROWSER_PROFILE_DIR to one persistent profile folder.` };
+  }
+  const end = now() + worldMs;
+  while (now() < end) {
+    if (await p.inWorld()) return null;
+    await sleep(2000);
+  }
+  return (await p.inWorld()) ? null : { exit: EXIT.SETUP, message: `the character did not enter the world within ${Math.round(worldMs / 1000)} s` };
 }
 
 /** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */
@@ -91,11 +216,17 @@ export class StepFailure extends Error {
   constructor(readonly name: string, message: string, readonly exit: number = EXIT.STEP_FAILED) { super(message); }
 }
 
-/** Reject `p` after `ms` with a StepFailure naming the step. */
-async function within<T>(name: string, ms: number, p: Promise<T>): Promise<T> {
+/** A running step's handle: the runner sets `cancelled` when the step times out, and the step records what it last saw in `last`. */
+export interface StepCtx { cancelled: boolean; last: string }
+
+/** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. */
+async function within<T>(name: string, ms: number, run: (ctx: StepCtx) => Promise<T>): Promise<T> {
+  const ctx: StepCtx = { cancelled: false, last: '' };
   let t: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, rej) => { t = setTimeout(() => rej(new StepFailure(name, `step "${name}" timed out after ${ms} ms`)), ms); });
-  try { return await Promise.race([p, timeout]); } finally { if (t) clearTimeout(t); }
+  const timeout = new Promise<never>((_, rej) => {
+    t = setTimeout(() => { ctx.cancelled = true; rej(new StepFailure(name, `step "${name}" timed out after ${ms} ms${ctx.last ? `; last: ${ctx.last.slice(0, 300)}` : ''}`)); }, ms);
+  });
+  try { return await Promise.race([run(ctx), timeout]); } finally { if (t) clearTimeout(t); }
 }
 
 function expect(name: string, r: ShardResult, ...want: ReplyStatus[]): ShardResult {
@@ -118,40 +249,46 @@ export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to:
     return { exit, message, steps, dumpDir };
   };
 
-  const step = async (name: string, fn: () => Promise<string>): Promise<void> => {
+  const step = async (name: string, fn: (ctx: StepCtx) => Promise<string>): Promise<void> => {
     const t0 = Date.now();
     p.log(`[gate] ${name} ...`);
     try {
-      const detail = await within(name, to.stepMs, fn());
+      const detail = await within(name, to.stepMs, fn);
       steps.push({ name, ok: true, detail, ms: Date.now() - t0 });
       p.log(`[gate] ${name} ok: ${detail}`);
     } catch (e) {
       const msg = e instanceof StepFailure ? e.message : e instanceof ShardTimeout ? `${name}: ${e.message}` : `${name}: ${(e as Error).message ?? String(e)}`;
       steps.push({ name, ok: false, detail: msg, ms: Date.now() - t0 });
       p.log(`[gate] ${name} FAILED: ${msg}`);
-      throw e instanceof StepFailure ? e : new StepFailure(name, msg, e instanceof ShardTimeout && name === 'ping' ? EXIT.SETUP : EXIT.STEP_FAILED);
+      // A page that cannot send chat is a setup problem, never a quest failure; a ping that nobody answers is too.
+      const exit = e instanceof StepFailure ? e.exit : e instanceof SenderUnavailable || (e instanceof ShardTimeout && name === 'ping') ? EXIT.SETUP : EXIT.STEP_FAILED;
+      throw e instanceof StepFailure ? e : new StepFailure(name, msg, exit);
     }
   };
 
-  /** Walk to the NPC and use or give, retrying while the teleport settles and the object list fills. */
-  const reachNpc = async (what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> => {
-    let last = '';
+  /** Walk to the NPC and use or give, retrying while the teleport settles and the object list fills. Stops calling the agent once the step is cancelled. */
+  const reachNpc = async (ctx: StepCtx, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> => {
     for (let i = 0; i < 6; i++) {
+      if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
       const w = await p.agent.walkTo(guide.npcName);
       if (w.ok) {
+        if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
         const a = await act();
         if (a.ok) return a.text.slice(0, 160);
-        last = `${what}: ${a.text}`;
-      } else last = `walk_to: ${w.text}`;
+        ctx.last = `${what}: ${a.text}`;
+      } else ctx.last = `walk_to: ${w.text}`;
       await sleep(2000);
     }
-    throw new StepFailure(what, `${what} did not succeed after 6 tries; last: ${last.slice(0, 300)}`);
+    throw new StepFailure(what, `${what} did not succeed after 6 tries; last: ${ctx.last.slice(0, 300)}`);
   };
 
   try {
     const idProblem = await (async () => { try { return identityProblem(await p.readIdentity()); } catch (e) { return `could not read the page: ${(e as Error).message}`; } })();
     if (idProblem) return await finish(EXIT.WRONG_BUILD, `wrong build: ${idProblem}`, { step: 'identity' });
     steps.push({ name: 'identity', ok: true, detail: 'dreamweave, acjs-agent=on, __acAgent exposed', ms: 0 });
+    // Before the first send: a page with no acDebug.sendChat is a setup problem (exit 2), not a quest failure.
+    const noSend = await p.readIdentity().then(senderProblem, (e: Error) => `could not read the page: ${e.message}`);
+    if (noSend) return await finish(EXIT.SETUP, `cannot send /test lines: ${noSend}`, { step: 'sender' });
 
     await step('ping', async () => {
       const r = await p.control.call('ping').catch((e: unknown) => {
@@ -168,20 +305,20 @@ export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to:
     await step('reset quests', async () => describeResult(expect('reset quests', await p.control.call('reset', ['quests', guide.guideId]), 'OK')));
 
     await step('goto npc (talk)', async () => describeResult(expect('goto npc', await p.control.call('goto', ['npc', guide.npcWcid], { pendRetries: 5, pendDelayMs: 1500 }), 'OK')));
-    await step('talk to the NPC', () => reachNpc('use', () => p.agent.use(guide.npcName)));
+    await step('talk to the NPC', (ctx) => reachNpc(ctx, 'use', () => p.agent.use(guide.npcName)));
     await p.agent.waitChat(5).catch(() => undefined);
-    await step('assert talk step done', async () => {
-      const r = await p.control.until('assert', ['step', guide.guideId, guide.talkStep, 'done'], { timeoutMs: to.eventuallyMs });
+    await step('assert talk step done', async (ctx) => {
+      const r = await p.control.until('assert', ['step', guide.guideId, guide.talkStep, 'done'], { timeoutMs: to.eventuallyMs, cancelled: () => ctx.cancelled });
       return describeResult(expect(`assert step ${guide.talkStep} done`, r, 'PASS'));
     });
 
     await step('give the item', async () => describeResult(expect('give', await p.control.call('give', [guide.itemWcid]), 'OK')));
-    await step('assert item held', async () => describeResult(expect('assert item', await p.control.until('assert', ['item', guide.itemWcid, '>=1'], { timeoutMs: to.eventuallyMs }), 'PASS')));
+    await step('assert item held', async (ctx) => describeResult(expect('assert item', await p.control.until('assert', ['item', guide.itemWcid, '>=1'], { timeoutMs: to.eventuallyMs, cancelled: () => ctx.cancelled }), 'PASS')));
     await step('goto npc (hand in)', async () => describeResult(expect('goto npc', await p.control.call('goto', ['npc', guide.npcWcid], { pendRetries: 5, pendDelayMs: 1500 }), 'OK')));
-    await step('hand in to the NPC', () => reachNpc('give', () => p.agent.give(guide.itemName, guide.npcName)));
+    await step('hand in to the NPC', (ctx) => reachNpc(ctx, 'give', () => p.agent.give(guide.itemName, guide.npcName)));
     await p.agent.waitChat(5).catch(() => undefined);
-    await step('assert hand-in step done', async () => {
-      const r = await p.control.until('assert', ['step', guide.guideId, guide.handInStep, 'done'], { timeoutMs: to.eventuallyMs });
+    await step('assert hand-in step done', async (ctx) => {
+      const r = await p.control.until('assert', ['step', guide.guideId, guide.handInStep, 'done'], { timeoutMs: to.eventuallyMs, cancelled: () => ctx.cancelled });
       return describeResult(expect(`assert step ${guide.handInStep} done`, r, 'PASS'));
     });
   } catch (e) {

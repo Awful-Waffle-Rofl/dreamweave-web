@@ -10,12 +10,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  acDebugSender, assemblePages, BufferChatSource, FileChatTail, parseReplyLine, percentDecode, percentEncode, ShardControl, ShardTimeout,
+  acDebugSender, assemblePages, BufferChatSource, FileChatTail, parseReplyLine, percentDecode, percentEncode, randomSeqPrefix, replyVerbMatches,
+  SenderUnavailable, ShardControl, ShardTimeout,
 } from '../tools/playtest/shard-control.ts';
 import { parseArgs } from '../tools/playtest/phase0-gate.ts';
 import {
-  DEFAULT_TIMEOUTS, EXIT, identityProblem, PHASE0_GUIDE, runGate,
-  type AgentPort, type BuildIdentity, type GatePorts,
+  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline,
+  type AgentPort, type BootPorts, type BuildIdentity, type GatePorts,
 } from '../tools/playtest/phase0-gate-lib.ts';
 
 describe('percent coding and the reply line', () => {
@@ -44,7 +45,14 @@ describe('percent coding and the reply line', () => {
     expect(r?.kv.items).toBe('a,b:c:3');
   });
 
-  it('finds the prefix after a timestamp (the daemon chat log) and takes the prefix as a parameter', () => {
+  it('accepts the prefix only at the start of the chat text, so a player cannot type a reply', () => {
+    for (const l of ['Bob says, "x @@T1 g1 ping OK"', '2026-12-11T10:00:00.000Z Bob says, "@@T1 g1 ping OK"', 'You say, "@@T1 g1 ping OK"', '[Tell] Bob: @@T1 g1 ping OK', ' @@T1 g1 ping OK']) {
+      expect(parseReplyLine(l), l).toBeNull();
+    }
+    expect(parseReplyLine('2026-12-11T10:00:00.000Z @@T1 g1 ping OK')).toMatchObject({ seq: 'g1' });
+  });
+
+  it('strips the daemon log timestamp and takes the prefix as a parameter', () => {
     expect(parseReplyLine('2026-12-11T10:00:00.000Z @@T1 7 ping OK v=1')).toMatchObject({ seq: '7', status: 'OK' });
     expect(parseReplyLine('@@T2 7 ping OK v=1')).toBeNull();
     expect(parseReplyLine('@@T2 7 ping OK v=1', '@@T2')).toMatchObject({ seq: '7' });
@@ -81,7 +89,7 @@ function rig(serve: (line: string, push: (l: string) => void) => void, extra: Pa
   let t = 0;
   const control = new ShardControl({
     send: async (l) => { sent.push(l); serve(l, (r) => chat.push(r)); },
-    chat, now: () => t, sleep: async (ms) => { t += ms; }, timeoutMs: 1000, pollMs: 100, ...extra,
+    chat, now: () => t, sleep: async (ms) => { t += ms; }, timeoutMs: 1000, pollMs: 100, seqPrefix: 'g', ...extra,
   });
   return { control, chat, sent, clock: () => t };
 }
@@ -103,26 +111,65 @@ describe('ShardControl', () => {
     expect(sent).toEqual(['/test #g1 ping']);
   });
 
-  it('skips unrelated chat and replies for other seqs, and keeps an early reply for its own caller', async () => {
-    const { control, chat } = rig((l, push) => {
+  it('skips unrelated chat, replies for other seqs and replies to another verb', async () => {
+    const { control } = rig((l, push) => {
       push('Someone says, "hi"');
-      push('@@T1 g9 ping OK');            // a reply to a seq nobody here is waiting for
-      push('@@T1 g2 give OK have=3');     // the NEXT call's reply, arriving first
+      push('@@T1 g9 ping OK');                   // a seq nobody is waiting for
+      push(`@@T1 ${seqOf(l)} give OK have=1`);    // the right seq but another verb
       push(`@@T1 ${seqOf(l)} assert-item PASS have=5`);
     });
-    const first = await control.call('assert', ['item', 273, '>=5']);
-    expect(first).toMatchObject({ seq: 'g1', status: 'PASS', kv: { have: '5' } });
-    // g2's reply was already read while waiting for g1; the second call finds it without it being sent again
-    const second = await control.call('give', [273, 3]);
-    expect(second).toMatchObject({ seq: 'g2', verb: 'give', kv: { have: '3' } });
-    expect(chat.recent(10).length).toBeGreaterThan(0);
+    expect(await control.call('assert', ['item', 273, '>=5'])).toMatchObject({ seq: 'g1', verb: 'assert-item', status: 'PASS', kv: { have: '5' } });
+  });
+
+  it('never lets a reply for a FUTURE seq satisfy a later call (no stash)', async () => {
+    let call = 0;
+    const { control } = rig((l, push) => {
+      call++;
+      if (call === 1) { push('@@T1 g2 assert-step PASS'); push(`@@T1 ${seqOf(l)} ping OK`); } // g2's "reply" arrives before g2 exists
+      // call 2: the server says nothing
+    });
+    await control.call('ping');
+    const err = await control.call('assert', ['step', 'G', 'talk', 'done']).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ShardTimeout);
+  });
+
+  it('ignores a reply planted in the chat BEFORE the command was sent', async () => {
+    const { control, chat } = rig(() => undefined);
+    chat.push('@@T1 g1 ping OK v=1');
+    expect(await control.call('ping').catch((e: unknown) => e)).toBeInstanceOf(ShardTimeout);
+  });
+
+  it('ignores a reply a player typed into speech', async () => {
+    const { control } = rig((l, push) => push(`Bob says, "x @@T1 ${seqOf(l)} ping OK"`));
+    expect(await control.call('ping').catch((e: unknown) => e)).toBeInstanceOf(ShardTimeout);
+  });
+
+  it('seqs are per-instance random: two ShardControls disagree, and the token fits ACE (1-16 of [A-Za-z0-9_-])', () => {
+    const mk = () => new ShardControl({ send: async () => undefined, chat: new BufferChatSource() });
+    const seqs = new Set<string>();
+    for (let i = 0; i < 20; i++) seqs.add(mk().nextSeq());
+    expect(seqs.size).toBe(20);
+    for (const q of seqs) expect(q).toMatch(/^g[0-9a-z]{4}1$/);
+    const a = mk();
+    expect(a.nextSeq()).not.toBe(a.nextSeq());
+    expect(randomSeqPrefix(() => Buffer.from([0, 1, 35, 36]))).toBe('g01z0');
+  });
+
+  it('matches the reply verb on its first word, and takes a gate / parse-error ERR for any verb', () => {
+    expect(replyVerbMatches('assert', { verb: 'assert-step', status: 'PASS' })).toBe(true);
+    expect(replyVerbMatches('reset', { verb: 'reset-quests', status: 'OK' })).toBe(true);
+    expect(replyVerbMatches('ping', { verb: 'ping', status: 'OK' })).toBe(true);
+    expect(replyVerbMatches('ping', { verb: 'give', status: 'OK' })).toBe(false);
+    expect(replyVerbMatches('ping', { verb: 'gate', status: 'ERR' })).toBe(true);
+    expect(replyVerbMatches('ping', { verb: '-', status: 'ERR' })).toBe(true);
+    expect(replyVerbMatches('ping', { verb: 'gate', status: 'PASS' })).toBe(false);
   });
 
   it('reassembles a paged reply that arrives across polls and out of order', async () => {
     const chat = new BufferChatSource();
     let step = 0;
     const control = new ShardControl({
-      send: async () => undefined, chat, timeoutMs: 5000, pollMs: 10, now: () => step * 10, sleep: async () => {
+      send: async () => undefined, chat, seqPrefix: 'g', timeoutMs: 5000, pollMs: 10, now: () => step * 10, sleep: async () => {
         step++;
         if (step === 1) chat.push('@@T1 g1 snapshot-inv OK n=3 p=2/2 items=c:3');
         if (step === 2) chat.push('@@T1 g1 snapshot-inv OK n=3 p=1/2 items=a:1,b:2');
@@ -205,7 +252,7 @@ describe('acDebugSender', () => {
 });
 
 describe('build identity', () => {
-  const ok: BuildIdentity = { edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: 'exposed' };
+  const ok: BuildIdentity = { edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: 'exposed', canSend: true };
   it('passes only the agent-enabled DreamWeave test build', () => {
     expect(identityProblem(ok)).toBeNull();
     expect(identityProblem({ ...ok, edition: 'webac' })).toMatch(/acjs-edition/);
@@ -213,6 +260,8 @@ describe('build identity', () => {
     expect(identityProblem({ ...ok, agent: 'off' })).toMatch(/ACJS_AGENT_TEST_BUILD/);
     expect(identityProblem({ ...ok, apiExposed: false })).toMatch(/__acAgent/);
     expect(identityProblem({ ...ok, apiDataset: null })).toMatch(/dwAgentApi/);
+    expect(senderProblem(ok)).toBeNull();
+    expect(senderProblem({ ...ok, canSend: false })).toMatch(/acDebug\.sendChat/);
   });
 });
 
@@ -247,15 +296,15 @@ function fakeShard(o: { gate?: 'open' | 'closed' | 'silent'; useStampsTalk?: boo
   return { st, serve, agent };
 }
 
-function gatePorts(o: Parameters<typeof fakeShard>[0] & { identity?: BuildIdentity; throwIdentity?: boolean } = {}) {
+function gatePorts(o: Parameters<typeof fakeShard>[0] & { identity?: BuildIdentity; throwIdentity?: boolean; send?: (line: string) => Promise<void> } = {}) {
   const shard = fakeShard(o);
-  const r = rig(shard.serve);
+  const r = rig(shard.serve, o.send ? { send: o.send } : {});
   const calls: string[] = [];
   const dumps: Array<{ step: string; detail: string; chat: string[] }> = [];
   const ports: GatePorts = {
     control: r.control,
     agent: shard.agent(calls),
-    readIdentity: async () => { if (o.throwIdentity) throw new Error('page closed'); return o.identity ?? { edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: 'exposed' }; },
+    readIdentity: async () => { if (o.throwIdentity) throw new Error('page closed'); return o.identity ?? { edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: 'exposed', canSend: true }; },
     dumpFailure: async (step, detail, chat) => { dumps.push({ step, detail, chat }); return '/run/dir'; },
     log: () => undefined,
     sleep: async () => undefined,
@@ -289,7 +338,7 @@ describe('runGate', () => {
   });
 
   it('exit 3 and no command sent when the page is not the agent test build', async () => {
-    for (const identity of [{ edition: 'dreamweave', agent: 'off', apiExposed: false, apiDataset: null }, { edition: 'webac', agent: null, apiExposed: true, apiDataset: null }]) {
+    for (const identity of [{ edition: 'dreamweave', agent: 'off', apiExposed: false, apiDataset: null, canSend: false }, { edition: 'webac', agent: null, apiExposed: true, apiDataset: null, canSend: true }]) {
       const g = gatePorts({ identity });
       const res = await runGate(g.ports);
       expect(res.exit).toBe(EXIT.WRONG_BUILD);
@@ -352,6 +401,38 @@ describe('runGate', () => {
     expect(res.message).toMatch(/timed out after 50 ms/);
   });
 
+  it('exit 2 before any send when the page has no acDebug.sendChat', async () => {
+    const g = gatePorts({ identity: { edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: 'exposed', canSend: false } });
+    const res = await runGate(g.ports);
+    expect(res.exit).toBe(EXIT.SETUP);
+    expect(res.message).toMatch(/acDebug\.sendChat/);
+    expect(g.sent).toEqual([]);
+  });
+
+  it('exit 2 (not 1) when the sender itself says it is unavailable mid-run, and nothing was sent', async () => {
+    const attempts: string[] = [];
+    const g = gatePorts({ send: async (l) => { attempts.push(l); throw new SenderUnavailable('window.acDebug.sendChat is not on this page'); } });
+    const res = await runGate(g.ports);
+    expect(res.exit).toBe(EXIT.SETUP);
+    expect(res.message).toMatch(/sendChat/);
+    expect(attempts).toHaveLength(1); // the ping; the gate stops there
+    expect(g.shard.st.commands).toEqual([]); // the fake server never got a line
+  });
+
+  it('a timed-out step names what it last saw, and stops calling the agent afterwards', async () => {
+    const g = gatePorts();
+    let walks = 0;
+    g.ports.agent.walkTo = async () => { walks++; await new Promise((r) => setTimeout(r, 30)); return { ok: false, text: 'nothing named that nearby' }; };
+    g.ports.sleep = (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20)));
+    const res = await runGate(g.ports, PHASE0_GUIDE, { ...DEFAULT_TIMEOUTS, stepMs: 100 });
+    expect(res.exit).toBe(EXIT.STEP_FAILED);
+    expect(res.message).toMatch(/timed out after 100 ms; last: walk_to: nothing named that nearby/);
+    const after = walks;
+    await new Promise((r) => setTimeout(r, 250));
+    expect(walks).toBe(after); // the cancelled step made no further walk
+    expect(g.sent.some((c) => c.includes('give 1000084'))).toBe(false);
+  });
+
   it('the exit codes are the documented ones', () => {
     expect(EXIT).toEqual({ PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, PREFLIGHT_SKIP: 10 });
   });
@@ -367,5 +448,120 @@ describe('phase0-gate command line', () => {
     expect(parseArgs(['--port', '80'], {})).toMatch(/--port/);
     expect(parseArgs(['--step-timeout-s', '1'], {})).toMatch(/at least 5/);
     expect(parseArgs(['--bogus'], {})).toMatch(/unknown option --bogus/);
+    expect(parseArgs(['--run-timeout-s', '10'], {})).toMatch(/at least 60/);
+    expect(parseArgs([], {})).toMatchObject({ runMs: 1_200_000 });
+    expect(parseArgs(['--run-timeout-s', '3600'], {})).toMatchObject({ runMs: 3_600_000 });
+  });
+
+  it('a flag followed by another flag has no value: it never swallows the next flag', () => {
+    expect(parseArgs(['--attach', '--dry-run'], {})).toMatchObject({ attach: 'http://localhost:9222', dryRun: true });
+    expect(parseArgs(['--character', '--dry-run'], {})).toMatchObject({ character: null, dryRun: true });
+    expect(parseArgs(['--character'], {})).toMatchObject({ character: null });
+    expect(parseArgs(['--profile', '--help'], {})).toMatchObject({ profile: 'playtest-gate', help: true });
+  });
+});
+
+describe('bootPage (F1: the game files are imported between goto and the world wait)', () => {
+  const ident = (o: Partial<BuildIdentity> = {}): BuildIdentity => ({ edition: 'dreamweave', agent: 'on', apiExposed: false, apiDataset: null, canSend: false, ...o });
+  const boot = (o: Partial<BootPorts> = {}) => {
+    const order: string[] = [];
+    let polls = 0;
+    let t = 0;
+    const ports: BootPorts = {
+      goto: async () => { order.push('goto'); },
+      readIdentity: async () => { order.push('identity'); return ident(); },
+      importFiles: async () => { order.push('import'); },
+      inWorld: async () => { order.push('inWorld'); return ++polls >= 3; },
+      sleep: async (ms) => { t += ms; }, now: () => t, log: () => undefined, ...o,
+    };
+    return { ports, order };
+  };
+
+  it('runs goto, identity, import, then polls for the world', async () => {
+    const b = boot();
+    expect(await bootPage(b.ports)).toBeNull();
+    expect(b.order).toEqual(['goto', 'identity', 'import', 'inWorld', 'inWorld', 'inWorld']);
+  });
+
+  it('a wrong build stops before the import (exit 3)', async () => {
+    const b = boot({ readIdentity: async () => ident({ agent: 'off' }) });
+    expect(await bootPage(b.ports)).toMatchObject({ exit: EXIT.WRONG_BUILD });
+    expect(b.order).toEqual(['goto']);
+  });
+
+  it('a failed import is exit 2 naming AC_DW_FILES_DIR and AC_BROWSER_PROFILE_DIR, and never polls the world', async () => {
+    const b = boot({ importFiles: async () => { throw new Error('AC_DW_FILES_DIR /x is not a directory'); } });
+    const r = await bootPage(b.ports);
+    expect(r).toMatchObject({ exit: EXIT.SETUP });
+    expect(r?.message).toMatch(/AC_DW_FILES_DIR/);
+    expect(r?.message).toMatch(/AC_BROWSER_PROFILE_DIR/);
+    expect(b.order).not.toContain('inWorld');
+  });
+
+  it('a world that never comes is exit 2 after the ceiling', async () => {
+    const b = boot({ inWorld: async () => false });
+    expect(await bootPage(b.ports, 10_000)).toMatchObject({ exit: EXIT.SETUP });
+  });
+});
+
+describe('shardTargetProblem (F3: local and sim shards only, decided before any navigation)', () => {
+  const v = (o: { url?: string; base?: string; bridge?: string }) => [{ label: 'AC_URL', value: o.url }, { label: 'AC_BASE', value: o.base }, { label: 'AC_BRIDGE', value: o.bridge }];
+  const grantEnv = { SIM_GRANT: 'job1.' + 'a'.repeat(32), SIM_GRANT_FILE: '/grant.json' };
+  const grantDeps = {
+    readFile: () => JSON.stringify({ v: 1, job: 'job1', token: 'a'.repeat(32), class: 'batch', accounts: [], manager_pid: 4242, live_lock: null, vitest_lock: null, expires_at: '2999-01-01T00:00:00Z' }),
+    pidAlive: () => true, now: () => Date.parse('2026-12-11T00:00:00Z'),
+  };
+
+  it('passes localhost, loopback and RFC1918 pages and bridges', () => {
+    expect(shardTargetProblem(v({ base: 'http://localhost:3231/', bridge: 'ws://127.0.0.1:9090' }), {})).toBeNull();
+    expect(shardTargetProblem(v({ url: 'http://192.168.1.50:3000/?ace&bridge=ws://10.1.2.3:9090&account=x' }), {})).toBeNull();
+    expect(shardTargetProblem(v({ bridge: 'ws://172.20.0.5:9090' }), {})).toBeNull(); // privacy-scan: allow 172.20.0.5
+    expect(shardTargetProblem(v({}), {})).toBeNull();
+  });
+
+  it('refuses the public client and its bridge, an AC_URL with a public bridge param, other public hosts and unparseable values', () => {
+    expect(shardTargetProblem(v({ bridge: 'wss://bridge.playwebac.com/ws' }), {})).toMatch(/playwebac/);
+    expect(shardTargetProblem(v({ url: 'https://playwebac.com/?ace&account=x' }), {})).toMatch(/playwebac\.com/);
+    expect(shardTargetProblem(v({ base: 'http://localhost:3000/', url: 'http://localhost:3000/?ace&bridge=wss://bridge.example.org' }), {})).toMatch(/bridge\.example\.org/);
+    expect(shardTargetProblem(v({ base: 'https://www-stage.acdreamweave.com/' }), {})).toMatch(/acdreamweave/);
+    expect(shardTargetProblem(v({ bridge: 'ws://172.32.0.1:9090' }), {})).toMatch(/172\.32\.0\.1/);
+    expect(shardTargetProblem(v({ bridge: 'not a url' }), {})).toMatch(/does not parse/);
+    expect(isLocalHost('127.0.0.1') && isLocalHost('::1') && isLocalHost('[::1]') && isLocalHost('foo.localhost')).toBe(true);
+    expect(isLocalHost('256.1.1.1') || isLocalHost('8.8.8.8') || isLocalHost('localhost.evil.com')).toBe(false);
+  });
+
+  it('a valid sim grant covers an unusual host, but never a denied one', () => {
+    expect(shardTargetProblem(v({ base: 'http://midrange1.lan:3000/' }), {}, grantDeps)).toMatch(/midrange1\.lan/);
+    expect(shardTargetProblem(v({ base: 'http://midrange1.lan:3000/' }), grantEnv, grantDeps)).toBeNull();
+    expect(shardTargetProblem(v({ bridge: 'wss://playwebac.com/ws' }), grantEnv, grantDeps)).toMatch(/playwebac/);
+  });
+
+  it('refuses a worktree dat symlink before serving Vite', () => {
+    expect(datLinkProblem(false)).toBeNull();
+    expect(datLinkProblem(true)).toMatch(/dat. symlink/);
+  });
+});
+
+describe('waiting for Vite and the run deadline (F6)', () => {
+  it('waitForHttp: up, timeout, and an early exit when the child died', async () => {
+    let t = 0;
+    const common = { sleep: async (ms: number) => { t += ms; }, now: () => t, everyMs: 1000 };
+    let n = 0;
+    expect(await waitForHttp({ ...common, probe: async () => ++n >= 3, ms: 60_000, died: () => false })).toBe('up');
+    expect(await waitForHttp({ ...common, probe: async () => false, ms: 5000, died: () => false })).toBe('timeout');
+    t = 0;
+    let probes = 0;
+    expect(await waitForHttp({ ...common, probe: async () => { probes++; return false; }, ms: 120_000, died: () => true })).toBe('died');
+    expect(probes).toBe(0);
+    expect(t).toBe(0); // it did not wait out the clock
+  });
+
+  it('withDeadline: the deadline result wins over a run that never finishes, and a fast run wins over the deadline', async () => {
+    const hung = await withDeadline(30, () => new Promise<number>(() => undefined), () => 2);
+    expect(hung).toBe(2);
+    let sawExpired = false;
+    const fast = await withDeadline(500, async (sig) => { sawExpired = sig.expired; return 0; }, () => 2);
+    expect(fast).toBe(0);
+    expect(sawExpired).toBe(false);
   });
 });

@@ -37,6 +37,14 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
   naming both switches. No reply at all (no `/test` command, or not Developer) also exits 2.
 - **Run it** (the daemon needs the diagnostics-on, agent-enabled page; the script serves this worktree as the TEST build unless `AC_BASE` already points
   at one, and opens it with `?agent&debug&diag=1`): `AC_ACCOUNT=<acct> AC_BRIDGE=ws://127.0.0.1:9090 npx tsx tools/playtest/phase0-gate.ts --character "<name>"`.
+  The browser is launched through `openSession` like every live tool, so set `AC_BROWSER_PROFILE_DIR` to ONE persistent profile folder (one browser
+  per folder, a lock names the holder) and `AC_DW_FILES_DIR` to a folder holding the client dats: the gate feeds them to the first-run screen
+  right after the first `goto` (`importDreamWeaveFilesIfRequested`), because a fresh profile otherwise sits on "Get the game files" forever. The first
+  run on a profile imports about 1.8 GB (raise `--run-timeout-s`, e.g. 3600); later runs say "not-needed". For an attached Windows browser
+  `AC_DW_FILES_DIR` is a Windows path (see `tools/lib/game-session.ts`). Before any navigation the gate refuses (exit 2) unless `AC_URL`, `AC_BASE`
+  and `AC_BRIDGE` (and the bridge named inside a URL) are localhost, loopback or RFC1918, or a valid sim grant covers them; `playwebac.com` and
+  `acdreamweave.com` are refused whatever the grant says. It also refuses to serve Vite from a worktree that has a `dat` symlink (remove it first).
+  `--run-timeout-s` is an overall ceiling (default 1200 s; exit 2 when it fires).
   It runs inside `runLive` (the live-stack lock, or a sim grant), launches its own headless Chromium with a DevTools port unless `--attach`/`AC_ATTACH`
   names one, and starts an attached `ac-agent` daemon (profile `playtest-gate`). `--dry-run` only serves the page, opens it without logging in and
   prints the build identity (no account, server or daemon; exit 0 meta stamps ok, 3 not).
