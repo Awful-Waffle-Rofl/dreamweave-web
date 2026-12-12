@@ -5,7 +5,7 @@
  *   - LIVE: for a grid of (game field of view, fade view-distance ratio, roll) the three side is built the way `PortalSpaceRenderer` builds and renders its
  *     camera (`buildCreatureModeCamera` at the retail position with the smartbox vertical FOV, then each render's `fovForViewDistanceRatio`,
  *     `nearForRetailVdst`, `updateProjectionMatrix`, the base quaternion and `rotateZ(roll)`); the acgl2 side is a `Viewport` configured like `PortalTunnel`
- *     and rendered once. The view and projection matrices, the vertical FOV and the near plane must agree to 1e-9.
+ *     and rendered once. The view and projection matrices must be EQUAL (bit for bit, as the frozen table is to both); FOV and near to 9 / 12 digits.
  *   - FROZEN: five of those cases and eight clock readings were printed from the three.js implementation BEFORE the acgl2 code was written
  *     (the GOLDEN table below is that output verbatim), so a later change to the three path cannot move both sides together unseen.
  * The animation clock: `portalAnimFrame(seconds, 120)` against `PortalAnimClock.frame` driven by a pinned clock.
@@ -70,8 +70,8 @@ describe('the tunnel camera: acgl2 viewport vs the three.js tunnel', () => {
           const a = acgl2Camera(gf, ratio, roll);
           expect(a.fov, `fov roll ${roll}`).toBeCloseTo(t.fov, 9);
           expect(a.near, `near roll ${roll}`).toBeCloseTo(t.near, 12);
-          expect(maxDiff(a.view, t.view), `view roll ${roll}`).toBeLessThan(1e-9);
-          expect(maxDiff(a.proj, t.proj), `proj roll ${roll}`).toBeLessThan(1e-9);
+          expect(maxDiff(a.view, t.view), `view roll ${roll}`).toBe(0);
+          expect(maxDiff(a.proj, t.proj), `proj roll ${roll}`).toBe(0);
         }
       });
     }
@@ -82,12 +82,12 @@ describe('the tunnel camera: acgl2 viewport vs the three.js tunnel', () => {
       const a = acgl2Camera(g.gameFov, g.ratio, g.roll);
       expect(a.fov, g.key).toBeCloseTo(g.fov, 9);
       expect(a.near, g.key).toBeCloseTo(g.near, 12);
-      expect(maxDiff(a.view, g.view), `${g.key} view`).toBeLessThan(1e-9);
-      expect(maxDiff(a.proj, g.proj), `${g.key} proj`).toBeLessThan(1e-9);
+      expect(maxDiff(a.view, g.view), `${g.key} view`).toBe(0);
+      expect(maxDiff(a.proj, g.proj), `${g.key} proj`).toBe(0);
       // and the three side still prints them (a moved three path fails here, not silently on both sides)
       const t = threeCamera(g.gameFov, g.ratio, g.roll);
-      expect(maxDiff(t.view, g.view), `${g.key} three view`).toBeLessThan(1e-12);
-      expect(maxDiff(t.proj, g.proj), `${g.key} three proj`).toBeLessThan(1e-12);
+      expect(maxDiff(t.view, g.view), `${g.key} three view`).toBe(0);
+      expect(maxDiff(t.proj, g.proj), `${g.key} three proj`).toBe(0);
     }
   });
 });

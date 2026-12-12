@@ -83,7 +83,8 @@ describe.skipIf(!HAS_DATS)('acgl2 portal tunnel vs the three.js tunnel (real dat
     expect(a.viewports!.count).toBe(0);
     expect(fake.deleted('buffer').length - deletedBuf).toBe(1);
     expect(fake.deleted('texture').length - deletedTex).toBe(1);
-    expect(() => tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 })).toThrow(/disposed/);
+    // the tunnel's own refusal, before it would rebuild its object into the destroyed viewport's band
+    expect(() => tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 })).toThrow(/portal tunnel disposed/);
     expect(() => tunnel.viewport.render(TARGET)).toThrow(/disposed/);
   });
 });
