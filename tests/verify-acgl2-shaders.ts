@@ -207,7 +207,8 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)));');
     expect(cell.vertex).not.toContain('u_sunColor.rgb');
     expect(cell.vertex).not.toContain('u_sunDir.xyz');
-    expect(cell.vertex).toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // a cell mesh takes the ambient as is; only an OBJECT in a cell (set >= 255) takes the object scale
+    expect(cell.vertex).toContain('return u_ambient.rgb * u_ambient.w;'); // cellAmbient: cell geometry AND objects take the object-scaled render ambient (SetWorldAmbientLight)
+    expect(cell.vertex).not.toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // the geometry-takes-the-bare-ambient form is gone
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
     expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);');
     expect(cell.fragment).toContain('float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;');
@@ -218,7 +219,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     const f = norm(GLSL_CELL_LIGHT);
     expect(f).toContain('bool obj = set >= 255;');
     expect(f).toContain('if (obj) set -= 256;');
-    expect(f).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + u_ambient.rgb * (obj ? u_ambient.w : 1.0);');
+    expect(f).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient();');
     expect(f).toContain('if (set >= 0 && set < u_lightCount.y)');
     expect(f).toContain('if (idx < 0 || idx >= u_lightCount.x) break;');
     expect(f).toContain('if (l.col.w > 0.5 && !obj) continue;');
