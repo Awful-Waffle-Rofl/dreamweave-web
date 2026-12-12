@@ -59,22 +59,53 @@ export const MAX_DYNAMIC_RADIUS = 256;
 export const LISTS_PER_BLOCK = 64;
 
 /**
- * Surface slot -> replacement (slot, bucket) pairs for one object. `find(slot)` returns the pair's index or -1; linear, so keep it short (a
- * creature's recoloured / retextured surfaces: a handful). The replacement slot is a row of the surface-record texture, the bucket the texture
- * array it samples from (a draw record carries both).
+ * Surface slot -> replacement (slot, bucket) pairs for one object. A pair is for EVERY part of the object (`part` omitted or -1: `find(slot)` returns the
+ * pair's index or -1; linear, so keep it short) or for ONE part (`part` = its position in the object's `ObjectRec.parts`): an ObjDesc's texture changes belong
+ * to one part, so two parts drawing the same surface can need different replacements. `findAt(slot, ordinal)` is what the cull asks: a pair for that part wins
+ * over a pair for every part. The replacement slot is a row of the surface-record texture, the bucket the texture array it samples from (a draw record carries both).
+ * The pairs are stored global first, then by part ascending, so `findAt` scans the global pairs and the one part's own run only.
  */
 export class SurfaceRemap {
   readonly from: Int32Array;
   readonly toSlot: Int32Array;
   readonly toBucket: Int32Array;
-  constructor(pairs: ReadonlyArray<{ from: number; toSlot: number; toBucket: number }>) {
-    this.from = Int32Array.from(pairs, (p) => p.from);
-    this.toSlot = Int32Array.from(pairs, (p) => p.toSlot);
-    this.toBucket = Int32Array.from(pairs, (p) => p.toBucket);
+  /** Per pair: the part ordinal it is for, -1 = every part. Ascending after the global pairs. */
+  readonly part: Int32Array;
+  private readonly nGlobal: number;
+  /** `partStart[k] .. partStart[k + 1]` is part k's run in the arrays (length maxPart + 2); empty when no pair names a part. */
+  private readonly partStart: Int32Array;
+  constructor(pairs: ReadonlyArray<{ from: number; toSlot: number; toBucket: number; part?: number }>) {
+    const norm = pairs.map((p) => ({ from: p.from, toSlot: p.toSlot, toBucket: p.toBucket, part: p.part !== undefined && p.part >= 0 ? p.part : -1 }));
+    // Stable: the global pairs keep their given order, the per-part pairs are ordered by part and keep theirs within it.
+    const global = norm.filter((p) => p.part < 0), scoped = norm.filter((p) => p.part >= 0).sort((a, b) => a.part - b.part);
+    const all = global.concat(scoped);
+    this.from = Int32Array.from(all, (p) => p.from);
+    this.toSlot = Int32Array.from(all, (p) => p.toSlot);
+    this.toBucket = Int32Array.from(all, (p) => p.toBucket);
+    this.part = Int32Array.from(all, (p) => p.part);
+    this.nGlobal = global.length;
+    const maxPart = scoped.length > 0 ? scoped[scoped.length - 1].part : -1;
+    this.partStart = new Int32Array(maxPart + 2);
+    let k = this.nGlobal;
+    for (let part = 0; part <= maxPart; part++) {
+      this.partStart[part] = k;
+      while (k < all.length && all[k].part === part) k++;
+    }
+    this.partStart[maxPart + 1] = all.length;
   }
+  /** Any pair for `slot`, whatever part it is for (the first in storage order). */
   find(slot: number): number {
     const f = this.from;
     for (let j = 0; j < f.length; j++) if (f[j] === slot) return j;
+    return -1;
+  }
+  /** The pair that applies to part `ordinal` drawing `slot`: that part's own pair, else a pair for every part; -1 for none. Allocates nothing. */
+  findAt(slot: number, ordinal: number): number {
+    const f = this.from;
+    if (ordinal >= 0 && ordinal + 1 < this.partStart.length) {
+      for (let j = this.partStart[ordinal], e = this.partStart[ordinal + 1]; j < e; j++) if (f[j] === slot) return j;
+    }
+    for (let j = 0, e = this.nGlobal; j < e; j++) if (f[j] === slot) return j;
     return -1;
   }
 }
@@ -207,6 +238,7 @@ export class DynamicParts {
   removeObject(h: number): boolean {
     const x = this.slotOfHandle(h);
     if (x < 0) return false;
+    this.onRemoved?.(h);
     const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x], w = this.w;
     for (let k = 0; k < n; k++) {
       const i = first + k;
@@ -227,6 +259,21 @@ export class DynamicParts {
   }
 
   isLive(h: number): boolean { return this.slotOfHandle(h) >= 0; }
+
+  /** The model record a live object was added with (null for a dead handle). */
+  recOf(h: number): ObjectRec | null {
+    const x = this.slotOfHandle(h);
+    return x < 0 ? null : this.objRec[x];
+  }
+
+  /** The position of band row `i` in its object's parts (`ObjectRec.parts`), what a per-part `SurfaceRemap` pair names. Allocates nothing. */
+  ordinalOf(i: number): number {
+    const x = this.partObj[i];
+    return x < 0 ? -1 : i - this.objFirst[x];
+  }
+
+  /** Called with the handle at the start of `removeObject` (while it is still live), for whoever holds per-object state keyed by it (A3.1's texture layers). */
+  onRemoved: ((h: number) => void) | null = null;
 
   /** The object slot a handle names, or -1 when it is not an integer handle of a live object of the generation it was issued in. */
   private slotOfHandle(h: number): number {
