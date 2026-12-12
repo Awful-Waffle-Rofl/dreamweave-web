@@ -1,0 +1,447 @@
+{
+  "_about": "Hand-traced golden set for @ac/world-geom retailDrawOrder (N4.1). Every expected value below was traced BY HAND from the retail client decompilation (build 11.4186) and committed before the implementation existed. Nothing here was produced by running the module. Citations are by function name and address only. The cell/block offset tables (ixarr, iyarr, jxarr, jyarr, xoffarr, yoffarr) were read from the exe .data bytes: yoffarr 0,0,0,0,0,1,0,-1; jyarr 0,-1,0,1,0,1,0,-1; iyarr 1,0,-1,0,1,0,-1,0; xoffarr 0,0,0,0,1,0,-1,0; ixarr 0,-1,0,1,0,-1,0,1; jxarr -1,0,1,0,1,0,-1,0 (the two copies, one for LScape::get_block_order and one for CLandBlock::calc_sq_draw_order, are byte-identical). For ring i (1..R), j (0..i-1), k (0..7) that makes the cell offset from the closest cell: k0 (-j,+i), k1 (-i,-j), k2 (+j,-i), k3 (+i,+j), k4 (j+1,+i), k5 (-i,j+1), k6 (-(j+1),-i), k7 (+i,-(j+1)); an offset is kept only when the result is inside the grid. The client fills CLandBlock::draw_array from its LAST slot downward (nearest first) and DrawBlock walks it from slot 0 up, so the DRAW order is the reverse of the generation order. LScape::get_block_order fills block_draw_list upward and LScape::draw walks it from the end down: the same reversal.",
+  "constants": {
+    "alphaListCapacity": 3000,
+    "cellFlushFraction": 0.75,
+    "cellFlushFractionCite": ".data 0x00820ed0 holds float 0x3f400000 = 0.75 (flush); globalrefs shows RenderDeviceD3D::DrawBlock reads it twice and nothing writes it",
+    "cellFlushThreshold": 2250,
+    "capacityCite": "D3DPolyRender::AddMeshToAlphaList @ 0059c230 refuses a mesh when the list count is 3000 or more (separate Clip and Alpha lists), and D3DPolyRender::FlushAlphaList @ 0059d2e0 keeps both lists when each count is below param * 3000.0",
+    "alwaysDrawObjectsCite": ".data 0x00820ed4 holds 1 (alwaysDrawObjects); nothing writes it"
+  },
+
+  "getDir": {
+    "cite": "LandDefs::get_dir @ 005a9aa0, read branch by branch",
+    "cases": [
+      { "dx": -1, "dy": -1, "dir": 6 },
+      { "dx": -1, "dy": 0, "dir": 4 },
+      { "dx": -1, "dy": 1, "dir": 5 },
+      { "dx": 0, "dy": -1, "dir": 2 },
+      { "dx": 0, "dy": 0, "dir": 0 },
+      { "dx": 0, "dy": 1, "dir": 1 },
+      { "dx": 1, "dy": -1, "dir": 8 },
+      { "dx": 1, "dy": 0, "dir": 3 },
+      { "dx": 1, "dy": 1, "dir": 7 }
+    ]
+  },
+
+  "closestCell": {
+    "cite": "CLandBlock::calc_sq_draw_order @ 0052f4a0, the switch on Direction. n = 8, viewer cell (5,3), divisor 8/n = 1. Index = n*x + y.",
+    "n": 8,
+    "viewerCell": [5, 3],
+    "cases": [
+      { "dir": 0, "name": "IN_VIEWER_BLOCK", "xy": [5, 3] },
+      { "dir": 1, "name": "NORTH_OF_VIEWER", "xy": [5, 0] },
+      { "dir": 2, "name": "SOUTH_OF_VIEWER", "xy": [5, 7] },
+      { "dir": 3, "name": "EAST_OF_VIEWER", "xy": [0, 3] },
+      { "dir": 4, "name": "WEST_OF_VIEWER", "xy": [7, 3] },
+      { "dir": 5, "name": "NORTHWEST_OF_VIEWER", "xy": [7, 0] },
+      { "dir": 6, "name": "SOUTHWEST_OF_VIEWER", "xy": [7, 7] },
+      { "dir": 7, "name": "NORTHEAST_OF_VIEWER", "xy": [0, 0] },
+      { "dir": 8, "name": "SOUTHEAST_OF_VIEWER", "xy": [0, 7] }
+    ],
+    "divisor": {
+      "note": "n = 4 gives divisor 2: viewer cell (2,4) in the viewer's own block is closest cell (1,2)",
+      "n": 4, "dir": 0, "viewerCell": [2, 4], "xy": [1, 2]
+    }
+  },
+
+  "cellDrawOrder": {
+    "cite": "CLandBlock::calc_sq_draw_order @ 0052f4a0 (tail-called by CLandBlock::calc_draw_order @ 00530300), consumed by RenderDeviceD3D::DrawBlock @ 005a17c0 from slot 0 up. Values are cell indices n*x+y, FAR to NEAR.",
+    "cases": [
+      {
+        "name": "n4-closest-1-2",
+        "n": 4, "dir": 0, "viewerCell": [2, 4],
+        "trace": "closest (1,2); R = max(cy=2, n-1-cx=2) = 2. generation: (1,2) | ring1 (1,3) (0,2) (1,1) (2,2) (2,3) (0,3) (0,1) (2,1) | ring2 (1,0) (3,2) (0,0) (3,1) (2,0) (3,3) (3,0). indices 6 7 2 5 10 11 3 1 9 4 14 0 13 8 15 12, reversed for drawing.",
+        "drawOrder": [12, 15, 8, 13, 0, 14, 4, 9, 1, 3, 11, 10, 5, 2, 7, 6]
+      },
+      {
+        "name": "n2-northeast",
+        "n": 2, "dir": 7, "viewerCell": [0, 0],
+        "trace": "closest (0,0); R = max(0, 1) = 1. generation (0,0) (0,1) (1,0) (1,1) = 0 1 2 3, reversed.",
+        "drawOrder": [3, 2, 1, 0]
+      },
+      {
+        "name": "n2-east-viewer-y6",
+        "n": 2, "dir": 3, "viewerCell": [5, 6],
+        "trace": "divisor 4, closest (0, 6/4 = 1) = (0,1); R = max(1, 1) = 1. ring1: k2 (0,0) k3 (1,1) k7 (1,0). generation (0,1) (0,0) (1,1) (1,0) = 1 0 3 2, reversed.",
+        "drawOrder": [2, 3, 0, 1]
+      },
+      {
+        "name": "n2-north-viewer-x5",
+        "n": 2, "dir": 1, "viewerCell": [5, 6],
+        "trace": "closest (5/4 = 1, 0) = (1,0); cy < cx so R = max(n-cy-1 = 1, cx = 1) = 1. ring1: k0 (1,1) k1 (0,0) k5 (0,1). generation (1,0) (1,1) (0,0) (0,1) = 2 3 0 1, reversed.",
+        "drawOrder": [1, 0, 3, 2]
+      },
+      {
+        "name": "n2-in-viewer-block",
+        "n": 2, "dir": 0, "viewerCell": [5, 6],
+        "trace": "closest (1,1); R = max(1, 0) = 1. ring1: k1 (0,1) k2 (1,0) k6 (0,0). generation (1,1) (0,1) (1,0) (0,0) = 3 1 2 0, reversed.",
+        "drawOrder": [0, 2, 1, 3]
+      },
+      {
+        "name": "n1",
+        "n": 1, "dir": 0, "viewerCell": [3, 3],
+        "trace": "side 1: draw_array[0] is the only cell.",
+        "drawOrder": [0]
+      },
+      {
+        "name": "n8-southwest-corner",
+        "n": 8, "dir": 6, "viewerCell": [0, 0],
+        "trace": "closest (7,7); R = 7. ring1 keeps k1 (6,7) k2 (7,6) k6 (6,6). ring2 j0 keeps k1 (5,7) k2 (7,5) k6 (6,5); j1 keeps k1 (5,6) k6 (5,5). The last cell generated is ring 7, j6, k6 = (0,0), so it is drawn first.",
+        "generationPrefix": [63, 55, 62, 54, 47, 61, 53, 46, 45],
+        "firstDrawn": 0,
+        "lastDrawn": 63,
+        "size": 64
+      }
+    ]
+  },
+
+  "blockDrawOrder": {
+    "cite": "LScape::get_block_order @ 00504c50 (same ring walk, same tables), consumed by LScape::draw @ 00506330 from the END of block_draw_list down. Values are w*x+y, FAR to NEAR.",
+    "cases": [
+      {
+        "name": "w3-center",
+        "width": 3, "viewer": [1, 1],
+        "trace": "R = 1. generation (1,1) (1,2) (0,1) (1,0) (2,1) (2,2) (0,2) (0,0) (2,0) = 4 5 1 3 7 8 2 0 6, reversed.",
+        "drawOrder": [6, 0, 2, 8, 7, 3, 1, 5, 4]
+      },
+      {
+        "name": "w3-corner",
+        "width": 3, "viewer": [0, 0],
+        "trace": "R = 2. ring1 keeps k0 (0,1) k3 (1,0) k4 (1,1). ring2 j0 keeps k0 (0,2) k3 (2,0) k4 (1,2); j1 keeps k3 (2,1) k4 (2,2). generation 0 1 3 4 2 6 5 7 8, reversed.",
+        "drawOrder": [8, 7, 5, 6, 2, 4, 3, 1, 0]
+      },
+      {
+        "name": "w2-corner",
+        "width": 2, "viewer": [0, 0],
+        "trace": "R = 1. generation (0,0) (0,1) (1,0) (1,1) = 0 1 2 3, reversed.",
+        "drawOrder": [3, 2, 1, 0]
+      }
+    ]
+  },
+
+  "classifySurface": {
+    "cite": "D3DPolyRender::DrawMesh @ 0059d4a0 (surface loop). Meaning of the mask bits (isStippledOrAlphaedMask) and the value of s_AlphaDelayMask (set by D3DPolyRender::Begin @ 0059ead0) are NOT confirmed here; the function only restates the branch structure.",
+    "cases": [
+      { "name": "immediate state flag wins", "mask": 8, "delayMask": 1, "multiPass": true, "immediateMode": true, "detail": false, "material": false, "kind": "immediate" },
+      { "name": "no delay mask", "mask": 8, "delayMask": 0, "multiPass": true, "immediateMode": false, "detail": false, "material": true, "kind": "immediate" },
+      { "name": "detail surface active", "mask": 8, "delayMask": 1, "multiPass": true, "immediateMode": false, "detail": true, "material": false, "kind": "immediate" },
+      { "name": "multipass and bit 8 -> clip", "mask": 8, "delayMask": 1, "multiPass": true, "immediateMode": false, "detail": false, "material": false, "kind": "clip" },
+      { "name": "no multipass, delay & mask, bit 8 -> clip", "mask": 9, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": false, "kind": "clip" },
+      { "name": "no multipass, delay & mask, bit 8 clear -> alpha", "mask": 1, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": false, "kind": "alpha" },
+      { "name": "multipass but bit 8 clear falls to the mask test -> alpha", "mask": 2, "delayMask": 2, "multiPass": true, "immediateMode": false, "detail": false, "material": false, "kind": "alpha" },
+      { "name": "delay bit 4 plus a material with the flag -> alpha", "mask": 0, "delayMask": 4, "multiPass": true, "immediateMode": false, "detail": false, "material": true, "kind": "alpha" },
+      { "name": "delay bit 4 without material -> immediate", "mask": 0, "delayMask": 4, "multiPass": true, "immediateMode": false, "detail": false, "material": false, "kind": "immediate" },
+      { "name": "bit 8 without multipass and without a delay-mask match -> immediate", "mask": 8, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": false, "kind": "immediate" },
+      { "name": "mask misses delay mask, no bit 4 -> immediate", "mask": 2, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": true, "kind": "immediate" }
+    ]
+  },
+
+  "scenarios": [
+    {
+      "name": "block-and-cell-order",
+      "rules": [
+        "LScape::draw @ 00506330 walks block_draw_list from the end (far to near) and draws a block only when in_view != OUTSIDE",
+        "LScape::calc_draw_order @ 00505c70 gives each block Direction = LandDefs::get_dir(bx - viewerBx, by - viewerBy) and passes the viewer's cell (lcoord & 7)",
+        "RenderDeviceD3D::DrawBlock @ 005a17c0 draws draw_array[0..n*n) in order; DrawLandCell (terrain) first when the cell is in view"
+      ],
+      "trace": "2x2 blocks, viewer block (0,0), viewer cell (5,6), 2x2 cells per block (divisor 4). Block draw order [3,2,1,0]. Block 3 = (1,1): dir NE, cells [3,2,1,0]. Block 2 = (1,0): dir EAST, cells [2,3,0,1]. Block 1 = (0,1): dir NORTH, cells [1,0,3,2]. Block 0: dir IN_VIEWER_BLOCK, cells [0,2,1,3]. Terrain token T<landId>, landId = 10*block + cell.",
+      "input": {
+        "kind": "landscape",
+        "width": 2, "viewerBlock": [0, 0], "viewerCell": [5, 6], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [ { "landId": 0 }, { "landId": 1 }, { "landId": 2 }, { "landId": 3 } ] },
+          { "inView": true, "cells": [ { "landId": 10 }, { "landId": 11 }, { "landId": 12 }, { "landId": 13 } ] },
+          { "inView": true, "cells": [ { "landId": 20 }, { "landId": 21 }, { "landId": 22 }, { "landId": 23 } ] },
+          { "inView": true, "cells": [ { "landId": 30 }, { "landId": 31 }, { "landId": 32 }, { "landId": 33 } ] }
+        ]
+      },
+      "expected": "T33 T32 T31 T30 T22 T23 T20 T21 T11 T10 T13 T12 T0 T2 T1 T3"
+    },
+    {
+      "name": "block-gates",
+      "rules": [
+        "LScape::draw @ 00506330: a null block is skipped; a block whose in_view is OUTSIDE is skipped"
+      ],
+      "trace": "Same grid as block-and-cell-order, block 2 not in view and block 1 null: only blocks 3 and 0 draw.",
+      "input": {
+        "kind": "landscape",
+        "width": 2, "viewerBlock": [0, 0], "viewerCell": [5, 6], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [ { "landId": 0 }, { "landId": 1 }, { "landId": 2 }, { "landId": 3 } ] },
+          null,
+          { "inView": false, "cells": [ { "landId": 20 }, { "landId": 21 }, { "landId": 22 }, { "landId": 23 } ] },
+          { "inView": true, "cells": [ { "landId": 30 }, { "landId": 31 }, { "landId": 32 }, { "landId": 33 } ] }
+        ]
+      },
+      "expected": "T33 T32 T31 T30 T0 T2 T1 T3"
+    },
+    {
+      "name": "per-cell-part-sort",
+      "rules": [
+        "RenderDeviceD3D::DrawBlock @ 005a17c0 first loop: an in-view cell with num_shadow_objects != 0 and num_shadow_parts > 1 gets CShadowPart::insertion_sort",
+        "CShadowPart::insertion_sort @ 006b5130: in place, stable, DESCENDING part->CYpt (far first): the inner loop breaks when the next element's CYpt <= the key's",
+        "RenderDeviceD3D::DrawPartCell @ 005a07a0 draws the list in its (sorted) order"
+      ],
+      "trace": "n=2 viewer (0,0): cell order [3,2,1,0]. Cell 3 keys [1,3,2] sorted -> ids 32 (3), 33 (2), 31 (1). Cell 2 has no shadow objects: list order kept. Cell 1 keys all 5: stable, list order kept. Cell 0 one part.",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            { "landId": 100, "shadow": true, "parts": [ { "id": 1, "key": 7, "s": "o" } ] },
+            { "landId": 101, "shadow": true, "parts": [ { "id": 11, "key": 5, "s": "o" }, { "id": 12, "key": 5, "s": "o" }, { "id": 13, "key": 5, "s": "o" } ] },
+            { "landId": 102, "shadow": false, "parts": [ { "id": 21, "key": 1, "s": "o" }, { "id": 22, "key": 3, "s": "o" }, { "id": 23, "key": 2, "s": "o" } ] },
+            { "landId": 103, "shadow": true, "parts": [ { "id": 31, "key": 1, "s": "o" }, { "id": 32, "key": 3, "s": "o" }, { "id": 33, "key": 2, "s": "o" } ] }
+          ] }
+        ]
+      },
+      "expected": "T103 o32.0 o33.0 o31.0 T102 o21.0 o22.0 o23.0 T101 o11.0 o12.0 o13.0 T100 o1.0",
+      "sortedInPlace": { "cell": 3, "ids": [32, 33, 31] }
+    },
+    {
+      "name": "part-drawn-once-per-frame",
+      "rules": [
+        "RenderDeviceD3D::DrawMeshInternal @ 0059f360: a part already drawn this frame (CPhysicsPart::GetDrawnThisFrame, stamp = m_nFrameStamp) returns without drawing, unless it is part of the player object",
+        "CPhysicsPart::Draw @ 0050d7a0 repeats the same stamp test"
+      ],
+      "trace": "n=2 viewer (0,0): order [3,2,1,0]. Part 7 sits in cells 3 and 2: drawn at cell 3 (the first visit) only. Player part 50 is exempt and is drawn at both.",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            null, null,
+            { "landId": 2, "shadow": false, "parts": [ { "id": 7, "key": 0, "s": "o" }, { "id": 50, "key": 0, "s": "o", "player": true }, { "id": 9, "key": 0, "s": "o" } ] },
+            { "landId": 3, "shadow": false, "parts": [ { "id": 7, "key": 0, "s": "o" }, { "id": 50, "key": 0, "s": "o", "player": true } ] }
+          ] }
+        ]
+      },
+      "expected": "T3 o7.0 o50.0 T2 o50.0 o9.0"
+    },
+    {
+      "name": "frame-end-flush-clip-then-alpha",
+      "rules": [
+        "D3DPolyRender::AddMeshToAlphaList @ 0059c230: alpha and clip surfaces go to two separate lists, in insertion order, no sorting",
+        "D3DPolyRender::FlushAlphaList @ 0059d2e0: the Clip list is drawn first, then the Alpha list, each in insertion order",
+        "SmartBox::RenderNormalMode @ 00453aa0: FlushAlphaList(0.0) once at frame end (a hard flush: no count is below 0)"
+      ],
+      "trace": "n=2 viewer (0,0), cells 3 then 2. Cell 3 part 1 surfaces [immediate, alpha, clip]; cell 2 part 2 surfaces [alpha, immediate, clip]. Immediates draw at once. Queues: clip [c1.2, c2.2], alpha [a1.1, a2.0]. The per-cell flush (0.75) does nothing at counts of 2.",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            null, null,
+            { "landId": 2, "shadow": false, "parts": [ { "id": 2, "key": 0, "s": "aoc" } ] },
+            { "landId": 3, "shadow": false, "parts": [ { "id": 1, "key": 0, "s": "oac" } ] }
+          ] }
+        ]
+      },
+      "expected": "T3 o1.0 T2 o2.1 [F c1.2 c2.2 a1.1 a2.0 ]"
+    },
+    {
+      "name": "building-hard-flush-before-its-draw",
+      "rules": [
+        "RenderDeviceD3D::DrawSortCell @ 0059f140: the building is drawn BEFORE the cell's own parts",
+        "RenderDeviceD3D::DrawBuilding @ 0059f2a0 (disassembly: push 0; call FlushAlphaList at 0059f30b): FlushAlphaList(0.0) runs immediately BEFORE the building part is drawn, flushing what earlier cells queued; nothing flushes after the building",
+        "the flush needs the building's current gfxobj to exist; without it DrawBuilding does nothing"
+      ],
+      "trace": "n=2 viewer (0,0): cells 3, 2, (1 null), 0. Cell 3: part 1 queues a1.0; per-cell flush at count 1: none. Cell 2: terrain T2, then DrawBuilding: hard flush emits a1.0 (reason B); building 90 surfaces [alpha, clip] then queue alpha a90.0 and clip c90.1; part 2 [alpha] queues a2.0. Cell 0: part 3 [clip] queues c3.0. Frame end: clip [c90.1, c3.0] then alpha [a90.0, a2.0].",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            { "landId": 0, "shadow": false, "parts": [ { "id": 3, "key": 0, "s": "c" } ] },
+            null,
+            { "landId": 2, "shadow": false, "building": { "id": 90, "key": 0, "s": "ac" }, "parts": [ { "id": 2, "key": 0, "s": "a" } ] },
+            { "landId": 3, "shadow": false, "parts": [ { "id": 1, "key": 0, "s": "a" } ] }
+          ] }
+        ]
+      },
+      "expected": "T3 T2 [B a1.0 ] T0 [F c90.1 c3.0 a90.0 a2.0 ]"
+    },
+    {
+      "name": "building-without-gfxobj-does-not-flush",
+      "rules": [
+        "RenderDeviceD3D::DrawBuilding @ 0059f2a0: the flush sits inside the test that the building part's current gfxobj is non-null"
+      ],
+      "trace": "Same as the previous scenario with no building draw: a1.0 stays queued, so the frame-end flush emits alpha [a1.0, a2.0] and clip [c3.0].",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            { "landId": 0, "shadow": false, "parts": [ { "id": 3, "key": 0, "s": "c" } ] },
+            null,
+            { "landId": 2, "shadow": false, "building": null, "parts": [ { "id": 2, "key": 0, "s": "a" } ] },
+            { "landId": 3, "shadow": false, "parts": [ { "id": 1, "key": 0, "s": "a" } ] }
+          ] }
+        ]
+      },
+      "expected": "T3 T2 T0 [F c3.0 a1.0 a2.0 ]"
+    },
+    {
+      "name": "cells-not-in-view",
+      "rules": [
+        "RenderDeviceD3D::DrawBlock @ 005a17c0: DrawLandCell and the sort loop need cell IsInView (CLandCell::IsInView @ 00532cb0 reads in_view); the objects are drawn when alwaysDrawObjects (.data 0x820ed4 = 1) or the cell is in view"
+      ],
+      "trace": "n=2 viewer (0,0): cells 3 (out of view, parts keys [1,3]) then 2 (in view, no parts). Default: no terrain for cell 3 and no sort, so o31.0 o32.0 in list order, then T2. With alwaysDrawObjects off the out-of-view cell draws nothing.",
+      "input": {
+        "kind": "landscape",
+        "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+        "blocks": [
+          { "inView": true, "cells": [
+            null, null,
+            { "inView": true, "landId": 2, "shadow": true, "parts": [] },
+            { "inView": false, "landId": 3, "shadow": true, "parts": [ { "id": 31, "key": 1, "s": "o" }, { "id": 32, "key": 3, "s": "o" } ] }
+          ] }
+        ]
+      },
+      "expected": "o31.0 o32.0 T2",
+      "expectedAlwaysDrawObjectsOff": "T2"
+    },
+    {
+      "name": "landscape-hard-flush-then-indoor-passes",
+      "rules": [
+        "PView::DrawCells @ 005a4840: with an outside view it runs LScape::draw, then FlushAlphaList(0.0) (disassembly: push 0; call 0x59d2e0 at 005a4872), then bumps m_nFrameStamp",
+        "PView::DrawCells: every cell_draw_list entry is walked from the END down, first through DrawEnvCell (structure mesh; only when drawing_bsp is non-null; once per frame), then, in a second pass, through DrawObjCellForDummies with NO structure test (disassembly 005a4af0..005a4b17 loads the cell and calls vslot +0x64 directly)",
+        "RenderDeviceD3D::DrawObjCellForDummies @ 005a0760: sorts the cell's shadow parts (count > 1, no shadow-object test) and draws them with DrawPartCell",
+        "D3DPolyRender::DrawMesh @ 0059d4a0 queues the env structure's alpha surfaces the same way",
+        "no flush follows inside the indoor passes; SmartBox::RenderNormalMode @ 00453aa0 flushes once at the end"
+      ],
+      "trace": "Landscape: n=2 viewer (0,0), one cell 3 with part 1 [immediate, alpha]: T3 o1.0, a1.1 queued, hard flush L emits it, stamp bumped (part 1 may draw again). Indoor list [c1, c2, c3]: walked c3 (no structure: skipped in the structure pass only), c2, c1. Env pass: c2 [immediate, clip] -> o1002.0, queue c1002.1; c1 [alpha] -> queue a1001.0. Object pass: c3 (no structure, but its parts still draw) o9.0; c2 parts [P1 key 2, P5 key 3] sorted descending -> P5 then P1: o5.0, o1.0, queue a1.1; c1 part P5 already drawn this stamp: skipped. Frame end: clip [c1002.1], alpha [a1001.0, a1.1].",
+      "input": {
+        "kind": "indoor",
+        "landscape": {
+          "width": 1, "viewerBlock": [0, 0], "viewerCell": [0, 0], "cellsPerSide": 2,
+          "blocks": [
+            { "inView": true, "cells": [ null, null, null, { "landId": 3, "shadow": false, "parts": [ { "id": 1, "key": 0, "s": "oa" } ] } ] }
+          ]
+        },
+        "cells": [
+          { "id": 1001, "structure": true, "env": "a", "parts": [ { "id": 5, "key": 3, "s": "o" } ] },
+          { "id": 1002, "structure": true, "env": "oc", "parts": [ { "id": 1, "key": 2, "s": "oa" }, { "id": 5, "key": 3, "s": "o" } ] },
+          { "id": 1003, "structure": false, "env": "a", "parts": [ { "id": 9, "key": 0, "s": "o" } ] }
+        ]
+      },
+      "expected": "T3 o1.0 [L a1.1 ] o1002.0 o9.0 o5.0 o1.0 [F c1002.1 a1001.0 a1.1 ]"
+    },
+    {
+      "name": "indoor-walks-both-passes-from-the-end",
+      "rules": [
+        "PView::DrawCells @ 005a4840: for (uVar3 = cell_draw_num; uVar3 != 0; uVar3--) reads cell_draw_list[uVar3 - 1] in BOTH the structure pass and the object pass"
+      ],
+      "trace": "List [2001, 2002, 2003], each with env [alpha] and a part [immediate, alpha] (parts 11, 12, 13). Structure pass 2003, 2002, 2001 queues a2003.0 a2002.0 a2001.0. Object pass 2003, 2002, 2001 draws o13.0 o12.0 o11.0 and queues a13.1 a12.1 a11.1. Frame end flushes the alpha list in that insertion order.",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "oa" } ] },
+          { "id": 2002, "structure": true, "env": "a", "parts": [ { "id": 12, "key": 0, "s": "oa" } ] },
+          { "id": 2003, "structure": true, "env": "a", "parts": [ { "id": 13, "key": 0, "s": "oa" } ] }
+        ]
+      },
+      "expected": "o13.0 o12.0 o11.0 [F a2003.0 a2002.0 a2001.0 a13.1 a12.1 a11.1 ]"
+    },
+    {
+      "name": "indoor-cell-listed-twice-draws-its-structure-once",
+      "rules": [
+        "RenderDeviceD3D::DrawEnvCell @ 0059f170: CEnvCell::GetDrawnThisFrame / SetDrawnThisFrame (m_current_render_frame_num == m_nFrameStamp) make a second visit in the same frame do nothing"
+      ],
+      "trace": "The same cell listed twice (the client reaches it once per portal view): the structure pass visits it twice, the second visit is skipped, so a2001.0 queues once. The part is drawn once by its own per-frame test.",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] },
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] }
+        ]
+      },
+      "expected": "o11.0 [F a2001.0 ]"
+    },
+    {
+      "name": "indoor-cell-without-structure-still-draws-its-parts",
+      "rules": [
+        "PView::DrawCells @ 005a4840: the structure pass (DrawEnvCell, vslot +0x5c) is inside the drawing_bsp != null test; the object pass (DrawObjCellForDummies, vslot +0x64) is not (disassembly 005a4af0..005a4b17)"
+      ],
+      "trace": "List [2001 (structure), 2002 (no structure, env [alpha] ignored, part 12 [immediate, alpha])]. Structure pass from the end: 2002 skipped, 2001 queues a2001.0. Object pass from the end: 2002 draws o12.0 and queues a12.1, then 2001 draws o11.0. Frame end: alpha [a2001.0, a12.1].",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] },
+          { "id": 2002, "structure": false, "env": "a", "parts": [ { "id": 12, "key": 0, "s": "oa" } ] }
+        ]
+      },
+      "expected": "o12.0 o11.0 [F a2001.0 a12.1 ]"
+    },
+    {
+      "name": "indoor-without-outside-view",
+      "rules": [
+        "PView::DrawCells @ 005a4840: the landscape pass, its hard flush and the stamp bump only happen when outside_view.view_count != 0"
+      ],
+      "trace": "Same indoor list, no landscape: no T3, no [L]. Part 1 is drawn once (c2); part 5 once (c2, sorted first). Result: env c2 o1002.0 / queue c1002.1, env c1 queue a1001.0, objects c2 o5.0 o1.0 queue a1.1, frame end.",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 1001, "structure": true, "env": "a", "parts": [ { "id": 5, "key": 3, "s": "o" } ] },
+          { "id": 1002, "structure": true, "env": "oc", "parts": [ { "id": 1, "key": 2, "s": "oa" }, { "id": 5, "key": 3, "s": "o" } ] }
+        ]
+      },
+      "expected": "o1002.0 o5.0 o1.0 [F c1002.1 a1001.0 a1.1 ]"
+    }
+  ],
+
+  "capacityScenarios": {
+    "cite": "FlushAlphaList @ 0059d2e0 returns without drawing when BOTH counts are below param*3000.0 (2250 at 0.75), and AddMeshToAlphaList @ 0059c230 refuses at 3000 per list. DrawBlock calls FlushAlphaList(flush) after each cell's DrawSortCell.",
+    "cases": [
+      {
+        "name": "2249 alpha then 1 more in the next cell flushes after that cell",
+        "cells": [ { "alpha": 2249, "clip": 0 }, { "alpha": 1, "clip": 0 } ],
+        "flushes": [ { "reason": "T", "afterCell": 1, "clip": 0, "alpha": 2250 } ],
+        "dropped": 0
+      },
+      {
+        "name": "2249 alpha alone does not flush at the cell, only at frame end",
+        "cells": [ { "alpha": 2249, "clip": 0 }, { "alpha": 0, "clip": 0 } ],
+        "flushes": [ { "reason": "F", "afterCell": 1, "clip": 0, "alpha": 2249 } ],
+        "dropped": 0
+      },
+      {
+        "name": "the clip list reaches the threshold on its own and drags the alpha list out too",
+        "cells": [ { "alpha": 100, "clip": 2249 }, { "alpha": 0, "clip": 1 } ],
+        "flushes": [ { "reason": "T", "afterCell": 1, "clip": 2250, "alpha": 100 } ],
+        "dropped": 0
+      },
+      {
+        "name": "1500 + 1500 stay below the threshold (counts are not summed)",
+        "cells": [ { "alpha": 1500, "clip": 1500 } ],
+        "flushes": [ { "reason": "F", "afterCell": 0, "clip": 1500, "alpha": 1500 } ],
+        "dropped": 0
+      },
+      {
+        "name": "a list refuses its 3001st mesh; the cell-end flush then empties it",
+        "cells": [ { "alpha": 3001, "clip": 0 } ],
+        "flushes": [ { "reason": "T", "afterCell": 0, "clip": 0, "alpha": 3000 } ],
+        "dropped": 1,
+        "droppedFirst": { "id": 100, "surface": 3000 }
+      },
+      {
+        "name": "the clip list refuses its 3001st mesh too",
+        "cells": [ { "alpha": 0, "clip": 3001 } ],
+        "flushes": [ { "reason": "T", "afterCell": 0, "clip": 3000, "alpha": 0 } ],
+        "dropped": 1,
+        "droppedFirst": { "id": 100, "surface": 3000 }
+      },
+      {
+        "name": "the two lists have separate capacity",
+        "cells": [ { "alpha": 3000, "clip": 3000 } ],
+        "flushes": [ { "reason": "T", "afterCell": 0, "clip": 3000, "alpha": 3000 } ],
+        "dropped": 0
+      }
+    ]
+  }
+}

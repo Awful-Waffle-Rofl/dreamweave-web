@@ -25,3 +25,8 @@ export * from './setupParts.js';
 export * from './heldItem.js';
 export * from './pickGeom.js';
 export * from './cameraMatrices.js';
+export * from './retailDrawOrder.js';
+export * from './billboard.js';
+export * from './AnimationPlayer.js';
+export * from './SequenceFrame.js';
+export * from './staticAnimation.js';
