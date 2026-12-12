@@ -23,3 +23,5 @@ export * from './portalViews.js';
 export * from './cellStaticSpill.js';
 export * from './setupParts.js';
 export * from './heldItem.js';
+export * from './pickGeom.js';
+export * from './cameraMatrices.js';

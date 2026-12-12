@@ -85,21 +85,9 @@ export function minOrbitElevation(distance: number): number {
   return -Math.acos(CAMERA_MIN_CHAR_GROUNDDIST / distance);
 }
 
-/**
- * The world camera's vertical field of view (degrees) for the Config
- * "Field of View" preference. SmartBox::SetDefaultFov @ 00451e60 stores the
- * preference in radians as m_fGameFOV, and every frame SmartBox passes
- * Render::SetFOVRad(m_fGameFOV / (m_ViewportAspectRatio - 0.1)) (0x3dcccccd;
- * :86847), which PrimD3DRender::SetFOVInternal hands to
- * D3DXMatrixPerspectiveFovLH as the VERTICAL angle. At 16:9 the default 90
- * gives 53.6° vertical. SetFOVRad rejects angles outside (0, π) — returns
- * null so the caller keeps the previous projection, as retail does.
- */
-export function retailVerticalFovDeg(gameFovDeg: number, aspect: number): number | null {
-  const rad = (gameFovDeg * Math.PI / 180) / (aspect - 0.1);
-  if (!(rad > 0 && rad < Math.PI)) return null;
-  return rad * 180 / Math.PI;
-}
+// The Config field of view -> the world camera's vertical angle is three-free camera maths shared with the acgl2 renderer
+// (@ac/world-geom cameraMatrices.ts, with the SmartBox::SetDefaultFov derivation); everything imports it from here.
+export { retailVerticalFovDeg } from '@ac/world-geom/cameraMatrices.js';
 
 /**
  * CORE.18.b.a — the player's translucency the camera imposes
