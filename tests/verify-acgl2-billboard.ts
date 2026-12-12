@@ -17,7 +17,9 @@ import {
 } from '../packages/acgl2/src/index.js';
 import { billboardRotation, DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { composeInto, decomposeInto } from '../packages/acgl2/src/world/Billboard.js';
+import { REC_INTS } from '../packages/acgl2/src/draw/Executor.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { blockId, makeRec, matrix } from './_harness/acgl2WorldRig.ts';
 
 interface Rig {
   a: Acgl2;
@@ -27,9 +29,9 @@ interface Rig {
   chains: ChainRec[];
 }
 
-function rig(): Rig {
+function rig(dynamicParts = 0): Rig {
   const fake = createFakeGl();
-  const a = new Acgl2({ gl: fake.gl });
+  const a = new Acgl2({ gl: fake.gl, dynamicParts });
   expect(a.finishPrograms()).toBeNull();
   const batches = new BatchTable();
   const meshes: Rig['meshes'] = [];
@@ -343,7 +345,10 @@ describe('acgl2 billboard parts: scale composition (retail T * R_draw * S) again
     return Float64Array.from(holder.matrixWorld.elements);
   }
 
-  /** Retail's model-to-world matrix: CPhysicsPart::calc_draw_frame gives the draw frame (rotation, no scale), PrimD3DRender::CalcObjectMatrixInternal scales each LOCAL axis by gfxobj_scale. */
+  /**
+   * Retail's model-to-world matrix, built from three's decompose and the renderer's billboardRotation: so this is a test of the COMPOSITION ORDER (T * R * S against
+   * DegradeLod's holder order), not an independent golden for the rotation, which `verify-world-geom-billboard.ts` pins on its own.
+   * CPhysicsPart::calc_draw_frame gives the draw frame (rotation, no scale), PrimD3DRender::CalcObjectMatrixInternal scales each LOCAL axis by gfxobj_scale. */
   function retailMatrix(mode: number, m: Float64Array, origin: [number, number, number], cam: [number, number, number]): Float64Array {
     const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
     new THREE.Matrix4().fromArray(m as unknown as number[]).decompose(p, q, s);
@@ -382,6 +387,92 @@ describe('acgl2 billboard parts: scale composition (retail T * R_draw * S) again
       expect(du).toBeLessThan(1e-5);
       expect(da).toBeGreaterThan(1e-3);
     }
+  });
+});
+
+describe('acgl2 billboard parts: where the pass does not run or reach (review round 2)', () => {
+  const cellId = (bx: number, by: number, c: number): number => ((bx << 24) | (by << 16) | c) >>> 0;
+  const drawnParts = (r: Rig): number[] => {
+    const out: number[] = [];
+    for (let k = 0; k < r.w.opaqueCount; k++) out.push(r.w.opaqueList[k * REC_INTS + 2]);
+    return out;
+  };
+
+  it('a frame that draws no landscape (a dungeon view) poses no outdoor billboard part; the first landscape frame after it poses them for that frame\'s camera', () => {
+    const r = rig();
+    const slot = r.w.addBlock(BLOCK_ID);
+    const bb = addChain(r, always(2), addMesh(r));
+    const P: [number, number, number] = [BX + 80, 5, BZ + 80];
+    const i = r.w.addPart(slot, bb, trs(P, [0, 0, 0, 1], [1, 1, 1]), P[0], P[1], P[2]);
+    const calls = spyPose(r);
+    const camA: [number, number, number] = [P[0] + 6, P[1] + 3, P[2] - 40];
+    const camB: [number, number, number] = [P[0] - 30, P[1] + 3, P[2] - 25];
+    r.w.setCellDraw(2, false, [], 0);
+    expect(r.w.landscapeDraws).toBe(false);
+    r.w.cull(lookFrame(camA, P));
+    r.w.cull(lookFrame(camB, P));
+    expect(calls.n).toBe(0);
+    expect(r.w.isBillboardOriented(i)).toBe(false);
+    r.w.clearCellDraw();
+    r.w.cull(lookFrame(camB, P));
+    expect(calls.n).toBe(1);
+    const want = threePose(2, trs(P, [0, 0, 0, 1], [1, 1, 1]), P, [0, 0, 0], camB, World.objectDistance2dSq(0));
+    expect(poseDiff(rowMatrix(r, i, slot), want, slot, r.w).lin).toBeLessThan(1e-5);
+    // The landscape switched off inside an indoor view (mode 1) is the same: nothing outdoors is posed while it is off.
+    r.w.setCellDraw(1, false, [], 0);
+    calls.n = 0;
+    r.w.cull(lookFrame(camA, P));
+    expect(calls.n).toBe(0);
+    r.w.setCellDraw(1, true, [], 0); // the landscape draws beside the cells again
+    r.w.cull(lookFrame(camA, P));
+    expect(calls.n).toBe(1);
+  });
+
+  it('an env-cell stab whose chain is a billboard level is never re-oriented: addCellPart, drawn by the cell walk with the landscape on, keeps its placed row and gets no setPose', () => {
+    const r = rig();
+    const slot = r.w.ensureCellBlock(blockId(0x0a, 0x0b));
+    const A = cellId(0x0a, 0x0b, 0x0100);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const bb = addChain(r, always(2), addMesh(r));
+    const P: [number, number, number] = [BX + 80, 5, BZ + 80];
+    const m = trs(P, [0.2, 0.3, -0.1, 0.9], [1, 2, 1.5]);
+    const i = r.w.addCellPart(A, bb, m, P[0], P[1], P[2]);
+    expect(i).toBeGreaterThanOrEqual(0);
+    const placed = rowMatrix(r, i, slot);
+    const calls = spyPose(r);
+    r.w.setCellDraw(1, true, [A], 1); // an indoor view with the landscape: the billboard pass runs, and so does the cell walk
+    expect(r.w.landscapeDraws).toBe(true);
+    for (const cam of [[P[0] + 6, P[1] + 3, P[2] - 40], [P[0] - 20, P[1] + 2, P[2] - 30]] as Array<[number, number, number]>) {
+      r.w.cull(lookFrame(cam, P));
+      expect(drawnParts(r)).toContain(i); // it IS drawn by the cell walk ...
+      expect(r.w.billboardParts).toBe(0);
+      expect(r.w.isBillboardPart(i)).toBe(false);
+      expect(calls.n).toBe(0); // ... and never posed
+      expect(Array.from(rowMatrix(r, i, slot))).toEqual(Array.from(placed));
+    }
+  });
+
+  it('a dynamic-band row is never written by the billboard pass: setPose only ever sees static rows, and the band\'s own bytes are unchanged across frames that move the camera', () => {
+    const r = rig(16);
+    const slot = r.w.addBlock(BLOCK_ID);
+    const bb = addChain(r, always(2), addMesh(r));
+    const P: [number, number, number] = [BX + 80, 5, BZ + 80];
+    const out = r.w.addPart(slot, bb, trs(P, [0, 0, 0, 1], [1, 1, 1]), P[0], P[1], P[2]); // an outdoor billboard part, so the pass really runs
+    expect(r.w.billboardParts).toBe(1);
+    expect(out).toBeGreaterThanOrEqual(r.w.dynCap);
+    const h = r.w.dyn!.addObject(makeRec(7, [bb, bb]));
+    expect(r.w.dyn!.setObjectPose(h, matrix(P[0] + 3, P[1], P[2] + 2))).toBe(true);
+    const band = (): number[] => Array.from(r.a.parts!.tex.shadow.subarray(0, r.w.dynCap * 16));
+    const before = band();
+    expect(before.some((v) => v !== 0)).toBe(true); // the object's rows really were written
+    const calls = spyPose(r);
+    for (const cam of [[P[0] + 6, P[1] + 3, P[2] - 40], [P[0] - 30, P[1] + 3, P[2] - 25], [P[0] + 12, P[1] + 20, P[2] - 60]] as Array<[number, number, number]>) {
+      r.w.cull(lookFrame(cam, P));
+      expect(band()).toEqual(before);
+    }
+    expect(calls.n).toBeGreaterThan(0);
+    expect(calls.idx.every((k) => k >= r.w.dynCap)).toBe(true);
+    expect(new Set(calls.idx)).toEqual(new Set([out]));
   });
 });
 
@@ -593,10 +684,10 @@ describe('acgl2 billboard parts: per-frame allocation', () => {
 });
 
 /** Count calls to `PartMatrices.setPose` (the billboard pass's only row write). */
-function spyPose(r: Rig): { n: number } {
+function spyPose(r: Rig): { n: number; idx: number[] } {
   const parts = r.a.parts!;
   const orig = parts.setPose.bind(parts);
-  const counter = { n: 0 };
-  parts.setPose = (...args: Parameters<typeof orig>): void => { counter.n++; orig(...args); };
+  const counter = { n: 0, idx: [] as number[] };
+  parts.setPose = (...args: Parameters<typeof orig>): void => { counter.n++; counter.idx.push(args[0]); orig(...args); };
   return counter;
 }

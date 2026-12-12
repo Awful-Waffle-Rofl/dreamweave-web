@@ -425,6 +425,51 @@ describe('server objects: held items', () => {
   });
 });
 
+describe('server objects: review fixes (#471)', () => {
+  it('F1: a host that reuses ONE scratch cell array for every object cannot move a holder\'s items: attach after the scratch was reused files the item in the holder\'s own cell, and nCells counts', () => {
+    const w = world();
+    w.r.w.addBlock(blockId(1, 2)); w.r.w.addBlock(blockId(3, 4));
+    const A = ((1 << 24) | (2 << 16) | 0x0105) >>> 0, B = ((3 << 24) | (4 << 16) | 0x0107) >>> 0, C = ((1 << 24) | (2 << 16) | 0x0106) >>> 0;
+    const holder = w.so.create({ setupId: HOLDER_ID }), other = w.so.create({ setupId: HOLDER_ID }), item = w.so.create({ setupId: ITEM_ID });
+    const scratch = new Uint32Array(2);
+    scratch[0] = A;
+    expect(w.so.setPose(holder, entryOf({ ...XFORMS[0], pos: [192 + 30, 1, 2 * 192 + 30] }), null, scratch, 1)).toBe(true);
+    scratch[0] = B; // the host's next object, same scratch
+    expect(w.so.setPose(other, entryOf({ ...XFORMS[0], pos: [3 * 192 + 30, 1, 4 * 192 + 30] }), null, scratch, 1)).toBe(true);
+    expect(w.so.attach(holder, item, 1)).toBe(true);
+    const rowOf = (h: number): number => { const o = { first: -1, count: -1 }; w.dyn.rowsOf(h, o); return o.first; };
+    expect(w.dyn.filedCells(rowOf(item))).toEqual([A | 0]);
+    expect(w.dyn.filedCells(rowOf(holder))).toEqual([A | 0]);
+    // the holder's next pose with the same scratch rewritten and a longer array: only the first nCells ids count, for the holder and its item
+    scratch[0] = A; scratch[1] = C;
+    w.so.setPose(holder, entryOf({ ...XFORMS[0], pos: [192 + 31, 1, 2 * 192 + 30] }), null, scratch, 1);
+    expect(w.dyn.filedCells(rowOf(item))).toEqual([A | 0]);
+    w.so.setPose(holder, entryOf({ ...XFORMS[0], pos: [192 + 31, 1, 2 * 192 + 30] }), null, scratch, 2);
+    expect(w.dyn.filedCells(rowOf(item)).sort()).toEqual([A | 0, C | 0].sort());
+    scratch[1] = B; scratch[0] = B; // reused again: still the holder's cells
+    w.so.setPose(other, entryOf({ ...XFORMS[0], pos: [3 * 192 + 30, 1, 4 * 192 + 30] }), null, scratch, 1);
+    w.so.detach(item); w.so.attach(holder, item, 3);
+    expect(w.dyn.filedCells(rowOf(item)).sort()).toEqual([A | 0, C | 0].sort());
+    // outdoors again: no cells, the grid
+    w.so.setPose(holder, entryOf({ ...XFORMS[0], pos: [192 + 31, 1, 2 * 192 + 30] }), null, null);
+    expect(w.dyn.filedCells(rowOf(item))).toEqual([]);
+  });
+
+  it('F4: an onObjDesc that throws leaves no object behind: the error reaches the caller, the band rows and model references are given back', () => {
+    const w = world();
+    const boom = new Error('bad palette');
+    w.so.onObjDesc = () => { throw boom; };
+    expect(() => w.so.create({ setupId: HOLDER_ID, desc: { basePalette: 1 } })).toThrow(boom);
+    expect(w.so.stats).toEqual({ objects: 0, attached: 0 });
+    expect(w.dyn.stats.objects).toBe(0);
+    expect(w.dyn.stats.bandUsed).toBe(0);
+    expect(w.r.refs.retained).toBe(w.r.refs.released);
+    w.so.onObjDesc = null;
+    expect(w.so.create({ setupId: HOLDER_ID })).toBeGreaterThanOrEqual(0); // the rows are free again
+    expect(w.dyn.stats.bandUsed).toBe(4);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------- lifecycle
 
 describe('server objects: attach, detach, hide, remove', () => {
