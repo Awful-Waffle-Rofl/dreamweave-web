@@ -243,10 +243,22 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.stats.glCalls).toBe(a.cache.stats.glCalls);
   });
 
-  it('beginFrame/drawOpaque/drawAlpha stay M1-5 and say so', () => {
-    const a = new Acgl2({ gl: createFakeGl().gl });
-    expect(() => a.beginFrame({} as never)).toThrow(/M1-5/);
-    expect(() => a.drawOpaque({} as never)).toThrow(/M1-5/);
+  it('beginFrame/drawOpaque/drawAlpha run an empty world without drawing anything', () => {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    a.finishPrograms();
+    const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const proj = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -1, 0]);
+    const f = {
+      view, proj, cameraPos: new Float64Array(3),
+      env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    a.beginFrame(f);
+    const t = { framebuffer: null, width: 64, height: 64 };
+    a.drawOpaque(t);
+    a.drawAlpha(t);
+    expect(a.stats.draws).toBe(0);
   });
 
   it('drawList(): uploads, binds the data textures and UBOs through the cache, and runs the list', () => {

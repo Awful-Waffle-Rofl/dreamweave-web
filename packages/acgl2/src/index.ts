@@ -11,10 +11,15 @@ import { TextureArrays, type TextureArraysOptions } from './gl/TextureArrays.js'
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { ProgramSet } from './gl/ProgramSet.js';
-import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
+import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { Executor, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
+import { World, type ModelStore } from './world/World.js';
+import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
+import { BatchTable, ModelLib } from './world/ModelLib.js';
+import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
+import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
@@ -27,6 +32,10 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, type ModelStore, type WorldStats } from './world/World.js';
+export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
+export { ModelLib, BatchTable, type ChainRec, type MeshEntry, type ObjectRec } from './world/ModelLib.js';
+export { Frustum } from './world/Frustum.js';
 
 export interface FrameStats {
   draws: number;
@@ -55,6 +64,8 @@ export interface FrameInput {
   /** true = the target stores display-encoded values (canvas, or the 8-bit RGBA8 scene target); false = a linear HalfFloat HDR target only. */
   outputSrgb: boolean;
   frameNo: number;
+  /** Seconds, for animated surfaces (UV scroll); 0 when omitted. */
+  timeSec?: number;
 }
 
 export interface DrawTarget {
@@ -89,7 +100,14 @@ export interface Acgl2Health {
   reason?: string;
 }
 
-const NOT_IMPLEMENTED = 'acgl2: not implemented until M1-5 (world model); use drawList() for a caller-built list';
+const NOT_READY = 'acgl2: the world is not available (unhealthy GL core, or beginFrame was not called)';
+
+/** The dat access `attachDats` needs: client_portal (0x13000000 region, surfaces, models, textures) and client_cell_1 (landblocks). */
+export interface Acgl2Dats extends LoaderSources {
+  /** client_highres.dat for TextureDecoder (optional). */
+  highRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
+  portal: LoaderSources['portal'] & import('@ac/dat-parser/RangedDat.js').DatFileSource;
+}
 
 /**
  * The GL core. The constructor reads the device limits, runs the self-check, starts compiling the program family (all at once,
@@ -106,7 +124,14 @@ const NOT_IMPLEMENTED = 'acgl2: not implemented until M1-5 (world model); use dr
  *      braces for everything NOT shadowed here (framebuffer, viewport, scissor box, bound buffers ...).
  *   2. AFTER our passes: `renderer.resetState()` so three re-issues every call against what we left.
  * Also after constructing `Acgl2` (the constructor issued raw GL) call `renderer.resetState()`.
- * `beginFrame` / `drawOpaque` / `drawAlpha` stay M1-5; until then `drawList` runs a caller-built list.
+ *
+ * ---- HOST CALL ORDER (M1-6) ------------------------------------------------------------------------------------------------
+ *   once:    `new Acgl2({ gl })`, `finishPrograms()`, `attachDats({ cell, portal, region })`, then renderer.resetState().
+ *   streaming: `loadBlock(landblockId, objects)` for every terrain block of the grid (objects = inside the object ring),
+ *            `unloadBlock(id)`, and `setObjectsLoaded(id, bool)` as the ring moves.
+ *   per frame: renderer.resetState(); acgl2.invalidateGlState(); `beginFrame(frame)`; `drawOpaque(target)` (terrain, punch, opaque
+ *            + clip objects); the host draws what it still owns between the two (sky, creatures, particles); `drawAlpha(target)`;
+ *            renderer.resetState(); read `stats`.
  */
 export class Acgl2 {
   readonly gl: WebGL2RenderingContext;
@@ -119,6 +144,11 @@ export class Acgl2 {
   readonly surfaces: SurfaceRecords | null = null;
   readonly ubos: FrameUbos | null = null;
   readonly programs: ProgramSet | null = null;
+  /** The world model (null while the GL core is unhealthy). */
+  readonly world: World | null = null;
+  /** Dat-backed loading (set by `attachDats`). */
+  readonly loader: WorldLoader | null = null;
+  readonly lib: ModelLib | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -149,6 +179,8 @@ export class Acgl2 {
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
+    const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
+    (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty);
     this.cache.invalidate();
   }
 
@@ -214,16 +246,137 @@ export class Acgl2 {
     return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
   }
 
-  beginFrame(_f: FrameInput): void {
-    throw new Error(NOT_IMPLEMENTED);
+  /**
+   * Attach the client dats and build the model library, the terrain texture arrays and the loader. Call once, after `finishPrograms()`.
+   * Returns the loader (`loadBlock` / `unloadBlock` / `setObjectsLoaded` are also available on `Acgl2` itself).
+   */
+  attachDats(dats: Acgl2Dats): WorldLoader {
+    if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
+    const mutable = this as { -readonly [K in 'loader' | 'lib']: Acgl2[K] };
+    const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
+    mutable.lib = lib;
+    this.world.store = lib;
+    const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
+    const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
+    this.terrainArrays = { terr, alpha };
+    const tt = new TerrainTextures(terr, alpha, lib.decoder);
+    const texMerge = dats.region.terrainInfo.landSurfaces.texMerge;
+    if (texMerge) {
+      tt.load(texMerge);
+      this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
+    }
+    mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
+    return this.loader!;
+  }
+  private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
+
+  /** Load a landblock's terrain (and its statics, buildings and scenery when `objects`). Needs `attachDats`. */
+  loadBlock(landblockId: number, objects: boolean): boolean {
+    if (!this.loader) throw new Error('acgl2: attachDats first');
+    return this.loader.loadBlock(landblockId, objects) !== null;
   }
 
-  drawOpaque(_t: DrawTarget): void {
-    throw new Error(NOT_IMPLEMENTED);
+  unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
+
+  /** Move a block in or out of the object ring: its objects load or unload, its terrain stays. */
+  setObjectsLoaded(landblockId: number, on: boolean): void {
+    if (!this.loader) throw new Error('acgl2: attachDats first');
+    if (on) this.loader.loadBlock(landblockId, true); else this.loader.unloadObjects(landblockId);
   }
 
-  drawAlpha(_t: DrawTarget): void {
-    throw new Error(NOT_IMPLEMENTED);
+  /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
+  get profile(): boolean { return this.world?.profile ?? false; }
+  set profile(on: boolean) { if (this.world) this.world.profile = on; }
+
+  private frameBegun = false;
+  private submitMs = 0;
+  private lastFrame: FrameInput | null = null;
+
+  /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
+  beginFrame(f: FrameInput): void {
+    const w = this.world;
+    if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    this.cache.resetFrame();
+    this.submitMs = 0;
+    w.cull(f);
+    w.updateUniforms(f);
+    this.lastFrame = f;
+    this.frameBegun = true;
+  }
+
+  private bindTarget(t: DrawTarget): void {
+    this.cache.bindDrawFramebuffer(t.framebuffer);
+    this.cache.viewport(0, 0, t.width, t.height);
+  }
+
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget): void {
+    const w = this.world;
+    const pl = this.standardPipelines();
+    if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
+      throw new Error(NOT_READY);
+    }
+    const prof = w.profile;
+    const t0 = prof ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0;
+    this.bindTarget(t);
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    if (w.cellTex && this.terrainArrays) {
+      this.terrainArrays.terr.flush();
+      this.terrainArrays.alpha.flush();
+      w.cellTex.flush();
+      this.cache.bindTextureArray(TEX_UNIT_TERRAIN, this.terrainArrays.terr.texture(0));
+      this.cache.bindTextureArray(TEX_UNIT_ALPHA, this.terrainArrays.alpha.texture(0));
+      this.cache.bindTexture2D(TEX_UNIT_CELLS, w.cellTex.texture);
+    }
+    this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
+    this.ubos.bind();
+    const tex = this.textures;
+    this.executor.execute(list, count, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
+    if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  }
+
+  /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
+  drawOpaque(t: DrawTarget): void {
+    const w = this.world;
+    if (!w) throw new Error(NOT_READY);
+    this.runWorldList(w.opaqueList, w.opaqueCount, t);
+  }
+
+  /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
+  drawAlpha(t: DrawTarget): void {
+    const w = this.world;
+    if (!w) throw new Error(NOT_READY);
+    this.runWorldList(w.alphaList, w.alphaCount, t);
+  }
+
+  /**
+   * `webglcontextrestored`: every GL object is gone. Rebuild what is GPU-side from the CPU-side records: recompile the programs, new
+   * arena (every model, terrain and punch mesh re-added from its kept geometry; batch rows rewritten in place so draw lists built
+   * afterwards address the new ranges), texture arrays and data textures re-created and re-uploaded from their CPU copies, new
+   * uniform buffers. Part, surface and texture handles stay valid. Call `finishPrograms()` (or poll `programsReady()`) afterwards.
+   */
+  restoreContext(init: Pick<Acgl2Init, 'arena'> = {}): void {
+    if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
+    const gl = this.gl;
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos']: Acgl2[K] };
+    this.programsDone = false; this.pipelines = null; this.programFailure = null;
+    mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    mutable.arena = new MeshArena(gl, init.arena);
+    mutable.ubos = new FrameUbos(gl, this.cache);
+    this.textures.contextLost();
+    this.parts.tex.contextLost();
+    this.surfaces.tex.contextLost();
+    this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
+    this.world.rebuildUbos(this.ubos!);
+    this.world.rebuildArena(this.arena!);
+    this.loader?.rebuild(this.arena!);
+    this.frameBegun = false;
+    this.cache.invalidate();
+    this.executor.reset();
   }
 
   /** Forget our GL state shadow: call after anything else (three.js) touched the context. */
@@ -240,10 +393,10 @@ export class Acgl2 {
       programSwitches: s.programSwitches,
       textureBinds: s.textureBinds,
       triangles: s.triangles,
-      partsTested: 0,
-      partsDrawn: 0,
-      cullMs: 0,
-      submitMs: 0,
+      partsTested: this.world?.stats.partsTested ?? 0,
+      partsDrawn: this.world?.stats.partsDrawn ?? 0,
+      cullMs: this.world?.stats.cullMs ?? 0,
+      submitMs: this.submitMs,
     };
   }
 
@@ -254,5 +407,7 @@ export class Acgl2 {
     this.surfaces?.dispose();
     this.ubos?.dispose();
     this.programs?.dispose();
+    this.terrainArrays?.terr.dispose(); this.terrainArrays?.alpha.dispose();
+    this.world?.cellTex?.dispose();
   }
 }

@@ -171,6 +171,11 @@ export class RowTexture {
     }
   }
 
+  /** The GL context was lost and restored: forget the texture; the next flush re-creates it and re-uploads the whole shadow. */
+  contextLost(): void {
+    this.tex = null; this.glRows = 0; this.fullUpload = true;
+  }
+
   dispose(): void {
     if (this.tex) this.gl.deleteTexture(this.tex);
     this.tex = null;

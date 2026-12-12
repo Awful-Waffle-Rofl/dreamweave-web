@@ -89,10 +89,10 @@ describe('acgl2 Frame UBO (std140)', () => {
 });
 
 describe('acgl2 Blocks UBO (std140)', () => {
-  it('is MAX_BLOCKS vec4 offsets = 1024 bytes, and fits the WebGL2 minimum uniform block size', () => {
-    expect(MAX_BLOCKS).toBe(64);
-    expect(BLOCKS_BYTES).toBe(1024);
-    expect(BLOCKS_FLOATS).toBe(256);
+  it('is MAX_BLOCKS vec4 offsets = 8192 bytes, and fits the WebGL2 minimum uniform block size', () => {
+    expect(MAX_BLOCKS).toBe(512);
+    expect(BLOCKS_BYTES).toBe(8192);
+    expect(BLOCKS_FLOATS).toBe(2048);
     expect(BLOCKS_BYTES).toBeLessThanOrEqual(FAKE_MINIMUMS.maxUniformBlockSize);
     expect(FRAME_BYTES).toBeLessThanOrEqual(FAKE_MINIMUMS.maxUniformBlockSize);
   });
@@ -106,11 +106,17 @@ describe('acgl2 Blocks UBO (std140)', () => {
     expect(Math.fround(16777217) - Math.fround(16777216)).toBe(0);
   });
 
+  it('stores the optional per-block extra value in w', () => {
+    const out = new Float32Array(BLOCKS_FLOATS);
+    packBlocks(out, [1, 2, 3, 4, 5, 6], 2, [0, 0, 0], [8, 2]);
+    expect(Array.from(out.subarray(0, 8))).toEqual([1, 2, 3, 8, 4, 5, 6, 2]);
+  });
+
   it('zeroes entries past count and rejects more than MAX_BLOCKS', () => {
     const out = new Float32Array(BLOCKS_FLOATS).fill(7);
     packBlocks(out, [1, 2, 3], 1, [0, 0, 0]);
     expect(Array.from(out.subarray(4))).toEqual(new Array(BLOCKS_FLOATS - 4).fill(0));
-    expect(() => packBlocks(out, new Float64Array(65 * 3), 65, [0, 0, 0])).toThrow(/64/);
+    expect(() => packBlocks(out, new Float64Array(513 * 3), 513, [0, 0, 0])).toThrow(/512/);
   });
 });
 

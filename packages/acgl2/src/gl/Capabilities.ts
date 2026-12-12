@@ -89,8 +89,12 @@ export function maxSurfaces(limits: Limits): number {
   return surfacesPerRow(limits) * limits.maxTextureSize;
 }
 
-/** Block offsets the Blocks UBO holds. */
-export const MAX_BLOCKS = 64;
+/**
+ * Block offsets the Blocks UBO holds (8 KB, half the WebGL2 minimum uniform block size). One slot per loaded landblock: Landscape Draw
+ * Distance 8 is a 17 x 17 = 289 block grid, so 64 slots (M1-4) could not hold retail's own terrain. Each entry is xyz = block origin minus
+ * camera, w = the block's terrain cells per side (8, 4, 2 or 1; the `land` program reads it).
+ */
+export const MAX_BLOCKS = 512;
 
 /** Bytes the largest UBO (Blocks) needs; the device must allow at least this. */
 export const BLOCKS_UBO_BYTES = MAX_BLOCKS * 16;
@@ -99,7 +103,7 @@ export const BLOCKS_UBO_BYTES = MAX_BLOCKS * 16;
 export function assertLimitsUsable(limits: Limits): void {
   if (limits.maxUniformBlockSize < BLOCKS_UBO_BYTES) throw new Error(`acgl2: MAX_UNIFORM_BLOCK_SIZE ${limits.maxUniformBlockSize} < ${BLOCKS_UBO_BYTES}`);
   if (limits.maxUniformBufferBindings < 2) throw new Error('acgl2: needs 2 uniform buffer bindings');
-  if (limits.maxTextureImageUnits < 3) throw new Error('acgl2: needs 3 texture units');
+  if (limits.maxTextureImageUnits < 6) throw new Error('acgl2: needs 6 texture units');
   if (limits.maxVertexTextureImageUnits < 2) throw new Error('acgl2: needs 2 vertex texture units');
   if (limits.maxTextureSize < PART_TEXELS) throw new Error('acgl2: MAX_TEXTURE_SIZE too small');
 }

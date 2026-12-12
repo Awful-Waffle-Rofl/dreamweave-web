@@ -269,6 +269,14 @@ export class TextureArrays {
     this.cache.note(rec.levels.length);
   }
 
+  /**
+   * The GL context was lost and restored: every GL texture is gone, the CPU copies of every live layer are not. The next `flush`
+   * re-creates each bucket's texture and re-uploads its live layers (same buckets, same layers, so every handle stays valid).
+   */
+  contextLost(): void {
+    for (const b of this.buckets) { b.texture = null; b.glCapacity = 0; b.pending.length = 0; b.fullUpload = true; }
+  }
+
   dispose(): void {
     for (const b of this.buckets) if (b.texture) this.gl.deleteTexture(b.texture);
     this.buckets.length = 0; this.byKey.clear(); this.byId.clear();

@@ -15,10 +15,8 @@ import { BaseTerrainPool } from './BaseTerrainPool.js';
 import { applyRetailLighting } from '../models/RetailLighting.js';
 import { textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE } from '../models/TextureSamplerPrefs.js';
 import { disposeOwnedMaterials } from '../models/MaterialOwnership.js';
-import {
-  cellAlphaUVs, cellPalCode, terrainBlend, roadCodes, roadCornersFromMask,
-  findTerrainAlpha, findRoadAlpha,
-} from './TexMergeCodes.js';
+import { cellAlphaUVs } from './TexMergeCodes.js';
+import { planCellLayers, MAX_BLEND_LAYERS, MAX_ROAD_LAYERS, ROAD_TERRAIN_TYPE, type CellView, type LayerTexMerge } from '@ac/world-geom/terrainLayers.js';
 
 /** What a terrain material is, as terrainMaterialHooks.created reports it. */
 export interface TerrainMaterialInfo {
@@ -55,6 +53,9 @@ export function overlayArraySource(material: THREE.Material, hook: OverlayArrayS
   if (!map.isDataTexture || !alpha.isDataTexture) return undefined;
   return { map, alpha, hook };
 }
+
+/** What the layer planner reads before a builder has run: no maps and no terrain descs, so nothing plans. */
+const EMPTY_LAYER_MERGE: LayerTexMerge = { terrainDesc: [], cornerTerrainMaps: [], sideTerrainMaps: [], roadMaps: [] };
 
 /**
  * Optional callback invoked once per loaded landblock. Returns a list of
@@ -93,22 +94,6 @@ export interface OverlayQuadBucket {
 }
 
 /**
- * DECOMP.terrain-lod — the per-cell inputs the overlay/material builders
- * read, for a block at any retail LOD: a full-resolution LandblockMesh
- * (side 8) or a reduced LandblockLodMesh (side 4 / 2 / 1).
- */
-interface CellView {
-  /** Cells per side (8 = full resolution). */
-  side: number;
-  /** Vertex positions, x-major (side+1)², height in [1]. */
-  positions: Float32Array;
-  cellTerrainTypes: number[];
-  cellRoadMasks: number[];
-  cellCornerTerrainTypes: number[];
-  cellCornerRoadBits: number[];
-}
-
-/**
  * TerrainRenderer — creates Three.js meshes from terrain data
  * and manages them in a scene.
  *
@@ -144,6 +129,8 @@ export class TerrainRenderer {
   );
   /** Road alpha maps from RegionDesc */
   private roadMaps: RoadAlphaMap[] = [];
+  /** The TexMerge the road layers are planned from (buildRoadOverlays); planCellLayers reads its road maps and terrain descs. */
+  private roadMerge: LayerTexMerge = EMPTY_LAYER_MERGE;
   /** Road terrain base texture (terrainType 0x20) */
   private roadBaseTex: THREE.DataTexture | null = null;
   /** Whether road rendering is enabled */
@@ -154,6 +141,8 @@ export class TerrainRenderer {
     128,
     (_gid, tex) => { textureSamplerPrefs.unregister(tex); tex.dispose(); },
   );
+  /** The TexMerge the blend layers are planned from (buildTerrainBlendOverlays). */
+  private blendMerge: LayerTexMerge = EMPTY_LAYER_MERGE;
   /** Corner terrain alpha maps from RegionDesc */
   private cornerTerrainMaps: TerrainAlphaMap[] = [];
   /** Side terrain alpha maps from RegionDesc */
@@ -308,6 +297,7 @@ export class TerrainRenderer {
    */
   buildRoadOverlays(texMerge: TexMerge, textureManager: TextureManager): void {
     this.roadMaps = texMerge.roadMaps;
+    this.roadMerge = texMerge;
     if (this.roadMaps.length === 0) return;
 
     // Load road alpha textures.
@@ -350,9 +340,8 @@ export class TerrainRenderer {
     // instance's 8-cells-per-UV repeat used to reach the roads too (16
     // repeats per cell). Sampled through the unrotated `uv1` channel:
     // MergeTexture rotates only the alpha map, never the road texture.
-    const ROAD_TYPE = 0x20;
     for (const desc of texMerge.terrainDesc) {
-      if (desc.terrainType === ROAD_TYPE) {
+      if (desc.terrainType === ROAD_TERRAIN_TYPE) {
         const tex = textureManager.getTexture(desc.terrainTex.texGID, undefined, false, 'landscape');
         if (tex) {
           if (this.roadBaseTex) { textureSamplerPrefs.unregister(this.roadBaseTex); this.roadBaseTex.dispose(); }
@@ -372,6 +361,7 @@ export class TerrainRenderer {
   buildTerrainBlendOverlays(texMerge: TexMerge, textureManager: TextureManager): void {
     this.cornerTerrainMaps = texMerge.cornerTerrainMaps;
     this.sideTerrainMaps = texMerge.sideTerrainMaps;
+    this.blendMerge = texMerge;
     this.textureManager = textureManager;
     this.baseTexSize = texMerge.baseTexSize || EOL_REGION_BASE_TEX_SIZE;
 
@@ -438,32 +428,14 @@ export class TerrainRenderer {
     const coarse = side < 8;
     const CELL_SIZE = 192 / side;
     const positions = lbMesh.positions;
+    // Which overlays each cell has, their alpha maps and rotations: one copy of the retail rules in @ac/world-geom.
+    const plan = planCellLayers(lbMesh, this.blendMerge, { roads: false });
 
     for (let col = 0; col < side; col++) {
       for (let row = 0; row < side; row++) {
         const cellIdx = col * side + row;
-        const cornerBase = cellIdx * 4;
-
-        // Get 4 corner terrain types: SW, SE, NE, NW
-        const t1 = lbMesh.cellCornerTerrainTypes[cornerBase];
-        const t2 = lbMesh.cellCornerTerrainTypes[cornerBase + 1];
-        const t3 = lbMesh.cellCornerTerrainTypes[cornerBase + 2];
-        const t4 = lbMesh.cellCornerTerrainTypes[cornerBase + 3];
-
-        // Skip if all corners are the same terrain type — no blending needed
-        if (t1 === t2 && t1 === t3 && t1 === t4) continue;
-
-        // Get road bits
-        const r1 = lbMesh.cellCornerRoadBits[cornerBase];
-        const r2 = lbMesh.cellCornerRoadBits[cornerBase + 1];
-        const r3 = lbMesh.cellCornerRoadBits[cornerBase + 2];
-        const r4 = lbMesh.cellCornerRoadBits[cornerBase + 3];
-
-        // The cell's palcode (GetCellRotation; size code 4 on a reduced
-        // block) and its base + overlays (TexMerge::GetTerrain).
-        const pcode = cellPalCode(r1, r2, r3, r4, t1, t2, t3, t4, coarse);
-        const blendInfo = terrainBlend(pcode);
-        if (blendInfo.overlays.length === 0) continue;
+        const mask = plan.blendMask[cellIdx];
+        if (mask === 0) continue;
 
         // Get terrain heights at the 4 corners
         const swIdx = (col * svc + row) * 3;
@@ -485,40 +457,34 @@ export class TerrainRenderer {
 
         // Accumulate overlay quads for each terrain blend layer into
         // per-(layer, terrain type, alpha map) merged buckets
-        for (let li = 0; li < blendInfo.overlays.length; li++) {
-          const overlay = blendInfo.overlays[li];
-          const alphaResult = findTerrainAlpha(
-            this.cornerTerrainMaps,
-            this.sideTerrainMaps,
-            overlay.tcode,
-            pcode,
-          );
-          if (!alphaResult) continue;
-
-          const alphaGID = alphaResult.alphaMap.texGID;
+        for (let li = 0; li < MAX_BLEND_LAYERS; li++) {
+          if (!(mask & (1 << li))) continue;
+          const slot = cellIdx * MAX_BLEND_LAYERS + li;
+          const overlayType = plan.blendType[slot];
+          const alphaGID = plan.blendAlpha[slot];
           const alphaTex = this.terrainAlphaTextures.get(alphaGID);
           if (!alphaTex) continue;
 
-          const overlayBaseTex = this.terrainBaseTextures.get(overlay.terrainType);
+          const overlayBaseTex = this.terrainBaseTextures.get(overlayType);
           if (!overlayBaseTex) continue;
 
-          const key = `${coarse ? 'bc' : 'b'}|${li}|${overlay.terrainType}|${alphaGID}`;
+          const key = `${coarse ? 'bc' : 'b'}|${li}|${overlayType}|${alphaGID}`;
           let bucket = buckets.get(key);
           if (!bucket) {
             const material = coarse
-              ? this.getCoarseBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex)
-              : this.getMergedBlendMaterial(overlay.terrainType, overlayBaseTex, alphaGID, alphaTex);
+              ? this.getCoarseBlendMaterial(overlayType, overlayBaseTex, alphaGID, alphaTex)
+              : this.getMergedBlendMaterial(overlayType, overlayBaseTex, alphaGID, alphaTex);
             bucket = {
               verts: [], uvs: [], indices: [], quadCount: 0, layer: li,
               rank: li, name: 'blendmerge',
               material,
-              array: overlayArraySource(material, { terrainType: overlay.terrainType, role: 'blend', coarse }),
+              array: overlayArraySource(material, { terrainType: overlayType, role: 'blend', coarse }),
             };
             buckets.set(key, bucket);
           }
           TerrainRenderer.appendOverlayQuad(
             bucket, cx, cz, CELL_SIZE, hSW, hSE, hNW, hNE,
-            alphaResult.rotation, splitNWtoSE,
+            plan.blendRot[slot], splitNWtoSE,
           );
         }
       }
@@ -629,14 +595,15 @@ export class TerrainRenderer {
     const CELL_SIZE = 192 / side;
     const positions = lbMesh.positions;
     const pre = coarse ? 'rc' : 'r';
+    // Which cells are full road and which road codes, alpha maps and rotations the rest have: planCellLayers (@ac/world-geom).
+    const plan = planCellLayers(lbMesh, this.roadMerge, { blend: false });
 
     for (let col = 0; col < side; col++) {
       for (let row = 0; row < side; row++) {
         const cellIdx = col * side + row;
-        const mask = lbMesh.cellRoadMasks[cellIdx];
-        if (mask === 0) continue;
-
-        const { rCodes, allRoad } = roadCodes(roadCornersFromMask(mask));
+        const full = plan.roadFull[cellIdx] === 1;
+        const mask = plan.roadMask[cellIdx];
+        if (!full && mask === 0) continue;
 
         // Get terrain heights at the 4 corners for this cell
         const swIdx = (col * svc + row) * 3;
@@ -652,19 +619,10 @@ export class TerrainRenderer {
         const cx = worldX + col * CELL_SIZE;
         const cz = worldZ + row * CELL_SIZE;
 
-        // FindRoadAlpha seeds its pick with the cell's palcode.
-        const cb = cellIdx * 4;
-        const ct = lbMesh.cellCornerTerrainTypes;
-        const cr = lbMesh.cellCornerRoadBits;
-        const cellPcode = cellPalCode(
-          cr[cb] ?? 0, cr[cb + 1] ?? 0, cr[cb + 2] ?? 0, cr[cb + 3] ?? 0,
-          ct[cb] ?? 0, ct[cb + 1] ?? 0, ct[cb + 2] ?? 0, ct[cb + 3] ?? 0, coarse,
-        );
-
         // Match terrain triangle split direction so road conforms to terrain surface
         const splitNWtoSE = LandblockMesh.getSplitDir(fileId, col, row);
 
-        if (allRoad) {
+        if (full) {
           // Full road cell — opaque road base texture, no alpha map
           let bucket = buckets.get(`${pre}|full`);
           if (!bucket) {
@@ -681,13 +639,11 @@ export class TerrainRenderer {
           continue;
         }
 
-        // Process up to 2 road codes per cell
-        for (let ri = 0; ri < 2; ri++) {
-          if (rCodes[ri] === 0) break;
-          const match = findRoadAlpha(this.roadMaps, rCodes[ri], cellPcode);
-          if (!match) continue;
-
-          const alphaGID = match.roadMap.roadTexGID;
+        // Up to 2 road layers per cell
+        for (let ri = 0; ri < MAX_ROAD_LAYERS; ri++) {
+          if (!(mask & (1 << ri))) continue;
+          const slot = cellIdx * MAX_ROAD_LAYERS + ri;
+          const alphaGID = plan.roadAlpha[slot];
           const alphaTex = this.roadAlphaTextures.get(alphaGID);
           if (!alphaTex) continue;
 
@@ -704,7 +660,7 @@ export class TerrainRenderer {
             buckets.set(key, bucket);
           }
           TerrainRenderer.appendOverlayQuad(
-            bucket, cx, cz, CELL_SIZE, hSW, hSE, hNW, hNE, match.rotation, splitNWtoSE,
+            bucket, cx, cz, CELL_SIZE, hSW, hSE, hNW, hNE, plan.roadRot[slot], splitNWtoSE,
           );
         }
       }
