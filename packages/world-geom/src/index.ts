@@ -5,4 +5,5 @@ export * from './TerrainManager.js';
 export * from './SceneryGenerator.js';
 export * from './SetupModelGroup.js';
 export * from './LruMap.js';
+export * from './TextureDecoder.js';
 export * from './terrainLayers.js';
