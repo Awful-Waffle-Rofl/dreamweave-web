@@ -72,6 +72,55 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
 - **Tests:** `tests/verify-playtest-shard-control.ts` (parser, waiting logic, the runner with a fake ACE; no stack). Run it through the queue:
   `sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/sim-vitest.sh tests/verify-playtest-shard-control.ts`.
 
+### Playing quest guides: the playbook, the planner and `run-guides`
+
+Phase 1 of the automated playtest runs whole quest guides, not two steps. Three tools in `tools/playtest/`, from data to a live run:
+
+1. **The playbook** is a JSON export of the guides ACE has loaded plus the tables the planner needs (stamp writers, weenie types and names). Export it
+   in the ACE checkout the test server runs: `dotnet run --project Source/ACE.Content.Tools -- questguides-playbook --out <file>` (WaffleACE #2663;
+   `[rec]`, check `ACE.Content.Tools --help` for the exact form). Its `guidesSha` is the fingerprint of that guides folder.
+2. **The planner** (`planner.ts`, `plan-guides.ts`, pure) turns a guide into a plan: setup, then per step a `pre` assertion, actions and a `post`
+   assertion. Print plans and the coverage table with `npx tsx tools/playtest/plan-guides.ts --playbook <file> --all` (or `run-guides.ts ... --plan-only`).
+3. **The executor** (`executor.ts`) runs a plan live; `run-guides.ts` is its CLI; `report.ts` writes `report.json` and `summary.md`.
+
+**Results.** `pass` only when the plan's mode is `full` (every required step done by a real player action or a kill credit) and every assertion held.
+A guide that held with any shortcut (the shard wrote a stamp or an item the step's own mechanism would have produced) is `wired`: it proves the
+guide's wiring, not the step. `fail` and `skipped` carry a classification: `setup` (reset, requires or a `pre` that found the step already done),
+`guide-data` (nothing runnable, `unknownstep`/`noplacement`, `track` refused as `locked`, or an NPC wrote a stamp the guide does not read),
+`content` (the agent's action worked, no stamp the step reads was written, and the `post` stays FAIL), `runner` (an exception, an agent tool error,
+stuck walking after a re-teleport, the guide timeout), `env` (a lost reply, `track` refused as `outofseason` or `notinarea`). A guide that fails once and
+holds on the retry (`--retries 1`, with fresh setup) is `flaky`. The planner does not model the stamps a writer emote writes, so an action can latch a
+LATER step early; when a `pre ... notdone` fails and a later step reads done, the step is recorded `latched` (naming the latching step), the pre
+assertions up to it are skipped, and the guide is at best `wired`. With no later step done it is a `setup` failure.
+
+**Before it tracks anything**, the executor sends `/test ping` and compares its `guidesSha=` with the playbook's. A mismatch, a missing key or `none`
+exits 2 (a stale `Content` copy next to the server executable is a possible cause; the message names `guidesDir=`, the folder the server loaded);
+`--allow-unknown-sha` accepts a missing key or `none` with a warning. `guides=0` and a closed `/test` gate exit 2 as well.
+
+**Run it** (same prerequisites as the Phase 0 gate: the TEST build, the owner's local ACE with `/test` enabled, a Developer-access character):
+`npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --guide UnbiddenDoorHoltburg,FacilityHub`
+(`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--shard i/n`,
+`--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
+The report goes to `verification/playtest/<utc>-<label>/` (gitignored): `report.json` (schema 1), `summary.md`, and for each failed guide a
+`<guideId>/` folder with `screenshot.png`, `chat-tail.txt` (the last 80 lines), `snapshot-stamps.txt`, `snapshot-inv.txt`, `plan.json` and `failure.txt`.
+The report is rewritten after every guide.
+
+- **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
+  guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is
+  missing (the playbook must be the same). A timeout on one command while the ping still answers fails that guide as `env` and the batch goes on.
+- **Chain mode** (`--chain`) plays an ordered list (`chains/onboarding.json`: Training Academy, the Holtburg Pathwarden, the four Unbidden Door guides,
+  the Facility Hub intro; the order follows each guide's `next`). It resets every listed guide in one call, tracks only the first, and after each guide
+  asserts it complete and that the server now tracks the next one; for a `leave` link (the Academy) it first does `goto step <next> <its step 0>`. A
+  failing guide stops the chain and the rest are `skipped`.
+- **On the sim queue** (the same `--no-page`, account and character rules as the Phase 0 gate; the game server is the owner's local ACE, with the
+  playbook exported from the same checkout it runs):
+  `sim submit --class batch --no-page --account simb01 --budget 90m --source worktree:<abs worktree path> --repo dreamweave-web --label guides -- npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --all --shard 1/2 --label guides-1`
+  then `sim wait <job>` in the background with an outer `timeout`. The playbook file must be inside the worktree (or generated by the job); use
+  `--shard i/n` to split a long selection over jobs (each needs its own account and daemon profile: pass `--profile`).
+- **Tests:** `tests/verify-playtest-executor.ts` (fake shard and agent on a fake clock: pass, wired, every classification, retry and flaky, ifMissing,
+  deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking) and `tests/verify-playtest-run-guides.ts` (arguments,
+  chain file, report). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:

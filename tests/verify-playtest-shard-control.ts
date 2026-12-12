@@ -310,6 +310,7 @@ function fakeShard(o: { gate?: 'open' | 'closed' | 'silent'; useStampsTalk?: boo
     walkTo: async (t) => { calls.push(`walk ${t}`); return st.atNpc ? { ok: true, text: 'arrived' } : { ok: false, text: 'no such object nearby' }; },
     use: async (t) => { calls.push(`use ${t}`); if (o.useStampsTalk !== false) st.talkDone = true; return { ok: true, text: 'used' }; },
     give: async (i, t) => { calls.push(`give ${i} -> ${t}`); if (o.giveStampsReturn !== false && st.hasItem > 0) { st.returnDone = true; st.hasItem--; } return { ok: true, text: 'given' }; },
+    attack: async (t) => { calls.push(`attack ${t}`); return { ok: true, text: 'dead' }; },
     waitChat: async () => ({ ok: true, text: '' }),
   });
   return { st, serve, agent };

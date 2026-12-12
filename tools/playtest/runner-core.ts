@@ -26,6 +26,8 @@ export interface AgentPort {
   walkTo(target: string): Promise<{ ok: boolean; text: string }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
+  /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
+  attack(target: string): Promise<{ ok: boolean; text: string }>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
 }

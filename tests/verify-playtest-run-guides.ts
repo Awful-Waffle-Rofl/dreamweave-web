@@ -1,0 +1,190 @@
+/**
+ * tools/playtest run-guides: the CLI's argument rules, the chain file (the committed onboarding chain is validated against the committed fixture
+ * playbook), the guide list and shard slicing, the stamp table, and the report writer. No browser, no shard.
+ */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
+import { planGuides } from '../tools/playtest/planner.ts';
+import { defaultRunTimeoutS, parseArgs, selectIds, UsageError } from '../tools/playtest/run-guides.ts';
+import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader } from '../tools/playtest/run-data.ts';
+import { buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, 'fixtures', 'playtest', 'playbook-onboarding.json');
+const CHAIN_FILE = join(HERE, '..', 'tools', 'playtest', 'chains', 'onboarding.json');
+const pb = (): Playbook => loadPlaybookFile(FIXTURE);
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+const bad = (argv: string[]): string => { try { parseArgs(argv, {}); } catch (e) { if (e instanceof UsageError) return e.message; throw e; } return ''; };
+
+describe('run-guides arguments', () => {
+  it('parses a guide run with the defaults', () => {
+    const a = parseArgs(['--playbook', 'p.json', '--character', '+Simb One', '--guide', 'A, B'], {});
+    expect(a).toMatchObject({ playbook: 'p.json', character: '+Simb One', selection: { ids: ['A', 'B'] }, repeat: 1, retries: 1, stopOnFail: false, optional: false, shard: null, planOnly: false, resume: null, chain: null, allowUnknownSha: false, guideTimeoutS: null, stepTimeoutS: 90 });
+  });
+
+  it('takes --flag=value and a character from AC_CHARACTER', () => {
+    const a = parseArgs(['--playbook=p.json', '--all', '--shard=2/3', '--retries=0', '--repeat=4'], { AC_CHARACTER: 'Env Char' });
+    expect(a).toMatchObject({ character: 'Env Char', selection: { all: true }, shard: { i: 2, n: 3 }, retries: 0, repeat: 4 });
+  });
+
+  it('requires exactly one selector, a playbook, and rejects unknown or valueless options', () => {
+    expect(bad(['--all'])).toContain('--playbook is required');
+    expect(bad(['--playbook', 'p'])).toContain('exactly one of');
+    expect(bad(['--playbook', 'p', '--all', '--tier', 'A'])).toContain('exactly one of');
+    expect(bad(['--playbook', 'p', '--all', '--bogus'])).toContain('unknown option --bogus');
+    expect(bad(['--playbook', 'p', '--guide'])).toContain('--guide needs a value');
+    expect(bad(['--playbook', 'p', '--guide', '--all'])).toContain('--guide needs a value');
+    expect(bad(['--playbook', 'p', '--tier', 'Z'])).toContain('--tier must be');
+    expect(bad(['--playbook', 'p', '--all', 'stray'])).toContain('unexpected argument');
+    expect(bad(['--playbook', 'p', '--all', '--shard', '4/3'])).toContain('--shard must be i/n');
+    expect(bad(['--playbook', 'p', '--all', '--repeat', '0'])).toContain('--repeat');
+    expect(bad(['--playbook', 'p', '--all', '--command', 'test'])).toContain('--command');
+    expect(bad(['--playbook', 'p', '--all', '--stop-on-fail=1'])).toContain('takes no value');
+  });
+
+  it('--allow-unknown-sha is off by default (strict) and on when given', () => {
+    expect(parseArgs(['--playbook', 'p', '--all'], {}).allowUnknownSha).toBe(false);
+    expect(parseArgs(['--playbook', 'p', '--all', '--allow-unknown-sha'], {}).allowUnknownSha).toBe(true);
+  });
+
+  it('a chain stands alone: no --repeat, --shard, --resume or --optional with it', () => {
+    expect(parseArgs(['--playbook', 'p', '--chain', 'c.json'], {}).chain).toBe('c.json');
+    for (const extra of [['--repeat', '2'], ['--shard', '1/2'], ['--resume', 'r.json'], ['--optional']]) expect(bad(['--playbook', 'p', '--chain', 'c.json', ...extra]), extra.join(' ')).toContain('--chain cannot be combined');
+    expect(bad(['--playbook', 'p', '--chain', 'c.json', '--all'])).toContain('exactly one of');
+  });
+
+  it('--help needs nothing else', () => {
+    expect(parseArgs(['--help'], {}).help).toBe(true);
+  });
+
+  it('selectIds: all, tier, a list file, and a shard that is disjoint from its siblings and covers the selection', () => {
+    const book = pb();
+    const all = selectIds(parseArgs(['--playbook', 'p', '--all'], {}), book);
+    expect(all).toHaveLength(7);
+    const shards = [1, 2, 3].map((i) => selectIds(parseArgs(['--playbook', 'p', '--all', '--shard', `${i}/3`], {}), book));
+    expect(shards.flat().sort()).toEqual([...all].sort());
+    expect(new Set(shards.flat()).size).toBe(7);
+    expect(shards.map((s) => s.length)).toEqual([3, 2, 2]);
+    const listed = selectIds(parseArgs(['--playbook', 'p', '--list', 'l.txt'], {}), book, () => '# a comment\nFacilityHub, TrainingAcademy\n');
+    expect(listed).toEqual(['FacilityHub', 'TrainingAcademy']);
+    expect(() => selectIds(parseArgs(['--playbook', 'p', '--list', 'l.txt'], {}), book, () => '# nothing\n')).toThrow(UsageError);
+    expect(() => selectIds(parseArgs(['--playbook', 'p', '--guide', 'Nope'], {}), book)).toThrow(/not in the playbook: Nope/);
+  });
+
+  it('the default run timeout covers every guide over all attempts and rounds, capped at 8 h', () => {
+    const plans = planGuides(pb(), ['TrainingAcademy']);
+    const one = defaultRunTimeoutS(plans, { retries: 0, repeat: 1, guideTimeoutS: 100 });
+    expect(one).toBe(100 + 900);
+    expect(defaultRunTimeoutS(plans, { retries: 1, repeat: 3, guideTimeoutS: 100 })).toBe(600 + 900);
+    expect(defaultRunTimeoutS(plans, { retries: 5, repeat: 100, guideTimeoutS: 1800 })).toBe(8 * 3600);
+  });
+});
+
+describe('run data', () => {
+  it('parseShard and shardSlice', () => {
+    expect(parseShard('1/1')).toEqual({ i: 1, n: 1 });
+    expect(parseShard('0/3')).toBeNull();
+    expect(parseShard('a/b')).toBeNull();
+    expect(shardSlice(['a', 'b', 'c', 'd', 'e'], { i: 1, n: 2 })).toEqual(['a', 'c', 'e']);
+    expect(shardSlice(['a', 'b', 'c', 'd', 'e'], { i: 2, n: 2 })).toEqual(['b', 'd']);
+  });
+
+  it('parseGuideList accepts newlines, commas, spaces and # comments', () => {
+    expect(parseGuideList('A,B C\n# skip\nD # tail\n\n')).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('the committed onboarding chain is valid against the fixture playbook and follows the ACE chaining data', () => {
+    const chain = loadChainFile(CHAIN_FILE, pb());
+    expect(chain.id).toBe('onboarding');
+    expect(chain.links.map((l) => [l.id, l.on, l.next?.id ?? null])).toEqual([
+      ['TrainingAcademy', 'leave', 'PathwardenHoltburg'],
+      ['PathwardenHoltburg', 'complete', 'UnbiddenDoorHoltburg'],
+      ['UnbiddenDoorHoltburg', 'complete', 'UnbiddenDoorShoushi'],
+      ['UnbiddenDoorShoushi', 'complete', 'UnbiddenDoorSanamar'],
+      ['UnbiddenDoorSanamar', 'complete', 'UnbiddenDoorYaraq'],
+      ['UnbiddenDoorYaraq', 'complete', 'FacilityHub'],
+      ['FacilityHub', null, null],
+    ]);
+    expect(chain.links[0].next?.step0).toBe(pb().guides.PathwardenHoltburg.steps[0].id);
+  });
+
+  it('parseChain rejects unknown guides, duplicates, a leave without untrackOnLeave, a bad "on", and an "on" on the last guide', () => {
+    const book = pb();
+    const mk = (guides: unknown[]): string => JSON.stringify({ schema: 1, id: 'c', guides });
+    const issues = (text: string): string[] => { try { parseChain(text, book); } catch (e) { if (e instanceof ChainError) return e.issues; throw e; } return []; };
+    expect(issues(mk([{ id: 'Nope', on: 'complete' }, { id: 'FacilityHub' }]))[0]).toContain('Nope is not in the playbook');
+    expect(issues(mk([{ id: 'FacilityHub', on: 'complete' }, { id: 'FacilityHub' }])).join('\n')).toContain('listed twice');
+    expect(issues(mk([{ id: 'PathwardenHoltburg', on: 'leave' }, { id: 'FacilityHub' }])).join('\n')).toContain('no untrackOnLeave');
+    expect(issues(mk([{ id: 'PathwardenHoltburg', on: 'sometime' }, { id: 'FacilityHub' }])).join('\n')).toContain('"on" must be leave or complete');
+    expect(issues(mk([{ id: 'PathwardenHoltburg', on: 'complete' }, { id: 'FacilityHub', on: 'complete' }])).join('\n')).toContain('last guide');
+    expect(issues('{')[0]).toContain('not valid JSON');
+    expect(issues(JSON.stringify({ schema: 2, id: 'c', guides: [] }))[0]).toContain('schema');
+  });
+
+  it('the stamp reader returns the stamps of a step that reads only stamps, and null for any detector, item or wrapped step', () => {
+    const book = pb();
+    const read = stepStampReader(book);
+    expect(read('Nope', 'x')).toBeNull();
+    const withStamp = Object.values(book.guides).flatMap((g) => g.steps.map((s) => [g.id, s] as const)).find(([, s]) => 'stamp' in s.done);
+    expect(withStamp).toBeDefined();
+    expect(read(withStamp![0], withStamp![1].id)).toEqual([(withStamp![1].done as { stamp: string }).stamp]);
+    const talk = Object.values(book.guides).flatMap((g) => g.steps.map((s) => [g.id, s] as const)).find(([, s]) => 'talk' in s.done || 'handIn' in s.done);
+    expect(talk).toBeDefined();
+    expect(read(talk![0], talk![1].id)).toBeNull();
+  });
+});
+
+describe('report', () => {
+  const rec = (o: Partial<GuideRecord> = {}): GuideRecord => ({ id: 'A', tier: 'A', mode: 'full', attempt: 1, result: 'pass', flaky: false, classification: null, ms: 1500, steps: [], failure: null, ...o });
+  const header = { runId: '2026-12-11T10-00-00-000Z-x', label: 'x', startedAt: '2026-12-11T10:00:00.000Z', guidesSha: SHA(), playbookSha: SHA(), clientSha: 'abc123', character: '+Simb One' };
+
+  it('totals count each result, flaky guides and the classification of everything that did not pass', () => {
+    const t = computeTotals([rec(), rec({ id: 'B', result: 'wired' }), rec({ id: 'C', result: 'fail', classification: 'content', failure: { step: 's', reason: 'r', dumpDir: '/d' } }), rec({ id: 'D', result: 'skipped', classification: 'env' }), rec({ id: 'E', flaky: true, attempt: 2 })]);
+    expect(t).toMatchObject({ guides: 5, pass: 2, wired: 1, fail: 1, skipped: 1, flaky: 1, ms: 7500 });
+    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1 });
+  });
+
+  it('the report carries schema 1, the header, totals, the abort and the pending ids; json round-trips through parseReport', () => {
+    const r = buildReport(header, [rec()], { guide: 'B', reason: 'lost the server' }, ['B', 'C']);
+    expect(r).toMatchObject({ schema: 1, runId: header.runId, server: { guidesSha: SHA(), playbookSha: SHA() }, clientSha: 'abc123', character: '+Simb One', aborted: { guide: 'B' }, pending: ['B', 'C'] });
+    expect(parseReport(JSON.stringify(r))).toEqual(r);
+  });
+
+  it('parseReport rejects other schemas and records without a result', () => {
+    expect(() => parseReport('{')).toThrow(ReportError);
+    expect(() => parseReport(JSON.stringify({ schema: 2, runId: 'r', guides: [] }))).toThrow(ReportError);
+    expect(() => parseReport(JSON.stringify({ schema: 1, runId: 'r', guides: [{ id: 'A' }] }))).toThrow(/lacks id or result/);
+  });
+
+  it('writeReport writes report.json and summary.md; the summary names failures with their dump dir, wired guides, and the abort; ASCII only', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-report-'));
+    dirs.push(dir);
+    const r = buildReport(header, [rec(), rec({ id: 'W', result: 'wired', mode: 'wired', latchedBy: 's2' }), rec({ id: 'F', result: 'fail', classification: 'content', failure: { step: 's1', reason: 'post stayed FAIL | pipe', dumpDir: '/runs/F' } })], { guide: 'G', reason: 'lost the server' }, ['G']);
+    writeReport(dir, r);
+    expect(loadReport(join(dir, 'report.json'))).toEqual(r);
+    const md = readFileSync(join(dir, 'summary.md'), 'utf8');
+    expect(md).toContain('| F | A | full | fail | content | 1 |');
+    expect(md).toContain('details: /runs/F');
+    expect(md).toContain('ABORTED on G: lost the server');
+    expect(md).toContain('not run (1): G');
+    expect(md).toContain('## Wired');
+    expect(md).toContain('wired (latched by s2)');
+    expect(md).toContain('post stayed FAIL \\| pipe');
+    expect(renderSummary(r).join('\n')).toMatch(/^[\x09\x0a\x0d\x20-\x7e]*$/);
+  });
+
+  it('a repeated round shows in the summary key, and the run directory name keeps the label safe', () => {
+    expect(renderSummary(buildReport(header, [rec({ repeat: 2 })], null, [])).join('\n')).toContain('| A#2 |');
+    expect(runDirName('2026-12-11T10-00-00-000Z', 'my label/../x')).toBe('2026-12-11T10-00-00-000Z-my_label____x');
+    expect(runDirName('u', '')).toBe('u');
+  });
+});
+
+function SHA(): string { return '0123456789abcdef'; }

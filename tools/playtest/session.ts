@@ -46,6 +46,7 @@ export function makeAgentPort(profile: string): AgentPort {
     walkTo: (target) => tool('ac_walk_to', { target, within: 3, timeout_s: 60 }),
     use: (target) => tool('ac_use', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
+    attack: (target) => tool('ac_attack', { target }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
   };
 }
@@ -84,37 +85,49 @@ export interface PlaytestSessionOptions {
   log?: (line: string) => void;
 }
 
-/** What the page and daemon side of a session gives a runner. Everything but `page`, `readIdentity` and `pageNotes` exists only after a full (not `pageOnly`) open. */
-export interface PlaytestSession {
+/** What every open gives a runner: the page handles and the agent port. */
+export interface PlaytestSessionBase {
   page: Page;
   readIdentity: () => Promise<BuildIdentity>;
   /** Page errors and agent console lines (credentials redacted), for failure reports. */
   pageNotes: string[];
-  /** Null for a `pageOnly` open. */
-  control: ShardControl | null;
   /** The ac-agent port for the daemon of `profile`. */
   agent: AgentPort;
-  /** The daemon's chat log path (empty for a `pageOnly` open). */
-  chatLog: string;
   resources: SessionResources;
   /** `close()` is `resources.close(profile)`. */
   close: () => Promise<void>;
 }
 
-export type OpenResult = { ok: true; session: PlaytestSession } | { ok: false; exit: number };
+/** A full open (page booted into the world, daemon attached): the shard control exists. */
+export interface PlaytestSession extends PlaytestSessionBase {
+  control: ShardControl;
+  /** The daemon's chat log path. */
+  chatLog: string;
+}
+
+/** A `pageOnly` open: no login, no daemon, so no shard control. */
+export interface PageOnlySession extends PlaytestSessionBase {
+  control: null;
+  chatLog: '';
+}
+
+export type OpenResult<S = PlaytestSession | PageOnlySession> = { ok: true; session: S } | { ok: false; exit: number };
 
 /**
  * The phases of the Phase 0 gate's main(), in order and with the same messages and exit codes:
  * 1. the page (AC_BASE, or Vite on this worktree) 2. the browser 3. goto -> identity -> game-file import -> in world 4. the ac-agent daemon, ShardControl.
  * `buildHint` is wrongBuildHint(process.env, !!process.env.AC_BASE) read by the caller BEFORE this runs (this sets AC_BASE when it serves Vite).
  */
+export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string; pageOnly: true }): Promise<OpenResult<PageOnlySession>>;
+export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string; pageOnly?: false }): Promise<OpenResult<PlaytestSession>>;
+export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string }): Promise<OpenResult>;
 export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string }): Promise<OpenResult> {
   const log = o.log ?? ((l: string) => console.log(l));
   const resources = o.resources ?? new SessionResources();
   const buildHint = o.buildHint ?? '';
   // At every phase boundary: once the run deadline has fired, start nothing new (the cleanup waits for the caller to settle, then shuts down what exists).
   const expiredAt = (phase: string): boolean => { if (o.signal?.expired) console.error(`[gate] run deadline reached before ${phase}`); return !!o.signal?.expired; };
-  const fail = (exit: number): OpenResult => ({ ok: false, exit });
+  const fail = (exit: number): { ok: false; exit: number } => ({ ok: false, exit });
 
   // 1. The page: an already served TEST build (AC_BASE, a sim grant), or this worktree on a free port.
   if (!process.env.AC_BASE) {
@@ -153,7 +166,7 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const agent = makeAgentPort(o.profile);
   const close = (): Promise<void> => resources.close(o.profile);
 
-  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, control: null, agent, chatLog: '', resources, close } };
+  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, control: null, agent, chatLog: '' as const, resources, close } };
 
   // 3. goto -> identity -> import the game files -> in world (bootPage fixes that order; a fresh profile sits on the first-run screen without the import).
   const url = gameUrl({ params: [['agent', '1'], ['debug', '1'], ['diag', '1']] });
