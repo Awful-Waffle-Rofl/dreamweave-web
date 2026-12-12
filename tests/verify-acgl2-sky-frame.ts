@@ -14,7 +14,10 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { ACGL2_SKY_GOLDEN } from './_harness/acgl2SkyGoldenValues.js';
 import { SKY_OBJ_SCALE, SkyObjectsFrame, skyCloudScroll, type SkyHideInput } from '@ac/world-geom/skyFrame.js';
-import { skyObjectArcAngle } from '@ac/world-geom';
+import { skyObjectArcAngle, fitSkyPlanarUv, skyBorderMaxVisible, skyEdgeWindow, SKY_PLANAR_UV_TOLERANCE } from '@ac/world-geom';
+import * as THREE from 'three';
+import { applyCloudParallax, fitPlanarUv } from '../packages/renderer/src/dreamweave/world/skyFollow.ts';
+import { borderMaxVisible, edgeWindow } from '../packages/renderer/src/dreamweave/world/skyQuadEdge.ts';
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
 const VIEWERS: ReadonlyArray<readonly [number, number, number]> = [[100, 50, 100], [5000.25, 12, -7000.75]];
@@ -151,5 +154,86 @@ describe('SkyObjectsFrame (synthetic)', () => {
     expect(f.uvX[0]).toBe(skyCloudScroll(7.7, 0.3));
     expect(f.uvY[0]).toBe(skyCloudScroll(7.7, -2));
     expect(f.uvX[1]).toBe(0);
+  });
+});
+
+describe('DreamWeave sky pieces the evaluator carries (owner ruling 2026-12-02), against the three.js code', () => {
+  /** A cloud dome: a 9 x 9 grid in x / z, dome-local metres, with a planar UV (u = 0.004 x + 0.001 z + 0.3, v = -0.002 x + 0.005 z + 0.7). */
+  const dome = () => {
+    const pos: number[] = []; const uv: number[] = [];
+    for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
+      const x = (i - 4) * 37.5, z = (j - 4) * 41.25;
+      pos.push(x, 3 + 0.01 * x * z, z); uv.push(0.004 * x + 0.001 * z + 0.3, -0.002 * x + 0.005 * z + 0.7);
+    }
+    return { pos: Float32Array.from(pos), uv: Float32Array.from(uv) };
+  };
+  const obj = (o: Partial<DayGroup['skyObjects'][number]>): DayGroup['skyObjects'][number] => ({
+    beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0.013, texVelocityY: -0.021, defaultGFXObjectId: 0x01000001, defaultPESObjectId: 0, properties: 0, ...o,
+  });
+  const key = (begin: number, rotate: number): DayGroup['skyTime'][number] => ({
+    begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0,
+    skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate, transparent: -1, luminosity: -1, maxBright: 0 }],
+  });
+
+  it('the planar fit equals three\'s fitPlanarUv on the same vertices, and a non-planar mesh gets none', () => {
+    const { pos, uv } = dome();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const t = fitPlanarUv(g)!;
+    const f = fitSkyPlanarUv(pos, uv)!;
+    for (const k of ['ux', 'uz', 'u0', 'vx', 'vz', 'v0'] as const) expect(f[k]).toBeCloseTo(t[k], 9);
+    expect(f.maxResidual).toBeLessThanOrEqual(SKY_PLANAR_UV_TOLERANCE);
+    const bent = Float32Array.from(uv); bent[10] += 0.05; // one vertex off the plane
+    expect(fitSkyPlanarUv(pos, bent)).toBeNull();
+  });
+
+  it('the cloud offset (scroll + parallax) equals three\'s applyCloudParallax for a rotated dome over a grid of viewers and times; a landblock crossing does not move the sky', () => {
+    const { pos, uv } = dome();
+    const rotate = 37;
+    const o = obj({});
+    const f = new SkyObjectsFrame([o], [key(0, rotate), key(0.5, rotate)], undefined, [fitSkyPlanarUv(pos, uv)]);
+    f.update(0.25, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.rotY[0]).toBeCloseTo(rotate * Math.PI / 180, 12); // the control: a real, non-zero rotation (the parallax goes through it)
+    // three: pivot (rotation.y) -> mesh (scale 1/4) -> the dome, one scrolling map
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const map = new THREE.Texture();
+    const mat = new THREE.MeshBasicMaterial({ map });
+    const mesh = new THREE.Mesh(geom, mat); mesh.scale.setScalar(SKY_OBJ_SCALE);
+    const pivot = new THREE.Group(); pivot.rotation.y = f.rotY[0]; pivot.add(mesh);
+    const group = new THREE.Group(); group.add(pivot);
+    const entry = { mesh: pivot, skyObj: { texVelocityX: o.texVelocityX, texVelocityY: o.texVelocityY, properties: 0 }, isWeather: false, litMaterials: [{ material: mat }] };
+    let moved = 0;
+    for (const t of [0, 3.7, 123.456, 9999.1]) for (const v of [[100, 50, 100], [191.9, 0, 5], [192.1, 0, 5], [5000.25, 12, -7000.75], [-300, 4, 250]] as const) {
+      applyCloudParallax([entry], t, new THREE.Vector3(v[0], v[1], v[2]), SKY_OBJ_SCALE);
+      f.inp[2] = v[0]; f.inp[3] = v[1]; f.inp[4] = v[2];
+      f.scroll(t, true);
+      expect(f.uvX[0]).toBeCloseTo(map.offset.x, 9);
+      expect(f.uvY[0]).toBeCloseTo(map.offset.y, 9);
+      if (Math.abs(f.uvX[0] - skyCloudScroll(t, o.texVelocityX)) > 1e-6) moved++;
+    }
+    expect(moved).toBeGreaterThan(10); // the control: the parallax term is not zero for most of the grid
+    // without follow the offset is the bare scroll (retail)
+    f.scroll(3.7, false);
+    expect(f.uvX[0]).toBe(skyCloudScroll(3.7, o.texVelocityX));
+    // crossing a landblock line (x 191.9 -> 192.1) moves the follow-placed set by 0 (retail: the whole set jumps 192 m)
+    const place = (x: number, follow: boolean): number => { f.place(x, 0, 5, follow); return f.posX[0]; };
+    expect(place(192.1, true)).toBe(place(191.9, true));
+    expect(Math.abs(place(192.1, false) - place(191.9, false))).toBeGreaterThan(40);
+  });
+
+  it('a weather layer and a layer with no planar fit take the bare scroll even with follow', () => {
+    const f = new SkyObjectsFrame([obj({ properties: 0x4 }), obj({})], [key(0, 0)], undefined, [fitSkyPlanarUv(dome().pos, dome().uv), null]);
+    f.inp[2] = 500; f.inp[4] = -300;
+    f.scroll(7.7, true);
+    expect(f.uvX[0]).toBe(skyCloudScroll(7.7, 0.013));
+    expect(f.uvX[1]).toBe(skyCloudScroll(7.7, 0.013));
+  });
+
+  it('the additive-quad edge window and the border test equal skyQuadEdge.ts', () => {
+    for (const [x, y] of [[0, 0], [63, 63], [10, 64], [100, 30], [127, 127], [64, 5], [20, 20]]) expect(skyEdgeWindow(x, y, 128, 128)).toBeCloseTo(edgeWindow(x, y, 128, 128), 12);
+    const img = (edge: number) => { const d = new Uint8Array(16 * 16 * 4).fill(0); for (let i = 0; i < 16 * 16; i++) d[i * 4 + 3] = 255; for (let x = 0; x < 16; x++) d[x * 4] = edge; return { data: d, width: 16, height: 16 }; };
+    for (const e of [0, 2, 3, 12]) expect(skyBorderMaxVisible(img(e))).toBe(borderMaxVisible(img(e)));
+    expect(skyBorderMaxVisible(img(12))).toBe(12);
   });
 });

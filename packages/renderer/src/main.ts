@@ -24437,7 +24437,7 @@ async function main() {
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
           farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
-        sky: skyFrameSource(skybox),
+        sky: skyFrameSource(skybox, () => isDreamWeave()),
       },
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world

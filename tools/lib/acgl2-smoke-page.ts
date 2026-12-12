@@ -822,6 +822,7 @@ function main(): unknown {
   //      opaque draw would have failed against a nearer surface: the pixel proves the pass drew, lit the surface by its Emissive, and ignored depth. The control group
   //      draws nothing, and a sky with the weather gate off draws nothing of its after-sky object.
   const WORLD0 = 1000;
+  const H2 = H;
   const sctx = context();
   if (!sctx) { results.push({ name: 'sky: fourth context', samples: [], ok: false, note: 'no WebGL2 context' }); }
   else {
@@ -879,6 +880,51 @@ function main(): unknown {
     results.push({ name: 'sky: control - a player indoors draws nothing in pass 1', samples: [], ok: anyLike(pin, sred3) === 0 });
     const pe0 = sdraw({ ...sin, dayGroup: 1 }, 0, false);
     results.push({ name: 'sky: control - an empty day group draws nothing', samples: [], ok: anyLike(pe0, sred3) === 0 });
+    // The DreamWeave additive-quad edge fade (u_skyUv.w, BUG.moon-halo-square), on a real driver: a square arc quad whose UVs span 0..1 draws the plain colour over its whole
+    // square, and with the fade flag only inside the window (full inside 0.7 of the inscribed radius, black at the circle and in the corners).
+    {
+      const H = 3; // half the quad, model units; x 1/4 scale = 0.75 in clip
+      const quad = { positions: new Float32Array([-4.52 - H, -H, 0.5, -4.52 + H, -H, 0.5, -4.52 + H, H, 0.5, -4.52 - H, H, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [1, 1] };
+      const qb = sa.arena!.add(quad, () => ({ slot: 0, list: 'opaque' })).batches;
+      const qBatches = new BatchTable();
+      for (const b of qb) qBatches.push(PIPE_MESH_OPAQUE, sred.bucket, 0, b.firstIndex, b.count);
+      let fadeOn = false;
+      const QG = 0x01000b01;
+      const qlib = {
+        batches: qBatches, arcEdgeFade: () => fadeOn,
+        meshes: [{ batchStart: 0, batchEnd: qBatches.n, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 2 }],
+        chains: [{ gfxId: QG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+        objectFor: () => ({ objId: QG, parts: [{ gfxId: QG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
+        retainObject() { /* none */ }, releaseObject() { /* none */ },
+      } as unknown as ModelLib;
+      const arcGroup = [{ chanceOfOccur: 1, dayName: 'halo', skyObjects: [{ ...skyObj(QG, 0), beginAngle: 0, endAngle: 180, beginTime: 0, endTime: 1 }], skyTime: [skyKey] }] as never;
+      const qdraw = (fade: boolean): Uint8Array => {
+        fadeOn = fade;
+        const qs = new SkyPass(particleHostOf(sa, qlib), arcGroup);
+        sctx.bindFramebuffer(sctx.FRAMEBUFFER, null);
+        sctx.viewport(0, 0, W, H2);
+        sctx.clearColor(0, 0, 0, 1); sctx.clearDepth(1); sctx.depthMask(true);
+        sctx.clear(sctx.COLOR_BUFFER_BIT | sctx.DEPTH_BUFFER_BIT | sctx.STENCIL_BUFFER_BIT);
+        sa.invalidateGlState(); sa.cache.resetFrame();
+        se.frame({}, [0, 0, 0], [WORLD0, 0, 0]);
+        qs.update({ ...sin, dayGroup: 0, timeOfDay: 0.5 }, scam);
+        qs.draw(0);
+        se.err('sky halo draw');
+        const buf = new Uint8Array(W * H2 * 4);
+        sctx.readPixels(0, 0, W, H2, sctx.RGBA, sctx.UNSIGNED_BYTE, buf);
+        qs.dispose();
+        return buf;
+      };
+      const countIn = (buf: Uint8Array, pred: (r: number, g: number, b: number) => boolean): number => { let n = 0; for (let i = 0; i < W * H2; i++) if (pred(buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2])) n++; return n; };
+      const full = (r: number, g: number, b: number): boolean => near([r, g, b], sred3);
+      const lit = (r: number, g: number, b: number): boolean => r + g + b > 6;
+      const plain = qdraw(false);
+      const faded = qdraw(true);
+      const plainFull = countIn(plain, full), fadedFull = countIn(faded, full);
+      results.push({ name: 'sky: an additive arc quad draws its whole square without the edge fade', samples: [], ok: plainFull > 200, note: `${plainFull} px` });
+      results.push({ name: 'sky: with the edge fade only the inner window is at full colour (the corners and the rim are black)', samples: [], ok: fadedFull > 20 && fadedFull < plainFull * 0.7, note: `plain ${plainFull} px, faded ${fadedFull} px` });
+      results.push({ name: 'sky: ... the fade is a ramp (some pixels sit between black and full), and the lit area shrinks', samples: [], ok: countIn(faded, (r, g, b) => lit(r, g, b) && !full(r, g, b)) > 5 && countIn(faded, lit) < countIn(plain, lit), note: `faded lit ${countIn(faded, lit)} vs ${countIn(plain, lit)}` });
+    }
     se.err('sky scenario');
     sky.dispose();
     sa.dispose();

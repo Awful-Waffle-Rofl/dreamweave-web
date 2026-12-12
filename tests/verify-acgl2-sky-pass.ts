@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, type ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { fitSkyPlanarUv, skyCloudScroll, skyWrapUnit } from '@ac/world-geom';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
@@ -47,6 +48,7 @@ function build() {
   const lib = {
     batches: r.batches, meshes: r.meshes, chains: r.chains,
     objectFor: (id: number) => recs[GFX.indexOf(id)] ?? null,
+    arcEdgeFade: (id: number) => id === GFX[1], // the sun arc's texture has a non-black border here
     retainObject() { r.refs.retained++; }, releaseObject() { r.refs.released++; },
   } as unknown as ModelLib;
   const sky = new SkyPass(particleHostOf(r.a, lib), [group()]);
@@ -182,6 +184,50 @@ describe('SkyPass placement hand-off: the u_skyModel the shader gets', () => {
   });
 });
 
+describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
+  const models = (t: ReturnType<typeof build>, pass: 0 | 1): number[][] => {
+    const from = t.r.fake.log.length;
+    t.sky.draw(pass);
+    return t.r.fake.since(from).filter((c) => c.name === 'uniformMatrix4fv' && (c.args[0] as { name?: string }).name === 'u_skyModel').map((c) => Array.from(c.args[2] as ArrayLike<number>));
+  };
+  it('follow: a non-weather object sits under the viewer (translation = the group offset only), and a landblock crossing does not move it; without follow it jumps 192 m', () => {
+    const t = build();
+    const at = (x: number, follow: boolean): number[] => { t.cam[0] = x; t.cam[1] = 50; t.cam[2] = 400; t.sky.update({ ...t.input, follow }, t.cam); return models(t, 0)[0]; };
+    const a = at(191.9, true), b = at(192.1, true);
+    expect(a[12]).toBeCloseTo(1.13, 4); expect(a[14]).toBeCloseTo(0.61, 4); expect(a[13]).toBeCloseTo(-12.5, 4);
+    expect(b[12]).toBeCloseTo(a[12], 6); expect(b[14]).toBeCloseTo(a[14], 6);
+    const c = at(191.9, false), d = at(192.1, false);
+    expect(Math.abs(d[12] - c[12])).toBeGreaterThan(40); // retail: the corner of the viewer's landblock changes, the whole set jumps
+  });
+
+  it('follow: a cloud layer\'s texture offset is its scroll plus the parallax from its mesh\'s planar UV fit; without follow, or with no fit, the bare scroll', () => {
+    const t = build();
+    const positions = Float32Array.from([-100, 0, -100, 100, 0, -100, 100, 0, 100, -100, 0, 100]);
+    const uvs = Float32Array.from([0.1, 0.2, 0.9, 0.2, 0.9, 0.8, 0.1, 0.8]); // u = 0.004 x + 0.5, v = 0.003 z + 0.5
+    (t.r.meshes[2] as { geom?: unknown }).geom = { positions, uvs };
+    const fit = fitSkyPlanarUv(positions, uvs)!;
+    expect(fit).not.toBeNull();
+    t.cam[0] = 100; t.cam[1] = 50; t.cam[2] = 400;
+    const scrollU = skyCloudScroll(3.5, 0.01), scrollV = skyCloudScroll(3.5, 0.02);
+    t.sky.update({ ...t.input, follow: true }, t.cam);
+    const withFollow = observe(t, 0).uvs[2];
+    expect(withFollow[0]).toBeCloseTo(skyWrapUnit(scrollU + fit.ux * 100 + fit.uz * 400), 6);
+    expect(withFollow[1]).toBeCloseTo(skyWrapUnit(scrollV + fit.vx * 100 + fit.vz * 400), 6);
+    expect(Math.abs(withFollow[0] - scrollU)).toBeGreaterThan(1e-3); // the control: the parallax term is not nothing
+    t.sky.update({ ...t.input, follow: false }, t.cam);
+    const retail = observe(t, 0).uvs[2];
+    expect(retail[0]).toBeCloseTo(scrollU, 6); expect(retail[1]).toBeCloseTo(scrollV, 6);
+  });
+
+  it('follow: only the arc whose texture border is not black gets the edge fade (u_skyUv.w); without follow none does', () => {
+    const t = build();
+    t.sky.update({ ...t.input, follow: true }, t.cam);
+    expect(observe(t, 0).uvs.map((u) => u[3])).toEqual([0, 1, 0]); // base sky, the sun arc, the cloud layer
+    t.sky.update({ ...t.input, follow: false }, t.cam);
+    expect(observe(t, 0).uvs.map((u) => u[3])).toEqual([0, 0, 0]);
+  });
+});
+
 describe('Acgl2.attachDats twice', () => {
   const STUB = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: { terrainInfo: { landSurfaces: { texMerge: null } } } } as never;
   it('disposes the old particles and sky, into the library that retained them (before the library is replaced), and builds new ones', () => {
@@ -191,13 +237,13 @@ describe('Acgl2.attachDats twice', () => {
     a.attachDats(STUB);
     const oldSky = a.sky!, oldParticles = a.particles!, oldLib = a.lib!;
     expect(oldSky).not.toBeNull(); expect(oldParticles).not.toBeNull(); expect(oldLib).not.toBeNull();
-    const seen: Array<[string, unknown]> = [];
+    const seen: Array<[string, boolean]> = []; // [which, was the library still the OLD one (identity: two fresh libraries are deeply equal)]
     const skyDispose = oldSky.dispose.bind(oldSky);
-    oldSky.dispose = () => { seen.push(['sky', a.lib]); skyDispose(); };
+    oldSky.dispose = () => { seen.push(['sky', a.lib === oldLib]); skyDispose(); };
     const partDispose = oldParticles.dispose.bind(oldParticles);
-    oldParticles.dispose = () => { seen.push(['particles', a.lib]); partDispose(); };
+    oldParticles.dispose = () => { seen.push(['particles', a.lib === oldLib]); partDispose(); };
     a.attachDats(STUB);
-    expect(seen).toEqual([['particles', oldLib], ['sky', oldLib]]); // each saw the OLD library when it released
+    expect(seen).toEqual([['particles', true], ['sky', true]]); // each saw the OLD library when it released
     expect(a.sky).not.toBe(oldSky);
     expect(a.particles).not.toBe(oldParticles);
     expect(a.lib).not.toBe(oldLib);

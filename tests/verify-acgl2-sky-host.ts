@@ -39,7 +39,7 @@ function rig(opts: { throwInSky?: boolean } = {}) {
   const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 9 };
   const builder = new FrameInputBuilder({
     scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
-    sky: skyFrameSource(clock),
+    sky: skyFrameSource(clock, () => true),
   });
   const run = (pivots: readonly THREE.Object3D[] | null) => drawAcgl2Frame({
     renderer, scene, camera, acgl2, sky: [gradient, group], skyScene, acglSkyPivots: pivots, ported: [terrain],
@@ -66,7 +66,7 @@ describe('acgl2 sky in the host frame', () => {
   it('the FrameInput carries the sky state exactly when acgl2 draws it', () => {
     const r = rig();
     r.run([r.pivot]);
-    expect(r.sawSky()).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: false });
+    expect(r.sawSky()).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: true });
     const r2 = rig();
     r2.run(null);
     expect(r2.sawSky()).toBeUndefined();
@@ -106,8 +106,13 @@ describe('which renderer draws the sky objects (skyDrawnByAcgl2)', () => {
     expect(skyDrawnByAcgl2({ ...off, skydetail: true })).toBe(false);
   });
 
-  it('the sky input never asks for the DreamWeave follow: retail anchors the sky at the landblock corner (GameSky::UpdatePosition @ 00506dd0)', () => {
+  it('the sky input carries the host\'s follow switch (the DreamWeave edition: owner ruling 2026-12-02), read each frame; retail anchors the sky at the landblock corner (GameSky::UpdatePosition @ 00506dd0)', () => {
     const clock = { currentTimeOfDay: 0.1, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 1 };
-    expect(skyFrameSource(clock)().follow).toBe(false);
+    let dw = true;
+    const src = skyFrameSource(clock, () => dw);
+    expect(src().follow).toBe(true);
+    dw = false;
+    expect(src().follow).toBe(false);
   });
+});
 });

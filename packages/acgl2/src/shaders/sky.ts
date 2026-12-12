@@ -13,6 +13,8 @@
  *                last SetTranslucency); w = fog on (the override is active)
  *   u_skyUv      xy = the texture offset (a cloud layer's or the rain sheet's scroll); z = 1 clamps the sample inside the texture (the base sky box: its
  *                faces span exactly one tile, and a wrapped bilinear tap at a seam would show a bright hairline)
+ *                w = 1 fades the texture to black over the outer 30% of the quad's inscribed radius (the DreamWeave edition's additive-arc halo, BUG.moon-halo-square;
+ *                `skyEdgeWindow` in world-geom: 1 inside 0.7 of the radius, smoothstep to 0 at the circle and beyond)
  *   u_skyBase    1 = the base sky: opaque output (alpha 1)
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
  *
@@ -71,6 +73,10 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}void main() {
     uv = clamp(uv, half_px, 1.0 - half_px);
   }
   vec4 texel = texture(u_tex, vec3(uv, s0.y), u_sunColor.w);
+  if (u_skyUv.w > 0.5) {
+    float edgeT = clamp((length(v_uv - vec2(0.5)) * 2.0 - 0.7) / 0.3, 0.0, 1.0);
+    texel.rgb *= 1.0 - edgeT * edgeT * (3.0 - 2.0 * edgeT);
+  }
 ${reencode(p, 'texel')}  float emissive = u_skyParams.x >= 0.0 ? u_skyParams.x : s0.w;
   bool additive = mod(s1.w, 2.0) >= 1.0;
   vec3 c = texel.rgb * clamp(v_light + vec3(emissive), 0.0, 1.0);

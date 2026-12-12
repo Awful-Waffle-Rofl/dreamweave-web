@@ -13,8 +13,10 @@
  *
  * What differs from retail, on purpose: pass 1 runs after three.js's main pass (the host's creatures, drawn there where retail draws its objects in the landblock walk) and
  * before acgl2's alpha list, which is where retail has it (`LScape::draw` @ 00506330 ends with `GameSky::Draw(sky, 1)`, `FlushAlphaList` follows); three's own transparent
- * materials, drawn in its main pass, therefore land before the weather sheet where retail's land after it. Placement: the host passes `follow` false, the retail anchor
- * (no DreamWeave follow, so no cloud counter-scroll either); `follow` stays an input because the evaluator is pinned against the DreamWeave edition's placement too.
+ * materials, drawn in its main pass, therefore land before the weather sheet where retail's land after it. Placement: with `follow` (the DreamWeave edition, owner ruling 2026-12-02) a non-weather sky object sits under the
+ * viewer, a cloud layer counter-scrolls so its clouds stay fixed over the world, and an additive arc quad whose texture border is not black fades at its edge, exactly as
+ * three.js draws the DreamWeave sky (dreamweave/world/skyFollow.ts, skyQuadEdge.ts); without it the placement is retail's, (0, 0, 0) of the viewer's landblock
+ * (`GameSky::UpdatePosition` @ 00506dd0), which jumps 192 m at a landblock line.
  * A sky surface is never delayed into the alpha list: `D3DPolyRender::DrawMesh` @ 0059d4a0 takes the delay branch only while the sky-draw flag is clear, so retail draws
  * every sky surface immediately, in object order, which is what the pass does.
  *
@@ -23,7 +25,7 @@
  * Nothing allocates per frame once the day group is built.
  */
 import type { DayGroup } from '@ac/dat-parser/file-types/RegionDesc.js';
-import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE, SkyObjectsFrame, type SkyHideInput } from '@ac/world-geom';
+import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE, SkyObjectsFrame, fitSkyPlanarUv, type SkyHideInput, type SkyPlanarUv } from '@ac/world-geom';
 import type { ExecPipeline } from '../draw/Executor.js';
 import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_INVALPHA_ADD } from '../draw/Pipelines.js';
 import type { ParticleHost } from '../particles/Particles.js';
@@ -42,7 +44,7 @@ export interface SkyFrameInput {
   fogOverrideActive: boolean;
   /** Seconds the texture scroll has run (SkyboxRenderer.cloudTime). */
   cloudUvTime: number;
-  /** Non-weather objects take the viewer's horizontal position (the DreamWeave edition's three.js rule, dreamweave/world/skyFollow.ts). The host passes false: retail anchors them at the landblock corner. */
+  /** The DreamWeave edition's smooth-follow sky: non-weather objects take the viewer's horizontal position, cloud layers counter-scroll, an additive arc quad fades at its edge (dreamweave/world/skyFollow.ts; retail anchors them at the landblock corner). */
   follow: boolean;
 }
 
@@ -58,7 +60,7 @@ export interface SkyStats {
 const BASE = 0, ALPHA = 1, ADD = 2;
 const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
 
-interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number }
+interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** An additive arc whose texture border is not black: the fragment stage fades it to black at the quad's edge. */ edgeFade: boolean }
 
 export class SkyPass {
   private groups: readonly DayGroup[] | null;
@@ -67,6 +69,8 @@ export class SkyPass {
   private objs: SkyObject[] = [];
   private readonly hide: SkyHideInput = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
   private fogOn = 0;
+  /** The DreamWeave edition's switches ride on `follow` (placement, cloud counter-scroll and the halo edge fade are one owner ruling, 2026-12-02). */
+  private follow = false;
   private readonly m = new Float32Array(16);
   private pipes: ExecPipeline[] | null = null;
   private pipesFor: unknown = null;
@@ -92,11 +96,12 @@ export class SkyPass {
     const hide = this.hide;
     hide.weatherEnabled = f.weatherEnabled; hide.playerOutside = f.playerOutside; hide.fogOverrideActive = f.fogOverrideActive;
     this.fogOn = f.fogOverrideActive ? 1 : 0;
+    this.follow = f.follow;
     // The doubles go in through the evaluator's typed array, not as call arguments (a boxed heap number per call otherwise: README "Allocation rules").
     const inp = fr.inp;
     inp[0] = f.timeOfDay; inp[1] = f.cloudUvTime; inp[2] = camera[0]; inp[3] = camera[1]; inp[4] = camera[2];
     fr.updateIn(hide);
-    fr.scrollIn();
+    fr.scrollIn(f.follow);
     fr.placeIn(f.follow);
   }
 
@@ -114,10 +119,12 @@ export class SkyPass {
     const g = this.groups && index >= 0 && index < this.groups.length ? this.groups[index] : null;
     if (!g || !lib) { this.stats.objects = 0; this.stats.modelled = 0; return; }
     const drawable: number[] = [];
+    const planar: Array<SkyPlanarUv | null> = [];
+    const planarFor: number[] = [];
     let modelled = 0;
     for (const so of g.skyObjects) {
       const gfxId = so.defaultGFXObjectId >>> 0;
-      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0 };
+      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0, edgeFade: false };
       // Only a GfxObj (0x01) is a dome: a Setup (0x02) sky object is a script carrier (rain loops, thunder, the sky emitter), drawn by its emitters.
       if (gfxId !== 0 && (gfxId >>> 24) === 0x01) {
         const rec = lib.objectFor(gfxId, false);
@@ -127,7 +134,10 @@ export class SkyPass {
           if (mesh >= 0) {
             lib.retainObject(rec);
             const me = lib.meshes[mesh];
-            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd };
+            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, edgeFade: false };
+            const geom = (me as { geom?: { positions: ArrayLike<number>; uvs: ArrayLike<number> } }).geom;
+            planar.push(geom ? fitSkyPlanarUv(geom.positions, geom.uvs) : null);
+            planarFor.push(this.objs.length);
             modelled++;
           }
         }
@@ -135,7 +145,15 @@ export class SkyPass {
       this.objs.push(entry);
       drawable.push(entry.rec ? 1 : 0);
     }
-    this.frame = new SkyObjectsFrame(g.skyObjects, g.skyTime, drawable);
+    const fits: Array<SkyPlanarUv | null> = this.objs.map(() => null);
+    for (let k = 0; k < planarFor.length; k++) fits[planarFor[k]] = planar[k];
+    const fr = new SkyObjectsFrame(g.skyObjects, g.skyTime, drawable, fits);
+    // The DreamWeave edition fades an additive arc quad whose texture border is not black (BUG.moon-halo-square): decided once per object from the decoded texture.
+    for (let i = 0; i < this.objs.length; i++) {
+      const o = this.objs[i];
+      if (o.rec && fr.flags[i].isArc && lib.arcEdgeFade) o.edgeFade = lib.arcEdgeFade(g.skyObjects[i].defaultGFXObjectId >>> 0);
+    }
+    this.frame = fr;
     this.stats.objects = g.skyObjects.length;
     this.stats.modelled = modelled;
   }
@@ -215,7 +233,7 @@ export class SkyPass {
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
       const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
       gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
-      gl.uniform4f(this.uUv, fr.uvX[i], fr.uvY[i], fl.isBaseSky ? 1 : 0, 0);
+      gl.uniform4f(this.uUv, fr.uvX[i], fr.uvY[i], fl.isBaseSky ? 1 : 0, o.edgeFade && this.follow ? 1 : 0);
       gl.uniform1f(this.uBase, fl.isBaseSky ? 1 : 0);
       cache.note(4);
       drawn++;

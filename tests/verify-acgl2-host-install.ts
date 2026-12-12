@@ -516,7 +516,7 @@ describe('acgl2 sky wiring through the install (roots.skyPivots, knobs.threeSky,
     r.a.calls.length = 0;
     r.frame();
     expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
-    expect(r.a.seenSky.at(-1)).toMatchObject({ dayGroup: 3, follow: false });
+    expect(r.a.seenSky.at(-1)).toMatchObject({ dayGroup: 3, follow: false }) // what the rig's source returns; the host's own switch is tested in verify-acgl2-sky-host.ts;
   });
 
   it('knobs.threeSky hands the sky back to three: no sky pass, no sky input, the pivot stays in the pre-pass', async () => {

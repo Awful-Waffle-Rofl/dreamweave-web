@@ -36,6 +36,88 @@ export function skyCloudScroll(cloudUvTime: number, texVelocity: number): number
   return (cloudUvTime * texVelocity) % 1.0;
 }
 
+/**
+ * A planar texture projection over a geometry's own dome-local x / z: u = ux * x + uz * z + u0, v = vx * x + vz * z + v0 (the DreamWeave cloud counter-scroll's input,
+ * dreamweave/world/skyFollow.ts `PlanarUv`). `maxResidual` is the worst |fit - actual| over the vertices, texture units.
+ */
+export interface SkyPlanarUv { ux: number; uz: number; u0: number; vx: number; vz: number; v0: number; maxResidual: number }
+
+/** A fit worse than this is not a planar projection (a texel is 1/256 of a unit on the 256 px cloud maps): the layer gets no parallax. */
+export const SKY_PLANAR_UV_TOLERANCE = 1e-3;
+
+/** Keep an offset in [0, 1) (skyFollow.ts `wrapUnit`). */
+export function skyWrapUnit(x: number): number {
+  const r = x % 1;
+  return r < 0 ? r + 1 : r;
+}
+
+/**
+ * Least-squares fit of u and v against x / z over `positions` (xyz triples, dome-local, Y up) and `uvs` (uv pairs); null without usable data or when the position
+ * matrix is singular. The same normal equations as skyFollow.ts `fitPlanarUv` (three's Matrix3 inverse), solved here by Cramer's rule; the residual is computed alike.
+ * Returns the fit only when its residual is within SKY_PLANAR_UV_TOLERANCE (skyFollow.ts `planarUvOf`).
+ */
+export function fitSkyPlanarUv(positions: ArrayLike<number>, uvs: ArrayLike<number>): SkyPlanarUv | null {
+  const n = Math.floor(positions.length / 3);
+  if (n < 3 || Math.floor(uvs.length / 2) !== n) return null;
+  let sxx = 0, sxz = 0, szz = 0, sx = 0, sz = 0;
+  let sxu = 0, szu = 0, su = 0, sxv = 0, szv = 0, sv = 0;
+  for (let i = 0; i < n; i++) {
+    const x = positions[i * 3], z = positions[i * 3 + 2], u = uvs[i * 2], v = uvs[i * 2 + 1];
+    sxx += x * x; sxz += x * z; szz += z * z; sx += x; sz += z;
+    sxu += x * u; szu += z * u; su += u;
+    sxv += x * v; szv += z * v; sv += v;
+  }
+  // | sxx sxz sx | |a|   |b0|
+  // | sxz szz sz | |b| = |b1|
+  // | sx  sz  n  | |c|   |b2|
+  const det = (a0: number, a1: number, a2: number, b0: number, b1: number, b2: number, c0: number, c1: number, c2: number): number =>
+    a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0);
+  const d = det(sxx, sxz, sx, sxz, szz, sz, sx, sz, n);
+  if (Math.abs(d) < 1e-9) return null;
+  const solve = (b0: number, b1: number, b2: number): [number, number, number] => [
+    det(b0, sxz, sx, b1, szz, sz, b2, sz, n) / d,
+    det(sxx, b0, sx, sxz, b1, sz, sx, b2, n) / d,
+    det(sxx, sxz, b0, sxz, szz, b1, sx, sz, b2) / d,
+  ];
+  const cu = solve(sxu, szu, su);
+  const cv = solve(sxv, szv, sv);
+  let maxResidual = 0;
+  for (let i = 0; i < n; i++) {
+    const x = positions[i * 3], z = positions[i * 3 + 2];
+    maxResidual = Math.max(maxResidual, Math.abs(cu[0] * x + cu[1] * z + cu[2] - uvs[i * 2]), Math.abs(cv[0] * x + cv[1] * z + cv[2] - uvs[i * 2 + 1]));
+  }
+  if (maxResidual > SKY_PLANAR_UV_TOLERANCE) return null;
+  return { ux: cu[0], uz: cu[1], u0: cu[2], vx: cv[0], vz: cv[1], v0: cv[2], maxResidual };
+}
+
+/** A border channel at or under this byte counts as black (dreamweave/world/skyQuadEdge.ts EDGE_BLACK_MAX). */
+export const SKY_EDGE_BLACK_MAX = 2;
+/** Fraction of the inscribed radius where the additive-quad edge fade starts (EDGE_FADE_INNER). */
+export const SKY_EDGE_FADE_INNER = 0.7;
+
+/** The brightest colour channel among the outermost texel ring's texels with alpha > 0 (skyQuadEdge.ts `borderMaxVisible`). */
+export function skyBorderMaxVisible(img: { data: ArrayLike<number>; width: number; height: number }): number {
+  const { data, width: w, height: h } = img;
+  let max = 0;
+  for (let y = 0; y < h; y++) {
+    const edgeRow = y === 0 || y === h - 1;
+    for (let x = 0; x < w; x += edgeRow ? 1 : Math.max(1, w - 1)) {
+      const k = (y * w + x) * 4;
+      if (data[k + 3] === 0) continue;
+      max = Math.max(max, data[k], data[k + 1], data[k + 2]);
+    }
+  }
+  return max;
+}
+
+/** The radial window at texel (x, y) of a w x h image: 1 inside SKY_EDGE_FADE_INNER of the inscribed radius, smoothstepping to 0 at the circle (skyQuadEdge.ts `edgeWindow`). */
+export function skyEdgeWindow(x: number, y: number, w: number, h: number): number {
+  const half = Math.min(w, h) / 2;
+  const r = Math.sqrt((x + 0.5 - w / 2) * (x + 0.5 - w / 2) + (y + 0.5 - h / 2) * (y + 0.5 - h / 2)) / half;
+  const t = Math.min(1, Math.max(0, (r - SKY_EDGE_FADE_INNER) / (1 - SKY_EDGE_FADE_INNER)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
 export class SkyObjectsFrame {
   readonly count: number;
   readonly flags: readonly SkyObjectFlags[];
@@ -67,6 +149,8 @@ export class SkyObjectsFrame {
   private readonly skyTime: readonly SkyTimeOfDay[];
   private readonly drawable: Uint8Array;
   private readonly scrolls: Uint8Array;
+  /** Per object: the planar UV fit of a cloud layer's mesh (DreamWeave counter-scroll), null = none. */
+  private readonly planar: ReadonlyArray<SkyPlanarUv | null>;
   /** `repIdx[k * count + i]`: the index in keyframe k's skyObjReplace of the first row for object i, -1 = none. */
   private readonly repIdx: Int32Array;
   private readonly fr: SkyObjectFrameRaw = { cellX: 0, cellY: 0, cellZ: 0, localX: 0, localY: 0, localZ: 0 };
@@ -81,8 +165,9 @@ export class SkyObjectsFrame {
   readonly inp = new Float64Array(5);
 
   /** `drawable[i]` = 0 marks an object with no mesh (the renderer's `litMaterials.length === 0`): it never draws. Omitted = all draw. */
-  constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>) {
+  constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>, planar?: ReadonlyArray<SkyPlanarUv | null>) {
     const n = objects.length;
+    this.planar = planar ?? [];
     this.count = n;
     this.objects = objects;
     this.skyTime = skyTime;
@@ -219,19 +304,36 @@ export class SkyObjectsFrame {
     }
   }
 
-  /** The texture scroll of every layer that has a velocity, at `cloudUvTime` seconds. */
-  scroll(cloudUvTime: number): void {
+  /**
+   * The texture scroll of every layer that has a velocity, at `cloudUvTime` seconds. With `follow` (the DreamWeave edition) a cloud layer (not weather) with a planar
+   * UV fit also takes the parallax that keeps its clouds fixed over the world: offset = wrap(scroll + J * R^T * viewer) (skyFollow.ts `applyCloudParallax`; R = the pivot
+   * rotation, the viewer in `inp[2..4]`, which `place` / the host set), so call it after `update` and with the viewer written.
+   */
+  scroll(cloudUvTime: number, follow = false): void {
     this.inp[1] = cloudUvTime;
-    this.scrollIn();
+    this.scrollIn(follow);
   }
 
   /** `scroll` at the cloud time in `inp[1]`. */
-  scrollIn(): void {
+  scrollIn(follow: boolean): void {
     const cloudUvTime = this.inp[1];
+    const vx = this.inp[2], vz = this.inp[4];
     for (let i = 0; i < this.count; i++) {
       if (this.scrolls[i] === 0) continue;
-      this.uvX[i] = skyCloudScroll(cloudUvTime, this.objects[i].texVelocityX);
-      this.uvY[i] = skyCloudScroll(cloudUvTime, this.objects[i].texVelocityY);
+      const sx = skyCloudScroll(cloudUvTime, this.objects[i].texVelocityX);
+      const sy = skyCloudScroll(cloudUvTime, this.objects[i].texVelocityY);
+      const fit = follow && (this.properties[i] & 0x4) === 0 ? this.planar[i] : null;
+      if (fit) {
+        // The viewer in the mesh's own frame: the node chain is pivot (Ry * Rz) then the 1/4 mesh scale, so (viewer * 1/4) through the inverse linear part is R^T * viewer.
+        const cy = Math.cos(this.rotY[i]), sy_ = Math.sin(this.rotY[i]), cz = Math.cos(this.rotZ[i]);
+        const lx = cy * cz * vx - sy_ * cz * vz;
+        const lz = sy_ * vx + cy * vz;
+        this.uvX[i] = skyWrapUnit(sx + fit.ux * lx + fit.uz * lz);
+        this.uvY[i] = skyWrapUnit(sy + fit.vx * lx + fit.vz * lz);
+      } else {
+        this.uvX[i] = sx;
+        this.uvY[i] = sy;
+      }
     }
   }
 

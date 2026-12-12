@@ -401,23 +401,27 @@ Retail (decomp 11.4186; cite by name and address, the decomp is private):
 
 Host contract: call `drawSky(t, 0)` after `beginFrame` and before `drawOpaque`; `drawSky(t, 1)` after the host's own opaque draws and before `drawAlpha`. The host hides the sky objects'
 three.js pivots from its pre-pass (the clear, the gradient and the script anchors stay with three) and sets `FrameInput.sky` only while acgl2 draws the sky
-(`skyDrawnByAcgl2`: no Enhanced `sky`, `clouds` or `skydetail` layer on, and `knobs.threeSky` off). `FrameInput.sky.follow` is false in the host.
+(`skyDrawnByAcgl2`: no Enhanced `sky`, `clouds` or `skydetail` layer on, and `knobs.threeSky` off). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
 
-Retail matches, on purpose (the owner rule is to match retail; the DreamWeave edition's three.js extras are three-only here):
-- Placement: `GameSky::UpdatePosition @ 00506dd0` gives every non-weather sky object its own origin, (0, 0, 0) of the viewer's landblock (`Frame::interpolate_origin(..., 0.0)` keeps the
-  object's frame; only the cell id is the viewer's), and only a weather object (props & 4) takes the viewer's origin. The sky is therefore NOT camera-locked: the parallax of a cloud dome
-  against the viewer is its own position, and crossing a landblock line moves the set 192 m at once. acgl2 reproduces that. The DreamWeave edition's follow (a dome under the viewer, owner
-  ruling 2026-12-02) and its cloud-layer texture counter-scroll (`applyCloudParallax`, which exists only to cancel the follow) are three-only; neither exists in retail, so acgl2 has neither.
-- Moon halo: the DreamWeave edition fades Moon B's halo quad to black at its edge (`additiveSkyQuadMap`, BUG.moon-halo-square). Retail has no such pass: the halo's surface 0x080000d7 is
-  type 0x10102 (Additive | Alpha | Base1Image; read from the portal dat), drawn SRC_ALPHA / ONE (`SetSurface @ 0059c4d0`), over a 128 x 128 R8G8B8 texture, which has no alpha channel to
-  fade its edge, so retail draws the quad with its non-black border exactly as acgl2 does [obs: the largest border channel of that texture is 12 (reviewer's read of the dat; `skyQuadEdge.ts` quotes 13)].
-  acgl2 draws the texture as it is.
+DreamWeave sky (owner ruling 2026-12-02, a deliberate difference from retail, `FrameInput.sky.follow`, set by the host in the DreamWeave edition): what retail does is
+`GameSky::UpdatePosition @ 00506dd0`: every non-weather sky object keeps its own origin, (0, 0, 0) of the viewer's landblock (`Frame::interpolate_origin(..., 0.0)`; only the cell id is
+the viewer's), and only a weather object (props & 4) takes the viewer's origin, so crossing a landblock line moves the whole set 192 m in one frame. The ruling keeps the
+smooth-follow sky three.js draws (`dreamweave/world/skyFollow.ts`), and acgl2 matches it point by point, pinned against the three.js code (`tests/verify-acgl2-sky-frame.ts`):
+- placement: a non-weather object sits under the viewer horizontally (vertical anchor world 0), so a landblock crossing does not move the sky; a weather object keeps the retail frame;
+- cloud drift: a cloud layer (not weather, with a texture velocity) adds the counter-scroll that keeps its clouds fixed over the world, offset = wrap(scroll + J * R^T * viewer), J the
+  planar UV fit of its mesh (`fitSkyPlanarUv`, the same least squares as three's `fitPlanarUv`; a mesh whose UVs are not planar to 1e-3 gets none) and R the pivot rotation
+  (`SkyObjectsFrame.scroll(t, follow)`);
+- moon halo: an additive arc quad whose texture's outer ring is brighter than 2 (only Moon B's halo, surface 0x080000d7, texture 0x06003899) fades to black over the outer 30% of its
+  inscribed radius (`u_skyUv.w`, the window of `skyQuadEdge.ts`, applied to the interpolated UV in the fragment stage where three fades the texture's texels first; `ModelLib.arcEdgeFade` decides
+  per object from the decoded border). Without `follow` (the retail edition) none of the three applies: retail has no halo pass either: the surface is type 0x10102 (Additive | Alpha |
+  Base1Image, read from the portal dat), drawn SRC_ALPHA / ONE (`SetSurface @ 0059c4d0`), over an R8G8B8 texture with no alpha to fade its edge, a border of at most 12 per channel
+  [obs: the reviewer's read of the dat; `skyQuadEdge.ts` quotes 13].
+Both renderers therefore place the sky alike in every edition, and toggling an Enhanced sky layer does not move the sky.
 
 Differences, on purpose: (1) the host draws three's own transparent materials in its main pass, before pass 1; retail's go to the alpha list, after the weather sheet (everything else about
 the order is retail: `LScape::draw @ 00506330` -> `RenderDeviceD3D::DrawBlock @ 005a17c0` per block -> `GameSky::Draw(sky, 1)` -> `FlushAlphaList` in `PView::DrawCells @ 005a4840`);
 (2) the Emissive follows three's rule (the last `SetLuminosity`, else the surface's), where retail's `RenderMeshSubset` lets a surface luminosity above 0 win (documented in `skyState.ts`);
-(3) the host draws the sky here only while the Enhanced sky layers are all off (they patch three's sky meshes in place), so toggling one changes the placement rule with the renderer (DreamWeave
-follow + counter-scroll in three, retail anchor in acgl2); (4) Setup-type sky objects (script carriers: rain, snow emitters) are not drawn here, three's particle system keeps them (routing
+(3) the host draws the sky here only while the Enhanced sky layers are all off (they patch three's sky meshes in place; the placement is the same either way); (4) Setup-type sky objects (script carriers: rain, snow emitters) are not drawn here, three's particle system keeps them (routing
 them to the A4.4 particles is open); (5) the evaluator keeps sticky material state, which only advances on frames that carry `FrameInput.sky`, so after a stretch with an Enhanced layer
 on the values re-converge at the next keyframe.
 
