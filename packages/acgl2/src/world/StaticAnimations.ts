@@ -25,13 +25,20 @@
  * each object by retail's gate and poses it (`setObjectPose(h, entry, frames)`: a pose that changes no matrix writes nothing). The object is
  * posed once when it is added (frame 0), so it draws from the first frame. Picking and `markDrawn` are the band's.
  *
- * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that moves or restyles the
- * object (SetOmega, TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's
+ * SetOmega (a windmill or a wheel that SPINS, rather than a pose that loops): the hook's axis is the object's angular velocity
+ * (`SetOmegaHook::Execute @ 00526f30` -> `CPhysicsObj::set_omega @ 0050f6d0`), and each step the object's frame is rotated by it
+ * (`Frame::grotate @ 005357a0`, called from `animate_static_object @ 00513df0` before `process_hooks`). The angle is |omega| per STEP with no
+ * `* dt` (see `setSpin`), so a spin turns ~30 |omega| radians a second at the 1/30 s quantum. This layer rotates the entry matrix's 3x3
+ * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins by |omega| * dt radians a second instead (and
+ * the other way round, as its Y-up quaternion is built without the AC handedness flip); acgl2 follows retail and the goldens say so.
+ *
+ * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that restyles the
+ * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's
  * object (`PhysicsScriptPlayer`); an animation that is missing, empty or unreadable; a full band. Sounds, particles and lights of a held
  * static are still three's (its driver keeps running and fires the hooks).
  */
 import { StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom';
-import { AnimationHookType } from '@ac/dat-parser/file-types/AnimationHook.js';
+import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import type { DynamicParts } from './DynamicParts.js';
 import type { ObjectRec } from './ModelLib.js';
@@ -41,11 +48,11 @@ export const MIN_QUANTUM = 1 / 30;
 /** `F_EPSILON` as `animate_static_object @ 00513df0` compares it: a span this short or shorter only resets the clock. */
 export const STATIC_EPSILON = 0.0002;
 
-/** Hook types whose effect is a motion or a look of the object itself (three's `PhysicsScriptPlayer` applies them to its own object): a static with one stays on three. */
+/** Hook types whose effect is a motion or a look of the object itself (three's `PhysicsScriptPlayer` applies them to its own object): a static with one stays on three. SetOmega is NOT among them: this layer spins the object itself. */
 const OBJECT_HOOKS = new Set<number>([
   AnimationHookType.ReplaceObject, AnimationHookType.TransparentPart, AnimationHookType.Luminous, AnimationHookType.LuminousPart,
   AnimationHookType.Diffuse, AnimationHookType.DiffusePart, AnimationHookType.Scale, AnimationHookType.NoDraw, AnimationHookType.Transparent,
-  AnimationHookType.SetOmega, AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart,
+  AnimationHookType.TextureVelocity, AnimationHookType.TextureVelocityPart,
 ]);
 
 /** True when `anim` carries a hook that moves or restyles the object (see `OBJECT_HOOKS`). */
@@ -57,9 +64,49 @@ export function animationNeedsHost(anim: Animation): boolean {
   return false;
 }
 
+/** Floats of a per-object spin record: [0..8] the per-step rotation (column-major 3x3, Y-up), [9..11] the omega it was built from, [12] 1 when spinning. */
+const SPIN_LEN = 13;
+/** `Frame::grotate @ 005357a0` ignores a vector whose square length is under F_EPSILON squared. */
+const OMEGA_EPS2 = STATIC_EPSILON * STATIC_EPSILON;
+
+/**
+ * `SetOmegaHook::Execute @ 00526f30` -> `CPhysicsObj::set_omega @ 0050f6d0` (copies the axis into m_omegaVector, object offset 0xf8). The
+ * rotation `animate_static_object @ 00513df0` applies each step is `Frame::grotate(&m_position.frame, &m_omegaVector)`: an axis-angle
+ * quaternion, axis = omega / |omega|, angle = |omega| (radians per STEP, NOT per second: the call passes the omega vector itself, no
+ * `* dt` as `UpdatePhysicsInternal` has for a mover), composed in FRONT of the object's orientation (q' = fq * q). The AC quaternion
+ * (x, y, z, w) is the Y-up world's (-x, -z, -y, w) (acFrame.ts), so the matrix built here is that quaternion's. Built once when the axis
+ * changes; a step costs 27 multiplies.
+ */
+function setSpin(sp: Float64Array, ox: number, oy: number, oz: number): void {
+  if (ox === sp[9] && oy === sp[10] && oz === sp[11]) return;
+  sp[9] = ox; sp[10] = oy; sp[11] = oz;
+  const len2 = ox * ox + oy * oy + oz * oz;
+  if (!(len2 >= OMEGA_EPS2)) { sp[12] = 0; return; }
+  const len = Math.sqrt(len2), half = len * 0.5, s = Math.sin(half) / len;
+  const x = -(s * ox), y = -(s * oz), z = -(s * oy), w = Math.cos(half);
+  const x2 = x + x, y2 = y + y, z2 = z + z;
+  const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
+  sp[0] = 1 - (yy + zz); sp[1] = xy + wz; sp[2] = xz - wy;
+  sp[3] = xy - wz; sp[4] = 1 - (xx + zz); sp[5] = yz + wx;
+  sp[6] = xz + wy; sp[7] = yz - wx; sp[8] = 1 - (xx + yy);
+  sp[12] = 1;
+}
+
+/** Premultiply the object's 3x3 (columns 0, 1, 2 of the column-major `m`) by the per-step rotation; the translation is untouched. */
+function spinEntry(m: Float64Array, sp: Float64Array): void {
+  for (let c = 0; c < 12; c += 4) {
+    const a = m[c], b = m[c + 1], d = m[c + 2];
+    m[c] = sp[0] * a + sp[3] * b + sp[6] * d;
+    m[c + 1] = sp[1] * a + sp[4] * b + sp[7] * d;
+    m[c + 2] = sp[2] * a + sp[5] * b + sp[8] * d;
+  }
+}
+
 export interface StaticAnimationStats {
   /** Held objects now. */
   held: number;
+  /** Cumulative: steps that also applied a SetOmega spin (a subset of `stepped`). */
+  spun: number;
   /** Cumulative: steps taken (a pose written), paced-out updates (less than a quantum), clock resets (dt <= epsilon or > HUGE_QUANTUM). */
   stepped: number;
   paced: number;
@@ -71,7 +118,7 @@ export interface StaticAnimationStats {
 }
 
 export class StaticAnimations {
-  readonly stats: StaticAnimationStats = { held: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
+  readonly stats: StaticAnimationStats = { held: 0, spun: 0, stepped: 0, paced: 0, resets: 0, refused: 0, noAnimation: 0, needsHost: 0 };
   /** Bumped whenever the held set changes: a host that caches "is this object held" re-asks when it moves. */
   version = 0;
   private n = 0;
@@ -84,6 +131,10 @@ export class StaticAnimations {
   /** Each object's `update_time` (NaN = not started: the first update records the clock). */
   private upd = new Float64Array(this.cap).fill(NaN);
   private anim: StaticDefaultAnimation[] = [];
+  /** The quantum of the step in hand, handed to the stepper as a typed-array element (a double argument is boxed, 16 B a call). */
+  private readonly dtBuf = new Float64Array(1);
+  /** Each object's spin record (see SPIN_LEN); the SetOmega hook writes it, `update` reads it. */
+  private spin: Float64Array[] = [];
   private readonly animCache = new Map<number, Animation | null>();
 
   /**
@@ -119,7 +170,11 @@ export class StaticAnimations {
     const own = new Float64Array(16);
     for (let c = 0; c < 16; c++) own[c] = entry[c];
     this.entries[k] = own;
-    const sda = new StaticDefaultAnimation(anim);
+    const sp = new Float64Array(SPIN_LEN);
+    this.spin[k] = sp;
+    const sda = new StaticDefaultAnimation(anim, (hook: AnimationHook) => {
+      if (hook.hookType === AnimationHookType.SetOmega) { const ax = (hook as { axis: { x: number; y: number; z: number } }).axis; setSpin(sp, ax.x, ax.y, ax.z); }
+    });
     this.anim[k] = sda;
     this.dyn.setObjectPose(h, own, sda.pose());
     this.stats.held = this.n; this.version++;
@@ -145,9 +200,9 @@ export class StaticAnimations {
       if (k !== last) {
         this.handle[k] = this.handle[last]; this.slot[k] = this.slot[last]; this.setup[k] = this.setup[last]; this.upd[k] = this.upd[last];
         this.entries[k] = this.entries[last];
-        this.anim[k] = this.anim[last];
+        this.anim[k] = this.anim[last]; this.spin[k] = this.spin[last];
       }
-      this.anim.length = last; this.entries.length = last;
+      this.anim.length = last; this.entries.length = last; this.spin.length = last;
       this.stats.held = this.n; this.version++;
     }
   }
@@ -166,7 +221,12 @@ export class StaticAnimations {
       if (dt < quantum) { st.paced++; continue; }
       this.upd[k] = now;
       if (!staticStepAllowed(dt)) { st.resets++; continue; }
-      dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].step(dt));
+      // animate_static_object order: CPartArray::Update (hooks queued), grotate with the omega already set, process_hooks last - so a hook
+      // this step fires spins from the NEXT step on. The spin first, then the step (whose hooks may change it).
+      const sp = this.spin[k];
+      if (sp[12] > 0) { spinEntry(this.entries[k], sp); st.spun++; }
+      this.dtBuf[0] = dt;
+      dyn.setObjectPose(this.handle[k], this.entries[k], this.anim[k].stepFrom(this.dtBuf, 0));
       st.stepped++;
     }
   }

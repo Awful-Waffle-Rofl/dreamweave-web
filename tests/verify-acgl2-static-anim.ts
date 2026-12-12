@@ -14,10 +14,12 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
-import type { AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
+import { AnimationHookType, type AnimationHook } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { MIN_QUANTUM, PIPE_MESH_OPAQUE, StaticAnimations, animationNeedsHost, type ObjectRec } from '../packages/acgl2/src/index.js';
 import { addChain, addMesh, blockId, frame, makeRec, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { StaticDefaultAnimation } from '../packages/world-geom/src/staticAnimation.js';
+import { acFrameMatrix } from '../packages/world-geom/src/acFrame.js';
 import { allocPerFrame, describeAlloc, positiveControl, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
 import { syntheticAnim } from './_harness/worldGeomStaticAnimGrids.ts';
 
@@ -26,7 +28,7 @@ const SCALES = [{ x: 1.5, y: 0.5, z: 2 }, null, { x: 0.8, y: 0.8, z: 0.8 }];
 /** The entry: a turn about Y and a place inside block (0, 0). */
 const ENTRY = new THREE.Matrix4().compose(new THREE.Vector3(50.5, 3.25, 80.75), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7), new THREE.Vector3(1, 1, 1));
 
-/** syntheticAnim without hooks (its SetOmega hook would keep a static on three). */
+/** syntheticAnim without hooks. */
 function plainAnim(parts: number, n: number): Animation {
   const a = syntheticAnim(parts, n);
   for (const f of a.partFrames) f.hooks = [];
@@ -189,14 +191,18 @@ describe('static animations: acgl2 against the three.js driver (live)', () => {
 });
 
 describe('static animations: which statics are held', () => {
-  it('an animation with a hook that moves or restyles the object stays on three (SetOmega), one with only a sound does not', () => {
+  it('an animation with a hook that restyles the object stays on three (TextureVelocity), one with only a sound or a SetOmega does not', () => {
     const r = rig();
     r.w.addBlock(blockId(0, 0));
-    const omega = syntheticAnim(PARTS, 14); // carries a SetOmega hook (type 22) on two frames and a Sound hook (1)
+    const omega = plainAnim(PARTS, 14);
+    omega.partFrames[0].hooks = [{ hookType: AnimationHookType.TextureVelocity, direction: 0, uSpeed: 1, vSpeed: 0 } as unknown as AnimationHook];
     const sound = plainAnim(PARTS, 14);
     sound.partFrames[1].hooks = [{ hookType: 1, direction: 0 } as unknown as AnimationHook];
     expect(animationNeedsHost(omega)).toBe(true);
     expect(animationNeedsHost(sound)).toBe(false);
+    const spin = plainAnim(PARTS, 14);
+    spin.partFrames[0].hooks = [{ hookType: AnimationHookType.SetOmega, direction: 0, axis: { x: 0, y: 0, z: 0.5 } } as unknown as AnimationHook];
+    expect(animationNeedsHost(spin), 'SetOmega is applied by the layer itself').toBe(false);
     const sa = new StaticAnimations(r.w.dyn!, (id) => (id === 1 ? omega : id === 2 ? sound : null), 0);
     expect(sa.tryAdd(0, 0x02000001, 1, build(r), ENTRY.elements)).toBe(false);
     expect(sa.stats.needsHost).toBe(1);
@@ -241,8 +247,90 @@ describe('static animations: which statics are held', () => {
   });
 });
 
+/** `Frame::grotate @ 005357a0`, from the decompiled arithmetic, in AC space (Z up; quaternion x y z w): q' = fq * q, fq = (sin(h) o / |o|, cos h), h = |o| / 2; nothing under F_EPSILON. */
+function grotate(q: number[], o: { x: number; y: number; z: number }): number[] {
+  const len = Math.hypot(o.x, o.y, o.z);
+  if (!(len * len >= 0.0002 * 0.0002)) return q;
+  const s = Math.sin(len / 2) / len, fx = s * o.x, fy = s * o.y, fz = s * o.z, fw = Math.cos(len / 2);
+  const [qx, qy, qz, qw] = q;
+  return [fw * qx + fx * qw + fy * qz - fz * qy, fw * qy + fy * qw + fz * qx - fx * qz, fw * qz + fz * qw + fx * qy - fy * qx, fw * qw - fx * qx - fy * qy - fz * qz];
+}
+
+describe('static animations: SetOmega spin (Frame::grotate per step, retail)', () => {
+  /** An animation with one SetOmega hook on frame 0 (fires when the loop leaves it) and the given axis later on frame 5. */
+  function spinAnim(first: { x: number; y: number; z: number }, later?: { x: number; y: number; z: number }): Animation {
+    const a = plainAnim(PARTS, 14);
+    const hook = (axis: { x: number; y: number; z: number }) => [{ hookType: AnimationHookType.SetOmega, direction: 0, axis } as unknown as AnimationHook];
+    a.partFrames[0].hooks = hook(first);
+    if (later) a.partFrames[5].hooks = hook(later);
+    return a;
+  }
+  const origin = { x: 20, y: 30, z: 4 };
+  const q0 = [0.1, -0.2, 0.3, Math.sqrt(1 - 0.01 - 0.04 - 0.09)];
+  const entryAc = (q: number[]): Float64Array => acFrameMatrix(origin, { x: q[0], y: q[1], z: q[2], w: q[3] });
+
+  function run(anim: Animation, steps: number, dtSec: number): { sa: StaticAnimations; r: Rig; mats: Float64Array[] } {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const sa = new StaticAnimations(r.w.dyn!, () => anim, 0);
+    expect(sa.tryAdd(0, 0x02000001, 1, build(r), entryAc(q0))).toBe(true);
+    const mats: Float64Array[] = [];
+    sa.update(0);
+    for (let j = 1; j <= steps; j++) {
+      sa.update(j * dtSec);
+      const m = new Float64Array(16);
+      expect(r.w.dyn!.partWorldInto(sa.handleAt(0), 0, m)).toBe(true);
+      mats.push(m);
+    }
+    return { sa, r, mats };
+  }
+
+  /** Part 0's frame after each of `steps` steps of `dtSec` (the hookless twin of the animation: the shared stepper, proven against three elsewhere). */
+  function partFrames(steps: number, dtSec: number): Float64Array[] {
+    const sda = new StaticDefaultAnimation(plainAnim(PARTS, 14));
+    const out: Float64Array[] = [];
+    for (let j = 1; j <= steps; j++) { const f = sda.step(dtSec)[0]; out.push(acFrameMatrix(f.origin, f.orientation, null)); }
+    return out;
+  }
+
+  for (const dtSec of [0.1, 0.5, 1]) {
+    it(`turns the object by |omega| per STEP about the AC axis (x, y and z all used), from the step after the hook fired, whatever the quantum (${dtSec} s); the decompiled arithmetic is the expectation`, () => {
+      const omega = { x: 0.03, y: -0.02, z: 0.05 };
+      const { mats, sa } = run(spinAnim(omega), 8, dtSec);
+      const parts = partFrames(8, dtSec);
+      for (let j = 1; j <= 8; j++) {
+        let q = q0; for (let i = 0; i < j - 1; i++) q = grotate(q, omega);
+        const want = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().fromArray(entryAc(q)), new THREE.Matrix4().fromArray(parts[j - 1]));
+        for (let c = 0; c < 16; c++) expect(Math.abs(mats[j - 1][c] - want.elements[c]), `step ${j} element ${c}`).toBeLessThan(1e-9);
+      }
+      expect(sa.stats.spun).toBe(7);
+    });
+  }
+
+  it('a zero axis stops the spin, a later axis replaces it, and a vector under F_EPSILON turns nothing', () => {
+    const w1 = { x: 0, y: 0, z: 0.05 };
+    // hook on frame 0 fires on the first step; the frame-5 hook fires when the loop leaves frame 5 (30 fps: 5 frames = 1/6 s).
+    const { sa } = run(spinAnim(w1, { x: 0, y: 0, z: 0 }), 12, 0.04);
+    expect(sa.stats.spun, 'spins stop once the zero axis fired').toBeLessThan(11);
+    expect(sa.stats.spun).toBeGreaterThan(0);
+    const tiny = run(spinAnim({ x: 0.0001, y: 0, z: 0 }), 6, 0.1);
+    expect(tiny.sa.stats.spun, 'under F_EPSILON: grotate does nothing').toBe(0);
+  });
+
+  it('a clock jump past HUGE_QUANTUM does not spin', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const sa = new StaticAnimations(r.w.dyn!, () => spinAnim({ x: 0, y: 0, z: 0.05 }), 0);
+    expect(sa.tryAdd(0, 0x02000001, 1, build(r), entryAc(q0))).toBe(true);
+    sa.update(0); sa.update(0.1); sa.update(0.2); // hook fires in the first of these; one spin so far
+    const before = sa.stats.spun;
+    sa.update(5); // 4.8 s later
+    expect(sa.stats.spun).toBe(before);
+  });
+});
+
 describe('static animations: allocation', () => {
-  it('update + cull over 12 looping statics allocates nothing once warm (positive control in the same test)', () => {
+  it('update + cull over 12 looping statics adds nothing to what the shared stepper itself allocates (positive control in the same test)', () => {
     const r = rig();
     r.w.addBlock(blockId(0, 0));
     const anim = plainAnim(PARTS, 14);
@@ -258,7 +346,15 @@ describe('static animations: allocation', () => {
     r.fake.setQuiet(true);
     for (let i = 0; i < 100; i++) step();
     const res = allocPerFrame(step, { frames: 2000 });
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(res.noiseFloor + 1);
+    // The same twelve steps through the shared stepper alone (what `update` calls and nothing else): its pose blend (world-geom AnimationPlayer,
+    // `slerpInto(..., phase)`) boxes one double, 16 B, per step it recomputes. That is the whole of the reading; the layer itself adds nothing.
+    const bare = Array.from({ length: 12 }, () => new StaticDefaultAnimation(anim));
+    const dt = new Float64Array(1);
+    const stepper = (): void => { dt[0] = 0.0161; for (let k = 0; k < 12; k++) bare[k].stepFrom(dt, 0); };
+    for (let i = 0; i < 100; i++) stepper();
+    const floor = allocPerFrame(stepper, { frames: 2000 });
+    expect(res.bytesPerFrame, `${describeAlloc(res)} vs the stepper alone: ${describeAlloc(floor)}`).toBeLessThan(floor.bytesPerFrame + res.noiseFloor + 1);
+    expect(floor.bytesPerFrame, `the stepper alone is at most one boxed double (16 B) a step: ${describeAlloc(floor)}`).toBeLessThan(12 * 16 + 8);
     const control = positiveControl();
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     // the loop really stepped and really drew

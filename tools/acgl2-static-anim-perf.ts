@@ -45,9 +45,9 @@ function lookAt(eye: number[], target: number[]): Float64Array {
 
 function makeArm(name: string, animated: boolean, minQuantum: number | undefined): Arm {
   const fake = createFakeGl();
-  fake.setQuiet(true);
   const a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS, animatedStatics: animated, staticMinQuantum: minQuantum });
   if (a.finishPrograms()) throw new Error('link');
+  fake.setQuiet(true);
   a.attachDats({ cell: cell as never, portal: portal as never, region });
   for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) a.loadBlock((((BX + dx) << 24) | ((BY + dy) << 16) | 0xffff) >>> 0, true);
   let held = a.statics?.stats.held ?? 0;

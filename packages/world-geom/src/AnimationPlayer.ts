@@ -318,9 +318,23 @@ export class AnimationPlayer {
    * framerate 0 applies them for the whole elapsed time.
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
+    this.dtIn[0] = deltaTime;
+    this.updateOwn(motion);
+  }
+
+  /** The quantum `updateFrom` / `update` hand to `updateInner` (a typed-array element: a double passed as an argument to a call V8 does not inline is boxed, 16 B). */
+  private readonly dtIn = new Float64Array(1);
+
+  /** `update(buf[i])`, and allocation-free: the quantum is read from the caller's Float64Array instead of crossing the call as a boxed number. */
+  updateFrom(buf: Float64Array, i: number, motion?: SequenceMotion): void {
+    this.dtIn[0] = buf[i];
+    this.updateOwn(motion);
+  }
+
+  private updateOwn(motion?: SequenceMotion): void {
     if (!this.playing || !this.animation) return;
     try {
-      this.updateInner(deltaTime, motion);
+      this.updateInner(motion);
     } finally {
       // A hook or completion callback can draw (getPartTransforms) while the update is half done; the pose it
       // cached is stale once the update's last mutation (atEntry, playing, a loop wrap) lands, so invalidate after it.
@@ -328,8 +342,8 @@ export class AnimationPlayer {
     }
   }
 
-  private updateInner(deltaTime: number, motion?: SequenceMotion): void {
-    let time = deltaTime;
+  private updateInner(motion?: SequenceMotion): void {
+    let time = this.dtIn[0];
     // A looping node wraps onto itself with the overshoot; bound the loop
     // (a long frame hitch over a 1-frame node) — retail recurses unbounded.
     for (let guard = 0; guard < 10_000; guard++) {

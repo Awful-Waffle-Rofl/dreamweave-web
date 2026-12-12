@@ -26,6 +26,7 @@ import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js'
 import { resolveSetupParts } from '../packages/world-geom/src/setupParts.js';
 import { poseBlendEnabled } from '../packages/world-geom/src/AnimationPlayer.js';
 import { StaticAnimationDriver, tagStaticDefaultAnimation } from '../packages/renderer/src/world/StaticAnimationDriver.js';
+import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 
 /** Real statics: 20006b2 (8 parts, 50 frames), 200186f (4 parts, 20 frames), 2000f9e (21 parts, 14 frames), 2001bf2 (9 parts, 120 frames), 2000a64 (1 part, 240 frames). */
 const SETUPS = [0x020006b2, 0x0200186f, 0x02000f9e, 0x02001bf2, 0x02000a64];
@@ -80,9 +81,38 @@ for (const setupId of SETUPS) {
     frames,
   });
 }
+
+/**
+ * SetOmega spinners: three's own path (main.ts wires `StaticAnimationDriver.onHook` to `PhysicsScriptPlayer.executeHook`, and the frame loop calls
+ * `PhysicsScriptPlayer.update(dt)`), driven with dt = 1 s so that three's angle `|omega| * dt` is `|omega|` radians a step - the angle retail's
+ * `Frame::grotate` applies per step. What is recorded is the root Group's quaternion after each step (three's spin is premultiplied onto it).
+ * 20005ac (omega z -0.0384), 2000494 (z -0.0268), 20004b0 (z +0.00934) are real Holtburg statics.
+ */
+const OMEGA_SETUPS = [0x020005ac, 0x02000494, 0x020004b0];
+const OMEGA_STEPS = 12;
+const omegaModels: unknown[] = [];
+for (const setupId of OMEGA_SETUPS) {
+  const setup = new SetupModel(new DatReader(portal.getFileData(setupId)!));
+  const animId = setup.defaultAnimation;
+  const anim = new Animation(new DatReader(portal.getFileData(animId)!));
+  const group = new THREE.Group();
+  for (const p of resolveSetupParts(setup)) { const node = new THREE.Group(); node.name = `part_${p.partIndex}`; group.add(node); }
+  tagStaticDefaultAnimation(group, setupId, animId);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const scripts = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as any);
+  const driver = new StaticAnimationDriver({ loadAnimation: (id) => (id === animId ? anim : null), onHook: (hook, anchor) => scripts.executeHook(hook, anchor) });
+  driver.attach(group);
+  const quats: number[][] = [[group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]];
+  for (let k = 1; k <= OMEGA_STEPS; k++) {
+    driver.update(1);
+    scripts.update(1);
+    quats.push([group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]);
+  }
+  omegaModels.push({ setupId, animId, animFrames: anim.numFrames, omega: (group.userData.omega as { x: number; y: number; z: number } | undefined) ?? null, quats });
+}
 const doc = {
   note: 'Recorded by tools/record-static-anim-golden.ts from the three.js StaticAnimationDriver on real dat Setups; see its header. Do not edit by hand.',
-  dt: DT, steps: STEPS, times, poseBlend: poseBlendEnabled(), models,
+  dt: DT, steps: STEPS, times, poseBlend: poseBlendEnabled(), models, omegaSteps: OMEGA_STEPS, omegaModels,
 };
 writeFileSync(out, JSON.stringify(doc) + '\n');
 console.log(`wrote ${out}: ${models.length} models x ${STEPS + 1} frames`);

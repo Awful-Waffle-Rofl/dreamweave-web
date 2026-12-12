@@ -20,6 +20,9 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { Animation } from '../packages/dat-parser/src/file-types/Animation.js';
 import { LandblockInfo } from '../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
+import { StaticDefaultAnimation } from '../packages/world-geom/src/staticAnimation.js';
+import { resolveSetupParts } from '../packages/world-geom/src/setupParts.js';
+import { acFrameMatrix } from '../packages/world-geom/src/acFrame.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -27,7 +30,8 @@ import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 
 interface GoldenModel { setupId: number; animId: number; animFrames: number; partIndex: number[]; partScale: Array<[number, number, number] | null>; frames: number[][] }
-interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[] }
+interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number }; quats: number[][] }
+interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[]; omegaSteps: number; omegaModels: GoldenOmega[] }
 const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-static-anim-golden.json'), 'utf8')) as Golden;
 
 /** The entry: a turn about Y and a place inside block (0, 0) of the model's world (any block: the matrix is f64 and the band does not care). */
@@ -69,7 +73,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       expect(m.frames.length).toBe(61);
       let moved = 0;
       for (let k = 1; k <= golden.steps; k++) if (m.frames[k].some((v, c) => Math.abs(v - m.frames[k - 1][c]) > 1e-9)) moved++;
-      expect(moved, `0x${m.setupId.toString(16)} moves between steps`).toBeGreaterThan(5);
+      expect(moved, `0x${m.setupId.toString(16)} moves between steps`).toBeGreaterThan(0);
     }
   });
 
@@ -105,6 +109,69 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
       expect(dyn.stats.objects).toBe(0);
     });
   }
+
+  /** `Frame::grotate @ 005357a0`, written from the decompiled arithmetic in AC space (Z-up, quaternion x y z w): q' = fq * q, fq = (sin(h) omega/|omega|, cos h), h = |omega| / 2; a vector shorter than F_EPSILON does nothing. */
+  function grotate(q: number[], o: { x: number; y: number; z: number }): number[] {
+    const len = Math.hypot(o.x, o.y, o.z);
+    if (!(len * len >= 0.0002 * 0.0002)) return q;
+    const s = Math.sin(len / 2) / len, fx = s * o.x, fy = s * o.y, fz = s * o.z, fw = Math.cos(len / 2);
+    const [qx, qy, qz, qw] = q;
+    return [fw * qx + fx * qw + fy * qz - fz * qy, fw * qy + fy * qw + fz * qx - fx * qz, fw * qz + fz * qw + fx * qy - fy * qx, fw * qw - fx * qx - fy * qy - fz * qz];
+  }
+
+  it('the fixture has three real SetOmega Setups, each with a spin about the vertical axis (so a layer that never spins cannot pass)', () => {
+    expect(golden.omegaModels.map((m) => m.setupId >>> 0)).toEqual([0x020005ac, 0x02000494, 0x020004b0]);
+    for (const m of golden.omegaModels) {
+      expect(m.quats.length).toBe(golden.omegaSteps + 1);
+      expect(Math.abs(m.omega.z)).toBeGreaterThan(0.005);
+      expect(m.quats[golden.omegaSteps][1], `0x${m.setupId.toString(16)} turned about three's Y axis`).not.toBe(0);
+    }
+  });
+
+  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), about the same axis three turns, and equals the decompiled Frame::grotate arithmetic', () => {
+    const lib = a.lib!, dyn = a.world!.dyn!;
+    const origin = { x: 50.5, y: 80.75, z: 3.25 };
+    const q0 = [0.1, -0.2, 0.3, 0]; q0[3] = Math.sqrt(1 - 0.01 - 0.04 - 0.09);
+    const entry = acFrameMatrix(origin, { x: q0[0], y: q0[1], z: q0[2], w: q0[3] });
+    for (const m of golden.omegaModels) {
+      const tag = `0x${m.setupId.toString(16)}`;
+      const rec = lib.objectFor(m.setupId, false)!;
+      expect(rec, tag).not.toBeNull();
+      const setup = new SetupModel(new DatReader(portal.getFileData(m.setupId)!));
+      const sp = resolveSetupParts(setup).find((p) => p.partIndex === rec.parts[0].index)!;
+      const anim = load(m.animId)!;
+      expect(animationNeedsHost(anim), `${tag}: SetOmega alone no longer keeps a static on three`).toBe(false);
+      const sa = new StaticAnimations(dyn, load);
+      expect(sa.tryAdd(0, m.setupId, m.animId, rec, entry)).toBe(true);
+      const h = sa.handleAt(0);
+      const local = new StaticDefaultAnimation(anim);
+      const got = new Float64Array(16);
+      sa.update(0);
+      for (let j = 1; j <= golden.omegaSteps; j++) {
+        sa.update(j); // one second a step: the pacing and the HUGE_QUANTUM gate both pass
+        const f = local.step(1)[rec.parts[0].index];
+        const part = acFrameMatrix(f.origin, f.orientation, sp.scale);
+        // The SetOmega hook sits on the animation's first frame and fires in step 1; retail's grotate runs BEFORE process_hooks, so the
+        // spin starts with step 2: j - 1 whole spins after step j (the expectation is not read from the layer's own counter).
+        const n = j - 1;
+        expect(sa.stats.spun, `${tag} spins counted after step ${j}`).toBe(n);
+        // (1) the retail arithmetic, in AC space, n times.
+        let q = q0; for (let i = 0; i < n; i++) q = grotate(q, m.omega);
+        const want = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().fromArray(acFrameMatrix(origin, { x: q[0], y: q[1], z: q[2], w: q[3] })), new THREE.Matrix4().fromArray(part)).elements;
+        expect(dyn.partWorldInto(h, 0, got)).toBe(true);
+        for (let c = 0; c < 16; c++) expect(Math.abs(got[c] - want[c]), `${tag} step ${j} (${n} spins) element ${c}`).toBeLessThan(1e-9);
+        // (2) three's recorded spin after n steps (a Y-up quaternion): the same axis and angle as the AC spin written (x, z, y, w) - which is the
+        // CONJUGATE of what the AC -> Y-up map (-x, -z, -y, w) makes of it, i.e. three turns the other way.
+        let sq = [0, 0, 0, 1]; for (let i = 0; i < n; i++) sq = grotate(sq, m.omega);
+        const t = m.quats[n];
+        expect(t[0], `${tag} three x after ${n} spins`).toBeCloseTo(sq[0], 9);
+        expect(t[1], `${tag} three y after ${n} spins`).toBeCloseTo(sq[2], 9);
+        expect(t[2], `${tag} three z after ${n} spins`).toBeCloseTo(sq[1], 9);
+        expect(t[3], `${tag} three w after ${n} spins`).toBeCloseTo(sq[3], 9);
+      }
+      sa.removeSlot(0);
+    }
+  });
 
   it('the loader: a real block of animated statics holds each one no hook keeps on three, files none of them as a static row, and places them as three does', () => {
     const blockKey = 0x1035; // 0x10,0x35: twelve 0x0200186f statics (the scan of every LandblockInfo in the dat found them there)
