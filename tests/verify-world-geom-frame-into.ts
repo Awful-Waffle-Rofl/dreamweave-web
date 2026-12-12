@@ -103,13 +103,19 @@ describe('mul4Into', () => {
     expect(ab).not.toBe(ba);
   });
 
-  it('out may alias either operand', () => {
-    const a = Float64Array.from(mats[3]), b = Float64Array.from(mats[9]);
-    const want = bits(mul4Into(new Float64Array(16), a, b));
-    const a2 = Float64Array.from(a);
-    expect(bits(mul4Into(a2, a2, b))).toBe(want);
-    const b2 = Float64Array.from(b);
-    expect(bits(mul4Into(b2, a, b2))).toBe(want);
+  it('out may alias either operand, or both, for every ordered pair of grid matrices', () => {
+    for (let i = 0; i < mats.length; i++) {
+      for (let j = 0; j < mats.length; j++) {
+        const want = bits(mul4Into(new Float64Array(16), mats[i], mats[j]));
+        const a = Float64Array.from(mats[i]);
+        expect(bits(mul4Into(a, a, mats[j])), `${i}x${j} out===a`).toBe(want);
+        const b = Float64Array.from(mats[j]);
+        expect(bits(mul4Into(b, mats[i], b)), `${i}x${j} out===b`).toBe(want);
+      }
+      const m = Float64Array.from(mats[i]);
+      const wantSq = bits(mul4Into(new Float64Array(16), mats[i], mats[i]));
+      expect(bits(mul4Into(m, m, m)), `${i} out===a===b`).toBe(wantSq);
+    }
   });
 
   it('allocates nothing per call, and the probe can see an allocation (positive control: a fresh result array per call)', () => {
