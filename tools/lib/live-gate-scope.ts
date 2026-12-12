@@ -130,6 +130,9 @@ export const PATH_RULES: ReadonlyArray<readonly [glob: string, areas: readonly A
   ['packages/renderer/src/controllers/MoveToManager.ts', ['movement']], ['packages/renderer/src/controllers/StopCompletely.ts', ['movement']],
   ['packages/renderer/src/input/**', ['movement', 'panels']], ['packages/renderer/src/scene/**', ['movement']],
   ['packages/renderer/src/terrain/**', ['movement']], ['packages/world-geom/src/portalViews.ts', ['broad']], // the doorway-planes cull; broad before its move out of renderer/src/dreamweave/
+  // The animation player and billboard rotation moved here from renderer/src/animation and models, which were movement+wield.
+  ['packages/world-geom/src/AnimationPlayer.ts', ['movement', 'wield']], ['packages/world-geom/src/SequenceFrame.ts', ['movement', 'wield']],
+  ['packages/world-geom/src/billboard.ts', ['wield', 'movement']],
   ['packages/world-geom/**', ['movement']], ['packages/renderer/src/effects/**', ['movement', 'magic']],
   ['packages/renderer/src/optimization/**', ['movement']],
 
