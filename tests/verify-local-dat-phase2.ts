@@ -880,7 +880,7 @@ describe.skipIf(!HAVE_HIGHRES)('phase 2 at Very High over the real portal and hi
 
   const highresResident = (sd: Awaited<ReturnType<typeof openAt>>['sd']): { files: number; bytes: number } => {
     let files = 0; let bytes = 0;
-    for (const id of highDir.listIds()) if (sd.store.isResident('highres', id)) { files++; bytes += highDir.sizeOf(id); }
+    for (const id of highDir.listIds()) if (id !== ITERATION_RECORD_ID && sd.store.isResident('highres', id)) { files++; bytes += highDir.sizeOf(id); }
     return { files, bytes };
   };
 

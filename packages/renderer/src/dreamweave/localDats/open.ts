@@ -427,8 +427,7 @@ export async function prefetchPortalRoots(
     }
   }
   pin(reached);
-  const terrainIds = terrainRootIds(sd.portal);
-  if (terrainUnplanned || (failed && !reachedResident(sd, terrainIds.map((id) => fileKey('portal', id))).complete)) {
+  if (terrainUnplanned || (failed && !reachedResident(sd, terrainRootIds(sd.portal).map((id) => fileKey('portal', id))).complete)) {
     throw new LocalGameFileError(`the terrain textures could not be read from your game files (${problems.join('; ')})`, 'unreadable');
   }
   const report: PortalPrefetchReport = {
