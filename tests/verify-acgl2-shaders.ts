@@ -99,7 +99,7 @@ describe('acgl2 shader family structure', () => {
         expect(p.vertex, p.name).toContain(`texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0)`);
       }
     }
-    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'meshMulti', 'punchMulti', 'cellMulti']);
+    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'meshMulti', 'punchMulti', 'cellMulti']);
   });
 
   it('the land fragment reads 8 blocks per cell-layer row: x = (block & 7) * 128, row = block >> 3', () => {

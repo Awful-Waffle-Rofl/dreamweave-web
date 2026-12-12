@@ -34,10 +34,12 @@ function info(over: Record<string, unknown> = {}): ParticleEmitterInfo {
 interface Setup { r: Rig; p: Particles; host: ParticleHost; released: () => number; mesh: number; chain: number }
 
 /** A rig whose model library hands back one chain (one mesh, batches of `pipelines`) for the HW gfxobj; a Particles on it. */
-function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number): Setup {
+function setup(pipelines: number[] = [PIPE_MESH_ALPHA], capacity?: number, maxDists: number[] | null = null): Setup {
   const r = rig();
   const mesh = addMesh(r, pipelines);
-  const chain = addChain(r, [mesh]);
+  const chain = maxDists
+    ? addChain(r, maxDists.map(() => mesh), maxDists.map((d, k) => ({ gfxObjId: 1 + k, degradeMode: 1, minDist: 0, idealDist: d, maxDist: d })) as never)
+    : addChain(r, [mesh]);
   const rec = makeRec(HW, [chain]);
   let released = 0;
   const lib = {
@@ -96,7 +98,7 @@ describe('acgl2 particles - what the draw receives', () => {
     expect(draws[0].args.slice(1)).toEqual([rec.count, fake.gl.UNSIGNED_INT, rec.first * 4, 3]);
     const divisors = calls.filter((c) => c.name === 'vertexAttribDivisor').map((c) => c.args.join(','));
     expect(divisors).toEqual(expect.arrayContaining(['4,1', '5,1', '6,1']));
-    const uploads = calls.filter((c) => c.name === 'bufferSubData');
+    const uploads = calls.filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData); // the arena's own uploads are other calls
     expect(uploads).toHaveLength(1);
     expect(uploads[0].args.slice(1, 2)).toEqual([0]);
     expect(uploads[0].args[3]).toBe(0);
@@ -110,17 +112,17 @@ describe('acgl2 particles - what the draw receives', () => {
 
   it('a second draw of the same frame uploads nothing again; a new frame uploads once more', () => {
     const s = setup([PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA]);
-    s.p.start(info(), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info({ startTrans: 0, finalTrans: 0 }), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 });
     s.p.beginFrame(cam(90, 5, -40));
     const fake = s.r.fake;
     const from = fake.log.length;
     expect(s.p.draw(0)).toBe(1);
     expect(s.p.draw(1)).toBe(1);
-    expect(fake.since(from).filter((c) => c.name === 'bufferSubData')).toHaveLength(1);
+    expect(fake.since(from).filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData)).toHaveLength(1);
     s.p.beginFrame(cam(91, 5, -40));
     const from2 = fake.log.length;
     s.p.draw(0);
-    expect(fake.since(from2).filter((c) => c.name === 'bufferSubData')).toHaveLength(1);
+    expect(fake.since(from2).filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData)).toHaveLength(1);
   });
 
   it('pipelines: a plain emitter keeps opaque / clip in the opaque pass; a fading one draws them through the alpha pipeline (retail SetSurface with a faded part)', () => {
@@ -206,6 +208,21 @@ describe('acgl2 particles - the manager', () => {
     s.p.beginFrame(cam(0, 0, 50));
     expect(s.p.emitterOf(h)!.drawn).toBe(true);
     expect(s.p.instanceCount).toBeGreaterThan(0);
+  });
+
+  it('the emitter degrade distance is get_max_degrade_distance (@ 0051e2d0): the second-to-last level from three levels up, the first level with fewer; FLT_MAX is never', () => {
+    const drawnAt = (maxDists: number[], z: number): boolean => {
+      const s = setup([PIPE_MESH_ALPHA], undefined, maxDists);
+      const h = s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+      s.p.beginFrame(cam(0, 0, z));
+      s.p.update(0.1);
+      return s.p.emitterOf(h)!.drawn;
+    };
+    expect(drawnAt([20, 60, 1e9], 50)).toBe(true);   // 3 levels: levels[1].maxDist = 60
+    expect(drawnAt([20, 60, 1e9], 70)).toBe(false);
+    expect(drawnAt([20, 1e9], 10)).toBe(true);        // 2 levels: levels[0].maxDist = 20
+    expect(drawnAt([20, 1e9], 50)).toBe(false);
+    expect(drawnAt([3.4028234663852886e38], 5000)).toBe(true); // FLT_MAX: never degraded out
   });
 
   it('stop lets the live particles play out and the emitter then goes; destroy removes it at once and releases the model', () => {

@@ -171,6 +171,7 @@ export class Particles {
   private viewerKnown = false;
   private degradeDistance = 50;
   private degMul = 0;
+  private degMulKnown = false;
   private particleDistance2dSq = 16;
 
   // Instances and draw records.
@@ -444,8 +445,9 @@ export class Particles {
     this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
     this.viewerKnown = true;
     this.degradeDistance = f.degradeDistance ?? 50;
-    if (f.degMul !== this.degMul || this.particleDistance2dSq === 16) {
+    if (f.degMul !== this.degMul || !this.degMulKnown) {
       this.degMul = f.degMul;
+      this.degMulKnown = true;
       const pd = degradeLevelDerived(f.degMul).particleSortDistance;
       this.particleDistance2dSq = pd * pd;
     }
