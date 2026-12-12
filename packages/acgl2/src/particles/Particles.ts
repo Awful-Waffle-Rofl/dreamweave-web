@@ -45,7 +45,6 @@ import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT } from '../draw/Pipelines.js';
 import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
-import { decomposeInto } from '../world/Billboard.js';
 import { ParticleEmitter, newParentFrame, type ParentFrame, type ParentReader } from './ParticleEmitter.js';
 
 /** `CPhysicsObj::update_object` @ 00515d10's constants (.rdata `MAX_QUANTUM` = 0.2, `MIN_QUANTUM` = 1/30; the 0.0002 and 2.0 are immediates in the function). */
@@ -149,6 +148,37 @@ interface Slot {
 }
 
 const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
+/**
+ * Position and unit orientation of an affine column-major matrix, the arithmetic of `Matrix4.decompose` (the same as `world/Billboard.ts decomposeInto`) with the
+ * column lengths taken by `Math.sqrt`: `Math.hypot` boxes its result on every call and this runs per emitter per update (tests/verify-acgl2-particles-alloc.ts).
+ */
+function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: number; z: number; w: number }): void {
+  let sx = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+  const sy = Math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]);
+  const sz = Math.sqrt(m[8] * m[8] + m[9] * m[9] + m[10] * m[10]);
+  const det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
+  if (det < 0) sx = -sx;
+  pos[0] = m[12]; pos[1] = m[13]; pos[2] = m[14];
+  const isx = 1 / sx, isy = 1 / sy, isz = 1 / sz;
+  const m11 = m[0] * isx, m21 = m[1] * isx, m31 = m[2] * isx;
+  const m12 = m[4] * isy, m22 = m[5] * isy, m32 = m[6] * isy;
+  const m13 = m[8] * isz, m23 = m[9] * isz, m33 = m[10] * isz;
+  const trace = m11 + m22 + m33;
+  if (trace > 0) {
+    const s = 0.5 / Math.sqrt(trace + 1.0);
+    q.w = 0.25 / s; q.x = (m32 - m23) * s; q.y = (m13 - m31) * s; q.z = (m21 - m12) * s;
+  } else if (m11 > m22 && m11 > m33) {
+    const s = 2.0 * Math.sqrt(1.0 + m11 - m22 - m33);
+    q.w = (m32 - m23) / s; q.x = 0.25 * s; q.y = (m12 + m21) / s; q.z = (m13 + m31) / s;
+  } else if (m22 > m33) {
+    const s = 2.0 * Math.sqrt(1.0 + m22 - m11 - m33);
+    q.w = (m13 - m31) / s; q.x = (m12 + m21) / s; q.y = 0.25 * s; q.z = (m23 + m32) / s;
+  } else {
+    const s = 2.0 * Math.sqrt(1.0 + m33 - m11 - m22);
+    q.w = (m21 - m12) / s; q.x = (m13 + m31) / s; q.y = (m23 + m32) / s; q.z = 0.25 * s;
+  }
+}
+
 /** Euclidean length. Not `Math.hypot`: V8 does not inline it, and the boxed result it returns allocates per call (measured by tests/verify-acgl2-particles-alloc.ts). */
 function len3(x: number, y: number, z: number): number { return Math.sqrt(x * x + y * y + z * z); }
 
@@ -336,10 +366,10 @@ export class Particles {
   private readerFor(parent: ParticleParent, partIndex: number): ParentReader | null {
     const w = this.host.world, pm = this.host.parts;
     const M = new Float64Array(16);
-    const pos = new Float64Array(3), sc = new Float64Array(3);
+    const pos = new Float64Array(3);
     const q = { x: 0, y: 0, z: 0, w: 1 };
     const out = (f: ParentFrame): boolean => {
-      decomposeInto(M, pos, q, sc);
+      poseOf(M, pos, q);
       f.pos[0] = pos[0]; f.pos[1] = pos[1]; f.pos[2] = pos[2];
       f.quat[0] = q.x; f.quat[1] = q.y; f.quat[2] = q.z; f.quat[3] = q.w;
       f.cell[0] = 0; f.cell[1] = 0; f.cell[2] = 0;

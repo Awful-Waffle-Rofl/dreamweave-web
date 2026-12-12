@@ -61,6 +61,7 @@ describe('acgl2 particles - the per-frame path allocates nothing', () => {
       for (let i = 0; i < 4; i++) once(); // real fake-GL frames first (uploads and first binds)
       r.fake.setQuiet(true);
       for (let i = 0; i < 6000; i++) once(); // warm-up
+      expect(p.stats.emitters).toBe(2); // both emitters are alive and read their moving parent every update (the parent read is part of what is measured)
       expect(p.stats.instances).toBeGreaterThan(0);
       const growth = youngGrowth(once, 6000);
       expect(growth).toBeGreaterThanOrEqual(0);
