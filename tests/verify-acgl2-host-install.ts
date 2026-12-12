@@ -1,0 +1,567 @@
+/**
+ * acgl2 host bridge (dreamweave/acgl2/install.ts, switch.ts, feed.ts): the URL switch, the live toggle, the `__ac.acgl2` handle
+ * shape, the unhealthy / throwing / indoor / unmirrored / context-lost fallbacks, and the world feed (objects signal, replay, terrain observer).
+ */
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
+import { ACGL2_STAT_KEYS, acgl2Requested, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
+import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
+import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
+import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+
+describe('acgl2 URL switch', () => {
+  it.each([
+    ['?acgl2=1', true], ['?acgl2=true', true], ['?acgl2=ON', true], ['?x=1&acgl2=yes', true],
+    ['', false], ['?acgl2=0', false], ['?acgl2=', false], ['?acgl2=off', false], ['?acgl2=2', false], ['?other=1', false],
+  ])('%s -> %s', (search, want) => { expect(acgl2Requested(search)).toBe(want); });
+});
+
+describe('__ac.acgl2 handle', () => {
+  it('has exactly enabled, frameMs, stats and the debug knobs, with the nine agreed counters plus the four block-capacity ones, all zero at start', () => {
+    const h = createAcgl2Handle();
+    expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none' }); // every knob off = the normal frame
+    expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
+    expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
+    // The nine names the perf tools read are unchanged.
+    for (const k of ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs']) expect(ACGL2_STAT_KEYS).toContain(k);
+    expect(h.enabled).toBe(false);
+    expect(h.frameMs).toBe(0);
+    expect(Object.values(h.stats).every((v) => v === 0)).toBe(true);
+  });
+});
+
+const STATS: FrameStats = { draws: 41, glCalls: 101, programSwitches: 3, textureBinds: 9, triangles: 5000, partsTested: 70, partsDrawn: 60, cullMs: 0.5, submitMs: 1.5, blocksLoaded: 25, blocksCapacity: 2688, blocksRefused: 2, blocksEvicted: 1 };
+
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[] } = {}) {
+  const calls: string[] = [];
+  const feedCalls: string[] = [];
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[] } = {
+    calls, feedCalls,
+    health: opts.health ?? { ok: true },
+    programsReady: () => true,
+    finishPrograms: () => opts.linkFail ?? null,
+    stats: STATS,
+    profile: false,
+    dispose: () => { calls.push('dispose'); },
+    invalidateGlState: () => { calls.push('invalidate'); },
+    beginFrame: () => { calls.push('begin'); },
+    drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
+    drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
+    attachDats: () => { calls.push('attachDats'); if (opts.attachThrows) throw new Error('no region'); return null; },
+    loadBlock: (id, objects) => { feedCalls.push(`load ${id.toString(16)} ${objects}`); return !(opts.refuse ?? []).includes(id); },
+    setFocus: (id) => { calls.push(`focus ${id.toString(16)}`); },
+    unloadBlock: (id) => { feedCalls.push(`unload ${id.toString(16)}`); },
+    setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
+    restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
+  };
+  return a;
+}
+
+const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
+
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void } = {}) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera();
+  if (!opts.unmirrored) mirrorCameraX(camera);
+  const sky = new THREE.Mesh(); scene.add(sky);
+  const land = new THREE.Mesh(); scene.add(land);
+  const sun = new THREE.DirectionalLight(); scene.add(sun);
+  const renders: string[] = [];
+  const gl = { FRAMEBUFFER_BINDING: 1, getParameter: () => null };
+  const renderer = {
+    autoClear: true, info: { autoReset: true, reset() {} },
+    resetState() {}, getRenderTarget: () => null, setRenderTarget() {},
+    render(s: THREE.Object3D) { renders.push(s === scene ? scene.children.filter((c) => (c as THREE.Mesh).isMesh && c.visible).length + ' meshes' : 'empty'); },
+    getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
+  };
+  const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
+  const a = opts.acgl2 ?? fakeAcgl2();
+  const bag: Record<string, unknown> = {};
+  const bagRef = { cur: bag };
+  const loads = { n: 0 };
+  const logs: string[] = [];
+  const hub = opts.hub ?? new Acgl2FeedHub();
+  const state = { outdoors: opts.outdoors ?? true };
+  const inst = installAcgl2({
+    host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
+    roots: { sky: () => [sky], ported: () => [land] },
+    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
+    outdoors: () => state.outdoors,
+    setVisible: opts.setVisible,
+    load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve(() => a); },
+    log: (m) => { logs.push(m); },
+    now: (() => { let t = 0; return () => (t += 0.5); })(),
+  });
+  /** What SceneManager.drawWorld does with the hook. */
+  const frame = () => {
+    const plain = () => { renders.push('plain'); };
+    if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plain); else plain();
+  };
+  const settle = () => new Promise<void>((r) => setTimeout(r, 0));
+  /** Turn the switch on and wait for the (lazy) module load; true when it is drawing. */
+  const enable = async (): Promise<boolean> => { inst.setEnabled(true); await settle(); return inst.handle.enabled; };
+  return { inst, host, a, bag, bagRef, logs, renders, frame, settle, enable, loads, state, hub, land, sky, canvas: renderer.domElement };
+}
+
+describe('acgl2 install / switch', () => {
+  it('is off by default: the handle exists and reads off, nothing is built, no hook, the frame is the plain one', async () => {
+    const r = rig();
+    await r.settle();
+    expect(r.bag.acgl2).toBe(r.inst.handle);
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.inst.info().built).toBe(false);
+    expect(r.loads.n).toBe(0); // the module is not even imported until the switch is first turned on
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.a.calls).toEqual([]);
+  });
+
+  it('?acgl2=1 turns it on once the module has loaded, and fills the handle from the frame', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    expect(r.inst.handle.enabled).toBe(false); // the module is still arriving
+    await r.settle();
+    expect(r.inst.handle.enabled).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
+    r.frame();
+    expect(r.a.calls).toEqual(['attachDats', 'focus ffff', 'invalidate', 'begin', 'opaque', 'invalidate', 'alpha']);
+    expect(r.inst.handle.frameMs).toBe(1.0); // two timed spans (beginFrame+drawOpaque, drawAlpha) of 0.5 ms each on the fake clock
+    expect(r.inst.handle.stats).toEqual(STATS);
+    expect(r.inst.handle.stats).not.toBe(STATS); // a copy: the page holds this object
+  });
+
+  it('setEnabled toggles live in both directions; off restores the plain frame and zeroes the handle', async () => {
+    const r = rig();
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(r.renders).toContain('1 meshes'); // main pass: sky and ported hidden, nothing else visible
+    expect(r.inst.handle.stats.draws).toBe(41);
+    r.renders.length = 0;
+    expect(r.inst.setEnabled(false)).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.inst.handle.frameMs).toBe(0);
+    expect(r.inst.handle.stats.draws).toBe(0);
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.inst.setEnabled(true)).toBe(true);
+    expect(r.host.worldDrawHook).not.toBeNull();
+  });
+
+  it('a toggle before the module loads is applied when it arrives', async () => {
+    const r = rig();
+    expect(r.inst.setEnabled(true)).toBe(false);
+    await r.settle();
+    expect(r.inst.handle.enabled).toBe(true);
+  });
+
+  it('an unhealthy acgl2 is logged once and the page stays on three, with no hook', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ health: { ok: false, reason: 'self-check: depth' } }) });
+    expect(await r.enable()).toBe(false);
+    expect(r.inst.setEnabled(true)).toBe(false);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('self-check: depth');
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.a.calls).toContain('dispose');
+    expect(r.inst.info().failure).toContain('self-check: depth');
+  });
+
+  it('a program link failure is the same: logged once, three stays', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ linkFail: 'land: link failed' }) });
+    expect(await r.enable()).toBe(false);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('land: link failed');
+  });
+
+  it('a module that cannot load is logged once and leaves the switch off', async () => {
+    const r = rig({ loadFails: true });
+    await r.enable();
+    await r.settle();
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.logs.length).toBeGreaterThanOrEqual(1);
+    expect(r.logs[0]).toContain('chunk 404');
+  });
+
+  it('indoors / dungeon (outdoors() false): the WHOLE frame is three\'s plain pass and the handle reads zero for it', async () => {
+    const r = rig();
+    await r.enable();
+    r.frame();
+    expect(r.inst.handle.stats.draws).toBe(41);
+    r.a.calls.length = 0; r.renders.length = 0;
+    r.state.outdoors = false;
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.a.calls).toEqual([]);
+    expect(r.inst.handle.enabled).toBe(true); // the switch is still on
+    expect(r.inst.handle.frameMs).toBe(0);
+    expect(r.inst.handle.stats.draws).toBe(0);
+    r.state.outdoors = true;
+    r.frame();
+    expect(r.inst.handle.stats.draws).toBe(41);
+  });
+
+  it('acgl2 throwing in drawOpaque (the not-implemented state of the core today): one log, the switch turns itself off, three redraws THIS frame', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.enable();
+    r.frame();
+    expect(r.renders[r.renders.length - 1]).toBe('plain');
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('drawOpaque');
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.land.visible).toBe(true);
+    expect(r.sky.visible).toBe(true);
+    r.renders.length = 0;
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.logs).toHaveLength(1);
+    expect(r.inst.setEnabled(true)).toBe(false); // a failed session does not retry on its own
+  });
+
+  it('acgl2 throwing in drawAlpha: three\'s main pass already drew, so it is NOT redrawn', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawAlpha' }) });
+    await r.enable();
+    r.frame();
+    expect(r.renders).not.toContain('plain');
+    expect(r.inst.handle.enabled).toBe(false);
+  });
+
+  it('dispose removes the hook and the handle', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    r.inst.dispose();
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.bag.acgl2).toBeUndefined();
+    expect(r.a.calls).toContain('dispose');
+  });
+});
+
+describe('acgl2 world feed', () => {
+  const collect = () => {
+    const calls: string[] = [];
+    const feed: Acgl2WorldFeed = {
+      loadBlock: (id, o) => { calls.push(`load ${id.toString(16)} ${o}`); return true; },
+      setObjectsLoaded: (id, on) => { calls.push(`objects ${id.toString(16)} ${on}`); },
+      unloadBlock: (id) => { calls.push(`unload ${id.toString(16)}`); },
+    };
+    return { calls, feed };
+  };
+
+  it('replays the terrain loaded before acgl2 existed (with each block\'s object state) when it attaches, then forwards live', () => {
+    const hub = new Acgl2FeedHub();
+    const { calls, feed } = collect();
+    hub.terrainLoaded(0xa9b4ffff); hub.terrainLoaded(0xa9b5ffff); hub.terrainUnloaded(0xa9b5ffff); hub.terrainLoaded(0xa9b6ffff);
+    hub.objectsShown(0xa9b4ffff, true);
+    hub.objectsShown(0xa9b5ffff, true); // its terrain is gone: remembered, never forwarded
+    expect(hub.counts).toEqual({ landblocks: 2, objects: 1, refused: 0 });
+    hub.attach(feed);
+    expect(calls).toEqual(['load a9b4ffff true', 'load a9b6ffff false']);
+    hub.objectsShown(0xa9b6ffff, true);
+    hub.objectsShown(0xa9b4ffff, false);
+    hub.terrainUnloaded(0xa9b4ffff);
+    expect(calls.slice(2)).toEqual(['objects a9b6ffff true', 'objects a9b4ffff false', 'unload a9b4ffff']);
+  });
+
+  it('an objects signal that arrives before its terrain is applied with the terrain', () => {
+    const hub = new Acgl2FeedHub();
+    const { calls, feed } = collect();
+    hub.attach(feed);
+    hub.objectsShown(0x10ffff, true);
+    expect(calls).toEqual([]);
+    hub.terrainLoaded(0x10ffff);
+    expect(calls).toEqual(['load 10ffff true']);
+  });
+
+  it('a feed that throws is reported and never reaches the caller; the hub still records; a replay throw does not stop the rest', () => {
+    const errors: string[] = [];
+    const hub = new Acgl2FeedHub((where) => { errors.push(where); });
+    hub.terrainLoaded(1); hub.terrainLoaded(2);
+    const seen: number[] = [];
+    hub.attach({ loadBlock(id) { seen.push(id); throw new Error('x'); }, setObjectsLoaded() {}, unloadBlock() {} });
+    expect(seen).toEqual([1, 2]);
+    expect(errors).toEqual(['replay', 'replay']);
+    expect(() => hub.terrainLoaded(3)).not.toThrow();
+    expect(errors[2]).toBe('loadBlock');
+    expect(hub.counts.landblocks).toBe(3);
+  });
+
+  it('the block key maps to the landblock file id', () => {
+    expect(fileIdOfBlockKey((0xa9 << 8) | 0xb4)).toBe(0xa9b4ffff);
+    expect(fileIdOfBlockKey(0)).toBe(0x0000ffff);
+    expect(fileIdOfBlockKey(0xffff)).toBe(0xffffffff);
+  });
+
+  it('teeObjectsSignal runs the real pool first, tells the hub the file id and the on / off, and forwards visibility', () => {
+    const log: string[] = [];
+    const pool = {
+      addBlock: (k: number, e: unknown[]) => { log.push(`pool add ${k} ${e.length}`); },
+      removeBlock: (k: number) => { log.push(`pool remove ${k}`); },
+      setVisible: (v: boolean) => { log.push(`pool visible ${v}`); },
+    };
+    const hub = new Acgl2FeedHub();
+    hub.terrainLoaded(0xa9b4ffff);
+    hub.attach({
+      loadBlock() { return true; },
+      setObjectsLoaded: (id, on) => { log.push(`feed objects ${id.toString(16)} ${on}`); },
+      unloadBlock() {},
+    });
+    const tee = teeObjectsSignal(pool, hub);
+    tee.addBlock((0xa9 << 8) | 0xb4, []);
+    tee.removeBlock((0xa9 << 8) | 0xb4);
+    tee.setVisible(false);
+    expect(log).toEqual(['pool add 43444 0', 'feed objects a9b4ffff true', 'pool remove 43444', 'feed objects a9b4ffff false', 'pool visible false']);
+  });
+
+  it('a throwing real pool is not hidden by the tee and tells the hub nothing', () => {
+    const hub = new Acgl2FeedHub();
+    hub.terrainLoaded(0xa9b4ffff);
+    const tee = teeObjectsSignal({ addBlock() { throw new Error('pool'); }, removeBlock() {}, setVisible() {} }, hub);
+    expect(() => tee.addBlock((0xa9 << 8) | 0xb4, [])).toThrow('pool');
+    expect(hub.counts.objects).toBe(0);
+  });
+
+  it('the terrain observer unloads before it loads, so a reloaded id ends loaded', () => {
+    const hub = new Acgl2FeedHub();
+    const { calls, feed } = collect();
+    hub.attach(feed);
+    landblockObserverFor(hub)([0x10, 0x20], [0x20, 0x30]);
+    expect(calls).toEqual(['unload 20', 'unload 30', 'load 10 false', 'load 20 false']);
+  });
+
+  it('install attaches the dats once, turns profiling on, and replays the loaded blocks into the instance', async () => {
+    const hub = new Acgl2FeedHub();
+    hub.terrainLoaded(0xa9b4ffff);
+    hub.terrainLoaded(0xa9b5ffff);
+    hub.objectsShown(0xa9b4ffff, true);
+    const r = rig({ hub });
+    await r.enable();
+    r.inst.setEnabled(false);
+    r.inst.setEnabled(true);
+    expect(r.a.calls.filter((c) => c === 'attachDats')).toHaveLength(1);
+    expect(r.a.calls.indexOf('attachDats')).toBeGreaterThanOrEqual(0);
+    expect(r.a.profile).toBe(true);
+    expect(r.a.feedCalls).toEqual(['load a9b4ffff true', 'load a9b5ffff false']);
+    expect(r.inst.info().worldFeed).toBe('attached');
+    expect(r.inst.info().feed).toEqual({ landblocks: 2, objects: 1, refused: 0 });
+    hub.objectsShown(0xa9b5ffff, true);
+    hub.terrainUnloaded(0xa9b4ffff);
+    expect(r.a.feedCalls.slice(2)).toEqual(['objects a9b5ffff true', 'unload a9b4ffff']);
+  });
+
+  it('no dats yet: logged once, the page stays on three', async () => {
+    const r = rig({ dats: null });
+    expect(await r.enable()).toBe(false);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('dats');
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.a.calls).toContain('dispose');
+  });
+
+  it('attachDats throwing: logged once, disposed, the page stays on three', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ attachThrows: true }) });
+    expect(await r.enable()).toBe(false);
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('attachDats');
+    expect(r.inst.info().worldFeed).toBe('none');
+    expect(r.a.calls).toContain('dispose');
+  });
+});
+
+describe('acgl2 camera mirror and context loss', () => {
+  it('a camera without the CORE.18 mirror is drawn entirely by three (acgl2\'s winding assumes the mirror)', async () => {
+    const r = rig({ search: '?acgl2=1', unmirrored: true });
+    await r.settle();
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.a.calls).not.toContain('begin');
+    expect(r.inst.handle.stats.draws).toBe(0);
+  });
+
+  it('context lost: three draws; restored: acgl2 rebuilds (restoreContext, finishPrograms) and draws again', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    r.frame();
+    expect(r.a.calls).toContain('begin');
+    r.a.calls.length = 0; r.renders.length = 0;
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(r.inst.info().contextLost).toBe(true);
+    r.frame();
+    expect(r.renders).toEqual(['plain']);
+    expect(r.a.calls).toEqual([]);
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(r.a.calls).toEqual(['restore']);
+    expect(r.inst.info().contextLost).toBe(false);
+    r.renders.length = 0;
+    r.frame();
+    expect(r.a.calls).toContain('begin');
+    expect(r.inst.handle.enabled).toBe(true);
+  });
+
+  it('a restore that throws: logged once, the switch is off, three draws', async () => {
+    const r = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ restoreThrows: true }) });
+    await r.settle();
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('restore');
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+  });
+
+  it('dispose removes the context listeners', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    r.inst.dispose();
+    r.a.calls.length = 0;
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(r.a.calls).toEqual([]);
+  });
+});
+
+describe('acgl2 host: world feed required, failure cleanup, handle exposure', () => {
+  it('F1: an instance that draws but lacks the world-feed methods fails to three: no hide, not enabled, logged once', async () => {
+    const a = fakeAcgl2();
+    delete (a as Partial<Acgl2Instance>).loadBlock;
+    delete (a as Partial<Acgl2Instance>).setObjectsLoaded;
+    const r = rig({ acgl2: a });
+    expect(await r.enable()).toBe(false);
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.host.worldDrawHook).toBeNull();
+    expect(r.logs).toHaveLength(1);
+    expect(r.logs[0]).toContain('no world feed');
+    r.frame();
+    expect(r.renders).toEqual(['plain']); // three's whole frame, the ported roots untouched
+    expect(r.land.visible).toBe(true);
+    expect(a.calls).not.toContain('begin');
+    expect(a.calls).toContain('dispose');
+  });
+
+  it('F9: after a mid-frame throw the failed instance is detached from the feed and disposed', async () => {
+    const r = rig({ acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await r.enable();
+    expect(r.hub.attached).toBe(true);
+    r.frame();
+    expect(r.hub.attached).toBe(false);
+    expect(r.a.calls).toContain('dispose');
+    expect(r.inst.info().built).toBe(false);
+    expect(r.inst.info().worldFeed).toBe('none');
+    r.hub.terrainLoaded(0x1234ffff); // must not reach the dead instance
+    expect(r.a.feedCalls.some((c) => c.includes('1234ffff'))).toBe(false);
+  });
+
+  it('F10: the handle is exposed again on the CURRENT debug bag when the switch is toggled (a later exposeDebugGlobal replaces __ac)', async () => {
+    const r = rig();
+    const fresh: Record<string, unknown> = {};
+    r.bagRef.cur = fresh; // what `exposeDebugGlobal('__ac', {...})` does to the bag
+    expect(fresh.acgl2).toBeUndefined();
+    await r.enable();
+    expect(fresh.acgl2).toBe(r.inst.handle);
+    r.inst.dispose();
+    expect(fresh.acgl2).toBeUndefined();
+  });
+
+  it('F6: the host frame hands the quiet setter to the frame, which restores every hide through it', async () => {
+    const calls: string[] = [];
+    const r = rig({ search: '?acgl2=1', setVisible: (o, v) => { calls.push(`${o === r.land ? 'land' : o === r.sky ? 'sky' : 'other'}:${v}`); o.visible = v; } });
+    await r.settle();
+    r.frame();
+    expect(calls).toContain('land:true');
+    expect(calls).toContain('sky:true');
+    expect(r.land.visible).toBe(true);
+  });
+});
+
+describe('createAcgl2Roots (the main.ts hide-list wiring)', () => {
+  const mk = (name: string): THREE.Object3D => { const o = new THREE.Object3D(); o.name = name; return o; };
+  it('sky = the retail sky roots plus the Veil, in that order; the optional ones are skipped when absent', () => {
+    let veil: THREE.Object3D | null = mk('veil');
+    let group: THREE.Object3D | null = mk('group');
+    const roots = createAcgl2Roots({
+      skyObject: () => mk('sky'), skyObjectsGroup: () => group, veil: () => veil,
+      appendTerrainMeshes: () => {}, buildingMeshes: () => [], portedMeshes: () => [],
+    });
+    expect(roots.sky().map((o) => o.name)).toEqual(['sky', 'group', 'veil']);
+    group = null; veil = null;
+    expect(roots.sky().map((o) => o.name)).toEqual(['sky']);
+  });
+
+  it('ported = terrain pool meshes, then pooled buildings, then the tracked scenery / statics / punch roots, with no stale entries', () => {
+    const terrain = [mk('t1'), mk('t2')];
+    const buildings = new Set([mk('b1')]);
+    const tracked = new Set([mk('s1'), mk('punch')]);
+    const roots = createAcgl2Roots({
+      skyObject: () => mk('sky'), skyObjectsGroup: () => null, veil: () => null,
+      appendTerrainMeshes: (out) => { for (const m of terrain) out.push(m); },
+      buildingMeshes: () => buildings, portedMeshes: () => tracked,
+    });
+    expect(roots.ported().map((o) => o.name)).toEqual(['t1', 't2', 'b1', 's1', 'punch']);
+    terrain.pop(); tracked.clear();
+    const again = roots.ported();
+    expect(again.map((o) => o.name)).toEqual(['t1', 'b1']);
+    expect(roots.ported()).toBe(again); // the same array, reused
+  });
+});
+
+describe('acgl2 host: capacity refusals, focus, stats', () => {
+  it('a refused loadBlock is recorded (counts.refused), retried on the next signal for the block, and cleared when it loads or unloads', () => {
+    const hub = new Acgl2FeedHub();
+    const refuse = new Set<number>([0x10ffff]);
+    const calls: string[] = [];
+    hub.attach({
+      loadBlock: (id, o) => { calls.push(`load ${id.toString(16)} ${o}`); return !refuse.has(id); },
+      setObjectsLoaded: (id, on) => { calls.push(`objects ${id.toString(16)} ${on}`); },
+      unloadBlock: (id) => { calls.push(`unload ${id.toString(16)}`); },
+    });
+    hub.terrainLoaded(0x10ffff); hub.terrainLoaded(0x20ffff);
+    expect(hub.counts.refused).toBe(1);
+    refuse.clear(); // room again (a farther block unloaded)
+    hub.objectsShown(0x10ffff, true); // the objects signal for a refused block re-requests it, with its objects, rather than a bare setObjectsLoaded
+    expect(calls.slice(2)).toEqual(['load 10ffff true']);
+    expect(hub.counts.refused).toBe(0);
+    hub.objectsShown(0x20ffff, true);
+    expect(calls[calls.length - 1]).toBe('objects 20ffff true');
+    refuse.add(0x30ffff);
+    hub.terrainLoaded(0x30ffff);
+    expect(hub.counts.refused).toBe(1);
+    hub.terrainUnloaded(0x30ffff);
+    expect(hub.counts.refused).toBe(0);
+  });
+
+  it('install replays into a full world: refused blocks show in info().feed.refused', async () => {
+    const hub = new Acgl2FeedHub();
+    hub.terrainLoaded(0xa9b4ffff); hub.terrainLoaded(0xa9b5ffff);
+    const r = rig({ hub, acgl2: fakeAcgl2({ refuse: [0xa9b5ffff] }) });
+    await r.enable();
+    expect(r.inst.info().feed.refused).toBe(1);
+  });
+
+  it('the world is focused on the camera\'s landblock, once per change', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    r.frame();
+    const focuses = () => r.a.calls.filter((c) => c.startsWith('focus'));
+    expect(focuses()).toHaveLength(1);
+    r.frame();
+    expect(focuses()).toHaveLength(1); // unchanged: not repeated
+    // camera at world x = 0xa9 * 192 + 10, z = 0xb4 * 192 + 5 (renderer space: x = east, z = AC y)
+    r.host.camera.position.set(0xa9 * 192 + 10, 50, 0xb4 * 192 + 5);
+    r.host.camera.updateMatrixWorld();
+    r.frame();
+    expect(focuses().pop()).toBe('focus a9b4ffff');
+    expect(focuses()).toHaveLength(2);
+  });
+
+  it('the block-capacity counters reach __ac.acgl2.stats with the existing names untouched', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    r.frame();
+    expect(r.inst.handle.stats).toMatchObject({ draws: 41, glCalls: 101, blocksLoaded: 25, blocksCapacity: 2688, blocksRefused: 2, blocksEvicted: 1 });
+    r.inst.setEnabled(false);
+    expect(r.inst.handle.stats.blocksCapacity).toBe(0);
+  });
+});
