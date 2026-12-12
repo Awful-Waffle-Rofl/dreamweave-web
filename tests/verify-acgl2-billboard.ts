@@ -15,7 +15,7 @@ import {
   Acgl2, BatchTable, PART_CELL, PIPE_MESH_OPAQUE, World,
   type ChainRec, type FrameInput, type MeshArena, type ModelStore,
 } from '../packages/acgl2/src/index.js';
-import { billboardRotation } from '../packages/renderer/src/models/DegradeLod.js';
+import { billboardRotation, DegradeLod, type DegradeChain } from '../packages/renderer/src/models/DegradeLod.js';
 import { composeInto, decomposeInto } from '../packages/acgl2/src/world/Billboard.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -238,6 +238,150 @@ describe('acgl2 billboard parts: poses', () => {
     decomposeInto(m, pos, q, sc);
     composeInto(out, pos, q, sc);
     for (let k = 0; k < 16; k++) expect(Math.abs(out[k] - m[k])).toBeLessThan(1e-12);
+  });
+});
+
+describe('acgl2 billboard parts: unchanged poses are not rewritten', () => {
+  it('a second identical cull makes zero setPose calls and leaves every row byte-identical; moving the camera rewrites them all, a still camera again none', () => {
+    const r = rig();
+    const slot = r.w.addBlock(BLOCK_ID);
+    const mesh = addMesh(r);
+    const bb = addChain(r, always(2), mesh);
+    const P: [number, number, number] = [BX + 80, 5, BZ + 80];
+    const ids: number[] = [];
+    for (let k = 0; k < 12; k++) ids.push(r.w.addPart(slot, bb, trs([P[0] + k * 2, P[1], P[2] + (k % 3)], [0, 0, 0, 1], [1, 1, 1]), P[0] + k * 2, P[1], P[2]));
+    const f1 = lookFrame([P[0] + 10, P[1] + 3, P[2] - 100], [P[0] + 10, P[1], P[2]]);
+    const calls = spyPose(r);
+    r.w.cull(f1);
+    expect(calls.n).toBe(ids.length);
+    const rows = Float32Array.from(r.a.parts!.tex.shadow.subarray(0, 12 * 16));
+    calls.n = 0;
+    r.w.cull(f1);
+    expect(calls.n).toBe(0);
+    expect(Array.from(r.a.parts!.tex.shadow.subarray(0, 12 * 16))).toEqual(Array.from(rows));
+    // The same position looking elsewhere (a turn, not a move) is still the same heading: no writes while the parts stay in view.
+    const turned = lookFrame([P[0] + 10, P[1] + 3, P[2] - 100], [P[0] + 14, P[1] + 2, P[2]]);
+    r.w.cull(turned);
+    expect(calls.n).toBe(0);
+    // A move rewrites every in-view part.
+    r.w.cull(lookFrame([P[0] + 30, P[1] + 3, P[2] - 100], [P[0] + 10, P[1], P[2]]));
+    expect(calls.n).toBe(ids.length);
+    calls.n = 0;
+    r.w.cull(lookFrame([P[0] + 30, P[1] + 3, P[2] - 100], [P[0] + 10, P[1], P[2]]));
+    expect(calls.n).toBe(0);
+    // A part out of view while the camera moved is posed for the NEW position when it returns (the version, not "was written once").
+    r.w.cull(lookFrame([P[0] + 30, P[1] + 3, P[2] - 100], [P[0] + 400, P[1], P[2]])); // all out of view, same position
+    r.w.cull(lookFrame([P[0] + 50, P[1] + 3, P[2] - 100], [P[0] + 400, P[1], P[2]])); // moved while out of view
+    calls.n = 0;
+    r.w.cull(lookFrame([P[0] + 50, P[1] + 3, P[2] - 100], [P[0] + 10, P[1], P[2]]));
+    expect(calls.n).toBe(ids.length);
+    const want = threePose(2, trs([P[0], P[1], P[2]], [0, 0, 0, 1], [1, 1, 1]), [P[0], P[1], P[2]], [0, 0, 0], [P[0] + 50, P[1] + 3, P[2] - 100], World.objectDistance2dSq(0));
+    expect(poseDiff(rowMatrix(r, ids[0], slot), want, slot, r.w).lin).toBeLessThan(1e-5);
+  });
+
+  it('a level change, and a heading-source change at the same camera position, rewrite exactly the parts they affect', () => {
+    const r = rig();
+    const slot = r.w.addBlock(BLOCK_ID);
+    const mesh = addMesh(r);
+    const mixed = addChain(r, nearPlainFarBillboard(2), mesh);
+    const bb = addChain(r, always(2), mesh);
+    const P: [number, number, number] = [BX + 80, 5, BZ + 80];
+    // Part A: a billboard at every distance, whose object origin is 3 m from its centre: the heading source (origin beyond the object sort distance, sort centre inside it) is
+    // chosen by deg_mul alone at a fixed camera. Part B: plain near, billboard far.
+    const A = r.w.addPart(slot, bb, trs(P, [0, 0, 0, 1], [1, 1, 1]), P[0] - 3, P[1], P[2]);
+    const B = r.w.addPart(slot, mixed, trs([P[0] + 1, P[1], P[2]], [0, 0, 0, 1], [1, 1, 1]), P[0] + 1, P[1], P[2]);
+    const cam: [number, number, number] = [P[0] + 40, P[1] + 1, P[2] - 4]; // 43 m horizontally from the origin of A: origin-sourced at deg_mul 0 (25 m), centre-sourced at 1 (50 m); the land cell centre is 37 m away (inside 50 m)
+    const at: [number, number, number] = [P[0], P[1], P[2]];
+    const calls = spyPose(r);
+    r.w.cull(lookFrame(cam, at));
+    expect(calls.n).toBe(1); // A only: B is at its plain level
+    expect(r.w.isBillboardOriented(B)).toBe(false);
+    calls.n = 0;
+    r.w.cull(lookFrame(cam, at));
+    expect(calls.n).toBe(0);
+    const f1 = { ...lookFrame(cam, at), degMul: 1 };
+    r.w.cull(f1);
+    expect(calls.n).toBe(1); // A's heading source flipped: rewritten, to the new heading
+    const want = threePose(2, trs(P, [0, 0, 0, 1], [1, 1, 1]), [P[0] - 3, P[1], P[2]], [0, 0, 0], cam, World.objectDistance2dSq(1));
+    expect(poseDiff(rowMatrix(r, A, slot), want, slot, r.w).lin).toBeLessThan(1e-5);
+    const stale = threePose(2, trs(P, [0, 0, 0, 1], [1, 1, 1]), [P[0] - 3, P[1], P[2]], [0, 0, 0], cam, World.objectDistance2dSq(0));
+    expect(poseDiff(rowMatrix(r, A, slot), stale, slot, r.w).lin).toBeGreaterThan(1e-4); // the two sources really give different poses
+    // A level change at the SAME camera position and deg_mul (the Degrade Distance slider): only B, which turns from plain to billboard, is written.
+    calls.n = 0;
+    r.w.cull({ ...f1, degradeDistance: 0 });
+    expect(calls.n).toBe(1);
+    expect(r.w.isBillboardOriented(B)).toBe(true);
+    calls.n = 0;
+    r.w.cull({ ...f1, degradeDistance: 0 });
+    expect(calls.n).toBe(0);
+  });
+});
+
+describe('acgl2 billboard parts: scale composition (retail T * R_draw * S) against DegradeLod', () => {
+  /** DegradeLod's holder matrix for a part with `m` and one always-billboard level of `mode`, viewed from `cam`. */
+  function degradeLodHolder(mode: number, m: Float64Array, origin: [number, number, number], cam: [number, number, number]): Float64Array {
+    const lod = new DegradeLod(null);
+    lod.controller.pin(0);
+    lod.tick(1 / 60);
+    const gfx = 0x01000042;
+    const chain: DegradeChain = {
+      infoId: 0x11000042, degrades: [{ gfxObjId: gfx, degradeMode: mode, minDist: 0, idealDist: 1e9, maxDist: 1e9 }], levelIds: [gfx], sortCenter: new THREE.Vector3(0, 0, 0),
+    };
+    lod.setChain(gfx, chain);
+    const scene = new THREE.Scene();
+    const obj = new THREE.Group();
+    obj.position.set(...origin);
+    const part = new THREE.Group();
+    part.matrixAutoUpdate = false;
+    part.matrix.copy(new THREE.Matrix4().makeTranslation(-origin[0], -origin[1], -origin[2]).multiply(new THREE.Matrix4().fromArray(m as unknown as number[])));
+    obj.add(part); scene.add(obj);
+    expect(lod.attachPart(part, gfx, () => new THREE.Group(), obj)).toBe(true);
+    scene.updateMatrixWorld(true);
+    lod.updateParts(new THREE.Vector3(...cam), scene);
+    scene.updateMatrixWorld(true);
+    const holder = part.children.find((c) => c.name === 'lod_0')!;
+    return Float64Array.from(holder.matrixWorld.elements);
+  }
+
+  /** Retail's model-to-world matrix: CPhysicsPart::calc_draw_frame gives the draw frame (rotation, no scale), PrimD3DRender::CalcObjectMatrixInternal scales each LOCAL axis by gfxobj_scale. */
+  function retailMatrix(mode: number, m: Float64Array, origin: [number, number, number], cam: [number, number, number]): Float64Array {
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    new THREE.Matrix4().fromArray(m as unknown as number[]).decompose(p, q, s);
+    const bq = billboardRotation(mode, q, p, new THREE.Vector3(...cam));
+    const out = new THREE.Matrix4().makeRotationFromQuaternion(bq);
+    const e = out.elements;
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) e[c * 4 + r] *= [s.x, s.y, s.z][c];
+    e[12] = m[12]; e[13] = m[13]; e[14] = m[14];
+    void origin;
+    return Float64Array.from(e);
+  }
+
+  it('acgl2 composes T * R_billboard * S as retail does; for a truly anisotropic scale that differs from DegradeLod holder composition (pinned), for a uniform scale they agree', () => {
+    const r = rig();
+    const slot = r.w.addBlock(BLOCK_ID);
+    const P: [number, number, number] = [BX + 70, 9, BZ + 90];
+    const cam: [number, number, number] = [P[0] + 6, P[1] + 4, P[2] - 11];
+    const lin = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+    for (const mode of [2, 4]) {
+      const c = addChain(r, always(mode), addMesh(r));
+      const aniso = trs(P, [0.25, 0.4, -0.2, 0.85], [1, 2, 1.5]);
+      const uniform = trs([P[0] + 1, P[1], P[2]], [0.25, 0.4, -0.2, 0.85], [1.7, 1.7, 1.7]);
+      const ia = r.w.addPart(slot, c, aniso, P[0], P[1], P[2]);
+      const iu = r.w.addPart(slot, c, uniform, P[0] + 1, P[1], P[2]);
+      r.w.cull(lookFrame(cam, P));
+      expect(r.w.isBillboardOriented(ia) && r.w.isBillboardOriented(iu)).toBe(true);
+      // Retail (decomp: CPhysicsPart::calc_draw_frame @ 0050dfa0 then PrimD3DRender::CalcObjectMatrixInternal @ 0059b830): acgl2 matches it for both.
+      expect(poseDiff(rowMatrix(r, ia, slot), retailMatrix(mode, aniso, [P[0], P[1], P[2]], cam), slot, r.w).lin).toBeLessThan(1e-5);
+      expect(poseDiff(rowMatrix(r, iu, slot), retailMatrix(mode, uniform, [P[0] + 1, P[1], P[2]], cam), slot, r.w).lin).toBeLessThan(1e-5);
+      // DegradeLod's holder composition (part x R(inverse part rotation x billboard rotation)) agrees for the uniform part and diverges for the anisotropic one.
+      const lu = degradeLodHolder(mode, uniform, [P[0] + 1, P[1], P[2]], cam);
+      const la = degradeLodHolder(mode, aniso, [P[0], P[1], P[2]], cam);
+      const got = (i: number): Float64Array => rowMatrix(r, i, slot);
+      let du = 0, da = 0;
+      for (const k of lin) { du = Math.max(du, Math.abs(got(iu)[k] - lu[k])); da = Math.max(da, Math.abs(got(ia)[k] - la[k])); }
+      expect(du).toBeLessThan(1e-5);
+      expect(da).toBeGreaterThan(1e-3);
+    }
   });
 });
 

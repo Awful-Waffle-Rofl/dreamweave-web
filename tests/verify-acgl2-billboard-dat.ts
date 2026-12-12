@@ -82,7 +82,7 @@ describe.skipIf(!HAS_DATS)('acgl2 billboard parts vs three.js on dat Setups (Hol
       const sx = Math.hypot(m[0], m[1], m[2]), sy = Math.hypot(m[4], m[5], m[6]), sz = Math.hypot(m[8], m[9], m[10]);
       byGfx.set(chain.gfxId, {
         i, gfx: chain.gfxId, modes, m, origin: [w.ox[i], w.oy[i], w.oz[i]], sort: [chain.sortX, chain.sortY, chain.sortZ],
-        uniform: Math.abs(sx - sy) < 1e-6 && Math.abs(sy - sz) < 1e-6, part: new THREE.Group(),
+        uniform: Math.abs(sx - sy) < 1e-4 && Math.abs(sy - sz) < 1e-4, part: new THREE.Group(),
       });
     }
     // Round-robin over the billboard modes so every mode the blocks hold is sampled (a chain's modes: its billboard level modes).

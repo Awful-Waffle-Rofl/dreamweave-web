@@ -181,6 +181,14 @@ export class World {
   private billBase = new Float64Array(64 * 16);
   private billPose = new Float64Array(64 * 10);
   private billRot = new Uint8Array(64);
+  /** Per entry: what its row's re-oriented pose was written for: `level * 4 + heading source`, and the camera version (`bbVer`) it was written at. */
+  private billKey = new Int32Array(64);
+  private billStamp = new Int32Array(64);
+  /** Bumped whenever the camera position differs from the previous billboard pass; a pose written at the current version is still right. */
+  private bbVer = 0;
+  private bbLastX = NaN;
+  private bbLastY = NaN;
+  private bbLastZ = NaN;
   private billSlotOf = new Int32Array(0);
   private billCount = 0;
   /** Scratch for the per-frame pass (no allocation per frame). */
@@ -391,12 +399,14 @@ export class World {
       const base = new Float64Array(n * 16); base.set(this.billBase); this.billBase = base;
       const pose = new Float64Array(n * 10); pose.set(this.billPose); this.billPose = pose;
       const rot = new Uint8Array(n); rot.set(this.billRot); this.billRot = rot;
+      const key = new Int32Array(n); key.set(this.billKey); this.billKey = key;
+      const stamp = new Int32Array(n); stamp.set(this.billStamp); this.billStamp = stamp;
     }
     if (i >= this.billSlotOf.length) {
       const n = Math.max(this.cap, i + 1);
       const slots = new Int32Array(n).fill(-1); slots.set(this.billSlotOf); this.billSlotOf = slots;
     }
-    this.billPart[b] = i; this.billRot[b] = 0; this.billSlotOf[i] = b;
+    this.billPart[b] = i; this.billRot[b] = 0; this.billKey[b] = -1; this.billStamp[b] = 0; this.billSlotOf[i] = b;
     for (let k = 0; k < 16; k++) this.billBase[b * 16 + k] = m[k];
     decomposeInto(m, this.bbPos, this.bbQ, this.bbScale);
     const o = b * 10;
@@ -426,7 +436,7 @@ export class World {
     const last = this.billCount - 1;
     if (b !== last) {
       const j = this.billPart[last];
-      this.billPart[b] = j; this.billSlotOf[j] = b; this.billRot[b] = this.billRot[last];
+      this.billPart[b] = j; this.billSlotOf[j] = b; this.billRot[b] = this.billRot[last]; this.billKey[b] = this.billKey[last]; this.billStamp[b] = this.billStamp[last];
       for (let k = 0; k < 16; k++) this.billBase[b * 16 + k] = this.billBase[last * 16 + k];
       for (let k = 0; k < 10; k++) this.billPose[b * 10 + k] = this.billPose[last * 10 + k];
     }
@@ -1015,7 +1025,7 @@ export class World {
    * `billboardRotationInto` (CPhysicsPart::calc_draw_frame) when that level is a billboard mode, keeping the part's position and scale. The viewer
    * heading comes from the same place the level pick measured from (`pickSrc`: the land cell's centre at the viewer's height beyond
    * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin beyond the object sort distance, else the part's sort centre), as the three.js scenery pool does.
-   * A part whose level is no longer a billboard level gets its own matrix back. Only the part's row is touched (`PartMatrices.setPose`: no allocation,
+   * A part whose pose was written at this camera position for the same level and heading source is skipped (no row write). A part whose level is no longer a billboard level gets its own matrix back. Only the part's row is touched (`PartMatrices.setPose`: no allocation,
    * the dirty row coalesces with every other row write into the frame's one upload). A part outside the view is left alone: its row is not drawn, and the
    * pass fixes it up the first frame it is back in view.
    */
@@ -1025,6 +1035,10 @@ export class World {
     const cam = this.bbCam; cam.x = camX; cam.y = camY; cam.z = camZ;
     const head = this.bbHead, q = this.bbQ, qo = this.bbOut, m = this.bbM, pos = this.bbPos, sc = this.bbScale, org = this.bbOrigin;
     const base = this.billBase, pose = this.billPose;
+    // The heading depends on the camera position (and the part) alone, so a pose written at this camera position for this level and heading
+    // source is still exact: a still or turning-only camera rewrites no rows. `bbVer` names the camera position; it moves when the position does.
+    if (camX !== this.bbLastX || camY !== this.bbLastY || camZ !== this.bbLastZ) { this.bbVer++; this.bbLastX = camX; this.bbLastY = camY; this.bbLastZ = camZ; }
+    const ver = this.bbVer;
     for (let b = 0; b < this.billCount; b++) {
       const i = this.billPart[b];
       if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
@@ -1041,6 +1055,8 @@ export class World {
         }
         continue;
       }
+      const key = level * 4 + this.pickSrc;
+      if (this.billRot[b] === 1 && this.billStamp[b] === ver && this.billKey[b] === key) continue;
       const o = b * 10;
       pos[0] = pose[o]; pos[1] = pose[o + 1]; pos[2] = pose[o + 2];
       q.x = pose[o + 3]; q.y = pose[o + 4]; q.z = pose[o + 5]; q.w = pose[o + 6];
@@ -1052,7 +1068,7 @@ export class World {
       billboardRotationInto(mode, q, head, cam, qo);
       composeInto(m, pos, qo, sc);
       this.parts.setPose(i, m, org, slot);
-      this.billRot[b] = 1;
+      this.billRot[b] = 1; this.billKey[b] = key; this.billStamp[b] = ver;
     }
   }
 

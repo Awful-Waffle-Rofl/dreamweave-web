@@ -115,6 +115,7 @@ The `cell` program reads the BAKED static light from the vertex colour; `world/C
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
   (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
   order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
+- Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
 - Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
   still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
   placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
@@ -130,7 +131,14 @@ will (`pickLevel`), and when the level is a billboard mode its matrix row is rew
 camera position, keeping the part's position and scale (`compose(position, billboard rotation, scale)`, the three.js scenery pool's arithmetic). The viewer heading
 comes from where the level pick measured its distance: the land cell's centre at the viewer's height beyond 50 m, else the object origin beyond the object sort
 distance, else the part's sort centre. When the level is a plain one again the row gets the part's own matrix back (bit-identical to its placement). A part
-outside the view is left alone and posed the first frame it is back in view.
+outside the view is left alone and posed the first frame it is back in view. A part whose pose was written at the current camera position for the same level and
+heading source is skipped, so a still or turning-only camera writes no rows (a move rewrites every in-view billboard part: the heading changes with the position).
+
+The composition is retail's: `CPhysicsPart::calc_draw_frame @ 0050dfa0` replaces only the part's draw FRAME (rotation, no scale) and `CPhysicsPart::Draw @ 0050d7a0`
+hands the part's `gfxobj_scale` to `Render::SetObjectScale @ 0050d430`; `PrimD3DRender::CalcObjectMatrixInternal @ 0059b830` then scales each LOCAL axis of the draw
+frame's rotation by it, so the drawn matrix is `T * R_billboard * S`. The three.js scenery pool (`SceneryInstancePool.orientRow`) composes the same way. three's
+`DegradeLod` holder composes `part x R(inverse part rotation x billboard rotation)`, which is the same only for a uniform scale (or one that commutes with the rotation);
+for an anisotropic Setup part it differs from retail, and `tests/verify-acgl2-billboard.ts` pins that divergence.
 
 The row write is `PartMatrices.setPose` (the pose texels only; light set, translucency and luminosity are carried over), which marks the part's row dirty without
 allocating, so it coalesces with every other row write into the frame's one `flush()` (contiguous dirty rows are one `texSubImage2D`). A billboard part's cull
