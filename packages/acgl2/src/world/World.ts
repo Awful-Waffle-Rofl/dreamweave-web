@@ -27,8 +27,9 @@ import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import {
-  PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
+  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
 } from '../draw/Pipelines.js';
+import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
 
 /** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
@@ -50,8 +51,13 @@ const CELLS_PER_BLOCK = 64;
 /** Vertical slack added to a cell's sphere: tall objects hang over a cell whose terrain is low. */
 const OBJECT_HEIGHT_PAD = 128;
 const KEY_BUCKETS = 1024;
-/** Opaque-list rank of each pipeline (LAND first, then the punch, opaque, the LEQUAL redraw, clip). */
-const RANKS = 5;
+/**
+ * Opaque-list rank of each pipeline: LAND first, then the punch, opaque, the LEQUAL redraw, clip (the LANDSCAPE ranks), then the env-cell program's opaque and clip
+ * (the CELL ranks, from CELL_RANK_BASE). The landscape records, the ordered tail and the cell records are laid out in that order, so a list can be run in two
+ * segments split at `opaqueSplit` (the indoor view's landscape, a depth clear, the cells).
+ */
+const RANKS = 7;
+const CELL_RANK_BASE = 5;
 
 /** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
 export interface ModelStore {
@@ -79,7 +85,7 @@ export const PART_CELL = 4;
 export const PART_CELL_MESH = 8;
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
-interface CellEntry { slot: number; head: number; lists: number[] }
+interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number }
 
 export interface FrameInputLike {
   view: Float64Array;
@@ -163,6 +169,7 @@ export class World {
    * array (a part is drawn once per frame whichever list reaches it). A part is filed in its OWNER cell's list and in every cell its object spills
    * into (`cellStaticSpill`), so a stab bigger than its room is found from either side.
    */
+  /** Keyed by the cell id as an int32 (`id | 0`): see `cellListHead`. */
   private readonly cellLists = new Map<number, number>();
   private readonly cellEntries = new Map<number, CellEntry>();
   /** Env cells open per block slot (a block with cells is never freed) and whether the slot exists only for them (no loader owns it). */
@@ -548,13 +555,13 @@ export class World {
   /** Env cells open (each owns its parts). */
   get liveCells(): number { return this.cellEntries.size; }
 
-  hasCell(cellId: number): boolean { return this.cellEntries.has(cellId >>> 0); }
+  hasCell(cellId: number): boolean { return this.cellEntries.has(cellId | 0); }
 
   /** Open cell `cellId` in block `slot` (from `ensureCellBlock`). False when it is already open or the slot is not live. */
   openCell(cellId: number, slot: number): boolean {
-    const id = cellId >>> 0;
+    const id = cellId | 0;
     if (this.cellEntries.has(id) || slot < 0 || this.blockKey[slot] < 0) return false;
-    this.cellEntries.set(id, { slot, head: -1, lists: [] });
+    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0 });
     this.cellPins[slot]++;
     return true;
   }
@@ -564,15 +571,16 @@ export class World {
    * 24 m grid. `m` is the part's world matrix (block origin included). Returns the part index, or -1 (cell not open / invalid chain).
    */
   addCellPart(cellId: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags = PART_CELL, punch = -1, extra: ArrayLike<number> | null = null): number {
-    const id = cellId >>> 0;
+    const id = cellId | 0;
     const e = this.cellEntries.get(id);
     if (!e) return -1;
     const i = this.newPart(e.slot, chain, m, originX, originY, originZ, flags | PART_CELL, punch);
     if (i < 0) return -1;
     this.nextInBlock[i] = e.head;
     e.head = i;
+    if (flags & PART_CELL_MESH) { e.cx = this.cx[i]; e.cy = this.cy[i]; e.cz = this.cz[i]; }
     this.fileInCell(i, id, e);
-    if (extra) for (let k = 0; k < extra.length; k++) { const o = extra[k] >>> 0; if (o !== id) this.fileInCell(i, o, e); }
+    if (extra) for (let k = 0; k < extra.length; k++) { const o = extra[k] | 0; if (o !== id) this.fileInCell(i, o, e); }
     return i;
   }
 
@@ -602,7 +610,7 @@ export class World {
    * The block slot is freed with it when the block was only held open by cells. False when the cell was not open.
    */
   removeCell(cellId: number): boolean {
-    const id = cellId >>> 0;
+    const id = cellId | 0;
     const e = this.cellEntries.get(id);
     if (!e) return false;
     let i = e.head;
@@ -636,8 +644,8 @@ export class World {
 
   /** First node of a cell's list (-1: none). Walk with `nodePartAt` / `nodeNextAt`; claim each part with `claimPart` so it draws once per frame. */
   cellListHead(cellId: number): number {
-    // `cellId >>> 0` on an id above 2^31 makes a new heap number per call (measured: 16 B each): only a negative (signed) id needs it.
-    const n = this.cellLists.get(cellId >= 0 ? cellId : cellId >>> 0);
+    // Cell ids are keyed as int32 (`| 0`): an id above 2^31 read from a Uint32Array is a double, and a double key makes a new heap number per Map lookup (measured: 16 B each).
+    const n = this.cellLists.get(cellId | 0);
     return n === undefined ? -1 : n;
   }
   nodePartAt(n: number): number { return this.nodePart[n]; }
@@ -653,6 +661,53 @@ export class World {
     return true;
   }
 
+  // ----------------------------------------------------------------------------------------------- the cell frame (M2, A2.5)
+  /** Which cells draw this frame and how (`setCellDraw`, called by `Acgl2.setCellFrame`): the ids are COPIED, the host reuses its sets. */
+  private cellFrameOn = false;
+  private cellMode = 0;
+  private cellLandscape = true;
+  /** The drawn cell ids as int32 (`id | 0`): a Uint32 read above 2^31 is a double, and passing one to a call boxes it. */
+  private cellDraw = new Int32Array(64);
+  private cellDrawN = 0;
+  /** The light set (Lights block index, -1 none) each drawn cell's objects use, parallel to `cellDraw`; written by the host of the lights before `cull`. */
+  private cellSetOf = new Int32Array(64);
+  /** Split of `opaqueList`: records [0, opaqueSplit) are the landscape (and the ordered tail), [opaqueSplit, opaqueCount) the cells'. */
+  opaqueSplit = 0;
+  /** The frame ambient the cells use instead of the host's (the sealed dungeon's white 0.2); null = the host's. */
+  ambientOverride: Float32Array | null = null;
+
+  /** Take this frame's drawn cells. `mode` 0 outdoors, 1 indoor view, 2 dungeon; the landscape draws unless `landscape` is false or the mode is 2. */
+  setCellDraw(mode: number, landscape: boolean, ids: ArrayLike<number>, count: number): void {
+    if (count > this.cellDraw.length) {
+      let n = this.cellDraw.length;
+      while (n < count) n *= 2;
+      this.cellDraw = new Int32Array(n); this.cellSetOf = new Int32Array(n);
+    }
+    for (let k = 0; k < count; k++) { this.cellDraw[k] = ids[k] | 0; this.cellSetOf[k] = -1; }
+    this.cellDrawN = count;
+    this.cellMode = mode; this.cellLandscape = landscape; this.cellFrameOn = true;
+  }
+
+  /** Forget the cell frame: the world draws the landscape alone again (the host detached its feed). */
+  clearCellDraw(): void { this.cellFrameOn = false; this.cellDrawN = 0; this.cellMode = 0; this.cellLandscape = true; }
+
+  get cellFrameActive(): boolean { return this.cellFrameOn; }
+  get cellFrameMode(): number { return this.cellMode; }
+  /** Whether the landscape (terrain and the 24 m grid) draws this frame. */
+  get landscapeDraws(): boolean { return !this.cellFrameOn || (this.cellMode !== 2 && this.cellLandscape); }
+  get drawnCellCount(): number { return this.cellDrawN; }
+  drawnCellAt(k: number): number { return this.cellDraw[k] >>> 0; }
+  /** The k-th drawn cell's id as an int32 (`id | 0`): the allocation-free key of the world's cell tables and the bake cache. */
+  drawnCellKey(k: number): number { return this.cellDraw[k]; }
+  setDrawnCellLightSet(k: number, set: number): void { this.cellSetOf[k] = set; }
+  /** Write the world centre of the k-th drawn cell's mesh into `out`; false when the cell is not open. */
+  drawnCellCentre(k: number, out: Float64Array): boolean {
+    const e = this.cellEntries.get(this.cellDraw[k] | 0);
+    if (!e) return false;
+    out[0] = e.cx; out[1] = e.cy; out[2] = e.cz;
+    return true;
+  }
+
   /** Part indices in a cell's list, owned or spilled-in (tests). */
   cellListParts(cellId: number, out: number[] = []): number[] {
     for (let n = this.cellListHead(cellId); n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
@@ -661,7 +716,7 @@ export class World {
 
   /** Part indices cell `cellId` OWNS (its mesh part and its stabs), newest first (tests). */
   cellOwnedParts(cellId: number, out: number[] = []): number[] {
-    const e = this.cellEntries.get(cellId >>> 0);
+    const e = this.cellEntries.get(cellId | 0);
     if (e) for (let i = e.head; i >= 0; i = this.nextInBlock[i]) out.push(i);
     return out;
   }
@@ -697,6 +752,8 @@ export class World {
       case PIPE_PUNCH: return 1;
       case PIPE_MESH_OPAQUE: return 2;
       case PIPE_MESH_OPAQUE_LEQUAL: return 3;
+      case PIPE_CELL: return CELL_RANK_BASE;
+      case PIPE_CELL_CLIP: return CELL_RANK_BASE + 1;
       default: return 4; // PIPE_MESH_CLIP
     }
   }
@@ -842,13 +899,23 @@ export class World {
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
-    const fr = this.frustum;
-    const lib = this.store;
-    const batches = lib.batches;
-    const meshes = lib.meshes;
-    const chains = lib.chains;
+    if (this.landscapeDraws) this.cullLandscape(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
+    if (this.cellFrameOn && this.cellDrawN > 0) this.cullCells(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
+    this.sortOpaque();
+    this.sortAlpha();
+    st.records = this.opaqueCount;
+    st.alphaRecords = this.alphaCount;
+    if (this.profiling) st.cullMs = now() - t0;
+  }
 
-    for (let a = 0; a < this.activeCount; a++) {
+  /**
+   * The landscape half of `cull`: every active block's terrain, punch and 24 m grid parts. A method of its own (not inline in `cull`) so the optimizer's inlining
+   * budget is spent per half: with both halves in one body a call in the hot loop stopped being inlined and boxed a number per frame (measured, A2.5).
+   */
+  private cullLandscape(camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, dd: number, stampNow: number): void {
+    const st = this.stats, fr = this.frustum;
+    const lib = this.store, batches = lib.batches, meshes = lib.meshes, chains = lib.chains;
+    for (let a = 0, na = this.activeCount; a < na; a++) {
       const slot = this.activeSlots[a];
       const bx0 = this.blockOrigins[slot * 3], bz0 = this.blockOrigins[slot * 3 + 2];
       const minY = this.blockMinY[slot], maxY = this.blockMaxY[slot];
@@ -895,11 +962,47 @@ export class World {
         }
       }
     }
-    this.sortOpaque();
-    this.sortAlpha();
-    st.records = this.opaqueCount;
-    st.alphaRecords = this.alphaCount;
-    if (this.profiling) st.cullMs = now() - t0;
+  }
+
+  /**
+   * The drawn env cells' parts (M2, A2.5): each drawn cell's list is walked, a part is claimed once (a stab spilling into two drawn cells is found twice), tested against
+   * the frustum, level-picked and turned into draw records for the CELL program (batch rows keep their surface pipeline; `CELL_PIPELINE_OF` maps them). Cell parts are drawn
+   * unclipped. A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
+   * landscape was drawn before the depth clear, a dungeon has none). Ordered meshes are not kept in a tail here: every cell record is depth-tested opaque, clip or alpha-list.
+   */
+  private cullCells(camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, dd: number, stampNow: number): void {
+    const fr = this.frustum, st = this.stats;
+    const lib = this.store, batches = lib.batches, meshes = lib.meshes, chains = lib.chains;
+    const punchOn = this.cellMode === 0 && this.cellLandscape;
+    for (let k = 0; k < this.cellDrawN; k++) {
+      const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
+      for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
+        const i = this.nodePart[n];
+        if (this.stamp[i] === stampNow) continue;
+        this.stamp[i] = stampNow;
+        st.partsTested++;
+        if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
+        const chain = chains[this.chainOf[i]];
+        const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
+        const mi = chain.levelMesh[level];
+        if (mi < 0) continue;
+        const mesh = meshes[mi];
+        st.partsDrawn++;
+        const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
+        if (!isMesh) this.parts.setLightSetFast(i, objSet);
+        const pun = this.punchOf[i];
+        if (pun >= 0 && punchOn) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
+        let dsq = -1;
+        for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
+          const p = CELL_PIPELINE_OF[batches.pipeline[b]];
+          if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+          else {
+            if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
+            this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+          }
+        }
+      }
+    }
   }
 
   private odMul = NaN;
@@ -960,16 +1063,20 @@ export class World {
     for (let i = 0; i < n; i++) counts[keys[i] + 1]++;
     for (let k = 1; k < counts.length; k++) counts[k] += counts[k - 1];
     const src = this.opRec, dst = this.opaqueList;
+    const cellBase = CELL_RANK_BASE * KEY_BUCKETS;
+    const landN = counts[cellBase]; // records ranked below the cell ranks: the landscape's
     for (let i = 0; i < n; i++) {
-      const to = counts[keys[i]]++ * REC_INTS;
+      const key = keys[i];
+      const to = (counts[key]++ + (key >= cellBase ? tail : 0)) * REC_INTS;
       const from = i * REC_INTS;
       dst[to] = src[from]; dst[to + 1] = src[from + 1]; dst[to + 2] = src[from + 2];
       dst[to + 3] = src[from + 3]; dst[to + 4] = src[from + 4]; dst[to + 5] = src[from + 5];
     }
-    const base = n * REC_INTS;
+    const base = landN * REC_INTS; // the ordered tail follows the landscape records and precedes the cells'
     const t = this.tailRec;
     for (let i = 0, e = tail * REC_INTS; i < e; i++) dst[base + i] = t[i];
     this.opaqueCount = total;
+    this.opaqueSplit = landN + tail;
   }
 
   /** `a` is drawn BEFORE `b`: farther first; equal distance keeps insertion order. */
@@ -1010,8 +1117,8 @@ export class World {
   /** Upload the Frame and Blocks uniforms for a frame (after `cull`). */
   updateUniforms(f: FrameInputLike): void {
     const u = this.uboIn;
-    u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = f.env.ambient;
-    u.objectAmbientScale = f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
+    u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
+    u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */

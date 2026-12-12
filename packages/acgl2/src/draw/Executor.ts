@@ -139,13 +139,16 @@ export class Executor {
     }
   }
 
-  /** Run a sorted record list. The returned summary is reused: read it before the next `execute` call. */
-  execute(list: Int32Array, recordCount: number, ctx: ExecContext): ExecSummary {
+  /**
+   * Run a sorted record list: records `[first, recordCount)`. The returned summary is reused: read it before the next `execute` call.
+   * `first` (default 0) lets one list be run in two segments (the indoor view's landscape, a depth clear, then the cells).
+   */
+  execute(list: Int32Array, recordCount: number, ctx: ExecContext, first = 0): ExecSummary {
     const c = this.cache;
     const gl = c.gl;
     const sum = this.sum;
-    sum.records = recordCount; sum.drawCalls = 0; sum.coalescedRuns = 0; sum.multiRuns = 0; sum.multiFallback = false;
-    if (recordCount <= 0) return sum;
+    sum.records = recordCount - first; sum.drawCalls = 0; sum.coalescedRuns = 0; sum.multiRuns = 0; sum.multiFallback = false;
+    if (recordCount <= first) { sum.records = 0; return sum; }
     const wantMulti = this.opts.multidraw;
     const haveMulti = wantMulti && this.multiDraw != null;
     if (wantMulti && !haveMulti) sum.multiFallback = true;
@@ -154,7 +157,7 @@ export class Executor {
     let curPl: ExecPipeline | null = null;
     let curProg: LinkedProgram | null = null;
     let curBucket = -2;
-    let i = 0;
+    let i = first;
     while (i < recordCount) {
       const o = i * REC_INTS;
       const plIndex = list[o + REC_PIPELINE];

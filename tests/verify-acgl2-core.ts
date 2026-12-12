@@ -3,7 +3,7 @@
  * compile at init, health, invalidateGlState, stats).
  */
 import { describe, expect, it } from 'vitest';
-import { Acgl2, PIPELINE_COUNT, PIPE_CELL, PIPE_MESH_OPAQUE, programSources } from '../packages/acgl2/src/index.js';
+import { Acgl2, PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_OPAQUE, programSources } from '../packages/acgl2/src/index.js';
 import {
   BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, COMPLETION_STATUS_KHR, MAX_BLOCKS, WEBGL2_MINIMUMS, assertLimitsUsable, maxParts, maxSurfaces, partsPerRow, readCapabilities, readLimits,
   runSelfCheck, surfacesPerRow,
@@ -199,7 +199,7 @@ describe('acgl2 Acgl2 constructor', () => {
     const a = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
     const table = a.standardPipelines()!;
     expect(table.length).toBe(PIPELINE_COUNT);
-    expect(PIPELINE_COUNT).toBe(PIPE_CELL + 1);
+    expect(PIPELINE_COUNT).toBe(PIPE_CELL_INVALPHA_ADD + 1);
     const cell = table[PIPE_CELL];
     expect(cell.program.name).toBe('cell');
     expect(cell.programMulti?.name).toBe('cellMulti');

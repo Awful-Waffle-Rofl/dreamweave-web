@@ -4,6 +4,7 @@ import { casterExclusion } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
+import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -28,6 +29,12 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
+  /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
+  loadCell?(cellId: number): boolean;
+  unloadCell?(cellId: number): void;
+  setCellFrame?(frame: CellFrame): void;
+  /** Back to the landscape alone (the cell feed went away). */
+  clearCellFrame?(): void;
   dispose(): void;
 }
 
@@ -65,8 +72,20 @@ export interface Acgl2InstallDeps {
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
   dats(): Acgl2Dats | null;
-  /** The frame draws acgl2 only while this is true (outdoors, landscape shown, no indoor view); else three draws the whole frame. */
+  /**
+   * The frame draws acgl2 only while this is true (outdoors, landscape shown, no indoor view); else three draws the whole frame.
+   * With `cells` (and an instance that takes the cell feed) acgl2 draws EVERY frame instead: outdoors, the indoor view and a dungeon.
+   */
   outdoors(): boolean;
+  /**
+   * The env-cell feed (M2): `hub` is attached to the instance, `sources` are the host's own visibility rules (read after they ran, inside the draw), and
+   * `drawables` appends the three.js drawables of the cells acgl2 drew this frame (their baked geometry and instanced furniture) so three's main pass skips them.
+   */
+  cells?: {
+    hub: Acgl2CellFeedHub;
+    sources: CellFrameSources;
+    drawables(frame: Readonly<CellFrame>, out: THREE.Object3D[]): void;
+  };
   /** Builds the Acgl2 (a dynamic import of @ac/acgl2 in main.ts, so a deployed bundle carries none of it); resolves once. */
   load(): Promise<Acgl2Factory>;
   now?: () => number;
@@ -95,6 +114,8 @@ export interface Acgl2Info {
   /** Why acgl2 is unusable or was switched off, or null. */
   failure: string | null;
   worldFeed: 'none' | 'attached';
+  /** The env-cell feed: attached to acgl2 (cells draw there, in every view) or not (three draws every cell). */
+  cellFeed: 'none' | 'attached';
   /** True between `webglcontextlost` and a successful restore: three draws everything meanwhile. */
   contextLost: boolean;
   feed: Acgl2FeedHub['counts'];
@@ -104,6 +125,12 @@ export interface Acgl2Info {
 
 /** The methods acgl2 must have for the host to feed it (checked by shape, since the instance is built from a dynamic import). */
 const FEED_METHODS = ['attachDats', 'loadBlock', 'unloadBlock', 'setObjectsLoaded'] as const;
+
+/** The cell-model methods as a feed, or null when the instance lacks any of them (three then keeps drawing every cell). */
+export function cellFeedOf(a: Acgl2Instance): Acgl2CellFeed | null {
+  if (typeof a.loadCell !== 'function' || typeof a.unloadCell !== 'function' || typeof a.setCellFrame !== 'function') return null;
+  return { loadCell: (id) => a.loadCell!(id), unloadCell: (id) => a.unloadCell!(id), setCellFrame: (f) => a.setCellFrame!(f) };
+}
 
 /** The world-model methods as a feed, or null when the instance lacks any of them (the host then keeps three drawing the world). */
 export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
@@ -141,6 +168,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let wanted = false;
   let failure: string | null = null;
   let feedState: Acgl2Info['worldFeed'] = 'none';
+  let cellState: Acgl2Info['cellFeed'] = 'none';
+  let cellFrameNo = 0;
+  const hidden: THREE.Object3D[] = [];
   let disposed = false;
   let contextLost = false;
   let lastFocus = -1;
@@ -156,6 +186,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     releaseExclusion();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
+    deps.cells?.hub.detach();
+    cellState = 'none';
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -197,12 +229,17 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     renderer.resetState(); // the loader's uploads issued raw GL
     feedState = 'attached';
+    const cellFeed = deps.cells ? cellFeedOf(a) : null;
+    if (deps.cells && cellFeed) {
+      deps.cells.hub.attach(cellFeed); // the next update loads every cell the host holds then
+      cellState = 'attached';
+    }
     return true;
   };
 
   /** Whether acgl2 draws the frame now (the hook's own test, minus the per-frame focus work): what the caster exclusion must agree with. */
   const drawsFrame = (): boolean =>
-    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && deps.outdoors() && inputs.mirrored;
+    handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
   // The sun shadow pass (gfx/shadows/pass.ts, run before the world draw) leaves the ported roots out of its maps while acgl2 draws them:
   // acgl2 draws no shadows, so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
@@ -238,7 +275,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     const a = instance;
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
     // (acgl2's winding assumes it; every real camera has it, CORE.18).
-    if (!handle.enabled || !a || contextLost || !deps.outdoors() || !inputs.mirrored) {
+    if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       plain();
@@ -250,13 +287,24 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       const id = (((Math.floor(e[12] / 192) & 0xff) << 24) | ((Math.floor(e[14] / 192) & 0xff) << 16) | 0xffff) >>> 0;
       if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
+    // The cell frame: the host's visibility rules have run (this is inside the draw); acgl2 gets the snapshot, and three's main pass skips the drawables of every cell acgl2 draws.
+    let ported: readonly THREE.Object3D[] = feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS;
+    if (cellState === 'attached' && deps.cells) {
+      deps.cells.hub.update(deps.cells.sources, camera, ++cellFrameNo);
+      if (ported !== NO_ROOTS) {
+        hidden.length = 0;
+        for (const o of ported) hidden.push(o);
+        deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
+        ported = hidden;
+      }
+    }
     try {
       const res = drawAcgl2Frame({
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
         skyScene: handle.knobs.legacyPrepass ? null : skyScene,
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
-        ported: feedState === 'attached' && !handle.knobs.noPorted ? deps.roots.ported() : NO_ROOTS,
+        ported,
         stopAfter: handle.knobs.stopAfter,
         setVisible: deps.setVisible,
         input: (srgb) => inputs.build(srgb),
@@ -329,7 +377,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
-      healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, contextLost, feed: hub.counts,
+      healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, contextLost, feed: hub.counts,
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
     }),
     dispose() {
@@ -338,6 +386,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       canvas?.removeEventListener('webglcontextlost', onLost);
       canvas?.removeEventListener('webglcontextrestored', onRestored);
       hub.detach();
+      deps.cells?.hub.detach();
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const bag = deps.debugBag();

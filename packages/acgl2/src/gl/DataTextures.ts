@@ -37,7 +37,7 @@
 import type { GlStateCache } from './GlStateCache.js';
 import type { Limits } from './Capabilities.js';
 import { MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, partsPerRow, surfacesPerRow } from './Capabilities.js';
-import { MAX_LIGHT_SETS } from './Lights.js';
+import { LIGHT_SET_OBJECT_BASE, MAX_LIGHT_SETS } from './Lights.js';
 import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './Units.js';
 
 /** Floats per part in the shadow array. */
@@ -65,7 +65,9 @@ export const PART_META_DEFAULT = { lightSet: -1, translucency: 0, luminosity: -1
 /** Throws on a value texel 3 must not hold: a non-integer or out-of-range light set, a translucency outside 0..1, a luminosity that is neither -1 nor in 0..1 (NaN and Infinity included). */
 export function validatePartMeta(meta: PartMeta): void {
   const { lightSet, translucency, luminosity } = meta;
-  if (lightSet !== undefined && (!Number.isInteger(lightSet) || lightSet < -1 || lightSet >= MAX_LIGHT_SETS)) throw new Error(`PartMatrices: light set ${lightSet} outside -1..${MAX_LIGHT_SETS - 1}`);
+  if (lightSet !== undefined && (!Number.isInteger(lightSet) || lightSet < -1 || (lightSet >= MAX_LIGHT_SETS && lightSet < LIGHT_SET_OBJECT_BASE - 1) || lightSet >= LIGHT_SET_OBJECT_BASE + MAX_LIGHT_SETS)) {
+    throw new Error(`PartMatrices: light set ${lightSet} outside -1..${MAX_LIGHT_SETS - 1} (or ${LIGHT_SET_OBJECT_BASE - 1}..${LIGHT_SET_OBJECT_BASE + MAX_LIGHT_SETS - 1} for an object in a cell)`);
+  }
   if (translucency !== undefined && !(translucency >= 0 && translucency <= 1)) throw new Error(`PartMatrices: translucency ${translucency} outside 0..1`);
   if (luminosity !== undefined && luminosity !== -1 && !(luminosity >= 0 && luminosity <= 1)) throw new Error(`PartMatrices: luminosity ${luminosity} is neither -1 (none) nor within 0..1`);
 }
@@ -256,6 +258,13 @@ export class PartMatrices {
     if (meta.lightSet !== undefined) row[13] = meta.lightSet;
     if (meta.translucency !== undefined) row[14] = meta.translucency;
     if (meta.luminosity !== undefined) row[15] = meta.luminosity;
+  }
+
+  /** `setLighting({ lightSet })` for a hot path: no object, no validation (the caller passes a value `lightSetValue` made); writes (and dirties the row) only when it changes. */
+  setLightSetFast(index: number, value: number): void {
+    const sh = this.tex.shadow;
+    if (sh[index * 16 + 13] === value) return;
+    this.tex.item(index)[13] = value;
   }
 
   /** The part index is being freed: its next `set` starts from the default meta again. */

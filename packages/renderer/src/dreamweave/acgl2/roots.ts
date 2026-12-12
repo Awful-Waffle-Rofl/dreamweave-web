@@ -1,5 +1,6 @@
 import type * as THREE from 'three';
 import type { Acgl2Roots } from './install.js';
+import { STATIC_ANIM_KEY } from '../../world/StaticAnimationDriver.js';
 
 /** What the world owns that acgl2 draws or three's sky pre-pass keeps (main.ts supplies each as a getter, so it is read fresh every frame). */
 export interface Acgl2RootSources {
@@ -44,5 +45,42 @@ export function createAcgl2Roots(src: Acgl2RootSources): Acgl2Roots {
       for (const m of src.portedMeshes()) ported.push(m);
       return ported;
     },
+  };
+}
+
+/** Where the three.js drawable of an env cell lives: a surface cell by (blockKey, cell index) and a dungeon cell group by its full id. */
+export interface Acgl2CellDrawableSources {
+  surface(blockKey: number, index: number): THREE.Object3D | undefined;
+  dungeon(cellId: number): THREE.Object3D | undefined;
+}
+
+/** Push every visible Mesh under `o` (the object itself included). Lights are not Meshes, so a DAT light riding the subtree is left alone. */
+function pushMeshes(o: THREE.Object3D, out: THREE.Object3D[]): void {
+  if ((o as THREE.Mesh).isMesh) { if (o.visible) out.push(o); return; }
+  for (let k = 0; k < o.children.length; k++) pushMeshes(o.children[k], out);
+}
+
+/**
+ * The three.js drawables of the cells acgl2 drew, for the three main pass to skip: only what acgl2 FILED (never a whole cell group).
+ *   - the direct-child meshes of the cell group: the baked cell geometry (`userData.cellGeometry`) and the `envfurninst` instanced furniture pools (the
+ *     non-animated stabs; an animated stab is never in a pool);
+ *   - the meshes inside a per-object stab group (a non-animated stab the instancer had no model for), found by walking it, because the group itself carries
+ *     the stab's DAT lights. A group tagged with a default animation is NOT touched: acgl2 does not file animated stabs, three keeps drawing them.
+ * Anchors (lights, script emitters) and animated stabs are left visible. A cell with no group contributes nothing.
+ */
+export function createAcgl2CellDrawables(src: Acgl2CellDrawableSources): (frame: { readonly drawn: { readonly ids: ArrayLike<number>; readonly count: number } }, out: THREE.Object3D[]) => void {
+  return (frame, out) => {
+    const { ids, count } = frame.drawn;
+    for (let i = 0; i < count; i++) {
+      const id = ids[i];
+      const group = src.dungeon(id) ?? src.surface(id >>> 16, id & 0xffff);
+      if (!group) continue;
+      const kids = group.children;
+      for (let k = 0; k < kids.length; k++) {
+        const c = kids[k];
+        if ((c as THREE.Mesh).isMesh) { if (c.visible) out.push(c); }
+        else if ((c as THREE.Group).isGroup && !c.userData[STATIC_ANIM_KEY]) pushMeshes(c, out);
+      }
+    }
   };
 }

@@ -396,15 +396,16 @@ function frameAt3(cam: [number, number, number]) {
 }
 
 describe('acgl2 cell filing: per-frame cost', () => {
-  it('setCellFrame records the snapshot and the cell list walk allocates nothing per frame (a positive control proves the probe sees allocation)', () => {
+  it('setCellFrame records the snapshot (and copies the ids) and the cell list walk allocates nothing per frame (a positive control proves the probe sees allocation)', () => {
     const r = rig();
     r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
     const w = r.w;
     w.cull(frameAt3([OX + 96, 30, OZ - 250]));
-    const drawn = new Set<number>([CELL_A, CELL_B]);
+    const ids = (v: number[]) => ({ ids: Uint32Array.from(v), count: v.length, has: (id: number) => v.includes(id) });
+    const drawn = ids([CELL_A, CELL_B]);
     const frame: CellFrameInput = {
-      mode: 2, frameNo: 7, landscape: false, drawnCells: drawn,
-      viewRects: new Map([[CELL_A, { x0: -1, y0: -1, x1: 1, y1: 1 }]]), openGateCells: new Set([CELL_B]), pool: new Set([CELL_A, CELL_B, CELL_C]),
+      mode: 2, frameNo: 7, landscape: false, drawn,
+      rects: { count: 1 }, openGate: { count: 1 }, pool: ids([CELL_A, CELL_B, CELL_C]),
     };
     r.a.setCellFrame(frame);
     expect(r.a.cellFrameRecord).toEqual({ frames: 1, mode: 2, frameNo: 7, landscape: false, drawn: 2, viewRects: 1, openGate: 1, pool: 3 });
@@ -415,7 +416,7 @@ describe('acgl2 cell filing: per-frame cost', () => {
     const visit = (id: number): void => {
       for (let n = w.cellListHead(id); n >= 0; n = w.nodeNextAt(n)) if (w.claimPart(w.nodePartAt(n))) sink++;
     };
-    const walk = (): void => { r.a.setCellFrame(frame); frame.drawnCells.forEach(visit); };
+    const walk = (): void => { r.a.setCellFrame(frame); for (let k = 0; k < drawn.count; k++) visit(drawn.ids[k]); };
     const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
     const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const b = young(); fn(); d = young() - b; } return d; };
     for (let i = 0; i < 20_000; i++) walk();

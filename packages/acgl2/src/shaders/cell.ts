@@ -25,20 +25,24 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
-import { LIGHT_SET_SIZE } from '../gl/Lights.js';
+import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
 
 /**
  * Vertex-stage light sum. `pos` is camera-relative (the light positions are too), `n` the world normal, `baked` the colour attribute.
  * Out-of-range indices (a set entry past the live light count, a set past the live set count) are ignored, so a stale part cannot read garbage.
  */
 export const GLSL_CELL_LIGHT = `vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set) {
-  vec3 sum = baked + u_ambient.rgb;
+  // A part flagged as an OBJECT in a cell (set >= ${LIGHT_SET_OBJECT_BASE}, the stabs: furniture, torches) has no baked colour (a model's vertices are white), takes the object ambient
+  // scale and reads the static lights too: objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30).
+  bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
+  if (obj) set -= ${LIGHT_SET_OBJECT_BASE};
+  vec3 sum = (obj ? vec3(0.0) : baked) + u_ambient.rgb * (obj ? u_ambient.w : 1.0);
   if (set >= 0 && set < u_lightCount.y) {
     for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
       int idx = u_lightSets[set * 2 + (k >> 2)][k & 3];
       if (idx < 0 || idx >= u_lightCount.x) break;
       Light l = u_lights[idx];
-      if (l.col.w > 0.5) continue;
+      if (l.col.w > 0.5 && !obj) continue;
       vec3 lv = l.pos.xyz - pos;
       float d = length(lv);
       if (d >= l.pos.w || d <= 0.0) continue;

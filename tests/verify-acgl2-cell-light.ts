@@ -10,9 +10,10 @@ import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import {
-  LIGHTS_BYTES, LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE, LightTable, LightUbo, MAX_LIGHTS, MAX_LIGHT_SETS,
+  LIGHTS_BYTES, LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE, LightTable, LightUbo, MAX_LIGHTS, MAX_LIGHT_SETS, lightSetValue,
 } from '../packages/acgl2/src/gl/Lights.js';
 import { retailHardwarePointLight, retailLightRange } from '../packages/world-geom/src/lightingMath.js';
+import { validatePartMeta } from '../packages/acgl2/src/gl/DataTextures.js';
 import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 import { cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
@@ -142,6 +143,25 @@ describe('acgl2 cell light: the per-vertex sum', () => {
     expect(dyn[2]).toBeCloseTo(0.1 + 0.0625, 12);
     expect(cellVertexLight(v, n, [0, 0, 0], [0.1, 0.1, 0.1], lights, [1])).toEqual([0.1, 0.1, 0.1]);
     expect(cellVertexLight(v, n, [0, 0, 0], [0.1, 0.1, 0.1], lights, [0, 1])[0]).toBeCloseTo(0.35, 12); // static contributes nothing
+  });
+
+  it('an OBJECT in a cell (a stab) has no baked colour, takes ambient times the object scale, and reads static lights too', () => {
+    const lights = [L([0, 0, 2], [0.5, 0.25, 0.125], 6, true), L([0, 0, 2], [0.5, 0.25, 0.125], 6)];
+    // white baked colour must NOT reach an object (a cell mesh's white would be "fully baked"): ambient 0.2 * scale 0.5 = 0.1
+    expectClose(cellVertexLight(v, n, [1, 1, 1], [0.2, 0.2, 0.2], [], null, { scale: 0.5 }), [0.1, 0.1, 0.1]);
+    // the static light counts for the object (and not for the cell mesh), the dynamic one counts for both
+    expect(cellVertexLight(v, n, [0, 0, 0], [0, 0, 0], lights, [0], { scale: 1 })[0]).toBeCloseTo(0.25, 12);
+    expect(cellVertexLight(v, n, [0, 0, 0], [0, 0, 0], lights, [0], undefined)[0]).toBe(0);
+    expect(cellVertexLight(v, n, [0, 0, 0], [0, 0, 0], lights, [0, 1], { scale: 1 })[0]).toBeCloseTo(0.5, 12);
+    expect(cellVertexLight(v, n, [0, 0, 0], [0.9, 0.9, 0.9], lights, [0, 1], { scale: 1 })[0]).toBe(1); // clamps
+  });
+
+  it('the part light-set channel: a cell mesh keeps -1..191, an object is 255..447, and nothing between or beyond is accepted', () => {
+    expect(lightSetValue(5, false)).toBe(5);
+    expect(lightSetValue(-1, true)).toBe(LIGHT_SET_OBJECT_BASE - 1);
+    expect(lightSetValue(191, true)).toBe(LIGHT_SET_OBJECT_BASE + MAX_LIGHT_SETS - 1);
+    for (const ok of [-1, 0, MAX_LIGHT_SETS - 1, LIGHT_SET_OBJECT_BASE - 1, LIGHT_SET_OBJECT_BASE, LIGHT_SET_OBJECT_BASE + MAX_LIGHT_SETS - 1]) expect(() => validatePartMeta({ lightSet: ok }), `${ok}`).not.toThrow();
+    for (const bad of [-2, MAX_LIGHT_SETS, LIGHT_SET_OBJECT_BASE - 2, LIGHT_SET_OBJECT_BASE + MAX_LIGHT_SETS, 1.5]) expect(() => validatePartMeta({ lightSet: bad }), `${bad}`).toThrow(/light set/);
   });
 
   it('a set ends at -1 or at an index past the live lights; lights not in the set never contribute', () => {
