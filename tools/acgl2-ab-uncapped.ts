@@ -27,7 +27,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, formatVerdictTable, mean, validateArms, verdictFor, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -51,6 +51,8 @@ async function main(): Promise<number> {
   const verdictGpu = process.argv.includes('--verdict-gpu');
   const verdict = verdictGpu || process.argv.includes('--verdict');
   if (verdict && !(arms.includes('three') && arms.includes('acgl2'))) { console.error('[ab] --verdict needs the three and acgl2 arms in --arms'); return 2; }
+  let gpuToleranceMs = 0.2;
+  try { gpuToleranceMs = parseToleranceMs(arg('gpu-tolerance-ms', '0.2')); } catch (e) { console.error(`[ab] ${(e as Error).message}`); return 2; }
   if (profileArms.length > 0) validateArms(profileArms);
   const reps = balancedReps(reps0, arms.length);
   const budgetMin = Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length))));
@@ -93,11 +95,11 @@ async function main(): Promise<number> {
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'uncapped.json'), JSON.stringify({ scenario: scenarioName, chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records }) + '\n');
       console.log(`${scenarioName} (${label}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
-      let verdictFailed = false;
+      let verdictExit = 0;
       if (verdict) {
-        const v = verdictFor(records, 'three', 'acgl2', { rule: verdictGpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: Number(arg('gpu-tolerance-ms', '0.2')) });
-        console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset})`, verdict: v }])}`);
-        verdictFailed = !v.pass;
+        const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
+        console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset})`, verdict: cv.verdict }])}`);
+        verdictExit = cv.exitCode;
       }
       for (const arm of profileArms) {
         const real = session.rawPage as Page;
@@ -121,7 +123,7 @@ async function main(): Promise<number> {
           await cdp.detach().catch(() => undefined);
         }
       }
-      return verdictFailed ? 4 : 0;
+      return verdictExit;
     } finally {
       try { if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
         try { await session?.close(); } finally { await deps.closeOwnPages(); }

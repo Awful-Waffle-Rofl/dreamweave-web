@@ -766,7 +766,7 @@ acgl2 is judged against three.js on the same scene and preset, one commit and on
 | Holtburg inn interior (`inn-a9b4`) | `inn-a9b4-classic` | `inn-a9b4-low` | `inn-a9b4-medium` | `inn-a9b4` |
 | Marae crowd, 40 Gigas, day (`crowd-ml-n40-day`) | `crowd-ml-n40-day-classic` | `crowd-ml-n40-day-low` | `crowd-ml-n40-day-medium` | `crowd-ml-n40-day` |
 
-The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. If the generator's n40-day scene changes, regenerate the three copies from it (name, preset, tier and notes are the only edits).
+The crowd copies are hand-made copies, not generator output: `tools/gen-crowd-scenarios.ts` still writes only the nine `crowd-ml-n*` / `crowd-exc-n*` files. `tests/verify-perf-scenario.ts` checks every grid copy against its High parent (equal except name, preset, tier and notes), so a generator change that moves `crowd-ml-n40-day` fails there until the three copies are remade.
 
 Run one cell: `bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts --scenario <cell> --label <label> --verdict` (queue it as a sim job, see the tool's header). `--arms` must hold `three` and `acgl2`.
 
@@ -775,4 +775,4 @@ Run one cell: `bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts 
 - CPU rule (the default, the only one that counts): the upper bound is below 0 AND k >= ceil(0.75 n). A candidate that wins on average but loses too many reps fails; one that wins most reps but is slower on average fails.
 - CPU+GPU-sync rule (counts only with `--verdict-gpu`): the upper bound is at most `--gpu-tolerance-ms` (default 0.2 ms). It has no k requirement.
 - Both columns are always computed and printed; `--verdict-gpu` only decides whether the second one can fail the cell. The owner has not yet decided whether GPU counts, so the default is CPU only.
-- Fewer than 2 paired reps never passes. Exit code 4 means the verdict failed (the run itself was fine); `verdictFor` in the lib is the same rule for tools that aggregate several `uncapped.json` files.
+- Fewer than 2 paired reps never passes. Exit code 4 means the verdict failed (the run itself was fine); `cellVerdict` in the lib is the tool's whole decision (acgl2 against three, exit code included). It takes ONE run's records: `pairedDelta` throws on a repeated (rep, arm), so renumber reps before joining the files of several runs.

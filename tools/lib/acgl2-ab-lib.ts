@@ -207,6 +207,8 @@ export function pairedDelta(chunks: readonly ChunkRecord[], a: string, b: string
   const byRep = new Map<number, Map<string, number>>();
   for (const c of chunks) {
     const m = byRep.get(c.rep) ?? new Map<string, number>();
+    // One run's records only: two runs both number their reps from 0, and a second (rep, arm) chunk would silently replace the first.
+    if (m.has(c.arm)) throw new Error(`duplicate chunk for rep ${c.rep} arm '${c.arm}': pairedDelta takes one run's records (renumber reps before joining runs)`);
     m.set(c.arm, mean(c[field]));
     byRep.set(c.rep, m);
   }
@@ -292,7 +294,7 @@ export interface Verdict {
 
 function columnVerdict(p: PairedDelta, field: 'cpu' | 'total', gpuToleranceMs: number, minFasterFraction: number): ColumnVerdict {
   const upper95 = p.reps >= 2 ? p.mean + tCritical95(p.reps - 1) * p.sd / Math.sqrt(p.reps) : NaN;
-  // ceil of a product that is mathematically an integer can land one high through float error (0.75 * 20), so round to 9 places first.
+  // ceil of a product that is mathematically an integer can land one high through float error (0.55 * 100 = 55.00000000000001), so round to 9 places first.
   const needFaster = Math.ceil(Math.round(minFasterFraction * p.reps * 1e9) / 1e9);
   const pass = field === 'cpu'
     ? upper95 < 0 && p.bFaster >= needFaster
@@ -327,4 +329,23 @@ export function formatVerdictTable(cells: ReadonlyArray<{ cell: string; verdict:
     lines.push('', `delta = ${v.b} - ${v.a} per rep. Rule ${v.rule}: CPU passes when upper95 < 0 and ${v.b} is faster in at least 75% of reps${v.rule === 'cpuGpu' ? `; CPU+sync passes when upper95 <= ${v.gpuToleranceMs} ms` : ' (CPU+sync is reported, not counted)'}.`);
   }
   return lines.join('\n');
+}
+
+/** Parses `--gpu-tolerance-ms`: a finite number >= 0, else throws (a typo must not turn into a silent NaN that fails the GPU column with no reason). */
+export function parseToleranceMs(raw: string): number {
+  const v = raw.trim() === '' ? NaN : Number(raw);
+  if (!Number.isFinite(v) || v < 0) throw new Error(`--gpu-tolerance-ms must be a number >= 0 (got '${raw}')`);
+  return v;
+}
+
+/** Exit code of a tool run whose verdict failed (the run itself was fine). */
+export const VERDICT_FAIL_EXIT = 4;
+
+/**
+ * The decision of `tools/acgl2-ab-uncapped.ts --verdict`, pure so a test can pin it: acgl2 (B) against three (A), the CPU rule by default and
+ * CPU plus CPU+GPU-sync with `gpu`, and the exit code the tool returns (0 pass, 4 fail).
+ */
+export function cellVerdict(records: readonly ChunkRecord[], o: { gpu: boolean; gpuToleranceMs: number }): { verdict: Verdict; exitCode: 0 | 4 } {
+  const verdict = verdictFor(records, 'three', 'acgl2', { rule: o.gpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: o.gpuToleranceMs });
+  return { verdict, exitCode: verdict.pass ? 0 : VERDICT_FAIL_EXIT };
 }

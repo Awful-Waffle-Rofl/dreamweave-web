@@ -159,6 +159,23 @@ describe('seeds', () => {
   });
 });
 
+describe('acgl2 grid copies (docs/performance-budgets.md, "acgl2 measurement grid")', () => {
+  it('every scene x preset copy equals its High parent except name, preset, tier and notes, and carries the same tier keys', () => {
+    const strip = (s: PerfScenario): Record<string, any> => { const c = clone(s) as unknown as Record<string, any>; delete c.name; delete c.preset; delete c.tier; delete c.notes; return c; };
+    for (const parent of ['a9b4-census', 'eastham-square', 'inn-a9b4', 'crowd-ml-n40-day']) {
+      const p = loadScenario(parent);
+      expect(p.preset, parent).toBe('high');
+      for (const preset of ['classic', 'low', 'medium']) {
+        const c = loadScenario(`${parent}-${preset}`);
+        expect(c.preset, c.name).toBe(preset);
+        expect(strip(c), c.name).toEqual(strip(p));
+        expect(Object.keys(c.tier).sort(), c.name).toEqual(Object.keys(p.tier).sort());
+        expect(c.notes, c.name).not.toContain('do not edit by hand');
+      }
+    }
+  });
+});
+
 describe('validateScenario rejects malformed files', () => {
   it('accepts the seed', () => { expect(validateScenario(seed())).toEqual([]); });
   it('not an object', () => { expect(validateScenario([])).toHaveLength(1); });
@@ -282,7 +299,7 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // seventeen sets: smoke, town, crowd, pinned, classic, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham and a9b4-presets)
+    // seventeen sets (twenty-one in all): smoke, town, crowd, pinned, classic, drift-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets and crowd-presets)
     expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(21);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
