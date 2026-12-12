@@ -4,7 +4,9 @@
  *
  * ---- Contract --------------------------------------------------------------------------------------------------------------
  *   h = world.dyn.addObject(rec)                  an `ObjectRec` (ModelLib.objectFor) -> a handle (>= 0), or -1 when the band is full.
- *                                                 A handle carries a reuse count: one kept past `removeObject` is refused by every call.
+ *                                                 A handle is `reuseCount * cap + slot`, a plain number below 2^31 (the count wraps): one kept
+ *                                                 past `removeObject` is refused by every call. `drawnLastFrame` is indexed by SLOT (`h % cap`),
+ *                                                 not by handle: read it through `drawnLastFrameOf(h)`.
  *   world.dyn.setObjectPose(h, entry, frames?, cells?, nCells?)  entry = the object's world matrix (column-major f64, Y-up, block origin included, the same
  *                                                 `entry` `World.addObject` takes); frames = the animation pose, indexed by SETUP part index
  *                                                 (`AnimationPlayer.getPartTransforms()` as it is: AC axes `{ origin, orientation }`), or
@@ -126,6 +128,8 @@ export class DynamicParts {
   private objFree: number[] = [];
   /** Reuse count per object slot: a handle is `gen * cap + slot`, so a handle kept past `removeObject` no longer names the object that took the slot. */
   private readonly objGen: Int32Array;
+  /** Generations per slot before the count wraps, so `gen * cap + slot` stays below 2^31 (a handle is int32-safe; a handle that old being valid again is the accepted trade). */
+  private readonly maxGen: number;
   private objTop = 0;
 
   // band rows
@@ -153,6 +157,7 @@ export class DynamicParts {
 
   constructor(private readonly w: World, private readonly parts: PartMatrices, readonly cap: number) {
     this.objGen = new Int32Array(cap);
+    this.maxGen = Math.max(1, Math.floor(0x7fffffff / cap));
     this.objFirst = new Int32Array(cap); this.objCount = new Int32Array(cap); this.objLive = new Uint8Array(cap);
     this.objRec = new Array<ObjectRec | null>(cap).fill(NO_REC);
     this.objRemap = new Array<SurfaceRemap | null>(cap).fill(null);
@@ -211,7 +216,9 @@ export class DynamicParts {
       w.store.releaseObject?.(rec);
     }
     this.objLive[x] = 0; this.objRec[x] = null; this.objRemap[x] = null;
-    this.objGen[x]++; // the handle just given out is dead for good
+    this.objGen[x] = (this.objGen[x] + 1) % this.maxGen; // the handle just given out is dead (until the count wraps, after maxGen reuses of this slot)
+    const keep = ~(1 << (x & 31)); // a bit the removed object earned must not read as drawn for whoever takes the slot next
+    this.last[x >> 5] &= keep; this.cur[x >> 5] &= keep;
     this.objFree.push(x);
     this.giveRun(first, n);
     this.stats.objects--; this.stats.parts -= n; this.stats.bandUsed -= n;
@@ -392,6 +399,7 @@ export class DynamicParts {
       for (let b = 0; b < nc; b++) { const id = cells![b] | 0; if (!dupBefore(cells!, b, id)) erec![u++] = id; }
       this.envN[i] = u;
     }
+    if (nc === 0 && eoldN > 0) this.parts.setLightSetFast(i, -1); // it left every cell: the light set a cell walk wrote on its row is not meant outdoors
     if (changed) this.acc.refiles++;
     // The row's block: the loaded block holding the sphere centre, else the first block the part is filed in (indoors: the first cell's landblock); none = nothing draws it, no row needed yet.
     let slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);

@@ -594,6 +594,68 @@ describe('dynamic parts: review fixes (#462)', () => {
     expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(false);
   });
 
+  it('G1: the drawn bitmap is indexed by slot (handle % cap) and agrees with drawnLastFrameOf for a handle of the third generation; G2: a removed object\'s bit does not read as drawn for the next object in the slot', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
+    const cap = r.w.dyn!.cap;
+    let h = r.w.dyn!.addObject(makeRec(70, [c]));
+    r.w.dyn!.removeObject(h);
+    h = r.w.dyn!.addObject(makeRec(71, [c]));
+    r.w.dyn!.removeObject(h);
+    h = r.w.dyn!.addObject(makeRec(72, [c])); // the same slot, third generation
+    expect(h).toBe(2 * cap);
+    r.w.dyn!.setObjectPose(h, matrix(10, 0, 10));
+    r.w.cull(frame([10, 5, -30]));
+    const x = h % cap;
+    expect((r.w.dyn!.drawnLastFrame[x >> 5] & (1 << (x & 31))) !== 0).toBe(true);
+    expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(true);
+    // G2: remove it and add another object: the bit it earned is gone before any cull
+    expect(r.w.dyn!.removeObject(h)).toBe(true);
+    const next = r.w.dyn!.addObject(makeRec(73, [c]));
+    expect(next % cap).toBe(x);
+    expect(r.w.dyn!.drawnLastFrameOf(next)).toBe(false);
+    r.w.dyn!.setObjectPose(next, matrix(10, 0, 10));
+    r.w.cull(frame([10, 5, -30]));
+    expect(r.w.dyn!.drawnLastFrameOf(next)).toBe(true);
+  });
+
+  it('G1: handles stay below 2^31: the reuse count wraps after floor(2^31 / cap) reuses of a slot, and the object of the wrapped handle is live', () => {
+    const r = rig();
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const rec = makeRec(74, [c]);
+    const cap = r.w.dyn!.cap;
+    const reuses = Math.floor(0x7fffffff / cap) + 3;
+    let max = 0, h = -1;
+    for (let k = 0; k < reuses; k++) {
+      h = r.w.dyn!.addObject(rec);
+      if (h > max) max = h;
+      r.w.dyn!.removeObject(h);
+    }
+    h = r.w.dyn!.addObject(rec);
+    expect(max).toBeLessThan(0x7fffffff);
+    expect(h).toBeGreaterThanOrEqual(0);
+    expect(h).toBeLessThan(0x7fffffff);
+    expect(r.w.dyn!.isLive(h)).toBe(true);
+  });
+
+  it('G3: a creature that leaves every cell gets the no-light-set value back on its rows', () => {
+    const r = rig();
+    const slot = r.w.ensureCellBlock(blockId(6, 6));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const A = cellId(6, 6, 0x0100);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const h = r.w.dyn!.addObject(makeRec(75, [c]));
+    r.w.dyn!.setObjectPose(h, matrix(6 * 192 + 6, 0, 6 * 192 + 6), null, [A]);
+    r.w.setCellDraw(2, false, [A], 1);
+    r.w.cull(frame([6 * 192 + 6, 5, 6 * 192 - 30]));
+    const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
+    const sh = r.a.parts!.tex.shadow;
+    expect(sh[o.first * 16 + 13]).toBeGreaterThanOrEqual(255); // the cell walk marked it an object of a cell's light set
+    r.w.dyn!.setObjectPose(h, matrix(6 * 192 + 6, 0, 6 * 192 + 6)); // out the door
+    expect(sh[o.first * 16 + 13]).toBe(-1);
+  });
+
   it('F2: a cell named twice is filed once, one pose with [A, A] then [A] leaves no stranded node, and [A, A] is not the same set as [A, B]', () => {
     const r = rig();
     r.w.addBlock(blockId(0, 0));
