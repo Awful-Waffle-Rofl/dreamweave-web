@@ -131,7 +131,7 @@ describe.skipIf(!HAS_DATS)('acgl2 default-animation statics vs frames recorded f
     }
   });
 
-  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), at the same speed and sense as three's (fixed, #491) spin, and equals the decompiled Frame::grotate arithmetic', () => {
+  it('SetOmega spin: each step turns the object by |omega| radians (retail: no dt), at the same speed and sense as the fixed three.js spin (#491), and equals the decompiled Frame::grotate arithmetic', () => {
     const lib = a.lib!, dyn = a.world!.dyn!;
     const origin = { x: 50.5, y: 80.75, z: 3.25 };
     const q0 = [0.1, -0.2, 0.3, 0]; q0[3] = Math.sqrt(1 - 0.01 - 0.04 - 0.09);
