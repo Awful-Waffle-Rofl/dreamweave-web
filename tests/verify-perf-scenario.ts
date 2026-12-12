@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'eastham-square', 'eastham-square-low', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -145,11 +145,12 @@ describe('seeds', () => {
     const lb = parseInt(m[1], 16);
     expect([(lb >> 8) * 192 + Number(m[3]), (lb & 0xff) * 192 + Number(m[4])]).toEqual([32532, 34567]);
   });
-  it('the tier rows of each seed are the high tier\'s, except far-interior-hill-classic, which carries the classic tier\'s', () => {
+  it('the tier rows of each seed are the high tier\'s, except far-interior-hill-classic (the classic tier\'s) and eastham-square-low (the low tier\'s)', () => {
     const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
       if (n === 'far-interior-hill-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      else if (n === 'eastham-square-low') { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
       else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
     }
   });

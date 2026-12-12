@@ -124,7 +124,8 @@
       "realm-reload"
     ],
     "eastham": [
-      "eastham-square"
+      "eastham-square",
+      "eastham-square-low"
     ]
   }
 }

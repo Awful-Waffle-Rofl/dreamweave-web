@@ -2393,8 +2393,10 @@ const particlesUnreachedUpdateOff: Ablation = {
 
 /**
  * renderer.acgl2: the world drawn by acgl2 (the three-free WebGL2 renderer) instead of three.js, switched live with `acDebug.setAcgl2(on)`. The row swaps one renderer for the other,
- * so its delta means acgl2 MINUS three: NEGATIVE is acgl2 cheaper (it is not a removed kind of work, and it is not `addsWork`). acgl2's own CPU time is not inside `renderer.render`, so the
- * recorder reads it from `__ac.acgl2.frameMs` as the cost key `render.acgl2` (perf-frame-recorder.ts), which is where a delta that the frame metric alone would split wrongly shows.
+ * so its delta means acgl2 MINUS three: NEGATIVE is acgl2 cheaper (it is not a removed kind of work, and it is not `addsWork`). ASSUMPTION, to confirm when the page side lands: acgl2's own CPU time
+ * (`__ac.acgl2.frameMs`) is spent outside the timed frame phases, so the row's `work` delta may OMIT it. The recorder carries it as the cost key `render.acgl2` (not part of `work`), and the analysis
+ * reports it beside the delta in the row's context as `acgl2Ms {base, ablated}` (null = no acgl2 on the page, never 0) with `acgl2Draws` / `acgl2GlCalls`: read `work` together with `acgl2Ms`. If acgl2 turns out to run
+ * INSIDE a timed phase, `render.acgl2` is a subset of `work` and must not be added to it.
  *
  * The control is a condition the row SETS (like the ladder's rows): after apply, over CONTROL_FRAMES frames, acgl2 must be enabled and have drawn (`stats.draws > 0`), observed as 1.
  * It throws, so the run fails loudly and never silently measures three against three, when `acDebug.setAcgl2` or `__ac.acgl2` is missing (a build without the contract) or its stats are malformed.
@@ -2412,7 +2414,7 @@ export const ACGL2_OBSERVE_JS = `(async () => {
 
 const rendererAcgl2: Ablation = {
   name: 'renderer.acgl2',
-  describe: 'draws the world with acgl2 (the three-free WebGL2 renderer) instead of three.js via acDebug.setAcgl2; the delta is acgl2 MINUS three (negative = acgl2 cheaper), and acgl2\'s own CPU time is the recorder\'s render.acgl2 cost key',
+  describe: 'draws the world with acgl2 (the three-free WebGL2 renderer) instead of three.js via acDebug.setAcgl2; the delta is acgl2 MINUS three (negative = acgl2 cheaper); acgl2\'s own CPU time (assumed outside the timed phases) is reported beside it as the row context\'s acgl2Ms',
   apply: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(true); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
   revert: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(false); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
   control: { quantity: '1 when acgl2 is enabled and drew (stats.draws > 0) over the control frames, else 0', observe: ACGL2_OBSERVE_JS, expect: { kind: 'equals', value: 1, tol: 0 } },
