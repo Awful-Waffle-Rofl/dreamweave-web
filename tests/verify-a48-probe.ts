@@ -24,6 +24,11 @@ it('probe', () => {
     clear: () => { n++; const q = vp as any; q.host.gl.clear(q.host.gl.DEPTH_BUFFER_BIT); q.host.cache.note(1); },
     exec: () => { n++; const q = vp as any; const ctx = q.execCtx; ctx.vao = q.host.vao; ctx.pipelines = q.pipelines(); q.host.executor.execute(q.list, q.opN + q.tailN, ctx); q.host.executor.execute(q.alphaList, q.alN, ctx); },
     flushes: () => { n++; const q = vp as any; const h = q.host; h.arena.upload(h.cache); h.textures.flush(); h.parts.flush(); h.surfaces.flush(); h.detail?.flush(); },
+    bindfb: () => { n++; (vp as any).host.cache.bindDrawFramebuffer(null); },
+    bindtex: () => { n++; const q = vp as any; const h = q.host; h.cache.bindTexture2D(1, h.parts.tex.texture); h.cache.bindTexture2D(2, h.surfaces.tex.texture); },
+    ubind: () => { n++; (vp as any).ubos.bind(); },
+    lights: () => { n++; (vp as any).host.lights?.bind(); },
+    clearcolor: () => { n++; const q = vp as any; q.host.gl.clearColor(0, 0, 0, 1); },
     pipes: () => { n++; (vp as any).pipelines(); },
   };
   vp.setCamera(cam, 0); vp.objects.setPose(hs[0], entry); vp.render(TARGET, 0); vp.render(TARGET, 0);
