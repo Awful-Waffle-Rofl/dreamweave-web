@@ -82,8 +82,8 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; 
 }
 
 /** An object of `n` parts, every part the model above (so every part draws the same three surfaces), Setup part indices 0..n-1. */
-function addCreature(r: Rig, n = 3, objId = 0x02000001): number {
-  const parts = Array.from({ length: n }, (_, k) => ({ gfxId: 0x01000000 + k, chain: r.chain, local: matrix(0, 0, 0), index: k, scale: null }));
+function addCreature(r: Rig, n = 3, objId = 0x02000001, indices?: number[]): number {
+  const parts = Array.from({ length: n }, (_, k) => ({ gfxId: 0x01000000 + k, chain: r.chain, local: matrix(0, 0, 0), index: indices?.[k] ?? k, scale: null }));
   // chains[].refs is the owner of the part list in a real library; the hand-built record borrows the chain, so count its uses
   r.lib.chains[r.chain].refs += n;
   const h = r.a.world!.dyn!.addObject({ objId, parts, key: objId, refs: 0 });
@@ -171,6 +171,16 @@ describe('appearance: the draw records receive the object\'s own slot and bucket
     w.cull(F);
     expect(recordsOf(r, rows[1]).map((x) => x.slot)).toEqual(own);
     expect(r.app.stats).toMatchObject({ objects: 0, held: 0 });
+  });
+
+  it('texture changes are addressed by the SETUP part index, not by the part\'s position in the record (a Setup part with no geometry leaves a gap)', () => {
+    const r = rig();
+    r.a.world!.addBlock(blockId(0, 0));
+    const h = addCreature(r, 3, 0x02000001, [2, 5, 7]);          // positions 0, 1, 2 are Setup parts 2, 5, 7
+    r.app.set(h, { perPartTextureOverrides: new Map([[5, new Map([[TEX_A, TEX_A2]])], [1, new Map([[TEX_A, TEX_B2]])]]) }); // 5 names position 1; 1 names no part at all
+    const res = r.app.resolvedOf(h);
+    expect(res.map((x) => [x.part, x.partIndex])).toEqual([[1, 5]]);
+    expect(res[0].image).toBe(`t:${TEX_A2}:67108865:0:0`);
   });
 
   it('two parts that draw the SAME surface with different changes each get their own slot (a per-object remap could not say this)', () => {
