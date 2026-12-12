@@ -239,6 +239,13 @@ particle meshes, `drawAlpha` with the alpha-family batches. `parent` is a dynami
 (a World part row) or `{ matrix }` (a column-major world matrix the host keeps current). `offset` is the hook offset in AC axes in the parent's frame.
 **The A3.3 seam**: the host feed calls `start` when a CreateParticleEmitter / PlayScript hook fires, `stop` / `destroy` for StopParticle / DestroyParticle, nothing else.
 
+Parents. A dynamic handle's emitter is killed only when the handle dies (`isLive` false, so a reused slot, which has a new handle, never revives it). While the object is
+alive but has no pose (not posed yet, hidden this frame, or its last pose was rejected) the emitter HOLDS: its clock does not run, nothing is drawn or emitted,
+`stats.waiting` counts it, and it resumes when a pose returns. `start` on a not yet posed object is allowed (A3.3 fires hooks at creation): the initial burst
+(`InitEnd`) then runs at the first posed `update`. A `{ staticPart }` parent captures `World.partGen[row]` (bumped each time a part row is freed, rows being reused by the
+next `addPart`) and stops when the row is freed or reused. `start` needs `opts.inLandCell` for a handle or a matrix parent (no cell of its own; it throws without) and
+derives it from the part's `PART_CELL` flag for a static part; false takes the 3-D viewer distance, true the land cell's 2-D one beyond 50 m (`UpdateObjCell`).
+
 Simulation: `ParticleEmitterSim` (`packages/world-geom/src/particleKinematics.ts`, C4.2), unchanged. `tests/verify-acgl2-particles-golden.ts` drives the acgl2
 `ParticleEmitter` through the same scenarios as the three.js `ParticleSystem` and must reproduce the digests recorded from the ORIGINAL three.js code
 (`tests/_harness/worldGeomParticleGoldenValues.ts`): hand-built emitters of every particle type always, sampled real portal.dat emitters with the dat.
@@ -261,14 +268,14 @@ Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ addr
   100 m with no chain) takes `ParticleEmitter::UpdateParticles @ 0051d180`'s degraded-out branch: persistent emitters freeze, bounded ones keep ageing and count
   emissions (`RecordParticleEmission @ 0051c870`) without creating them. `update` does the same with the distance of the last `beginFrame`'s camera (the land cell's
   2-D distance beyond 50 m, `UpdateObjCell`).
-- Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s waits, one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
+- Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s is dropped (not carried: `update_time` catches up to `cur_time`), one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
   chunks, a final remainder of `MIN_QUANTUM` (1/30 s) or less carries. `update(dt)` applies this once for all emitters (retail applies it per object).
 
-Allocation (`tests/verify-acgl2-particles-alloc.ts`): `beginFrame` (layout) and both draws read at the probe floor (about 20 KB over 6000 frames, pinned below 100 KB).
-`update` is MEASURED, not pinned: stage probes found `Math.hypot` boxing (25 MB over 6000 frames, removed: `Math.sqrt`) and a computed-double argument boxed in
-`shouldDraw` (now inline); the last full-frame reading was 0.1 to 0.4 MB over 6000 frames (up to ~70 B per frame, about four boxed doubles) that varied with what V8
-inlined, and the stage that boxes is `update` (parent read, `shouldDraw`, the shared simulation step), not the layout or the draws. Known follow-up: find and remove the
-remaining boxed doubles; the test bounds `update` at 2 MB so a regression of the hypot kind still fails.
+Allocation (`tests/verify-acgl2-particles-alloc.ts`) is a MEASUREMENT, not a pin of zero. Stage probes found `Math.hypot` boxing (25 MB over 6000 frames, removed:
+`Math.sqrt`) and a computed-double argument boxed in `shouldDraw` (now inline); what remains is about 70 B per frame (0.1 to 0.4 MB over 6000 frames) that moves
+between the `update` stage and the `beginFrame` stage depending on what V8 inlined in that run, so no stable per-stage bound exists. The test measures the whole
+frame (parent move, `update`, `beginFrame`, both draws), prints the figure and bounds it at 2 MB, a guard for the hypot class of regression only. The allocation
+harness belongs to a separate acgl2 allocation investigation (branch `acgl2-alloc`); the residual is its follow-up.
 
 Differences from retail that remain (each is a place the shared simulation, pinned by the three.js goldens, or this draw differs):
 1. `GetRandomOffset @ 005174a0` draws z, y, x; the simulation draws x, y, z. Same distribution, different stream order.

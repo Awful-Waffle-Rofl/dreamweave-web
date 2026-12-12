@@ -100,6 +100,8 @@ export interface ListOut {
   opaqueSplit: number;
   alphaList: Int32Array;
   alphaCount: number;
+  /** Per alpha record, its part's CYpt (`PartRec.sortKey`): the key the particle draws are merged into the alpha list by (`Acgl2.drawAlpha`). Same length in records as `alphaList`. */
+  alphaKey: Float32Array;
   growEvents: number;
 }
 
@@ -419,6 +421,7 @@ export class ListFill {
     s.immediate = n - this.preCount(); s.clip = nClip; s.alpha = nAlpha;
     if (out.opaqueList.length < (n + nClip) * REC_INTS) { out.growEvents++; out.opaqueList = new Int32Array(Math.max((n + nClip) * REC_INTS, out.opaqueList.length * 2)); }
     if (out.alphaList.length < nAlpha * REC_INTS) { out.growEvents++; out.alphaList = new Int32Array(Math.max(nAlpha * REC_INTS, out.alphaList.length * 2)); }
+    if (out.alphaKey.length < nAlpha) { out.alphaKey = new Float32Array(Math.max(nAlpha, out.alphaKey.length * 2)); }
     const dst = out.opaqueList, src = this.srtRec;
     let p = 0, split = -1, an = 0;
     for (let seg = 0; seg <= fc; seg++) {
@@ -434,7 +437,11 @@ export class ListFill {
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_FRAME_END) split = p;
       for (let k = plan.flushStart[seg]; k < plan.flushEnd[seg]; k++) {
         if (plan.kinds[k] === ENTRY_CLIP) p = this.emit(plan, k, batches, dst, p);
-        else an = this.emit(plan, k, batches, out.alphaList, an);
+        else {
+          const part = this.partOf(plan, k), rec = this.partObj[part];
+          out.alphaKey[an] = rec === undefined ? 0 : rec.sortKey;
+          an = this.emit(plan, k, batches, out.alphaList, an);
+        }
       }
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_LANDSCAPE_END) split = p;
     }

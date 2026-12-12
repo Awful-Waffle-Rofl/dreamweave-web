@@ -56,7 +56,7 @@ export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, ty
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
 export * from './particles/Particles.js';
-export { ParticleEmitter, newParentFrame, type ParentFrame, type ParentReader } from './particles/ParticleEmitter.js';
+export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
 
@@ -743,7 +743,7 @@ export class Acgl2 {
   }
 
   /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
-  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1): void {
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false): void {
     const w = this.world;
     const pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
@@ -771,15 +771,44 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
-    if (splitAt < 0) this.executor.execute(list, count, ctx);
+    if (mixParticles) this.executeWithParticles(list, count, ctx, w);
+    else if (splitAt < 0) this.executor.execute(list, count, ctx);
     else {
       this.executor.execute(list, splitAt, ctx);
+      // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
+      // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
+      const ps = this.particles;
+      const backdrop = ps !== null && ps.recordCount(0) > 0 && ps.prepareDraw(0);
+      if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 1);
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
       this.executor.execute(list, count, ctx, splitAt);
+      if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  }
+
+  /**
+   * The world's alpha list with the particle alpha records merged in. Retail files a particle's parts in the same alpha list as everything else
+   * (`AddMeshToAlphaList @ 0059c230`), so a particle farther than a translucent surface is blended BEFORE it. Here each particle record (far to near, by emitter
+   * distance) is drawn after the world records whose CYpt (`World.alphaKey`) is at least its own, and before the first one that is smaller. The planner's order
+   * is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order: exact only when the
+   * list is monotone. Records of one list are never reordered among themselves.
+   */
+  private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
+    const ps = this.particles;
+    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
+    const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey;
+    let from = 0;
+    for (let r = 0; r < n; r++) {
+      let to = from;
+      while (to < count && wk[to] >= keys[r]) to++;
+      if (to > from) this.executor.execute(list, to, ctx, from);
+      from = to;
+      ps.drawRecords(1, r, r + 1);
+    }
+    if (from < count) this.executor.execute(list, count, ctx, from);
   }
 
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
@@ -789,15 +818,15 @@ export class Acgl2 {
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
-    this.particles?.draw(0);
+    if (split < 0) this.particles?.draw(0); // with a split, runWorldList drew them: land-cell emitters before the depth clear, env-cell ones after the cells
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
   drawAlpha(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    this.runWorldList(w.alphaList, w.alphaCount, t);
-    this.particles?.draw(1);
+    // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
+    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0);
   }
 
   /**

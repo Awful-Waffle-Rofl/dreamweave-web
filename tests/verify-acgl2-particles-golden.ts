@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs';
 import { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
-import { ParticleEmitter, type ParentFrame } from '../packages/acgl2/src/particles/ParticleEmitter.js';
+import { ParticleEmitter, PARENT_GONE, PARENT_POSED, type ParentFrame, type ParentState } from '../packages/acgl2/src/particles/ParticleEmitter.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import * as G from './_harness/worldGeomParticleGrids.js';
 import { REAL_PARTICLE_GOLDEN, SYNTH_PARTICLE_GOLDEN } from './_harness/worldGeomParticleGoldenValues.js';
@@ -32,13 +32,13 @@ function runAcgl2(name: string, info: G.EmitterInfo, sc: G.Scenario, hook: Hook 
   for (let i = CONSTRUCTION_DRAWS; i > 0; i--) rng();
   let step = 0;
   const parent = sc.framed
-    ? (out: ParentFrame): boolean => {
-      if (step >= sc.goneAt) return false;
+    ? (out: ParentFrame): ParentState => {
+      if (step >= sc.goneAt) return PARENT_GONE;
       const f = G.framePose(hook.skipRefresh ? 0 : step);
       out.pos[0] = f.pos[0]; out.pos[1] = f.pos[1]; out.pos[2] = f.pos[2] + (hook.frameShift ? 0.001 : 0);
       out.quat[0] = f.quat[0]; out.quat[1] = f.quat[1]; out.quat[2] = f.quat[2]; out.quat[3] = f.quat[3];
       out.cell[0] = G.CELL_THREE.x; out.cell[1] = G.CELL_THREE.y; out.cell[2] = G.CELL_THREE.z;
-      return true;
+      return PARENT_POSED;
     }
     : null;
   const e = new ParticleEmitter(info, rng, sc.framed ? G.HOOK_OFFSET : null, parent);

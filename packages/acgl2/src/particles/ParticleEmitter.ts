@@ -16,8 +16,17 @@ export interface ParentFrame {
   cell: Float64Array;
 }
 
-/** Fill `out` with the parent's CURRENT frame; false = the parent is gone (the emitter stops). */
-export type ParentReader = (out: ParentFrame) => boolean;
+/** What a `ParentReader` found: the parent is gone for good (the emitter stops), has a frame (written to `out`), or is alive but has none yet (never posed, hidden, or its last pose was rejected). */
+export const PARENT_GONE = 0;
+export const PARENT_POSED = 1;
+export const PARENT_WAIT = 2;
+export type ParentState = typeof PARENT_GONE | typeof PARENT_POSED | typeof PARENT_WAIT;
+
+/**
+ * Fill `out` with the parent's CURRENT frame and say `PARENT_POSED`; `PARENT_GONE` = the parent is gone for good (the emitter stops); `PARENT_WAIT` = the parent
+ * is alive but not posed right now: the emitter holds (its clock does not run, nothing is drawn, nothing is emitted) until a frame comes back.
+ */
+export type ParentReader = (out: ParentFrame) => ParentState;
 
 export function newParentFrame(): ParentFrame {
   return { pos: new Float64Array(3), quat: Float64Array.of(0, 0, 0, 1), cell: new Float64Array(3) };
@@ -28,6 +37,10 @@ export class ParticleEmitter {
   private readonly frame = newParentFrame();
   /** Whether the last update drew (ShouldDrawParticles said yes): a degraded-out emitter's outputs are stale and nothing is laid out for it. */
   drawn = true;
+  /** The last `prepare` found the parent alive but unposed (`PARENT_WAIT`): the emitter did not advance, and `finish` must not run. */
+  waiting = false;
+  /** The initial burst (`InitEnd`) ran. Not at `start()` when the parent was unposed then: it runs on the first posed `prepare`. */
+  private started = false;
 
   /**
    * @param offset the hook's offset (AC axes, the parent's local frame); null for a bare emitter with no parent frame (tests, not a retail case).
@@ -37,27 +50,37 @@ export class ParticleEmitter {
     this.sim = new ParticleEmitterSim(info, rng, offset);
   }
 
-  private readFrame(): void {
-    if (!this.parent) return;
+  /** Read the parent: apply a frame, stop the emitter when the parent is gone. Returns the parent's state. */
+  private readFrame(): ParentState {
+    if (!this.parent) return PARENT_POSED;
     const f = this.frame;
-    if (this.parent(f)) {
+    const r = this.parent(f);
+    if (r === PARENT_POSED) {
       this.sim.setFrameQuat(f.quat[0], f.quat[1], f.quat[2], f.quat[3]);
       this.sim.setFrameOrigin(f.pos[0], f.pos[1], f.pos[2]);
       this.sim.setFrameCell(f.cell[0], f.cell[1], f.cell[2]);
-    } else this.sim.loseParent();
+    } else if (r === PARENT_GONE) this.sim.loseParent();
+    return r;
   }
 
-  /** ParticleEmitter::InitEnd @ 0051d400: read the frame, the initial burst, and the first outputs. */
+  /** ParticleEmitter::InitEnd @ 0051d400: read the frame, the initial burst, and the first outputs. With an unposed (but alive) parent the burst waits for the first posed update. */
   start(): void {
-    this.readFrame();
+    if (this.readFrame() === PARENT_WAIT) return;
     this.sim.burst();
     this.sim.updateOutputs();
+    this.started = true;
   }
 
-  /** First half of an update: advance the clock and refresh the parent frame. A caller that judges ShouldDrawParticles from the fresh frame goes between the halves. */
+  /**
+   * First half of an update: read the parent's frame, then advance the clock. A caller that judges ShouldDrawParticles from the fresh frame goes between the halves.
+   * An alive but unposed parent (`PARENT_WAIT`) sets `waiting` and leaves the emitter untouched: no clock, no frame, no emission.
+   */
   prepare(dt: number): void {
+    const r = this.readFrame();
+    if (r === PARENT_WAIT) { this.waiting = true; return; }
+    this.waiting = false;
+    if (!this.started) { this.started = true; if (!this.sim.stopped) { this.sim.burst(); this.sim.updateOutputs(); } } // a deferred InitEnd; not for an emitter stopped before it ever ran
     this.sim.advance(dt);
-    this.readFrame();
   }
 
   /** Second half: `drawn` = CPhysicsObj::ShouldDrawParticles. */

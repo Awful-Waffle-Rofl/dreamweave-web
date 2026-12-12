@@ -5,7 +5,7 @@
  *  - instance data for a known emitter at a known time (position relative to the camera, scale, rotation, opacity), derived on paper;
  *  - the records and GL calls the draw issues for them (instance count, element range, divisors, the u_draw surface slot, the instance upload);
  *  - a fading emitter draws through the alpha pipeline, a plain one through the opaque pipeline; particles far to near within an alpha mesh;
- *  - the retail update pacing (`CPhysicsObj::update_object` @ 00515d10: skip, ignore, 0.2 s chunks, carried remainder);
+ *  - the retail update pacing (`CPhysicsObj::update_object` @ 00515d10: drop below 0.0002 s, ignore above 2 s, 0.2 s chunks, carried remainder);
  *  - ShouldDrawParticles' distance half, the parents (matrix, dynamic object, static part), stop / destroy, the retail "no HW gfxobj, no emitter" rule,
  *    the staging capacity bound.
  * The sim itself is pinned by verify-acgl2-particles-golden.ts.
@@ -14,7 +14,8 @@ import { describe, expect, it } from 'vitest';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
-import { addChain, addMesh, blockId, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { PART_CELL } from '../packages/acgl2/src/world/World.js';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
 
@@ -59,7 +60,7 @@ const f32 = Math.fround;
 describe('acgl2 particles - what the draw receives', () => {
   it('instance data of a known emitter: three Still particles at the parent, seen from 10 m away', () => {
     const s = setup();
-    const h = s.p.start(info(), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 }, { rng: () => 0.5 });
+    const h = s.p.start(info(), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 }, { rng: () => 0.5, inLandCell: true });
     expect(h).toBeGreaterThan(0);
     s.p.beginFrame(cam(90, 5, -40));
     expect(s.p.instanceCount).toBe(3);
@@ -72,9 +73,9 @@ describe('acgl2 particles - what the draw receives', () => {
     expect(s.p.stats).toMatchObject({ emitters: 1, particles: 3, instances: 3, degradedOut: 0 });
   });
 
-  it('the position is the f64 difference: a particle 1e5 m from the origin keeps millimetre precision relative to a camera next to it', () => {
+  it('the position is the f64 difference: a particle 1e5 m from the origin: the difference is taken in f64 from f32 positions, within f32 spacing', () => {
     const s = setup();
-    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(100000.123, 5, -70000.456) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(100000.123, 5, -70000.456) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(99990.123, 5, -70000.456));
     // The sim's output is f32 (as in three.js): 100000.123 -> f32 spacing 0.0078; the difference is taken in f64 from that.
     expect(s.p.instanceData[0]).toBeCloseTo(10, 1);
@@ -83,7 +84,7 @@ describe('acgl2 particles - what the draw receives', () => {
 
   it('the draw: one instanced draw per batch with the instance count, the surface slot in u_draw, divisor-1 attributes and one upload of the instance floats', () => {
     const s = setup([PIPE_MESH_ALPHA]);
-    s.p.start(info(), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info(), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(90, 5, -40));
     const fake = s.r.fake;
     const from = fake.log.length;
@@ -114,7 +115,7 @@ describe('acgl2 particles - what the draw receives', () => {
 
   it('a second draw of the same frame uploads nothing again; a new frame uploads once more', () => {
     const s = setup([PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA]);
-    s.p.start(info({ startTrans: 0, finalTrans: 0 }), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info({ startTrans: 0, finalTrans: 0 }), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(90, 5, -40));
     const fake = s.r.fake;
     const from = fake.log.length;
@@ -129,12 +130,12 @@ describe('acgl2 particles - what the draw receives', () => {
 
   it('pipelines: a plain emitter keeps opaque / clip in the opaque pass; a fading one draws them through the alpha pipeline (retail SetSurface with a faded part)', () => {
     const s = setup([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA]);
-    s.p.start(info({ startTrans: 0, finalTrans: 0 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info({ startTrans: 0, finalTrans: 0 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 2, 3));
     expect([0, 1].map((i) => s.p.recordInfo(0, i).pipeline)).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]);
     expect(s.p.recordInfo(1, 0).pipeline).toBe(PIPE_MESH_ALPHA);
     const f = setup([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA]);
-    f.p.start(info({ startTrans: 0, finalTrans: 0.5 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 });
+    f.p.start(info({ startTrans: 0, finalTrans: 0.5 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     f.p.beginFrame(cam(0, 2, 3));
     expect(f.p.recordCount(0)).toBe(0);
     expect(f.p.recordCount(1)).toBe(3);
@@ -146,7 +147,7 @@ describe('acgl2 particles - what the draw receives', () => {
     // Still particles spread along x by the seeded offset draw: positions differ, so the order is observable.
     let n = 0;
     const rng = (): number => { n++; return ((n * 0.6180339887) % 1); };
-    s.p.start(info({ maxParticles: 12, initialParticles: 12, offsetDir: { x: 1, y: 0, z: 0 }, minOffset: 1, maxOffset: 9 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { rng });
+    s.p.start(info({ maxParticles: 12, initialParticles: 12, offsetDir: { x: 1, y: 0, z: 0 }, minOffset: 1, maxOffset: 9 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { rng, inLandCell: true });
     s.p.beginFrame(cam(-5, 0.3, 0));
     expect(s.p.instanceCount).toBe(12);
     const d = s.p.instanceData;
@@ -157,7 +158,7 @@ describe('acgl2 particles - what the draw receives', () => {
 
   it('INVALID degrade level / zero opacity: nothing is laid out for a particle that draws nothing', () => {
     const s = setup([PIPE_MESH_ALPHA]);
-    s.p.start(info({ startTrans: 1, finalTrans: 1 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info({ startTrans: 1, finalTrans: 1 }), { matrix: matrix(1, 2, 3) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 2, 3));
     expect(s.p.instanceCount).toBe(0); // opacity 0: SetTranslucency(1) hides the part
     expect(s.p.stats.particles).toBe(3);
@@ -165,18 +166,20 @@ describe('acgl2 particles - what the draw receives', () => {
 });
 
 describe('acgl2 particles - the manager', () => {
-  it('pacing: under 0.0002 s carries, over 2 s is ignored, a long gap runs in 0.2 s chunks and a remainder of 1/30 s or less carries (update_object @ 00515d10)', () => {
+  it('pacing: under 0.0002 s is dropped, over 2 s is ignored, a long gap runs in 0.2 s chunks and a remainder of 1/30 s or less carries (update_object @ 00515d10)', () => {
     const s = setup();
-    const h = s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    const h = s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     const t = (): number => s.p.emitterOf(h)!.sim.elapsedTime;
     s.p.update(0.0001);
     expect(t()).toBe(0);
+    s.p.update(0.0001);
+    expect(t()).toBe(0); // dropped, NOT carried: two 0.0001 s updates never add up to a step (update_object @ 00515d10 sets update_time = cur_time)
     s.p.update(0.0002);
-    expect(t()).toBeCloseTo(0.0003, 9); // the two carried together
+    expect(t()).toBeCloseTo(0.0002, 9);
     s.p.update(2.5);
-    expect(t()).toBeCloseTo(0.0003, 9); // ignored
+    expect(t()).toBeCloseTo(0.0002, 9); // ignored
     s.p.update(0.5);
-    expect(t()).toBeCloseTo(0.5003, 9); // 0.2 + 0.2 + 0.1 (the remainder is above 1/30 s)
+    expect(t()).toBeCloseTo(0.5002, 9); // 0.2 + 0.2 + 0.1 (the remainder is above 1/30 s)
     const before = t();
     s.p.update(0.41);
     expect(t()).toBeCloseTo(before + 2 * PARTICLE_MAX_QUANTUM, 9); // 0.2 + 0.2, the 0.01 remainder carries
@@ -191,21 +194,23 @@ describe('acgl2 particles - the manager', () => {
     s.p.update(0.2);
     expect(t()).toBeCloseTo(t1 + 0.216, 9);
     s.p.update(0.0001);
-    expect(t()).toBeCloseTo(t1 + 0.216, 9); // below the minimum: carried, not stepped
+    expect(t()).toBeCloseTo(t1 + 0.216, 9); // below the minimum: dropped, not stepped
+    s.p.update(0.0001);
+    expect(t()).toBeCloseTo(t1 + 0.216, 9); // and still not carried into the next one
   });
 
   it('retail: no HW GfxObj (or no info, or no model) means no emitter', () => {
     const s = setup();
-    expect(s.p.start(info({ hwGfxObjId: 0 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 })).toBe(0);
-    expect(s.p.start(info({ hwGfxObjId: 0x01000999 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 })).toBe(0);
-    expect(s.p.start(0x32000001, { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 })).toBe(0); // the portal has no such file
+    expect(s.p.start(info({ hwGfxObjId: 0 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true })).toBe(0);
+    expect(s.p.start(info({ hwGfxObjId: 0x01000999 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true })).toBe(0);
+    expect(s.p.start(0x32000001, { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true })).toBe(0); // the portal has no such file
     expect(s.p.stats.refused).toBe(3);
     expect(s.p.stats.emitters).toBe(0);
   });
 
   it('ShouldDrawParticles (distance half): beyond the emitter degrade distance (100 m with no chain) the emitter is degraded out, near again it draws', () => {
     const s = setup();
-    const h = s.p.start(info({ maxParticles: 5, initialParticles: 1, birthrate: 0.1, totalParticles: 0 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    const h = s.p.start(info({ maxParticles: 5, initialParticles: 1, birthrate: 0.1, totalParticles: 0 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 0, 500));
     s.p.update(0.1);
     s.p.beginFrame(cam(0, 0, 500));
@@ -236,8 +241,8 @@ describe('acgl2 particles - the manager', () => {
 
   it('stop lets the live particles play out and the emitter then goes; destroy removes it at once and releases the model', () => {
     const s = setup();
-    const a = s.p.start(info({ lifespan: 1 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
-    const b = s.p.start(info({ lifespan: 1 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    const a = s.p.start(info({ lifespan: 1 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const b = s.p.start(info({ lifespan: 1 }), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     expect(s.p.stats.emitters).toBe(0); // counted by beginFrame
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.stats.emitters).toBe(2);
@@ -284,9 +289,195 @@ describe('acgl2 particles - the manager', () => {
     expect(sim.positions[2]).toBeCloseTo(201, 3);
   });
 
+  it('F2: a static part parent that is freed (unload) or freed and reused stops the emitter; the replacement part is not adopted', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const near = (s: Setup, r = 1): boolean => {
+      const d = s.p.instanceData;
+      for (let k = 0; k < s.p.instanceCount; k++) if (Math.abs(d[k * 9]) < r && Math.abs(d[k * 9 + 1]) < r && Math.abs(d[k * 9 + 2]) < r) return true;
+      return false;
+    };
+    // unload then reuse: the next addPart takes the freed row (freeParts.pop), at a different place
+    {
+      const s = setup();
+      const blk = s.r.w.addBlock(blockId(1, 1));
+      const i = s.r.w.addPart(blk, s.chain, matrix(199, 2, 201), 192, 0, 192);
+      const h = s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { staticPart: i }, -1, zero);
+      expect(h).toBeGreaterThan(0);
+      s.p.update(0.05);
+      s.p.beginFrame(cam(199, 2, 201));
+      expect(s.p.emitterOf(h)!.sim.parentGone).toBe(false);
+      expect(near(s)).toBe(true); // the particle sits at the part
+      s.r.w.clearObjects(blk);
+      const j = s.r.w.addPart(blk, s.chain, matrix(150, 2, 150), 192, 0, 192);
+      expect(j).toBe(i); // the row was reused: `alive` is 1 again, only the generation tells the parts apart
+      s.p.update(0.05);
+      s.p.beginFrame(cam(150, 2, 150));
+      expect(s.p.emitterOf(h)!.sim.parentGone).toBe(true);
+      expect(s.p.emitterOf(h)!.sim.stopped).toBe(true);
+      expect(near(s)).toBe(false); // nothing was born at, or moved to, the replacement part
+    }
+    // unload without reuse
+    {
+      const s = setup();
+      const blk = s.r.w.addBlock(blockId(1, 1));
+      const i = s.r.w.addPart(blk, s.chain, matrix(199, 2, 201), 192, 0, 192);
+      const h = s.p.start(info(), { staticPart: i }, -1, zero);
+      s.r.w.clearObjects(blk);
+      s.p.update(0.05);
+      expect(s.p.emitterOf(h)!.sim.parentGone).toBe(true);
+    }
+    // a row that is already freed is refused
+    {
+      const s = setup();
+      const blk = s.r.w.addBlock(blockId(1, 1));
+      const i = s.r.w.addPart(blk, s.chain, matrix(199, 2, 201), 192, 0, 192);
+      s.r.w.clearObjects(blk);
+      expect(s.p.start(info(), { staticPart: i }, -1, zero)).toBe(0);
+    }
+  });
+
+  it('F3: a dynamic parent that is alive but unposed (never posed, hidden, pose rejected) holds the emitter; only the handle dying stops it', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const s = setup();
+    s.r.w.addBlock(blockId(0, 0));
+    const dyn = s.r.w.dyn!;
+    const rec = makeRec(5, [s.chain]);
+    const o = dyn.addObject(rec);
+    // (a) start BEFORE the first pose (A3.3 fires hooks at creation): accepted, nothing drawn, the clock holds, the burst waits
+    const h = s.p.start(info({ maxParticles: 2, initialParticles: 2 }), o, 0, zero, { inLandCell: true });
+    expect(h).toBeGreaterThan(0);
+    const sim = s.p.emitterOf(h)!.sim;
+    expect(sim.particles.length).toBe(0);
+    s.p.update(0.05);
+    s.p.beginFrame(cam(100, 0, 100));
+    expect(s.p.instanceCount).toBe(0);
+    expect(s.p.stats.waiting).toBe(1);
+    expect(sim.parentGone).toBe(false);
+    expect(sim.elapsedTime).toBe(0);
+    dyn.setObjectPose(o, matrix(100, 0, 100));
+    s.p.update(0.05);
+    s.p.beginFrame(cam(100, 0, 100));
+    expect(s.p.stats.waiting).toBe(0);
+    expect(s.p.instanceCount).toBe(2);
+    expect(Array.from(s.p.instanceData.subarray(0, 3))).toEqual([0, 0, 0]); // born at the first pose, at the object
+    expect(sim.elapsedTime).toBeCloseTo(0.05, 9);
+    // (b) hidden for a frame: held, not killed, and it resumes at the next pose
+    dyn.hideObject(o);
+    s.p.update(0.05);
+    s.p.beginFrame(cam(100, 0, 100));
+    expect(s.p.instanceCount).toBe(0);
+    expect(s.p.stats.waiting).toBe(1);
+    expect(sim.parentGone).toBe(false);
+    expect(sim.elapsedTime).toBeCloseTo(0.05, 9);
+    dyn.setObjectPose(o, matrix(110, 0, 100));
+    s.p.update(0.05);
+    s.p.beginFrame(cam(100, 0, 100));
+    expect(s.p.instanceCount).toBe(2);
+    expect(sim.elapsedTime).toBeCloseTo(0.1, 9);
+    expect(sim.parentGone).toBe(false);
+    // (c) the handle dies and its slot is reused by a new object: the old emitter is killed, and does not follow the new object
+    const first = { first: 0, count: 0 }, again = { first: 0, count: 0 };
+    dyn.rowsOf(o, first);
+    expect(dyn.removeObject(o)).toBe(true);
+    const o2 = dyn.addObject(rec);
+    expect(o2).not.toBe(o);
+    dyn.rowsOf(o2, again);
+    expect(again.first).toBe(first.first); // the same band rows: only the handle generation tells the objects apart
+    dyn.setObjectPose(o2, matrix(300, 0, 300));
+    s.p.update(0.05);
+    s.p.beginFrame(cam(300, 0, 300));
+    expect(sim.parentGone).toBe(true);
+    const d = s.p.instanceData;
+    for (let k = 0; k < s.p.instanceCount; k++) expect(Math.abs(d[k * 9]) + Math.abs(d[k * 9 + 2])).toBeGreaterThan(50); // none at the new object (camera-relative origin)
+  });
+
+  it('F3: a stop() before the first pose does not run the deferred burst', () => {
+    const s = setup();
+    s.r.w.addBlock(blockId(0, 0));
+    const dyn = s.r.w.dyn!;
+    const o = dyn.addObject(makeRec(5, [s.chain]));
+    const h = s.p.start(info(), o, 0, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    s.p.stop(h);
+    dyn.setObjectPose(o, matrix(0, 0, 0));
+    s.p.update(0.05);
+    expect(s.p.emitterOf(h)?.sim.particles.length ?? 0).toBe(0);
+  });
+
+  it('F6: inLandCell is required for a handle or matrix parent and derived for a static part; an env-cell emitter 70 m away takes the 3-D distance', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const s = setup();
+    expect(() => (s.p as unknown as { start(...a: unknown[]): number }).start(info(), { matrix: matrix(0, 0, 0) }, -1, zero)).toThrow(/inLandCell/);
+    // 70 m away along z with a 65 m degrade distance (3 levels: levels[1].maxDist): the 3-D distance is 70 (out), the land cell's centre distance is 59.2 (in)
+    const drawn = (inLandCell: boolean): boolean => {
+      const t = setup([PIPE_MESH_ALPHA], undefined, [65, 65, 1e9]);
+      const h = t.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, zero, { inLandCell });
+      expect(h).toBeGreaterThan(0);
+      t.p.beginFrame(cam(0, 0, 70));
+      t.p.update(0.1);
+      return t.p.emitterOf(h)!.drawn;
+    };
+    expect(drawn(false)).toBe(false);
+    expect(drawn(true)).toBe(true);
+    // a static part: the PART_CELL flag decides, with no option given. Viewer 70 m away (3-D) / 67.2 m (cell centre), degrade distance 68.5 m.
+    const staticDrawn = (flags: number): boolean => {
+      const t = setup([PIPE_MESH_ALPHA], undefined, [68.5, 68.5, 1e9]);
+      const blk = t.r.w.addBlock(blockId(1, 1));
+      const i = t.r.w.addPart(blk, t.chain, matrix(199, 2, 201), 192, 0, 192, flags);
+      expect(i).toBeGreaterThanOrEqual(0);
+      const h = t.p.start(info(), { staticPart: i }, -1, zero);
+      expect(h).toBeGreaterThan(0);
+      t.p.beginFrame(cam(199, 2, 271));
+      t.p.update(0.1);
+      return t.p.emitterOf(h)!.drawn;
+    };
+    expect(staticDrawn(0)).toBe(true); // a land part: the cell rule
+    expect(staticDrawn(PART_CELL)).toBe(false); // an env-cell part: the 3-D rule
+  });
+
+  it('F5: particle alpha records are merged into the world alpha list by viewer distance (farther world records first, nearer ones after), and nothing changes without particles', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const target = { framebuffer: null, width: 64, height: 64 };
+    // Camera z = 60 looking +z. World alpha parts: far at z 170 (key ~110), near at z 100 (key ~40); the emitter sits at z 140 (key ~80).
+    const build = (withParticles: boolean): { s: Setup; offs: { particle: number; near: number; far: number } } => {
+      const s = setup([PIPE_MESH_ALPHA]);
+      const nearMesh = addMesh(s.r, [PIPE_MESH_ALPHA]);
+      const farMesh = addMesh(s.r, [PIPE_MESH_ALPHA]);
+      const slot = s.r.w.addBlock(0);
+      s.r.w.addPart(slot, addChain(s.r, [nearMesh]), matrix(96, 0, 100), 96, 0, 100);
+      s.r.w.addPart(slot, addChain(s.r, [farMesh]), matrix(96, 0, 170), 96, 0, 170);
+      if (withParticles) {
+        (s.r.a as unknown as { particles: Particles | null }).particles = s.p;
+        expect(s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 140) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+      }
+      const off = (m: number): number => s.r.batches.first[s.r.meshes[m].batchStart] * 4;
+      return { s, offs: { particle: off(s.mesh), near: off(nearMesh), far: off(farMesh) } };
+    };
+    const order = (s: Setup): number[] => {
+      s.r.a.beginFrame(frame([96, 3, 60]));
+      const from = s.r.fake.log.length;
+      s.r.a.drawAlpha(target);
+      return s.r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'drawElementsInstanced').map((c) => c.args[3] as number);
+    };
+    const { s, offs } = build(true);
+    expect(new Set([offs.particle, offs.near, offs.far]).size).toBe(3); // the three meshes are told apart by their index offset
+    expect(order(s)).toEqual([offs.far, offs.particle, offs.near]);
+    expect(s.p.recordCount(1)).toBe(1);
+    // no particles: the world's own order, untouched (an attached but empty manager draws the same calls)
+    const plain = build(false);
+    expect(order(plain.s)).toEqual([plain.offs.far, plain.offs.near]);
+    const empty = build(false);
+    (empty.s.r.a as unknown as { particles: Particles | null }).particles = empty.s.p;
+    expect(order(empty.s)).toEqual([empty.offs.far, empty.offs.near]);
+    // a particle nearer than everything goes after the whole world list
+    const nearest = build(false);
+    (nearest.s.r.a as unknown as { particles: Particles | null }).particles = nearest.s.p;
+    nearest.s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 70) }, -1, zero, { inLandCell: false });
+    expect(order(nearest.s)).toEqual([nearest.offs.far, nearest.offs.near, nearest.offs.particle]);
+  });
+
   it('capacity: instances that do not fit the staging buffer are dropped and counted, nothing throws', () => {
     const s = setup([PIPE_MESH_ALPHA], 2);
-    s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.instanceCount).toBe(0);
     expect(s.p.stats.dropped).toBe(3);
@@ -295,7 +486,7 @@ describe('acgl2 particles - the manager', () => {
 
   it('context loss: the GL objects are re-created on the next draw', () => {
     const s = setup();
-    s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+    s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.draw(1)).toBe(1);
     const vaos = s.r.fake.count('createVertexArray');
