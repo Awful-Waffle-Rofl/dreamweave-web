@@ -15,6 +15,7 @@ import {
   Acgl2, AppearanceLib, ModelLib, OVERRIDE_GRACE_LIMIT, RECOMMENDED_DYNAMIC_PARTS, SurfaceRemap, REC_INTS, TextureArrays,
   type AppearanceInput,
 } from '../packages/acgl2/src/index.js';
+import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { blockId, frame, matrix } from './_harness/acgl2WorldRig.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
@@ -53,7 +54,7 @@ function rig(opts: { textures?: ConstructorParameters<typeof TextureArrays>[3]; 
     [S_PLAIN, surfaceBytes(0x2, TEX_B, 0)],
     [S_CLIP, surfaceBytes(0x4, TEX_C, 0x04000003)],
   ]);
-  const portal = { getFileData: (id: number) => files.get(id) ?? null, hasFile: (id: number) => files.has(id) };
+  const portal: DatFileSource = { getFileData: (id: number) => (files.get(id)?.buffer as ArrayBuffer | undefined) ?? null, hasFile: (id: number) => files.has(id) };
   const textures = opts.textures ? new TextureArrays(fake.gl, a.cache, a.caps, opts.textures) : a.textures!;
   const lib = new ModelLib({ portal }, a.arena!, textures, a.surfaces!);
   a.world!.store = lib;
