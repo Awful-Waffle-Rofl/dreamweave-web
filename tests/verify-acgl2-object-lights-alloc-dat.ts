@@ -100,7 +100,8 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
       expect(a.objectLightStats.parts, 'parts were picked for (the probe runs the path under test)').toBeGreaterThan(10);
       expect(a.objectLightStats.dynamicLights).toBeGreaterThanOrEqual(2);
       const growth = youngGrowth(once, 6000, 3000);
-      expect(growth).toBeLessThan(100_000);
+      const floor = youngGrowth(() => undefined, 6000, 3000); // the probe's own readings (measured 100 KB for two reads): an idle step is the floor a frame is compared with
+      expect(growth - floor).toBeLessThan(30_000);
       expect(controlGrowth()).toBeGreaterThan(300_000);
       // CPU: the CPU side of one frame (the GL is a fake), and the per-part pick alone.
       const N = 3000;
@@ -137,7 +138,8 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
     try {
       for (let i = 0; i < 20_000; i++) once();
       expect(a.objectLightStats.parts, 'outdoors: no per-part pick').toBe(0);
-      expect(youngGrowth(once, 6000, 3000)).toBeLessThan(100_000);
+      const floor = youngGrowth(() => undefined, 6000, 3000);
+      expect(youngGrowth(once, 6000, 3000) - floor).toBeLessThan(30_000);
       const N = 3000, t0 = performance.now();
       for (let i = 0; i < N; i++) once();
       console.log(`OBJLIGHT-CPU outdoors: beginFrame ${((performance.now() - t0) / N).toFixed(4)} ms/frame, ${a.staticLights.count} pooled lights gathered, ${a.world!.stats.partsDrawn} parts drawn`);
