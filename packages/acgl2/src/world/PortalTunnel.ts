@@ -98,9 +98,9 @@ export class PortalTunnel {
     this.dids = resolvePortalDids(dat);
     viewport.cullNone = true;
     viewport.far = PORTAL_FAR;
-    // Black, unlike retail's depth-only Clear(4) for a UI viewport: portal space has no world frame or UI behind the tunnel, and the three.js tunnel
-    // clears to black (PortalSpaceRenderer: `renderer.setClearColor(0x000000, 1)`; the GAP.81 note in GameUI.ts AC_COLORS.loadingBg cites the
-    // retail reference screenshot whose throat samples near black). A deviation from the CreatureMode default, on purpose.
+    // Black behind the tunnel, as retail: the frame starts with a colour clear to (0, 0, 0, 1) (`SceneTool::BeginScene @ 0043dad0`,
+    // `SceneTool::StartFrame @ 0043e500`) and `gmSmartBoxUI::UseTime @ 004d6e30` hides the SmartBox while in portal space, so nothing is drawn
+    // behind the tunnel's depth-only UI-viewport clear. Clearing the rect to black here gives that picture without relying on the host's clear.
     viewport.clearColor = [0, 0, 0, 1];
     viewport.setCamera(PORTAL_CAMERA_POSITION, 0);
     viewport.setLight(PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY);
@@ -117,6 +117,7 @@ export class PortalTunnel {
 
   /** (Re)try the build of what is missing. True when ready. */
   build(): boolean {
+    if (this.disposed) return false;
     if (this.handle < 0) this.handle = this.viewport.objects.create({ setupId: this.dids.setup });
     if (this.anim === null) {
       try {
@@ -130,6 +131,7 @@ export class PortalTunnel {
 
   /** `set_sequence_animation(anim, ..., TELEPORT_ANIM_FPS)`: (re)start the loop at frame 0. */
   start(nowMs: number): void {
+    if (this.disposed) return;
     this.startMs = nowMs;
     if (this.ready) this.poseFrame(0);
   }

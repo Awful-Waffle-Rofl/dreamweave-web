@@ -1,6 +1,8 @@
 /**
  * FROZEN values printed from the three.js portal tunnel (PortalSpaceRenderer's camera steps and PortalAnimClock) before the acgl2 viewport existed.
  * Printed at 1280x720; each camera case is (game FOV deg or undefined = the default, view-distance ratio, roll deg). Do not regenerate from acgl2.
+ * Generator: `threeCamera` in tests/verify-acgl2-viewport-golden.ts (the three.js tunnel camera), run for the five keys 'd|null|0', 'd|1|33.5',
+ * '110|2.5|180', 'd|120|301' and '90|1000|77'; the test asserts the table equals its live output bit for bit.
  */
 export interface GoldenCamera { key: string; gameFov: number | undefined; ratio: number | null; roll: number; fov: number; near: number; view: number[]; proj: number[] }
 export const GOLDEN_CAMERA: GoldenCamera[] = [

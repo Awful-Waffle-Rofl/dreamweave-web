@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  CREATURE_MODE_AMBIENT, PORTAL_CAMERA_POSITION, PORTAL_FAR, PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY, PortalTunnel, portalAnimFrame, type ViewportLens,
+  CREATURE_MODE_AMBIENT, PORTAL_CAMERA_POSITION, PORTAL_FAR, PORTAL_LIGHT_DIRECTION, PORTAL_LIGHT_INTENSITY, PortalTunnel, ViewportSet, portalAnimFrame, type ViewportLens,
 } from '../packages/acgl2/src/index.js';
 import { buildCreatureModeCamera, CREATURE_MODE_NEAR } from '../packages/renderer/src/ui/CreatureViewCamera.js';
 import { PORTAL_CAMERA_POSITION as THREE_CAMERA, PortalAnimClock, portalSpaceVerticalFovDeg } from '../packages/renderer/src/effects/PortalSpaceRenderer.js';
@@ -114,6 +114,25 @@ describe('the tunnel animation clock: acgl2 vs PortalAnimClock', () => {
 });
 
 describe('PortalTunnel configures its viewport as gmSmartBoxUI::PostInit does', () => {
+  it('dispose (no dats) is terminal and frees the viewport through its owner: set empty, buffer and block texture deleted; render, build and start refuse', () => {
+    const v = viewportRig();
+    const set = new ViewportSet(() => v.host);
+    const vp = set.create({ rect: { x: 0, y: 0, width: W, height: H } });
+    const tunnel = new PortalTunnel(vp, { getFileData: () => null }, () => set.destroy(vp));
+    tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 }); // the viewport's FrameUbos exists
+    const buf = v.r.fake.deleted('buffer').length, tex = v.r.fake.deleted('texture').length;
+    expect(set.count).toBe(1);
+    tunnel.dispose();
+    expect(set.count).toBe(0);
+    expect(v.r.fake.deleted('buffer').length - buf).toBe(1);
+    expect(v.r.fake.deleted('texture').length - tex).toBe(1);
+    expect(() => tunnel.render(TARGET, { nowMs: 0, rollDeg: 0, viewDistanceRatio: null, gameFovDeg: 90 })).toThrow(/portal tunnel disposed/);
+    expect(tunnel.build()).toBe(false);
+    expect(tunnel.objectHandle).toBe(-1); // build made no object in the destroyed viewport's band
+    tunnel.start(1000);
+    expect(tunnel.running).toBe(false);
+  });
+
   it('camera, light, ambient, far plane, black clear, unculled; a render with no dat yet still clears and takes the roll and the lens', () => {
     const v = viewportRig();
     const vp = v.make({ rect: { x: 0, y: 0, width: W, height: H } });
