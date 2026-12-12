@@ -132,9 +132,10 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h); }
+  refuseScale = false;
   setScale(h: number, s: number): boolean {
     const o = this.live.get(h);
-    if (!o) return false;
+    if (!o || this.refuseScale) return false;
     o.scale = s; this.scaleCalls.push([h, s]);
     return true;
   }
@@ -969,6 +970,42 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.feed.handleOf(holder.guid)).toBe(h);
     expect(r.layer.scaleCalls).toEqual([[h, 3]]);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('N1: a layer that refuses setScale (dead handle) leaves the object on three for that frame', () => {
+    const a = plain(0x80000115, 0x02000001, ItemType.Creature, 10, 1);
+    const r = rig([a]);
+    r.run(2);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    r.layer.refuseScale = true;
+    a.mesh.scale.setScalar(2);
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(false);
+    expect(r.parts().length).toBe(0);
+    r.layer.refuseScale = false;
+    r.run(1);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+  });
+
+  it('N3: held copies are capped too: six holders each carrying a recoloured copy get three copies a frame, and a holder stays on three until its copy is attached', () => {
+    const holders: Fed[] = [], items: Fed[] = [];
+    for (let i = 0; i < 6; i++) {
+      const holder = plain(0x80000160 + i, 0x02000010, ItemType.Creature, 50 + i);
+      const item = recol(plain(0x80000170 + i, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+      (item as { physics: unknown }).physics = { scale: 1 };
+      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+      holder.mesh.getObjectByName('part_1')!.add(copy);
+      holders.push(holder); items.push(item);
+    }
+    const r = rig([...holders, ...items]);
+    r.run(1);
+    expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME);
+    expect(r.layer.attached.size).toBe(DRESSES_PER_FRAME);
+    expect(holders.filter((h) => r.feed.isDrawn(h.guid)).length).toBe(DRESSES_PER_FRAME);
+    r.run(2);
+    expect(r.dresser.calls.length).toBe(6);
+    expect(r.layer.attached.size).toBe(6);
+    expect(holders.every((h) => r.feed.isDrawn(h.guid))).toBe(true);
   });
 
   it('N2: a dress that returns true but is incomplete (some surfaces refused) keeps the object on three, backs off, and keeps it once the dress is complete', () => {
