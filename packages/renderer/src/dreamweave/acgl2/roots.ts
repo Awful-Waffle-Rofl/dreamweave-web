@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import type { Acgl2Roots } from './install.js';
+import type { Acgl2HeldStatics, Acgl2Roots } from './install.js';
 import { STATIC_ANIM_KEY } from '../../world/StaticAnimationDriver.js';
 
 /** What the world owns that acgl2 draws or three's sky pre-pass keeps (main.ts supplies each as a getter, so it is read fresh every frame). */
@@ -88,5 +88,34 @@ export function createAcgl2CellDrawables(src: Acgl2CellDrawableSources): (frame:
         else if ((c as THREE.Group).isGroup && !c.userData[STATIC_ANIM_KEY]) pushMeshes(c, out);
       }
     }
+  };
+}
+
+/** The looping-static registry the three.js driver keeps (`StaticAnimationDriver.forEachRunning`). */
+export interface RunningStatics {
+  forEachRunning(visit: (node: THREE.Object3D, frozen: boolean) => void): void;
+}
+
+/**
+ * The three.js part meshes of every looping static (`StaticAnimationDriver`) that acgl2 holds, for three's main pass to skip (A4.3). The root group is never
+ * hidden (it carries the static's DAT lights and script emitters, and a hidden owner kills its object lights); only the Meshes under it. Whether a static is held is asked
+ * by Setup id and scene position (`Acgl2HeldStatics.holds`) once per object and held-set version, not per frame. The three.js driver keeps stepping the hidden
+ * statics (their hooks run on them): the cost of that second step is the price of not moving the hooks into acgl2.
+ */
+export function createAcgl2StaticDrawables(src: RunningStatics): (held: Acgl2HeldStatics, out: THREE.Object3D[]) => void {
+  const verdict = new WeakMap<THREE.Object3D, { version: number; held: boolean }>();
+  let curHeld: Acgl2HeldStatics | null = null;
+  let curOut: THREE.Object3D[] | null = null;
+  const visit = (node: THREE.Object3D): void => {
+    const held = curHeld!;
+    let v = verdict.get(node);
+    if (!v) { v = { version: -1, held: false }; verdict.set(node, v); }
+    if (v.version !== held.version) { v.version = held.version; v.held = held.holds(node.userData.setupId as number, node.position.x, node.position.y, node.position.z); }
+    if (v.held) pushMeshes(node, curOut!);
+  };
+  return (held, out) => {
+    curHeld = held; curOut = out;
+    src.forEachRunning(visit);
+    curHeld = null; curOut = null;
   };
 }

@@ -201,7 +201,7 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
-import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
+import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
 import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -24481,6 +24481,8 @@ async function main() {
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err)),
       },
+      // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.
+      statics: { drawables: createAcgl2StaticDrawables(staticAnimations) },
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
       outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
