@@ -3,7 +3,8 @@
  * the pose, composes it on the CPU and draws the parts through the same cull / list / executor path as the statics.
  *
  * ---- Contract --------------------------------------------------------------------------------------------------------------
- *   h = world.dyn.addObject(rec)                  an `ObjectRec` (ModelLib.objectFor) -> a handle (>= 0), or -1 when the band is full
+ *   h = world.dyn.addObject(rec)                  an `ObjectRec` (ModelLib.objectFor) -> a handle (>= 0), or -1 when the band is full.
+ *                                                 A handle carries a reuse count: one kept past `removeObject` is refused by every call.
  *   world.dyn.setObjectPose(h, entry, frames?, cells?, nCells?)  entry = the object's world matrix (column-major f64, Y-up, block origin included, the same
  *                                                 `entry` `World.addObject` takes); frames = the animation pose, indexed by SETUP part index
  *                                                 (`AnimationPlayer.getPartTransforms()` as it is: AC axes `{ origin, orientation }`), or
@@ -29,8 +30,8 @@
  * all (no row write, so no upload). Block loads and unloads change which lists exist: they mark the band stale and the next `cull` re-files every
  * posed part (and re-binds a row whose block slot was freed or re-used). Indoors the host names the cells (`cells`) and the object is filed in
  * exactly those lists, compared with the filed set the same way, so a change of cell set re-files even when the matrix did not change. The walk
- * over a cell's list (`World.cellListHead` / `claimPart`, A2.5) reaches a dynamic row like any other; a band row (`i < dyn.cap`) goes through
- * `dyn.partDrawn(i)` for its drawn bit and remap, as `World.cull` does for the grid.
+ * over a cell's list (`World.cellListHead` / `claimPart`, A2.5) reaches a dynamic row like any other; every list walk calls
+ * `World.markDrawn(i)` for a part it draws (the drawn bit and the remap), as `World.cull` does for the grid.
  *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
  * Hidden parts, per-part translucency / lighting (`PartMatrices.setLighting` on the part row works), shadows, particles. A remap changes a batch's
@@ -106,6 +107,12 @@ function axisLen(m: ArrayLike<number>, c: number): number {
   return Math.sqrt(a * a + b * b + d * d);
 }
 
+/** True when `cells[b]` (as `id`) was already named at an earlier index. */
+function dupBefore(cells: ArrayLike<number>, b: number, id: number): boolean {
+  for (let a = 0; a < b; a++) if ((cells[a] | 0) === id) return true;
+  return false;
+}
+
 export class DynamicParts {
   readonly stats: DynamicStats;
   private acc = { posed: 0, skipped: 0, refiles: 0 };
@@ -117,6 +124,8 @@ export class DynamicParts {
   private readonly objRec: Array<ObjectRec | null>;
   private readonly objRemap: Array<SurfaceRemap | null>;
   private objFree: number[] = [];
+  /** Reuse count per object slot: a handle is `gen * cap + slot`, so a handle kept past `removeObject` no longer names the object that took the slot. */
+  private readonly objGen: Int32Array;
   private objTop = 0;
 
   // band rows
@@ -143,6 +152,7 @@ export class DynamicParts {
   private readonly last: Uint32Array;
 
   constructor(private readonly w: World, private readonly parts: PartMatrices, readonly cap: number) {
+    this.objGen = new Int32Array(cap);
     this.objFirst = new Int32Array(cap); this.objCount = new Int32Array(cap); this.objLive = new Uint8Array(cap);
     this.objRec = new Array<ObjectRec | null>(cap).fill(NO_REC);
     this.objRemap = new Array<SurfaceRemap | null>(cap).fill(null);
@@ -171,12 +181,13 @@ export class DynamicParts {
     if (n === 0) return -1;
     const first = this.takeRun(n);
     if (first < 0) { this.stats.refused++; return -1; }
-    const h = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
+    const x = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
+    const h = this.objGen[x] * this.cap + x;
     const w = this.w;
-    this.objFirst[h] = first; this.objCount[h] = n; this.objLive[h] = 1; this.objRec[h] = rec; this.objRemap[h] = null;
+    this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null;
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
-      this.partObj[i] = h; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
+      this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
@@ -189,8 +200,9 @@ export class DynamicParts {
 
   /** Free the object: rows, cell nodes, model references. False for a handle that is not live. */
   removeObject(h: number): boolean {
-    if (!this.isLive(h)) return false;
-    const rec = this.objRec[h]!, first = this.objFirst[h], n = this.objCount[h], w = this.w;
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x], w = this.w;
     for (let k = 0; k < n; k++) {
       const i = first + k;
       this.unfile(i);
@@ -198,20 +210,29 @@ export class DynamicParts {
       this.partObj[i] = -1; this.posedRow[i] = 0; this.rowSlot[i] = -1;
       w.store.releaseObject?.(rec);
     }
-    this.objLive[h] = 0; this.objRec[h] = null; this.objRemap[h] = null;
-    this.objFree.push(h);
+    this.objLive[x] = 0; this.objRec[x] = null; this.objRemap[x] = null;
+    this.objGen[x]++; // the handle just given out is dead for good
+    this.objFree.push(x);
     this.giveRun(first, n);
     this.stats.objects--; this.stats.parts -= n; this.stats.bandUsed -= n;
     w.store.collect?.();
     return true;
   }
 
-  isLive(h: number): boolean { return h >= 0 && h < this.cap && this.objLive[h] === 1; }
+  isLive(h: number): boolean { return this.slotOfHandle(h) >= 0; }
+
+  /** The object slot a handle names, or -1 when it is not an integer handle of a live object of the generation it was issued in. */
+  private slotOfHandle(h: number): number {
+    if (!(h >= 0) || !Number.isInteger(h)) return -1;
+    const x = h % this.cap;
+    return this.objLive[x] === 1 && this.objGen[x] * this.cap + x === h ? x : -1;
+  }
 
   /** The first band row of an object and how many rows it has (tests, the host's diagnostics). */
   rowsOf(h: number, out: { first: number; count: number }): boolean {
-    if (!this.isLive(h)) return false;
-    out.first = this.objFirst[h]; out.count = this.objCount[h];
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    out.first = this.objFirst[x]; out.count = this.objCount[x];
     return true;
   }
 
@@ -252,9 +273,10 @@ export class DynamicParts {
    * working size (a part whose sphere touches more cells than it ever has grows its record once).
    */
   setObjectPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<PoseFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean {
-    if (!this.isLive(h)) return false;
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
     const nc = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
-    const rec = this.objRec[h]!, first = this.objFirst[h], n = this.objCount[h];
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
     const m = this.scratchM, wm = this.worldM;
     const ox = entry[12], oy = entry[13], oz = entry[14];
     for (let k = 0; k < n; k++) {
@@ -286,8 +308,9 @@ export class DynamicParts {
 
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
   hideObject(h: number): boolean {
-    if (!this.isLive(h)) return false;
-    const first = this.objFirst[h], n = this.objCount[h];
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x];
     for (let k = 0; k < n; k++) { this.unfile(first + k); this.posedRow[first + k] = 0; }
     return true;
   }
@@ -344,8 +367,8 @@ export class DynamicParts {
       if (!had) { w.dynLink(h, i); this.stats.filedNodes++; changed = true; }
     }
     let rec = old;
-    if (rec === null || rec.length < n) { rec = new Int32Array(Math.max(8, 1 << (32 - Math.clz32(Math.max(1, n) - 1)))); this.filed[i] = rec; }
-    for (let b = 0; b < n; b++) rec[b] = hs[b];
+    if (n > 0 && (rec === null || rec.length < n)) { rec = new Int32Array(Math.max(8, 1 << (32 - Math.clz32(Math.max(1, n) - 1)))); this.filed[i] = rec; }
+    for (let b = 0; b < n; b++) rec![b] = hs[b];
     this.filedN[i] = n;
     // The same diff for the env cell lists (keyed `id | 0`); a stale refresh passes the part's own record, which compares equal to itself.
     const eold = this.envFiled[i], eoldN = this.envN[i];
@@ -357,6 +380,7 @@ export class DynamicParts {
     }
     for (let b = 0; b < nc; b++) {
       const id = cells![b] | 0;
+      if (dupBefore(cells!, b, id)) continue; // the host may name a cell twice: one node per cell
       let had = false;
       for (let a = 0; a < eoldN; a++) if (eold![a] === id) { had = true; break; }
       if (!had) { w.dynLinkCell(id, i); this.stats.filedNodes++; changed = true; }
@@ -364,13 +388,14 @@ export class DynamicParts {
     if (cells !== eold) { // a refresh hands back the record itself: nothing to rewrite
       let erec = eold;
       if (nc > 0 && (erec === null || erec.length < nc)) { erec = new Int32Array(Math.max(4, 1 << (32 - Math.clz32(nc - 1)))); this.envFiled[i] = erec; }
-      for (let b = 0; b < nc; b++) erec![b] = cells![b] | 0;
-      this.envN[i] = nc;
+      let u = 0;
+      for (let b = 0; b < nc; b++) { const id = cells![b] | 0; if (!dupBefore(cells!, b, id)) erec![u++] = id; }
+      this.envN[i] = u;
     }
     if (changed) this.acc.refiles++;
     // The row's block: the loaded block holding the sphere centre, else the first block the part is filed in (indoors: the first cell's landblock); none = nothing draws it, no row needed yet.
     let slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
-    if (slot < 0 && nc > 0) slot = w.slotOf(this.envFiled[i]![0]);
+    for (let a = 0; slot < 0 && a < this.envN[i]; a++) slot = w.slotOf(this.envFiled[i]![a]); // the first named cell whose landblock has a slot
     if (slot < 0 && n > 0) slot = hs[0] / LISTS_PER_BLOCK | 0;
     if (slot < 0) { this.rowSlot[i] = -1; return; }
     if (writeRow || slot !== this.rowSlot[i]) {
@@ -385,15 +410,18 @@ export class DynamicParts {
 
   /** True when part `i` is already filed in exactly the env cells `cells[0..nc)` (nc = 0: filed in none). */
   private envSame(i: number, cells: ArrayLike<number> | null, nc: number): boolean {
-    if (this.envN[i] !== nc) return false;
+    const have = this.envN[i];
     const rec = this.envFiled[i];
+    let u = 0; // distinct ids named
     for (let b = 0; b < nc; b++) {
-      let found = false;
       const id = cells![b] | 0;
-      for (let a = 0; a < nc; a++) if (rec![a] === id) { found = true; break; }
+      if (dupBefore(cells!, b, id)) continue;
+      u++;
+      let found = false;
+      for (let a = 0; a < have; a++) if (rec![a] === id) { found = true; break; }
       if (!found) return false;
     }
-    return true;
+    return u === have;
   }
 
   private unfile(i: number): void {
@@ -453,19 +481,20 @@ export class DynamicParts {
 
   /** `cull` drew part `i` (a band row): mark its object and return its remap, if any. */
   partDrawn(i: number): SurfaceRemap | null {
-    const h = this.partObj[i];
-    this.cur[h >> 5] |= 1 << (h & 31);
-    return this.objRemap[h];
+    const x = this.partObj[i];
+    this.cur[x >> 5] |= 1 << (x & 31);
+    return this.objRemap[x];
   }
 
-  /** Bit `h` set = object `h` had a part drawn by the most recent `cull`. The array is stable (rewritten in place at the end of each cull). */
+  /** Bit `x` set = the object in slot `x` (`handle % cap`) had a part drawn by the most recent `cull`; `drawnLastFrameOf(handle)` does the mapping. The array is stable (rewritten in place at the end of each cull). */
   get drawnLastFrame(): Uint32Array { return this.last; }
-  drawnLastFrameOf(h: number): boolean { return h >= 0 && h < this.cap && (this.last[h >> 5] & (1 << (h & 31))) !== 0; }
+  drawnLastFrameOf(h: number): boolean { const x = this.slotOfHandle(h); return x >= 0 && (this.last[x >> 5] & (1 << (x & 31))) !== 0; }
 
   /** Set (or with null clear) an object's surface remap; takes effect at the next `cull`. */
   setRemap(h: number, remap: SurfaceRemap | null): boolean {
-    if (!this.isLive(h)) return false;
-    this.objRemap[h] = remap;
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    this.objRemap[x] = remap;
     return true;
   }
 

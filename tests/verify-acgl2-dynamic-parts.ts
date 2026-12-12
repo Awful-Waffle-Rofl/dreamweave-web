@@ -12,7 +12,7 @@ import {
   type PoseFrame,
 } from '../packages/acgl2/src/index.js';
 import { LISTS_PER_BLOCK } from '../packages/acgl2/src/world/DynamicParts.js';
-import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, walkCellsLikeA25, type Rig } from './_harness/acgl2WorldRig.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -407,7 +407,9 @@ describe('dynamic parts: the frame', () => {
     r.w.dyn!.setRemap(h, new SurfaceRemap([{ from: 10, toSlot: 1, toBucket: 1 }]));
     r.w.dyn!.removeObject(h);
     const h2 = r.w.dyn!.addObject(makeRec(91, [c]));
-    expect(h2).toBe(h);
+    const o2 = { first: -1, count: 0 }; r.w.dyn!.rowsOf(h2, o2);
+    expect(o2.first).toBe(o.first); // the rows and the object slot are reused; the handle is not (see the stale-handle test)
+    expect(h2).not.toBe(h);
     r.w.dyn!.setObjectPose(h2, matrix(60, 0, 40));
     r.w.cull(f);
     expect(slotsOf(o.first)).toEqual([[3, 10], [3, 11]]);
@@ -553,6 +555,124 @@ describe('dynamic parts: env cell filing', () => {
     r.w.cull(frame([50, 5, -30]));
     expect(r.w.blockOf[0]).toBe(slot); // the row is re-bound to the reloaded block
     expect(r.w.cellListParts(A)).toEqual([0]);
+  });
+});
+
+describe('dynamic parts: review fixes (#462)', () => {
+  it('F1: a creature indoors is in drawnLastFrame and gets its remap through World.markDrawn, the entry point every list walk uses; a static part draws with no remap and sets no bit', () => {
+    const r = rig();
+    const slot = r.w.ensureCellBlock(blockId(4, 4));
+    const m = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE], { bucket: 3, slotBase: 10, radius: 1 });
+    const c = addChain(r, [m]);
+    const A = cellId(4, 4, 0x0100);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const stab = r.w.addCellPart(A, c, matrix(4 * 192 + 5, 0, 4 * 192 + 5), 4 * 192 + 5, 0, 4 * 192 + 5);
+    const h = r.w.dyn!.addObject(makeRec(85, [c]));
+    const other = r.w.dyn!.addObject(makeRec(86, [c]));
+    r.w.dyn!.setObjectPose(h, matrix(4 * 192 + 6, 0, 4 * 192 + 6), null, [A]);
+    r.w.dyn!.setObjectPose(other, matrix(4 * 192 + 7, 0, 4 * 192 + 7), null, [cellId(4, 4, 0x0101)]); // in a cell nobody walks
+    const remap = new SurfaceRemap([{ from: 11, toSlot: 42, toBucket: 7 }]);
+    r.w.dyn!.setRemap(h, remap);
+    const drew = walkCellsLikeA25(r, frame([4 * 192 + 6, 5, 4 * 192 - 30]), [A]);
+    const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
+    expect(drew.map((d) => d.part).sort((a, b) => a - b)).toEqual([o.first, stab].sort((a, b) => a - b));
+    expect(drew.find((d) => d.part === o.first)!.remap).toBe(remap);
+    expect(drew.find((d) => d.part === stab)!.remap).toBeNull();
+    expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(true);
+    expect(r.w.dyn!.drawnLastFrameOf(other)).toBe(false); // filed in a list the walk never reached
+    expect(r.w.markDrawn(stab)).toBeNull();
+  });
+
+  it('F2: a cell named twice is filed once, one pose with [A, A] then [A] leaves no stranded node, and [A, A] is not the same set as [A, B]', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const nodes0 = r.w.nodeCount;
+    const h = r.w.dyn!.addObject(makeRec(87, [c]));
+    const A = cellId(0, 0, 0x0105), B = cellId(0, 0, 0x0106);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A, A]);
+    expect(r.w.nodeCount).toBe(nodes0 + 1);
+    expect(r.w.dyn!.filedCells(0)).toEqual([A | 0]);
+    r.w.dyn!.beginFrame(); r.w.dyn!.endFrame(); // roll the per-frame counters
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]); // same set: nothing to do
+    r.w.dyn!.beginFrame();
+    expect(r.w.dyn!.stats.posed).toBe(0);
+    r.w.dyn!.endFrame();
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A, A]); // and naming it twice is the same set too
+    r.w.dyn!.beginFrame();
+    expect(r.w.dyn!.stats).toMatchObject({ posed: 0, skipped: 1 });
+    r.w.dyn!.endFrame();
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A, A]);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A, B]); // a real change that a count-only compare would miss
+    expect(r.w.cellListParts(B)).toEqual([0]);
+    expect(r.w.nodeCount).toBe(nodes0 + 2);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [B, B, B, A, A]);
+    expect(r.w.nodeCount).toBe(nodes0 + 2);
+    r.w.dyn!.removeObject(h);
+    expect(r.w.nodeCount).toBe(nodes0);
+    expect(r.w.cellListParts(A)).toEqual([]);
+    expect(r.w.cellListParts(B)).toEqual([]);
+  });
+
+  it('F3: the row binds to the first named cell whose landblock has a slot, not only the first named cell', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0)); // so the cell block's slot is not the default 0 a never-written row would also read
+    const slot = r.w.ensureCellBlock(blockId(5, 5));
+    expect(slot).not.toBe(0);
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const A = cellId(5, 5, 0x0100), gone = cellId(9, 9, 0x0100);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const h = r.w.dyn!.addObject(makeRec(88, [c]));
+    // the sphere centre is inside no loaded block, and the first named cell's landblock has no slot
+    r.w.dyn!.setObjectPose(h, matrix(-500, 0, -500), null, [gone, A]);
+    expect(r.w.blockOf[0]).toBe(slot);
+    expect(r.a.parts!.tex.shadow[0 * 16 + 12]).toBe(slot); // what the shader receives
+    expect(r.w.cellListParts(A)).toEqual([0]);
+  });
+
+  it('F4: a part-texture upload goes to the part texture when the cache believes it is bound but another unit is active (a bind on another unit left it active)', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const h = r.w.dyn!.addObject(makeRec(89, [c]));
+    r.w.dyn!.setObjectPose(h, matrix(10, 0, 10));
+    r.a.beginFrame(frame([10, 5, -30])); r.a.drawOpaque(TARGET); // binds the part texture on its unit, then the other tables on theirs: the last unit bound is active
+    const tex = r.a.parts!.tex.texture as unknown as (typeof r.fake.textures)[number];
+    const before = tex.uploads.length;
+    r.a.cache.bindTexture2D(7, r.fake.gl.createTexture()); // another unit is now the active one, tracked by the cache
+    r.w.dyn!.setObjectPose(h, matrix(11, 0, 10));
+    r.a.parts!.flush(); // the cache's shadow says the part texture is already on its unit, so bindTexture2D does nothing: the flush must activate the unit itself
+    expect(tex.uploads.length).toBe(before + 1);
+    expect(tex.uploads.at(-1)!.y).toBe(0);
+  });
+
+  it('F5: a band size that is not a finite number >= 0 throws instead of corrupting the part index space', () => {
+    for (const bad of [NaN, Infinity, -1, -Infinity, '16' as unknown as number]) expect(() => rig({ dynamicParts: bad }), String(bad)).toThrow(/dynamicParts/);
+    expect(() => rig({ dynamicParts: 0 })).not.toThrow();
+    expect(() => rig({ dynamicParts: 16.9 })).not.toThrow();
+  });
+
+  it('F6: a handle kept past removeObject is refused by every call, whatever object took the slot since', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const old = r.w.dyn!.addObject(makeRec(60, [c]));
+    expect(r.w.dyn!.removeObject(old)).toBe(true);
+    const fresh = r.w.dyn!.addObject(makeRec(61, [c]));
+    expect(fresh).not.toBe(old);
+    const o = { first: -1, count: 0 };
+    expect(r.w.dyn!.rowsOf(fresh, o)).toBe(true);
+    r.w.dyn!.setObjectPose(fresh, matrix(30, 0, 30));
+    expect(r.w.dyn!.isLive(old)).toBe(false);
+    expect(r.w.dyn!.setObjectPose(old, matrix(90, 0, 90))).toBe(false);
+    expect(r.w.dyn!.hideObject(old)).toBe(false);
+    expect(r.w.dyn!.setRemap(old, null)).toBe(false);
+    expect(r.w.dyn!.rowsOf(old, { first: 0, count: 0 })).toBe(false);
+    expect(r.w.dyn!.drawnLastFrameOf(old)).toBe(false);
+    expect(r.w.dyn!.removeObject(old)).toBe(false);
+    expect(r.w.dyn!.isLive(fresh)).toBe(true); // the new object was not touched by any of it
+    expectClose(rowMatrix(r, o.first), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 30, 0, 30, 1]);
+    for (const bad of [-1, 1.5, NaN, 1e9]) expect(r.w.dyn!.isLive(bad)).toBe(false);
   });
 });
 

@@ -43,7 +43,7 @@ import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
 import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
 import type { LayerTexMerge } from '@ac/world-geom';
-import { DynamicParts } from './DynamicParts.js';
+import { DynamicParts, type SurfaceRemap } from './DynamicParts.js';
 
 export const CELL_SIZE = 24;
 export const BLOCK_SIZE = 192;
@@ -229,7 +229,9 @@ export class World {
     public store: ModelStore,
     opts: WorldOptions = {},
   ) {
-    const band = Math.max(0, Math.floor(opts.dynamicParts ?? 0));
+    const want = opts.dynamicParts ?? 0;
+    if (typeof want !== 'number' || !Number.isFinite(want) || want < 0) throw new RangeError(`acgl2: dynamicParts must be a finite number >= 0 (got ${String(want)})`);
+    const band = Math.floor(want);
     this.dynCap = band;
     let cap0 = 4096;
     while (cap0 < band * 2) cap0 *= 2;
@@ -685,6 +687,14 @@ export class World {
     return true;
   }
 
+  /**
+   * THE entry point every list walker calls for a part it is about to draw, after `claimPart(i)` returned true and the frustum and level tests
+   * passed: marks a dynamic part's object in `dyn.drawnLastFrame` and returns the object's surface remap (null when it has none, and for every
+   * static part). The 24 m grid walk in `cull` does this inline; the env-cell walk must call it. Order: `dyn.beginFrame()` before any walk,
+   * `dyn.endFrame()` after all of them (grid and cells), or a bit set by a late walk is lost.
+   */
+  markDrawn(i: number): SurfaceRemap | null { return i < this.dynCap ? this.dyn!.partDrawn(i) : null; }
+
   /** Part indices in a cell's list, owned or spilled-in (tests). */
   cellListParts(cellId: number, out: number[] = []): number[] {
     for (let n = this.cellListHead(cellId); n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
@@ -959,7 +969,7 @@ export class World {
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
-    const dyn = this.dyn, dynCap = this.dynCap;
+    const dyn = this.dyn;
     if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     const fr = this.frustum;
@@ -998,7 +1008,7 @@ export class World {
           if (mi < 0) continue;
           const mesh = meshes[mi];
           st.partsDrawn++;
-          const rm = i < dynCap ? dyn!.partDrawn(i) : null; // marks the object drawn; its surface remap, if any
+          const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one)
           const ordered = mesh.ordered;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
