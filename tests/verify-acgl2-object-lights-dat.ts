@@ -232,6 +232,22 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       }
       return { set, dyn, stat, all };
     }
+    /** The lights of a light SET (by index) in world positions, as `setLights` decodes a part's. */
+    function lightsOfSet(set: number, cam: V3): { dyn: V3[]; stat: V3[] } {
+      const dyn: V3[] = [], stat: V3[] = [];
+      if (set < 0) return { dyn, stat };
+      const t = a.lightTable;
+      const f32 = new Float32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+      const i32 = new Int32Array(t.bytes.buffer, t.bytes.byteOffset, t.bytes.byteLength >> 2);
+      const base = (LIGHT_SETS_OFFSET + set * LIGHT_SET_BYTES) >> 2;
+      for (let k = 0; k < LIGHT_SET_SIZE; k++) {
+        const li = i32[base + k];
+        if (li < 0) continue;
+        const o = (LIGHTS_OFFSET + li * LIGHT_BYTES) >> 2;
+        (f32[o + 7] === 1 ? stat : dyn).push([f32[o] + cam[0], f32[o + 1] + cam[1], f32[o + 2] + cam[2]]);
+      }
+      return { dyn, stat };
+    }
     const near = (p: V3, l: RefLight): boolean => Math.hypot(p[0] - l.pos[0], p[1] - l.pos[1], p[2] - l.pos[2]) < 0.02;
 
     it('every part of every object is drawn with exactly the lights retail picks for it (golden), and the pool is the dat\'s nearest lights', () => {
@@ -292,6 +308,60 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
         torchH = -1;
       }
       expect(cellMeshChecked, 'the cell geometry was checked for most objects').toBeGreaterThanOrEqual(10);
+    });
+
+    /** `n` torch-bearers (one dynamic light each) in the torch's cell, 4 m apart along x, created (so offered) nearest the player first; the first frame of a cell frame over the golden pool. */
+    function bearersFrame(n: number, viewerOn: boolean): { owners: V3[]; hs: number[]; cam: V3 } {
+      const so = a.serverObjects!;
+      const cam: V3 = [golden.player[0], golden.player[1], golden.player[2]];
+      const owners: V3[] = [], hs: number[] = [];
+      const spots: V3[] = [];
+      for (let k = 0; k < n; k++) spots.push([golden.torch.pos[0] + 4 * k, golden.torch.pos[1], golden.torch.pos[2]]);
+      spots.sort((p, q) => Math.hypot(p[0] - cam[0], p[1] - cam[1], p[2] - cam[2]) - Math.hypot(q[0] - cam[0], q[1] - cam[1], q[2] - cam[2])); // nearest the player offered first
+      for (let k = 0; k < n; k++) {
+        const pos = spots[k];
+        const h = so.create({ setupId: golden.torch.setupId, physicsState: LIGHTING_ON } as never);
+        expect(h).toBeGreaterThanOrEqual(0);
+        expect(so.setPose(h, entryOf(pos, 0), null, [golden.torch.cell], 1)).toBe(true);
+        owners.push(pos); hs.push(h);
+      }
+      a.setCellFrame(cellFrame(1, false, [golden.torch.cell], golden.cells));
+      a.setViewerLight(viewerOn, golden.viewer.pos[0], golden.viewer.pos[1], golden.viewer.pos[2], 1, 1, 1, 2.25, 10);
+      a.beginFrame(lookAtFrame(cam, [golden.torch.pos[0], golden.torch.pos[1] + 1, golden.torch.pos[2]]));
+      return { owners, hs, cam };
+    }
+
+    it('the cell geometry takes EVERY dynamic light with no reach test (Render::minimize_envcell_lighting @ 0054c170): the viewer light and two bearers\' lights, no static light', () => {
+      const so = a.serverObjects!;
+      const { owners, hs, cam } = bearersFrame(2, true);
+      try {
+        expect(a.objectLightStats.dynamicLights).toBe(3);
+        const { dyn, stat } = lightsOfSet(a.world!.cellMeshLightSet, cam);
+        expect(stat.length).toBe(0);
+        expect(dyn.length, 'viewer + both bearers').toBe(3);
+        expect(dyn.some((p) => near(p, golden.viewer))).toBe(true);
+        for (let k = 0; k < 2; k++) {
+          const want = owners[k];
+          expect(dyn.filter((p) => Math.hypot(p[0] - want[0], p[1] - want[1], p[2] - want[2]) < 2).length, `bearer ${k}`).toBe(1);
+        }
+      } finally { for (const h of hs) so.remove(h); }
+    });
+
+    it('the dynamic list keeps the NEAREST max_dynamic_lights (7 at deg_mul 0, Render::insert_light @ 0054d1b0): the viewer light and the 6 nearest of 9 bearers created nearest-first', () => {
+      const so = a.serverObjects!;
+      const { owners, hs, cam } = bearersFrame(9, true);
+      try {
+        expect(a.objectLightStats.objectDynamic, 'all 9 offered').toBe(9);
+        expect(a.objectLightStats.dynamicLights, 'kept').toBe(7);
+        const { dyn } = lightsOfSet(a.world!.cellMeshLightSet, cam);
+        expect(dyn.length).toBe(7);
+        expect(dyn.some((p) => near(p, golden.viewer)), 'the viewer light is nearest the player').toBe(true);
+        const ownerOf = (p: V3): number => { let best = 0, bd = Infinity; owners.forEach((o, i) => { const d = Math.hypot(p[0] - o[0], p[1] - o[1], p[2] - o[2]); if (d < bd) { bd = d; best = i; } }); return best; };
+        const bearerLights = dyn.filter((p) => !near(p, golden.viewer));
+        const kept = bearerLights.map(ownerOf).sort((x, y) => x - y);
+        const byDist = owners.map((o, i) => ({ i, d: Math.hypot(o[0] - cam[0], o[1] - cam[1], o[2] - cam[2]) })).sort((x, y) => x.d - y.d).slice(0, 6).map((x) => x.i).sort((x, y) => x - y);
+        expect(kept).toEqual(byDist);
+      } finally { for (const h of hs) so.remove(h); }
     });
 
     it('outdoors the same creature is drawn by the mesh program with NO light set (retail: the landscape draw runs under useSunlightSet(1), the sun is the only light), whatever the pool holds', () => {
