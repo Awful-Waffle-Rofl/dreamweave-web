@@ -238,6 +238,8 @@ export class Particles {
   private alphaIdx = new Uint32Array(this.recCap);
   /** The alpha records' sort keys in draw order (`alphaKeys[i]` belongs to alpha record `i`): the emitter's viewer distance, far to near. `Acgl2.drawAlpha` merges these into the world's alpha list by `World.alphaKey`. */
   alphaKeys = new Float64Array(this.recCap);
+  /** `alphaLand[i]` = 1 when alpha record `i` belongs to a land-cell emitter (parallel to `alphaKeys`). */
+  alphaLand = new Uint8Array(this.recCap);
   /** Per record: 1 when its emitter is in a land cell (the landscape's pass), 0 for an env cell (the cells' pass). */
   private recLand = new Uint8Array(this.recCap);
 
@@ -520,6 +522,7 @@ export class Particles {
     this.recCount = g32(this.recCount); this.recInst = g32(this.recInst); this.recN = g32(this.recN);
     const k = new Float64Array(n); k.set(this.recKey); this.recKey = k;
     this.alphaKeys = new Float64Array(n);
+    this.alphaLand = new Uint8Array(n);
     const lnd = new Uint8Array(n); lnd.set(this.recLand); this.recLand = lnd;
     const oi = new Uint32Array(n); oi.set(this.opaqueIdx); this.opaqueIdx = oi; // the indices written so far belong to this frame's records
     const ai = new Uint32Array(n); ai.set(this.alphaIdx); this.alphaIdx = ai;
@@ -683,7 +686,7 @@ export class Particles {
       while (j >= 0 && key[idx[j]] < kv) { idx[j + 1] = idx[j]; j--; }
       idx[j + 1] = v;
     }
-    for (let i = 0; i < this.alphaN; i++) this.alphaKeys[i] = key[idx[i]];
+    for (let i = 0; i < this.alphaN; i++) { this.alphaKeys[i] = key[idx[i]]; this.alphaLand[i] = this.recLand[idx[i]]; }
   }
 
   // ------------------------------------------------------------------------------------------------------------------ GL

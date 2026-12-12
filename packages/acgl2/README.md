@@ -300,12 +300,16 @@ Differences from retail that remain (each is a place the shared simulation, pinn
    alpha list keeps its planner order and each particle alpha record (far to near) is merged into it by CYpt: the record's key is its emitter's CYpt (what
    `UpdateViewerDistance` computes: the 3-D distance, or for a land-cell emitter beyond 50 m its land cell's 2-D distance, the same quantity `World.alphaKey` holds per
    world record, written by `ListFill`), and it goes at the split of the world list with the fewest inversions (`particleSplit`: records before it that are nearer plus
-   records after it that are farther; ties draw the world record first), never before the previous particle record's split. The planner's order is not monotone in CYpt,
+   records after it that are farther; ties draw the world record first), never before the previous particle record's split. `ParticleSplitter` answers a key above or below every remaining world key without a scan (suffix extrema built once per frame), so the degenerate frames are
+   O(n + R); a key inside the range scans the rest of the list. The planner's order is not monotone in CYpt,
    so a particle can land a cell off from where retail files it, but one outlier record cannot drag it in front of farther ones. Particle records at one split draw in
    one call. Exact retail order would need one virtual part per (emitter, mesh run) filed through `ListFill` (a larger change). Indoor view with a landscape backdrop
    (`cellFrameMode` 1): `PView::DrawCells @ 005a4840` runs `LScape::draw`, `FlushAlphaList(0.0)`, then the depth `Clear(4)`, then the env cells, so a land-cell emitter's
    opaque, clip AND alpha records draw before the clear and an env-cell emitter's after the cells (alpha records of the latter in `drawAlpha`'s merge); the world's own
-   landscape alpha entries still sit in the single alpha list after the clear, which retail does not do. Particles are lit by the sun and ambient only: the env-cell
+   landscape alpha entries still sit in the single alpha list after the clear, which retail does not do. Consequence in that mode: a land-cell emitter's alpha
+   particles always draw UNDER the landscape's own translucent entries (water, glass roofs), whatever their distances, and the distance merge does not apply to them
+   (retail flushes the landscape's alpha list in list order, particles inside it, before the clear). Fixing it means splitting `alphaList` at the landscape's last
+   flush (`FLUSH_LANDSCAPE_END`), a world-side change left to the follow-up. Particles are lit by the sun and ambient only: the env-cell
    light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 

@@ -334,6 +334,42 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     expect(outdoors.alpha.filter((n) => n.startsWith('inst')).sort()).toEqual(['inst@144', 'inst@216']); // no split: both in drawAlpha
   });
 
+  it('particles on the split path with more than 256 records (the record arrays grew): each land-cell record draws before the clear and each env-cell record after, once', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const zero = { x: 0, y: 0, z: 0 };
+    for (let k = 0; k < 300; k++) {
+      const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 12 + k * 0.01, 2, OZ - 12, 1]);
+      expect(p.start(info, { matrix: m }, -1, zero, { inLandCell: k % 3 !== 0 })).toBeGreaterThan(0); // emitter k: land unless k % 3 === 0; its instance run sits at k * 36 bytes
+    }
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    expect(p.recordCount(0)).toBe(300);
+    const f0 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const before: number[] = [], after: number[] = [];
+    let seenClear = false, off = -1;
+    for (const c of r.fake.since(f0)) {
+      if (c.name === 'clear') seenClear = true;
+      else if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+      else if (c.name === 'drawElementsInstanced') (seenClear ? after : before).push(off / 36);
+    }
+    expect(seenClear).toBe(true);
+    const land = Array.from({ length: 300 }, (_, k) => k).filter((k) => k % 3 !== 0);
+    const env = Array.from({ length: 300 }, (_, k) => k).filter((k) => k % 3 === 0);
+    expect(before.slice().sort((a, b) => a - b)).toEqual(land); // 200 land-cell emitters, each once, with the landscape
+    expect(after.slice().sort((a, b) => a - b)).toEqual(env); // 100 env-cell emitters, each once, after the cells
+  });
+
   it('particles on an env-cell part: removing the cell and reusing its part row stops the emitter (removeCell bumps the part generation)', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);

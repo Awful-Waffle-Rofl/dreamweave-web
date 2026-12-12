@@ -11,7 +11,7 @@
  * The sim itself is pinned by verify-acgl2-particles-golden.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { particleSplit } from '../packages/acgl2/src/draw/ParticleSplit.js';
+import { ParticleSplitter, particleSplit } from '../packages/acgl2/src/draw/ParticleSplit.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -554,6 +554,33 @@ describe('acgl2 particles - the manager', () => {
     expect(s.p.stats.refused).toBe(1);
   });
 
+  it('R3: ParticleSplitter answers exactly what particleSplit does (ties and `from` included) on random lists, and the degenerate frames take no scan', () => {
+    let seed = 12345;
+    const rnd = (): number => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    const sp = new ParticleSplitter();
+    for (let trial = 0; trial < 200; trial++) {
+      const n = Math.floor(rnd() * 40);
+      const wk = new Float32Array(n);
+      for (let i = 0; i < n; i++) wk[i] = Math.floor(rnd() * 12) * 10; // integer keys: plenty of ties
+      const keys = new Float64Array(8);
+      for (let i = 0; i < 8; i++) keys[i] = Math.floor(rnd() * 14) * 10 - 10 + (rnd() < 0.2 ? 0.5 : 0);
+      sp.prepare(wk, n);
+      for (let r = 0; r < 8; r++) {
+        for (const from of [0, Math.floor(n / 2), n]) expect(sp.split(r, from, n, keys, wk)).toBe(particleSplit(r, from, n, keys, wk));
+      }
+    }
+    // degenerate frames: 3000 world records, 600 particle records all above (or all below) every world key
+    const wk = new Float32Array(3000);
+    for (let i = 0; i < 3000; i++) wk[i] = 50 + ((i * 37) % 100);
+    const far = new Float64Array(600).fill(500), near = new Float64Array(600).fill(1);
+    sp.prepare(wk, 3000);
+    for (let r = 0; r < 600; r++) expect(sp.split(r, 0, 3000, far, wk)).toBe(0);
+    for (let r = 0; r < 600; r++) expect(sp.split(r, 0, 3000, near, wk)).toBe(3000);
+    expect(sp.scans).toBe(0);
+    expect(sp.split(0, 0, 3000, Float64Array.of(100), wk)).toBe(particleSplit(0, 0, 3000, Float64Array.of(100), wk));
+    expect(sp.scans).toBe(1); // a key inside the range still scans
+  });
+
   it('more records than the initial record capacity (256): growing the record arrays keeps the indices already written', () => {
     const s = setup([PIPE_MESH_OPAQUE]);
     for (let k = 0; k < 300; k++) {
@@ -564,6 +591,21 @@ describe('acgl2 particles - the manager', () => {
     const seen = new Set<number>();
     for (let i = 0; i < 300; i++) seen.add(s.p.recordInfo(0, i).instFirst);
     expect(seen.size).toBe(300); // one instance run per emitter, each record pointing at its own
+  });
+
+  it('more ALPHA records than the initial record capacity (256): the alpha indices survive the growth and stay far to near', () => {
+    const s = setup([PIPE_MESH_ALPHA]);
+    for (let k = 0; k < 300; k++) {
+      expect(s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(0, 0, k * 0.05) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: false })).toBeGreaterThan(0);
+    }
+    s.p.beginFrame(cam(0, 0, 20));
+    expect(s.p.recordCount(1)).toBe(300);
+    const seen = new Set<number>();
+    for (let i = 0; i < 300; i++) {
+      seen.add(s.p.recordInfo(1, i).instFirst);
+      if (i > 0) expect(s.p.alphaKeys[i]).toBeLessThanOrEqual(s.p.alphaKeys[i - 1]);
+    }
+    expect(seen.size).toBe(300);
   });
 
   it('capacity: instances that do not fit the staging buffer are dropped and counted, nothing throws', () => {

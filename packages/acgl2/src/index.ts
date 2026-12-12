@@ -15,7 +15,7 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
-import { particleSplit } from './draw/ParticleSplit.js';
+import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
@@ -885,6 +885,7 @@ export class Acgl2 {
 
   /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
   private landAlphaDrawn = false;
+  private readonly splitter = new ParticleSplitter();
 
   /**
    * The world's alpha list with the particle alpha records merged in. Retail files a particle's parts in the same alpha list as everything else
@@ -897,18 +898,26 @@ export class Acgl2 {
   private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
     const ps = this.particles;
     if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
-    const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey;
+    const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey, lands = ps.alphaLand;
     const land = this.landAlphaDrawn ? 0 : -1; // the land-cell records already went in before the depth clear
+    const sp = this.splitter;
+    sp.prepare(wk, count);
     let from = 0;
     let r = 0;
-    let at = n > 0 ? particleSplit(0, from, count, keys, wk) : 0;
-    while (r < n) {
+    for (;;) {
+      while (r < n && land === 0 && lands[r] === 1) r++; // a record the filter drops takes no part in the split
+      if (r >= n) break;
+      const at = sp.split(r, from, count, keys, wk);
       if (at > from) this.executor.execute(list, at, ctx, from);
       from = at;
-      let e = r + 1, next = 0;
-      while (e < n) { next = particleSplit(e, from, count, keys, wk); if (next !== at) break; e++; }
+      let e = r + 1;
+      while (e < n) {
+        if (land === 0 && lands[e] === 1) { e++; continue; }
+        if (sp.split(e, from, count, keys, wk) !== at) break;
+        e++;
+      }
       ps.drawRecords(1, r, e, land);
-      r = e; at = next;
+      r = e;
     }
     if (from < count) this.executor.execute(list, count, ctx, from);
   }
