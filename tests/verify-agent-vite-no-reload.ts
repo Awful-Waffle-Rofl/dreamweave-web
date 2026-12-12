@@ -89,6 +89,16 @@ describe('no-reload dev server: /@vite/client opens no socket', () => {
     expect(js).not.toMatch(/WebSocket|location\.reload/);
   });
 
+  it("the stand-in imports /@vite/env, which Vite serves and which turns dev defines into globals without a socket", async () => {
+    expect(NO_RELOAD_CLIENT_SOURCE).toMatch(/^import '\/@vite\/env';$/m);
+    const port = await start('vite.agent.config.mjs');
+    const env = await fetch(`http://127.0.0.1:${port}/@vite/env`);
+    expect(env.ok).toBe(true);
+    const js = await env.text();
+    expect(js).toContain('globalThis');
+    expect(js).not.toMatch(/WebSocket|location\.reload/);
+  });
+
   it('vite.config.ts\'s plugin (ACJS_VITE_NO_RELOAD=1) serves it too, query string or not; without it the real client', async () => {
     server = await createServer({
       configFile: false, root: tmp, logLevel: 'silent', publicDir: false, optimizeDeps: { noDiscovery: true, include: [] },
@@ -128,7 +138,8 @@ describe('no-reload dev server: /@vite/client opens no socket', () => {
     const prev = g.document;
     g.document = { createElement: mk, head: { appendChild: (e: never) => head.push(e), removeChild: (e: never) => head.splice(head.indexOf(e), 1) } };
     try {
-      const mod = await import(`data:text/javascript,${encodeURIComponent(NO_RELOAD_CLIENT_SOURCE)}`);
+      // A data: module cannot resolve '/@vite/env' (the browser's Vite path), so the import line is dropped here; its presence is pinned above.
+      const mod = await import(`data:text/javascript,${encodeURIComponent(NO_RELOAD_CLIENT_SOURCE.replace(/^import '\/@vite\/env';\n/m, ''))}`);
       mod.updateStyle('/a.css', 'a{}');
       mod.updateStyle('/b.css', 'b{}');
       expect(head.map((s) => [s.attrs['data-vite-dev-id'], s.textContent])).toEqual([['/a.css', 'a{}'], ['/b.css', 'b{}']]);

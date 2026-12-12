@@ -33,8 +33,15 @@ export function noReloadServerOptions(env: Record<string, string | undefined> = 
  * altogether. It keeps what dev modules import from the client: CSS modules call updateStyle /
  * removeStyle (the same <style data-vite-dev-id> handling as Vite's), modules with import.meta.hot call
  * createHotContext (inert: nothing is ever hot-updated), and injectQuery is Vite's own.
+ *
+ * It also imports /@vite/env, as the real client's first line does (`import '@vite/env'`; this module is served
+ * raw, so it spells the public path Vite serves it at). That module turns Vite's dev `define`s into globals
+ * (`__DW_AGENT__` and the like); without it they are undefined in the page and the agent TEST build never
+ * exposes window.__acAgent (2026-12-12 live gate). env.mjs only assigns the defines onto globalThis: no
+ * socket, no reload.
  */
 export const NO_RELOAD_CLIENT_SOURCE = `// acjs no-reload /@vite/client stand-in (tools/lib/vite-no-reload.ts): no socket, no reloads.
+import '/@vite/env';
 const sheets = new Map();
 let lastInserted;
 export function updateStyle(id, content) {

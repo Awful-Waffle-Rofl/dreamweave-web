@@ -115,9 +115,8 @@ async function main(): Promise<number> {
         const port = await freePort(args.port);
         const vite = spawn('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
           cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
-          // No ACJS_VITE_NO_RELOAD here: its inert /@vite/client stand-in never imports /@vite/env, the module that turns Vite's dev `define`s into globals,
-          // so __DW_AGENT__ is undefined in the page, DW_AGENT_BUILD is false and window.__acAgent never appears (a TEST build's meta stamps still say "on").
-          env: { ...process.env, ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
+          // ACJS_VITE_NO_RELOAD: no mid-run page reload. Its /@vite/client stand-in imports /@vite/env, so the dev `define`s (__DW_AGENT__) still reach the page.
+          env: { ...process.env, ACJS_VITE_NO_RELOAD: '1', ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
         });
         children.push(vite);
         const base = `http://localhost:${port}/`;
