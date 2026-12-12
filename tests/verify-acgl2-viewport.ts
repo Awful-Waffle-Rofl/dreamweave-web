@@ -233,14 +233,21 @@ describe('what the GL receives for a viewport', () => {
     let rec = vp.recordsForTest();
     expect([rec.alpha[0], rec.alpha[2]]).toEqual([PIPE_MESH_ALPHA, i]);
     expect([rec.opaque[0], rec.opaque[2]]).toEqual([PIPE_MESH_CLIP, c]);
-    // a faded clip part stays in the clip rank, drawn with the alpha state (ListFill.emit's fadedPipeline); set after the pose: written at once
+    // a faded clip part stays in the clip rank, drawn with the alpha state (ListFill.emit's fadedPipeline); set after the pose: written at once.
+    // A plain opaque object made AFTER it still draws first: the faded clip record keeps the clip rank, not the opaque one.
     expect(vp.objects.setTranslucency(clip, -1, 0.3)).toBe(true);
     sh = v.r.a.parts!.tex.shadow;
     expect(sh[c * 16 + 14]).toBeCloseTo(0.3, 6);
+    const plain = vp.objects.create({ setupId: OPAQUE_GFX });
+    vp.objects.setPose(plain, creatureEntryInto(new Float64Array(16), [0, 2, 0], 0));
+    const prows = { first: 0, count: 0 };
+    expect(v.r.w.dyn!.rowsOf(plain, prows)).toBe(true);
     stats = vp.render(TARGET);
     rec = vp.recordsForTest();
-    expect([stats.records, stats.alphaRecords]).toEqual([1, 1]);
-    expect([rec.opaque[0], rec.opaque[2]]).toEqual([PIPE_MESH_ALPHA, c]);
+    expect([stats.records, stats.alphaRecords]).toEqual([2, 1]);
+    expect([rec.opaque[0], rec.opaque[2]]).toEqual([PIPE_MESH_OPAQUE, prows.first]);
+    expect([rec.opaque[REC_INTS], rec.opaque[REC_INTS + 2]]).toEqual([PIPE_MESH_ALPHA, c]);
+    vp.objects.remove(plain);
     // t = 1: the part is not drawn at all (CPhysicsPart::Draw returns), and back to 0 it is opaque again
     expect(vp.objects.setTranslucency(op, -1, 1)).toBe(true);
     stats = vp.render(TARGET);
