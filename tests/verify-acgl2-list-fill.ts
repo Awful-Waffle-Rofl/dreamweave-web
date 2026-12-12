@@ -408,6 +408,7 @@ describe('acgl2 list fill: a dynamic object in an env cell', () => {
   });
 
   it('an ordered dynamic mesh in a cell is not in the landscape\'s ordered tail: it keeps the cell rank and its cell program', () => {
+    // The mesh says `ordered`; the walk says cell. The cell record's rank is its program's (pushEntry decides from the walk alone), so the buckets sort.
     const r = listRig({ dynamicParts: 16 });
     expect(r.w.openCell(CELL, r.w.ensureCellBlock(BLOCK))).toBe(true);
     const z = CAM[2] + 4;

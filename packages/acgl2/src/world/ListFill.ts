@@ -483,7 +483,7 @@ export class ListFill {
     let pl = batches.pipeline[b];
     const cell = this.cellFlag[part] !== 0;
     if (cell) pl = CELL_PIPELINE_OF[pl];
-    // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record ranks by its program.
+    // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record (whatever the mesh says) ranks by its program.
     const rank = !cell && this.orderedFlag[part] !== 0 ? TAIL_RANK : rankOf(pl);
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
     this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
