@@ -12,6 +12,14 @@ export const TEX_UNIT_CELLS = 5;
 /** The block-offset texture (RGBA32F, vertex stage only: the `land` and part-fetch vertex shaders). */
 export const TEX_UNIT_BLOCKS = 6;
 
+/**
+ * The detail textures (plain `sampler2D`, fragment stage): the `mesh` program samples the BUILDING detail at unit 7, the `cell` program the
+ * ENVIRONMENT detail at unit 8 (retail's building and environment detail surfaces are separate CSurfaces, `LScape::SetDetailTexturing` @ 00506b40;
+ * they are the same image in the EoL region, in which case both units hold the same GL texture).
+ */
+export const TEX_UNIT_DETAIL_BUILDING = 7;
+export const TEX_UNIT_DETAIL_ENV = 8;
+
 export const UBO_BINDING_FRAME = 0;
 /** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
 export const UBO_BINDING_LIGHTS = 1;

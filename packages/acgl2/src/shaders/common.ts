@@ -23,7 +23,8 @@
  */
 
 import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
-import { MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
+import { LIGHT_SET_OBJECT_BASE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
+import { PART_DETAIL_BUILDING } from '../gl/DataTextures.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -41,6 +42,7 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_ambient;
   vec4 u_fogColor;
   vec4 u_fogParams;
+  vec4 u_detailTiling;
 };
 `;
 
@@ -175,4 +177,68 @@ export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float e
   if (!additive) c = mix( c, u_fogColor.rgb, vfog.x / vfog.y );
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
+`;
+
+/**
+ * Detail texturing (A4.6): retail's second draw of a building shell / env-cell subset, folded into the existing programs as one more texture sample.
+ *
+ * Retail (`D3DPolyRender::RenderMeshSubset` @ 0059ca10, `ACRender::SetDetailSurfaceInternal` @ 006b6280): after the base draw it binds the detail image
+ * to stage 0 (WRAP, LINEAR), selects UV set 1 (= `detail tiling` x the surface UV: `SetDetailTiling` @ 0059c150), sets SRCBLEND = DESTCOLOR (9) and
+ * DESTBLEND = INVSRCALPHA (6) with the depth test LESSEQUAL, and draws the subset again. Stage 0 keeps MODULATE(TEXTURE, DIFFUSE) for colour AND
+ * alpha, and the lighting state is the base draw's, so per pixel, with L the clamped lit vertex colour (emissive included) and dst the framebuffer:
+ *     src = detail.rgb * L, src.a = detail.a;  out = src * dst + dst * (1 - src.a)
+ * The fixed-function fog is applied to the second draw's colour too (the fog state is untouched by SetDetailSurfaceInternal), so `src` is fogged toward
+ * the fog colour exactly as `dst` was. A subset the base draw alpha-TESTED keeps the test on for the second draw (SetSurface's alpha-test state is
+ * not touched), with the detail image's alpha as the tested value: a pixel the detail alpha fails (`detail.a < alphaRef`) draws no detail.
+ *
+ * Reachability, resolved statically from the decomp (11.4186; a review asked whether this second draw can run at all):
+ *  - The second draw needs `MeshBuffer.detailTilingFactorSet` (+0xc) non-zero (`fcomp` against 0.0 at 0059ca23, the flag tested again at the second-draw
+ *    gate). `D3DPolyRender::ConstructMesh @ 0059dfa0` zeroes the field at allocation but its LAST store (0059e982: `mov [eax+0xc], ecx`, ecx = its stack
+ *    argument `param_6`, which Ghidra's body drops) writes the tiling it was called with: 1.0 from `CGfxObj::InitLoad @ 005346b0` via the wrapper
+ *    @ 0059ea90 (push 0x3f800000) and 3.0 from `CEnvCell::UnPack @ 0052d470` (push 0x40400000). A positive value also selects FVF 0x252 (a second UV set),
+ *    which `copyVert @ 0059c080` fills with the same factor x UV. So every built mesh starts with a non-zero factor and the gate passes; `SetDetailTiling
+ *    @ 0059c150` only rescales UV set 1 to the current tiling when the two differ.
+ *  - The single-pass branch of `RenderMeshSubset` reads `trysinglepass @ 008ed064`, a zero-initialised static in .bss with one reference in the whole
+ *    executable (the read at 0059ca45), so it is always 0 and every detailed subset takes the two-pass (DESTCOLOR) route modelled here.
+ *  - `use_built_mesh` is not a preference: `CGfxObj::InitLoad @ 005346b0` and `CEnvCell::UnPack @ 0052d470` set it to 1 whenever `DBCache::IsRunTime()`
+ *    and `ConstructMesh` succeeded. The poly-list route of `DrawEnvCell` (`DrawPolyInternal`, whose single-pass BLENDCURRENTALPHA lerp is a different
+ *    equation) is only the fallback for a failed build, and is not modelled.
+ *  - Landscape is never re-enabled: every caller of `LScape::SetDetailTexturing @ 00506b40` passes landscape = 0 (`SmartBox::ResetDetailTexturing
+ *    @ 00453070` and `LScape::ChangeRegion @ 00506cb0` as a literal 0, `SmartBox::SetDetailTexturing @ 00451df0` the forced-false preference).
+ *  - Fog: the second draw changes only texture, sampler, blend and depth (`SetDetailSurfaceInternal @ 006b6280`; `SetBlendFunction @ 005a2b90` does not
+ *    touch fog), so D3DRS_FOGENABLE keeps the value `SetSurface @ 0059c4d0` gave the base draw (`SetFFFogAlphaDisabled @ 005a2f30` = SetRenderState 28:
+ *    on for a non-additive surface when the device fog is on) and the fog colour is the one global state. Fixed-function fog is applied to the pixel
+ *    colour before the blend, so `src` is fogged exactly as the base colour is [drv from D3D9 fixed-function semantics; no retail frame compared].
+ * Translucent / additive subsets (the alpha pass) are NOT folded: retail modulates the framebuffer AFTER their blend, which a per-fragment fold of one
+ * draw cannot reproduce (a known difference, README "Detail textures").
+ *
+ * Which subsets: only the structure of a building (`DrawBuilding` @ 0059f2a0, parts marked PART_DETAIL_BUILDING) and of an env cell (`DrawEnvCell`
+ * @ 0059f170, a cell part that is not a stab). Landscape and objects never (`Render::UpdateFromPreferences` @ 0054d850 forces landscape detail off and
+ * passes object = 0 to `LScape::SetDetailTexturing`).
+ *
+ * The vertex stage picks the kind's tiling from Frame.detail (0 = off: option off, or no image): `v_dt` > 0 selects the detail path, `v_duv` is the
+ * RAW surface UV times it (no UV scroll). The fragment stage takes the derivatives outside the branch and samples with `textureGrad`, so the branch is
+ * safe at primitive edges.
+ */
+export const GLSL_DETAIL_FRAGMENT = `uniform sampler2D u_detail;
+vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, vec4 d, float alphaRef, int pass) {
+  vec3 l = clamp( light + vec3(emissive), 0.0, 1.0 );
+  vec3 dst = texel * l;
+  vec3 src = clamp( d.rgb * l, 0.0, 1.0 );
+  if (!additive) {
+    float f = vfog.x / vfog.y;
+    dst = mix( dst, u_fogColor.rgb, f );
+    src = mix( src, u_fogColor.rgb, f );
+  }
+  vec3 c = ( pass != 1 || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, 1.0 ) : dst;
+  return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
+}
+`;
+
+/** Vertex-stage detail tiling for a `mesh` part: Frame.detail.x when the part carries the building mark, else 0. */
+export const GLSL_DETAIL_TILING_MESH = `float detailTiling() { return abs( g_partMeta.y - ${PART_DETAIL_BUILDING}.0 ) < 0.5 ? u_detailTiling.x : 0.0; }
+`;
+
+/** Vertex-stage detail tiling for a `cell` part: Frame.detail.y for the cell's own structure (light set below the object range), 0 for a stab. */
+export const GLSL_DETAIL_TILING_CELL = `float detailTiling() { return g_partMeta.y < ${LIGHT_SET_OBJECT_BASE - 1}.0 - 0.5 ? u_detailTiling.y : 0.0; }
 `;

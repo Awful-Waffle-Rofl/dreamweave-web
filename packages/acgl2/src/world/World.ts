@@ -10,12 +10,12 @@
  * ---- Frame ---------------------------------------------------------------------------------------------------------------
  *   beginFrame(f): f64 frustum from view/proj -> for each loaded block: sphere test -> its 64 cells: sphere test -> each filed part:
  *   stamp, sphere test, retail's degrade level (selectDegradeLevel, same distance rules as the three.js SceneryInstancePool) ->
- *   the level mesh's batches become draw records: opaque + clip into the opaque list (counting-sorted by pipeline rank then texture
- *   bucket; ordered meshes keep their surface order in a tail), alpha into the alpha list (back to front by part distance).
+ *   the level mesh's batches become draw records in retail's order (the opaque and alpha lists: see "List order" below and ListFill.ts).
  *   Per-frame work allocates nothing once the lists have reached their working size (they double when a frame overflows them).
  *
  * ---- Not modelled (documented limitations, reported in the PR) -----------------------------------------------------------
- *   billboard degrade modes (the part always draws unrotated), creatures, day/night.
+ *   creatures, day/night. Billboard degrade modes ARE modelled for outdoor parts (below); an env-cell part's billboard level still draws unrotated.
+ *   Env cells (M2) are FILED here (below) but `cull` does not draw them: the cell draw path is A2.5.
  *
  * ---- List order (A4.1) ---------------------------------------------------------------------------------------------------
  * `cull` only FINDS the visible parts; the draw order of clip and alpha surfaces is retail's, planned by `ListFill` over `@ac/world-geom`'s
@@ -31,7 +31,8 @@ import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
+import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
+import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
 const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6;
@@ -170,6 +171,39 @@ export class World {
   /** Env cells open per block slot (a block with cells is never freed) and whether the slot exists only for them (no loader owns it). */
   private readonly cellPins = new Uint16Array(MAX_BLOCKS);
   private readonly cellOnly = new Uint8Array(MAX_BLOCKS);
+
+  // ------------------------------------------------------------------------------------------------ billboard parts
+  /**
+   * Parts whose degrade chain has a billboard level (mode 2-5), tracked at load so the per-frame re-orientation (`orientBillboards`) costs in
+   * proportion to THEM, not to every part. Entry `b`: `billPart[b]` the part index, `billBase[b * 16 ..]` the part's own world matrix (f64,
+   * what the row holds whenever the level drawn is not a billboard level), `billPose[b * 10 ..]` its decomposition (position 3, quaternion 4,
+   * scale 3). `billRot[b]` = 1 while the part's row holds a re-oriented pose. `billSlotOf[i]` is the part's entry (-1: not a billboard part).
+   */
+  private billPart = new Int32Array(64);
+  private billBase = new Float64Array(64 * 16);
+  private billPose = new Float64Array(64 * 10);
+  private billRot = new Uint8Array(64);
+  /** Per entry: what its row's re-oriented pose was written for: `level * 4 + heading source`, and the camera version (`bbVer`) it was written at. */
+  private billKey = new Int32Array(64);
+  private billStamp = new Int32Array(64);
+  /** Bumped whenever the camera position differs from the previous billboard pass; a pose written at the current version is still right. */
+  private bbVer = 0;
+  private bbLastX = NaN;
+  private bbLastY = NaN;
+  private bbLastZ = NaN;
+  private billSlotOf = new Int32Array(0);
+  private billCount = 0;
+  /** Scratch for the per-frame pass (no allocation per frame). */
+  private readonly bbM = new Float64Array(16);
+  private readonly bbPos = new Float64Array(3);
+  private readonly bbScale = new Float64Array(3);
+  private readonly bbOrigin = new Float64Array(3);
+  private readonly bbQ = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly bbOut = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly bbHead = { x: 0, y: 0, z: 0 };
+  private readonly bbCam = { x: 0, y: 0, z: 0 };
+  /** Where `pickLevel` last took its distance (and so the viewer heading) from: 0 the part's sort centre, 1 the object origin, 2 the land cell's centre. */
+  private pickSrc = 0;
 
   // ---------------------------------------------------------------------------------------------------- punch meshes
   private punchFirst: number[] = [];
@@ -362,8 +396,79 @@ export class World {
     if (i < 0) return -1;
     this.nextInBlock[i] = this.blockPartHead[slot];
     this.blockPartHead[slot] = i;
+    if ((flags & PART_CELL) === 0 && chainHasBillboard(this.store.chains[chain].degrades)) this.registerBillboard(i, chain, m);
     this.fileSphere(i, -1);
     return i;
+  }
+
+  /**
+   * Track part `i` as a billboard part: remember its world matrix and decomposition, and widen its cull sphere. A re-oriented part swings its
+   * level mesh about the part origin, so the sphere is centred on the origin with radius (|mesh centre| + mesh radius) * max scale, the largest
+   * over every level the chain can draw: the part stays inside it whatever way it faces.
+   */
+  private registerBillboard(i: number, chain: number, m: ArrayLike<number>): void {
+    const b = this.billCount;
+    if (b === this.billPart.length) {
+      const n = b * 2;
+      const part = new Int32Array(n); part.set(this.billPart); this.billPart = part;
+      const base = new Float64Array(n * 16); base.set(this.billBase); this.billBase = base;
+      const pose = new Float64Array(n * 10); pose.set(this.billPose); this.billPose = pose;
+      const rot = new Uint8Array(n); rot.set(this.billRot); this.billRot = rot;
+      const key = new Int32Array(n); key.set(this.billKey); this.billKey = key;
+      const stamp = new Int32Array(n); stamp.set(this.billStamp); this.billStamp = stamp;
+    }
+    if (i >= this.billSlotOf.length) {
+      const n = Math.max(this.cap, i + 1);
+      const slots = new Int32Array(n).fill(-1); slots.set(this.billSlotOf); this.billSlotOf = slots;
+    }
+    this.billPart[b] = i; this.billRot[b] = 0; this.billKey[b] = -1; this.billStamp[b] = 0; this.billSlotOf[i] = b;
+    for (let k = 0; k < 16; k++) this.billBase[b * 16 + k] = m[k];
+    decomposeInto(m, this.bbPos, this.bbQ, this.bbScale);
+    const o = b * 10;
+    this.billPose[o] = this.bbPos[0]; this.billPose[o + 1] = this.bbPos[1]; this.billPose[o + 2] = this.bbPos[2];
+    this.billPose[o + 3] = this.bbQ.x; this.billPose[o + 4] = this.bbQ.y; this.billPose[o + 5] = this.bbQ.z; this.billPose[o + 6] = this.bbQ.w;
+    this.billPose[o + 7] = this.bbScale[0]; this.billPose[o + 8] = this.bbScale[1]; this.billPose[o + 9] = this.bbScale[2];
+    this.billCount = b + 1;
+    const c = this.store.chains[chain];
+    let reach = 0;
+    for (let l = 0; l < c.levelMesh.length; l++) {
+      const mi = c.levelMesh[l];
+      if (mi < 0) continue;
+      const mesh = this.store.meshes[mi];
+      const r = Math.hypot(mesh.cx, mesh.cy, mesh.cz) + mesh.radius;
+      if (r > reach) reach = r;
+    }
+    this.cx[i] = m[12]; this.cy[i] = m[13]; this.cz[i] = m[14];
+    this.rad[i] = reach * Math.max(colLen(m, 0), colLen(m, 1), colLen(m, 2));
+  }
+
+  /** Part `i` was freed: take it out of the billboard list (swap-remove). */
+  private dropBillboard(i: number): void {
+    if (i >= this.billSlotOf.length) return;
+    const b = this.billSlotOf[i];
+    if (b < 0) return;
+    this.billSlotOf[i] = -1;
+    const last = this.billCount - 1;
+    if (b !== last) {
+      const j = this.billPart[last];
+      this.billPart[b] = j; this.billSlotOf[j] = b; this.billRot[b] = this.billRot[last]; this.billKey[b] = this.billKey[last]; this.billStamp[b] = this.billStamp[last];
+      for (let k = 0; k < 16; k++) this.billBase[b * 16 + k] = this.billBase[last * 16 + k];
+      for (let k = 0; k < 10; k++) this.billPose[b * 10 + k] = this.billPose[last * 10 + k];
+    }
+    this.billCount = last;
+  }
+
+  /** How many parts the per-frame billboard pass walks (tests, stats). */
+  get billboardParts(): number { return this.billCount; }
+  /** Whether part `i` is a billboard part, and whether its matrix row currently holds a re-oriented pose (tests). */
+  isBillboardPart(i: number): boolean { return i < this.billSlotOf.length && this.billSlotOf[i] >= 0; }
+  isBillboardOriented(i: number): boolean { return this.isBillboardPart(i) && this.billRot[this.billSlotOf[i]] === 1; }
+  /** The world matrix (f64, column-major) part `i` was placed with, into `out`; false when it is not a billboard part (tests, the parity tool). */
+  billboardBase(i: number, out: Float64Array): boolean {
+    if (!this.isBillboardPart(i)) return false;
+    const o = this.billSlotOf[i] * 16;
+    for (let k = 0; k < 16; k++) out[k] = this.billBase[o + k];
+    return true;
   }
 
   /** The part row itself (arrays, matrix texture): not yet linked to a block chain or filed in any cell list. -1 when the block has no slot or the chain is invalid. */
@@ -389,6 +494,8 @@ export class World {
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
+    // A building shell part takes the building detail texture (A4.6; retail `DrawBuilding` @ 0059f2a0). Scenery, statics, creatures and cell stabs do not.
+    if (flags & PART_BUILDING) this.parts.setBuildingDetail(i);
     this.liveParts++;
     return i;
   }
@@ -422,6 +529,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
       i = nx;
@@ -631,6 +739,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
       i = nx;
@@ -975,6 +1084,7 @@ export class World {
     // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd;
+    if (this.billCount > 0) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     if (this.landscapeDraws) this.cullLandscape(stampNow);
     if (cells) this.cullCells(stampNow);
     fill.cam[0] = camX; fill.cam[1] = camZ;
@@ -1128,6 +1238,58 @@ export class World {
     }
   }
 
+  /**
+   * The billboard pass: for every billboard part inside the view, pick its degrade level the way the walk will, and rewrite its matrix row from
+   * `billboardRotationInto` (CPhysicsPart::calc_draw_frame) when that level is a billboard mode, keeping the part's position and scale. The viewer
+   * heading comes from the same place the level pick measured from (`pickSrc`: the land cell's centre at the viewer's height beyond
+   * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin beyond the object sort distance, else the part's sort centre), as the three.js scenery pool does.
+   * A part whose pose was written at this camera position for the same level and heading source is skipped (no row write). A part whose level is no longer a billboard level gets its own matrix back. Only the part's row is touched (`PartMatrices.setPose`: no allocation,
+   * the dirty row coalesces with every other row write into the frame's one upload). A part outside the view is left alone: its row is not drawn, and the
+   * pass fixes it up the first frame it is back in view.
+   */
+  private orientBillboards(camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, dd: number): void {
+    const fr = this.frustum;
+    const chains = this.store.chains;
+    const cam = this.bbCam; cam.x = camX; cam.y = camY; cam.z = camZ;
+    const head = this.bbHead, q = this.bbQ, qo = this.bbOut, m = this.bbM, pos = this.bbPos, sc = this.bbScale, org = this.bbOrigin;
+    const base = this.billBase, pose = this.billPose;
+    // The heading depends on the camera position (and the part) alone, so a pose written at this camera position for this level and heading
+    // source is still exact: a still or turning-only camera rewrites no rows. `bbVer` names the camera position; it moves when the position does.
+    if (camX !== this.bbLastX || camY !== this.bbLastY || camZ !== this.bbLastZ) { this.bbVer++; this.bbLastX = camX; this.bbLastY = camY; this.bbLastZ = camZ; }
+    const ver = this.bbVer;
+    for (let b = 0; b < this.billCount; b++) {
+      const i = this.billPart[b];
+      if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
+      const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
+      const degrades = chains[this.chainOf[i]].degrades;
+      const mode = degrades !== null && level < degrades.length ? degrades[level].degradeMode : 1;
+      const slot = this.blockOf[i];
+      org[0] = this.blockOrigins[slot * 3]; org[1] = this.blockOrigins[slot * 3 + 1]; org[2] = this.blockOrigins[slot * 3 + 2];
+      if (!isBillboardMode(mode)) {
+        if (this.billRot[b] === 1) {
+          for (let k = 0; k < 16; k++) m[k] = base[b * 16 + k];
+          this.parts.setPose(i, m, org, slot);
+          this.billRot[b] = 0;
+        }
+        continue;
+      }
+      const key = level * 4 + this.pickSrc;
+      if (this.billRot[b] === 1 && this.billStamp[b] === ver && this.billKey[b] === key) continue;
+      const o = b * 10;
+      pos[0] = pose[o]; pos[1] = pose[o + 1]; pos[2] = pose[o + 2];
+      q.x = pose[o + 3]; q.y = pose[o + 4]; q.z = pose[o + 5]; q.w = pose[o + 6];
+      sc[0] = pose[o + 7]; sc[1] = pose[o + 8]; sc[2] = pose[o + 9];
+      const src = this.pickSrc;
+      if (src === 2) { head.x = (Math.floor(this.ox[i] / CELL_SIZE) + 0.5) * CELL_SIZE; head.y = camY; head.z = (Math.floor(this.oz[i] / CELL_SIZE) + 0.5) * CELL_SIZE; }
+      else if (src === 1) { head.x = this.ox[i]; head.y = this.oy[i]; head.z = this.oz[i]; }
+      else { head.x = this.sx[i]; head.y = this.sy[i]; head.z = this.sz[i]; }
+      billboardRotationInto(mode, q, head, cam, qo);
+      composeInto(m, pos, qo, sc);
+      this.parts.setPose(i, m, org, slot);
+      this.billRot[b] = 1; this.billKey[b] = key; this.billStamp[b] = ver;
+    }
+  }
+
   private odMul = NaN;
   private odSq = 625;
 
@@ -1146,6 +1308,7 @@ export class World {
     const fv = this.fv;
     const camX = fv[FV_CAM_X], camY = fv[FV_CAM_Y], camZ = fv[FV_CAM_Z];
     let d: number;
+    this.pickSrc = 0; // where the distance was measured from (see `orientBillboards`): 0 the sort centre, 1 the object origin, 2 the land cell's centre
     if (this.flags[i] & PART_BUILDING) {
       const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ;
       d = Math.sqrt(dx * dx + dy * dy + dz * dz);
@@ -1155,10 +1318,11 @@ export class World {
       const cdx = lcx - camX, cdz = lcz - camZ;
       // An env-cell part has no land cell: CObjCell::GetViewerDistance is 0 in a cell (three's SceneryInstancePool `landCells: false`).
       const cellDist = (this.flags[i] & PART_CELL) ? -1 : Math.sqrt(cdx * cdx + cdz * cdz);
-      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) d = cellDist;
+      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { d = cellDist; this.pickSrc = 2; }
       else {
         const odx = ox - camX, odz = oz - camZ;
         if (odx * odx + odz * odz >= fv[FV_OBJ_DIST2]) {
+          this.pickSrc = 1;
           const dy = this.oy[i] - camY;
           d = Math.sqrt(odx * odx + dy * dy + odz * odz);
         } else {
@@ -1194,8 +1358,13 @@ export class World {
     const u = this.uboIn;
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
+    u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */
+  detailBuilding = 0;
+  detailEnvironment = 0;
+  setDetailTilings(building: number, environment: number): void { this.detailBuilding = building; this.detailEnvironment = environment; }
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */
   private readonly uboIn: FrameUboInput = {
     view: ZERO16, proj: ZERO16, sunDir: ZERO16, sunColor: ZERO16, ambient: ZERO16, objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,

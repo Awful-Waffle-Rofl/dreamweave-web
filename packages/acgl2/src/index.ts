@@ -13,6 +13,7 @@ import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
+import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
@@ -35,6 +36,7 @@ export * from './gl/TextureArrays.js';
 export * from './gl/DataTextures.js';
 export * from './gl/Ubo.js';
 export * from './gl/Lights.js';
+export * from './gl/DetailTextures.js';
 export * from './gl/ProgramSet.js';
 export * from './gl/Units.js';
 export * from './shaders/index.js';
@@ -101,6 +103,11 @@ export interface FrameInput {
    * extension = isotropic). 1 when omitted.
    */
   anisotropy?: number;
+  /**
+   * The "Environment Detail Textures" option (Render.BuildingDetailTextures, default ON in the EoL client): true draws the region's detail texture over
+   * building shells and env-cell structure (A4.6, README "Detail textures"). Omitted = false, so a caller that never heard of the option draws what it drew before.
+   */
+  detailTexturing?: boolean;
   /**
    * true = the target holds display-encoded (sRGB) values: the canvas, or any scene target three.js treats as sRGB whatever its storage format
    * (the Enhanced scene target is tagged sRGB in both its 8-bit and HalfFloat forms). false = only a target three.js treats as linear. The host
@@ -224,6 +231,8 @@ export class Acgl2 {
    * `lights.update(lightTable)`; both the draw paths bind the block, so a `cell` draw sees whatever the last update wrote (count 0 before the first).
    */
   readonly lights: LightUbo | null = null;
+  /** The building and environment detail images and their tilings (A4.6), set from the region by `attachDats`. Null while the GL core is unhealthy. */
+  readonly detail: DetailTextures | null = null;
   readonly lightTable = new LightTable();
   /** The camera `beginFrame` was last given (f64, copied: the Frame block and the light positions must be relative to the SAME camera). */
   private readonly frameCamera = new Float64Array(3);
@@ -257,7 +266,7 @@ export class Acgl2 {
     }
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'detail']: Acgl2[K] };
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
@@ -271,6 +280,7 @@ export class Acgl2 {
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
     this.cache.invalidate();
@@ -331,6 +341,7 @@ export class Acgl2 {
     this.textures.flush();
     this.parts.flush();
     this.surfaces.flush();
+    this.detail?.flush();
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
@@ -359,6 +370,7 @@ export class Acgl2 {
       tt.load(texMerge);
       this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
     }
+    if (texMerge) this.loadDetail(texMerge.terrainDesc, lib);
     mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
@@ -367,6 +379,24 @@ export class Acgl2 {
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
+
+  /**
+   * The region's detail surfaces (A4.6): `LScape::SetDetailTexturing` @ 00506b40 reads `terrain_desc[i].terrain_tex.detail_tex_gid / detail_tex_tiling` by LIST
+   * index (0 landscape, 1 building, 2 environment, 3 object). Only 1 and 2 are ever drawn by the EoL client (landscape is forced off, object is passed 0), so
+   * 0 and 3 are not read. An absent, invalid (0 / 0xffffffff) or undecodable image leaves its kind off (`GenerateDetailSurface` @ 00506230 returns null).
+   */
+  private loadDetail(list: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }>, lib: ModelLib): void {
+    const detail = this.detail;
+    if (!detail) return;
+    for (const [kind, index] of [['building', 1], ['environment', 2]] as const) {
+      const t = list[index]?.terrainTex;
+      const gid = t ? t.detailTexGID >>> 0 : 0;
+      if (!t || gid === 0 || gid === 0xffffffff) { detail.set(kind, null, null); continue; }
+      let img: ReturnType<ModelLib['decoder']['getRGBA']> | null = null;
+      try { img = lib.decoder.getRGBA(gid); } catch { img = null; }
+      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0 }, img);
+    }
+  }
 
   // ------------------------------------------------------------------------------------------------ cell lighting (M2, A2.5)
   /** The pooled static lights of this frame, the bake against them, each cell's own lights, and the gather that fills the pool. */
@@ -596,6 +626,7 @@ export class Acgl2 {
     this.textures?.setAnisotropy(level);
     this.terrainArrays?.terr.setAnisotropy(level);
     this.terrainArrays?.alpha.setAnisotropy(level);
+    this.detail?.setAnisotropy(level);
   }
 
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
@@ -606,6 +637,9 @@ export class Acgl2 {
     this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
+    // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
+    const det = this.detail;
+    if (det) w.setDetailTilings(f.detailTexturing ? det.tiling('building') : 0, f.detailTexturing ? det.tiling('environment') : 0);
     this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
     this.cameraKnown = true;
     this.prepareCells(f);
@@ -651,6 +685,7 @@ export class Acgl2 {
     this.textures.flush();
     this.parts.flush();
     this.surfaces.flush();
+    this.detail?.flush();
     if (w.cellTex && this.terrainArrays) {
       this.terrainArrays.terr.flush();
       this.terrainArrays.alpha.flush();
@@ -713,6 +748,7 @@ export class Acgl2 {
     this.parts.tex.contextLost();
     this.surfaces.tex.contextLost();
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
+    this.detail?.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
