@@ -29,7 +29,7 @@
  * No per-frame allocation once the emitters exist: the instance staging, the draw records and the per-emitter scratch are typed arrays sized at start / by capacity.
  */
 import {
-  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, landCellViewerDistanceInto, selectDegradeLevel, type ParticleVec3,
+  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, landCellCenterInto, selectDegradeLevel, type ParticleVec3,
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -433,6 +433,17 @@ export class Particles {
     }
   }
 
+  /** Result of `landCell`: CLandCell::GetViewerDistance for the cell holding `pos`. A field, not a return value: a double returned across a call that is not inlined is boxed (alloc test). */
+  private cellDist = 0;
+
+  /** `landCellViewerDistanceInto` of `@ac/world-geom` with the distance left in `cellDist`; the cell centre (at the viewer's height) goes to `outCenter`. */
+  private landCell(pos: { x: number; y: number; z: number }, viewer: { x: number; y: number; z: number }, outCenter: { x: number; y: number; z: number }): void {
+    landCellCenterInto(pos.x, pos.z, outCenter);
+    outCenter.y = viewer.y;
+    const dx = outCenter.x - viewer.x, dz = outCenter.z - viewer.z;
+    this.cellDist = Math.sqrt(dx * dx + dz * dz);
+  }
+
   /** CPhysicsObj::ShouldDrawParticles @ 0050fe60, its distance half (the in-view half is not modelled: README "Particles"): the emitter object within the emitter's degrade distance. */
   private shouldDraw(s: Slot): boolean {
     if (!this.viewerKnown) return true;
@@ -440,7 +451,8 @@ export class Particles {
     const viewer = this.viewer;
     let cyPt = len3(ep.x - viewer.x, ep.y - viewer.y, ep.z - viewer.z);
     if (s.inLandCell) {
-      const cellDist = landCellViewerDistanceInto(ep, viewer, this.headingSrc);
+      this.landCell(ep, viewer, this.headingSrc);
+      const cellDist = this.cellDist;
       if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) cyPt = cellDist;
     }
     return cyPt <= s.model.maxDegradeDistance;
@@ -514,7 +526,8 @@ export class Particles {
     const heading = this.headingSrc;
     const emitterDist = len3(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
     const dx = emitter.x - viewer.x, dz = emitter.z - viewer.z;
-    const cellDist = s.inLandCell ? landCellViewerDistanceInto(emitter, viewer, heading) : 0;
+    let cellDist = 0;
+    if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
     let cyPt = emitterDist;
     if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { shared = 2; sharedDist = cellDist; cyPt = cellDist; }
     else if (dx * dx + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }

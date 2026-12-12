@@ -47,11 +47,11 @@ describe('acgl2 particles - the per-frame path allocates nothing', () => {
     p.start(emitter({ particleType: 3, startTrans: 0, finalTrans: 0 }), { matrix: m }, -1, { x: 0, y: 0, z: 0 }, { rng });
     const camPos = new Float64Array([0, 1, 40]);
     const f = { cameraPos: camPos, degMul: 0 };
-    let t = 0;
+    const clock = new Float64Array(1); // not a captured `let`: a double in a closure context is boxed on every write
     const once = (): void => {
-      t += 0.016;
-      m[12] = 5 * Math.sin(t); m[14] = 5 * Math.cos(t); // the parent moves
-      camPos[0] = 30 * Math.sin(t * 0.3); // the camera swings through the 20 m degrade boundary
+      clock[0] += 0.016;
+      m[12] = 5 * Math.sin(clock[0]); m[14] = 5 * Math.cos(clock[0]); // the parent moves
+      camPos[0] = 30 * Math.sin(clock[0] * 0.3); // the camera swings through the 20 m degrade boundary
       p.update(0.016);
       p.beginFrame(f);
       p.draw(0);
