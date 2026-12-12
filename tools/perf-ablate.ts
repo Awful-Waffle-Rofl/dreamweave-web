@@ -110,6 +110,8 @@ export const EXIT_REFUSED = 3;
 
 export interface LiveSession {
   page: PerfPage;
+  /** The Playwright page behind `page` (Edge session only), for a tool that needs CDP (tools/acgl2-ab-uncapped.ts --profile). Absent on the Firefox lane. */
+  rawPage?: unknown;
   close(): Promise<void>;
   /** Set by a Firefox session only (the Edge session leaves it out, so an Edge run's ablate.json is unchanged): who measured, and the performance.now() step the timer check saw (us). */
   browser?: BrowserIdentity;
@@ -615,7 +617,7 @@ async function openLiveSession(s: PerfScenario): Promise<LiveSession> {
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'perf-ablate', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
   // close() closes our page and drops the browser connection, so the lock held by runLive outlives the session.
-  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, close: async () => { await browser.close().catch(() => undefined); } };
+  return { page: { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) }, rawPage: page, close: async () => { await browser.close().catch(() => undefined); } };
 }
 
 /** The Firefox lane's session: the lab Firefox over BiDi (perf-session-firefox: the timer check and the exit-code mapping live there), the same URL and viewport as the Edge one. */

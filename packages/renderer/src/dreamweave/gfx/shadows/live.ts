@@ -24,6 +24,15 @@ export const shadowPassGate = { on: false };
 export const cullHiddenCasters: { visible: boolean }[] = [];
 
 /**
+ * Roots the caster pass leaves out of its maps. acgl2 (dreamweave/acgl2/install.ts) sets it while it draws the terrain, scenery, statics and
+ * buildings in place of three: it draws no shadows, so a map of those casters would only fall on the objects three still draws, and drawing
+ * it is the largest single CPU cost the split leaves behind. `begin` hides the roots (three's caster renderer skips an object whose
+ * `visible` is false, and with it its whole subtree) and `end` shows them again; drawMaps (pass.ts) brackets BOTH cascades with them and
+ * calls `end` in a `finally`, whatever throws. Null (the default) = every caster is drawn. Callbacks, not roots, so this stays a leaf module.
+ */
+export const casterExclusion: { begin: (() => void) | null; end: (() => void) | null } = { begin: null, end: null };
+
+/**
  * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward
  * the sun, the slice sphere's radius and view depth, the pullback toward the sun and the texel size. `valid` false until the
  * first fit. Read by dreamweave/perf/offscreenObjects.ts, which keeps every creature that may cast into it drawn.
