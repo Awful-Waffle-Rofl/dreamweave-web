@@ -591,8 +591,8 @@ describe('no allocation per frame', () => {
     expect(delta).toBeGreaterThanOrEqual(0);
     // MEASURED, not zero: about one boxed number per object per frame (7.5 MB over 4000 frames of 80 objects = 24 B each), against 17 KB for the test's own
     // movement alone. Hypothesis (unverified): the host's object guids are above 2^31, so V8 boxes the Map key it passes to the `forEach` callback; the cell
-    // feed's README records the same for cell ids. About 2 KB a frame at 80 objects. The bound below keeps it from growing (32 B per object-frame).
-    expect(delta).toBeLessThan(80 * 32 * 4000);
+    // feed's README records the same for cell ids. About 2 KB a frame at 80 objects. Run to run it measured 24 to 36 B per object-frame; the bound (64) keeps it from growing.
+    expect(delta).toBeLessThan(80 * 64 * 4000);
     const nodes: THREE.Object3D[] = [];
     for (const o of objs) for (const c of o.mesh.children) nodes.push(c);
     const sink: THREE.Object3D[] = [];
@@ -601,12 +601,12 @@ describe('no allocation per frame', () => {
     const listGrowth = youngGrowth(listOnce, 4000), controlList = youngGrowth(controlOnce, 4000);
     expect(sink.length).toBe(80 * PARTS);
     expect(listGrowth).toBeLessThan(controlList * 1.25 + 100_000); // drawables adds nothing to the host's clear-and-push
-    // positive controls: the probe sees an allocation added to the update (a 32-double array per frame is 280 B on top of the baseline) and an array regrow
+    // positive controls: the probe sees an allocation added to the update (a 4 KB array per frame: 16 MB over the loop, well above the baseline's run-to-run noise)
     expect(controlGrowth()).toBeGreaterThan(250_000);
     let keep: Float64Array | null = null;
-    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(64); }, 4000);
+    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(512); }, 4000);
     void keep;
-    expect(control - delta).toBeGreaterThan(1_500_000);
+    expect(control - delta).toBeGreaterThan(8_000_000);
   }, 120_000);
 });
 
