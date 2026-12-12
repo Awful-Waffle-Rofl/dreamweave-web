@@ -10,7 +10,7 @@ import { prepareSurfaceMesh, surfaceRenderOrder, type MaterialFactory } from '..
 import { applyRetailLighting, cellObjectVariantOf, eraLightColor, retailLightRange, retailStaticLightDecay, setCellLighting, SURFACE_LUMINOSITY_KEY } from '../models/RetailLighting.js';
 import { recordAnchorParts, type SetupModelRenderer } from '../models/SetupModelRenderer.js';
 import { surfaceIsTextured, type ModelRenderer } from '../models/ModelRenderer.js';
-import { clampedSurfaceBatches } from '../models/GfxObjMesh.js';
+import { buildCellGeometryData, HOLE_BOX_CAP, finishHoleBoxes } from '@ac/world-geom/cellGeometry.js';
 import type { SceneryInstancer, InstanceEntry } from '../terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from '../terrain/SceneryInstancePool.js';
 import type { DegradeLod } from '../models/DegradeLod.js';
@@ -61,32 +61,8 @@ const _viewerLocal = new THREE.Vector3();
  * and polygons, and positions the cell using its Frame data.
  * Also renders static objects (torches, furniture, etc.) inside each cell.
  */
-/** More hole boxes than this in one cell merge into their union (the backdrop clip's openings stay few). */
-export const HOLE_BOX_CAP = 16;
-
-/** One polygon's box (cell-local three coordinates: AC (x, y, z) -> (x, z, y)) appended to `out` as min then max. */
-function addHoleBox(out: number[], vertexIndices: readonly number[], vertexMap: ReadonlyMap<number, { origin: { x: number; y: number; z: number } }>): void {
-  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-  for (const vi of vertexIndices) {
-    const v = vertexMap.get(vi & 0xFFFF);
-    if (!v) continue;
-    const x = v.origin.x, y = v.origin.z, z = v.origin.y;
-    if (x < x0) x0 = x; if (x > x1) x1 = x;
-    if (y < y0) y0 = y; if (y > y1) y1 = y;
-    if (z < z0) z0 = z; if (z > z1) z1 = z;
-  }
-  if (x0 <= x1) out.push(x0, y0, z0, x1, y1, z1);
-}
-
-/** The recorded hole boxes as a Float32Array, merged into one union box past HOLE_BOX_CAP. */
-export function finishHoleBoxes(boxes: number[]): Float32Array {
-  if (boxes.length / 6 <= HOLE_BOX_CAP) return new Float32Array(boxes);
-  const u = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < boxes.length; i += 6) {
-    for (let k = 0; k < 3; k++) { u[k] = Math.min(u[k], boxes[i + k]); u[k + 3] = Math.max(u[k + 3], boxes[i + k + 3]); }
-  }
-  return new Float32Array(u);
-}
+/** The backdrop clip's hole-box cap and merge now live in @ac/world-geom (cellGeometry); re-exported for the existing import sites. */
+export { HOLE_BOX_CAP, finishHoleBoxes };
 
 /** Calls of staticSpillCells a cell whose data was not loaded waits before it is computed again. */
 export const SPILL_RETRY_CALLS = 120;
@@ -394,109 +370,9 @@ export class EnvCellRenderer {
   buildCellGeometry(cellStruct: CellStruct, surfaces: number[], portalPolygonIds?: ReadonlySet<number>): THREE.Group {
     const group = new THREE.Group();
 
-    const vertexMap = cellStruct.vertexArray.vertices;
-    const keys = Array.from(vertexMap.keys()).sort((a, b) => a - b);
-
-    // Build expanded vertex buffer: each vertex with N UVs becomes N entries
-    const uvLookup = new Map<string, number>();
-    const posArr: number[] = [];
-    const normArr: number[] = [];
-    const uvArr: number[] = [];
-
-    let bufIdx = 0;
-    for (const key of keys) {
-      const v = vertexMap.get(key)!;
-      const numUVs = Math.max(1, v.uvs.length);
-
-      for (let uvI = 0; uvI < numUVs; uvI++) {
-        uvLookup.set(`${key}:${uvI}`, bufIdx);
-
-        // Convert AC Z-up to Three.js Y-up: swap Y and Z
-        posArr.push(v.origin.x, v.origin.z, v.origin.y);
-        normArr.push(v.normal.x, v.normal.z, v.normal.y);
-
-        if (uvI < v.uvs.length) {
-          uvArr.push(v.uvs[uvI].u, v.uvs[uvI].v);
-        } else {
-          uvArr.push(0, 0);
-        }
-
-        bufIdx++;
-      }
-    }
-
-    const positions = new Float32Array(posArr);
-    const normals = new Float32Array(normArr);
-    const uvs = new Float32Array(uvArr);
-
-    // Group triangles by surface ID for material assignment
-    const surfaceGroups = new Map<number, number[]>();
-    // A cell's mesh is built by the same D3DPolyRender::ConstructMesh @
-    // 0059dfa0 (CEnvCell, decomp :293684): a surface batch with no stippled
-    // polygon (portal openings included) samples CLAMP (GfxObjMesh.clampedSurfaceBatches).
-    const clamped = clampedSurfaceBatches(cellStruct.polygons.values());
-
-    // RENDER.untextured-skipped-in-buildings-and-cells — RenderDeviceD3D::
-    // DrawEnvCell @ 0059f170 draws the cell mesh with DrawMesh @ 0059d4a0's
-    // bool set, so every subset whose surface is untextured (`(type & 6) == 0`)
-    // is skipped (skipNoTexture = 1 in acclient.exe's .data). That covers the
-    // portal openings (every NoPos cell polygon is untextured) and the
-    // untextured filler faces (e.g. the pink 0x08000B79 slabs in the 0xB2AA /
-    // 0xB3AA Environments 0x0D000444–0x0D00044E).
-    const textured = new Map<number, boolean>();
-    const isTextured = (surfaceId: number): boolean => {
-      let t = textured.get(surfaceId);
-      if (t === undefined) {
-        t = surfaceIsTextured(this.materialFactory.getSurface(surfaceId));
-        textured.set(surfaceId, t);
-      }
-      return t;
-    };
-
-    // DreamWeave perf (indoor backdrop clip, dreamweave/world/backdropClip.ts): the untextured polygons that are NOT portals (the filler faces
-    // above) draw nothing, so the landscape pass shows through them; their boxes (cell-local three coordinates, 6 numbers each) are kept for the
-    // backdrop clip's openings. Recorded only when the caller names the cell's portal polygons (createCellMesh); past HOLE_BOX_CAP they merge into one.
-    const holeBoxes: number[] = [];
-    for (const [polyId, poly] of cellStruct.polygons) {
-      const verts = poly.vertexIndices;
-      if (verts.length < 3) continue;
-
-      // Resolve surface ID from the cell's surface list
-      const surfaceId = surfaces[poly.posSurface] ?? 0;
-      if (!isTextured(surfaceId)) {
-        if (portalPolygonIds && !portalPolygonIds.has(polyId)) addHoleBox(holeBoxes, verts, vertexMap);
-        continue;
-      }
-
-      // Cell polygons cull like object ones (DrawEnvCell → DrawMesh →
-      // RenderMeshSubset @ 0059ca10: CULLMODE_CW; only SidesType 1 draws
-      // both faces) — keyed surfaceId * 4 + clampUV * 2 + bothFaces.
-      const groupKey = surfaceId * 4 + (clamped(poly.posSurface) ? 2 : 0) + (poly.sidesType === 1 ? 1 : 0);
-      let triList = surfaceGroups.get(groupKey);
-      if (!triList) {
-        triList = [];
-        surfaceGroups.set(groupKey, triList);
-      }
-
-      // Fan triangulation with UV lookup — winding reversed for Y↔Z handedness flip
-      let firstBufIdx = -1;
-      let lastBufIdx = -1;
-
-      for (let i = 0; i < verts.length; i++) {
-        const vertKey = verts[i] & 0xFFFF;
-        const uvI = i < poly.posUVIndices.length ? poly.posUVIndices[i] : 0;
-        const bi = uvLookup.get(`${vertKey}:${uvI}`) ?? uvLookup.get(`${vertKey}:0`);
-
-        if (bi === undefined) continue;
-
-        if (i === 0) {
-          firstBufIdx = bi;
-        } else if (i >= 2) {
-          triList.push(firstBufIdx, bi, lastBufIdx);
-        }
-        lastBufIdx = bi;
-      }
-    }
+    // The three-free part (vertex buffer, surface batches, hole boxes) is @ac/world-geom's buildCellGeometryData,
+    // shared with the acgl2 renderer; what stays here is material and mesh construction.
+    const data = buildCellGeometryData(cellStruct, surfaces, (surfaceId) => surfaceIsTextured(this.materialFactory.getSurface(surfaceId)), portalPolygonIds);
 
     // PERF.cell-surface-merge (2026-11-16) — one Mesh per cell (per renderOrder
     // band) whose geometry carries one group per surface batch, instead of a
@@ -511,11 +387,7 @@ export class EnvCellRenderer {
     // three's cull / list build / matrix walk, a geometry (VAO) bind per batch
     // and the duplicate vertex buffers. tools/probe-cell-merge-ab.ts: 0 px.
     const bands = new Map<number, { indices: number[]; groups: Array<{ start: number; count: number }>; materials: THREE.Material[] }>();
-    for (const [groupKey, indices] of surfaceGroups) {
-      if (indices.length === 0) continue;
-      const surfaceId = Math.floor(groupKey / 4);
-      const bothFaces = groupKey % 2 === 1;
-      const clampUV = groupKey % 4 >= 2;
+    for (const { surfaceId, clampUV, bothFaces, indices } of data.batches) {
 
       // CORE.17.e — Material.clone() drops onBeforeCompile, so re-apply the
       // retail shading patch to the per-cell copy. CORE.17.h.g.c.b — cell
@@ -551,9 +423,9 @@ export class EnvCellRenderer {
     }
 
     // The vertex attributes are shared by every band of the cell (one upload).
-    const position = new THREE.BufferAttribute(positions, 3);
-    const normal = new THREE.BufferAttribute(normals, 3);
-    const uv = new THREE.BufferAttribute(uvs, 2);
+    const position = new THREE.BufferAttribute(data.positions, 3);
+    const normal = new THREE.BufferAttribute(data.normals, 3);
+    const uv = new THREE.BufferAttribute(data.uvs, 2);
     for (const band of bands.values()) {
       const bufferGeom = new THREE.BufferGeometry();
       bufferGeom.setAttribute('position', position);
@@ -566,7 +438,7 @@ export class EnvCellRenderer {
       mesh.userData.cellGeometry = true; // tag for collision filtering
       group.add(mesh);
     }
-    if (holeBoxes.length > 0) group.userData.holeBoxes = finishHoleBoxes(holeBoxes);
+    if (data.holeBoxes) group.userData.holeBoxes = data.holeBoxes;
 
     return group;
   }
