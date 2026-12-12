@@ -74,6 +74,7 @@ browser and streamed from a CDN in small content-addressed pieces
 |---|---|
 | `packages/shared` | Types, enums and constants shared by every package |
 | `packages/dat-parser` | Reader for every DAT file type the client uses |
+| `packages/world-geom` | three.js-free landblock, terrain and scenery geometry builders |
 | `packages/network` | The AC network protocol: packets, ISAAC, fragments, messages |
 | `packages/renderer` | The client: rendering, UI, input, game systems |
 | `services/ws-tcp-bridge` | The WebSocket-to-UDP bridge |

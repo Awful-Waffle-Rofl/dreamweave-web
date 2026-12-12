@@ -8,6 +8,10 @@ import { prepareSurfaceMesh, surfaceDrawState, type MaterialFactory } from './Ma
 import { LruMap } from '../utils/LruMap.js';
 import { DRAWING_SPHERE_KEY } from './RetailLighting.js';
 import { attachReversed, planOneProgram } from '../dreamweave/perf/oneProgramMesh.js';
+import { surfaceIsTextured } from '@ac/world-geom/surfaceState.js';
+
+// Three-free (@ac/world-geom, shared with the acgl2 renderer); stays importable from here.
+export { surfaceIsTextured };
 
 /**
  * ModelRenderer — converts GfxObj meshes into Three.js objects.
@@ -247,17 +251,8 @@ export class ModelRenderer {
 }
 
 /**
- * D3DPolyRender::DrawMesh @ 0059d4a0's textured test: `(surface->type & 6) != 0`
- * (Base1Image | Base1ClipMap). An unreadable surface counts as textured, so
- * it still draws (as the magenta fallback) instead of silently vanishing.
- */
-/**
  * renderOrder step between a batch-ordered GfxObj's sub-meshes (surface
  * index × step): small enough to stay inside its band (opaque 0, clip
  * CLIP_LIST_RENDER_ORDER) for any GfxObj's surface count.
  */
 export const BATCH_ORDER_STEP = 1e-4;
-
-export function surfaceIsTextured(surface: Surface | null): boolean {
-  return !surface || (surface.type & 6) !== 0;
-}
