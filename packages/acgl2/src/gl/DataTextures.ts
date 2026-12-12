@@ -322,8 +322,9 @@ export class PartMatrices {
     if (index >= this.metaLive.length || this.metaLive[index] === 0) return;
     const sh = this.tex.shadow, o = index * 16;
     if (sh[o + 14] === translucency && sh[o + 15] === luminosity) return;
-    const row = this.tex.item(index);
-    row[14] = translucency; row[15] = luminosity;
+    this.tex.itemOffset(index); // marks the row dirty without the subarray view `item` would allocate
+    const row = this.tex.shadow;
+    row[o + 14] = translucency; row[o + 15] = luminosity;
   }
 
   /** Mark part `index` (drawn by the `mesh` program) as a building shell part: it takes the building detail texture (PART_DETAIL_BUILDING). Writes only when it changes. */
