@@ -36,6 +36,8 @@ import type { LocalChainReader, LocalDatDirectory, LocalDirEntry } from './types
 
 /** Eviction trims to this fraction of the cap (hysteresis: one batch, not one file per read), as the hosted store does. */
 const EVICT_TO_FRACTION = 0.85;
+/** The share of the cap the evictable (on-demand) files may always keep, however many bytes are pinned. */
+const EVICT_FLOOR_FRACTION = 0.15;
 /** Eager entries per `readMany` call: keeps the reader's merged runs, and so the transient memory, bounded. */
 const DEFAULT_EAGER_CHUNK = 4096;
 
@@ -737,17 +739,19 @@ export class LocalDatStore implements StreamingStore {
   /**
    * Over the cap (pinned plus evictable bytes): evict least-recently-used units down to EVICT_TO_FRACTION of it, oldest
    * first, never one used within minResidentAge (the cap is soft: a burst of recent files may exceed it until they age)
-   * and never a pinned one (pinned bytes count toward the cap but are not taken).
+   * and never a pinned one (pinned bytes count toward the cap but are not taken). The evictable side keeps a floor of
+   * EVICT_FLOOR_FRACTION of the cap whatever is pinned: if pinned bytes ever reach the cap (a Very High walk pins level-0
+   * files), the on-demand cache still holds a working set instead of evicting every file the moment it ages.
    */
   private evictIfOverCap(): void {
-    const held = (): number => this.stats.evictableBytes + this.stats.pinnedBytes;
-    if (held() <= this.residentCap) return;
-    const target = this.residentCap * EVICT_TO_FRACTION;
+    const floor = this.residentCap * EVICT_FLOOR_FRACTION;
+    if (this.stats.evictableBytes + this.stats.pinnedBytes <= this.residentCap || this.stats.evictableBytes <= floor) return;
+    const target = Math.max(this.residentCap * EVICT_TO_FRACTION - this.stats.pinnedBytes, floor); // of the evictable bytes
     const cutoff = this.now() - this.minResidentAge;
     let evicted = 0;
     for (const [key, unit] of this.lru) {
       if (unit.pinned) continue;
-      if (held() <= target || unit.touched > cutoff) break;
+      if (this.stats.evictableBytes <= target || unit.touched > cutoff) break;
       this.dropUnit(key, unit);
       const r = this.ranged.get(unit.dat)!;
       for (const id of unit.ids) r.resident.delete(id);

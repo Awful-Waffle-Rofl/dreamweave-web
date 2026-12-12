@@ -26,7 +26,7 @@ import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import type { DatName } from '@ac/dat-parser/streaming/DatSetFormat.js';
 import { DatClosure } from '../../dat/streaming/DatClosure.js';
-import { type FileKey, FetchPriority, fileKey } from '../../dat/streaming/DatStore.js';
+import { type FileKey, FetchPriority, fileKey, splitFileKey } from '../../dat/streaming/DatStore.js';
 import { type StreamBootPhases, type StreamingBootReport, type StreamingDats, rebuildOnArrival, whenResident } from '../../dat/streaming/StreamingDats.js';
 import { inWorldLayoutIds } from '../../dat/streaming/WorldSplit.js';
 import { layoutArtIds } from '../../dat/streaming/DatClosure.js';
@@ -43,7 +43,7 @@ import { type IndexCacheDir, dropDatIndex, loadDatIndex, opfsDatIdentity, saveDa
 import { sampleFingerprint, type SampleableFile } from '../files/sampleFingerprint.js';
 import { createLocalChainReader } from './reader.js';
 import { registerLocalFilesSession } from './session.js';
-import { planKeys, planPortalRoots, readSplashSubset, registerMasterProperty } from './roots.js';
+import { planKeys, planPortalRoots, readSplashSubset, registerMasterProperty, terrainRootIds } from './roots.js';
 import { LocalDatStore, type RangedDatInput } from './store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDatHeader } from './types.js';
 
@@ -298,7 +298,8 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     const sd = localStreamingDats(store, t0, { wantsHighRes: opts.wantsHighRes, portalRanged: ranged.portal !== undefined });
     if (ranged.portal && phase.portal.prefetchRoots) {
       // Awaited first, then reported: `opts.onPrefetch?.(await ...)` would skip the prefetch itself when no one listens.
-      const report = await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys));
+      let report: PortalPrefetchReport;
+      try { report = await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys)); } catch (e) { store.close(); throw e; }
       opts.onPrefetch?.(report);
     }
     return sd;
@@ -358,29 +359,77 @@ export interface PortalPrefetchReport {
 }
 
 /**
+ * Every file the closure walk reaches from these roots that is resident now (a breadth-first walk over the cached edges; a
+ * file that is not resident has no edges, so what is missing ends the branch). `complete` is false when any reached file is
+ * not resident. Used after a failed walk: `ensure` returns nothing when it rejects, but what did land must still be pinned.
+ */
+function reachedResident(sd: StreamingDats, roots: Iterable<FileKey>): { keys: Set<FileKey>; complete: boolean } {
+  const keys = new Set<FileKey>();
+  let complete = true;
+  const queue = [...roots];
+  for (let i = 0; i < queue.length; i++) {
+    const k = queue[i];
+    if (keys.has(k)) continue;
+    const { dat, id } = splitFileKey(k);
+    if (!sd.store.isResident(dat, id)) { complete = false; continue; }
+    keys.add(k);
+    for (const c of sd.closure.edges(k)) queue.push(c);
+  }
+  return { keys, complete };
+}
+
+/**
  * Phase 2: make resident every portal file the pre-world code reads synchronously (roots.ts), then return. A problem is
  * logged and never fails the boot: what is missing streams on its first miss, through the hooks the hosted set already has.
+ * The one exception is the terrain: TerrainRenderer builds its materials once, from what is resident at that moment, and never
+ * again, so a terrain root that did not make it fails the open as a LocalGameFileError (loud) instead of drawing flat ground.
  */
 export async function prefetchPortalRoots(
-  sd: StreamingDats, opts: Pick<OpenLocalStreamingOptions, 'preloadTextureIds'>, pin: (keys: Iterable<FileKey>) => void = () => undefined,
+  sd: StreamingDats, opts: Pick<OpenLocalStreamingOptions, 'preloadTextureIds' | 'wantsHighRes'>, pin: (keys: Iterable<FileKey>) => void = () => undefined,
 ): Promise<PortalPrefetchReport> {
   const t0 = performance.now();
   const problems: string[] = [];
+  let terrainUnplanned = false;
   const plan = planPortalRoots(
     { portal: sd.portal, local: sd.local, ...(opts.preloadTextureIds ? { preloadTextureIds: opts.preloadTextureIds } : {}) },
-    (group, err) => { problems.push(`${group}: ${(err as Error)?.message ?? err}`); console.warn(`[AC:LocalDats] prefetch: ${group} could not be planned:`, err); },
+    (group, err) => {
+      if (group === 'terrain' || group === 'landscape') terrainUnplanned = true;
+      problems.push(`${group}: ${(err as Error)?.message ?? err}`); console.warn(`[AC:LocalDats] prefetch: ${group} could not be planned:`, err);
+    },
   );
   const keys = planKeys(plan);
   const before = { files: sd.store.stats.cacheObjects, bytes: sd.store.stats.cacheBytes };
   // Pinned: these are one-shot consumers' inputs (pre-world screens, chargen after a logout, a terrain rebuild on a settings
   // toggle) that read them synchronously long after the boot and re-ensure nothing, so the LRU must never take them.
-  // Every file the walk reached is pinned once the walk is done (the prefetch is far under the cap, so nothing is evicted meanwhile).
-  try {
-    const walked = await sd.closure.ensure(keys, FetchPriority.Prefetch); // the hosted set's prefetch priority for these
-    pin(walked.keys);
-  } catch (e) {
-    problems.push(`ensure: ${(e as Error)?.message ?? e}`);
-    console.warn('[AC:LocalDats] prefetch: a read failed; the files not resident stream on first use', e);
+  // The Very High walk takes level 0 of every texture it reaches, but the landscape kind never draws that level: those roots
+  // are walked first with the highres level off, so their (large) level-0 files are neither fetched nor pinned.
+  const landscape = new Set(plan.landscape.map((id) => fileKey('portal', id)));
+  const wantsHigh = opts.wantsHighRes?.() === true;
+  const batches: FileKey[][] = wantsHigh && landscape.size > 0 ? [[...landscape], keys.filter((k) => !landscape.has(k))] : [keys];
+  const reached = new Set<FileKey>();
+  let failed = false;
+  for (const [i, batch] of batches.entries()) {
+    const highresOff = wantsHigh && batches.length === 2 && i === 0;
+    if (highresOff) sd.setWantsHighRes(() => false);
+    try {
+      const walked = await sd.closure.ensure(batch, FetchPriority.Prefetch); // the hosted set's prefetch priority for these
+      for (const k of walked.keys) reached.add(k);
+    } catch (e) {
+      failed = true;
+      problems.push(`ensure: ${(e as Error)?.message ?? e}`);
+      console.warn('[AC:LocalDats] prefetch: a read failed; the files not resident stream on first use', e);
+      // ensure() hands back nothing when it rejects: pin the roots (a unit not landed yet is pinned when it does) and every
+      // file the walk got to, so a partial prefetch is not evicted by the first overfill.
+      pin(batch);
+      for (const k of reachedResident(sd, batch).keys) reached.add(k);
+    } finally {
+      if (highresOff) sd.setWantsHighRes(opts.wantsHighRes ?? (() => false));
+    }
+  }
+  pin(reached);
+  const terrainIds = terrainRootIds(sd.portal);
+  if (terrainUnplanned || (failed && !reachedResident(sd, terrainIds.map((id) => fileKey('portal', id))).complete)) {
+    throw new LocalGameFileError(`the terrain textures could not be read from your game files (${problems.join('; ')})`, 'unreadable');
   }
   const report: PortalPrefetchReport = {
     roots: keys.length, splashRoots: plan.splash.length, preworldRoots: plan.preworld.length, worldRoots: plan.world.length,

@@ -85,6 +85,21 @@ describe('pinned files', () => {
     expect(r.store.stats.pinnedBytes).toBe(600);
   });
 
+  it('pinned bytes past the cap still leave a usable evictable cache: the floor is 15% of the cap', async () => {
+    const r = await rig({ cap: 2000 });
+    await r.store.ensure(keys(0, 22)); // 2200 B, all pinned: more than the whole cap
+    r.store.pin(keys(0, 22));
+    expect(r.store.stats.pinnedBytes).toBe(2200);
+    r.clock.t += 1000;
+    await r.store.ensure(keys(30, 3)); // three on-demand files: 300 B, exactly the floor (0.15 * 2000)
+    r.clock.t += 1000; // all three are now older than minResidentAge
+    await r.store.ensure(keys(33, 1)); // a fourth, young one: 400 B evictable, over the floor
+    expect(r.store.isResident('portal', idOf(30))).toBe(false); // the oldest went ...
+    for (const n of [31, 32, 33]) expect(r.store.isResident('portal', idOf(n)), `evictable file ${n}`).toBe(true); // ... and the cache did NOT empty
+    expect(r.store.stats.evictableBytes).toBe(300);
+    expect(r.store.stats.pinnedBytes).toBe(2200);
+  });
+
   it('a file pinned BEFORE it lands is pinned when it does, and the bytes move from evictable to pinned', async () => {
     const r = await rig({ cap: 1000 });
     r.store.pin(keys(0, 3));

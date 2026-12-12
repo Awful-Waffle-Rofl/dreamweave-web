@@ -12,20 +12,22 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { SurfaceTexture } from '../packages/dat-parser/src/file-types/SurfaceTexture.js';
 import { datMissEpoch, noDatMissSince, noteDatMiss, noteDatMissResolved, onDatMissResolved } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { skyObjectRoots } from '../packages/renderer/src/dat/streaming/DatClosure.js';
-import { FetchPriority, fileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
+import { FetchPriority, fileKey, type FileKey } from '../packages/renderer/src/dat/streaming/DatStore.js';
+import { LocalGameFileError } from '../packages/renderer/src/dreamweave/files/localGameFileError.js';
 import {
-  ITERATION_RECORD_ID, LOCAL_DAT_ACTIVE_PHASE, LOCAL_DAT_PHASE, LOCAL_DAT_PHASES, LOCAL_DAT_PHASE_1, LOCAL_DAT_PHASE_2, LOCAL_DAT_STREAM_DEFAULT,
+  ITERATION_RECORD_ID, LOCAL_DAT_ACTIVE_PHASE, LOCAL_DAT_PHASE, LOCAL_DAT_PHASES, LOCAL_DAT_PHASE_1, LOCAL_DAT_PHASE_2,
   PORTAL_LEAF_TYPE_PREFIXES, eagerIds, localDatPhaseNumber, localDatPhaseTable, localStreamApplies, rolesWithMode,
   type LocalDatRole, type LocalDatRoleConfig, type LocalStreamBuildFlags,
 } from '../packages/renderer/src/dreamweave/localDats/config.js';
 import { buildLocalDatDirectory } from '../packages/renderer/src/dreamweave/localDats/directory.js';
 import { createMapIconSource } from '../packages/renderer/src/dreamweave/map/mapIcons.js';
 import { datIndexFileName, type IndexCacheDir } from '../packages/renderer/src/dreamweave/localDats/indexCache.js';
-import { localStreamingDats, openLocalStreamingDats, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
+import { localStreamingDats, openLocalStreamingDats, prefetchPortalRoots, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
 import { createLocalChainReader } from '../packages/renderer/src/dreamweave/localDats/reader.js';
-import { PORTAL_SPACE_IDS, UI_FONT_ID, chargenFigureRootIds, planPortalRoots, readSplashSubset, terrainRootIds } from '../packages/renderer/src/dreamweave/localDats/roots.js';
+import { PORTAL_SPACE_IDS, UI_FONT_ID, chargenFigureRootIds, landscapeRootIds, planPortalRoots, readSplashSubset, terrainRootIds } from '../packages/renderer/src/dreamweave/localDats/roots.js';
 import { LocalDatStore } from '../packages/renderer/src/dreamweave/localDats/store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDirEntry } from '../packages/renderer/src/dreamweave/localDats/types.js';
 import type { DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
@@ -83,12 +85,11 @@ const plan = (search: string, flags: LocalStreamBuildFlags, base: boolean) => ({
 // ---- the gate ----------------------------------------------------------------------------------------------------
 
 describe('phase 2 gate: its own constant, independent of the master switch', () => {
-  it('the active phase is 2 (default on) and LOCAL_DAT_PHASE is its table; the master switch is a separate constant', () => {
+  it('the active phase is 2 (default on) and LOCAL_DAT_PHASE is its table', () => {
     expect(LOCAL_DAT_ACTIVE_PHASE).toBe(2);
     expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASES[2]);
     expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASE_2);
     expect(LOCAL_DAT_PHASE.portal.mode).toBe('ranged');
-    expect(LOCAL_DAT_STREAM_DEFAULT).toBe(false); // the mechanism's own switch stays whatever the other PR makes it
   });
 
   it('the player build runs the constant phase: portal, cell and highres ranged, the language dat whole', () => {
@@ -250,6 +251,33 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
     expect(r.sd.store.isResident('portal', PATCH_TITLE_IMAGE)).toBe(true);
     expect(r.sd.store.isResident('portal', TEXTURE_NOT_A_ROOT)).toBe(false);
     expect((r.sd.store as LocalDatStore).stats.pinnedBytes).toBe(3 * 24);
+  });
+
+  it('a prefetch walk that fails pins the roots and every file it got to, and does not fail the open (no terrain here)', async () => {
+    const r = await open({ preload: [TEXTURE_IN_PRELOAD] });
+    const failing = Object.assign(Object.create(r.sd), {
+      closure: { ensure: async () => { throw new Error('read failed'); }, edges: (k: FileKey) => r.sd.closure.edges(k) },
+    }) as typeof r.sd;
+    const pinned: FileKey[] = [];
+    const report = await prefetchPortalRoots(failing, { preloadTextureIds: () => [TEXTURE_IN_PRELOAD] }, (keys) => { pinned.push(...keys); });
+    expect(report.problems.some((p) => p.startsWith('ensure:'))).toBe(true);
+    // The roots (resident from the real open's prefetch) are pinned although ensure returned nothing.
+    expect(pinned).toContain(fileKey('portal', MAP_HOUSE_ICON_MEDIA));
+    expect(pinned).toContain(fileKey('portal', TEXTURE_IN_PRELOAD));
+    expect(pinned).toContain(fileKey('portal', PATCH_TITLE_IMAGE));
+    expect(pinned).not.toContain(fileKey('portal', TEXTURE_NOT_A_ROOT));
+  });
+
+  it('a terrain group that cannot be planned fails the open loudly (LocalGameFileError), not a silent log', async () => {
+    const r = await open();
+    const brokenRegion = Object.assign(Object.create(r.sd.portal), {
+      getFileData: (id: number) => (id === 0x13000000 ? new Uint8Array(64).fill(0xff).buffer : r.sd.portal.getFileData(id)),
+    });
+    const broken = Object.assign(Object.create(r.sd), { portal: brokenRegion }) as typeof r.sd;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(prefetchPortalRoots(broken, {})).rejects.toBeInstanceOf(LocalGameFileError);
+    } finally { warn.mockRestore(); }
   });
 
   it('the splash is handed over from a small early read of its own files, BEFORE the eager set loads', async () => {
@@ -783,5 +811,105 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(await bare.decodeWave(other, 'world')).toBeNull();
   });
 
+  it('a failed walk that left a terrain root unreachable fails the open as a LocalGameFileError; one that left the terrain whole does not', async () => {
+    const landscape = landscapeRootIds(sd.portal);
+    expect(landscape.length).toBeGreaterThan(5);
+    const closure = { ensure: async () => { throw new Error('read failed'); }, edges: (k: FileKey) => sd.closure.edges(k) };
+    const storeWithout = (missing: Set<number>) => Object.assign(Object.create(sd.store), {
+      isResident: (dat: 'portal' | 'cell' | 'local' | 'highres', id: number) => (dat === 'portal' && missing.has(id) ? false : sd.store.isResident(dat, id)),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const whole = Object.assign(Object.create(sd), { closure }) as typeof sd;
+      const pinned: FileKey[] = [];
+      const ok = await prefetchPortalRoots(whole, { preloadTextureIds: () => GameUI.preloadTextureIds() }, (k) => { pinned.push(...k); });
+      expect(ok.problems.some((p) => p.startsWith('ensure:'))).toBe(true); // a failure that left the terrain whole is a logged problem
+      expect(pinned.length).toBeGreaterThan(500); // ... and what the walk reached is still pinned
+      const lost = Object.assign(Object.create(sd), { closure, store: storeWithout(new Set([landscape[0]])) }) as typeof sd;
+      await expect(prefetchPortalRoots(lost, { preloadTextureIds: () => GameUI.preloadTextureIds() })).rejects.toBeInstanceOf(LocalGameFileError);
+    } finally { warn.mockRestore(); }
+  });
+
   it('closes the adapter', () => { adapter.close(); noteDatMiss(); });
+});
+
+// ---- Very High: the highres level on the real files ----------------------------------------------------------------
+
+const HAVE_HIGHRES = HAVE_DATS && existsSync(DAT_PATHS.highres);
+
+describe.skipIf(!HAVE_HIGHRES)('phase 2 at Very High over the real portal and highres files', () => {
+  let portalFile: ReturnType<typeof fdSlices>;
+  let highFile: ReturnType<typeof fdSlices>;
+  let portalDir: LocalDatDirectory;
+  let highDir: LocalDatDirectory;
+  let GameUI: typeof import('../packages/renderer/src/ui/GameUI.js').GameUI;
+  const noFile = { size: 0, slice: () => { throw new Error('no read expected'); } } as unknown as DatSlices;
+  const fakeDirs: Record<string, LocalDatDirectory> = {
+    cell: fakeDirectory([{ id: ITERATION_RECORD_ID, size: 16 }, { id: lbId(1, 0xffff), size: 40 }, { id: lbId(1, 0xfffe), size: 24 }]),
+  };
+
+  beforeAll(async () => {
+    GameUI = (await import('../packages/renderer/src/ui/GameUI.js')).GameUI;
+    portalFile = fdSlices(DAT_PATHS.portal);
+    highFile = fdSlices(DAT_PATHS.highres);
+    portalDir = await buildLocalDatDirectory(portalFile.file);
+    highDir = await buildLocalDatDirectory(highFile.file);
+  }, 600_000);
+
+  async function openAt(wantsHighRes: boolean) {
+    let report!: PortalPrefetchReport;
+    const sd = await openLocalStreamingDats({
+      readWhole: async () => readFileSync(DAT_PATHS.local).buffer.slice(0) as ArrayBuffer,
+      phase: LOCAL_DAT_PHASE_2,
+      preloadTextureIds: () => GameUI.preloadTextureIds(),
+      wantsHighRes: () => wantsHighRes,
+      onPrefetch: (r) => { report = r; },
+      deps: {
+        source: async () => ({
+          kind: 'folder', mode: 'install', folderName: 'x', check: {} as never, has: () => true, pinned: () => true, identity: () => null,
+          fileFor: async (role: DatRole) => (role === 'portal' ? portalFile.file : role === 'highres' ? highFile.file : ({ ...noFile, tag: role }) as unknown as DatSlices),
+        }) as never,
+        locks: null,
+        indexCache: false,
+        buildDirectory: async (f) => (f === portalFile.file ? portalDir : f === highFile.file ? highDir : fakeDirs[(f as unknown as { tag: string }).tag]),
+        createReader: (f, d) => (f === portalFile.file || f === highFile.file ? createLocalChainReader(f, d.header) : new FakeReader()),
+      },
+    });
+    return { sd, report };
+  }
+
+  const highresResident = (sd: Awaited<ReturnType<typeof openAt>>['sd']): { files: number; bytes: number } => {
+    let files = 0; let bytes = 0;
+    for (const id of highDir.listIds()) if (sd.store.isResident('highres', id)) { files++; bytes += highDir.sizeOf(id); }
+    return { files, bytes };
+  };
+
+  it('Very High: the landscape textures keep their level 0 on disk, the environment ones are prefetched, and the pinned bytes stay bounded', async () => {
+    const { sd, report } = await openAt(true);
+    const hi = highresResident(sd);
+    console.log(`[phase2 very high] ${report.roots} roots -> ${report.files} files, ${report.bytes} B prefetched, ${report.pinnedBytes} B pinned; highres level resident: ${hi.files} files, ${hi.bytes} B`);
+    let landscapeLevels = 0;
+    for (const id of landscapeRootIds(sd.portal)) {
+      const data = sd.portal.getFileData(id);
+      if (!data || id >>> 24 !== 0x05) continue;
+      const levels = SurfaceTexture.read(new DatReader(data)).textures;
+      if (levels.length < 2 || !highDir.has(levels[0])) continue;
+      landscapeLevels++;
+      expect(sd.store.isResident('highres', levels[0])).toBe(false); // never drawn at the landscape kind: not fetched, not pinned
+    }
+    expect(landscapeLevels).toBeGreaterThan(5); // the real terrain has highres level-0 files to leave out (else this test proves nothing)
+    expect(hi.files).toBeGreaterThan(0); // ... and environment textures did get theirs
+    expect(report.pinnedBytes).toBeGreaterThan(0);
+    expect(report.pinnedBytes).toBeLessThan(0.5 * 256 * 1024 * 1024); // well inside the resident cap
+    (sd.store as LocalDatStore).close();
+  }, 300_000);
+
+  it('the same open at High pulls no level-0 files at all', async () => {
+    const { sd, report } = await openAt(false);
+    expect(highresResident(sd).files).toBe(0);
+    console.log(`[phase2 high] ${report.pinnedBytes} B pinned`);
+    (sd.store as LocalDatStore).close();
+  }, 300_000);
+
+  it('closes the adapters', () => { portalFile.close(); highFile.close(); noteDatMiss(); });
 });

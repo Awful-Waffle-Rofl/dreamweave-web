@@ -66,6 +66,12 @@ export interface PortalRootPlan {
    * character-creation layout (uiArtRoots and CHARGEN_LAYOUTS, which the hosted set loads as its ui and world packs).
    */
   world: number[];
+  /**
+   * The subset of `world` whose textures are only ever drawn at the portal level: the landscape kind never takes the
+   * highres level (TextureSamplerPrefs.usesHighResLevel), so a Very High walk must not pull level 0 for these (TextureManager
+   * and the road, corner and side maps read the portal level only). Terrain is ~40 textures but their level 0 files are large.
+   */
+  landscape: number[];
 }
 
 const uniq = (ids: Iterable<number | undefined>): number[] => {
@@ -142,6 +148,21 @@ export function terrainRootIds(portal: Pick<PortalRootSources['portal'], 'getFil
   ]);
 }
 
+/** The terrain roots that draw only the portal level: the landscape textures, the alpha maps and road maps, the landscape detail surface. */
+export function landscapeRootIds(portal: Pick<PortalRootSources['portal'], 'getFileData'>): number[] {
+  const region = portal.getFileData(0x13000000);
+  if (!region) return [];
+  const tm = new RegionDesc(new DatReader(region)).terrainInfo.landSurfaces.texMerge;
+  if (!tm) return [];
+  return uniq([
+    ...tm.terrainDesc.map((d) => d.terrainTex.texGID),
+    ...tm.cornerTerrainMaps.map((m) => m.texGID),
+    ...tm.sideTerrainMaps.map((m) => m.texGID),
+    ...tm.roadMaps.map((m) => m.roadTexGID),
+    regionDetailSurfaces(tm).landscape?.texGID,
+  ]);
+}
+
 /** The sky's object ids across every day group (RegionDesc SkyDesc). */
 export function skyRootIds(portal: Pick<PortalRootSources['portal'], 'getFileData'>): number[] {
   const region = portal.getFileData(0x13000000);
@@ -179,7 +200,8 @@ export function planPortalRoots(src: PortalRootSources, onProblem: (group: strin
     ...group('in-world layouts', () => layoutArtIds(src.local, inWorldLayoutIds(src.local)), [] as number[]),
     ...group('chargen layouts', () => layoutArtIds(src.local, CHARGEN_LAYOUTS), [] as number[]),
   ]);
-  return { splash, preworld, world };
+  const landscape = group('landscape', () => landscapeRootIds(src.portal), [] as number[]);
+  return { splash, preworld, world, landscape };
 }
 
 /** The roots of a plan as closure keys, every group once. */
