@@ -4,8 +4,8 @@
  * answers the pre-carve renderer code gave.
  *
  * The expected values (tests/_harness/worldGeomFloodGoldenValues.ts) were produced by tools/wg-flood-golden-gen.ts running the ORIGINAL
- * renderer functions at origin/main 26812db5 over the scenarios of tests/_harness/worldGeomFloodScenarios.ts: eight hand-placed camera
- * poses plus sweeps (every cell's centre, four headings; both sides of every outside portal at three distances) on the Holtburg
+ * renderer functions at origin/main 26812db5 over the scenarios of tests/_harness/worldGeomFloodScenarios.ts: 13 hand-placed camera
+ * poses (8 real + 5 synthetic) plus sweeps (every cell's centre, four headings; both sides of every outside portal at three distances) on the Holtburg
  * 0xA9B4 interiors, the dungeon 0x5950 and a synthetic chain of rooms. Compared with `toEqual` on strings, so to the last bit.
  *
  * The synthetic block needs no dats and always runs (CI has none); the Holtburg and dungeon parts skip without the client dats.
@@ -128,7 +128,7 @@ describe.skipIf(!HAVE_DATS)('world-geom portal flood: Holtburg 0xA9B4 interiors 
     blocks = BLOCKS.map((block, i) => ({ block, fd: fds[i] }));
   }, 240_000);
 
-  it('the golden is the real thing: 123 Holtburg cells, 608 dungeon cells, eight hand poses', () => {
+  it('the golden is the real thing: 123 Holtburg cells, 608 dungeon cells, 13 hand poses (8 real + 5 synthetic)', () => {
     expect(blocks[0].fd.ids.length).toBe(123);
     expect(blocks[1].fd.ids.length).toBe(608);
     expect(HAND.length).toBe(13);

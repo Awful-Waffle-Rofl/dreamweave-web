@@ -5,6 +5,8 @@
  * forbids those for new tests, and a scan would miss a re-export chain.)
  */
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 vi.mock('three', () => { throw new Error('@ac/world-geom must not import three'); });
 
@@ -23,6 +25,13 @@ function square(other: number, z: number, viewerPositive: boolean): CellPortalVi
 }
 
 describe('world-geom portal flood: three-free', () => {
+  it('the world-geom package declares no three dependency', () => {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, '..', 'packages/world-geom/package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      expect(Object.keys(pkg[field] ?? {})).not.toContain('three');
+    }
+  });
+
   it('loads with three mocked to throw', () => {
     expect(typeof floodIndoorView).toBe('function');
     expect(typeof DoorwayFlood).toBe('function');
