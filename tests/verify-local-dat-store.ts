@@ -138,8 +138,8 @@ describe('local stream decision', () => {
   });
 
   it('the override is honoured in a dev build and in an agent build', () => {
-    expect(localStreamEnabled('?localStream=1', dev)).toBe(true);
-    expect(localStreamEnabled('?a=b&localStream=1', agent)).toBe(true);
+    expect(localStreamEnabled('?localStream=1', dev, false)).toBe(true);
+    expect(localStreamEnabled('?a=b&localStream=1', agent, false)).toBe(true);
     expect(localStreamEnabled('?localStream=0', dev, true)).toBe(false);
     expect(localStreamEnabled('', dev, true)).toBe(true);
   });
@@ -147,6 +147,12 @@ describe('local stream decision', () => {
   const sources = (kind: string) => ({ portal: { kind }, cell: { kind }, local: { kind }, highres: { kind } });
   const plan = (over: Partial<Parameters<typeof localStreamApplies>[0]> = {}) => ({
     search: '?localStream=1', flags: dev, hostedSet: false, separateWorld: false, dreamweave: true, sources: sources('local'), ...over,
+  });
+
+  it('the shipped default streams in the player build and a link cannot turn it off', () => {
+    expect(localStreamApplies(plan({ search: '', flags: player }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '?localStream=0', flags: player }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '', flags: agent }))).toBe(true);
   });
 
   it('the plan applies only to a DreamWeave boot from the player\'s own files with no hosted set or separate world', () => {
