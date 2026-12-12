@@ -117,29 +117,29 @@ describe('local stream decision', () => {
   const dev = { urlOverrides: true, agentBuild: false };
   const agent = { urlOverrides: false, agentBuild: true };
 
-  it('the shipped constant is OFF', () => {
-    expect(LOCAL_DAT_STREAM_DEFAULT).toBe(false);
+  it('the shipped constant is ON (phase 1)', () => {
+    expect(LOCAL_DAT_STREAM_DEFAULT).toBe(true);
   });
 
-  it('with the constant off, no build streams unless a dev or agent build asks', () => {
-    expect(localStreamEnabled('', player)).toBe(false);
-    expect(localStreamEnabled('', dev)).toBe(false);
-    expect(localStreamEnabled('', agent)).toBe(false);
-    expect(localStreamEnabled('?localStream=0', dev)).toBe(false);
-    expect(localStreamEnabled('?localStream=maybe', dev)).toBe(false);
+  it('with the base off, no build streams unless a dev or agent build asks', () => {
+    expect(localStreamEnabled('', player, false)).toBe(false);
+    expect(localStreamEnabled('', dev, false)).toBe(false);
+    expect(localStreamEnabled('', agent, false)).toBe(false);
+    expect(localStreamEnabled('?localStream=0', dev, false)).toBe(false);
+    expect(localStreamEnabled('?localStream=maybe', dev, false)).toBe(false);
   });
 
   it('the override is ignored in the player build, in both directions', () => {
-    expect(localStreamEnabled('?localStream=1', player)).toBe(false);
-    expect(localStreamEnabled('?localStream=1&x=2', player)).toBe(false);
+    expect(localStreamEnabled('?localStream=1', player, false)).toBe(false);
+    expect(localStreamEnabled('?localStream=1&x=2', player, false)).toBe(false);
     // With the constant on (a later release), a link cannot switch it off for a player either.
     expect(localStreamEnabled('?localStream=0', player, true)).toBe(true);
     expect(localStreamEnabled('', player, true)).toBe(true);
   });
 
   it('the override is honoured in a dev build and in an agent build', () => {
-    expect(localStreamEnabled('?localStream=1', dev)).toBe(true);
-    expect(localStreamEnabled('?a=b&localStream=1', agent)).toBe(true);
+    expect(localStreamEnabled('?localStream=1', dev, false)).toBe(true);
+    expect(localStreamEnabled('?a=b&localStream=1', agent, false)).toBe(true);
     expect(localStreamEnabled('?localStream=0', dev, true)).toBe(false);
     expect(localStreamEnabled('', dev, true)).toBe(true);
   });
@@ -147,6 +147,12 @@ describe('local stream decision', () => {
   const sources = (kind: string) => ({ portal: { kind }, cell: { kind }, local: { kind }, highres: { kind } });
   const plan = (over: Partial<Parameters<typeof localStreamApplies>[0]> = {}) => ({
     search: '?localStream=1', flags: dev, hostedSet: false, separateWorld: false, dreamweave: true, sources: sources('local'), ...over,
+  });
+
+  it('the shipped default streams in the player build and a link cannot turn it off', () => {
+    expect(localStreamApplies(plan({ search: '', flags: player }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '?localStream=0', flags: player }))).toBe(true);
+    expect(localStreamApplies(plan({ search: '', flags: agent }))).toBe(true);
   });
 
   it('the plan applies only to a DreamWeave boot from the player\'s own files with no hosted set or separate world', () => {
@@ -162,10 +168,10 @@ describe('local stream decision', () => {
     for (const flags of [player, dev, agent]) {
       for (const search of ['', '?localStream=1', '?localStream=0']) {
         const expected = flags !== player && search === '?localStream=1';
-        expect(localStreamApplies(plan({ search, flags })), `${JSON.stringify(flags)} ${search}`).toBe(expected);
+        expect(localStreamApplies(plan({ search, flags, base: false })), `${JSON.stringify(flags)} ${search}`).toBe(expected);
       }
     }
-    expect(localStreamApplies(plan({ search: '', flags: player }))).toBe(false);
+    expect(localStreamApplies(plan({ search: '', flags: player, base: false }))).toBe(false);
   });
 
   it('a phase with no ranged role never streams', () => {

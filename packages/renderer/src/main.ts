@@ -167,8 +167,8 @@ import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitStartup } from './dreamweave/gfx/firstVisit.js';
 import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
 import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
-import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
-import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
+import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -1876,7 +1876,7 @@ async function main() {
     noteWholeCache(interrogations);
     preworldReporter?.bootStage('patch_download');
   }
-  // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
+  // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
@@ -24369,7 +24369,7 @@ async function main() {
     const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
     const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
     dwSlowPrompt = createSlowPromptDriver({
-      armed: !loadTierMeta(tierStorage).slowPromptShown && gfx.get().chosen !== 'classic' && !dwSoftwareGpu,
+      armed: slowPromptArmed({ shown: loadTierMeta(tierStorage).slowPromptShown, chosen: gfx.get().chosen, softwareGpu: dwSoftwareGpu, tipsOverride: tipsUrlOverrideActive() }),
       forced: forcedPrompt,
       sample: () => ({
         windowMedianMs: sceneManager.dynamicResolution?.lastWindowMedianMs ?? null,

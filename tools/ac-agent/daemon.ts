@@ -26,7 +26,7 @@ import { createServer as createNetServer } from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld } from '../lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld, withParams, withToolTipsOff } from '../lib/game-session.ts';
 import { READ_PAGE_STORAGE_JS, gameOriginOf, mergePageStorage, pageStorageFile, readPageStorage, restorePageStorageScript, writePageStorage, type SavedPageStorage } from './pageStorage.ts';
 import { STATE_DIR, accountForProfile, clearInfo, listInfos, logFile, pickStaleSnapshots, readInfo, writeInfo } from './state.ts';
 import { type AgentEra, agentEra, eraAccount } from './eras.ts';
@@ -302,6 +302,16 @@ export function setPlayerAccess(account: string, era: AgentEra): boolean {
   return r.status === 0 && accountAccessLevel(account, era) === a.player;
 }
 
+/**
+ * The page URL the daemon opens for its own session: `base` (which may carry its own query, e.g. `?datSet=<production set>`), the agent
+ * API, the bridge, the account, the era, and the operator's AC_EXTRA_QUERY, then the tools' `tips=0` (withToolTipsOff) so the tips card
+ * stays off the agent's screenshots. `AC_TIPS=1` in `env`, or a `tips=` in the base or AC_EXTRA_QUERY, keeps the tips on.
+ */
+export function agentPageUrl(o: { base: string; bridge: string | null; account: string; eraId?: string | null; extraQuery?: string; env?: NodeJS.ProcessEnv }): string {
+  const url = `${o.base}${o.base.includes('?') ? '&' : '?'}ace&agent&bridge=${o.bridge}&account=${encodeURIComponent(o.account)}&password=${encodeURIComponent(o.account)}${o.eraId ? `&era=${o.eraId}` : ''}${o.extraQuery ? `&${o.extraQuery}` : ''}`;
+  return withParams(url, withToolTipsOff(url, [], o.env ?? process.env));
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const log = logFile(args.profile);
@@ -391,7 +401,7 @@ async function main(): Promise<void> {
     }
   }
   // A base may carry its own query (e.g. ?datSet=<production set> to play on the streamed DATs).
-  let url = args.attach ?? `${base}${base!.includes('?') ? '&' : '?'}ace&agent&bridge=${bridge}&account=${encodeURIComponent(args.account)}&password=${encodeURIComponent(args.account)}${args.era.id ? `&era=${args.era.id}` : ''}${process.env.AC_EXTRA_QUERY ? `&${process.env.AC_EXTRA_QUERY}` : ''}`;
+  let url = args.attach ?? agentPageUrl({ base: base!, bridge, account: args.account, eraId: args.era.id, extraQuery: process.env.AC_EXTRA_QUERY, env: process.env });
 
   // ── Browser: headed on the real GPU (watchable), or headless GPU; or the human's own, attached ──
   let browser: Browser;

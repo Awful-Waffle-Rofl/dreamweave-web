@@ -18,8 +18,8 @@
  * below says yes. The switch is a code constant, never a config value (CLAUDE.md, Hard rules).
  */
 
-/** The master switch. OFF: the boot reads every dat whole, exactly as before this feature existed. */
-export const LOCAL_DAT_STREAM_DEFAULT = false;
+/** The master switch. ON (phase 1 shipped on): the boot streams per LOCAL_DAT_PHASE. Set to false to roll back: the boot then reads every dat whole, exactly as before this feature existed. */
+export const LOCAL_DAT_STREAM_DEFAULT = true;
 
 export type LocalDatRole = 'portal' | 'cell' | 'local' | 'highres';
 
