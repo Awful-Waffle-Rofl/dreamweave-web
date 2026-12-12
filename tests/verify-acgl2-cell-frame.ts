@@ -11,7 +11,7 @@ import {
   Acgl2, BLOCK_SIZE, CELL_PIPELINE_OF, CellLib, CellLoader, CellLightGather, CellLightStore, LIGHT_SET_OBJECT_BASE, ModelLib, PART_CELL_MESH, PIPELINE_COUNT,
   PIPE_CELL, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA, PIPE_CELL_ALPHA_ADD, PIPE_CELL_CLIP, PIPE_CELL_INVALPHA, PIPE_CELL_INVALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA,
   PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_LAND, REC_INTS, REC_PIPELINE, REC_PART, StaticLightPool,
-  Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
+  PART_CELL, Particles, WorldLoader, particleHostOf, type CellData, type CellFrameInput, type DrawTarget, type FrameInput, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -278,7 +278,7 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     expect(opaqueRecords(r).every((x) => x.part === out)).toBe(true);
   });
 
-  it('particles in the indoor view: a land-cell emitter draws with the landscape (before the depth clear), an env-cell emitter after the cells; outdoors nothing clears', () => {
+  it('particles in the indoor view: a land-cell emitter draws with the landscape (opaque AND alpha records, before the depth clear), an env-cell emitter after the cells; outdoors nothing clears', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);
     addOutdoorPart(r);
@@ -287,39 +287,78 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
       offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
       startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
     } as unknown as ParticleEmitterInfo;
+    const fading = { ...info, startTrans: 0.5, finalTrans: 0.5 } as unknown as ParticleEmitterInfo; // a fading emitter draws through the blended pipeline: the alpha list
     const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
     (r.a as unknown as { particles: Particles | null }).particles = p;
     const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
     const zero = { x: 0, y: 0, z: 0 };
+    // four emitters of two instances each, in start order: instance runs at 0, 72, 144 and 216 bytes (36 B per instance)
     expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
     expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
-    // Each instanced draw is named by the byte offset of its instance run (location 4, set just before it): the land-cell emitter started first, so its two
-    // instances sit at 0, the env-cell emitter's at 2 x 36 B. The WHICH matters, not only the count.
-    const seq = (f: CellFrameInput): string[] => {
+    expect(p.start(fading, { matrix: at(OX + 12, OZ - 11) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(fading, { matrix: at(OX + 13, OZ - 11) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    // Each instanced draw is named by the byte offset of its instance run (location 4, set just before it). The WHICH matters, not only the count.
+    const seq = (f: CellFrameInput): { opaque: string[]; alpha: string[] } => {
       r.a.setCellFrame(f);
       r.a.invalidateGlState();
       r.a.beginFrame(frameInput(CAM));
-      const from = r.fake.log.length;
+      const names = (from: number): string[] => {
+        const out: string[] = [];
+        let off = -1;
+        for (const c of r.fake.since(from)) {
+          if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+          else if (c.name === 'drawElementsInstanced') out.push(`inst@${off}`);
+          else if (c.name === 'drawElements' || c.name === 'clear') out.push(c.name);
+        }
+        return out;
+      };
+      const f0 = r.fake.log.length;
       r.a.drawOpaque(TARGET);
-      const out: string[] = [];
-      let off = -1;
-      for (const c of r.fake.since(from)) {
-        if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
-        else if (c.name === 'drawElementsInstanced') out.push(`inst@${off}`);
-        else if (c.name === 'drawElements' || c.name === 'clear') out.push(c.name);
-      }
-      return out;
+      const opaque = names(f0);
+      const f1 = r.fake.log.length;
+      r.a.drawAlpha(TARGET);
+      return { opaque, alpha: names(f1) };
     };
     const indoor = seq(cellFrame(1, true, [CELL_A]));
-    expect(p.recordCount(0)).toBe(2); // one record per emitter
-    const clear = indoor.indexOf('clear');
+    expect(p.recordCount(0)).toBe(2); // one opaque record per plain emitter
+    expect(p.recordCount(1)).toBe(2); // one alpha record per fading emitter
+    const clear = indoor.opaque.indexOf('clear');
     expect(clear).toBeGreaterThan(0);
-    expect(indoor.slice(0, clear).filter((n) => n.startsWith('inst'))).toEqual(['inst@0']); // the land-cell emitter, with the landscape
-    expect(indoor.slice(clear + 1).filter((n) => n.startsWith('inst'))).toEqual(['inst@72']); // the env-cell emitter, after the cells
-    expect(indoor[indoor.length - 1]).toBe('inst@72');
+    expect(indoor.opaque.slice(0, clear).filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@144']); // the land-cell emitters, opaque then alpha, with the landscape
+    expect(indoor.opaque.slice(clear + 1).filter((n) => n.startsWith('inst'))).toEqual(['inst@72']); // the env-cell emitter, after the cells
+    expect(indoor.opaque[indoor.opaque.length - 1]).toBe('inst@72');
+    expect(indoor.alpha.filter((n) => n.startsWith('inst'))).toEqual(['inst@216']); // drawAlpha: only the env-cell emitter's alpha record is left
     const outdoors = seq(cellFrame(0, true, [CELL_A]));
-    expect(outdoors).not.toContain('clear');
-    expect(outdoors.filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@72']);
+    expect(outdoors.opaque).not.toContain('clear');
+    expect(outdoors.opaque.filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@72']);
+    expect(outdoors.alpha.filter((n) => n.startsWith('inst')).sort()).toEqual(['inst@144', 'inst@216']); // no split: both in drawAlpha
+  });
+
+  it('particles on an env-cell part: removing the cell and reusing its part row stops the emitter (removeCell bumps the part generation)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const w = r.w;
+    let row = -1;
+    for (let i = w.dynCap; i < w.partLimit; i++) if (w.alive[i] === 1 && (w.flags[i] & PART_CELL) !== 0) { row = i; break; }
+    expect(row).toBeGreaterThanOrEqual(0);
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    const h = p.start(info, { staticPart: row }, -1, { x: 0, y: 0, z: 0 });
+    expect(h).toBeGreaterThan(0);
+    p.update(0.05);
+    expect(p.emitterOf(h)!.sim.parentGone).toBe(false);
+    r.cl.unloadCell(CELL_A);
+    // the freed row is reused by a later part (a free row is popped last in, first out): keep adding until it comes back
+    let reused = false;
+    for (let k = 0; k < 40 && !reused; k++) reused = addOutdoorPart(r) === row;
+    expect(reused).toBe(true); // `alive` is 1 again for that row: only the generation tells the parts apart
+    expect(w.alive[row]).toBe(1);
+    p.update(0.05);
+    expect(p.emitterOf(h)!.sim.parentGone).toBe(true);
   });
 
   it('setCellFrame copies the ids: the host reuses its sets, and a later mutation of them changes nothing already handed over', () => {

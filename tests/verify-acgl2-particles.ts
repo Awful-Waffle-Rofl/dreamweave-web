@@ -11,6 +11,7 @@
  * The sim itself is pinned by verify-acgl2-particles-golden.ts.
  */
 import { describe, expect, it } from 'vitest';
+import { particleSplit } from '../packages/acgl2/src/draw/ParticleSplit.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -473,6 +474,84 @@ describe('acgl2 particles - the manager', () => {
     (nearest.s.r.a as unknown as { particles: Particles | null }).particles = nearest.s.p;
     nearest.s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 70) }, -1, zero, { inLandCell: false });
     expect(order(nearest.s)).toEqual([nearest.offs.far, nearest.offs.near, nearest.offs.particle]);
+  });
+
+  it('R2: particleSplit picks the fewest-inversion split, not the first smaller key (a low-key outlier cannot drag a particle in front of farther records)', () => {
+    const wk = Float32Array.of(100, 30, 90, 80);
+    const at = (key: number, from = 0, count = 4): number => particleSplit(0, from, count, Float64Array.of(key), wk);
+    expect(at(60)).toBe(4); // first-fit would stop at 1 and draw the particle before the farther 90 and 80
+    expect(at(95)).toBe(1);
+    expect(at(200)).toBe(0);
+    expect(at(5)).toBe(4);
+    expect(at(85, 1)).toBe(3); // never before `from`
+    expect(at(60, 4, 4)).toBe(4); // an empty remainder
+    expect(particleSplit(0, 0, 3, Float64Array.of(90), Float32Array.of(100, 90, 80))).toBe(2); // equal key: the world record first
+    const mono = Float32Array.of(110, 40);
+    expect(particleSplit(0, 0, 2, Float64Array.of(80), mono)).toBe(1);
+    expect(particleSplit(0, 0, 0, Float64Array.of(80), mono)).toBe(0);
+  });
+
+  it('R2: with a non-monotone world list the particle lands at the min-inversion split, and several records at one split draw in one call', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const target = { framebuffer: null, width: 64, height: 64 };
+    const s = setup([PIPE_MESH_ALPHA]);
+    const slot = s.r.w.addBlock(0);
+    for (let k = 0; k < 4; k++) s.r.w.addPart(slot, addChain(s.r, [addMesh(s.r, [PIPE_MESH_ALPHA])]), matrix(96, 0, 100 + 30 * k), 96, 0, 100 + 30 * k);
+    (s.r.a as unknown as { particles: Particles | null }).particles = s.p;
+    // two emitters, both ~60 m from the camera (z = 60), at the same split
+    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 0, 120) }, -1, zero, { inLandCell: false });
+    s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(97, 0, 120) }, -1, zero, { inLandCell: false });
+    s.r.a.beginFrame(frame([96, 3, 60]));
+    const w = s.r.w;
+    expect(w.alphaCount).toBe(4);
+    const worldOffs: number[] = [];
+    for (let i = 0; i < w.alphaCount; i++) worldOffs.push(w.alphaList[i * 6 + 4] * 4); // REC_FIRST = field 4 of a record (REC_INTS 6)
+    expect(s.p.recordCount(1)).toBe(2);
+    expect(s.p.alphaKeys[0]).toBeGreaterThan(55); expect(s.p.alphaKeys[0]).toBeLessThan(65);
+    const run = (keys: number[]): { calls: number[]; instanced: number } => {
+      w.alphaKey.set(keys);
+      const from = s.r.fake.log.length;
+      s.r.a.drawAlpha(target);
+      const c = s.r.fake.since(from).filter((x) => x.name === 'drawElements' || x.name === 'drawElementsInstanced');
+      return { calls: c.map((x) => x.args[3] as number), instanced: c.filter((x) => x.name === 'drawElementsInstanced').length };
+    };
+    const pOff = s.r.batches.first[s.r.meshes[s.mesh].batchStart] * 4;
+    // keys [100, 30, 90, 80]: the particle (60) goes after all four (one inversion: the 30), not after the first
+    const a = run([100, 30, 90, 80]);
+    expect(a.calls.filter((x) => x !== pOff)).toEqual(worldOffs);
+    expect(a.calls.slice(0, 4)).toEqual(worldOffs);
+    expect(a.instanced).toBe(2); // 2 records; each is one batch row (one call each at 36 B offsets)
+    // keys [100, 90, 30, 20]: after the second record; both particle records together
+    const b = run([100, 90, 30, 20]);
+    expect(b.calls).toEqual([worldOffs[0], worldOffs[1], pOff, pOff, worldOffs[2], worldOffs[3]]);
+    // the first record drew with the lower instance offset: the two particle draws are in their own sort order, as before
+    const sorted = s.p.alphaKeys[0] >= s.p.alphaKeys[1];
+    expect(sorted).toBe(true);
+  });
+
+  it('R2: the alpha sort key is the emitter CYpt: a land-cell emitter beyond 50 m takes its land cell\'s 2-D distance, an env-cell emitter the 3-D distance', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    const keyOf = (inLandCell: boolean): number => {
+      const s = setup([PIPE_MESH_ALPHA]);
+      s.p.start(info({ maxParticles: 1, initialParticles: 1 }), { matrix: matrix(96, 40, 150) }, -1, zero, { inLandCell });
+      s.p.beginFrame(cam(96, 3, 60));
+      expect(s.p.recordCount(1)).toBe(1);
+      return s.p.alphaKeys[0];
+    };
+    // viewer (96, 3, 60), emitter (96, 40, 150): 3-D sqrt(37^2 + 90^2); its land cell (cells are 24 m: x 96..120, z 144..168, centre (108, 156)) sqrt(12^2 + 96^2)
+    expect(keyOf(false)).toBeCloseTo(Math.sqrt(37 * 37 + 90 * 90), 3);
+    expect(keyOf(true)).toBeCloseTo(Math.sqrt(12 * 12 + 96 * 96), 3);
+  });
+
+  it('R2: a dynamic-band row is not a static part (the band frees rows without a generation bump): start refuses it', () => {
+    const s = setup();
+    const dyn = s.r.w.dyn!;
+    const o = dyn.addObject(makeRec(5, [s.chain]));
+    const rows = { first: 0, count: 0 };
+    expect(dyn.rowsOf(o, rows)).toBe(true);
+    dyn.setObjectPose(o, matrix(1, 2, 3));
+    expect(s.p.start(info(), { staticPart: rows.first }, -1, { x: 0, y: 0, z: 0 })).toBe(0);
+    expect(s.p.stats.refused).toBe(1);
   });
 
   it('capacity: instances that do not fit the staging buffer are dropped and counted, nothing throws', () => {

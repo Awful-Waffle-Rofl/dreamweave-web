@@ -15,6 +15,7 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { particleSplit } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
 import { World, type ModelStore } from './world/World.js';
@@ -717,6 +718,7 @@ export class Acgl2 {
     w.cull(f);
     w.updateUniforms(f);
     this.particles?.beginFrame(f);
+    this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
   }
@@ -778,9 +780,13 @@ export class Acgl2 {
       this.executor.execute(list, splitAt, ctx);
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
+      // Both lists: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth, so a
+      // land-cell emitter's ALPHA records (fire, smoke, sparks) go in before the clear as well; `drawAlpha` then leaves them out.
       const ps = this.particles;
       const backdrop = ps !== null && ps.recordCount(0) > 0 && ps.prepareDraw(0);
+      const backdropAlpha = ps !== null && ps.recordCount(1) > 0 && ps.prepareDraw(1);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 1);
+      if (backdropAlpha) { ps!.drawRecords(1, 0, ps!.recordCount(1), 1); this.landAlphaDrawn = true; }
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
@@ -790,24 +796,32 @@ export class Acgl2 {
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
+  /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
+  private landAlphaDrawn = false;
+
   /**
    * The world's alpha list with the particle alpha records merged in. Retail files a particle's parts in the same alpha list as everything else
-   * (`AddMeshToAlphaList @ 0059c230`), so a particle farther than a translucent surface is blended BEFORE it. Here each particle record (far to near, by emitter
-   * distance) is drawn after the world records whose CYpt (`World.alphaKey`) is at least its own, and before the first one that is smaller. The planner's order
-   * is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order: exact only when the
-   * list is monotone. Records of one list are never reordered among themselves.
+   * (`AddMeshToAlphaList @ 0059c230`), so a particle farther than a translucent surface is blended BEFORE it. Each particle record (far to near, by its emitter's
+   * CYpt) goes at the split of the world list that has the fewest inversions against `World.alphaKey` (`particleSplit`), never before the previous record's split.
+   * The planner's order is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order, but one
+   * outlier record cannot drag a particle in front of the farther records behind it. Records of the world list are never reordered among themselves, and several
+   * particle records at one split are drawn in one call.
    */
   private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
     const ps = this.particles;
     if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
     const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey;
+    const land = this.landAlphaDrawn ? 0 : -1; // the land-cell records already went in before the depth clear
     let from = 0;
-    for (let r = 0; r < n; r++) {
-      let to = from;
-      while (to < count && wk[to] >= keys[r]) to++;
-      if (to > from) this.executor.execute(list, to, ctx, from);
-      from = to;
-      ps.drawRecords(1, r, r + 1);
+    let r = 0;
+    let at = n > 0 ? particleSplit(0, from, count, keys, wk) : 0;
+    while (r < n) {
+      if (at > from) this.executor.execute(list, at, ctx, from);
+      from = at;
+      let e = r + 1, next = 0;
+      while (e < n) { next = particleSplit(e, from, count, keys, wk); if (next !== at) break; e++; }
+      ps.drawRecords(1, r, e, land);
+      r = e; at = next;
     }
     if (from < count) this.executor.execute(list, count, ctx, from);
   }

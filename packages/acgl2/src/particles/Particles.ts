@@ -418,7 +418,8 @@ export class Particles {
     }
     if ('staticPart' in parent) {
       const i = parent.staticPart;
-      if (!w || !pm || !(i >= 0 && i < w.partLimit)) return null;
+      // Rows below `dynCap` are the dynamic band (DynamicParts frees them without bumping `partGen`): a band row is reached through its handle, never as a static part.
+      if (!w || !pm || !(i >= w.dynCap && i < w.partLimit)) return null;
       const wp = new Float64Array(3);
       const gen = w.partGen[i];
       if (w.alive[i] === 0) return null;
@@ -653,7 +654,7 @@ export class Particles {
         const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
         this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
         this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
-        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = emitterDist; this.recLand[q] = s.inLandCell ? 1 : 0;
+        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; // the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance) this.recLand[q] = s.inLandCell ? 1 : 0;
         if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
       }
     }

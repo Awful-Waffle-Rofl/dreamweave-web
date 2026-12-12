@@ -242,7 +242,7 @@ particle meshes, `drawAlpha` with the alpha-family batches. `parent` is a dynami
 Parents. A dynamic handle's emitter is killed only when the handle dies (`isLive` false, so a reused slot, which has a new handle, never revives it). While the object is
 alive but has no pose (not posed yet, hidden this frame, or its last pose was rejected) the emitter HOLDS: its clock does not run, nothing is drawn or emitted,
 `stats.waiting` counts it, and it resumes when a pose returns. `start` on a not yet posed object is allowed (A3.3 fires hooks at creation): the initial burst
-(`InitEnd`) then runs at the first posed `update`. A `{ staticPart }` parent captures `World.partGen[row]` (bumped each time a part row is freed, rows being reused by the
+(`InitEnd`) then runs at the first posed `update`. A hidden owner freezes its emitters rather than ending them (a waiting emitter is never removed, even a stopped one, until the handle dies). A `{ staticPart }` parent (a row at or above `World.dynCap`; a dynamic-band row is refused, the band frees rows without a generation) captures `World.partGen[row]` (bumped each time a part row is freed, rows being reused by the
 next `addPart`) and stops when the row is freed or reused. `start` needs `opts.inLandCell` for a handle or a matrix parent (no cell of its own; it throws without) and
 derives it from the part's `PART_CELL` flag for a static part; false takes the 3-D viewer distance, true the land cell's 2-D one beyond 50 m (`UpdateObjCell`).
 
@@ -286,13 +286,16 @@ Differences from retail that remain (each is a place the shared simulation, pinn
 5. The in-view half of `ShouldDrawParticles` (the object's cell being in view) is not modelled: an emitter behind the camera still simulates and is laid out.
 6. Alpha order is an approximation. Retail files every translucent part, a particle's included, in one alpha list (`AddMeshToAlphaList @ 0059c230`, flushed in insertion
    order by `FlushAlphaList @ 0059d2e0`; nothing sorts at the flush), so the order is cell-major (cells far to near, CYpt-descending inside a cell). Here the world's
-   alpha list keeps its planner order and each particle alpha record (far to near by emitter distance) is drawn after the world records whose CYpt (`World.alphaKey`, written
-   by `ListFill`) is at least its own and before the first smaller one (`Acgl2.drawAlpha`): a particle behind a window or water plane blends before it, as in retail. The
-   planner's order is not monotone in CYpt, so a particle can land a cell off from where retail files it; exact retail order would need one virtual part per (emitter,
-   mesh run) filed through `ListFill` (a larger change). Opaque and clip particle records: in the indoor view with a landscape backdrop (`cellFrameMode` 1) a land-cell
-   emitter draws with the landscape, before the depth clear, and an env-cell emitter after the cells (a retail particle is drawn with the cell its object is in; inferred
-   from the `PView::DrawCells` structure, not rendered); otherwise after the world's opaque list. Particles are lit by the sun and ambient only: the env-cell light pool
-   (A3.4) is not applied, and emitters of the sky pass are not covered.
+   alpha list keeps its planner order and each particle alpha record (far to near) is merged into it by CYpt: the record's key is its emitter's CYpt (what
+   `UpdateViewerDistance` computes: the 3-D distance, or for a land-cell emitter beyond 50 m its land cell's 2-D distance, the same quantity `World.alphaKey` holds per
+   world record, written by `ListFill`), and it goes at the split of the world list with the fewest inversions (`particleSplit`: records before it that are nearer plus
+   records after it that are farther; ties draw the world record first), never before the previous particle record's split. The planner's order is not monotone in CYpt,
+   so a particle can land a cell off from where retail files it, but one outlier record cannot drag it in front of farther ones. Particle records at one split draw in
+   one call. Exact retail order would need one virtual part per (emitter, mesh run) filed through `ListFill` (a larger change). Indoor view with a landscape backdrop
+   (`cellFrameMode` 1): `PView::DrawCells @ 005a4840` runs `LScape::draw`, `FlushAlphaList(0.0)`, then the depth `Clear(4)`, then the env cells, so a land-cell emitter's
+   opaque, clip AND alpha records draw before the clear and an env-cell emitter's after the cells (alpha records of the latter in `drawAlpha`'s merge); the world's own
+   landscape alpha entries still sit in the single alpha list after the clear, which retail does not do. Particles are lit by the sun and ambient only: the env-cell
+   light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
 ## Graphics options (A4.9): every retail option row and where it lands
