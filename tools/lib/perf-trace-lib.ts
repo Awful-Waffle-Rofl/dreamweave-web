@@ -22,7 +22,7 @@ import { SLOW_FRAME_FACTOR, metricSeries, sliceFrameRate, usableIntervals } from
 import { parseTarget, targetText, type Target } from './ladder-lib.ts';
 import type { PerfScenario, PinReport } from './perf-scenario.ts';
 import type { PreflightResult } from './perf-preflight.ts';
-import { formatSummaryMd, identify, readTraceFile, summarizeTrace, type TraceSummary } from './trace-summary.ts';
+import { formatSummaryMd, identify, readTraceFile, summarizeTrace, type TraceEvent, type TraceSummary } from './trace-summary.ts';
 
 export const TRACE_RUN_SCHEMA = 1;
 export const EXIT_USAGE = 64;
@@ -174,15 +174,26 @@ export function tracingOverhead(u: WindowMetrics, t: WindowMetrics): Record<stri
 export interface TraceCdp {
   send(method: string, params?: Record<string, unknown>): Promise<unknown>;
   once(event: string, cb: (params: Record<string, unknown>) => void): unknown;
+  /** Persistent listener (Tracing.bufferUsage); optional so a minimal fake can omit it. */
+  on?(event: string, cb: (params: Record<string, unknown>) => void): unknown;
 }
 
-export interface TraceHandle { complete: Promise<{ stream?: string; dataLossOccurred?: boolean }> }
+export interface TraceHandle {
+  complete: Promise<{ stream?: string; dataLossOccurred?: boolean }>;
+  /** The fullest the browser's trace buffer was reported (percent, 0-100; the protocol reports a 0..1 fraction), from Tracing.bufferUsage; null until one was reported. */
+  bufferPercentFull: () => number | null;
+}
+
+/** The trace buffer asked for: recordAsMuchAsPossible keeps the whole window up to this size (the default mode stops when the buffer fills and loses the END of the window). */
+export const TRACE_BUFFER_KB = 400_000;
 
 /** Start a browser-level trace of every process. The completion listener is registered BEFORE Tracing.start, so the event cannot be missed. */
 export async function startTrace(cdp: TraceCdp, categories: readonly string[] = TRACE_CATEGORIES): Promise<TraceHandle> {
   const complete = new Promise<{ stream?: string; dataLossOccurred?: boolean }>((res) => { cdp.once('Tracing.tracingComplete', (p) => res({ stream: p.stream as string | undefined, dataLossOccurred: p.dataLossOccurred as boolean | undefined })); });
-  await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', streamCompression: 'gzip', traceConfig: { includedCategories: [...categories] } });
-  return { complete };
+  let peak: number | null = null;
+  cdp.on?.('Tracing.bufferUsage', (p) => { const v = typeof p.percentFull === 'number' ? p.percentFull * 100 : null;  /* percentFull is a fraction, 0..1 */ if (v !== null) peak = peak === null ? v : Math.max(peak, v); });
+  await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: 500, traceConfig: { recordMode: 'recordAsMuchAsPossible', traceBufferSizeInKb: TRACE_BUFFER_KB, includedCategories: [...categories] } });
+  return { complete, bufferPercentFull: () => peak };
 }
 
 export const TRACE_END_TIMEOUT_MS = 120_000;
@@ -196,25 +207,28 @@ export async function stopTraceToFile(cdp: TraceCdp, h: TraceHandle, file: strin
   if (!done.stream) throw new Error('Tracing.tracingComplete carried no stream handle (transferMode ReturnAsStream was not honoured)');
   mkdirSync(resolve(file, '..'), { recursive: true });
   const out = createWriteStream(file);
+  let writeError: Error | null = null;
+  out.once('error', (e) => { writeError = e; });
   let bytes = 0;
   try {
     for (;;) {
       const r = (await cdp.send('IO.read', { handle: done.stream, size: TRACE_READ_CHUNK })) as { data: string; base64Encoded?: boolean; eof?: boolean };
       const buf = Buffer.from(r.data, r.base64Encoded ? 'base64' : 'utf8');
       bytes += buf.length;
-      if (buf.length > 0 && !out.write(buf)) await new Promise<void>((res) => out.once('drain', () => res()));
+      if (writeError) throw writeError;
+      if (buf.length > 0 && !out.write(buf)) await new Promise<void>((res, rej) => { out.once('drain', () => res()); out.once('error', rej); });
       if (r.eof) break;
     }
   } finally {
     await cdp.send('IO.close', { handle: done.stream }).catch(() => undefined);
-    await new Promise<void>((res, rej) => { out.end((e?: Error | null) => (e ? rej(e) : res())); });
+    await new Promise<void>((res, rej) => { if (writeError) { rej(writeError); return; } out.once('error', rej); out.end((e?: Error | null) => (e ? rej(e) : res())); });
   }
   return { bytes, dataLossOccurred: done.dataLossOccurred === true };
 }
 
 /** Why a trace file cannot answer the question, or null when it holds a renderer main thread and a GPU process main thread. */
-export function traceProblem(file: string): string | null {
-  const t = identify(readTraceFile(file));
+export function traceProblem(file: string | readonly TraceEvent[]): string | null {
+  const t = identify(typeof file === 'string' ? readTraceFile(file) : file);
   return t.problems.length > 0 ? `the trace lacks what the analysis needs: ${t.problems.join('; ')} (threads named: ${t.threads.map((x) => x.name).filter((v, i, a) => a.indexOf(v) === i).join(', ') || 'none'})` : null;
 }
 
@@ -259,8 +273,8 @@ export interface TraceSession {
   traceCdp(): TraceCdp;
   /** A scenario pin read at the end (true = every pin still held). */
   pinsHeldAtEnd(): Promise<boolean>;
-  /** Put back what applyConditions changed (best effort) and release the recorder. */
-  restore(): Promise<void>;
+  /** Put back what applyConditions changed and release the recorder. Answers what could NOT be put back (empty = all restored); a throw counts as a problem too. */
+  restore(): Promise<string[]>;
   wait(ms: number): Promise<void>;
   refreshMs: number | null;
 }
@@ -286,12 +300,18 @@ export interface TraceRun {
   untraced: WindowMetrics | null;
   traced: WindowMetrics | null;
   tracingOverhead: Record<string, number | null> | null;
-  trace: { file: string; bytes: number; dataLossOccurred: boolean; problem: string | null } | null;
+  trace: { file: string; bytes: number; dataLossOccurred: boolean; bufferPercentFull: number | null; problem: string | null } | null;
   summary: { json: string; md: string; frames: number; refreshMs: number | null; presentSource: string; late: number; partial: number; dropped: number; unpresented: number; mainBusyMsMedian: number | null; gpuMainBusyMsMedian: number | null } | null;
   files: Record<string, number>;
   refusals: string[];
   notes: string[];
 }
+
+/** Thrown by openSession for a browser that cannot do what the run needs: the run is refused (exit 3) with this text, never crashes. */
+export class TraceRefusal extends Error {}
+
+/** After Tracing.start: let the profiler and the trace buffer warm up before the window is counted. */
+export const TRACE_WARMUP_MS = 250;
 
 export interface TraceOutcome { run: TraceRun | null; exitCode: number }
 
@@ -323,9 +343,23 @@ async function traceBody(opts: TraceOptions, deps: TraceDeps, scenario: PerfScen
   };
   const refuse = (why: string): TraceOutcome => { deps.log(`[perf-trace] REFUSED: ${why}`); run.refusals.push(why); writeRun(dir, run); return { run, exitCode: EXIT_REFUSED }; };
   let opened: { session: TraceSession; close: () => Promise<void> } | null = null;
+  let outcome: TraceOutcome | undefined;
+  let failure: unknown;
   try {
     opened = await deps.openSession(scenario, opts);
-    const { session } = opened;
+    outcome = await measure(opened.session);
+  } catch (e) { failure = e; }
+  // Put the browser back BEFORE the record is final: a revert that did not take is a result of the run, not a log line.
+  let restoreProblems: string[] = [];
+  try { restoreProblems = (await opened?.session.restore()) ?? []; } catch (e) { restoreProblems = [`restore threw: ${(e as Error).message}`]; }
+  try { await opened?.close(); } finally { await deps.closeOwnPages(); }
+  if (failure !== undefined && !(failure instanceof TraceRefusal)) throw failure;
+  if (failure instanceof TraceRefusal) { deps.log(`[perf-trace] REFUSED: ${failure.message}`); run.refusals.push(failure.message); }
+  if (restoreProblems.length > 0) { const why = `the browser was not restored: ${restoreProblems.join('; ')} (a later job on this browser would inherit it)`; deps.log(`[perf-trace] REFUSED: ${why}`); run.refusals.push(why); }
+  if (failure instanceof TraceRefusal || restoreProblems.length > 0) { writeRun(dir, run); return { run, exitCode: EXIT_REFUSED }; }
+  return outcome as TraceOutcome;
+
+  async function measure(session: TraceSession): Promise<TraceOutcome> {
     run.environment = await session.environment();
     deps.log(`[perf-trace] ${run.environment.mode} browser, ${run.environment.renderer}${run.environment.software ? ' (SOFTWARE)' : ''}, dpr ${run.environment.devicePixelRatio}, inner ${run.environment.inner.join('x')}`);
     if (run.environment.mode === 'headed' && run.environment.visibility !== 'visible') return refuse(`hidden window: document.visibilityState was '${run.environment.visibility}' (a hidden headed window is throttled by the browser)`);
@@ -336,7 +370,6 @@ async function traceBody(opts: TraceOptions, deps: TraceDeps, scenario: PerfScen
     const cond = await session.applyConditions();
     run.conditions = cond; run.environmentAfterConditions = cond.after;
     if (!cond.applied) return refuse(`the requested conditions did not take effect: ${cond.reason ?? 'no reason recorded'}`);
-    run.environment = run.environment;
     deps.log(`[perf-trace] settling ${opts.settleMs} ms${cond.steps.length ? ` after: ${cond.steps.join(', ')}` : ''}`);
     await session.wait(opts.settleMs);
     // 1. the untraced window, 2. the traced window of the same length.
@@ -345,27 +378,37 @@ async function traceBody(opts: TraceOptions, deps: TraceDeps, scenario: PerfScen
     const traceFile = join(dir, 'trace.json.gz');
     const cdp = session.traceCdp();
     const handle = await startTrace(cdp);
-    let frames: RecordedFrame[];
-    let stopped: { bytes: number; dataLossOccurred: boolean };
-    try { frames = await session.recordWindow(opts.seconds); } finally { stopped = await stopTraceToFile(cdp, handle, traceFile); }
+    let frames: RecordedFrame[] | undefined;
+    let windowError: unknown;
+    let stopped: { bytes: number; dataLossOccurred: boolean } | undefined;
+    try { await session.wait(TRACE_WARMUP_MS); frames = await session.recordWindow(opts.seconds); } catch (e) { windowError = e; }
+    try { stopped = await stopTraceToFile(cdp, handle, traceFile); } catch (e) { if (windowError !== undefined) deps.log(`[perf-trace] the traced window failed (${(windowError as Error).message}) and so did reading the trace: ${(e as Error).message}`); else windowError = e; }
+    if (windowError !== undefined) throw windowError;
+    if (!frames || !stopped) throw new Error('unreachable: the traced window gave neither frames nor a trace');
     run.traced = windowMetrics(frames, opts.seconds, session.refreshMs);
     run.tracingOverhead = tracingOverhead(run.untraced, run.traced);
     deps.log(`[perf-trace] traced: ${run.traced.frames} frames, ${run.traced.effectiveFps?.toFixed(1) ?? 'n/a'} fps, work ${run.traced.workMs.median?.toFixed(2) ?? 'n/a'} ms; trace ${stopped.bytes} bytes gzip${stopped.dataLossOccurred ? ' (the browser reported DATA LOSS)' : ''}`);
-    const problem = traceProblem(traceFile);
-    run.trace = { file: 'trace.json.gz', bytes: stopped.bytes, dataLossOccurred: stopped.dataLossOccurred, problem };
+    const percentFull = handle.bufferPercentFull();
+    run.trace = { file: 'trace.json.gz', bytes: stopped.bytes, dataLossOccurred: stopped.dataLossOccurred, bufferPercentFull: percentFull, problem: null };
     run.pinsHeldAtEnd = await session.pinsHeldAtEnd();
+    if (percentFull !== null && percentFull >= 90) run.notes.push(`the trace buffer reached ${percentFull.toFixed(0)}% full: the end of the window may be cut; shorten --seconds`);
     if (stopped.dataLossOccurred) run.notes.push('the browser reported that the trace buffer overflowed (dataLossOccurred): events are missing, so the per-frame figures are incomplete; shorten --seconds');
-    if (problem) return refuse(problem);
-    const summary = summarizeTrace(readTraceFile(traceFile), { source: 'trace.json.gz', ...(session.refreshMs !== null ? { refreshMs: session.refreshMs } : {}) });
+    // Parse the trace ONCE; a trace too big or too broken to parse is a refusal that keeps the file and says how to summarize it later.
+    let summary: TraceSummary;
+    try {
+      const events = readTraceFile(traceFile);
+      const problem = traceProblem(events);
+      run.trace.problem = problem;
+      if (problem) return refuse(problem);
+      summary = summarizeTrace(events, { source: 'trace.json.gz', ...(session.refreshMs !== null ? { refreshMs: session.refreshMs } : {}) });
+    } catch (e) { return refuse(`the trace was written (trace.json.gz) but could not be summarized: ${(e as Error).message}; summarize it with tools/perf-trace-summary.ts`); }
     writeFileSync(join(dir, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
     writeFileSync(join(dir, 'summary.md'), formatSummaryMd(summary));
     run.summary = headline(summary);
+    if (summary.problems.length > 0) return refuse(`the trace has no usable frames: ${summary.problems.join('; ')}`);
     if (run.pinsHeldAtEnd === false) { run.refusals.push('a scenario pin no longer held at the end of the run: the numbers are not trustworthy'); }
     writeRun(dir, run);
     return { run, exitCode: run.refusals.length > 0 ? EXIT_REFUSED : 0 };
-  } finally {
-    try { await opened?.session.restore(); } catch (e) { deps.log(`[perf-trace] restore failed: ${(e as Error).message}`); }
-    try { await opened?.close(); } finally { await deps.closeOwnPages(); }
   }
 }
 

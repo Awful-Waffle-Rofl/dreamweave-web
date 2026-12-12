@@ -27,10 +27,12 @@ import { installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError } from './lib/crowd-spawn.ts';
 import { gotoFailureText, needsLocalOnly, type PerfPage, type PerfScenario } from './lib/perf-scenario.ts';
-import { EXIT_USAGE, formatTraceRun, parseTraceArgs, runTrace, type Conditions, type Environment, type TraceCdp, type TraceDeps, type TraceOptions, type TraceSession } from './lib/perf-trace-lib.ts';
+import { EXIT_USAGE, TraceRefusal, formatTraceRun, parseTraceArgs, runTrace, type Conditions, type Environment, type TraceCdp, type TraceDeps, type TraceOptions, type TraceSession } from './lib/perf-trace-lib.ts';
 import type { Ablation } from './lib/ablations.ts';
 
 export { EXIT_USAGE };
+
+const NO_BROWSER_SESSION = 'tracing needs a Browser-level CDP session, which a persistent-profile launch (AC_BROWSER_PROFILE_DIR without --attach) does not have: run with --attach <endpoint> (the attached browser), or unset AC_BROWSER_PROFILE_DIR for a temporary-profile launch';
 
 async function readEnvironment(page: PerfPage, mode: 'headless' | 'headed'): Promise<Environment> {
   const r = await readRenderer(page);
@@ -45,6 +47,9 @@ async function readEnvironment(page: PerfPage, mode: 'headless' | 'headed'): Pro
 async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: PerfAblateDeps, log: (s: string) => void): Promise<{ session: TraceSession; close: () => Promise<void> }> {
   const { probeBlank } = await import('./perf-ladder.ts');
   const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
+  // Tracing needs a Browser-level CDP session. A persistent profile (AC_BROWSER_PROFILE_DIR without --attach) is launched as a persistent context, whose shim has none:
+  // refuse before the login rather than after it.
+  if (process.env.AC_BROWSER_PROFILE_DIR && !sessionArgs().attach) throw new TraceRefusal(NO_BROWSER_SESSION);
   // A blank page first, as the ladder does: what the browser IS (headless or headed, its ratio) and the display's refresh interval, before the world loads.
   const blank = await probeBlank(null);
   const mode = blank.observed.mode;
@@ -57,6 +62,7 @@ async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: 
   closeOwnPageWithBrowser(browser, page);
   const perfPage: PerfPage = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
   const pageCdp = await page.context().newCDPSession(page);
+  if (typeof (browser as { newBrowserCDPSession?: unknown }).newBrowserCDPSession !== 'function') { await browser.close().catch(() => undefined); throw new TraceRefusal(NO_BROWSER_SESSION); }
   const browserCdp = await browser.newBrowserCDPSession();
   const ladderBrowser: LadderBrowser = {
     mode, cdp: async (method, params) => (await pageCdp.send(method as never, params as never)) as unknown as Record<string, unknown>,
@@ -116,9 +122,12 @@ async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: 
     traceCdp: () => browserCdp as unknown as TraceCdp,
     pinsHeldAtEnd: async () => (pinned ? (await abl.readPins(perfPage, pinned)).held : true),
     restore: async () => {
+      const problems: string[] = [];
       try { if (installed) await perfPage.evaluate(uninstallFrameRecorderTask()); } catch (e) { log(`[perf-trace] recorder uninstall failed: ${(e as Error).message}`); }
-      try { if (applied) { await applied.node?.revert(perfPage); await perfPage.evaluate(applied.revert); } } catch (e) { log(`[perf-trace] reverting the conditions failed: ${(e as Error).message}`); }
-      try { if (abl.cleanup && pinned) await abl.cleanup(perfPage, pinned); } catch (e) { log(`[perf-trace] cleanup failed: ${(e as Error).message}`); }
+      // The ladder treats a revert that did not take as fatal (RungRevertError): so does this, by answering it as a problem the run records.
+      try { if (applied) { await applied.node?.revert(perfPage); await perfPage.evaluate(applied.revert); } } catch (e) { problems.push(`reverting --target/--panels failed: ${(e as Error).message}`); }
+      try { if (abl.cleanup && pinned) await abl.cleanup(perfPage, pinned); } catch (e) { problems.push(`scenario cleanup failed: ${(e as Error).message}`); }
+      return problems;
     },
   };
   log(`[perf-trace] renderer ${formatRenderer(await readRenderer(perfPage))}`);

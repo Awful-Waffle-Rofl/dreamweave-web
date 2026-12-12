@@ -22,7 +22,7 @@ import {
   type TraceEvent, type TraceSummary,
 } from '../tools/lib/trace-summary.ts';
 import {
-  TRACE_CATEGORIES, formatTraceRun, parseTraceArgs, runTrace, startTrace, stopTraceToFile, traceProblem, tracingOverhead, windowMetrics, withPreset,
+  TRACE_BUFFER_KB, TRACE_CATEGORIES, TraceRefusal, formatTraceRun, parseTraceArgs, runTrace, startTrace, stopTraceToFile, traceProblem, tracingOverhead, windowMetrics, withPreset,
   type Conditions, type Environment, type TraceCdp, type TraceDeps, type TraceOptions, type TraceSession,
 } from '../tools/lib/perf-trace-lib.ts';
 import { main as summaryMain, parseSummaryArgs } from '../tools/perf-trace-summary.ts';
@@ -180,6 +180,16 @@ describe('bucket attribution', () => {
     const got = s.frameRows.reduce((a, r) => a + r.gcMs, 0);
     expect(all).toBeGreaterThan(0);
     expect(got).toBeGreaterThan(0); expect(got).toBeLessThanOrEqual(all + 1e-6);
+  });
+  it('notes a second CPU profile in the renderer process (workers), and the buckets stay those of the main-thread profile', () => {
+    const ev = clone(real());
+    const prof = ev.find((e) => e.name === 'Profile')!;
+    // One value changed: a Profile of another thread of the same process (what a worker would write), with its own id and no chunks.
+    ev.push({ ...clone([prof])[0], tid: prof.tid + 1, id: '0x2' });
+    const w = summarizeTrace(ev);
+    expect(w.notes.join(' ')).toMatch(/2 CPU profiles exist in the renderer process/);
+    expect(summarizeTrace(real()).notes.join(' ')).not.toMatch(/CPU profiles exist/);
+    expect(w.buckets).toEqual(s.buckets);
   });
   it('classifies call frames: url shapes for three.js, node_modules and our code; native frames by name', () => {
     const c = (functionName: string, url: string, scriptId: number | string = 5, codeType = 'JS') => classifyCallFrame({ functionName, url, scriptId, codeType });
@@ -400,7 +410,7 @@ describe('window metrics', () => {
 
 // ---------------------------------------------------------------------------------------------------------------------
 /** A CDP session that serves the real fixture bytes the way Chrome does: Tracing.end completes, IO.read hands the gzip stream out base64, in chunks. */
-function fakeCdp(bytes: Buffer, o: { dataLoss?: boolean; neverComplete?: boolean; noStream?: boolean } = {}): TraceCdp & { calls: Array<{ method: string; params?: Record<string, unknown> }> } {
+function fakeCdp(bytes: Buffer, o: { dataLoss?: boolean; neverComplete?: boolean; noStream?: boolean; usage?: number[] } = {}): TraceCdp & { calls: Array<{ method: string; params?: Record<string, unknown> }> } {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Map<string, Array<(p: Record<string, unknown>) => void>>();
   let off = 0;
@@ -408,8 +418,10 @@ function fakeCdp(bytes: Buffer, o: { dataLoss?: boolean; neverComplete?: boolean
   return {
     calls,
     once(event, cb) { const a = listeners.get(event) ?? []; a.push(cb); listeners.set(event, a); calls.push({ method: `once:${event}` }); },
+    on(event, cb) { const a = listeners.get(event) ?? []; a.push(cb); listeners.set(event, a); calls.push({ method: `on:${event}` }); },
     async send(method, params) {
       calls.push({ method, ...(params ? { params } : {}) });
+      if (method === 'Tracing.start') for (const u of o.usage ?? []) for (const cb of listeners.get('Tracing.bufferUsage') ?? []) cb({ percentFull: u / 100, eventCount: 1, value: u / 100 });
       if (method === 'Tracing.end') {
         if (!o.neverComplete) setTimeout(() => { for (const cb of listeners.get('Tracing.tracingComplete') ?? []) cb({ ...(o.noStream ? {} : { stream: 'h1' }), dataLossOccurred: o.dataLoss === true }); }, 5);
         return {};
@@ -430,7 +442,9 @@ describe('recording the trace over CDP', () => {
     const h = await startTrace(cdp);
     const start = cdp.calls.find((c) => c.method === 'Tracing.start')!;
     expect(cdp.calls.findIndex((c) => c.method === 'once:Tracing.tracingComplete')).toBeLessThan(cdp.calls.findIndex((c) => c.method === 'Tracing.start'));
-    expect(start.params).toMatchObject({ transferMode: 'ReturnAsStream', streamCompression: 'gzip' });
+    expect(start.params).toMatchObject({ transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: 500 });
+    expect((start.params!.traceConfig as Record<string, unknown>)).toMatchObject({ recordMode: 'recordAsMuchAsPossible', traceBufferSizeInKb: TRACE_BUFFER_KB });
+    expect(TRACE_BUFFER_KB).toBeGreaterThanOrEqual(200_000);
     expect((start.params!.traceConfig as { includedCategories: string[] }).includedCategories).toEqual([...TRACE_CATEGORIES]);
     for (const c of ['toplevel', 'benchmark', 'gpu', 'viz', 'cc', 'blink', 'v8', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame',
       'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-gpu.service', 'disabled-by-default-gpu.device', 'latencyInfo', 'renderer.scheduler', 'input']) expect(TRACE_CATEGORIES).toContain(c);
@@ -441,6 +455,16 @@ describe('recording the trace over CDP', () => {
     expect(cdp.calls.filter((c) => c.method === 'IO.read').length).toBe(3);
     expect(cdp.calls.at(-1)!.method).toBe('IO.close');
     expect(summarizeTrace(readTraceFile(file)).frames.count).toBeGreaterThan(60);
+  });
+  it('keeps the fullest Tracing.bufferUsage report, null when the browser sent none', async () => {
+    const a = fakeCdp(bytes, { usage: [20, 70, 40] });
+    expect((await startTrace(a)).bufferPercentFull()).toBeCloseTo(70, 9);
+    expect((await startTrace(fakeCdp(bytes))).bufferPercentFull()).toBeNull();
+  });
+  it('a disk write error rejects instead of crashing the process', async () => {
+    const cdp = fakeCdp(bytes);
+    // A directory where the file should go: the write stream errors (EISDIR) asynchronously, which without a listener is an uncaught exception.
+    await expect(stopTraceToFile(cdp, await startTrace(cdp), tmp())).rejects.toThrow(/EISDIR|directory/i);
   });
   it('reports data loss, a missing stream handle and a completion that never comes', async () => {
     const dl = fakeCdp(bytes, { dataLoss: true });
@@ -460,12 +484,12 @@ describe('the run: order, refusals, exit codes, what is written', () => {
   const frames60 = (n: number): RecordedFrame[] => [0, ...Array.from({ length: n }, () => 16.7)].map((r) => ({ cost: { hud: 6, rafIntervalMs: r }, context: {} }));
   const okReport = { held: true, checks: [], state: {} } as never;
 
-  interface Knobs { env?: Partial<Environment>; arrived?: boolean; held?: boolean; applied?: boolean; pinsEnd?: boolean; dataLoss?: boolean; traceBytes?: Buffer }
+  interface Knobs { restoreProblems?: string[]; restoreThrows?: boolean; usage?: number[]; openRefusal?: string; env?: Partial<Environment>; arrived?: boolean; held?: boolean; applied?: boolean; pinsEnd?: boolean; dataLoss?: boolean; traceBytes?: Buffer }
   function build(k: Knobs = {}): { deps: TraceDeps; log: string[]; calls: string[]; cdp: ReturnType<typeof fakeCdp> } {
     const calls: string[] = []; const log: string[] = [];
-    const cdp = fakeCdp(k.traceBytes ?? bytes, { dataLoss: k.dataLoss });
+    const cdp = fakeCdp(k.traceBytes ?? bytes, { dataLoss: k.dataLoss, ...(k.usage ? { usage: k.usage } : {}) });
     const base = { ...cdp, calls: cdp.calls };
-    const tracedCdp: TraceCdp = { once: base.once.bind(base), send: async (m, p) => { calls.push(`cdp:${m}`); return cdp.send(m, p); } };
+    const tracedCdp: TraceCdp = { once: base.once.bind(base), on: base.on!.bind(base), send: async (m, p) => { calls.push(`cdp:${m}`); return cdp.send(m, p); } };
     const session: TraceSession = {
       refreshMs: 16.7, wait: async () => { calls.push('wait'); },
       environment: async () => ({ ...ENV, ...k.env }),
@@ -474,11 +498,11 @@ describe('the run: order, refusals, exit codes, what is written', () => {
       recordWindow: async () => { calls.push('record'); return frames60(100); },
       traceCdp: () => tracedCdp,
       pinsHeldAtEnd: async () => k.pinsEnd !== false,
-      restore: async () => { calls.push('restore'); },
+      restore: async () => { calls.push('restore'); if (k.restoreThrows) throw new Error('window bounds did not return'); return k.restoreProblems ?? []; },
     };
     const deps: TraceDeps = {
       loadScenario: (n) => loadScenario(n), runLive: async (fn) => fn(PRE), closeOwnPages: async () => { calls.push('closeOwnPages'); },
-      openSession: async () => { calls.push('open'); return { session, close: async () => { calls.push('close'); } }; }, now: () => new Date('2026-12-12T00:00:00Z'), log: (s) => log.push(s),
+      openSession: async () => { calls.push('open'); if (k.openRefusal) throw new TraceRefusal(k.openRefusal); return { session, close: async () => { calls.push('close'); } }; }, now: () => new Date('2026-12-12T00:00:00Z'), log: (s) => log.push(s),
     };
     return { deps, log, calls, cdp };
   }
@@ -488,7 +512,7 @@ describe('the run: order, refusals, exit codes, what is written', () => {
     const o = opts(); const { deps, calls } = build();
     const { run, exitCode } = await runTrace(o, deps);
     expect(exitCode).toBe(0);
-    expect(calls.filter((c) => !c.startsWith('cdp:IO'))).toEqual(['open', 'enter', 'conditions', 'wait', 'record', 'cdp:Tracing.start', 'record', 'cdp:Tracing.end', 'restore', 'close', 'closeOwnPages']);
+    expect(calls.filter((c) => !c.startsWith('cdp:IO'))).toEqual(['open', 'enter', 'conditions', 'wait', 'record', 'cdp:Tracing.start', 'wait', 'record', 'cdp:Tracing.end', 'restore', 'close', 'closeOwnPages']);
     const dir = join(o.runsDir, 'r1');
     for (const f of ['trace.json.gz', 'trace-run.json', 'summary.json', 'summary.md']) expect(existsSync(join(dir, f))).toBe(true);
     expect(readFileSync(join(dir, 'trace.json.gz')).equals(bytes)).toBe(true);
@@ -540,6 +564,56 @@ describe('the run: order, refusals, exit codes, what is written', () => {
     expect(a.exitCode).toBe(3); expect(a.run!.refusals.join(' ')).toMatch(/no longer held/);
     const b = await runTrace(opts({ label: 'loss' }), build({ dataLoss: true }).deps);
     expect(b.exitCode).toBe(0); expect(b.run!.trace!.dataLossOccurred).toBe(true); expect(b.run!.notes.join(' ')).toMatch(/dataLossOccurred/);
+  });
+
+  it('a browser that cannot trace is a stated refusal (exit 3, in trace-run.json), not a crash, and nothing was recorded', async () => {
+    const o = opts({ label: 'noses' }); const { deps, calls } = build({ openRefusal: 'tracing needs a Browser-level CDP session (persistent profile)' });
+    const { run, exitCode } = await runTrace(o, deps);
+    expect(exitCode).toBe(3);
+    expect(run!.refusals.join(' ')).toMatch(/Browser-level CDP session/);
+    expect(calls).toEqual(['open', 'closeOwnPages']);
+    expect(JSON.parse(readFileSync(join(o.runsDir, 'noses', 'trace-run.json'), 'utf8')).refusals[0]).toMatch(/persistent profile/);
+  });
+
+  it('a trace with the threads but no frames exits 3 with the summary files kept (the CLI agrees)', async () => {
+    const noFrames = real().filter((e) => e.name !== FRAME_EVENT);
+    const o = opts({ label: 'noframes' });
+    const { run, exitCode } = await runTrace(o, build({ traceBytes: gzipSync(Buffer.from(JSON.stringify({ traceEvents: noFrames }))) }).deps);
+    expect(exitCode).toBe(3);
+    expect(run!.refusals.join(' ')).toMatch(/no usable frames: no FireAnimationFrame/);
+    expect(existsSync(join(o.runsDir, 'noframes', 'summary.md'))).toBe(true);
+    expect(run!.summary!.frames).toBe(0);
+  });
+
+  it('a revert that did not take (returned or thrown) fails the run and is in trace-run.json, after the numbers were recorded', async () => {
+    for (const [k, re] of [[{ restoreProblems: ['reverting --target/--panels failed: browser not back at base'] }, /not restored: reverting --target\/--panels failed: browser not back/], [{ restoreThrows: true }, /not restored: restore threw: window bounds did not return/]] as const) {
+      const o = opts({ label: `rest-${Object.keys(k)[0]}` });
+      const { run, exitCode } = await runTrace(o, build(k as Knobs).deps);
+      expect(exitCode).toBe(3);
+      expect(run!.refusals.join(' ')).toMatch(re);
+      expect(run!.summary!.frames).toBeGreaterThan(60);
+      expect(JSON.parse(readFileSync(join(o.runsDir, o.label, 'trace-run.json'), 'utf8')).refusals.join(' ')).toMatch(re);
+    }
+    // and a clean restore changes nothing
+    expect((await runTrace(opts({ label: 'rest-ok' }), build().deps)).exitCode).toBe(0);
+  });
+
+  it('a trace that cannot be parsed keeps the file, writes trace-run.json with the refusal and exits 3 (never exit 1 without a record)', async () => {
+    const o = opts({ label: 'corrupt' });
+    const { run, exitCode } = await runTrace(o, build({ traceBytes: bytes.subarray(0, 200) }).deps);
+    expect(exitCode).toBe(3);
+    expect(run!.refusals.join(' ')).toMatch(/could not be summarized.*perf-trace-summary/);
+    expect(existsSync(join(o.runsDir, 'corrupt', 'trace.json.gz'))).toBe(true);
+    expect(existsSync(join(o.runsDir, 'corrupt', 'trace-run.json'))).toBe(true);
+  });
+
+  it('records the trace buffer usage and notes a nearly full buffer', async () => {
+    const a = await runTrace(opts({ label: 'buf-lo' }), build({ usage: [10, 35] }).deps);
+    expect(a.run!.trace!.bufferPercentFull).toBeCloseTo(35, 9);
+    expect(a.run!.notes.join(' ')).not.toMatch(/% full/);
+    const b = await runTrace(opts({ label: 'buf-hi' }), build({ usage: [93, 95] }).deps);
+    expect(b.run!.trace!.bufferPercentFull).toBeCloseTo(95, 9);
+    expect(b.run!.notes.join(' ')).toMatch(/95% full/);
   });
 
   it('an unknown scenario is a usage error before the lock; a preflight skip passes its code through without opening a browser', async () => {

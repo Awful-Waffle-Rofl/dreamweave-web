@@ -422,6 +422,8 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   const fnAcc = new Map<string, FunctionRow>();
   const bucketMs: Record<string, number> = {};
   let sampledMs = 0, profiledFrames = 0;
+  const profilesInPid = events.filter((e) => e.ph === 'P' && e.name === 'Profile' && e.pid === main.pid).length;
+  if (profilesInPid > 1) notes.push(`${profilesInPid} CPU profiles exist in the renderer process (web workers also profile): only chunks whose pid and id match the Profile on CrRendererMain are used, but ids are not known to be unique per process, so check the per-function split against a single-profile trace`);
   if (prof.samples.length === 0) notes.push('no V8 CPU-profile samples on the renderer main thread: the per-function split is empty (was disabled-by-default-v8.cpu_profiler recorded?)');
   for (const s of prof.samples) {
     const fi = bsearch(starts, s.t) - 1;
