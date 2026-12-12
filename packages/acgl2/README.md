@@ -21,6 +21,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
 | `gl/Lights.ts` | The std140 `Lights` block (binding 1, 14352 B): 256 point lights (camera-relative position, range = falloff x 1.5, colour x intensity, static flag) and 192 light sets of 8 indices, the CPU `LightTable` that fills it each frame and the `LightUbo` that uploads the used part. Limits and what happens past them are in the file header: nothing throws, extras are dropped and counted. |
 | `gl/Ubo.ts` | The std140 `Frame` block, and the block-offset texture (RGBA32F, one texel per landblock slot: origin minus camera, cells per side): pure packers and the two per-frame GPU objects. |
+| `gl/DetailTextures.ts` | The two detail images (building = terrain_desc list index 1, environment = index 2; A4.6) as mipped REPEAT textures on units 7 and 8, one GL texture when both name the same image, plus the tiling each kind reads. `tiling = 0` is off. See "Detail textures" below. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
 | `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch`, `cell` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
@@ -203,6 +204,48 @@ per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
 the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
 programs produce the same depth.
+
+## Detail textures (A4.6): buildings and env cells only
+
+Retail facts (decomp build 11.4186, cited as `Name @ addr`):
+
+- **Landscape detail is off in the end-of-retail client.** `SmartBox::SetDetailTexturing @ 00451df0` passes the preference to
+  `LScape::SetDetailTexturing @ 00506b40` as (landscape, building, environment, object = 0), and `Render::UpdateFromPreferences @ 0054d850`
+  forces the landscape flag false. So only buildings and env cells get detail. The dat does name a landscape detail texture (terrain_desc list
+  index 0) and the three.js path has a 1999-era landscape pass behind its own checkbox; acgl2 implements neither (retail wins).
+- **One option row** drives both: "Environment Detail Textures" (`Render.BuildingDetailTextures`, `m_RenderPrefs.EnvironmentDetailTextures`).
+- **Where the id comes from:** the region's `terrainDesc[i].terrainTex.detailTexGID` / `detailTexTiling`; `LScape::SetDetailTexturing` reads list
+  index 1 for buildings and 2 for environment, `GenerateDetailSurface @ 00506230` builds the surface (an invalid id gives none).
+- **Which surfaces:** `RenderDeviceD3D::DrawBuilding @ 0059f2a0` (building parts) and `DrawEnvCell @ 0059f170` (the cell structure only) set
+  `Render::curr_detail_surface` with blend DESTCOLOR / INVSRCALPHA; `DrawPartCell @ 005a07a0` clears it, so statics, scenery, objects and cell
+  stabs get none.
+- **How:** `D3DPolyRender::RenderMeshSubset @ 0059ca10` draws every subset a second time through `ACRender::SetDetailSurfaceInternal @ 006b6280`
+  (detail image, WRAP, trilinear, blend 9 / 6, depth LESSEQUAL), texture coordinate set 1 = set 0 x tiling (`SetDetailTiling @ 0059c150`),
+  stage-0 ops from `SetSurface @ 0059c4d0` (MODULATE with the lit diffuse). Equation, in gamma space:
+  `out = detail.rgb * L * dst + dst * (1 - detail.a)`, L the lit vertex colour, dst what the first draw wrote. No distance fade
+  (`ACRender::get_alpha_for_z @ 006b6230`, 10 m to 50 m, is only on the immediate-mode paths).
+- **Not in three's version** (`DetailTexturing.ts`, which clamps `texel * L * (1 + detail * L - alpha)` and ignores both): the fixed-function fog
+  applies to the second draw's source colour too (so fogged pixels are modulated by the fogged detail), and an alpha-tested (clip) subset keeps
+  its alpha test for the second draw, against the DETAIL alpha. acgl2 follows retail on both ([drv] from the state set-up above; not compared
+  against a retail frame).
+
+Does retail's second draw actually run? (resolved statically from the decomp, after a review asked; no live probing): yes. `RenderMeshSubset` gates it on
+`MeshBuffer.detailTilingFactorSet` != 0, and the field looks write-once-by-itself in the Ghidra body, but `ConstructMesh @ 0059dfa0` stores its tiling
+argument there as its last store (0059e982), 1.0 for a GfxObj (`CGfxObj::InitLoad @ 005346b0`) and 3.0 for an env cell (`CEnvCell::UnPack @ 0052d470`);
+`copyVert @ 0059c080` fills UV set 1 with the same factor x UV and `SetDetailTiling @ 0059c150` rescales it to the current tiling. The single-pass branch is
+dead (`trysinglepass @ 008ed064` is a never-written .bss static), so every detailed subset takes the DESTCOLOR two-pass route modelled here. `use_built_mesh`
+is 1 whenever the client runs (`DBCache::IsRunTime()`) and the build succeeded; the poly-list route of `DrawEnvCell` (a single-pass BLENDCURRENTALPHA lerp,
+a different equation) is only the fallback for a failed build and is not modelled. Landscape is never re-enabled: every caller of
+`LScape::SetDetailTexturing` passes 0 for it (`ResetDetailTexturing @ 00453070`, `LScape::ChangeRegion @ 00506cb0`) or the forced-false preference. Fog:
+the second draw leaves D3DRS_FOGENABLE as `SetSurface` set it for the base draw (`SetFFFogAlphaDisabled @ 005a2f30` is SetRenderState 28), so the detail
+source is fogged like the base colour [drv from D3D9 semantics, not compared against a retail frame].
+
+How acgl2 does it, with no extra draw call: the `mesh` and `cell` programs take a second texture sample in the same fragment. A building shell
+part carries `PART_DETAIL_BUILDING` (512) in part-meta y (outside the light-set ranges, which the mesh program ignores); the cell program tells the
+cell structure from a stab by the light-set range already in that texel. The Frame block grew to 160 B: `u_detailTiling` (x building, y
+environment, 0 = off) is the scale and the enable flag at once, set from `FrameInput.detailTexturing` (omitted = off). The sampler `u_detail` is
+unit 7 (mesh) or 8 (cell). The land and punch programs have no detail path. The alpha pass is not detailed: retail modulates the framebuffer
+after a translucent blend, which a per-fragment fold cannot reproduce (known difference). Detail UV is raw UV x tiling (no scroll, no mip bias).
 
 ## Winding contract (mirrored view, CCW front)
 

@@ -505,6 +505,8 @@ export class World {
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
+    // A building shell part takes the building detail texture (A4.6; retail `DrawBuilding` @ 0059f2a0). Scenery, statics, creatures and cell stabs do not.
+    if (flags & PART_BUILDING) this.parts.setBuildingDetail(i);
     this.liveParts++;
     return i;
   }
@@ -1422,8 +1424,13 @@ export class World {
     const u = this.uboIn;
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
+    u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The detail tilings the Frame block carries (0 = off): set by `setDetailTilings`, read by `updateUniforms`. */
+  detailBuilding = 0;
+  detailEnvironment = 0;
+  setDetailTilings(building: number, environment: number): void { this.detailBuilding = building; this.detailEnvironment = environment; }
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */
   private readonly uboIn: FrameUboInput = {
     view: ZERO16, proj: ZERO16, sunDir: ZERO16, sunColor: ZERO16, ambient: ZERO16, objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
