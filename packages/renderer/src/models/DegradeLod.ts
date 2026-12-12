@@ -14,6 +14,7 @@ import {
   STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, landCellCenterInto, landCellViewerDistanceInto, selectDegradeLevel,
   type DegradeChain as WorldGeomDegradeChain, type DegradeLevelDerived, type DegradePrefs,
 } from '@ac/world-geom/degrade.js';
+import { billboardRotationInto, isBillboardMode } from '@ac/world-geom/billboard.js';
 
 // The level selection, deg_mul derived values and cell-distance maths are three-free and live in @ac/world-geom
 // (shared with the acgl2 renderer); these names stay importable from here. The Vector3 cell helpers below wrap them.
@@ -202,53 +203,16 @@ export interface DegradeDatSource {
   getFileData(fileId: number): ArrayBuffer | null;
 }
 
-/** Whether the level's degrade_mode re-orients the part toward the viewer. */
-export function isBillboardMode(mode: number): boolean {
-  return mode === DegradeMode.Billboard || mode === DegradeMode.AroundX
-    || mode === DegradeMode.AroundY || mode === DegradeMode.AroundZ;
-}
+/** Whether the level's degrade_mode re-orients the part toward the viewer (shared copy: @ac/world-geom billboard.ts). */
+export { isBillboardMode };
 
-const _a = new THREE.Vector3();
 const _d = new THREE.Vector3();
-const _x = new THREE.Vector3();
-const _y = new THREE.Vector3();
-const _m = new THREE.Matrix4();
-const UP = new THREE.Vector3(0, 1, 0);
-// AC local axis (x, y, z) → three.js local axis column (x, z, y); the third
-// column follows the right-handed cyclic order axis → target → third that
-// Frame::rotate_around_axis_to_vector's `local_c = {2, 0, 1}` table encodes
-// (AC: x→z→y, y→x→z, z→y→x) after the Y/Z swap.
-const AXIS_SLOTS: Record<number, [number, number, number]> = {
-  [DegradeMode.AroundX]: [0, 1, 2], // AC x = three X; target AC z = three Y; third = Z
-  [DegradeMode.AroundY]: [2, 0, 1], // AC y = three Z; target AC x = three X; third = Y
-  [DegradeMode.AroundZ]: [1, 2, 0], // AC z = three Y; target AC y = three Z; third = X
-};
+const _bout = { x: 0, y: 0, z: 0, w: 1 };
 
 /**
- * CPhysicsPart::calc_draw_frame @ 0050dfa0 in three.js space: given the
- * part's world rotation, its world position and the viewer position, return
- * the world rotation the level is drawn with. Mode 1 (or a degenerate
- * viewer direction) returns the input rotation unchanged.
- *
- * `viewer_heading` is the direction FROM the viewer TO the part:
- * CPhysicsPart::UpdateViewerDistance @ 0050e030 takes it from
- * `Position::get_offset(&Render::viewer_pos, …, &this->pos, sort_center)`
- * @ 0050d920, which returns (part point + block offset) − viewer origin
- * (and CPhysicsObj::UpdateViewerDistance @ 00510b30 the same for the
- * object origin). So the drawn frame's heading axis points AWAY from the
- * viewer and the viewer sees the GfxObj from its −Y side — the side the
- * DAT's quads are textured for (e.g. the particle quad 0x010016C8: u grows
- * with +x, v with −z, unmirrored only when seen from −y).
- * (VISUAL.particles-oriented-quads: this used to point the axis AT the
- * viewer — a 180° yaw that mirrored every billboard's texture.)
- *
- * - Billboard (2): Frame::set_vector_heading — AC local +Y (three local +Z)
- *   along the viewer heading, pitch included, roll 0 (euler_set_rotate(
- *   pitch, 0, yaw)): the quad's local X stays horizontal.
- * - AroundX/Y/Z (3/4/5): the heading projected onto the plane ⊥ the chosen
- *   local axis becomes the next local axis; the axis itself is kept, the
- *   third is their cross product. A viewer straight along the axis
- *   (normalize_check_small) leaves the frame alone.
+ * CPhysicsPart::calc_draw_frame @ 0050dfa0 in three.js space: given the part's world rotation, its world position and the viewer
+ * position, return the world rotation the level is drawn with. A thin wrapper over the three-free `billboardRotationInto`
+ * (@ac/world-geom billboard.ts, shared with the acgl2 renderer), which carries the decomp notes and the arithmetic.
  */
 export function billboardRotation(
   mode: number,
@@ -257,30 +221,8 @@ export function billboardRotation(
   viewerPosition: THREE.Vector3,
   out: THREE.Quaternion = new THREE.Quaternion(),
 ): THREE.Quaternion {
-  _d.subVectors(worldPosition, viewerPosition);
-  if (_d.lengthSq() < 1e-12) return out.copy(worldRotation);
-  _d.normalize();
-  if (mode === DegradeMode.Billboard) {
-    _x.crossVectors(UP, _d);
-    if (_x.lengthSq() < 1e-12) return out.copy(worldRotation);
-    _x.normalize();
-    _y.crossVectors(_d, _x);
-    _m.makeBasis(_x, _y, _d);
-    return out.setFromRotationMatrix(_m);
-  }
-  const slots = AXIS_SLOTS[mode];
-  if (!slots) return out.copy(worldRotation);
-  const [axisSlot, targetSlot, thirdSlot] = slots;
-  _a.set(axisSlot === 0 ? 1 : 0, axisSlot === 1 ? 1 : 0, axisSlot === 2 ? 1 : 0).applyQuaternion(worldRotation);
-  const dot = _a.dot(_d);
-  _x.copy(_d).addScaledVector(_a, -dot);
-  if (_x.lengthSq() < 1e-10) return out.copy(worldRotation);
-  _x.normalize();
-  _y.crossVectors(_a, _x);
-  const cols: THREE.Vector3[] = [];
-  cols[axisSlot] = _a; cols[targetSlot] = _x; cols[thirdSlot] = _y;
-  _m.makeBasis(cols[0], cols[1], cols[2]);
-  return out.setFromRotationMatrix(_m);
+  billboardRotationInto(mode, worldRotation, worldPosition, viewerPosition, _bout);
+  return out.set(_bout.x, _bout.y, _bout.z, _bout.w);
 }
 
 interface PartEntry {

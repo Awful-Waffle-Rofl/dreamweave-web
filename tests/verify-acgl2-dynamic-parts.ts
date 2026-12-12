@@ -12,7 +12,7 @@ import {
   type PoseFrame,
 } from '../packages/acgl2/src/index.js';
 import { LISTS_PER_BLOCK } from '../packages/acgl2/src/world/DynamicParts.js';
-import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, walkCellsLikeA25, type Rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -571,16 +571,27 @@ describe('dynamic parts: review fixes (#462)', () => {
     const other = r.w.dyn!.addObject(makeRec(86, [c]));
     r.w.dyn!.setObjectPose(h, matrix(4 * 192 + 6, 0, 4 * 192 + 6), null, [A]);
     r.w.dyn!.setObjectPose(other, matrix(4 * 192 + 7, 0, 4 * 192 + 7), null, [cellId(4, 4, 0x0101)]); // in a cell nobody walks
-    const remap = new SurfaceRemap([{ from: 11, toSlot: 42, toBucket: 7 }]);
-    r.w.dyn!.setRemap(h, remap);
-    const drew = walkCellsLikeA25(r, frame([4 * 192 + 6, 5, 4 * 192 - 30]), [A]);
+    r.w.dyn!.setRemap(h, new SurfaceRemap([{ from: 11, toSlot: 42, toBucket: 7 }]));
+    // the REAL env-cell walk (A2.5's cullCells): a dungeon view drawing cell A only
+    r.w.setCellDraw(2, false, [A], 1);
+    r.w.cull(frame([4 * 192 + 6, 5, 4 * 192 - 30]));
     const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
-    expect(drew.map((d) => d.part).sort((a, b) => a - b)).toEqual([o.first, stab].sort((a, b) => a - b));
-    expect(drew.find((d) => d.part === o.first)!.remap).toBe(remap);
-    expect(drew.find((d) => d.part === stab)!.remap).toBeNull();
+    const slotsOf = (part: number): number[][] => opaqueRecordsOf(r, part).map((x) => [x[1], x[3]]).sort((a, b) => a[1] - b[1]);
+    expect(slotsOf(o.first)).toEqual([[3, 10], [7, 42]]); // the remapped batch carries the new slot and bucket
+    expect(slotsOf(stab)).toEqual([[3, 10], [3, 11]]); // the static stab sharing the mesh does not
     expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(true);
     expect(r.w.dyn!.drawnLastFrameOf(other)).toBe(false); // filed in a list the walk never reached
     expect(r.w.markDrawn(stab)).toBeNull();
+    // clearing the remap restores, a part filed in two drawn cells draws once, and the bit follows the walk (not drawn when the cell is not)
+    r.w.dyn!.setRemap(h, null);
+    r.w.dyn!.setObjectPose(h, matrix(4 * 192 + 6, 0, 4 * 192 + 6), null, [A, cellId(4, 4, 0x0101)]);
+    r.w.setCellDraw(2, false, [A, cellId(4, 4, 0x0101)], 2);
+    r.w.cull(frame([4 * 192 + 6, 5, 4 * 192 - 30]));
+    expect(slotsOf(o.first)).toEqual([[3, 10], [3, 11]]);
+    expect(r.w.dyn!.drawnLastFrameOf(other)).toBe(true); // now its cell is drawn too
+    r.w.setCellDraw(2, false, [], 0);
+    r.w.cull(frame([4 * 192 + 6, 5, 4 * 192 - 30]));
+    expect(r.w.dyn!.drawnLastFrameOf(h)).toBe(false);
   });
 
   it('F2: a cell named twice is filed once, one pose with [A, A] then [A] leaves no stranded node, and [A, A] is not the same set as [A, B]', () => {

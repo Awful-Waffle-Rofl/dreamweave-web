@@ -109,6 +109,22 @@ describe('acgl2 Executor: exact call counts', () => {
     expect(r.fake.count('colorMask')).toBe(1);
   });
 
+  it('`first` runs the list from that record on (one list in two segments): the draws and the summary count only the rest, and first >= count issues nothing', () => {
+    const r = rig();
+    const l = list([[0, 0, 1, 0, 0, 30], [0, 0, 2, 0, 0, 30], [0, 0, 3, 1, 30, 60], [0, 0, 4, 1, 30, 60], [0, 0, 5, 1, 90, 12]]);
+    const sum = r.exec.execute(l, 5, r.ctx, 3);
+    expect(sum.records).toBe(2);
+    expect(sum.drawCalls).toBe(2);
+    expect(r.fake.count('drawElements')).toBe(2);
+    // the parts it drew are records 3 and 4 (parts 4 and 5): the uniform carries the part
+    const parts = r.fake.log.filter((c) => c.name === 'uniform2i').map((c) => c.args[1]);
+    expect(parts).toEqual([4, 5]);
+    const before = r.fake.log.length;
+    expect(r.exec.execute(l, 5, r.ctx, 5)).toMatchObject({ records: 0, drawCalls: 0 });
+    expect(r.exec.execute(l, 3, r.ctx, 4)).toMatchObject({ records: 0, drawCalls: 0 });
+    expect(r.fake.log.length).toBe(before);
+  });
+
   it('an empty list issues nothing', () => {
     const r = rig();
     r.exec.execute(new Int32Array(0), 0, r.ctx);

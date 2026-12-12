@@ -18,13 +18,14 @@ import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 
-interface Reading { enabled: boolean | null; info: unknown; stats: unknown }
+interface Reading { enabled: boolean | null; info: unknown; stats: unknown; threeLights?: unknown }
 
 const READ_JS = `(() => {
   const d = window.acDebug, ac = window.__ac;
   return { enabled: ac && ac.acgl2 ? !!ac.acgl2.enabled : null,
     info: d && typeof d.acgl2Info === 'function' ? d.acgl2Info() : null,
-    stats: ac && ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null };
+    stats: ac && ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null,
+    threeLights: d && typeof d.lodCensus === 'function' ? JSON.parse(JSON.stringify(d.lodCensus().lights)) : null };
 })()`;
 
 /** The scene's fog, the camera and the canvas as the page has them: what the frame input is built from. */
@@ -79,6 +80,9 @@ export const EXPERIMENTS: readonly Experiment[] = [
   { name: 'on-stop-sky', acgl2: true, apply: `(() => { window.__ac.acgl2.knobs.stopAfter = 'sky'; })()`, revert: `(() => { window.__ac.acgl2.knobs.stopAfter = 'none'; })()` },
   { name: 'on-stop-opaque', acgl2: true, apply: `(() => { window.__ac.acgl2.knobs.stopAfter = 'opaque'; })()`, revert: `(() => { window.__ac.acgl2.knobs.stopAfter = 'none'; })()` },
   { name: 'on-stop-main', acgl2: true, apply: `(() => { window.__ac.acgl2.knobs.stopAfter = 'main'; })()`, revert: `(() => { window.__ac.acgl2.knobs.stopAfter = 'none'; })()` },
+  // The viewer light off on BOTH sides (the host reads three's light, so one override switches it for three and for acgl2): the gap that is left is not the viewer light.
+  { name: 'off-noviewer', acgl2: false, apply: `(() => { window.__ac.viewerLightOverride = false; })()`, revert: `(() => { window.__ac.viewerLightOverride = null; })()` },
+  { name: 'on-noviewer', acgl2: true, apply: `(() => { window.__ac.viewerLightOverride = false; })()`, revert: `(() => { window.__ac.viewerLightOverride = null; })()` },
   { name: 'on-allObjects', acgl2: true, apply: `(() => window.__ac.acgl2.forceAllObjects())()`, revert: NO_OP },
 ];
 
@@ -134,7 +138,7 @@ export async function main(argv: string[]): Promise<number> {
         await page.evaluate(e.revert);
         if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `${e.name}.png`), Buffer.from(url.slice(22), 'base64'));
         else log(`[acgl2-probe] ${e.name}: no capture`);
-        exps[e.name] = { stats: (reading.stats as { draws?: number } | null), world };
+        exps[e.name] = { stats: (reading.stats as { draws?: number } | null), threeLights: reading.threeLights, world };
       }
       out.experiments = exps;
       await page.evaluate(`window.acDebug.setAcgl2(false)`); await page.waitForTimeout(2000);

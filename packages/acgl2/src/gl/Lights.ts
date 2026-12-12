@@ -44,6 +44,13 @@ import { UBO_BINDING_LIGHTS } from './Units.js';
 export const MAX_LIGHTS = 256;
 export const MAX_LIGHT_SETS = 192;
 export const LIGHT_SET_SIZE = 8;
+/**
+ * A part in the `cell` program is either cell GEOMETRY (light set -1..MAX_LIGHT_SETS-1: baked colour + ambient + the set's DYNAMIC lights) or an OBJECT standing in a
+ * cell (a stab: part y channel = LIGHT_SET_OBJECT_BASE + set, set -1..MAX_LIGHT_SETS-1, so 255..447): no baked colour, the ambient times the object scale, and the set's
+ * lights static or not. `lightSetValue(set, true)` builds the channel value.
+ */
+export const LIGHT_SET_OBJECT_BASE = 256;
+export function lightSetValue(set: number, object: boolean): number { return object ? LIGHT_SET_OBJECT_BASE + set : set; }
 /** D3D range multiplier: `config_hardware_light` @ 0059ad30, .data 0x820cc4. */
 export const HARDWARE_LIGHT_RANGE_ADJUST = 1.5;
 

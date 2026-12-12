@@ -36,7 +36,27 @@ export const PIPE_MESH_INVALPHA_ADD = 9;
  * `{ ...table[PIPE_CELL], pass: 1 | 2, blend: ... }` the way the mesh pipelines do.
  */
 export const PIPE_CELL = 10;
-export const PIPELINE_COUNT = 11;
+/**
+ * The cell program's clip and alpha-list variants (`{ ...table[PIPE_CELL], pass, blend }`): a cell batch row keeps its SURFACE pipeline in `ModelLib.batches`
+ * (a cell mesh and a model share the surface path), and the world's cell draw maps it through `CELL_PIPELINE_OF`.
+ */
+export const PIPE_CELL_CLIP = 11;
+export const PIPE_CELL_ALPHA = 12;
+export const PIPE_CELL_ALPHA_ADD = 13;
+export const PIPE_CELL_ADD_ONE = 14;
+export const PIPE_CELL_INVALPHA = 15;
+export const PIPE_CELL_INVALPHA_ADD = 16;
+export const PIPELINE_COUNT = 17;
+
+/** Surface pipeline (a `ModelLib.batches` row) -> the cell program's pipeline for the same blend; a pipeline with no cell variant maps to itself. */
+export const CELL_PIPELINE_OF: Int32Array = (() => {
+  const m = new Int32Array(PIPELINE_COUNT);
+  for (let i = 0; i < PIPELINE_COUNT; i++) m[i] = i;
+  m[PIPE_MESH_OPAQUE] = PIPE_CELL; m[PIPE_MESH_CLIP] = PIPE_CELL_CLIP; m[PIPE_MESH_ALPHA] = PIPE_CELL_ALPHA;
+  m[PIPE_MESH_ALPHA_ADD] = PIPE_CELL_ALPHA_ADD; m[PIPE_MESH_ADD_ONE] = PIPE_CELL_ADD_ONE;
+  m[PIPE_MESH_INVALPHA] = PIPE_CELL_INVALPHA; m[PIPE_MESH_INVALPHA_ADD] = PIPE_CELL_INVALPHA_ADD;
+  return m;
+})();
 
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
   const mesh = programs.get('mesh');
@@ -62,6 +82,9 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
   out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
   out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
+  // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
+  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti });
+  for (const mp of [PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) out[CELL_PIPELINE_OF[mp]] = cellOf(mp);
   return out;
 }
 

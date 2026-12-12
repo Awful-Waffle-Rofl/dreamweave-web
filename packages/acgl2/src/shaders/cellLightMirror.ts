@@ -25,18 +25,23 @@ export function hardwareLightTerm(vertex: ArrayLike<number>, normal: ArrayLike<n
   return [light.col[0] * f, light.col[1] * f, light.col[2] * f];
 }
 
-/** `cellLight`: clamp(baked + ambient + the set's dynamic lights, 0, 1). `set` holds light indices (-1 / out of range ends it); static lights are skipped. */
+/**
+ * `cellLight`: clamp(baked + ambient + the set's dynamic lights, 0, 1). `set` holds light indices (-1 / out of range ends it); static lights are skipped.
+ * `object` = the part is an object standing in a cell (light set channel >= LIGHT_SET_OBJECT_BASE - 1): no baked colour, ambient times `objectScale`
+ * (Frame.ambient.w), static lights are read too.
+ */
 export function cellVertexLight(
   vertex: ArrayLike<number>, normal: ArrayLike<number>, baked: ArrayLike<number>, ambient: ArrayLike<number>,
-  lights: readonly MirrorLight[], set: ArrayLike<number> | null,
+  lights: readonly MirrorLight[], set: ArrayLike<number> | null, object?: { scale: number },
 ): Rgb {
-  const sum: Rgb = [baked[0] + ambient[0], baked[1] + ambient[1], baked[2] + ambient[2]];
+  const as = object ? object.scale : 1;
+  const sum: Rgb = object ? [ambient[0] * as, ambient[1] * as, ambient[2] * as] : [baked[0] + ambient[0], baked[1] + ambient[1], baked[2] + ambient[2]];
   if (set) {
     for (let k = 0; k < 8 && k < set.length; k++) {
       const idx = set[k];
       if (idx < 0 || idx >= lights.length) break;
       const l = lights[idx];
-      if (l.isStatic) continue;
+      if (l.isStatic && !object) continue;
       const t = hardwareLightTerm(vertex, normal, l);
       sum[0] += t[0]; sum[1] += t[1]; sum[2] += t[2];
     }

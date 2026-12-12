@@ -5,7 +5,7 @@
 import { expect } from 'vitest';
 import {
   Acgl2, BatchTable, PIPE_MESH_CLIP, RECOMMENDED_DYNAMIC_PARTS, PIPE_MESH_OPAQUE,
-  type Acgl2Init, type ChainRec, type FrameInput, type MeshArena, type ModelStore, type ObjectRec, type SurfaceRemap, type World,
+  type Acgl2Init, type ChainRec, type FrameInput, type MeshArena, type ModelStore, type ObjectRec, type World,
 } from '../../packages/acgl2/src/index.js';
 import { createFakeGl } from './acgl2FakeGl.ts';
 
@@ -102,25 +102,3 @@ export function frame(cam: [number, number, number], opts: { degMul?: number } =
 
 /** Landblock id of block (bx, by). */
 export const blockId = (bx: number, by: number): number => ((bx << 24) | (by << 16)) >>> 0;
-
-/**
- * The shape every env-cell list walk must have (A2.5's `cullCells`): for each part of each cell's list, `claimPart` (draw-once), then, standing in for
- * the frustum and level tests, nothing, then `markDrawn` for the drawn bit and the remap. It returns the parts it "drew" with their remaps. `cull`
- * runs first for the stamp and the grid; the dyn frame is then re-opened and closed around the walk, which is what the real `cull` does once the
- * cell walk sits between `dyn.beginFrame()` and `dyn.endFrame()`. Bits the grid walk set in the same frame are not carried over by this helper:
- * use it for indoor-only scenes.
- */
-export function walkCellsLikeA25(r: Rig, f: FrameInput, ids: ArrayLike<number>): Array<{ part: number; remap: SurfaceRemap | null }> {
-  r.w.cull(f);
-  r.w.dyn?.beginFrame();
-  const out: Array<{ part: number; remap: SurfaceRemap | null }> = [];
-  for (let k = 0; k < ids.length; k++) {
-    for (let n = r.w.cellListHead(ids[k]); n >= 0; n = r.w.nodeNextAt(n)) {
-      const i = r.w.nodePartAt(n);
-      if (!r.w.claimPart(i)) continue;
-      out.push({ part: i, remap: r.w.markDrawn(i) });
-    }
-  }
-  r.w.dyn?.endFrame();
-  return out;
-}

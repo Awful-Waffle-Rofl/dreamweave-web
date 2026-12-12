@@ -229,9 +229,17 @@ export class Acgl2CellFeedHub {
   /** The last frame built (reused object): for the debug report and tests. */
   get lastFrame(): Readonly<CellFrame> { return this.frame; }
 
+  /** Whether the target holds this cell (it took the `loadCell`): a cell it refused, or has not been asked about yet, is drawn by nobody on its side, so three must keep it. */
+  holds(cellId: number): boolean { return this.told.has(cellId >>> 0); }
+
+  /** True when the last `update` built the frame AND the target took it. A frame that threw somewhere is half-built or old: nothing is hidden from three on it. */
+  get lastFrameTaken(): boolean { return this.frameTaken; }
+  private frameTaken = false;
+
   /** One frame: diff the loaded cells, rebuild the snapshot from the sources, and hand it to the target. Nothing to do (and nothing read) while detached. */
   update(sources: CellFrameSources, camera: THREE.Camera, frameNo: number): void {
     const target = this.target;
+    this.frameTaken = false;
     if (!target) return;
     this.tick++;
     try { this.sync(sources); } catch (err) { this.onError('sync', err); }
@@ -240,7 +248,7 @@ export class Acgl2CellFeedHub {
       this.curBlockStab = null; this.curPool = null; this.curDrawn = null;
     }
     if (!built) return;
-    try { target.setCellFrame(this.frame); } catch (err) { this.onError('setCellFrame', err); }
+    try { target.setCellFrame(this.frame); this.frameTaken = true; } catch (err) { this.onError('setCellFrame', err); }
   }
 
   // ---- load / unload -------------------------------------------------------------------------------------------------------------
