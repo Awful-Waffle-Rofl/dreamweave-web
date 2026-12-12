@@ -54,24 +54,32 @@ function build(variant: 'outdoor' | 'cells' | 'frames'): { step(): void; drawn()
   };
 }
 
+/** The young-generation reading drops whenever a scavenge runs inside the window, so it only ever under-reports: the largest of several repeats is the estimate. */
+function worst(step: () => void): number {
+  for (let i = 0; i < 400; i++) step(); // tier up before measuring
+  let m = -Infinity;
+  for (let k = 0; k < 4; k++) m = Math.max(m, youngGrowth(step, FRAMES));
+  return m;
+}
+
 describe('server-object feed: bytes per update, isolated', () => {
-  it('prints the young-generation growth per object per frame for outdoor, indoor and animated objects, and a positive control', () => {
+  it('prints the worst young-generation growth per object per frame for outdoor, indoor and animated objects, and a positive control', () => {
     const out: string[] = [];
     const per: Record<string, number> = {};
-    for (const v of ['outdoor', 'cells', 'frames'] as const) {
+    for (const v of ['frames', 'outdoor', 'cells'] as const) {
       const r = build(v);
       expect(r.drawn()).toBe(N * PARTS);
-      const a = youngGrowth(() => r.step(), FRAMES);
+      const a = worst(() => r.step());
       per[v] = a / (N * FRAMES);
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
     const c = build('outdoor');
     let keep: Float64Array | null = null;
-    const control = youngGrowth(() => { c.step(); keep = new Float64Array(2048); }, FRAMES);
+    const control = worst(() => { c.step(); keep = new Float64Array(128); });
     void keep;
     console.log('ALLOC ' + out.join(' | ') + ` | control ${control}`);
     expect(controlGrowth()).toBeGreaterThan(250_000);
-    expect(control).toBeGreaterThan(8_000_000);
+    expect(control).toBeGreaterThan(800_000);
     // Loose ceilings: they pin "not hundreds of bytes per object", not zero. Tighten when the number is attributed.
     for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(64);
   });

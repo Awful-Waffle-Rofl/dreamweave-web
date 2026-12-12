@@ -151,7 +151,7 @@ describe('seeds', () => {
     const rowOf = (r: typeof TIER_ROWS.high) => ({ landscapeDrawDistance: r.landscapeDrawDistance, degradeDistance: r.degradeDistance, adaptiveDegrade: r.adaptiveDegrade, adaptiveDegradeBias: r.adaptiveDegradeBias });
     for (const n of ALL) {
       const s = loadScenario(n);
-      if (n === 'far-interior-hill-classic' || n === 'a9b4-census-classic' || n === 'eastham-square-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
+      if (n === 'far-interior-hill-classic' || n === 'inn-a9b4-classic' || n === 'a9b4-census-classic' || n === 'eastham-square-classic') { expect(s.preset).toBe('classic'); expect(s.tier).toEqual(rowOf(TIER_ROWS.classic)); }
       else if (n === 'eastham-square-low' || n === 'a9b4-census-low') { expect(s.preset).toBe('low'); expect(s.tier).toEqual(rowOf(TIER_ROWS.low)); }
       else expect(s.tier).toEqual(rowOf(TIER_ROWS.high));
     }
