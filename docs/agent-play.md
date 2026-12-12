@@ -39,12 +39,12 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
   on the main PC (`server.host` / `lan_host` in the sim config; the manager never starts, stops or restarts it). There is no separate sim ACE to
   switch on, so before a run the owner's server must be a build containing WaffleACE `f4c8b8d0c` (#2657), with `Server.AutoTestCommandsAllowed: true` in
   its `Config.js` and `@modifybool autotest_commands_enabled true` run on its shard (turn both off again afterwards). An older build answers
-  nothing and the gate exits 2 [obs 2026-12-12: the running server's `ACE.Server.dll` held none of the three strings].
+  nothing and the gate exits 2.
 - **A sim run must pass `--no-page`.** Without it the manager serves its own page (a player build, `AC_BASE` set), the gate uses that page and exits 3
-  ("acjs-agent is off"). With `--no-page` the gate serves this worktree as the TEST build itself [obs 2026-12-12: dry-run exit 3 without, 0 with].
-  Exit 3 under a sim grant now says so. The line (account `simb01` is a batch account at Developer access; give `--character` a character on it):
+  ("acjs-agent is off"). With `--no-page` the gate serves this worktree as the TEST build itself.
+  Exit 3 on a wrong meta stamp under a sim grant says so. The line (`--character` must name a character on `simb01` that has Developer access on the local shard; verify with `@test ping`):
   `sim submit --class batch --no-page --account simb01 --budget 60m --source worktree:<abs worktree path> --repo dreamweave-web --label phase0-gate -- npx tsx tools/playtest/phase0-gate.ts --character "<name>" --run-timeout-s 3500`,
-  then `sim wait <job>` as a background command with an outer `timeout -k 30 <max-wait + 62m + 2m>`. Add `--dry-run` (and use `--accounts 0 --no-staff` in place of `--account`, and drop
+  then `sim wait <job>` as a background command with an outer `timeout -k 30 <max-wait + budget + 2m>`. Add `--dry-run` (and use `--accounts 0 --no-staff` in place of `--account`, and drop
   `--character`) to check only the build identity: it needs no ACE and no account.
 - **Run it** (the daemon needs the diagnostics-on, agent-enabled page; the script serves this worktree as the TEST build unless `AC_BASE` already points
   at one, and opens it with `?agent&debug&diag=1`): `AC_ACCOUNT=<acct> AC_BRIDGE=ws://127.0.0.1:9090 npx tsx tools/playtest/phase0-gate.ts --character "<name>"`.

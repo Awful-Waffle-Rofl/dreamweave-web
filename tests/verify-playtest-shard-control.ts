@@ -16,7 +16,7 @@ import {
 import { persistentLaunchArgs } from '../tools/lib/game-session.ts';
 import { parseArgs } from '../tools/playtest/phase0-gate.ts';
 import {
-  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline, wrongBuildHint,
+  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline, wrongBuildHint, hintForReason,
   type AgentPort, type BootPorts, type BuildIdentity, type GatePorts,
 } from '../tools/playtest/phase0-gate-lib.ts';
 
@@ -260,6 +260,14 @@ describe('wrongBuildHint (a sim grant with the sim manager page server)', () => 
     expect(wrongBuildHint({}, true)).toBe(''); // a hand-set AC_BASE with no grant: the advice is about sim
     expect(wrongBuildHint({}, false)).toBe('');
   });
+  it('hintForReason keeps the hint for meta-stamp reasons only', () => {
+    const hint = wrongBuildHint(grant, true);
+    expect(hintForReason(identityProblem({ edition: 'dreamweave', agent: 'off', apiExposed: true, apiDataset: 'exposed', canSend: true })!, hint)).toBe(hint);
+    expect(hintForReason(identityProblem({ edition: 'webac', agent: 'on', apiExposed: true, apiDataset: 'exposed', canSend: true })!, hint)).toBe(hint);
+    expect(hintForReason(identityProblem({ edition: 'dreamweave', agent: 'on', apiExposed: false, apiDataset: 'exposed', canSend: true })!, hint)).toBe('');
+    expect(hintForReason(identityProblem({ edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: null, canSend: true })!, hint)).toBe('');
+    expect(hintForReason('could not read the page: page closed', hint)).toBe('');
+  });
 });
 
 describe('build identity', () => {
@@ -324,6 +332,28 @@ function gatePorts(o: Parameters<typeof fakeShard>[0] & { identity?: BuildIdenti
 }
 
 describe('runGate', () => {
+  it('exit 3 carries the --no-page hint only for a meta-stamp wrong build', async () => {
+    const hint = wrongBuildHint({ SIM_GRANT: 'job1.' + 'a'.repeat(32) }, true);
+    expect(hint).not.toBe('');
+    const run = async (identity: BuildIdentity | undefined, throwIdentity = false) => {
+      const g = gatePorts({ identity, throwIdentity });
+      g.ports.buildHint = hint;
+      return runGate(g.ports);
+    };
+    const stamp = await run({ edition: 'dreamweave', agent: 'off', apiExposed: false, apiDataset: null, canSend: false });
+    expect(stamp.exit).toBe(EXIT.WRONG_BUILD);
+    expect(stamp.message).toContain('pass --no-page to sim');
+    const noApi = await run({ edition: 'dreamweave', agent: 'on', apiExposed: false, apiDataset: 'exposed', canSend: true });
+    expect(noApi.exit).toBe(EXIT.WRONG_BUILD);
+    expect(noApi.message).toMatch(/__acAgent/);
+    expect(noApi.message).not.toContain('--no-page');
+    const noDataset = await run({ edition: 'dreamweave', agent: 'on', apiExposed: true, apiDataset: null, canSend: true });
+    expect(noDataset.message).not.toContain('--no-page');
+    const unreadable = await run(undefined, true);
+    expect(unreadable.exit).toBe(EXIT.WRONG_BUILD);
+    expect(unreadable.message).not.toContain('--no-page');
+  });
+
   it('passes the talk and hand-in steps, in order, with the exact /test commands', async () => {
     const g = gatePorts();
     const res = await runGate(g.ports);

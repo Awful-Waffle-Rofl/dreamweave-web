@@ -168,7 +168,7 @@ async function main(): Promise<number> {
         waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
       };
       const ports: GatePorts = {
-        control, agent, readIdentity, log: (l) => console.log(l),
+        control, agent, readIdentity, log: (l) => console.log(l), buildHint,
         dumpFailure: async (step, detail, tail) => {
           mkdirSync(runDir, { recursive: true });
           writeFileSync(join(runDir, 'failure.txt'), `step: ${step}\n${detail}\n`);
@@ -178,7 +178,7 @@ async function main(): Promise<number> {
         },
       };
       const r = await runGate(ports, PHASE0_GUIDE, { ...DEFAULT_TIMEOUTS, stepMs: args.stepMs });
-      console.log(r.exit === EXIT.WRONG_BUILD ? r.message + buildHint : r.message);
+      console.log(r.message);
       if (r.dumpDir) console.log(`[gate] failure details: ${r.dumpDir}`);
       return r.exit;
     };

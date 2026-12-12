@@ -78,6 +78,11 @@ export function wrongBuildHint(env: NodeJS.ProcessEnv, baseFromEnv: boolean): st
   return ' (this page is the sim manager\'s own page server, a player build: pass --no-page to sim so the gate serves the agent TEST build)';
 }
 
+/** `hint` only when the wrong-build `reason` is a meta-stamp problem (acjs-edition / acjs-agent): a missing __acAgent or dwAgentApi, or an unreadable page, is not what --no-page fixes. */
+export function hintForReason(reason: string, hint: string): string {
+  return /acjs-edition|acjs-agent/.test(reason) ? hint : '';
+}
+
 /** Null when the page can send chat as the bot; else the setup problem (exit 2, before the first send). */
 export function senderProblem(id: BuildIdentity): string | null {
   return id.canSend ? null : 'window.acDebug.sendChat is not on the page: open it with ?debug on a VITE_ACJS_URL_OVERRIDES=1 build, or serve it with the Vite dev server';
@@ -239,6 +244,8 @@ export interface GatePorts {
   dumpFailure(step: string, detail: string, chat: string[]): Promise<string | null>;
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
+  /** Appended to a meta-stamp wrong-build message (`wrongBuildHint`); empty or absent for none. */
+  buildHint?: string;
 }
 
 export interface StepResult { name: string; ok: boolean; detail: string; ms: number }
@@ -316,7 +323,7 @@ export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to:
 
   try {
     const idProblem = await (async () => { try { return identityProblem(await p.readIdentity()); } catch (e) { return `could not read the page: ${(e as Error).message}`; } })();
-    if (idProblem) return await finish(EXIT.WRONG_BUILD, `wrong build: ${idProblem}`, { step: 'identity' });
+    if (idProblem) return await finish(EXIT.WRONG_BUILD, `wrong build: ${idProblem}${hintForReason(idProblem, p.buildHint ?? '')}`, { step: 'identity' });
     steps.push({ name: 'identity', ok: true, detail: 'dreamweave, acjs-agent=on, __acAgent exposed', ms: 0 });
     // Before the first send: a page with no acDebug.sendChat is a setup problem (exit 2), not a quest failure.
     const noSend = await p.readIdentity().then(senderProblem, (e: Error) => `could not read the page: ${e.message}`);
