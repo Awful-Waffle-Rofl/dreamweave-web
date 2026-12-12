@@ -21,6 +21,7 @@ import type { FolderTargetHandle } from '../files/outputTarget.js';
 import { cancelMove, moveOffered, moveProgressLine, pickMoveFolder, removeCheckingLine, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult, Mirror } from '../files/types.js';
+import { RELOAD_AFTER_FILES_JOB_TEXT, localFilesNeedReload, releaseLocalFilesForJob } from '../localDats/session.js';
 import { TODO_COPY, fill } from './copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
 import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
@@ -48,6 +49,13 @@ export interface FilesFlowDeps {
   win?: unknown;
   /** Test seams of "Move to a folder" (files/moveRoute.ts). */
   move?: MoveRouteDeps;
+  /**
+   * Called before a job that needs the game files exclusively (Move to a folder, Remove browser copy): when this very tab
+   * streams its game files it holds their lock, so it closes its store first (localDats/session.ts). Test seam.
+   */
+  releaseGameFiles?: () => Promise<boolean>;
+  /** Whether this page closed its game files for a job and so needs a reload before it plays (default session.ts). Test seam. */
+  needsReload?: () => boolean;
   /** Clock for the stall check (default Date.now). Test seam. */
   now?: () => number;
   /** How long a running download may show no progress before "Restart download" is offered (default 60000). */
@@ -169,10 +177,16 @@ export class FilesFlow {
     await this.runMove(p.handle);
   }
 
+  /** After a job that ran with this tab's game files closed: the line telling the player to reload before playing. */
+  private reloadLine(): string {
+    return (this.deps.needsReload ?? localFilesNeedReload)() ? ` ${RELOAD_AFTER_FILES_JOB_TEXT}` : '';
+  }
+
   private async runMove(handle: FolderTargetHandle): Promise<void> {
     this.busy = true;
     const client = this.deps.client();
     try {
+      await (this.deps.releaseGameFiles ?? releaseLocalFilesForJob)().catch(() => false);
       const out = await startMove(client, handle, {
         deps: this.deps.move,
         onStarting: () => {
@@ -183,9 +197,10 @@ export class FilesFlow {
           });
         },
       });
-      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text, folderName: out.folderName });
-      else if (out.kind === 'cancelled') this.setMove({ phase: 'offer' });
-      else this.setMove({ phase: 'offer', error: out.text });
+      const reload = this.reloadLine();
+      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text + reload, folderName: out.folderName });
+      else if (out.kind === 'cancelled') this.setMove(reload ? { phase: 'offer', error: reload.trim() } : { phase: 'offer' });
+      else this.setMove({ phase: 'offer', error: out.text + reload });
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
   }
 
@@ -213,10 +228,12 @@ export class FilesFlow {
       if (pr.status === 'verifying' && now.kind === 'ready' && now.move?.phase === 'verifying') this.setMove({ ...now.move, line: removeCheckingLine(pr) });
     });
     try {
+      await (this.deps.releaseGameFiles ?? releaseLocalFilesForJob)().catch(() => false);
       const out = await removeCopy(client, moved.folderName)
         .catch((e: unknown) => ({ kind: 'kept' as const, text: (e as Error)?.message ?? String(e) }));
       const back = { phase: 'moved' as const, text: moved.text, folderName: moved.folderName };
-      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text } : out.kind === 'cancelled' ? back : { ...back, error: out.text });
+      const reload = this.reloadLine();
+      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text + reload } : out.kind === 'cancelled' ? back : { ...back, error: out.text + reload });
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
   }
 

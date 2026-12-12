@@ -17,10 +17,11 @@ import type { FolderTargetHandle } from '../packages/renderer/src/dreamweave/fil
 import { DAT_PINS, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import type { DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import type { AcquisitionProgress, MoveResult, RemoveCopyResult } from '../packages/renderer/src/dreamweave/files/types.js';
-import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
+import { FilesFlow, type FilesClientLike, type FilesFlowDeps } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createFilesPanel } from '../packages/renderer/src/dreamweave/frontdoor/filesPanel.js';
 import { START_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { createStore, filesPlayable } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import { RELOAD_AFTER_FILES_JOB_TEXT } from '../packages/renderer/src/dreamweave/localDats/session.js';
 import { createFrontDoor, instantClock } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
 
@@ -81,7 +82,7 @@ function fakeClient(log: string[], o: { state?: DatStateV1 | null; moves?: MoveR
   return { client, progress, holdMove, holdRemove, release: () => { releaseMove?.(); releaseRemove?.(); } };
 }
 
-async function readyPanel(o: { win?: unknown; state?: DatStateV1 | null; resolve?: ActiveSource; moves?: MoveResult[]; removes?: RemoveCopyResult[]; busy?: boolean; log?: string[] } = {}) {
+async function readyPanel(o: { win?: unknown; state?: DatStateV1 | null; resolve?: ActiveSource; moves?: MoveResult[]; removes?: RemoveCopyResult[]; busy?: boolean; log?: string[]; flow?: Partial<FilesFlowDeps> } = {}) {
   const log = o.log ?? [];
   const fc = fakeClient(log, o);
   const store = createStore();
@@ -89,7 +90,7 @@ async function readyPanel(o: { win?: unknown; state?: DatStateV1 | null; resolve
     resolve: async () => o.resolve ?? opfs,
     inProgress: async () => { log.push('busy-check'); return !!o.busy; },
   };
-  const flow = new FilesFlow(store, { client: () => fc.client as unknown as FilesClientLike, pick: async () => [], win: o.win ?? {}, move });
+  const flow = new FilesFlow(store, { client: () => fc.client as unknown as FilesClientLike, pick: async () => [], win: o.win ?? {}, move, ...o.flow });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });
   const panel = createFilesPanel(win.document as Document, flow);
@@ -290,6 +291,53 @@ describe('the front door: Move to a folder', () => {
     await ticks();
     expect(r.store.get().files).toMatchObject({ kind: 'ready', move: { phase: 'offer' } });
     expect(r.section().textContent).not.toContain('The move was stopped.');
+  });
+});
+
+describe('the front door: a files job in the tab that streams its own game files (review F1)', () => {
+  // The tab holds the game files' lock shared (localDats/session.ts); the door closes that store before Move and Remove.
+  const RELOAD = RELOAD_AFTER_FILES_JOB_TEXT;
+  const flowDeps = (log: string[], released: { v: boolean }): Partial<FilesFlowDeps> => ({
+    releaseGameFiles: async () => { log.push('release-game-files'); const was = !released.v; released.v = true; return was; },
+    needsReload: () => released.v,
+  });
+
+  it('Move to a folder closes this tab\'s game files BEFORE the busy check and the move, and says to reload afterwards', async () => {
+    const log: string[] = [];
+    const released = { v: false };
+    const r = await readyPanel({ log, win: pickerWin(log, [handle()]), moves: [moved(300 * 1024 * 1024)], flow: flowDeps(log, released) });
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    expect(log.indexOf('release-game-files')).toBeGreaterThan(log.indexOf('picker')); // the picker still opens first, inside the click
+    expect(log.indexOf('release-game-files')).toBeLessThan(log.indexOf('busy-check'));
+    expect(log.indexOf('release-game-files')).toBeLessThan(log.indexOf('move'));
+    expect(r.section().querySelector('.dwfd-move-line')!.textContent).toBe(`Game files moved. This browser still keeps its own copy; you can remove it to free 300 MB. ${RELOAD}`);
+  });
+
+  it('Remove browser copy closes the game files too (before the removal) and the result says to reload', async () => {
+    const log: string[] = [];
+    const released = { v: false };
+    const r = await readyPanel({ log, win: pickerWin(log, [handle()]), flow: flowDeps(log, released) });
+    r.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    r.btn(FOLDER_COPY.removeCopyButton).click();
+    await ticks();
+    expect(log.filter((l) => l === 'release-game-files').length).toBe(2);
+    expect(log.lastIndexOf('release-game-files')).toBeLessThan(log.indexOf('remove'));
+    expect(r.section().querySelector('.dwfd-move-line')!.textContent).toBe(`Browser copy removed. This browser now reads the game files from "Shared Files". ${RELOAD}`);
+  });
+
+  it('a refused or cancelled job still says to reload (the store is already closed), and a tab with no store says nothing extra', async () => {
+    const log: string[] = [];
+    const released = { v: false };
+    const refused = await readyPanel({ log, win: pickerWin(log, [handle()]), moves: [refusedMove('folder-busy', 'engine says no')], flow: flowDeps(log, released) });
+    refused.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    expect(refused.section().textContent).toContain(RELOAD);
+    const plain = await readyPanel({ win: pickerWin([], [handle()]), moves: [moved(300 * 1024 * 1024)] }); // the real session: this test process holds none
+    plain.btn(FOLDER_COPY.moveButton).click();
+    await ticks();
+    expect(plain.section().querySelector('.dwfd-move-line')!.textContent).toBe('Game files moved. This browser still keeps its own copy; you can remove it to free 300 MB.');
   });
 });
 

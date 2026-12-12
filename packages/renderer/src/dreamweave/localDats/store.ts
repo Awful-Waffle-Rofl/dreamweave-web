@@ -56,6 +56,11 @@ export interface RangedDatInput {
    */
   eagerBytes?: ReadonlyMap<number, ArrayBuffer>;
   grouping?: LocalDatGrouping;
+  /**
+   * Runs once, at the first read error of this dat (before the re-open retry). open.ts uses it for a directory that came
+   * from the OPFS index cache: a bad cache entry is deleted at once, so the next boot rebuilds instead of failing again.
+   */
+  onReadError?: () => void;
 }
 
 export interface LocalDatStoreOptions {
@@ -70,8 +75,13 @@ export interface LocalDatStoreOptions {
   onFailed?: (error: Error) => void;
   /** Eager entries per `readMany` call. */
   eagerChunk?: number;
-  /** `close()` runs this (releases the OPFS lock). */
+  /** Releases the OPFS lock: runs once, at `close()` or when the store fails (a dead store reads nothing more). */
   onClose?: () => void;
+  /**
+   * Runs once, the first time something asks a CLOSED store for a file it does not hold (the page closed it so a
+   * files job could change the game files): the player must reload.
+   */
+  onUseAfterClose?: () => void;
 }
 
 /** What tests and probes can count. */
@@ -114,7 +124,10 @@ class Ranged {
   reopening: Promise<void> | null = null;
   reader: LocalChainReader;
   readonly grouping: LocalDatGrouping;
+  /** `input.onReadError`, spent at the first read error. */
+  onReadError: (() => void) | undefined;
   constructor(readonly dat: DatName, readonly input: RangedDatInput) {
+    this.onReadError = input.onReadError;
     this.reader = input.reader;
     this.grouping = input.grouping ?? 'file';
   }
@@ -171,7 +184,8 @@ export class LocalDatStore implements StreamingStore {
   private readonly minResidentAge: number;
   private readonly now: () => number;
   private readonly onFailed: ((error: Error) => void) | undefined;
-  private readonly onClose: (() => void) | undefined;
+  private onClose: (() => void) | undefined;
+  private onUseAfterClose: (() => void) | undefined;
   private readonly eagerChunk: number;
 
   private constructor(opts: LocalDatStoreOptions) {
@@ -180,6 +194,7 @@ export class LocalDatStore implements StreamingStore {
     this.now = opts.now ?? (() => Date.now());
     this.onFailed = opts.onFailed;
     this.onClose = opts.onClose;
+    this.onUseAfterClose = opts.onUseAfterClose;
     this.eagerChunk = Math.max(1, opts.eagerChunk ?? DEFAULT_EAGER_CHUNK);
     for (const [dat, input] of Object.entries(opts.ranged) as Array<[DatName, RangedDatInput | undefined]>) {
       if (input) this.ranged.set(dat, new Ranged(dat, input));
@@ -208,7 +223,22 @@ export class LocalDatStore implements StreamingStore {
     const queued = this.queue;
     this.queue = [];
     for (const j of queued) j.reject(new Error('the local game file store was closed'));
-    this.onClose?.();
+    this.releaseLock();
+  }
+
+  /** The OPFS lock goes back once, however the store ends (close, or a failure). */
+  private releaseLock(): void {
+    const f = this.onClose;
+    this.onClose = undefined;
+    try { f?.(); } catch { /* releasing never breaks the store */ }
+  }
+
+  /** Something wanted a file a closed store cannot load: tell the page once. */
+  private noteClosedUse(): void {
+    if (!this.closed || this.failure) return;
+    const f = this.onUseAfterClose;
+    this.onUseAfterClose = undefined;
+    try { f?.(); } catch { /* a reporting hook never breaks the store */ }
   }
 
   // ── the DatStore surface ────────────────────────────────────────────────
@@ -277,7 +307,7 @@ export class LocalDatStore implements StreamingStore {
     id >>>= 0;
     if (this.isResident(dat, id)) return Promise.resolve(true);
     if (!this.exists(dat, id)) return Promise.resolve(false);
-    if (this.failure || this.closed) return Promise.reject(this.failure ?? closedError());
+    if (this.failure || this.closed) { this.noteClosedUse(); return Promise.reject(this.failure ?? closedError()); }
     const r = this.ranged.get(dat);
     if (!r) return Promise.resolve(false);
     const key = fileKey(dat, id);
@@ -500,6 +530,11 @@ export class LocalDatStore implements StreamingStore {
     } catch (first) {
       if (this.failure) throw this.failure;
       this.stats.retries++;
+      const onReadError = r.onReadError;
+      if (onReadError) {
+        r.onReadError = undefined;
+        try { onReadError(); } catch { /* the cache cleanup never breaks a read */ }
+      }
       try {
         await this.reopen(r, gen, first);
         this.counters.reopens++;
@@ -533,6 +568,8 @@ export class LocalDatStore implements StreamingStore {
     if (report && this.opened) {
       try { this.onFailed?.(err); } catch { /* a reporting hook never breaks the store */ }
     }
+    // A dead store reads nothing more, so it must not keep blocking the exclusive repair jobs (re-download, import, move).
+    this.releaseLock();
     return err;
   }
 
@@ -601,6 +638,8 @@ export class LocalDatStore implements StreamingStore {
 
   /** A read of a resident file: its unit becomes the most recently used. */
   private touch(r: Ranged, id: number): void {
+    // LandblockInfo (low 0xFFFE) is eager and is no part of the EnvCell bundle unit: reading it must not keep the bundle alive.
+    if (r.grouping === 'landblock' && (id & 0xffff) === 0xfffe) return;
     const lb = r.bundleOf(id);
     const key = lb === null ? unitKey(r.dat, id, null) : unitKey(r.dat, 0, lb);
     const unit = this.lru.get(key);
@@ -657,7 +696,7 @@ export class LocalDatStore implements StreamingStore {
     this.stats.missesByType[t] = (this.stats.missesByType[t] ?? 0) + 1;
     const key = fileKey(dat, id);
     for (const s of this.scopes) s.keys.add(key);
-    if (this.failure || this.closed) return; // nothing will land: the file stays null, and a waiter's ensure() rejects
+    if (this.failure || this.closed) { this.noteClosedUse(); return; } // nothing will land: the file stays null, and a waiter's ensure() rejects
     this.missedKeys.add(key);
     this.stats.unresolvedMisses = this.missedKeys.size;
     const settle = (): void => {

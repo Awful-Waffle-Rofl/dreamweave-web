@@ -183,6 +183,22 @@ async function dropEntry(dir: IndexCacheDir, name: string): Promise<void> {
   try { await dir.removeEntry(name); } catch { /* absent or busy: a stale file is harmless, it fails its checks */ }
 }
 
+/** 64 random bits as hex (from crypto); a counter and the clock where crypto is missing. */
+let tokenCounter = 0;
+function uniqueToken(): string {
+  const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint32Array) => Uint32Array } }).crypto;
+  if (c?.getRandomValues) {
+    const a = c.getRandomValues(new Uint32Array(2));
+    return a[0].toString(16).padStart(8, '0') + a[1].toString(16).padStart(8, '0');
+  }
+  return `${Date.now().toString(16)}${(tokenCounter++).toString(16)}`;
+}
+
+/** Delete one role's cache entry for `identity` (a cache-backed read failed: the next boot rebuilds). Never throws. */
+export async function dropDatIndex(role: DatRole, identity: string, root?: IndexCacheDir): Promise<void> {
+  try { await dropEntry(await indexDir(await rootDir(root), false), datIndexFileName(role, identity)); } catch { /* nothing to drop */ }
+}
+
 /** The role's cached directory and eager files, or null (absent, or bad and now deleted). Never throws. */
 export async function loadDatIndex(role: DatRole, identity: string, root?: IndexCacheDir): Promise<LoadedDatIndex | null> {
   let dir: IndexCacheDir;
@@ -203,7 +219,8 @@ export async function loadDatIndex(role: DatRole, identity: string, root?: Index
 /** Save the role's directory and eager files. Never throws; a failed save leaves the previous file (or none). */
 export async function saveDatIndex(role: DatRole, identity: string, directory: LocalDatDirectory, eager: ReadonlyMap<number, ArrayBuffer>, root?: IndexCacheDir): Promise<void> {
   const name = datIndexFileName(role, identity);
-  const tmp = name + TMP_SUFFIX;
+  // Unique per save: two tabs saving the same role at once must not write, rename or delete one temp file together.
+  const tmp = `${name}.${uniqueToken()}${TMP_SUFFIX}`;
   let dir: IndexCacheDir | null = null;
   try {
     const bytes = encodeDatIndex(identity, directory, eager);
@@ -219,9 +236,10 @@ export async function saveDatIndex(role: DatRole, identity: string, directory: L
       await writeWhole(await dir.getFileHandle(name, { create: true }), bytes);
       await dropEntry(dir, tmp);
     }
-    // The role keeps one file: older identities and stray temps go once the new one is in place.
+    // The role keeps one file: older identities go once the new one is in place. A temp is left alone: it may be
+    // another tab's save in flight (a crashed save's temp goes with removeDatIndexFiles).
     for await (const [n] of dir.entries()) {
-      if (n !== name && n.startsWith(`${role}-`)) await dropEntry(dir, n);
+      if (n !== name && n.startsWith(`${role}-`) && !n.endsWith(TMP_SUFFIX)) await dropEntry(dir, n);
     }
   } catch {
     if (dir) await dropEntry(dir, tmp);

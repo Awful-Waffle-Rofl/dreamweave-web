@@ -19,7 +19,7 @@
  *     npx tsx tools/dw-local-stream-sweep.ts --character "<name as the door lists it>" --local-stream 1 --pull verification/local-stream-sweep
  *
  * --local-stream 1 (default) appends `localStream=1` to the door URL; `--local-stream 0` appends `localStream=0` (the whole-dat control: the same route,
- * the same screenshots, no misses expected). The param is honoured only by a dev, diagnostics-on or agent build (dreamweave/localDats/config.ts): a
+ * the same screenshots, no misses expected). The param is honoured only by a dev (URL-overrides) or agent build (dreamweave/localDats/config.ts; a diagnostics-only build ignores it): a
  * player build ignores it, and the run then fails as inconclusive (exit 3) because the store never shows up.
  *
  * Default route (tools/lib/dw-local-stream-sweep-lib.ts STOP_CATALOG, where each coordinate's source file is named): arrival, town (@telepoi Holtburg),

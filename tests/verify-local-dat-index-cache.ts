@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'node:fs';
 import {
-  OPFS_DAT_INDEX_DIR, datIndexFileName, decodeDatIndex, encodeDatIndex, loadDatIndex, opfsDatIdentity, removeDatIndexFiles, saveDatIndex,
+  OPFS_DAT_INDEX_DIR, datIndexFileName, decodeDatIndex, dropDatIndex, encodeDatIndex, loadDatIndex, opfsDatIdentity, removeDatIndexFiles, saveDatIndex,
   type IndexCacheDir,
 } from '../packages/renderer/src/dreamweave/localDats/indexCache.js';
 import { buildLocalDatDirectory, deserializeLocalDatDirectory } from '../packages/renderer/src/dreamweave/localDats/directory.js';
@@ -223,6 +223,44 @@ describe('dat index cache over a fake OPFS', () => {
       await saveDatIndex('cell', 'v9', d2, new Map(), asRoot(fresh));
       expect(await loadDatIndex('cell', 'v9', asRoot(fresh))).toBeNull();
     }
+  });
+
+  it('N3: two saves of the same role at once use different temp names and both leave a good file', async () => {
+    const root = new FakeDir();
+    const dir = await (async () => { let d = root; for (const p of OPFS_DAT_INDEX_DIR) d = await d.getDirectoryHandle(p, { create: true }); return d; })();
+    const temps: string[] = [];
+    const orig = dir.getFileHandle.bind(dir);
+    dir.getFileHandle = async (name: string, c?: { create?: boolean }) => { if (name.endsWith('.tmp') && c?.create) temps.push(name); return orig(name, c); };
+    const d = makeDirectory(20), eager = makeEager(d, 6);
+    await Promise.all([saveDatIndex('cell', 'v1', d, eager, asRoot(root)), saveDatIndex('cell', 'v1', d, eager, asRoot(root))]);
+    expect(temps.length).toBe(2);
+    expect(new Set(temps).size).toBe(2); // one shared temp name would be written and renamed twice over
+    const r = await loadDatIndex('cell', 'v1', asRoot(root));
+    expect(r).not.toBeNull();
+    expectSameEager(eager, r!.eager);
+    expect([...dir.files.keys()].some((n) => n.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('a save does not delete another tab\'s temp file that is still being written', async () => {
+    const root = new FakeDir();
+    const d = makeDirectory(10), eager = makeEager(d, 3);
+    await saveDatIndex('cell', 'v0', d, eager, asRoot(root));
+    const other = await indexDirOf(root).getFileHandle(`${datIndexFileName('cell', 'v1')}.deadbeef.tmp`, { create: true }); // another tab's in-flight save
+    await saveDatIndex('cell', 'v1', d, eager, asRoot(root));
+    expect(indexDirOf(root).files.has(other.name)).toBe(true);
+    expect(indexDirOf(root).files.has(datIndexFileName('cell', 'v0'))).toBe(false); // the older identity still goes
+  });
+
+  it('dropDatIndex deletes one role\'s entry for an identity and nothing else', async () => {
+    const root = new FakeDir();
+    const d = makeDirectory(10), eager = makeEager(d, 3);
+    await saveDatIndex('cell', 'v1', d, eager, asRoot(root));
+    await saveDatIndex('portal', 'v1', d, eager, asRoot(root));
+    await dropDatIndex('cell', 'v1', asRoot(root));
+    expect(await loadDatIndex('cell', 'v1', asRoot(root))).toBeNull();
+    expect(await loadDatIndex('portal', 'v1', asRoot(root))).not.toBeNull();
+    await expect(dropDatIndex('cell', 'v1', asRoot(root))).resolves.toBeUndefined(); // absent: nothing to do, never throws
+    await expect(dropDatIndex('cell', 'v1', asRoot(new FakeDir()))).resolves.toBeUndefined(); // no index dir at all
   });
 
   it('a torn final file (a rename-less engine that died mid-write) is rejected', async () => {

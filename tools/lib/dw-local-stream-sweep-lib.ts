@@ -216,7 +216,7 @@ export function parseSweepArgs(argv: readonly string[]): ParsedArgs {
   };
 }
 
-/** The `localStream=` URL param for the run, as [k, v] for game-session's withParams. The param is honoured only in a dev, diagnostics-on or agent build (dreamweave/localDats/config.ts). */
+/** The `localStream=` URL param for the run, as [k, v] for game-session's withParams. The param is honoured only in a dev (URL-overrides) or agent build (dreamweave/localDats/config.ts; a diagnostics-only build ignores it). */
 export function localStreamParam(on: boolean): [string, string] { return ['localStream', on ? '1' : '0']; }
 
 // -- misses -------------------------------------------------------------------------------------------------------------------------------

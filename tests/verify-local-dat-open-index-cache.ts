@@ -13,6 +13,7 @@ import {
 } from '../packages/renderer/src/dreamweave/localDats/config.js';
 import { openLocalStreamingDats } from '../packages/renderer/src/dreamweave/localDats/open.js';
 import { datIndexFileName, type IndexCacheDir } from '../packages/renderer/src/dreamweave/localDats/indexCache.js';
+import { sampleFingerprint, sampleRanges } from '../packages/renderer/src/dreamweave/files/sampleFingerprint.js';
 import { LocalDatStore } from '../packages/renderer/src/dreamweave/localDats/store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDirEntry } from '../packages/renderer/src/dreamweave/localDats/types.js';
 
@@ -59,27 +60,37 @@ const allRanged: Record<LocalDatRole, LocalDatRoleConfig> = {
 const ROLES = Object.keys(allRanged) as DatRole[];
 
 /** A dat file that counts the slices taken from it and answers the header read like a real dat. */
-function fakeFile(role: DatRole, slices: Array<{ role: DatRole; a: number; b: number }>, header: { blockSize: number; fileSize: number }): DatSlices & { tag: DatRole } {
+interface LiveHeader { blockSize: number; fileSize: number; bTreeRoot?: number; dataSet?: number; dataSubset?: number; masterMapId?: number }
+/** `content` is the byte the file's body is made of: two files with the same header and size but another content differ in their sample. */
+function fakeFile(role: DatRole, slices: Array<{ role: DatRole; a: number; b: number }>, header: LiveHeader, content = 0): DatSlices & { tag: DatRole } {
   return {
     tag: role,
     size: FILE_SIZE,
     slice: (a: number, b: number) => {
       slices.push({ role, a, b });
-      const raw = new Uint8Array(Math.max(0, b - a));
+      const raw = new Uint8Array(Math.max(0, b - a)).fill(content);
       const dv = new DataView(raw.buffer);
       const at = (abs: number): number => abs - a;
       if (a === 0x12c && b === 0x1a0) {
+        raw.fill(0);
         dv.setUint32(at(0x140), 0x5442, true);
         dv.setUint32(at(0x144), header.blockSize, true);
         dv.setUint32(at(0x148), header.fileSize, true);
-        dv.setUint32(at(0x14c), 2, true);
-        dv.setUint32(at(0x150), 1, true);
-        dv.setUint32(at(0x160), 0x400, true);
-        dv.setUint32(at(0x170), 0x25000000, true);
+        dv.setUint32(at(0x14c), header.dataSet ?? 2, true);
+        dv.setUint32(at(0x150), header.dataSubset ?? 1, true);
+        dv.setUint32(at(0x160), header.bTreeRoot ?? 0x400, true);
+        dv.setUint32(at(0x170), header.masterMapId ?? 0x25000000, true);
       }
       return { arrayBuffer: async () => raw.buffer as ArrayBuffer };
     },
   } as unknown as DatSlices & { tag: DatRole };
+}
+
+/** The identity a role's cache entry is stored under: the folder identity with the file's LIVE sample as its last part. */
+const BASE = (role: DatRole, n = 1): string => `folder:install:${FILE_SIZE}:${n}:${role}`;
+async function cacheName(role: DatRole, base = BASE(role), content = 0): Promise<string> {
+  const sample = await sampleFingerprint(fakeFile(role, [], { blockSize: 0x100, fileSize: FILE_SIZE }, content) as never);
+  return datIndexFileName(role, `${base.slice(0, base.lastIndexOf(':') + 1)}${sample}`);
 }
 
 /** An in-memory OPFS root for the index cache (a directory tree of files, with the writable and move the cache uses). */
@@ -136,8 +147,10 @@ const waitFor = async (cond: () => boolean, ms = 3000): Promise<void> => {
 
 class FakeReader implements LocalChainReader {
   calls: number[][] = [];
+  fail = false;
   async readMany(entries: readonly LocalDirEntry[]): Promise<Map<number, ArrayBuffer>> {
     this.calls.push(entries.map((e) => e.id));
+    if (this.fail) throw new Error('the slices of this directory do not match the file');
     const out = new Map<number, ArrayBuffer>();
     for (const e of entries) out.set(e.id, payloadOf(e.id, e.size).buffer as ArrayBuffer);
     return out;
@@ -148,7 +161,11 @@ class FakeReader implements LocalChainReader {
 async function run(opts: {
   indexRoot: IndexCacheDir;
   identity?: (role: DatRole) => string | null;
-  header?: { blockSize: number; fileSize: number };
+  header?: LiveHeader;
+  /** The byte the live files are made of (default 0). */
+  content?: number;
+  /** Every on-demand read through the chain reader throws (a cache-backed directory that does not match the file). */
+  failReads?: boolean;
   dirFiles?: Partial<Record<LocalDatRole, Array<{ id: number; size: number }>>>;
 }) {
   const slices: Array<{ role: DatRole; a: number; b: number }> = [];
@@ -157,8 +174,8 @@ async function run(opts: {
   const header = opts.header ?? { blockSize: 0x100, fileSize: FILE_SIZE };
   const source = {
     kind: 'folder', mode: 'install', folderName: 'x', check: {} as never, has: () => true, pinned: () => true,
-    identity: opts.identity ?? ((role: DatRole) => `folder:install:${FILE_SIZE}:1:${role}`),
-    fileFor: async (role: DatRole) => fakeFile(role, slices, header),
+    identity: opts.identity ?? ((role: DatRole) => BASE(role)),
+    fileFor: async (role: DatRole) => fakeFile(role, slices, header, opts.content ?? 0),
   } as never;
   const sd = await openLocalStreamingDats({
     readWhole: async () => { throw new Error('every role is ranged here'); },
@@ -172,7 +189,7 @@ async function run(opts: {
         built.push(role);
         return fakeDirectory(opts.dirFiles?.[role] ?? DIR_FILES[role]);
       },
-      createReader: () => { const r = new FakeReader(); readers.push(r); return r; },
+      createReader: () => { const r = new FakeReader(); if (opts.failReads) r.fail = true; readers.push(r); return r; },
     },
   });
   return { sd, slices, built, readers, eagerReads: () => readers.reduce((n, r) => n + r.calls.length, 0) };
@@ -186,7 +203,7 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     expect(r.eagerReads()).toBeGreaterThan(0);
     await waitFor(() => cacheFiles(root).size === ROLES.length);
     const names = [...cacheFiles(root).keys()].sort();
-    expect(names).toEqual(ROLES.map((role) => datIndexFileName(role, `folder:install:${FILE_SIZE}:1:${role}`)).sort());
+    expect(names).toEqual((await Promise.all(ROLES.map((role) => cacheName(role)))).sort());
   });
 
   it('a second open with the same identity reads no directory and no eager file from the dat, and serves the same bytes', async () => {
@@ -196,9 +213,10 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     const r = await run({ indexRoot: root });
     expect(r.built).toEqual([]); // no directory built
     expect(r.eagerReads()).toBe(0); // no eager file read through the chain reader
-    // The only slices taken from the files are the one header read per role that proves the file is the cached one.
-    expect(r.slices.length).toBe(ROLES.length);
-    for (const s of r.slices) expect([s.a, s.b]).toEqual([0x12c, 0x1a0]);
+    // The only slices taken from the files: the one header read per role and the sample blocks that prove it is the cached file.
+    const sample = new Set(sampleRanges(FILE_SIZE).map(([a, b]) => `${a}:${b}`));
+    expect(r.slices.filter((s) => s.a === 0x12c && s.b === 0x1a0).length).toBe(ROLES.length);
+    for (const s of r.slices) expect(s.a === 0x12c && s.b === 0x1a0 ? true : sample.has(`${s.a}:${s.b}`)).toBe(true);
     const cell = r.sd.cell;
     const terrain = lbId(1, 0xffff);
     expect(r.sd.store.isResident('cell', terrain)).toBe(true);
@@ -213,11 +231,11 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     const { root } = memRoot();
     await run({ indexRoot: root });
     await waitFor(() => cacheFiles(root).size === ROLES.length);
-    const oldCell = datIndexFileName('cell', `folder:install:${FILE_SIZE}:1:cell`);
-    const newId = `folder:install:${FILE_SIZE}:2:cell`;
-    const r = await run({ indexRoot: root, identity: (role) => (role === 'cell' ? newId : `folder:install:${FILE_SIZE}:1:${role}`) });
+    const oldCell = await cacheName('cell');
+    const newCell = await cacheName('cell', BASE('cell', 2));
+    const r = await run({ indexRoot: root, identity: (role) => BASE(role, role === 'cell' ? 2 : 1) });
     expect(r.built).toEqual(['cell']);
-    await waitFor(() => cacheFiles(root).has(datIndexFileName('cell', newId)));
+    await waitFor(() => cacheFiles(root).has(newCell));
     await waitFor(() => !cacheFiles(root).has(oldCell));
     expect(cacheFiles(root).size).toBe(ROLES.length);
   });
@@ -226,7 +244,8 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     const { root } = memRoot();
     await run({ indexRoot: root });
     await waitFor(() => cacheFiles(root).size === ROLES.length);
-    const f = cacheFiles(root).get(datIndexFileName('cell', `folder:install:${FILE_SIZE}:1:cell`))!;
+    const cellName = await cacheName('cell');
+    const f = cacheFiles(root).get(cellName)!;
     f.data = f.data.slice();
     f.data[f.data.length >> 1] ^= 0xff;
     const r = await run({ indexRoot: root });
@@ -234,7 +253,7 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     const c = r.sd.cell;
     expect([...new Uint8Array(c.getFileData(lbId(1, 0xffff))!)]).toEqual([...payloadOf(lbId(1, 0xffff), 40)]);
     await waitFor(() => {
-      const again = cacheFiles(root).get(datIndexFileName('cell', `folder:install:${FILE_SIZE}:1:cell`));
+      const again = cacheFiles(root).get(cellName);
       return !!again && again.data.length > 0 && again.data !== f.data;
     });
     const third = await run({ indexRoot: root });
@@ -250,6 +269,49 @@ describe('openLocalStreamingDats with the OPFS index cache', () => {
     await waitFor(() => cacheFiles(root).size === ROLES.length);
     const fsz = await run({ indexRoot: root, header: { blockSize: 0x100, fileSize: FILE_SIZE + 4096 } });
     expect(fsz.built.length).toBe(ROLES.length);
+  });
+
+  it.each([
+    ['bTreeRoot', { bTreeRoot: 0x800 }],
+    ['dataSet', { dataSet: 9 }],
+    ['dataSubset', { dataSubset: 7 }],
+    ['masterMapId', { masterMapId: 0x25000001 }],
+  ] as const)('F3: a live header whose %s differs from the cached directory\'s rebuilds (the whole header is compared)', async (_name, delta) => {
+    const { root } = memRoot();
+    await run({ indexRoot: root });
+    await waitFor(() => cacheFiles(root).size === ROLES.length);
+    const r = await run({ indexRoot: root, header: { blockSize: 0x100, fileSize: FILE_SIZE, ...delta } });
+    expect([...r.built].sort()).toEqual([...ROLES].sort());
+  });
+
+  it('F3: a same-size file swapped under the same recorded identity (size and modified time restored) is a miss: the live sample is part of the key', async () => {
+    const { root } = memRoot();
+    await run({ indexRoot: root });
+    await waitFor(() => cacheFiles(root).size === ROLES.length);
+    const first = await cacheName('cell', BASE('cell'), 0);
+    // Same identity string (the folder check still vouches for the old record), same header and size, other content.
+    const swapped = await run({ indexRoot: root, content: 7 });
+    expect([...swapped.built].sort()).toEqual([...ROLES].sort());
+    const second = await cacheName('cell', BASE('cell'), 7);
+    expect(second).not.toBe(first);
+    await waitFor(() => cacheFiles(root).has(second) && !cacheFiles(root).has(first));
+    const again = await run({ indexRoot: root, content: 7 });
+    expect(again.built).toEqual([]); // the rebuilt entry is under the live sample, so the next boot hits
+  });
+
+  it('F3: the first failing read from a cache-backed directory deletes its entry, so the next boot rebuilds instead of failing again', async () => {
+    const { root } = memRoot();
+    await run({ indexRoot: root });
+    await waitFor(() => cacheFiles(root).size === ROLES.length);
+    const cellName = await cacheName('cell');
+    const r = await run({ indexRoot: root, failReads: true });
+    expect(r.built).toEqual([]); // the open itself needs no read: everything came from the cache
+    await expect(r.sd.store.request('cell', lbId(1, 0x100))).rejects.toThrow();
+    await waitFor(() => !cacheFiles(root).has(cellName));
+    expect(cacheFiles(root).size).toBe(ROLES.length - 1); // only the role whose read failed
+    const next = await run({ indexRoot: root });
+    expect(next.built).toEqual(['cell']);
+    await waitFor(() => cacheFiles(root).has(cellName));
   });
 
   it('a save that fails (quota) does not fail the open, and a later open builds again', async () => {

@@ -33,10 +33,12 @@ import { readDatState, type DatStateV1 } from '../files/state.js';
 import { needsVersionCheck, recheckStoredVersions } from '../files/storedVersion.js';
 import { LOCAL_DAT_PHASE, type LocalDatRole, type LocalDatRoleConfig, eagerIds, rolesWithMode } from './config.js';
 import { buildLocalDatDirectory, readHeader } from './directory.js';
-import { type IndexCacheDir, loadDatIndex, opfsDatIdentity, saveDatIndex } from './indexCache.js';
+import { type IndexCacheDir, dropDatIndex, loadDatIndex, opfsDatIdentity, saveDatIndex } from './indexCache.js';
+import { sampleFingerprint, type SampleableFile } from '../files/sampleFingerprint.js';
 import { createLocalChainReader } from './reader.js';
+import { registerLocalFilesSession } from './session.js';
 import { LocalDatStore, type RangedDatInput } from './store.js';
-import type { DatSlices, LocalChainReader, LocalDatDirectory } from './types.js';
+import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDatHeader } from './types.js';
 
 export interface OpenLocalStreamingOptions {
   /** One role's whole bytes (main.ts: `loadEraDat(eraDatPlan.sources[role], ...)`). Called for every role the phase keeps whole. */
@@ -76,35 +78,52 @@ interface ObtainedIndex {
   eagerBytes?: ReadonlyMap<number, ArrayBuffer>;
   /** Set when the index was built from the file and can be saved once the store holds its eager set. */
   saveAs?: string;
+  /** Set on a cache hit: the identity the entry is stored under (deleted again if a read from this directory fails). */
+  cachedAs?: string;
 }
 
 /**
  * The one place a ranged dat's directory and eager set come from (nothing else in the open path builds a directory).
  *
- * With an identity (OPFS: `opfsDatIdentity`; bound folder: `datSource.identity`, which includes a content sample), the
- * OPFS index cache (indexCache.ts) is tried first. A hit is used only when the live file's own header agrees with the
- * cached directory's (block size and file size: one small slice), and then costs no read of the directory or the eager
- * files. Anything else (no cache, no identity, a mismatch, a bad or absent cache file) builds from the file as before;
- * a build with an identity is returned with `saveAs`, so the caller saves it in the background. The cache is an
- * optimisation: nothing here can fail the boot, and no network is involved.
+ * With an identity (OPFS: `opfsDatIdentity`; bound folder: `datSource.identity`, whose recorded content sample is replaced
+ * here by the live file's own sample), the OPFS index cache (indexCache.ts) is tried first. A hit is used only when
+ * the live file's whole header (block size, file size, data set, subset, master map, tree root) agrees with the cached
+ * directory's (one small slice), and then costs no read of the directory or the eager files. Anything else (no cache,
+ * no identity, a mismatch, a bad or absent cache file) builds from the file as before; a build with an identity is
+ * returned with `saveAs`, so the caller saves it in the background. A hit that later fails a read is deleted (see
+ * `onReadError` where the store input is built). The cache is an optimisation: nothing here can fail the boot, and no
+ * network is involved.
  */
 async function obtainIndex(
   role: DatRole, file: DatSlices, identity: string | null, cfg: LocalDatRoleConfig, deps: OpenDeps,
 ): Promise<ObtainedIndex> {
-  const useCache = identity !== null && deps.indexCache !== false;
-  if (useCache) {
-    const hit = await loadDatIndex(role, identity, deps.indexRoot).catch(() => null);
+  let id = deps.indexCache === false ? null : identity;
+  if (id !== null && id.startsWith('folder:')) {
+    // A bound folder's identity carries the content sample the folder check RECORDED, and a file whose size and
+    // modified time still match is trusted without reading it. A same-size swap with its time restored would
+    // therefore keep the old identity: read the live sample now and put it in the identity, so such a swap is a miss.
+    try {
+      id = `${id.slice(0, id.lastIndexOf(':') + 1)}${await sampleFingerprint(file as unknown as SampleableFile)}`;
+    } catch { id = null; }
+  }
+  if (id !== null) {
+    const hit = await loadDatIndex(role, id, deps.indexRoot).catch(() => null);
     if (hit) {
-      let live: Awaited<ReturnType<typeof readHeader>> | null = null;
+      let live: LocalDatHeader | null = null;
       try { live = await readHeader(file); } catch { /* not a dat any more: the build below reports it */ }
-      const h = hit.directory.header;
-      if (live && live.blockSize === h.blockSize && live.fileSize === h.fileSize) {
-        return { directory: hit.directory, eager: eagerIds(hit.directory, cfg.eager), eagerBytes: hit.eager };
+      if (live && sameHeader(live, hit.directory.header)) {
+        return { directory: hit.directory, eager: eagerIds(hit.directory, cfg.eager), eagerBytes: hit.eager, cachedAs: id };
       }
     }
   }
   const directory = await (deps.buildDirectory ?? buildLocalDatDirectory)(file);
-  return { directory, eager: eagerIds(directory, cfg.eager), ...(useCache ? { saveAs: identity } : {}) };
+  return { directory, eager: eagerIds(directory, cfg.eager), ...(id !== null ? { saveAs: id } : {}) };
+}
+
+/** Every field the directory's header carries, not only the sizes: a swapped file nearly always moves its tree root. */
+function sameHeader(a: LocalDatHeader, b: LocalDatHeader): boolean {
+  return a.blockSize === b.blockSize && a.fileSize === b.fileSize && a.dataSet === b.dataSet && a.dataSubset === b.dataSubset
+    && a.masterMapId === b.masterMapId && a.bTreeRoot === b.bTreeRoot;
 }
 
 /** A role's file and the way to get it again. */
@@ -123,14 +142,24 @@ function defaultLocks(): SharedLockManager | null {
   return l ?? null;
 }
 
-/** The shared lock, held until the returned function runs. Its wait ends at `signal` or after LOCK_WAIT_MS; a granted lock is never ended by either. */
-async function holdSharedLock(locks: SharedLockManager, signal: AbortSignal | undefined): Promise<() => void> {
+/** A held lock: `release` gives it back; `released` settles once the browser has really released it. */
+interface HeldLock {
+  release: () => void;
+  released: Promise<void>;
+}
+
+/** The shared lock, held until `release` runs. Its wait ends at `signal` or after LOCK_WAIT_MS; a granted lock is never ended by either. */
+async function holdSharedLock(locks: SharedLockManager, signal: AbortSignal | undefined): Promise<HeldLock> {
   if (signal?.aborted) throw new LocalGameFileError('Your game files are being updated in another tab. Close the other DreamWeave tab or wait, then reload.', 'busy');
   const timeout = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(LOCK_WAIT_MS) : undefined;
   const all = [signal, timeout].filter((x): x is AbortSignal => !!x);
   const wait = all.length <= 1 ? all[0] : typeof AbortSignal.any === 'function' ? AbortSignal.any(all) : all[0];
-  return new Promise<() => void>((resolve, reject) => {
-    locks.request(DATS_LOCK_NAME, { mode: 'shared', ...(wait ? { signal: wait } : {}) }, () => new Promise<void>((release) => resolve(release))).catch((e) => {
+  let settle!: () => void;
+  const released = new Promise<void>((r) => { settle = r; });
+  return new Promise<HeldLock>((resolve, reject) => {
+    const done = locks.request(DATS_LOCK_NAME, { mode: 'shared', ...(wait ? { signal: wait } : {}) }, () => new Promise<void>((release) => resolve({ release, released })));
+    done.then(settle, settle);
+    done.catch((e) => {
       if ((e as { name?: string })?.name === 'AbortError') {
         reject(new LocalGameFileError('Your game files are being updated in another tab. Close the other DreamWeave tab or wait, then reload.', 'busy'));
       } else reject(e);
@@ -190,14 +219,14 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
   const rangedRoles = rolesWithMode(phase, 'ranged');
   const ranged: Partial<Record<DatName, RangedDatInput>> = {};
   const toSave: Array<{ role: DatRole; identity: string; directory: LocalDatDirectory }> = [];
-  let releaseLock: (() => void) | null = null;
+  let held: HeldLock | null = null;
   try {
     if (rangedRoles.length > 0) {
       let source: ActiveSource = { kind: 'opfs', folder: null };
       try { source = await (deps.source ?? resolveActiveSource)(); } catch { /* no folder decision: OPFS, as before */ }
       if (source.kind === 'opfs') {
         const locks = deps.locks === undefined ? defaultLocks() : deps.locks;
-        if (locks) releaseLock = await holdSharedLock(locks, opts.signal);
+        if (locks) held = await holdSharedLock(locks, opts.signal);
       }
       const resolve = await fileResolver(source, deps.root);
       const makeReader = deps.createReader ?? ((file, d) => createLocalChainReader(file, d.header));
@@ -214,6 +243,9 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
             eager: got.eager,
             ...(got.eagerBytes ? { eagerBytes: got.eagerBytes } : {}),
             grouping: phase[role].grouping,
+            // A directory that came from the cache and then fails a read is the cache's fault until proven otherwise:
+            // delete the entry now, so the next boot rebuilds from the file instead of failing the same way again.
+            ...(got.cachedAs ? { onReadError: () => { void dropDatIndex(role, got.cachedAs!, deps.indexRoot); } } : {}),
           };
           if (got.saveAs) toSave.push({ role, identity: got.saveAs, directory });
         } catch (e) {
@@ -224,22 +256,25 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
       }
     }
     const tDirs = performance.now();
-    const release = releaseLock;
+    const lock = held;
     const store = await LocalDatStore.open({
       ranged,
       whole,
       ...(deps.store ?? {}),
-      onFailed: (err) => opts.onFailed?.(new LocalGameFileError(`the game files could not be read: ${err.message}`)),
-      onClose: () => release?.(),
+      onFailed: (err) => opts.onFailed?.(new LocalGameFileError(`the game files could not be read: ${err.message}`, 'unreadable')),
+      onUseAfterClose: () => opts.onFailed?.(new LocalGameFileError('the game files were closed for a files job; the page must be reloaded', 'unreadable')),
+      onClose: () => lock?.release(),
     }).catch((e: unknown) => { throw wrap('cell', 'could not be read', e); });
     const tOpen = performance.now();
     console.log(`[AC:LocalDats] opened: whole ${rolesWithMode(phase, 'whole').join('+')} in ${Math.round(tWhole - t0)} ms; ranged ${Object.keys(ranged).join('+')}`
       + ` directories ${Math.round(tDirs - tWhole)} ms, eager sets ${Math.round(tOpen - tDirs)} ms (${store.stats.packBytes} B, ${store.stats.cacheObjects} files)`);
     exposeMissUnresolved(store);
+    // The front door's Move to a folder / Remove browser copy run in this tab: it closes the store before them (session.ts).
+    registerLocalFilesSession({ close: async () => { store.close(); await lock?.released; } });
     scheduleIndexSaves(store, toSave, deps.indexRoot);
     return localStreamingDats(store, t0);
   } catch (e) {
-    releaseLock?.();
+    held?.release();
     throw e;
   }
 }

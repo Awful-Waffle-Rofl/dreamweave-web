@@ -19,6 +19,7 @@ import {
   type LocalDatRole, type LocalDatRoleConfig,
 } from '../packages/renderer/src/dreamweave/localDats/config.js';
 import { buildLocalDatDirectory } from '../packages/renderer/src/dreamweave/localDats/directory.js';
+import { localFilesNeedReload, releaseLocalFilesForJob } from '../packages/renderer/src/dreamweave/localDats/session.js';
 import { exposeMissUnresolved, localStreamingDats, openLocalStreamingDats } from '../packages/renderer/src/dreamweave/localDats/open.js';
 import { setDebugGlobalsEnabledForTest } from '../packages/renderer/src/utils/debugGlobals.js';
 import { createLocalChainReader } from '../packages/renderer/src/dreamweave/localDats/reader.js';
@@ -489,6 +490,16 @@ describe('LocalDatStore: eviction', () => {
     expect(r.store.stats.residentBytes).toBe(r.store.stats.packBytes + r.store.stats.evictableBytes);
   });
 
+  it('N1: reading the LandblockInfo does not keep the landblock\'s EnvCell bundle alive', async () => {
+    const r = await cellRig({ landblocks: [1, 2, 3, 4], cells: 4, cap: 1000, minAge: 60_000 });
+    for (const lb of [1, 2, 3]) { await r.store.ensureBundle(lb); r.clock.t += 1000; }
+    r.clock.t += 120_000;
+    r.store.db('cell').getFileData(lbId(1, 0xfffe)); // the eager info of landblock 1, read now
+    await r.store.ensureBundle(4);
+    expect(r.store.isBundleResident(1)).toBe(false); // still the least recently used: evicted
+    // The control: a read of an EnvCell of the bundle does keep it (the test below).
+  });
+
   it('a read keeps its bundle: the touched one outlives an older one', async () => {
     const r = await cellRig({ landblocks: [1, 2, 3, 4], cells: 4, cap: 1000, minAge: 60_000 });
     for (const lb of [1, 2, 3]) { await r.store.ensureBundle(lb); r.clock.t += 1000; }
@@ -790,17 +801,19 @@ describe('openLocalStreamingDats from OPFS: the shared lock', () => {
   function lockManager() {
     const log: Array<{ name: string; mode: string }> = [];
     let held = 0;
-    const releases: Array<() => void> = [];
     const locks: SharedLockManager = {
-      request: ((name: string, opts: { mode: 'shared' }, cb: (lock: unknown) => Promise<unknown>) => {
-        log.push({ name, mode: opts.mode });
+      request: ((name: string, opts: { mode?: 'shared'; ifAvailable?: boolean }, cb: (lock: unknown) => Promise<unknown>) => {
+        // The worker's exclusive jobs ask { ifAvailable: true }: granted only while nobody holds the lock, else the callback gets null.
+        if (opts.ifAvailable && !opts.mode) { log.push({ name, mode: held > 0 ? 'exclusive-refused' : 'exclusive' }); return held > 0 ? cb(null) : (held++, cb({ name }).finally(() => { held--; })); }
+        log.push({ name, mode: opts.mode ?? 'shared' });
         held++;
-        const done = cb({ name }).finally(() => { held--; });
-        releases.push(() => undefined);
-        return done;
+        return cb({ name }).finally(() => { held--; });
       }) as never,
     };
-    return { locks, log, held: () => held };
+    /** An exclusive job like workerCore's: true when it was granted the lock, false when it was refused. */
+    const exclusive = (): Promise<boolean> => (locks as unknown as { request: (n: string, o: { ifAvailable: boolean }, cb: (l: unknown) => Promise<boolean>) => Promise<boolean> })
+      .request(DATS_LOCK_NAME, { ifAvailable: true }, async (l) => !!l);
+    return { locks, log, held: () => held, exclusive };
   }
 
   it('takes the files lock SHARED, holds it while the store is open, and releases it on close', async () => {
@@ -814,6 +827,72 @@ describe('openLocalStreamingDats from OPFS: the shared lock', () => {
     await tick();
     expect(lm.held()).toBe(1); // still held after open resolved
     (sd.store as unknown as LocalDatStore).close();
+    await tick();
+    expect(lm.held()).toBe(0);
+  });
+
+  const openWithLock = async (lm: ReturnType<typeof lockManager>, createReader?: (f: DatSlices) => FakeReader, onFailed?: (e: Error) => void) => openLocalStreamingDats({
+    readWhole: async () => { throw new Error('unused'); },
+    phase: { ...phase, portal: { ...phase.portal, mode: 'ranged' }, local: { ...phase.local, mode: 'ranged' } },
+    ...(onFailed ? { onFailed } : {}),
+    deps: { source: async () => ({ kind: 'opfs', folder: null }), locks: lm.locks, root: opfs(state()), buildDirectory: async (f) => dirFor((f as unknown as { tag: string }).tag), createReader: createReader ?? (() => new FakeReader()) },
+  });
+
+  it('F1: the tab\'s own shared lock refuses the files jobs, and releaseLocalFilesForJob gives it back before the job starts', async () => {
+    const lm = lockManager();
+    const sd = await openWithLock(lm);
+    expect(await lm.exclusive()).toBe(false); // this tab's store holds the lock: the worker's exclusive job is refused
+    expect(await releaseLocalFilesForJob()).toBe(true);
+    expect(lm.held()).toBe(0); // really released by the time the call resolved
+    expect(await lm.exclusive()).toBe(true); // the job now runs
+    expect(localFilesNeedReload()).toBe(true);
+    expect(await releaseLocalFilesForJob()).toBe(false); // nothing left to close
+    // The closed store tells the page once, when the game next asks for a file it does not hold.
+    expect((sd.store as unknown as LocalDatStore).failed).toBe(false);
+  });
+
+  it('F1: another tab\'s shared lock still refuses the job after this tab let go', async () => {
+    const lm = lockManager();
+    await openWithLock(lm);
+    let other!: () => void;
+    const otherTab = lm.locks.request(DATS_LOCK_NAME, { mode: 'shared' }, () => new Promise<void>((r) => { other = r; })); // a second game tab
+    expect(lm.held()).toBe(2);
+    expect(await releaseLocalFilesForJob()).toBe(true);
+    expect(lm.held()).toBe(1);
+    expect(await lm.exclusive()).toBe(false); // the other tab's lock stands: the existing busy message applies
+    other();
+    await otherTab;
+    expect(await lm.exclusive()).toBe(true);
+  });
+
+  it('F1: a closed store asked for a file it does not hold tells the page once, with the reload wording kind', async () => {
+    const lm = lockManager();
+    const seen: Error[] = [];
+    const sd = await openWithLock(lm, undefined, (e) => seen.push(e));
+    await releaseLocalFilesForJob();
+    const store = sd.store as unknown as LocalDatStore;
+    await expect(store.request('cell', lbId(1, 0x100))).rejects.toThrow();
+    sd.cell.getFileData(lbId(1, 0x100));
+    await tick();
+    expect(seen.length).toBe(1);
+    expect((seen[0] as LocalGameFileError).kind).toBe('unreadable');
+  });
+
+  it('F2: a store that failed gives the lock back, so a repair job from any tab is not refused for the rest of the session', async () => {
+    const lm = lockManager();
+    const failing = new FakeReader();
+    const seen: Error[] = [];
+    const sd = await openWithLock(lm, (f) => ((f as unknown as { tag: string }).tag === 'cell' ? failing : new FakeReader()), (e) => seen.push(e));
+    await tick();
+    expect(lm.held()).toBe(1);
+    expect(await lm.exclusive()).toBe(false);
+    failing.failures = 10; // the re-open makes the same reader again, so the second try fails too
+    await expect(sd.store.request('cell', lbId(1, 0x100))).rejects.toThrow();
+    await tick();
+    expect(seen.length).toBe(1);
+    expect(lm.held()).toBe(0);
+    expect(await lm.exclusive()).toBe(true);
+    (sd.store as unknown as LocalDatStore).close(); // closing a failed store does not release a second time
     await tick();
     expect(lm.held()).toBe(0);
   });
