@@ -21,6 +21,8 @@
       "@ac/shared/*": ["./packages/shared/src/*"],
       "@ac/dat-parser": ["./packages/dat-parser/src/index.ts"],
       "@ac/dat-parser/*": ["./packages/dat-parser/src/*"],
+      "@ac/acgl2": ["./packages/acgl2/src/index.ts"],
+      "@ac/acgl2/*": ["./packages/acgl2/src/*"],
       "@ac/renderer": ["./packages/renderer/src/index.ts"],
       "@ac/renderer/*": ["./packages/renderer/src/*"],
       "@ac/network": ["./packages/network/src/index.ts"],
