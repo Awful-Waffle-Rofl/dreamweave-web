@@ -312,6 +312,7 @@ import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIs
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
+import { graphFor, graphForReady, kickLandblockCells } from './dreamweave/streaming/cellResidency.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -4614,7 +4615,7 @@ async function main() {
   // The agent's cell graph cache (agentCellGraph, below); the planning worker hands a graph it built over when this has none.
   const agentCellGraphs = new Map<number, CellGraph>();
   const plannerHolder = createPlannerHolder({
-    dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable,
+    dats: datsOf(cellDb, worldPortalDb, worldStreamingDats?.store), landHeightTable: () => landHeightTable,
     graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } }, spans: apSpans,
   });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
@@ -19767,12 +19768,11 @@ async function main() {
       // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
       // outside doorway (which doors the landscape walks up to).
       const buildCellGraph = apSpans.wrap('ap:graph', (lb: number): CellGraph => loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }));
-      const agentCellGraph = (cell: number): CellGraph => {
-        const lb = (cell & 0xffff0000) >>> 0;
-        let g = agentCellGraphs.get(lb);
-        if (!g) { g = buildCellGraph(lb); if (g.complete !== false) agentCellGraphs.set(lb, g); }
-        return g;
-      };
+      // DreamWeave fork (local dat streaming): an incomplete graph (an EnvCell still in flight) also starts the landblock's cells
+      // loading, so the next call (the host calls below are synchronous and cannot wait) builds the whole graph.
+      const agentCellGraph = (cell: number): CellGraph => graphFor(agentCellGraphs, cell, buildCellGraph, worldStreamingDats ? (lb) => kickLandblockCells(worldStreamingDats!.store, lb) : undefined);
+      // The same graph for an async caller: on a streamed set the cells are awaited first (cellResidency.graphForReady).
+      const agentCellGraphReady = (cell: number): Promise<CellGraph> => graphForReady(agentCellGraphs, cell, buildCellGraph, worldStreamingDats ? worldStreamingDats.store : null);
       patrolCellGraph = agentCellGraph;
       const showExamination = gameUI.showExaminationWindow.bind(gameUI);
       // PERF.long-session-record-caps — the newest EXAMINED_CAP examinations (2-5 quiet ones a kill in a macro session).
@@ -20479,7 +20479,9 @@ async function main() {
       // cell graph, kept clear of the portals standing in it.
       const dungeonPlan = (isStale?: () => boolean) => planDungeonFromSelf({
         client: plannerHolder.get(), spans: apSpans, isStale, self: () => agentHost.self(), portals: (cell) => portalSpots(agentHost.objects(), cell),
-        planLocal: (cell, start, portals, stale, yieldFrame) => dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame }),
+        planLocal: (cell, start, portals, stale, yieldFrame) => (worldStreamingDats
+          ? agentCellGraphReady(cell).then((g) => dungeonPatrolPlanAsync(g, cell, start, portals, { isStale: stale, yieldFrame }))
+          : dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame })),
       });
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
