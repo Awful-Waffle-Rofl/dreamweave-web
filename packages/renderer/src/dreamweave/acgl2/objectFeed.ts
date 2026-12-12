@@ -123,7 +123,9 @@ class HeldRec {
   dressedSub: unknown = null;
   dressedTex: unknown = null;
   dressedRecoloured = false;
-  constructor(readonly node: THREE.Object3D, readonly guid: number) {}
+  /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
+  guid: unknown = null;
+  constructor(readonly node: THREE.Object3D, guid: number) { this.guid = guid; }
 }
 
 class ObjRec {
@@ -440,14 +442,16 @@ export class Acgl2ObjectFeed {
       for (let k = 0; k < kids.length; k++) {
         const node = kids[k];
         if (!node.name.startsWith(WIELDED_PREFIX)) continue;
-        const guid = node.userData.wieldedGuid;
-        if (typeof guid !== 'number') continue;
         let hr: HeldRec | undefined;
         for (let i = 0; i < held.length; i++) if (held[i].node === node) { hr = held[i]; break; }
-        if (!hr) { hr = new HeldRec(node, guid); held.push(hr); }
+        if (!hr) {
+          const guid = node.userData.wieldedGuid;
+          if (typeof guid !== 'number') continue;
+          hr = new HeldRec(node, guid); held.push(hr);
+        }
         hr.seen = true;
         // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
-        const item = this.sources.objects().get(guid);
+        const item = this.sources.objects().get(hr.guid as number);
         const eligible = this.heldEligible(item, node);
         if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
         if (eligible && !hr.wasEligible && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
@@ -519,7 +523,9 @@ export class Acgl2ObjectFeed {
    */
   private cellOf(mesh: THREE.Object3D): number {
     const id = mesh.userData.objCellId;
-    return typeof id === 'number' && isEnvCell(id) ? id | 0 : 0;
+    if (typeof id !== 'number') return 0;
+    const c = id | 0; // int32 first: an id above 2^31 is a heap number, and passing it on as a double allocates
+    return isEnvCell(c) ? c : 0;
   }
 
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
