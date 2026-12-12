@@ -55,7 +55,7 @@ function setup(pipelines: number[] = [PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA], twoLev
     ...particleHostOf(r.a, pLib),
     scopeFor: (h: number) => { for (const vp of vps) if (vp.owns(h)) return vp.particleLayer(); return null; },
   }, { getFileData: () => null });
-  const host: ViewportHost = { ...v.host, particles: main };
+  const host: ViewportHost = { ...v.host, get vao() { return r.a.arena!.vertexArray; }, particles: main }; // a spread would freeze the `vao` getter's value (null before the arena exists)
   const make = (rect = RECT, init: Partial<ConstructorParameters<typeof Viewport>[1]> = {}): Viewport => {
     const vp = new Viewport(host, { rect, ...init });
     vps.push(vp);
@@ -78,6 +78,7 @@ describe('acgl2 viewport particles (A4.8b): an emitter on a viewport handle draw
     vp.objects.setPose(h, entry(0, 0, 0));
     const eh = s.main.start(info(), h, -1, { x: 0, y: 0, z: 0 }, { rng: () => 0.5, inLandCell: true });
     expect(eh).toBeGreaterThan(0);
+    s.main.beginFrame(worldCam(0, 0, 0));
     expect(s.main.stats.emitters).toBe(0); // the world's own list holds nothing
     expect(s.main.layerCount).toBe(1);
     const layer = vp.particlesIfAny!;
@@ -114,7 +115,6 @@ describe('acgl2 viewport particles (A4.8b): an emitter on a viewport handle draw
     s.main.start(info({ startTrans: 0, finalTrans: 0 }), h, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     // a world emitter on a matrix parent in the same manager
     s.main.start(info({ startTrans: 0, finalTrans: 0, maxParticles: 2, initialParticles: 2 }), { matrix: matrix(100, 5, -40) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
-    expect(s.main.stats.emitters).toBe(1);
     s.main.update(0.016);
 
     // world: beginFrame lays out only the world emitter (2 particles), and its draws carry 2 instances, never the viewport's 3

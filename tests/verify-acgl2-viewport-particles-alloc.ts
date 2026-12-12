@@ -42,7 +42,7 @@ function rigFrame(withParticles: boolean) {
   const pLib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: () => rec, retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
   let vp: Viewport | null = null;
   const main = new Particles({ ...particleHostOf(r.a, pLib), scopeFor: (h: number) => (vp !== null && vp.owns(h) ? vp.particleLayer() : null) }, { getFileData: () => null });
-  const host: ViewportHost = { ...v.host, particles: main };
+  const host: ViewportHost = { ...v.host, get vao() { return r.a.arena!.vertexArray; }, particles: main }; // a spread would freeze the `vao` getter's value
   const view = new Viewport(host, { rect: { x: 10, y: 20, width: 300, height: 200 }, cullNone: true });
   vp = view;
   view.setCamera([0.24, -2.7, 0.88], 0);
@@ -84,6 +84,7 @@ describe('acgl2 viewport particles: the emitters add (almost) no per-frame alloc
       const layer = withP.view.particlesIfAny!;
       expect(layer.stats).toMatchObject({ emitters: 2, waiting: 0 });
       expect(layer.stats.instances).toBeGreaterThan(0);
+      withP.main.beginFrame({ cameraPos: [0, 0, 0], degMul: 0 });
       expect(withP.main.stats.emitters).toBe(0); // none of them is the world's
       const a = allocPerFrame(base.once, {});
       const b = allocPerFrame(withP.once, {});
