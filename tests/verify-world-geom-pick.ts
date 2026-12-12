@@ -151,6 +151,13 @@ describe('@ac/world-geom pickGeom - literal cases', () => {
     expect(rayPartDistance(ray(2.5, 0, 10, 0, 0, -1), quadPart(1, 1, PICK_DOUBLE_SIDE, { world: scaled }))).toBe(Infinity);
   });
 
+  it('the world bounding sphere grows by the LARGEST column scale (a ray that reaches the far end of a stretched part still hits)', () => {
+    // A thin triangle in the x = 0 plane, local z -1..1, stretched 3x along z: its far end is at world z = 3.
+    const tri = { id: 5, world: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1], side: PICK_DOUBLE_SIDE, positions: new Float32Array([0, -1, -1, 0, 1, -1, 0, 0, 1]), indices: null } satisfies PickPart;
+    expect(rayPartDistance(ray(-10, 0, 2.5, 1, 0, 0), tri)).toBe(10);
+    expect(rayPartDistance(ray(-10, 0, 3.5, 1, 0, 0), tri)).toBe(Infinity);
+  });
+
   it('a non-indexed part reads consecutive triples', () => {
     const p: PickPart = { id: 4, world: I, side: PICK_DOUBLE_SIDE, positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]), indices: null };
     expect(rayPartDistance(ray(0, 0, 3, 0, 0, -1), p)).toBe(3);

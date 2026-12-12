@@ -120,15 +120,15 @@ export interface CameraPose {
   scale?: { x: number; y: number; z: number };
 }
 
-/** `out` = the camera's world matrix (Matrix4.compose of position, quaternion and scale). */
-export function cameraWorldMatrixInto<T extends { [i: number]: number }>(out: T, pose: CameraPose): T {
-  const { x, y, z, w } = pose.quaternion;
+/** Matrix4.compose: position (px, py, pz), quaternion (x, y, z, w), scale (sx, sy, sz). */
+function composeInto<T extends { [i: number]: number }>(
+  out: T, px: number, py: number, pz: number, x: number, y: number, z: number, w: number, sx: number, sy: number, sz: number,
+): T {
   const x2 = x + x, y2 = y + y, z2 = z + z;
   const xx = x * x2, xy = x * y2, xz = x * z2;
   const yy = y * y2, yz = y * z2, zz = z * z2;
   const wx = w * x2, wy = w * y2, wz = w * z2;
   // The scale is multiplied in as compose does, also at (1, 1, 1): it never changes a value, but keeps three's -0 handling.
-  const sx = pose.scale ? pose.scale.x : 1, sy = pose.scale ? pose.scale.y : 1, sz = pose.scale ? pose.scale.z : 1;
   out[0] = (1 - (yy + zz)) * sx;
   out[1] = (xy + wz) * sx;
   out[2] = (xz - wy) * sx;
@@ -141,11 +141,17 @@ export function cameraWorldMatrixInto<T extends { [i: number]: number }>(out: T,
   out[9] = (yz - wx) * sz;
   out[10] = (1 - (xx + yy)) * sz;
   out[11] = 0;
-  out[12] = pose.position.x;
-  out[13] = pose.position.y;
-  out[14] = pose.position.z;
+  out[12] = px;
+  out[13] = py;
+  out[14] = pz;
   out[15] = 1;
   return out;
+}
+
+/** `out` = the camera's world matrix (Matrix4.compose of position, quaternion and scale). */
+export function cameraWorldMatrixInto<T extends { [i: number]: number }>(out: T, pose: CameraPose): T {
+  const q = pose.quaternion, p = pose.position, sc = pose.scale;
+  return composeInto(out, p.x, p.y, p.z, q.x, q.y, q.z, q.w, sc ? sc.x : 1, sc ? sc.y : 1, sc ? sc.z : 1);
 }
 
 const scratchWorld = new Float64Array(16);
@@ -186,7 +192,7 @@ export function cameraViewMatrixInto<T extends { [i: number]: number }>(out: T, 
     const s = 2.0 * Math.sqrt(1.0 + m33 - m11 - m22);
     qw = (m21 - m12) / s; qx = (m13 + m31) / s; qy = (m23 + m32) / s; qz = 0.25 * s;
   }
-  cameraWorldMatrixInto(scratchRot, { position: { x: w[12], y: w[13], z: w[14] }, quaternion: { x: qx, y: qy, z: qz, w: qw } });
+  composeInto(scratchRot, w[12], w[13], w[14], qx, qy, qz, qw, 1, 1, 1);
   return invert4Into(out, scratchRot);
 }
 
