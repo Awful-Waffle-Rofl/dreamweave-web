@@ -400,6 +400,8 @@ export class Viewport {
   private disposed = false;
   private layer: Particles | null = null;
   private layerOwner: Particles | null = null;
+  /** The argument of the layer's `beginFrame`, kept and rewritten each frame: a fresh literal with a double in it is a heap allocation per frame (README "Allocation rules"). `degMul` starts as a number so the field stays a double. */
+  private readonly layerFrame: { cameraPos: ArrayLike<number>; degMul: number } = { cameraPos: this.cameraPos, degMul: 0.5 };
 
   constructor(private readonly host: ViewportHost, init: ViewportInit) {
     this.rect = { x: init.rect.x, y: init.rect.y, width: init.rect.width, height: init.rect.height };
@@ -552,7 +554,11 @@ export class Viewport {
     ctx.vao = h.vao; ctx.pipelines = pl;
     // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
     const layer = this.layer !== null && this.layerOwner === (h.particles ?? null) ? this.layer : null;
-    layer?.beginFrame({ cameraPos: f.cameraPos, degMul: this.layerOwner!.frameDegMul });
+    if (layer !== null) {
+      const lf = this.layerFrame;
+      lf.cameraPos = f.cameraPos; lf.degMul = this.layerOwner!.frameDegMul;
+      layer.beginFrame(lf);
+    }
     if (this.opN + this.tailN > 0) h.executor.execute(this.list, this.opN + this.tailN, ctx);
     if (layer !== null) layer.draw(0); // the particles' opaque and clip batches after the objects' own (all of one cell list in retail, depth-tested)
     if (layer !== null && layer.recordCount(1) > 0 && layer.prepareDraw(1)) this.drawAlphaWithParticles(layer, ctx);
