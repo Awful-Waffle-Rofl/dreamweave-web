@@ -342,16 +342,16 @@ describe('CellIdLookup: grow only', () => {
   const ids = (n: number): Uint32Array => Uint32Array.from({ length: n }, (_v, i) => 0xa9b40100 + i);
   it('a pool that oscillates across a size class (128 / 129 / 128 / 129 ids) keeps the same tables and still answers exactly', () => {
     const set = new CellIdLookup();
-    const keys0 = (set as unknown as { keys: Int32Array }).keys;
+    const keysOf = (): Int32Array => (set as unknown as { keys: Int32Array }).keys;
     set.reset(ids(128), 128);
-    const k128 = (set as unknown as { keys: Int32Array }).keys;
-    for (const n of [129, 128, 129, 128, 5, 129]) {
+    set.reset(ids(129), 129); // 129 ids need 512 slots: the one growth
+    const grown = keysOf();
+    for (const n of [128, 129, 128, 5, 129, 128]) {
       set.reset(ids(n), n);
-      expect((set as unknown as { keys: Int32Array }).keys, `n=${n}`).toBe(k128);
+      expect(keysOf(), `n=${n}`).toBe(grown);
       expect(set.has(0xa9b40100 + n - 1)).toBe(true);
       expect(set.has(0xa9b40100 + n)).toBe(false);
     }
-    expect(k128.length).toBeGreaterThanOrEqual(keys0.length);
   });
   it('and a pool that outgrows the table gets a bigger one that answers for every id', () => {
     const set = new CellIdLookup();
