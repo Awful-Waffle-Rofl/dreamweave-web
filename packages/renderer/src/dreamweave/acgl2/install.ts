@@ -239,6 +239,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     a.profile = true; // cullMs / submitMs for the perf tools (a debug page)
     instance = a;
     handle.forceAllObjects = () => hub.forceObjects();
+    handle.debugInstance = () => instance;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     renderer.resetState(); // the loader's uploads issued raw GL
     feedState = 'attached';

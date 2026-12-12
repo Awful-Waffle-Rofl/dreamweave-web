@@ -36,6 +36,7 @@ import {
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { BatchTable } from './ModelLib.js';
 import { PART_CELL } from './PartFlags.js';
+import type { SurfaceRemap } from './DynamicParts.js';
 
 /** Plan ids below this are indoor cells (their ordinal in the drawn list); a part's plan id is `PART_ID_BASE + part index`. */
 export const PART_ID_BASE = 1 << 16;
@@ -119,6 +120,8 @@ export class ListFill {
   /** First batch row of the level mesh the part draws. */
   private batch0 = new Int32Array(0);
   private orderedFlag = new Uint8Array(0);
+  /** The dynamic part's surface remap this frame (null for a static part or an object without one): applied to the record's slot and bucket. */
+  private readonly remapOf: Array<SurfaceRemap | null> = [];
 
   // --------------------------------------------------------------------------------------- landscape structure
   private readonly blockObjs: Array<{ rec: DrawBlock; cells: Array<DrawCell | null> } | undefined> = new Array(MAX_BLOCKS).fill(undefined);
@@ -165,6 +168,7 @@ export class ListFill {
     const u8 = (a: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => { const n = new Uint8Array(cap); n.set(a); return n; };
     this.visFlag = u8(this.visFlag); this.orderedFlag = u8(this.orderedFlag);
     const b = new Int32Array(cap); b.set(this.batch0); this.batch0 = b;
+    while (this.remapOf.length < cap) this.remapOf.push(null);
   }
 
   // =================================================================================================== per frame
@@ -184,7 +188,7 @@ export class ListFill {
    * Record part `i`'s drawable state for this frame: its surface kinds (one per batch row of the level mesh it draws), the first batch row, whether
    * the mesh keeps its surface order, and `sortKey` = CYpt (retail's viewer distance to the part's sort centre, before the Y-scale of the degrade rule).
    */
-  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean): void {
+  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean, remap: SurfaceRemap | null): void {
     const sortKey = this.key[0];
     let rec = this.partObj[i];
     if (rec === undefined) { rec = new PartRec(); this.partObj[i] = rec; }
@@ -197,7 +201,7 @@ export class ListFill {
       const p = pipe[batchStart + k];
       surf[k] = p === PIPE_MESH_OPAQUE ? SURFACE_IMMEDIATE : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
     }
-    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0;
+    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.remapOf[i] = remap;
   }
 
   /** A land / punch record (terrain, a portal punch): drawn first, in the first segment, ranked LAND then PUNCH. */
@@ -431,6 +435,18 @@ export class ListFill {
   private preN = 0;
   private preCount(): number { return this.preN; }
 
+  private rmSlot = 0;
+  private rmBucket = 0;
+  /** A dynamic object's surface remap (A3.0): a batch whose surface slot is `from` is recorded with the remap's slot and bucket. Result in `rmSlot` / `rmBucket`. */
+  private remapRow(part: number, slot: number, bucket: number): void {
+    const rm = this.remapOf[part];
+    if (rm !== null) {
+      const j = rm.find(slot);
+      if (j >= 0) { slot = rm.toSlot[j]; bucket = rm.toBucket[j]; }
+    }
+    this.rmSlot = slot; this.rmBucket = bucket;
+  }
+
   /** Resolve plan entry `e` to its batch row: part index, batch row. */
   private rowOf(plan: DrawPlan, e: number): number {
     const id = plan.ids[e];
@@ -447,7 +463,8 @@ export class ListFill {
     let pl = batches.pipeline[b];
     if (flags[part] & PART_CELL) pl = CELL_PIPELINE_OF[pl];
     const o = at * REC_INTS;
-    dst[o] = pl; dst[o + 1] = batches.bucket[b]; dst[o + 2] = part; dst[o + 3] = batches.slot[b]; dst[o + 4] = batches.first[b]; dst[o + 5] = batches.count[b];
+    this.remapRow(part, batches.slot[b], batches.bucket[b]);
+    dst[o] = pl; dst[o + 1] = this.rmBucket; dst[o + 2] = part; dst[o + 3] = this.rmSlot; dst[o + 4] = batches.first[b]; dst[o + 5] = batches.count[b];
     return at + 1;
   }
 
@@ -459,7 +476,8 @@ export class ListFill {
     if (cell) pl = CELL_PIPELINE_OF[pl];
     // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record ranks by its program.
     const rank = !cell && this.orderedFlag[part] !== 0 ? TAIL_RANK : rankOf(pl);
-    this.pushOp(pl, batches.bucket[b], part, batches.slot[b], batches.first[b], batches.count[b], seg, rank);
+    this.remapRow(part, batches.slot[b], batches.bucket[b]);
+    this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
   }
 }
 

@@ -34,7 +34,7 @@ const HOOK = `(async () => {
     const r = orig.call(this, dt);
     if (this.isDegradedOut) return r;
     const n = this.totalEmittedCount - before;
-    const info = this.emitterInfo;
+    const info = this.sim.info;
     rec.updates++; rec.emissions += n;
     if (n > rec.maxPerUpdate) rec.maxPerUpdate = n;
     if (n > 1) rec.multi++;

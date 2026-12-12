@@ -28,14 +28,15 @@ export function hardwareLightTerm(vertex: ArrayLike<number>, normal: ArrayLike<n
 /**
  * `cellLight`: clamp(baked + ambient + the set's dynamic lights, 0, 1). `set` holds light indices (-1 / out of range ends it); static lights are skipped.
  * `object` = the part is an object standing in a cell (light set channel >= LIGHT_SET_OBJECT_BASE - 1): no baked colour, ambient times `objectScale`
- * (Frame.ambient.w), static lights are read too.
+ * (Frame.ambient.w), static lights are read too. `ambientScale` (Frame.ambient.w) multiplies the ambient of CELL GEOMETRY (default 1): retail has one render
+ * ambient for a cell's walls and its objects alike (`SetWorldAmbientLight` @ 004530a0), so a SeenOutside cell's walls carry the object-scaled value.
  */
 export function cellVertexLight(
   vertex: ArrayLike<number>, normal: ArrayLike<number>, baked: ArrayLike<number>, ambient: ArrayLike<number>,
-  lights: readonly MirrorLight[], set: ArrayLike<number> | null, object?: { scale: number },
+  lights: readonly MirrorLight[], set: ArrayLike<number> | null, object?: { scale: number }, ambientScale = 1,
 ): Rgb {
-  const as = object ? object.scale : 1;
-  const sum: Rgb = object ? [ambient[0] * as, ambient[1] * as, ambient[2] * as] : [baked[0] + ambient[0], baked[1] + ambient[1], baked[2] + ambient[2]];
+  const as = object ? object.scale : ambientScale;
+  const sum: Rgb = object ? [ambient[0] * as, ambient[1] * as, ambient[2] * as] : [baked[0] + ambient[0] * as, baked[1] + ambient[1] * as, baked[2] + ambient[2] * as];
   if (set) {
     for (let k = 0; k < 8 && k < set.length; k++) {
       const idx = set[k];

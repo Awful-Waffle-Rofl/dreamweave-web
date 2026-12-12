@@ -1,0 +1,522 @@
+/**
+ * Dynamic parts (A3.0): server objects (creatures, players, items) the HOST animates and pushes poses for. acgl2 does no animation; it takes
+ * the pose, composes it on the CPU and draws the parts through the same cull / list / executor path as the statics.
+ *
+ * ---- Contract --------------------------------------------------------------------------------------------------------------
+ *   h = world.dyn.addObject(rec)                  an `ObjectRec` (ModelLib.objectFor) -> a handle (>= 0), or -1 when the band is full.
+ *                                                 A handle is `reuseCount * cap + slot`, a plain number below 2^31 (the count wraps): one kept
+ *                                                 past `removeObject` is refused by every call. `drawnLastFrame` is indexed by SLOT (`h % cap`),
+ *                                                 not by handle: read it through `drawnLastFrameOf(h)`.
+ *   world.dyn.setObjectPose(h, entry, frames?, cells?, nCells?)  entry = the object's world matrix (column-major f64, Y-up, block origin included, the same
+ *                                                 `entry` `World.addObject` takes); frames = the animation pose, indexed by SETUP part index
+ *                                                 (`AnimationPlayer.getPartTransforms()` as it is: AC axes `{ origin, orientation }`), or
+ *                                                 omitted / null for the rest pose. A part whose frame is missing takes its rest pose.
+ *                                                 cells = the ENV CELL ids the object is in (full ids, `0xXXYYCCCC`; the first `nCells` of the
+ *                                                 array, default all): with at least one it is filed in those cells' part lists (the lists
+ *                                                 `World.addCellPart` fills) and NOT in the 24 m grid; omitted / empty = outdoors, the grid.
+ *   world.dyn.hideObject(h)                       unfile it (it draws nothing until the next `setObjectPose`)
+ *   world.dyn.removeObject(h)                     free its rows, its cell nodes and its model references
+ *   world.dyn.setRemap(h, remap | null)           per-object surface remap, applied at draw-list fill (A3.1 builds the remaps)
+ *   world.dyn.drawnLastFrame / drawnLastFrameOf(h) which objects the most recent `cull` drew (>= 1 part past the frustum and level pick)
+ *   world.dyn.stats                               counters (below); `Acgl2.uploadStats` is the upload cost
+ *
+ * ---- Band ------------------------------------------------------------------------------------------------------------------
+ * Part rows [0, cap) of the part-matrix texture are the dynamic band (`World` starts its static parts at `cap`). An object takes ONE
+ * contiguous run of rows for all its parts (first fit, lowest address), so a frame that moves N objects dirties a handful of adjacent texture
+ * rows and `RowTexture.flush` sends them as one or two `texSubImage2D` runs, not one per object. Each band row has the same per-part arrays as a
+ * static part (`cx`, `rad`, `chainOf`, ...), so `cull`, `pickLevel` and the draw-once stamp treat it exactly like a static part.
+ *
+ * ---- Filing ----------------------------------------------------------------------------------------------------------------
+ * A posed part is filed in the 24 m cell lists its bounding sphere touches (the same circle-vs-square test as a static part), and re-filed only
+ * when that set changes: moving inside the same set writes the matrix row and nothing else. A pose identical to the last one writes nothing at
+ * all (no row write, so no upload). Block loads and unloads change which lists exist: they mark the band stale and the next `cull` re-files every
+ * posed part (and re-binds a row whose block slot was freed or re-used). Indoors the host names the cells (`cells`) and the object is filed in
+ * exactly those lists, compared with the filed set the same way, so a change of cell set re-files even when the matrix did not change. The walk
+ * over a cell's list (`World.cellListHead` / `claimPart`, A2.5) reaches a dynamic row like any other; every list walk calls
+ * `World.markDrawn(i)` for a part it draws (the drawn bit and the remap), as `World.cull` does for the grid.
+ *
+ * ---- Not modelled ----------------------------------------------------------------------------------------------------------
+ * Hidden parts, per-part translucency / lighting (`PartMatrices.setLighting` on the part row works), shadows, particles. A remap changes a batch's
+ * surface slot and texture bucket, never its pipeline.
+ */
+import { acFrameMatrixInto } from '@ac/world-geom';
+import type { PartMatrices } from '../gl/DataTextures.js';
+import type { ObjectRec } from './ModelLib.js';
+import { mul4 } from './Math4.js';
+import type { World } from './World.js';
+
+/** A part frame as the animation system gives it: AC axes (Z up), origin and orientation quaternion. Structural: no import from the renderer. */
+export interface PoseFrame {
+  readonly origin: { readonly x: number; readonly y: number; readonly z: number };
+  readonly orientation: { readonly x: number; readonly y: number; readonly z: number; readonly w: number };
+}
+
+/** Part flag set on every dynamic-band part. */
+export const PART_DYNAMIC = 16;
+/** Parts whose bounding sphere is larger than this (metres) are refused, not filed (a bad matrix would otherwise touch thousands of cells). */
+export const MAX_DYNAMIC_RADIUS = 256;
+/** The cell lists per block, as `World` files them (`h = slot * LISTS_PER_BLOCK + cell`). Pinned equal to World's by a test. */
+export const LISTS_PER_BLOCK = 64;
+
+/**
+ * Surface slot -> replacement (slot, bucket) pairs for one object. `find(slot)` returns the pair's index or -1; linear, so keep it short (a
+ * creature's recoloured / retextured surfaces: a handful). The replacement slot is a row of the surface-record texture, the bucket the texture
+ * array it samples from (a draw record carries both).
+ */
+export class SurfaceRemap {
+  readonly from: Int32Array;
+  readonly toSlot: Int32Array;
+  readonly toBucket: Int32Array;
+  constructor(pairs: ReadonlyArray<{ from: number; toSlot: number; toBucket: number }>) {
+    this.from = Int32Array.from(pairs, (p) => p.from);
+    this.toSlot = Int32Array.from(pairs, (p) => p.toSlot);
+    this.toBucket = Int32Array.from(pairs, (p) => p.toBucket);
+  }
+  find(slot: number): number {
+    const f = this.from;
+    for (let j = 0; j < f.length; j++) if (f[j] === slot) return j;
+    return -1;
+  }
+}
+
+export interface DynamicStats {
+  /** Live objects and parts, and the band's size and use (parts). */
+  objects: number;
+  parts: number;
+  bandCapacity: number;
+  bandUsed: number;
+  /** Cell-list nodes the band holds. */
+  filedNodes: number;
+  /** Per frame (the interval before the last `cull`): part matrices written, parts left alone because their pose did not change, parts whose cell set changed. */
+  posed: number;
+  skipped: number;
+  refiles: number;
+  /** Parts not filed because their bounding sphere was not finite or larger than MAX_DYNAMIC_RADIUS (cumulative). */
+  rejected: number;
+  /** `addObject` calls that found no room (cumulative). Non-zero = creatures are missing. */
+  refused: number;
+}
+
+const NO_REC: ObjectRec | null = null;
+
+/**
+ * Length of column `c` (xyz) of an affine matrix: the part's scale along that axis. `World.addPart` uses Math4's `colLen` (Math.hypot); this is
+ * the same length by sqrt of the sum of squares, because Math.hypot allocates (measured: about 13 bytes a call on net 24) and this runs per part per frame.
+ * The two can differ in the last bit; a test pins them equal to 1e-12 relative.
+ */
+function axisLen(m: ArrayLike<number>, c: number): number {
+  const o = c * 4, a = m[o], b = m[o + 1], d = m[o + 2];
+  return Math.sqrt(a * a + b * b + d * d);
+}
+
+/** True when `cells[b]` (as `id`) was already named at an earlier index. */
+function dupBefore(cells: ArrayLike<number>, b: number, id: number): boolean {
+  for (let a = 0; a < b; a++) if ((cells[a] | 0) === id) return true;
+  return false;
+}
+
+export class DynamicParts {
+  readonly stats: DynamicStats;
+  private acc = { posed: 0, skipped: 0, refiles: 0 };
+
+  // objects (a handle is an index; there are at most `cap` of them, since an object holds >= 1 row)
+  private readonly objFirst: Int32Array;
+  private readonly objCount: Int32Array;
+  private readonly objLive: Uint8Array;
+  private readonly objRec: Array<ObjectRec | null>;
+  private readonly objRemap: Array<SurfaceRemap | null>;
+  private objFree: number[] = [];
+  /** Reuse count per object slot: a handle is `gen * cap + slot`, so a handle kept past `removeObject` no longer names the object that took the slot. */
+  private readonly objGen: Int32Array;
+  /** Generations per slot before the count wraps, so `gen * cap + slot` stays below 2^31 (a handle is int32-safe; a handle that old being valid again is the accepted trade). */
+  private readonly maxGen: number;
+  private objTop = 0;
+
+  // band rows
+  private readonly partObj: Int32Array;
+  private readonly posedRow: Uint8Array;
+  private readonly rowSlot: Int32Array;
+  private readonly worldM: Float64Array;
+  private readonly filed: Array<Int32Array | null>;
+  private readonly filedN: Int32Array;
+  /** The env cell ids each part is filed in (`id | 0`), when it was posed with `cells`. */
+  private readonly envFiled: Array<Int32Array | null>;
+  private readonly envN: Int32Array;
+  /** Free extents of the band, ascending: [start0, len0, start1, len1, ...]. */
+  private freeExt: number[];
+
+  private hScratch = new Int32Array(64);
+  private readonly scratchL = new Float64Array(16);
+  private readonly scratchM = new Float64Array(16);
+  private readonly origin = new Float64Array(3);
+  private stale = false;
+
+  private readonly words: number;
+  private cur: Uint32Array;
+  private readonly last: Uint32Array;
+
+  constructor(private readonly w: World, private readonly parts: PartMatrices, readonly cap: number) {
+    this.objGen = new Int32Array(cap);
+    this.maxGen = Math.max(1, Math.floor(0x7fffffff / cap));
+    this.objFirst = new Int32Array(cap); this.objCount = new Int32Array(cap); this.objLive = new Uint8Array(cap);
+    this.objRec = new Array<ObjectRec | null>(cap).fill(NO_REC);
+    this.objRemap = new Array<SurfaceRemap | null>(cap).fill(null);
+    this.partObj = new Int32Array(cap).fill(-1);
+    this.posedRow = new Uint8Array(cap);
+    this.rowSlot = new Int32Array(cap).fill(-1);
+    this.worldM = new Float64Array(cap * 16);
+    this.filed = new Array<Int32Array | null>(cap).fill(null);
+    this.filedN = new Int32Array(cap);
+    this.envFiled = new Array<Int32Array | null>(cap).fill(null);
+    this.envN = new Int32Array(cap);
+    this.freeExt = [0, cap];
+    this.words = (cap + 31) >> 5;
+    this.cur = new Uint32Array(this.words);
+    this.last = new Uint32Array(this.words);
+    this.stats = { objects: 0, parts: 0, bandCapacity: cap, bandUsed: 0, filedNodes: 0, posed: 0, skipped: 0, refiles: 0, rejected: 0, refused: 0 };
+  }
+
+  // ===================================================================================================== objects
+  /**
+   * Reserve rows for every part of `rec` and make the object known (not yet filed: it draws once `setObjectPose` places it). Returns the handle,
+   * or -1 when the band has no contiguous run big enough (`stats.refused` counts it). The record's parts are retained like `World.addObject`'s.
+   */
+  addObject(rec: ObjectRec): number {
+    const n = rec.parts.length;
+    if (n === 0) return -1;
+    const first = this.takeRun(n);
+    if (first < 0) { this.stats.refused++; return -1; }
+    const x = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
+    const h = this.objGen[x] * this.cap + x;
+    const w = this.w;
+    this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null;
+    for (let k = 0; k < n; k++) {
+      const i = first + k, p = rec.parts[k];
+      this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
+      w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
+      w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
+      w.rad[i] = 0; w.invScale[i] = 1;
+      w.liveParts++;
+      w.store.retainObject?.(rec);
+    }
+    this.stats.objects++; this.stats.parts += n; this.stats.bandUsed += n;
+    return h;
+  }
+
+  /** Free the object: rows, cell nodes, model references. False for a handle that is not live. */
+  removeObject(h: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x], w = this.w;
+    for (let k = 0; k < n; k++) {
+      const i = first + k;
+      this.unfile(i);
+      w.alive[i] = 0; w.liveParts--; this.parts.release(i);
+      this.partObj[i] = -1; this.posedRow[i] = 0; this.rowSlot[i] = -1;
+      w.store.releaseObject?.(rec);
+    }
+    this.objLive[x] = 0; this.objRec[x] = null; this.objRemap[x] = null;
+    this.objGen[x] = (this.objGen[x] + 1) % this.maxGen; // the handle just given out is dead (until the count wraps, after maxGen reuses of this slot)
+    const keep = ~(1 << (x & 31)); // a bit the removed object earned must not read as drawn for whoever takes the slot next
+    this.last[x >> 5] &= keep; this.cur[x >> 5] &= keep;
+    this.objFree.push(x);
+    this.giveRun(first, n);
+    this.stats.objects--; this.stats.parts -= n; this.stats.bandUsed -= n;
+    w.store.collect?.();
+    return true;
+  }
+
+  isLive(h: number): boolean { return this.slotOfHandle(h) >= 0; }
+
+  /** The object slot a handle names, or -1 when it is not an integer handle of a live object of the generation it was issued in. */
+  private slotOfHandle(h: number): number {
+    if (!(h >= 0) || !Number.isInteger(h)) return -1;
+    const x = h % this.cap;
+    return this.objLive[x] === 1 && this.objGen[x] * this.cap + x === h ? x : -1;
+  }
+
+  /** The first band row of an object and how many rows it has (tests, the host's diagnostics). */
+  rowsOf(h: number, out: { first: number; count: number }): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    out.first = this.objFirst[x]; out.count = this.objCount[x];
+    return true;
+  }
+
+  /** First fit, lowest address. -1 when no free extent holds `n` rows. */
+  private takeRun(n: number): number {
+    const e = this.freeExt;
+    for (let x = 0; x < e.length; x += 2) {
+      if (e[x + 1] < n) continue;
+      const start = e[x];
+      if (e[x + 1] === n) e.splice(x, 2); else { e[x] += n; e[x + 1] -= n; }
+      return start;
+    }
+    return -1;
+  }
+
+  /** Return a run to the free list, merging with its neighbours so a freed object leaves no seam. */
+  private giveRun(start: number, n: number): void {
+    const e = this.freeExt;
+    let x = 0;
+    while (x < e.length && e[x] < start) x += 2;
+    e.splice(x, 0, start, n);
+    if (x + 2 < e.length && e[x] + e[x + 1] === e[x + 2]) { e[x + 1] += e[x + 3]; e.splice(x + 2, 2); }
+    if (x > 0 && e[x - 2] + e[x - 1] === e[x]) { e[x - 1] += e[x + 1]; e.splice(x, 2); }
+  }
+
+  /** The largest free run (tests). */
+  get largestFreeRun(): number {
+    let m = 0;
+    for (let x = 1; x < this.freeExt.length; x += 2) if (this.freeExt[x] > m) m = this.freeExt[x];
+    return m;
+  }
+
+  // ======================================================================================================== pose
+  /**
+   * Place and pose object `h`. `entry` is the object's world matrix; `frames` the part pose (see the header). Each part's matrix is
+   * `entry * part frame`, where a posed part's frame is `acFrameMatrixInto(frame.origin, frame.orientation, the Setup's scale)` and a rest
+   * part's is the library's `local`. Returns false for a handle that is not live. Allocates nothing once the band's records have reached their
+   * working size (a part whose sphere touches more cells than it ever has grows its record once).
+   */
+  setObjectPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<PoseFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const nc = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
+    const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
+    const m = this.scratchM, wm = this.worldM;
+    const ox = entry[12], oy = entry[13], oz = entry[14];
+    for (let k = 0; k < n; k++) {
+      const i = first + k, part = rec.parts[k];
+      let local: ArrayLike<number> = part.local;
+      if (frames) {
+        const f = frames[part.index];
+        if (f) local = acFrameMatrixInto(this.scratchL, f.origin, f.orientation, part.scale);
+      }
+      mul4(m, entry, local);
+      let same = this.posedRow[i] === 1 && this.envSame(i, cells ?? null, nc);
+      const o = i * 16;
+      if (same) for (let c = 0; c < 16; c++) if (wm[o + c] !== m[c]) { same = false; break; }
+      const w = this.w;
+      w.ox[i] = ox; w.oy[i] = oy; w.oz[i] = oz;
+      if (same) {
+        // The matrix and the env cell set are unchanged, so the sphere and the filing are too (a block change re-files at the next cull): nothing to write.
+        this.acc.skipped++;
+        continue;
+      }
+      for (let c = 0; c < 16; c++) wm[o + c] = m[c];
+      this.placeSphere(i, m);
+      this.posedRow[i] = 1;
+      this.acc.posed++;
+      this.refile(i, true, cells ?? null, nc);
+    }
+    return true;
+  }
+
+  /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
+  hideObject(h: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x];
+    for (let k = 0; k < n; k++) { this.unfile(first + k); this.posedRow[first + k] = 0; }
+    return true;
+  }
+
+  /** The bounding sphere, sort centre and degrade scale of dynamic part `i` placed by world matrix `m` (the formulas of `World.addPart`). */
+  private placeSphere(i: number, m: ArrayLike<number>): void {
+    const w = this.w;
+    const c = w.store.chains[w.chainOf[i]];
+    const mesh = w.store.meshes[c.boundsMesh];
+    const sx = axisLen(m, 0), sy = axisLen(m, 1), sz = axisLen(m, 2);
+    w.cx[i] = m[0] * mesh.cx + m[4] * mesh.cy + m[8] * mesh.cz + m[12];
+    w.cy[i] = m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13];
+    w.cz[i] = m[2] * mesh.cx + m[6] * mesh.cy + m[10] * mesh.cz + m[14];
+    w.rad[i] = mesh.radius * Math.max(sx, sy, sz);
+    w.sx[i] = m[0] * c.sortX + m[4] * c.sortY + m[8] * c.sortZ + m[12];
+    w.sy[i] = m[1] * c.sortX + m[5] * c.sortY + m[9] * c.sortZ + m[13];
+    w.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
+    w.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
+  }
+
+  /**
+   * Bring part `i`'s cell lists and matrix row in line with its sphere. `writeRow` = the matrix changed (a stale refresh passes false and writes the
+   * row only when its block slot changed). The touched-list set is compared with the filed one: lists that dropped out are unlinked, new ones
+   * linked, the rest untouched.
+   */
+  private refile(i: number, writeRow: boolean, cells: ArrayLike<number> | null, nc: number): void {
+    const w = this.w;
+    const rad = w.rad[i];
+    let n = 0;
+    if (Number.isFinite(rad) && rad <= MAX_DYNAMIC_RADIUS && Number.isFinite(w.cx[i]) && Number.isFinite(w.cz[i])) {
+      if (nc === 0) { // outdoors: the 24 m grid. Indoors the object lives in its cells' lists only.
+        n = w.dynTouchedCells(i, this.hScratch);
+        if (n > this.hScratch.length) {
+          let cap = this.hScratch.length;
+          while (cap < n) cap *= 2;
+          this.hScratch = new Int32Array(cap);
+          n = w.dynTouchedCells(i, this.hScratch);
+        }
+      }
+    } else { this.stats.rejected++; this.posedRow[i] = 0; this.unfile(i); return; }
+    const hs = this.hScratch;
+    const old = this.filed[i], oldN = this.filedN[i];
+    let changed = false;
+    for (let a = 0; a < oldN; a++) {
+      const h = old![a];
+      let keep = false;
+      for (let b = 0; b < n; b++) if (hs[b] === h) { keep = true; break; }
+      if (!keep) { w.dynUnlink(h, i); this.stats.filedNodes--; changed = true; }
+    }
+    for (let b = 0; b < n; b++) {
+      const h = hs[b];
+      let had = false;
+      for (let a = 0; a < oldN; a++) if (old![a] === h) { had = true; break; }
+      if (!had) { w.dynLink(h, i); this.stats.filedNodes++; changed = true; }
+    }
+    let rec = old;
+    if (n > 0 && (rec === null || rec.length < n)) { rec = new Int32Array(Math.max(8, 1 << (32 - Math.clz32(Math.max(1, n) - 1)))); this.filed[i] = rec; }
+    for (let b = 0; b < n; b++) rec![b] = hs[b];
+    this.filedN[i] = n;
+    // The same diff for the env cell lists (keyed `id | 0`); a stale refresh passes the part's own record, which compares equal to itself.
+    const eold = this.envFiled[i], eoldN = this.envN[i];
+    for (let a = 0; a < eoldN; a++) {
+      const id = eold![a];
+      let keep = false;
+      for (let b = 0; b < nc; b++) if ((cells![b] | 0) === id) { keep = true; break; }
+      if (!keep) { w.dynUnlinkCell(id, i); this.stats.filedNodes--; changed = true; }
+    }
+    for (let b = 0; b < nc; b++) {
+      const id = cells![b] | 0;
+      if (dupBefore(cells!, b, id)) continue; // the host may name a cell twice: one node per cell
+      let had = false;
+      for (let a = 0; a < eoldN; a++) if (eold![a] === id) { had = true; break; }
+      if (!had) { w.dynLinkCell(id, i); this.stats.filedNodes++; changed = true; }
+    }
+    if (cells !== eold) { // a refresh hands back the record itself: nothing to rewrite
+      let erec = eold;
+      if (nc > 0 && (erec === null || erec.length < nc)) { erec = new Int32Array(Math.max(4, 1 << (32 - Math.clz32(nc - 1)))); this.envFiled[i] = erec; }
+      let u = 0;
+      for (let b = 0; b < nc; b++) { const id = cells![b] | 0; if (!dupBefore(cells!, b, id)) erec![u++] = id; }
+      this.envN[i] = u;
+    }
+    if (nc === 0 && eoldN > 0) this.parts.setLightSetFast(i, -1); // it left every cell: the light set a cell walk wrote on its row is not meant outdoors
+    if (changed) this.acc.refiles++;
+    // The row's block: the loaded block holding the sphere centre, else the first block the part is filed in (indoors: the first cell's landblock); none = nothing draws it, no row needed yet.
+    let slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
+    for (let a = 0; slot < 0 && a < this.envN[i]; a++) slot = w.slotOf(this.envFiled[i]![a]); // the first named cell whose landblock has a slot
+    if (slot < 0 && n > 0) slot = hs[0] / LISTS_PER_BLOCK | 0;
+    if (slot < 0) { this.rowSlot[i] = -1; return; }
+    if (writeRow || slot !== this.rowSlot[i]) {
+      const wm = this.worldM, o = i * 16, m = this.scratchL;
+      for (let c = 0; c < 16; c++) m[c] = wm[o + c];
+      const bo = this.origin, so = slot * 3;
+      bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
+      this.parts.set(i, m, bo, slot);
+      this.rowSlot[i] = slot; w.blockOf[i] = slot;
+    }
+  }
+
+  /** True when part `i` is already filed in exactly the env cells `cells[0..nc)` (nc = 0: filed in none). */
+  private envSame(i: number, cells: ArrayLike<number> | null, nc: number): boolean {
+    const have = this.envN[i];
+    const rec = this.envFiled[i];
+    let u = 0; // distinct ids named
+    for (let b = 0; b < nc; b++) {
+      const id = cells![b] | 0;
+      if (dupBefore(cells!, b, id)) continue;
+      u++;
+      let found = false;
+      for (let a = 0; a < have; a++) if (rec![a] === id) { found = true; break; }
+      if (!found) return false;
+    }
+    return u === have;
+  }
+
+  private unfile(i: number): void {
+    const old = this.filed[i], n = this.filedN[i];
+    for (let a = 0; a < n; a++) { this.w.dynUnlink(old![a], i); this.stats.filedNodes--; }
+    this.filedN[i] = 0;
+    const eold = this.envFiled[i], en = this.envN[i];
+    for (let a = 0; a < en; a++) { this.w.dynUnlinkCell(eold![a], i); this.stats.filedNodes--; }
+    this.envN[i] = 0;
+  }
+
+  // ========================================================================================== block changes
+  /** A block slot was added or freed: lists changed, so re-file every posed part at the next cull. */
+  blocksChanged(): void { this.stale = true; }
+
+  /** Block `slot`'s cell lists are about to be freed: forget them in every part's record (their nodes are freed with the lists). */
+  blockLists(slot: number): void {
+    this.stale = true;
+    const lo = slot * LISTS_PER_BLOCK, hi = lo + LISTS_PER_BLOCK;
+    for (let h = 0; h < this.objTop; h++) {
+      if (!this.objLive[h]) continue;
+      const first = this.objFirst[h], n = this.objCount[h];
+      for (let k = 0; k < n; k++) {
+        const i = first + k, rec = this.filed[i];
+        let m = this.filedN[i];
+        for (let a = 0; a < m;) {
+          if (rec![a] >= lo && rec![a] < hi) { rec![a] = rec![--m]; this.stats.filedNodes--; } else a++;
+        }
+        this.filedN[i] = m;
+        if (this.rowSlot[i] === slot) this.rowSlot[i] = -1;
+      }
+    }
+  }
+
+  /** Re-file every posed part against the blocks loaded now, and re-bind rows whose block slot went away. */
+  private refresh(): void {
+    this.stale = false;
+    for (let h = 0; h < this.objTop; h++) {
+      if (!this.objLive[h]) continue;
+      const first = this.objFirst[h], n = this.objCount[h];
+      for (let k = 0; k < n; k++) if (this.posedRow[first + k] === 1) this.refile(first + k, false, this.envFiled[first + k], this.envN[first + k]);
+    }
+  }
+
+  // ================================================================================================= frame hooks
+  /** Start of `World.cull`: refresh after block changes, roll the per-frame counters, clear the drawn set under construction. */
+  beginFrame(): void {
+    if (this.stale) this.refresh();
+    const s = this.stats, a = this.acc;
+    s.posed = a.posed; s.skipped = a.skipped; s.refiles = a.refiles;
+    a.posed = 0; a.skipped = 0; a.refiles = 0;
+    this.cur.fill(0);
+  }
+
+  /** End of `World.cull`: publish the drawn set. */
+  endFrame(): void { this.last.set(this.cur); }
+
+  /** `cull` drew part `i` (a band row): mark its object and return its remap, if any. */
+  partDrawn(i: number): SurfaceRemap | null {
+    const x = this.partObj[i];
+    this.cur[x >> 5] |= 1 << (x & 31);
+    return this.objRemap[x];
+  }
+
+  /** Bit `x` set = the object in slot `x` (`handle % cap`) had a part drawn by the most recent `cull`; `drawnLastFrameOf(handle)` does the mapping. The array is stable (rewritten in place at the end of each cull). */
+  get drawnLastFrame(): Uint32Array { return this.last; }
+  drawnLastFrameOf(h: number): boolean { const x = this.slotOfHandle(h); return x >= 0 && (this.last[x >> 5] & (1 << (x & 31))) !== 0; }
+
+  /** Set (or with null clear) an object's surface remap; takes effect at the next `cull`. */
+  setRemap(h: number, remap: SurfaceRemap | null): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    this.objRemap[x] = remap;
+    return true;
+  }
+
+  /** The env cell ids part row `i` is filed in (tests), as `id | 0`. */
+  filedCells(i: number, out: number[] = []): number[] {
+    const rec = this.envFiled[i];
+    for (let a = 0; a < this.envN[i]; a++) out.push(rec![a]);
+    return out;
+  }
+
+  /** The cell lists part row `i` is filed in (tests): `slot * 64 + cell` values. */
+  filedLists(i: number, out: number[] = []): number[] {
+    const rec = this.filed[i];
+    for (let a = 0; a < this.filedN[i]; a++) out.push(rec![a]);
+    return out;
+  }
+}

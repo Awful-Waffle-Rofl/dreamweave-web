@@ -16,7 +16,9 @@ import {
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
+import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { glslFunction } from './_harness/glslEval.ts';
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
 const BX = 0xa9, BY = 0xb4;
@@ -98,7 +100,7 @@ class StubLib extends ModelLib {
       indices: Uint32Array.from([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0], doubleSided: [false, false],
     };
     const { chain } = this.addCellObject(geom, [0x08000001]);
-    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY }], key: objId, refs: 0 };
+    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY, index: 0, scale: null }], key: objId, refs: 0 };
     this.made.set(objId, rec);
     return rec;
   }
@@ -358,6 +360,43 @@ describe('acgl2 cell frame: lighting', () => {
     r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
     r.a.beginFrame(frameInput(CAM));
     expect(Array.from(frameBuf().subarray(24, 28)).map((v) => Math.round(v * 1e4) / 1e4)).toEqual([0.3, 0.3, 0.3, 0.7]);
+  });
+
+  it('the ambient the cell program ADDS to a wall is what retail adds: the host ambient times the object scale outdoors and in a SeenOutside cell, the sealed white 0.2 underground', () => {
+    // Retail has one render ambient besides the landscape's own per-vertex lighting: Render::world_lights.ambient_color, written by SmartBox::SetWorldAmbientLight @ 004530a0 with
+    // ambient_color * (|sunlight| * 0.2 + ambient_level) (LScape::set_landscape_lighting @ 005054d0), applied to env-cell geometry and to the objects in them alike. The host's
+    // `ambient` is the LANDSCAPE value (colour * level) and `objectAmbientScale` = (level + 0.2 |sun|) / level, so the wall takes ambient * scale. Evaluated through the SHIPPED
+    // GLSL helper (cellAmbient, the one function cellLight takes its ambient from) fed the Frame floats the uniform buffer actually holds, not the packer's input.
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const frameBuf = (): Float32Array => {
+      const bytes = r.fake.bufferBytes(r.a.ubos!.frameBuffer)!;
+      return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+    };
+    const wallAmbient = (): number[] => {
+      const u = Array.from(frameBuf().subarray(24, 28));
+      return (glslFunction(GLSL_CELL_AMBIENT, { names: { u_ambient: u } })() as number[]).map((v) => Math.round(v * 1e5) / 1e5);
+    };
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM)); // host: ambient 0.3, object scale 0.7
+    expect(wallAmbient()).toEqual([0.21, 0.21, 0.21]);
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(wallAmbient()).toEqual([0.21, 0.21, 0.21]);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM)); // sealed: the dungeon ambient, scale 1, whatever the host passed
+    expect(wallAmbient()).toEqual([0.2, 0.2, 0.2]);
+    // The Holtburg inn at noon, read live off the three.js env-cell program (tools/acgl2-live-lightdump.ts, 2026-12-12): ambientLightColor (0.31569, 0.31569, 0.35) times
+    // acAmbientScale 1.43866 = (0.454, 0.454, 0.504), the value retail adds to a wall there.
+    const noon = frameInput(CAM);
+    noon.env.ambient = new Float32Array([0.31568626, 0.31568626, 0.35]);
+    noon.env.objectAmbientScale = 1.4386555;
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(noon);
+    const got = Array.from(frameBuf().subarray(24, 28));
+    const wall = (glslFunction(GLSL_CELL_AMBIENT, { names: { u_ambient: got } })() as number[]);
+    expect(wall[0]).toBeCloseTo(0.454, 3);
+    expect(wall[2]).toBeCloseTo(0.504, 3);
   });
 
   it('the pooled static lights come from the cells in the pool (nearest first, capped), and a stab of a drawn cell is lit as an OBJECT by its cell\'s nearest lights', () => {
