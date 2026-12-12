@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadPlaybookFile, parsePlaybook, PlaybookError, playbookIssues, validatePlaybook, type Condition, type Guide, type GuideStep, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
 import {
-  assertionVerb, chooseStampWriter, classifyGuide, coverageRow, describeAction, planGuide, planGuides, planLines, selectGuides, stepHasPlace,
+  assertionVerb, CARRIED_ITEM_TYPES, chooseStampWriter, classifyGuide, coverageRow, SUBSTEP_WAIT_MS, stampRoutes, describeAction, planGuide, planGuides, planLines, selectGuides, stepHasPlace,
   type Action, type Plan, type PlannedStep, type StepMode,
 } from '../tools/playtest/planner.ts';
 import { formatCoverage, parseArgs, run, UsageError } from '../tools/playtest/plan-guides.ts';
@@ -502,7 +502,7 @@ describe('wrapped steps', () => {
 
   it('the wrapper actions are the flattened sub-step actions (the inner enter uses the wrapper step for goto step); the optional sub-step is skipped', () => {
     const w = plan().steps[1];
-    expect(verbs(w)).toEqual(['shard goto step Outer wrap', 'wait 5000ms', 'shard give 77 (if missing)', 'shard kill 40']);
+    expect(verbs(w)).toEqual(['shard goto step Outer wrap', 'wait 5000ms', 'shard give 77 (if missing)', 'wait 1500ms', 'shard kill 40']);
     expect(w.sub!.find((s) => s.id === 'wrap/opt')!.mode).toBe('skip');
     expect(w.mode).toBe('shortcut');
   });
@@ -522,6 +522,175 @@ describe('wrapped steps', () => {
 
   it('the guide mode counts the wrapper once, by its worst sub-step', () => {
     expect(plan().mode).toBe('wired');
+  });
+});
+
+describe('writer order within a tier (F2)', () => {
+  const W = (list: Writer[]): Record<string, Writer[]> => ({ stampx: list });
+
+  it('a bare Use on the step npc beats a Refuse-with-item listed before it: walkUse, no give', () => {
+    const s = only(stepsOf([step('s', { stamp: 'StampX' }, { npc: 100 })], W([writer(100, 'Refuse', 55), writer(100, 'Use')]), { 100: [CREATURE, 'A'] }));
+    expect(verbs(s)).toEqual(['shard goto npc 100', 'agent walkUse 100 "A"']);
+  });
+
+  it('the same holds in the placed tier (no step npc), and Portal ranks with Use', () => {
+    expect(verbs(only(stepsOf([step('s', { stamp: 'StampX' })], W([writer(100, 'Give', 55), writer(200, 'Portal')]), { 100: [CREATURE, 'A'], 200: [PORTAL, 'P'] })))).toEqual(['shard goto npc 200', 'agent walkUse 200 "P"']);
+  });
+
+  it('a Give/Refuse writer is still chosen when it is the only option, and stampRoutes lists the rest after it', () => {
+    const pb = pbOf([], W([writer(100, 'Refuse', 55), writer(100, 'Use'), writer(300, 'Death')]));
+    expect(stampRoutes(pb, 'stampx', 100).map((r) => `${r.via}:${r.writer.trigger}`)).toEqual(['placed:Use', 'placed:Refuse', 'death:Death']);
+    expect(chooseStampWriter(pbOf([], W([writer(100, 'Refuse', 55)])), 'stampx', 100)?.writer.trigger).toBe('Refuse');
+  });
+});
+
+describe('placed versus carried writer types (F5)', () => {
+  const W = (wcid: number): Record<string, Writer[]> => ({ stampx: [writer(wcid, 'Use')] });
+  const asWriter = (type: number): PlannedStep => only(stepsOf([step('s', { stamp: 'StampX' })], W(900), { 900: [type, 'Thing'] }));
+
+  it.each([[8, 'Book'], [21, 'Container'], [55, 'SlumLord'], [56, 'Hook'], [57, 'Storage'], [58, 'BootSpot'], [60, 'Game'], [65, 'AllegianceBindstone'], [53, 'House'], [14, 'Corpse']])(
+    'type %i (%s) is placed in the world: goto and walkUse, nothing given', (type) => {
+      expect(verbs(asWriter(type))).toEqual(['shard goto npc 900', 'agent walkUse 900 "Thing"']);
+    });
+
+  it.each([[1, 'Generic'], [2, 'Clothing'], [6, 'MeleeWeapon'], [9, 'Coin'], [18, 'Food'], [22, 'Key'], [34, 'Scroll'], [35, 'Caster'], [38, 'Gem'], [51, 'Stackable']])(
+    'type %i (%s) is a carried item: give it, then useItem', (type) => {
+      expect(verbs(asWriter(type))).toEqual(['shard give 900', 'agent useItem 900 "Thing"']);
+    });
+
+  it('the carried set holds no creature, portal, door or chest type', () => {
+    for (const t of [7, 10, 12, 19, 20, 25, 26]) expect(CARRIED_ITEM_TYPES.has(t)).toBe(false);
+  });
+});
+
+describe('wrapped steps: waits between detector sub-steps (F3)', () => {
+  const inner = guide('Inner', [step('a', { enter: 'in' }), step('b', { kill: 40, need: 1 }), step('c', { stamp: 'Mark' }), step('d', { talk: 9 }), step('e', { talk: 10 })], { landblockSets: { in: ['0x1'] } });
+  const outer = guide('Outer', [step('wrap', { hasItem: 123 }, { pin: { set: 's', cell: '0x1', x: 0, y: 0, z: 0 }, guide: { id: 'Inner', through: 'e' } })], { landblockSets: { s: ['0x2'] } });
+
+  it(`a ${SUBSTEP_WAIT_MS} ms wait precedes every live detector sub-step except the first, and no other`, () => {
+    const w = planGuide(pbOf([outer, inner]), 'Outer').steps[0];
+    expect(SUBSTEP_WAIT_MS).toBe(1500);
+    expect(verbs(w)).toEqual([
+      'shard goto step Outer wrap', // a: enter (first live, no wait)
+      'wait 1500ms', 'shard kill 40', // b: kill
+      'shard stamp set Mark', // c: a stamp shortcut is not a detector
+      'wait 1500ms', 'shard goto npc 9', 'agent walkUse 9', // d: talk
+      'wait 1500ms', 'shard goto npc 10', 'agent walkUse 10', // e: talk
+    ]);
+  });
+
+  it('the waits are only in the wrapper actions: the sub-steps keep their own actions unchanged', () => {
+    const w = planGuide(pbOf([outer, inner]), 'Outer').steps[0];
+    expect(w.sub!.flatMap((s) => s.actions).some((a) => a.kind === 'wait')).toBe(false);
+  });
+});
+
+describe('latches (F1): an earlier action must not satisfy a later step early', () => {
+  const noLatch = (p: Plan): void => {
+    expect(p.steps.every((s) => s.mode === 'skip' || s.pre.kind === 'step')).toBe(true);
+    expect(p.steps.some((s) => s.note?.includes('latched-by'))).toBe(false);
+  };
+
+  // HighPriestOfTthuunKillTask: start is stamped by npc 100's Refuse-with-item writer (listed first) or its Use writer; a later step reads the item.
+  const highPriest = (writers: Writer[]): Plan =>
+    planGuide(pbOf([guide('G', [step('start', { stamp: 'Started' }, { npc: 100 }), step('mid', { talk: 5 }), step('symbol', { hasItem: 71105 }), step('ret', { talk: 6 })])], { started: writers }, { 100: [CREATURE, 'Priest'] }), 'G');
+
+  it('Refuse-with-item and Use on one npc: the Use writer is taken, nothing gives the item, no step is flagged', () => {
+    const p = highPriest([writer(100, 'Refuse', 71105, 'Symbol'), writer(100, 'Use')]);
+    expect(verbs(p.steps[0])).toEqual(['shard goto npc 100', 'agent walkUse 100 "Priest"']);
+    noLatch(p);
+  });
+
+  it('only a Refuse-with-item writer exists: nothing avoids the latch, so every pre it makes unreachable is dropped and the guide is not full', () => {
+    const p = highPriest([writer(100, 'Refuse', 71105, 'Symbol')]);
+    expect(verbs(p.steps[0])).toEqual(['shard give 71105', 'shard goto npc 100', 'agent give 71105 -> 100 "Priest"']);
+    expect(p.steps[0].pre.kind).toBe('step'); // the source step itself still asserts notdone
+    expect(p.steps[1].pre).toEqual({ kind: 'none' });
+    expect(p.steps[1].note).toBe('latched-by:start');
+    expect(p.steps[2].pre).toEqual({ kind: 'none' });
+    expect(p.steps[2].note).toMatch(/latched-by:start/);
+    expect(p.steps[3].pre.kind).toBe('step'); // after the step that latches: not affected
+    expect(p.mode).toBe('wired');
+    expect(p.notes.join()).toMatch(/latch/);
+  });
+
+  it('a Give writer hands its item away again, but the item is in the pack first, so a later hasItem for it still latches', () => {
+    // The hit is momentary: `give 71105` puts the item in the pack before the hand-over, and the guide checks after every item change.
+    const p = highPriest([writer(100, 'Give', 71105, 'Symbol')]);
+    expect(p.steps[2].pre).toEqual({ kind: 'none' });
+    expect(p.mode).toBe('wired');
+  });
+
+  it('when the best writer would latch, the next route is taken even if the list order alone would not avoid it', () => {
+    // Both are Refuse-with-item in the placed tier (no step npc), so neither outranks the other by kind: only the latch check prefers the second.
+    const guideSteps = [step('start', { stamp: 'Started' }), step('mid', { talk: 5 }), step('symbol', { hasItem: 71105 })];
+    const p = planGuide(pbOf([guide('G', guideSteps)], { started: [writer(100, 'Refuse', 71105), writer(200, 'Refuse', 99)] }), 'G');
+    expect(verbs(p.steps[0])).toEqual(['shard give 99', 'shard goto npc 200', 'agent give 99 -> 200']);
+    noLatch(p);
+  });
+
+  it('items the setup gave count when the writer route is chosen (a Refuse that would push the pack to a later hasItem count is passed over)', () => {
+    const p = planGuide(pbOf([guide('G', [step('start', { stamp: 'Started' }), step('mid', { talk: 5 }), step('symbol', { hasItem: 71105, count: 2 })], { requires: [{ hasItem: 71105 }] })], { started: [writer(100, 'Refuse', 71105), writer(200, 'Refuse', 99)] }), 'G');
+    expect(verbs(p.steps[0])).toEqual(['shard give 99', 'shard goto npc 200', 'agent give 99 -> 200']);
+    noLatch(p);
+  });
+
+  it('an item handed away is not counted again later: only the step that reads it is latched, and a later count of 2 is not reached', () => {
+    // The hand-in puts one 9 in the pack for a moment (so `have` latches by `hand`); it is then gone, and `have`'s own shortcut gives one more: 1, not 2.
+    const p = planGuide(pbOf([guide('G', [step('hand', { handIn: 9, npc: 1 }), step('have', { hasItem: 9 }), step('two', { hasItem: 9, count: 2 })])]), 'G');
+    expect(p.steps.map((s) => s.pre.kind)).toEqual(['step', 'none', 'step']);
+    expect(p.steps[1].note).toBe('latched-by:hand');
+  });
+
+  // HeartOfInnocence: requires holds the same stamp as step 0.
+  it('setup that satisfies step 0: its pre is dropped, noted latched-by:setup, and the guide is not full', () => {
+    const base = (requires: Condition[]): Plan =>
+      planGuide(pbOf([guide('G', [step('flag', { stamp: 'Flag' }, { npc: 100 }), step('then', { talk: 5 })], { requires })], { flag: [writer(100, 'Use')] }, { 100: [CREATURE, 'A'] }), 'G');
+    const control = base([]);
+    expect(control.mode).toBe('full');
+    noLatch(control);
+    const p = base([{ anyOf: [{ stamp: 'flag' }] }]);
+    expect(p.setup.map(describeAction)).toContain('shard stamp set flag');
+    expect(p.steps[0].pre).toEqual({ kind: 'none' });
+    expect(p.steps[0].note).toBe('latched-by:setup');
+    expect(p.steps[1].pre.kind).toBe('step');
+    expect(p.mode).toBe('wired');
+  });
+
+  it('setup is checked against ALL steps, a later one included, and respects min', () => {
+    const base = (min: number): Plan => planGuide(pbOf([guide('G', [step('a', { talk: 1 }), step('b', { talk: 2 }), step('c', { stamp: 'Late', min: 2 })], { requires: [{ stamp: 'Late', min }] })]), 'G');
+    expect(base(2).steps.map((s) => s.pre.kind)).toEqual(['none', 'none', 'none']);
+    expect(base(1).steps.map((s) => s.pre.kind)).toEqual(['step', 'step', 'step']);
+  });
+
+  // A stamp-count shortcut followed by a later step that reads the same stamp.
+  it('a stamp-count shortcut that satisfies a later stamp read latches it inside the shortcut step', () => {
+    const run = (min: number | undefined): Plan =>
+      planGuide(pbOf([guide('G', [step('count', { stampCount: 'X', need: 2 }), step('mid', { talk: 5 }), step('read', min === undefined ? { stamp: 'X' } : { stamp: 'X', min })])]), 'G');
+    const p = run(undefined);
+    expect(p.steps.map((s) => s.pre.kind)).toEqual(['step', 'none', 'none']);
+    expect(p.steps[1].note).toBe('latched-by:count');
+    expect(p.mode).toBe('wired');
+    expect(run(3).steps.map((s) => s.pre.kind)).toEqual(['step', 'step', 'step']); // need 3 > 2: not satisfied
+  });
+
+  it('a hasItem shortcut for an item a later hasItem reads (count respected, optional steps never latched)', () => {
+    const mk = (count: number, optional = false): Plan =>
+      planGuide(pbOf([guide('G', [step('a', { hasItem: 9, count: 2 }), step('b', { talk: 1 }), step('c', { hasItem: 9, count }, optional ? { optional: true } : {})])]), 'G', { includeOptional: true });
+    expect(mk(2).steps.map((s) => s.pre.kind)).toEqual(['step', 'none', 'none']);
+    expect(mk(3).steps.map((s) => s.pre.kind)).toEqual(['step', 'step', 'step']);
+    expect(mk(2, true).steps.map((s) => s.pre.kind)).toEqual(['step', 'step', 'step']);
+  });
+
+  it('the onboarding chain has no latch', () => {
+    for (const id of CHAIN) planGuide(loadPlaybookFile(FIXTURE), id).steps.forEach((s) => expect(s.note ?? '').not.toMatch(/latched-by/));
+  });
+});
+
+describe('allOf inside anyOf: the organic tie-break sees an enter leaf (F6)', () => {
+  it('an allOf holding an enter leaf is not organic, so a plain real leaf after it wins the tie', () => {
+    const s = only(stepsOf([step('a', { anyOf: [{ allOf: [{ enter: 'hub' }, { talk: 1 }] }, { talk: 2 }] })], {}, {}, { landblockSets: { hub: ['0x8A02'] } }));
+    expect(verbs(s)).toEqual(['shard goto npc 2', 'agent walkUse 2']);
   });
 });
 
