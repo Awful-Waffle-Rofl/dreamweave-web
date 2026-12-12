@@ -202,7 +202,7 @@ import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
-import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
+import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -24425,7 +24425,7 @@ async function main() {
         skyObjectsGroup: () => skybox.skyObjectsGroup ?? null,
         veil: () => veilRootIn(sceneManager.scene),
         // A4.5: acgl2 draws the retail sky objects while no Enhanced sky layer is on (those work in place on three's sky meshes, so they keep three's draw).
-        skyPivots: () => { const e = gfxForBlackFrame?.get().effects; return !e || !(e.sky || e.clouds || e.skydetail) ? skybox.skyPivots : null; },
+        skyPivots: () => (skyDrawnByAcgl2(gfxForBlackFrame?.get().effects) ? skybox.skyPivots : null),
         appendTerrainMeshes: (out) => terrainRenderer.appendPoolMeshes(out),
         buildingMeshes: () => pooledBuildingMeshes,
         portedMeshes: () => acgl2PortedMeshes,
@@ -24437,7 +24437,7 @@ async function main() {
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
           farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
-        sky: skyFrameSource(skybox, () => isDreamWeave()),
+        sky: skyFrameSource(skybox),
       },
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world

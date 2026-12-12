@@ -14,6 +14,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { ACGL2_SKY_GOLDEN } from './_harness/acgl2SkyGoldenValues.js';
 import { SKY_OBJ_SCALE, SkyObjectsFrame, skyCloudScroll, type SkyHideInput } from '@ac/world-geom/skyFrame.js';
+import { skyObjectArcAngle } from '@ac/world-geom';
 
 const HOURS = [0, 3, 6, 9, 12, 15, 18, 21];
 const VIEWERS: ReadonlyArray<readonly [number, number, number]> = [[100, 50, 100], [5000.25, 12, -7000.75]];
@@ -120,6 +121,28 @@ describe('SkyObjectsFrame (synthetic)', () => {
     expect(f.posZ[0]).toBe(0);
     expect(f.posY[0]).toBe((0 - 20) * SKY_OBJ_SCALE);
     expect(f.posY[1]).toBe((-120 - 20) * SKY_OBJ_SCALE); // a weather object keeps the retail frame
+  });
+
+  it('an arc object hidden by the draw state (a weather arc, weather off) still takes its arc angle, and stays hidden; shown again it is drawn at that angle', () => {
+    const arc = obj({ properties: 0x4, beginAngle: 20, endAngle: 160, beginTime: 0.1, endTime: 0.9 });
+    const f = new SkyObjectsFrame([arc], [key(0), key(0.5)]);
+    const want = skyObjectArcAngle(arc, 0.5) * Math.PI / 180;
+    expect(want).toBeGreaterThan(0); // the control: a real angle, not the 0 a missing rotation would also read
+    f.update(0.5, { weatherEnabled: false, playerOutside: true, fogOverrideActive: false });
+    expect(f.visible[0]).toBe(0);
+    expect(f.rotZ[0]).toBe(want);
+    expect(f.rotY[0]).toBe(0);
+    f.update(0.5, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.visible[0]).toBe(1);
+    expect(f.rotZ[0]).toBe(want);
+  });
+
+  it('two replace rows for one object in a keyframe: the FIRST row wins (Array.find), for both keyframes of the pair', () => {
+    const row = (lum: number) => ({ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: lum, maxBright: 0 });
+    const k = (begin: number): DayGroup['skyTime'][number] => ({ ...key(begin), skyObjReplace: [row(20), row(80)] });
+    const f = new SkyObjectsFrame([obj({})], [k(0), k(0.5)]);
+    f.update(0.3, { weatherEnabled: true, playerOutside: true, fogOverrideActive: false });
+    expect(f.luminosity[0]).toBeCloseTo(0.2, 12);
   });
 
   it('scrolls by (time x velocity) mod 1, and only a layer with a velocity', () => {

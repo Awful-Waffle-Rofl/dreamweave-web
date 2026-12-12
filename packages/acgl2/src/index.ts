@@ -23,6 +23,8 @@ import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { AppearanceLib } from './world/Appearance.js';
 import { ServerObjects } from './world/ServerObjects.js';
+import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
+import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { CellLib } from './world/CellLib.js';
@@ -51,9 +53,11 @@ export * from './draw/Pipelines.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
+export * from './world/Viewports.js';
+export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
-export { ServerObjects, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
+export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { AppearanceLib, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
@@ -301,6 +305,14 @@ export class Acgl2 {
   readonly cellLoader: CellLoader | null = null;
   /** The server-object build layer over the dynamic band (A3.2): null until `attachDats`, and null when the band is off (`dynamicParts` 0). */
   readonly serverObjects: ServerObjects | null = null;
+  /**
+   * Second viewports (A4.8, retail's CreatureMode): `viewports.create({ rect })` returns a `Viewport` with its own camera, light, ambient and server
+   * objects, drawn into a rectangle of the target by `viewport.render(target)` after the main frame. Null while the GL core is unhealthy; `create`
+   * needs `attachDats` and a non-zero `dynamicParts` (its objects take rows of the band). See world/Viewports.ts.
+   */
+  readonly viewports: ViewportSet | null = null;
+  private portalDat: Acgl2Dats['portal'] | null = null;
+  private viewportHostObj: ViewportHost | null = null;
   /** The particle emitters (A4.4): `start` / `stop` / `update(dt)`; drawn by `drawOpaque` / `drawAlpha`. Null until `attachDats`. */
   readonly particles: Particles | null = null;
   /** The retail sky (A4.5): `beginFrame` evaluates it from `FrameInput.sky`, `drawSky(target, 0 | 1)` draws it. Null until `attachDats`. */
@@ -343,7 +355,40 @@ export class Acgl2 {
     mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
+    (this as { viewports: ViewportSet | null }).viewports = new ViewportSet(() => this.viewportHost());
     this.cache.invalidate();
+  }
+
+  /** The viewports' view of this core (getters: the arena, uniform buffers and programs are replaced on a lost context). Null until `attachDats` with a dynamic band. */
+  private viewportHost(): ViewportHost | null {
+    const w = this.world;
+    if (!w || !w.dyn || !this.lib) return null;
+    if (this.viewportHostObj) return this.viewportHostObj;
+    const self = this;
+    const dyn = w.dyn;
+    return this.viewportHostObj = {
+      gl: this.gl, cache: this.cache, executor: this.executor, world: w, dyn,
+      get lib() { return self.lib!; },
+      get arena() { return self.arena!; },
+      get textures() { return self.textures!; },
+      get parts() { return self.parts!; },
+      get surfaces() { return self.surfaces!; },
+      get detail() { return self.detail; },
+      get lights() { return self.lights; },
+      get vao() { return self.arena!.vertexArray; },
+      standardPipelines: () => this.standardPipelines(),
+    };
+  }
+
+  /**
+   * The portal-space tunnel on a new second viewport covering `rect` (retail draws it on a CreatureMode viewport, gmSmartBoxUI::PostInit @ 004d6b60):
+   * `tunnel.start(nowMs)`, then `tunnel.render(target, { nowMs, rollDeg, viewDistanceRatio, gameFovDeg })` each frame after the main frame. The roll,
+   * the fade and the sounds stay the host's (A3.3). Needs `attachDats` and a dynamic band.
+   */
+  createPortalTunnel(rect: ViewportRect): PortalTunnel {
+    if (!this.viewports || !this.portalDat) throw new Error('acgl2: attachDats first (and a non-zero dynamicParts)');
+    const set = this.viewports, vp = set.create({ rect });
+    return new PortalTunnel(vp, this.portalDat, () => set.destroy(vp)); // the tunnel owns its viewport: dispose frees it
   }
 
   /** Whether the GL core is usable: false after a failed self-check, a device under the WebGL2 minimums or a link failure. */
@@ -417,6 +462,9 @@ export class Acgl2 {
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky']: Acgl2[K] };
+    // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
+    this.particles?.dispose();
+    this.sky?.dispose();
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -438,9 +486,9 @@ export class Acgl2 {
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
-    this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first
+    this.portalDat = dats.portal;
+    this.viewportHostObj = null;
     mutable.particles = new Particles(this, dats.portal);
-    this.sky?.dispose();
     mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
     return this.loader!;
   }
@@ -991,6 +1039,7 @@ export class Acgl2 {
     this.loader?.rebuild(this.arena!);
     this.cellLib?.rebuild(); // after `loader.rebuild(arena)` (ModelLib.rebuildArena): re-adds the punch meshes and re-points the World's punch ids
     this.frameBegun = false;
+    this.viewports?.contextLost();
     this.cache.invalidate();
     this.executor.reset();
   }
@@ -1037,6 +1086,7 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.viewports?.dispose();
     this.particles?.dispose();
     this.sky?.dispose();
     this.arena?.dispose();

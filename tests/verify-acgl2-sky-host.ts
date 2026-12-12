@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { drawAcgl2Frame, type Acgl2FrameApi, type FrameRenderer } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { skyFrameSource } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
+import { skyDrawnByAcgl2, skyFrameSource } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
 
 function rig(opts: { throwInSky?: boolean } = {}) {
   const scene = new THREE.Scene();
@@ -39,7 +39,7 @@ function rig(opts: { throwInSky?: boolean } = {}) {
   const clock = { currentTimeOfDay: 0.4, dayGroupIndex: 3, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 9 };
   const builder = new FrameInputBuilder({
     scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1,
-    sky: skyFrameSource(clock, () => true),
+    sky: skyFrameSource(clock),
   });
   const run = (pivots: readonly THREE.Object3D[] | null) => drawAcgl2Frame({
     renderer, scene, camera, acgl2, sky: [gradient, group], skyScene, acglSkyPivots: pivots, ported: [terrain],
@@ -66,7 +66,7 @@ describe('acgl2 sky in the host frame', () => {
   it('the FrameInput carries the sky state exactly when acgl2 draws it', () => {
     const r = rig();
     r.run([r.pivot]);
-    expect(r.sawSky()).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: true });
+    expect(r.sawSky()).toEqual({ dayGroup: 3, timeOfDay: 0.4, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 9, follow: false });
     const r2 = rig();
     r2.run(null);
     expect(r2.sawSky()).toBeUndefined();
@@ -92,5 +92,22 @@ describe('acgl2 sky in the host frame', () => {
     const bad = rig({ throwInSky: true });
     expect(() => bad.run([bad.pivot])).toThrow(/boom sky/);
     expect(bad.pivot.visible).toBe(true);
+  });
+});
+
+describe('which renderer draws the sky objects (skyDrawnByAcgl2)', () => {
+  const off = { sky: false, clouds: false, skydetail: false };
+  it('acgl2 only while no Enhanced sky layer is on (those patch three\'s sky meshes in place); no graphics state yet counts as all off', () => {
+    expect(skyDrawnByAcgl2(off)).toBe(true);
+    expect(skyDrawnByAcgl2(undefined)).toBe(true);
+    expect(skyDrawnByAcgl2(null)).toBe(true);
+    expect(skyDrawnByAcgl2({ ...off, sky: true })).toBe(false);
+    expect(skyDrawnByAcgl2({ ...off, clouds: true })).toBe(false);
+    expect(skyDrawnByAcgl2({ ...off, skydetail: true })).toBe(false);
+  });
+
+  it('the sky input never asks for the DreamWeave follow: retail anchors the sky at the landblock corner (GameSky::UpdatePosition @ 00506dd0)', () => {
+    const clock = { currentTimeOfDay: 0.1, dayGroupIndex: 0, isWeatherEnabled: true, isPlayerOutside: true, isFogOverrideActive: false, cloudTime: 1 };
+    expect(skyFrameSource(clock)().follow).toBe(false);
   });
 });

@@ -11,9 +11,10 @@
  *  - `GameSky::UpdatePosition` @ 00506dd0 places every sky object at (0, 0, 0) of the viewer's landblock, a weather object (bit 2) at the viewer.
  *  - The sky-draw flag `GameSky::Draw` raises makes `RenderMeshSubset` @ 0059ca10 light every sky surface (`SetFFLighting(true)`).
  *
- * What differs from retail, on purpose: the host runs pass 1 after three.js's main pass (its creatures) and before acgl2's alpha list, so the weather sheet covers the
- * landscape and the host's objects and the alpha list blends over it, as in retail (the alpha list is flushed after `LScape::draw`); a sky object is placed under the
- * viewer horizontally when `follow` is set (DreamWeave, owner ruling 2026-12-02), where retail anchors it at the landblock corner.
+ * What differs from retail, on purpose: pass 1 runs after three.js's main pass (the host's creatures, drawn there where retail draws its objects in the landblock walk) and
+ * before acgl2's alpha list, which is where retail has it (`LScape::draw` @ 00506330 ends with `GameSky::Draw(sky, 1)`, `FlushAlphaList` follows); three's own transparent
+ * materials, drawn in its main pass, therefore land before the weather sheet where retail's land after it. Placement: the host passes `follow` false, the retail anchor
+ * (no DreamWeave follow, so no cloud counter-scroll either); `follow` stays an input because the evaluator is pinned against the DreamWeave edition's placement too.
  * A sky surface is never delayed into the alpha list: `D3DPolyRender::DrawMesh` @ 0059d4a0 takes the delay branch only while the sky-draw flag is clear, so retail draws
  * every sky surface immediately, in object order, which is what the pass does.
  *
@@ -41,7 +42,7 @@ export interface SkyFrameInput {
   fogOverrideActive: boolean;
   /** Seconds the texture scroll has run (SkyboxRenderer.cloudTime). */
   cloudUvTime: number;
-  /** DreamWeave: non-weather objects follow the viewer horizontally (dreamweave/world/skyFollow.ts). */
+  /** Non-weather objects take the viewer's horizontal position (the DreamWeave edition's three.js rule, dreamweave/world/skyFollow.ts). The host passes false: retail anchors them at the landblock corner. */
   follow: boolean;
 }
 
@@ -91,9 +92,12 @@ export class SkyPass {
     const hide = this.hide;
     hide.weatherEnabled = f.weatherEnabled; hide.playerOutside = f.playerOutside; hide.fogOverrideActive = f.fogOverrideActive;
     this.fogOn = f.fogOverrideActive ? 1 : 0;
-    fr.update(f.timeOfDay, hide);
-    fr.scroll(f.cloudUvTime);
-    fr.place(camera[0], camera[1], camera[2], f.follow);
+    // The doubles go in through the evaluator's typed array, not as call arguments (a boxed heap number per call otherwise: README "Allocation rules").
+    const inp = fr.inp;
+    inp[0] = f.timeOfDay; inp[1] = f.cloudUvTime; inp[2] = camera[0]; inp[3] = camera[1]; inp[4] = camera[2];
+    fr.updateIn(hide);
+    fr.scrollIn();
+    fr.placeIn(f.follow);
   }
 
   private release(): void {

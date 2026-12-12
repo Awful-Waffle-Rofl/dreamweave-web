@@ -107,7 +107,14 @@ export class ProgramSet {
   }
 
   dispose(): void {
-    for (const p of this.programs.values()) this.gl.deleteProgram(p.handle);
+    // A deleted program that is still current stays the context's CURRENT_PROGRAM, and WebGL refuses `useProgram` of it with INVALID_OPERATION: the
+    // next save/restore of the current program on this context (another Acgl2's self-check or `finish`, or a host's) would raise a GL error. Leave
+    // none of ours current.
+    const current = this.gl.getParameter(this.gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    for (const p of this.programs.values()) {
+      if (p.handle === current) this.gl.useProgram(null);
+      this.gl.deleteProgram(p.handle);
+    }
     this.programs.clear();
   }
 }

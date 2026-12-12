@@ -74,6 +74,11 @@ export class SkyObjectsFrame {
   private prevIdx = 0;
   private nextIdx = 0;
   private frac = 0;
+  /**
+   * The per-frame doubles (day phase, cloud time, viewer x/y/z) as a typed array: a double passed as an ARGUMENT to a call V8 does not inline is boxed (a heap number per
+   * call), so the per-frame path (`updateFrame`) reads them from here, where `SkyPass` writes them. `update` / `scroll` / `place` are the same code for tests and tools.
+   */
+  readonly inp = new Float64Array(5);
 
   /** `drawable[i]` = 0 marks an object with no mesh (the renderer's `litMaterials.length === 0`): it never draws. Omitted = all draw. */
   constructor(objects: readonly SkyObject[], skyTime: readonly SkyTimeOfDay[], drawable?: ArrayLike<number>) {
@@ -111,7 +116,8 @@ export class SkyObjectsFrame {
   }
 
   /** The keyframe pair of the last `update` and its interpolation factor (skyState.findTimeSlot, without the result object). */
-  private slot(t: number): void {
+  private slot(): void {
+    const t = this.inp[0];
     const st = this.skyTime;
     let prevIdx = 0;
     for (let i = 1; i < st.length; i++) {
@@ -132,9 +138,16 @@ export class SkyObjectsFrame {
    * hidden by the draw state keeps its sticky values and rotation (the renderer `continue`s before touching them). `hide` is read, never stored.
    */
   update(t: number, hide: SkyHideInput): void {
+    this.inp[0] = t;
+    this.updateIn(hide);
+  }
+
+  /** `update` at the day phase in `inp[0]`. */
+  updateIn(hide: SkyHideInput): void {
+    const t = this.inp[0];
     const n = this.count;
     if (n === 0 || this.skyTime.length === 0) return;
-    this.slot(t);
+    this.slot();
     const prev = this.skyTime[this.prevIdx];
     const next = this.skyTime[this.nextIdx];
     const frac = this.frac;
@@ -186,6 +199,13 @@ export class SkyObjectsFrame {
 
   /** Placement (SkyboxRenderer.updateSkyObjectPositions): each object's camera-relative position for a viewer at (vx, vy, vz). `follow` = the DreamWeave rule (see below). */
   place(vx: number, vy: number, vz: number, follow: boolean): void {
+    this.inp[2] = vx; this.inp[3] = vy; this.inp[4] = vz;
+    this.placeIn(follow);
+  }
+
+  /** `place` for the viewer in `inp[2..4]`. */
+  placeIn(follow: boolean): void {
+    const vx = this.inp[2], vy = this.inp[3], vz = this.inp[4];
     const n = this.count;
     const fr = this.fr;
     for (let i = 0; i < n; i++) {
@@ -201,6 +221,13 @@ export class SkyObjectsFrame {
 
   /** The texture scroll of every layer that has a velocity, at `cloudUvTime` seconds. */
   scroll(cloudUvTime: number): void {
+    this.inp[1] = cloudUvTime;
+    this.scrollIn();
+  }
+
+  /** `scroll` at the cloud time in `inp[1]`. */
+  scrollIn(): void {
+    const cloudUvTime = this.inp[1];
     for (let i = 0; i < this.count; i++) {
       if (this.scrolls[i] === 0) continue;
       this.uvX[i] = skyCloudScroll(cloudUvTime, this.objects[i].texVelocityX);

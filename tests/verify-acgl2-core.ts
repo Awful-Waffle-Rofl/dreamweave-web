@@ -252,6 +252,24 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.standardPipelines()).toBeNull();
   });
 
+  it('dispose() leaves none of its programs current, so a second core on the same context restores a live program (no INVALID_OPERATION)', () => {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    a.finishPrograms();
+    const mine = a.programs!.programs.get('mesh')!.handle;
+    fake.gl.useProgram(mine); // a draw left the core's program current
+    const other = fake.gl.createProgram()!;
+    a.dispose();
+    expect(fake.deleted('program')).toContain(mine);
+    expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBeNull();
+    // a host program that is current at dispose is not the core's to unbind
+    const b = new Acgl2({ gl: fake.gl });
+    b.finishPrograms();
+    fake.gl.useProgram(other);
+    b.dispose();
+    expect(fake.gl.getParameter(fake.gl.CURRENT_PROGRAM)).toBe(other);
+  });
+
   it('invalidateGlState() makes the cache re-issue; stats mirror the cache counters', () => {
     const fake = createFakeGl();
     const a = new Acgl2({ gl: fake.gl });

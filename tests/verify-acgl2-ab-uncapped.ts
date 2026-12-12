@@ -156,7 +156,7 @@ describe('statistics', () => {
 function fakePage(opts: { loopThrows?: boolean } = {}) {
   let t = 1000;
   const calls: string[] = [];
-  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean }> = [];
+  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean }> = [];
   const seenTimes: number[] = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
@@ -176,7 +176,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
     __twin: {
       loop: () => {
         calls.push('loop');
-        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass });
+        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
         if (opts.loopThrows) throw new Error('loop boom');
@@ -213,10 +213,10 @@ describe('chunk page task (against a fake page)', () => {
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
   });
-  it('the legacy arm sets both legacy knobs for the loop and clears them after', () => {
+  it('the legacy arm sets both legacy knobs and the three-sky knob for the loop (the frame as it was before A4.5) and clears them after', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
-    expect(f.seenKnobs.every((k) => k.legacy && k.on)).toBe(true);
+    expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
     expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
   });
   it('the three arm turns acgl2 off', () => {

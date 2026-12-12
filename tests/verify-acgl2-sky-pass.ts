@@ -156,8 +156,45 @@ describe('SkyPass - what each pass draws and in what state', () => {
   });
 });
 
+describe('Acgl2 wiring: FrameInput.sky -> beginFrame -> drawSky -> SkyPass', () => {
+  const target = { framebuffer: null, width: 800, height: 600 };
+  const frameIn = (t: ReturnType<typeof build>, sky?: SkyFrameInput) => ({
+    view: new Float64Array(16), proj: new Float32Array(16), cameraPos: t.cam,
+    env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+    degMul: 0, outputSrgb: true, frameNo: 1, ...(sky ? { sky } : {}),
+  });
+  const wired = () => { const t = build(); (t.r.a as unknown as { sky: SkyPass }).sky = t.sky; return t; };
+
+  it('before beginFrame, or with no FrameInput.sky, drawSky draws nothing', () => {
+    const t = wired();
+    expect(t.r.a.drawSky(target, 0)).toBe(0); // no frame begun
+    t.r.a.beginFrame(frameIn(t) as never); // a frame without a sky: the pass was never evaluated
+    expect(t.r.a.drawSky(target, 0)).toBe(0);
+    expect(t.r.a.drawSky(target, 1)).toBe(0);
+  });
+
+  it('a FrameInput.sky is evaluated by beginFrame and drawn by drawSky: pass 0 three objects, pass 1 the weather sheet (two batches), through the real Acgl2', () => {
+    const t = wired();
+    t.r.a.beginFrame(frameIn(t, t.input) as never);
+    const from = t.r.fake.log.length;
+    expect(t.r.a.drawSky(target, 0)).toBe(3);
+    expect(t.r.fake.count('drawElements', from)).toBe(3);
+    expect(t.sky.stats.drawn[0]).toBe(3);
+    expect(t.r.a.drawSky(target, 1)).toBe(2);
+    expect(t.sky.stats.drawn[1]).toBe(1);
+  });
+
+  it('a pass with nothing to draw (indoors: pass 1) issues no GL work at all', () => {
+    const t = wired();
+    t.r.a.beginFrame(frameIn(t, { ...t.input, playerOutside: false }) as never);
+    const from = t.r.fake.log.length;
+    expect(t.r.a.drawSky(target, 1)).toBe(0);
+    expect(t.r.fake.since(from).length).toBe(0);
+  });
+});
+
 describe('SkyPass - a frame allocates nothing once warm', () => {
-  it('update + both passes stay under a regression bound (about 64 B/frame measured), and the probe sees a positive control', () => {
+  it('update allocates nothing; update + both passes stay under a regression bound, and the probe sees a positive control', () => {
     const t = build();
     t.r.a.beginFrame({ view: new Float64Array(16), proj: new Float32Array(16), cameraPos: t.cam, env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null }, degMul: 0, outputSrgb: true, frameNo: 1 });
     const clock = new Float64Array(1);
@@ -168,12 +205,17 @@ describe('SkyPass - a frame allocates nothing once warm', () => {
     for (let i = 0; i < 6; i++) step(); // real fake-GL frames first: uploads, first binds, the pipelines
     t.r.fake.setQuiet(true);
     try {
+      // The evaluator alone (no GL): the doubles go in through the typed array, so `update` allocates nothing (the 16 B per frame the time argument cost is gone).
+      const bump = (): void => { clock[0] += 0.016; t.input.timeOfDay = (t.input.timeOfDay + 0.0001) % 1; t.input.cloudUvTime = clock[0]; t.cam[0] = 100 + clock[0]; };
+      const u = allocPerFrame(() => { bump(); t.sky.update(t.input, t.cam); }, { frames: 2000, warmup: 20000 });
+      console.log(`acgl2 sky update only: ${describeAlloc(u)}`);
+      expect(u.bytesPerFrame).toBeGreaterThanOrEqual(0);
+      expect(u.bytesPerFrame).toBeLessThan(8);
+      // Update + both passes on the fake GL: what remains is the doubles the fake's shared no-op boxes at the uniform calls (about 16 B per drawn object, 4 objects).
       const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
       console.log(`acgl2 sky frame: ${describeAlloc(r)}`);
-      // MEASURED, not a zero pin: stage probes (2026-12-12) put it at ~16 B per drawn object (the doubles the fake's shared no-op boxes at the uniform calls) plus ~16 B
-      // in `update` (the time argument into a non-inlined call): 3 + 1 objects, 2 passes = ~64 B. A per-frame object, a boxed captured `let` or `Math.hypot` reads far above this.
       expect(r.bytesPerFrame).toBeGreaterThanOrEqual(0);
-      expect(r.bytesPerFrame).toBeLessThan(160);
+      expect(r.bytesPerFrame).toBeLessThan(96);
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
     } finally { t.r.fake.setQuiet(false); }
   }, 180_000);

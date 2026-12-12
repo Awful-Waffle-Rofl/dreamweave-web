@@ -174,7 +174,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       }
       try { renderer.render(scene, camera); } finally { unhide(); }
     }
-    if (skyPivots) unhide(); // the pre-pass is over: the pivots are visible again for the next frame's evaluation
+    if (skyPivots) unhide(); // the pre-pass is over: the pivots are visible again, for three's main pass and the Enhanced sky hooks (acgl2's own evaluator never reads their visibility)
     if (d.stopAfter === 'sky') { resetTo(); finished = true; return { frameMs }; }
 
     // c. opaque.
