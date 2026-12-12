@@ -364,9 +364,9 @@ describe('part diffuse in the layer\'s part row (the texel the shaders read)', (
 
 // ---------------------------------------------------------------------------------------------------------------- allocation
 
-describe('the material sync, allocation per frame (a measurement with a loose ceiling)', () => {
-  /** 80 objects; `blink` flips object 0 between LOW and HIGH every frame, `fade` moves object 1's uniform part translucency every frame. */
-  function arm(blink: boolean, fade: boolean): { step: () => void; counting: CountLayer } {
+describe('the material sync, allocation per frame (measured; the ceilings sit just above the measurements)', () => {
+  /** 80 objects. `blink` flips object 0 between HIGH and LOW every frame (else it stays HIGH), `fade`: object 1's four parts carry a translucency, moved every frame when `move`. */
+  function arm(blink: boolean, fade: boolean, move: boolean): { step: () => void; counting: CountLayer } {
     const objs: Fed[] = [];
     for (let i = 0; i < 80; i++) objs.push(creature(0x80000100 + i, i));
     const counting = new CountLayer();
@@ -377,32 +377,50 @@ describe('the material sync, allocation per frame (a measurement with a loose ce
     tVals.push({});
     const parts = objs[1].mesh.children;
     objs[0].lightLevels = LIGHT_HIGH;
-    for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = 0.4;
+    if (fade) for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = 0.4;
     let n = 0;
     const step = (): void => {
       n++;
       if (blink) objs[0].lightLevels = levels[n & 1];
-      if (fade) { const t = tVals[n % 90] as number; for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = t; }
+      if (move) { const t = tVals[n % 90] as number; for (let p = 0; p < parts.length; p++) parts[p].userData.acPartTranslucency = t; }
       r.feed.update(n, KNOBS);
     };
     r.run(3);
     return { step, counting };
   }
-  const report: string[] = [];
+  const opts = { frames: 1000, windows: 8, warmup: 30000 };
 
-  it('steady state (one object highlighted, one faded, nothing changing) allocates nothing; a change every frame costs one boxed argument per double written (numbers printed)', () => {
-    const opts = { frames: 1000, windows: 8, warmup: 30000 };
-    const steady = arm(false, false), blink = arm(true, false), fade = arm(false, true), both = arm(true, true);
-    const rs = allocPerFrame(steady.step, opts), rb = allocPerFrame(blink.step, opts), rf = allocPerFrame(fade.step, opts), rr = allocPerFrame(both.step, opts);
-    report.push(`steady ${rs.bytesPerFrame.toFixed(2)} blink ${rb.bytesPerFrame.toFixed(2)} fade ${rf.bytesPerFrame.toFixed(2)} both ${rr.bytesPerFrame.toFixed(2)} B/frame (floor ${rs.noiseFloor.toFixed(2)})`);
-    console.log(`A47_ALLOC ${report[report.length - 1]}`);
-    expect(steady.counting.writes, 'steady: the levels and the fade were written once each, at the start').toBeLessThanOrEqual(3);
-    expect(blink.counting.writes).toBeGreaterThan(1000);
-    expect(fade.counting.writes).toBeGreaterThan(500);
-    expect(rs.bytesPerFrame, describeAlloc(rs)).toBeLessThan(CEIL_STEADY);
-    expect(rb.bytesPerFrame, describeAlloc(rb)).toBeLessThan(CEIL_BLINK);
-    expect(rf.bytesPerFrame, describeAlloc(rf)).toBeLessThan(CEIL_FADE);
-    expect(rr.bytesPerFrame, describeAlloc(rr)).toBeLessThan(CEIL_BOTH);
+  it('a highlighted object that stays highlighted, nothing faded, nothing changing: 0 B per frame (the levels are written once)', () => {
+    const a = arm(false, false, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC steady ${res.bytesPerFrame.toFixed(2)} B/frame, floor ${res.noiseFloor.toFixed(2)}`);
+    expect(a.counting.writes).toBeLessThanOrEqual(2);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+  });
+
+  it('a blink that changes the levels every frame costs about one boxed double argument a frame (half the frames pass 0.35 or 0.99)', () => {
+    const a = arm(true, false, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC blink ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeGreaterThan(1000);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(32);
+  });
+
+  it('a faded object whose fade is not changing: 16 B per faded part per frame (4 parts = 64), the feed reading the part\'s double translucency; none for an unfaded object', () => {
+    const a = arm(false, true, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC faded-steady ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeLessThanOrEqual(3);
+    // Measured 63 B per frame on node 22 (4 parts x 16 B). Hypothesis, not confirmed: a keyed load of a Double-representation field of `userData` returns a fresh heap number.
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(80);
+  });
+
+  it('a blink and a fade both changing every frame: the two costs add', () => {
+    const a = arm(true, true, true);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47_ALLOC both ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(a.counting.writes).toBeGreaterThan(1500);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(128);
   });
 
   it('positive control: a step that allocates a scratch array every frame reads above 100 B per frame', () => {
@@ -410,6 +428,3 @@ describe('the material sync, allocation per frame (a measurement with a loose ce
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
   });
 });
-
-// Ceilings, B per frame, set from the measured values printed as A47_ALLOC (see the README): 80 objects.
-const CEIL_STEADY = 8, CEIL_BLINK = 1e6, CEIL_FADE = 1e6, CEIL_BOTH = 1e6;
