@@ -207,6 +207,19 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   Known limit: a large compressed binary is scanned as text and can produce a stray email-shaped hit (about one
   per 15 MB of random bytes, none in this tree's real images and fonts); a waiver cannot live inside a binary, so
   the only exit is the one-off override.
+- **Credentials (Layer A, no personal file needed):** a credential written as a value is flagged on added lines AND
+  inside gzip files: `name=value` (query string, env line) or `"name": "value"` (JSON) for `password`, `passwd`,
+  `passphrase`, `pwd`, `secret`, `token`, `auth*` and `api`/`access`/`secret`/`private`/`signing`/`master`/`encryption`
+  `key`. An empty value, `REDACTED`, `<...>`, `***`, `xxx`, `${VAR}`/`$VAR` and `…` pass; a hit prints the name and the
+  first three characters of the value only. Account names are not a credential on their own (the trace redactor in
+  `tools/lib/trace-redact.ts` also blanks them; the scanner list is a subset of it, pinned by a test, because the
+  scanner is `.mjs` and cannot import the `.ts`). Test fixtures that need a fake credential build it from pieces, or
+  carry `privacy-scan: allow name=value` on the line. A lab game account's password is a real credential: use `REDACTED`.
+- **Gzip files:** every `.gz` the range adds or modifies is unpacked (64 MB cap, `DREAMWEAVE_PRIVACY_GZ_MAX_BYTES`
+  overrides it for tests) and its text goes through Layer A, Layer B and the credential rule, per commit and on the net
+  diff, reported as `<path> (gzip):<line>`. A `.gz` that is over the cap or is not valid gzip is a finding (`[gzip]`),
+  never a silent pass. A waiver cannot live inside a gzip file. Other archives (`.zip`, `.tgz`) are not unpacked.
+  The diff scan alone cannot see inside compressed content, which is how a trace fixture once carried a lab password.
 - **Layer B (personal, never in the repo):** extended regexes, one per line (`#` comments, case-insensitive,
   JavaScript syntax with `[[:digit:]]`-style classes and `\<` `\>` word edges translated; `(?i)` is not supported),
   read from `$DREAMWEAVE_PRIVATE_PATTERNS`, default `~/.config/dreamweave/private-patterns.txt` (keep it mode 600).

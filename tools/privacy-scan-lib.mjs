@@ -146,6 +146,40 @@ export function scanLayerA(line, opts = {}) {
   return hits.filter((h) => !waived.has(h.text));
 }
 
+/**
+ * Credential rule (2026-12-11): a credential written as a value is a leak in a public repository, whatever
+ * the file. Applies to added text lines and to the text inside a gzip file. Two shapes:
+ *   - key=value (a query string, a form body, an env line): `<name>=<value>` as in `?x=1&<name>=<value>`;
+ *   - "key": "value" (JSON, or a quoted-key object literal).
+ * The name set mirrors SECRET_PARAM in tools/lib/trace-redact.ts minus the identity names (account, user,
+ * login, sid, session...), which are not credentials on their own and would flood the rule; this file is .mjs
+ * and cannot import that .ts, so tests/verify-privacy-scan.ts pins every name here against redactText.
+ * An empty value, REDACTED and the placeholder shapes below pass. A hit never prints the whole value.
+ */
+const CRED_NAME = '(?:pass(?:word|wd|phrase)|pwd|secret|token|[a-z0-9_-]*(?:api|access|secret|private|signing|master|encryption)[_-]?key|auth[a-z0-9_-]*)';
+// key=value: not glued to a preceding word (so `monkey=` is judged on its own name `monkey`, which ends in key: a known cost).
+const CRED_QUERY = new RegExp(`(^|[?&;#\\s"'(,{])(${CRED_NAME})=([A-Za-z0-9_.~+/@%:!*-]{2,})(?![$\\x7b(\\[])`, 'gi');
+// "key": "value" and 'key': 'value' (not the middle of a `a ? 'x' : 'y'` ternary)
+const CRED_JSON = new RegExp(`(?<!\\?\\s*)(["'])(${CRED_NAME})\\1\\s*:\\s*(["'])([^"'\\\\]+)\\3`, 'gi');
+const PLACEHOLDER_VALUE = /^(?:redacted|x+|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_(].*|%[A-Za-z_]+%|\{\{.*\}\}|%s|%d|null|undefined|true|false|none|string|number|changeme|example|placeholder|secret|password|token|value|hidden|masked|removed|your[-_ ]?\w*)$/i;
+
+/** Credential hits on one line: [{ kind: 'credential', text }]. `text` is the name and the first characters of the value. */
+export function scanCredentials(line, opts = {}) {
+  if (line.length < 8 || !/pass|pwd|secret|token|[_a-z-]key|auth/i.test(line)) return [];
+  const found = [];
+  const note = (name, value, full) => {
+    if (PLACEHOLDER_VALUE.test(value)) return;
+    found.push({ kind: 'credential', text: `${name}=${value.slice(0, 3)}...`, full });
+  };
+  if (line.includes('=')) for (const m of line.matchAll(CRED_QUERY)) note(m[2], m[3], m[0].slice(m[1].length));
+  if (line.includes(':')) for (const m of line.matchAll(CRED_JSON)) note(m[2], m[4], m[0]);
+  if (found.length === 0) return [];
+  let waived = new Set();
+  const at = line.indexOf(ALLOW_MARKER);
+  if (at >= 0 && opts.waiver !== false) waived = new Set(line.slice(at + ALLOW_MARKER.length).split(/\s+/).map((t) => t.replace(/^["'`(]+|["'`).,;:]+$/g, '')));
+  return found.filter((h) => !waived.has(h.full)).map(({ kind, text }) => ({ kind, text }));
+}
+
 /** Where the personal pattern file lives (env override first). */
 export function patternsPath(env = process.env) {
   return env.DREAMWEAVE_PRIVATE_PATTERNS || join(env.HOME || homedir(), '.config', 'dreamweave', 'private-patterns.txt');
