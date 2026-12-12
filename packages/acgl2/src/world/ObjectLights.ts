@@ -80,3 +80,32 @@ export class CellIdLookup {
     return false;
   }
 }
+
+/**
+ * Retail `Render::minimize_object_lighting @ 0054d480` for one part, as a pure function: write into `out` the Lights-block indices of the lights the part is drawn
+ * with and return how many (at most OBJECT_LIGHT_SLOTS). The dynamic lights come first (`dyn`: x y z falloff per light, `dynIdx` their block indices, `nDyn`, nearest the
+ * player first), then the static ones (`stat`: `StaticLightPool.data` records, `statIdx` their block indices, `nStat`, nearest first), each only when it reaches the
+ * sphere (cx, cy, cz, r) and while fewer than 8 are chosen in all. A light with a negative block index (the table refused it) is skipped.
+ */
+export function pickObjectLights(
+  dyn: ArrayLike<number>, dynIdx: ArrayLike<number>, nDyn: number, stat: ArrayLike<number>, statIdx: ArrayLike<number>, nStat: number,
+  sphere: ArrayLike<number>, out: Int32Array,
+): number {
+  // `sphere` = [cx, cy, cz, r]; the reach test of `lightReaches` is written out here, because a call with eight double arguments allocates (HeapNumbers) unless it is inlined.
+  const cx = sphere[0], cy = sphere[1], cz = sphere[2], r = sphere[3];
+  let np = 0;
+  for (let j = 0; j < nDyn && np < OBJECT_LIGHT_SLOTS; j++) {
+    const li = dynIdx[j];
+    if (li < 0) continue;
+    const dx = dyn[j * 4] - cx, dy = dyn[j * 4 + 1] - cy, dz = dyn[j * 4 + 2] - cz, f = dyn[j * 4 + 3] + r;
+    if (!(LIGHT_REACH_EPSILON <= dx * dx + dy * dy + dz * dz - f * f)) out[np++] = li;
+  }
+  for (let i = 0; i < nStat && np < OBJECT_LIGHT_SLOTS; i++) {
+    const li = statIdx[i];
+    if (li < 0) continue;
+    const o = i * LIGHT_FLOATS;
+    const dx = stat[o] - cx, dy = stat[o + 1] - cy, dz = stat[o + 2] - cz, f = stat[o + 7] + r;
+    if (!(LIGHT_REACH_EPSILON <= dx * dx + dy * dy + dz * dz - f * f)) out[np++] = li;
+  }
+  return np;
+}

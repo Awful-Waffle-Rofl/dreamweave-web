@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
 import { PIPE_MESH_OPAQUE, ServerObjects, type ObjectRec, type ServerObjectLib } from '../packages/acgl2/src/index.js';
-import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches } from '../packages/acgl2/src/world/ObjectLights.js';
+import { CellIdLookup, LightList, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, lightReaches, pickObjectLights } from '../packages/acgl2/src/world/ObjectLights.js';
 import { addChain, addMesh, rig } from './_harness/acgl2WorldRig.ts';
 
 describe('retail reach test', () => {
@@ -201,5 +201,51 @@ describe('the lights of a server object (collectLights)', () => {
     d.clear(); so.collectLights(pool, s, d);
     expect(d.data[0]).toBe(11);
     void collect;
+  });
+});
+
+describe('pickObjectLights (Render::minimize_object_lighting @ 0054d480)', () => {
+  /** Static lights on the +x axis at x = 1, 2, ... n, falloff 100 (all reach a sphere at the origin of radius 0.5 unless the test says otherwise). Block index = 100 + i. */
+  const statics = (n: number, falloff = 100): { data: Float64Array; idx: Int32Array } => {
+    const data = new Float64Array(n * 8), idx = new Int32Array(n);
+    for (let i = 0; i < n; i++) { data[i * 8] = i + 1; data[i * 8 + 7] = falloff; idx[i] = 100 + i; }
+    return { data, idx };
+  };
+  const dynamics = (xs: number[], falloff = 100): { sel: Float64Array; idx: Int32Array } => {
+    const sel = new Float64Array(xs.length * 4), idx = new Int32Array(xs.length);
+    xs.forEach((x, i) => { sel[i * 4] = x; sel[i * 4 + 3] = falloff; idx[i] = 200 + i; });
+    return { sel, idx };
+  };
+  const run = (d: { sel: Float64Array; idx: Int32Array }, nd: number, s: { data: Float64Array; idx: Int32Array }, ns: number, r = 0.5): number[] => {
+    const out = new Int32Array(8);
+    const n = pickObjectLights(d.sel, d.idx, nd, s.data, s.idx, ns, [0, 0, 0, r], out);
+    return Array.from(out.subarray(0, n));
+  };
+
+  it('takes at most 8 lights in all: with 20 reaching static lights the nearest 8 of the sorted list, in order', () => {
+    expect(run(dynamics([]), 0, statics(20), 20)).toEqual([100, 101, 102, 103, 104, 105, 106, 107]);
+  });
+  it('the dynamic lights come first and use up slots: 3 dynamic + 20 static = 3 dynamic and the first 5 static', () => {
+    expect(run(dynamics([1, 2, 3]), 3, statics(20), 20)).toEqual([200, 201, 202, 100, 101, 102, 103, 104]);
+  });
+  it('9 reaching dynamic lights fill the 8 slots and leave no static one', () => {
+    expect(run(dynamics([1, 2, 3, 4, 5, 6, 7, 8, 9]), 9, statics(3), 3)).toEqual([200, 201, 202, 203, 204, 205, 206, 207]);
+  });
+  it('a light that does not reach is skipped and does not use a slot: of statics at x = 1..10 with falloff 4 and sphere radius 0.5, only those within 4.5 are taken', () => {
+    expect(run(dynamics([]), 0, statics(10, 4), 10)).toEqual([100, 101, 102, 103]);
+    expect(run(dynamics([20, 3]), 2, statics(10, 4), 10, 0.5)).toEqual([201, 100, 101, 102, 103]); // dynamic x = 20 (falloff 100) reaches: 20 < 100.5. All four static within 4.5.
+  });
+  it('a dynamic light out of reach is dropped, a static one behind it still counts', () => {
+    const d = dynamics([50], 10); // 50 > 10 + 0.5
+    expect(run(d, 1, statics(2, 100), 2)).toEqual([100, 101]);
+  });
+  it('a light the Lights block refused (index -1) is skipped without using a slot', () => {
+    const s = statics(3); s.idx[0] = -1;
+    expect(run(dynamics([]), 0, s, 3)).toEqual([101, 102]);
+  });
+  it('the sphere radius counts: a light 6 away with falloff 4 reaches a part of radius 2.5 and not one of radius 1.5', () => {
+    const s = statics(1, 4); s.data[0] = 6;
+    expect(run(dynamics([]), 0, s, 1, 2.5)).toEqual([100]);
+    expect(run(dynamics([]), 0, s, 1, 1.5)).toEqual([]);
   });
 });

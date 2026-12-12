@@ -134,11 +134,11 @@ const ZERO16 = new Float64Array(16);
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /**
- * Per-part light choice for the objects drawn in env cells (A3.4, retail `Render::minimize_object_lighting` @ 0054d480). `pick` gets the part's WORLD drawing sphere and
+ * Per-part light choice for the objects drawn in env cells (A3.4, retail `Render::minimize_object_lighting` @ 0054d480). `pick` gets the part's index (its world drawing sphere is `lcx/lcy/lcz/lrad`; a call with doubles for arguments allocates when it is not inlined) and
  * returns the light set it is drawn with: a set index (>= 0), -1 when no light reaches it, or PICK_NO_ROOM (the Lights block has no set left: the caller keeps the
  * cell's own set). Allocation free.
  */
-export interface ObjectLightPicker { pick(cx: number, cy: number, cz: number, radius: number): number }
+export interface ObjectLightPicker { pick(part: number): number }
 export const PICK_NO_ROOM = -2;
 
 export class World {
@@ -1265,7 +1265,7 @@ export class World {
         const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         let setV = isMesh ? meshSet : objSet;
-        if (!isMesh && picker !== null) { const s = picker.pick(this.lcx[i], this.lcy[i], this.lcz[i], this.lrad[i]); if (s !== PICK_NO_ROOM) setV = LIGHT_SET_OBJECT_BASE + s; }
+        if (!isMesh && picker !== null) { const s = picker.pick(i); if (s !== PICK_NO_ROOM) setV = LIGHT_SET_OBJECT_BASE + s; }
         this.parts.setLightSetFast(i, setV);
         const pun = this.punchOf[i];
         if (pun >= 0 && punchOn) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);

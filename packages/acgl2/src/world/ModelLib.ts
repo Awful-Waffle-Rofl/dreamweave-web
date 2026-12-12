@@ -393,7 +393,7 @@ export class ModelLib {
       const b = this.surfaceBinding(gfx.surfaces[key >> 1] ?? 0, (key & 1) === 1);
       return { slot: b.slot, list: b.list };
     };
-    const ds = gfx.drawingBSP?.rootNode.sphere;
+    const ds = (gfx.drawingBSP?.rootNode as { sphere?: { origin: { x: number; y: number; z: number }; radius: number } } | undefined)?.sphere;
     return this.registerMesh(geom, resolve, gfxId, building, key, g.batchOrdered, false, false, ds ? { x: ds.origin.x, y: ds.origin.z, z: ds.origin.y, r: ds.radius } : null);
   }
 

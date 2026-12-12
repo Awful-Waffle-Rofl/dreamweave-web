@@ -14,11 +14,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, REC_INTS, REC_PART, REC_PIPELINE, PIPE_CELL, PIPE_CELL_CLIP, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, RECOMMENDED_DYNAMIC_PARTS, PART_CELL_MESH, REC_INTS, REC_PART, REC_PIPELINE, PIPE_CELL, PIPE_CELL_CLIP, type Acgl2Dats, type CellFrameInput, type FrameInput } from '../packages/acgl2/src/index.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
+import { GfxObjDegradeInfo } from '../packages/dat-parser/src/file-types/GfxObjDegradeInfo.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -67,7 +68,22 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
   const setups = new Map<number, SetupModel | null>();
   const gfx = new Map<number, GfxObj | null>();
   const setupOf = (id: number): SetupModel | null => { if (!setups.has(id)) { const d = portal.getFileData(id); setups.set(id, d ? new SetupModel(new DatReader(d)) : null); } return setups.get(id)!; };
-  const gfxOf = (id: number): GfxObj | null => { if (!gfx.has(id)) { const d = portal.getFileData(id); gfx.set(id, d ? new GfxObj(new DatReader(d)) : null); } return gfx.get(id)!; };
+  const loadGfx = (id: number): GfxObj | null => { const d = portal.getFileData(id); return d ? new GfxObj(new DatReader(d)) : null; };
+  /** The GfxObj a part is DRAWN with at close range: degrade level 0 of its DIDDegrade (retail draws the picked level's CGfxObj, whose drawing_sphere is the one tested), else itself. */
+  const gfxOf = (id: number): GfxObj | null => {
+    if (!gfx.has(id)) {
+      const own = loadGfx(id);
+      let drawn = own;
+      if (own && own.didDegrade) {
+        const dd = portal.getFileData(own.didDegrade);
+        const info = dd ? GfxObjDegradeInfo.read(new DatReader(dd)) : null;
+        const l0 = info?.degrades[0]?.gfxObjId;
+        if (l0 && l0 !== 0xffffffff) drawn = loadGfx(l0) ?? own;
+      }
+      gfx.set(id, drawn);
+    }
+    return gfx.get(id)!;
+  };
 
   /** The reference scene, from the dats alone. */
   function buildReference(): Golden {
@@ -224,6 +240,7 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
       const poolIds = golden.cells;
       let torchH = -1;
       const live: number[] = [];
+      let cellMeshChecked = 0;
       for (const o of golden.objects) {
         const h = so.create({ setupId: o.setupId, physicsState: 0 } as never);
         expect(h, o.name).toBeGreaterThanOrEqual(0);
@@ -261,9 +278,20 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: golden over the Holtburg buildi
           checked++;
         }
         expect(checked, `${o.name}: parts compared`).toBeGreaterThan(3);
+        // The cell's own geometry (Render::minimize_envcell_lighting @ 0054c170): every dynamic light, no test, and no static light in its set (those are baked).
+        const meshRow = a.world!.cellOwnedParts(o.cell).find((i) => (a.world!.flags[i] & PART_CELL_MESH) !== 0)!;
+        const wantDyn = o.torch ? [golden.viewer, golden.torch.light] : [golden.viewer];
+        const cellSet = setLights(meshRow, cam);
+        if (drawnRows.has(meshRow)) { // a cell whose geometry is outside this look-at's view is not walked, so it keeps no set this frame
+        expect(cellSet.stat.length, `${o.name}: the cell geometry's set holds no static light`).toBe(0);
+        expect(cellSet.dyn.length, `${o.name}: the cell geometry takes every dynamic light`).toBe(wantDyn.length);
+        for (const w of wantDyn) expect(cellSet.dyn.some((p) => near(p, w)), `${o.name}: cell geometry light at ${w.pos}`).toBe(true);
+        cellMeshChecked++;
+        }
         for (const h2 of live.splice(0)) { so.remove(h2); }
         torchH = -1;
       }
+      expect(cellMeshChecked, 'the cell geometry was checked for most objects').toBeGreaterThanOrEqual(10);
     });
 
     it('outdoors the same creature is drawn by the mesh program with NO light set (retail: the landscape draw runs under useSunlightSet(1), the sun is the only light), whatever the pool holds', () => {
