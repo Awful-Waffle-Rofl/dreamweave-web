@@ -7,7 +7,7 @@ in `three` or `@ac/renderer`.
 
 The GL core (M1-4) is `gl/`, `shaders/` and `draw/`; the world model (M1-5: terrain, statics, buildings and scenery as GPU resources and
 cell-filed part records, cull, level pick, draw lists, portal punch) is `world/`. The host bridge (`?acgl2=1`, SceneManager) is M1-6 and lives
-in the renderer package, not here. Scope of the world model today: outdoors, noon, no interiors.
+in the renderer package, not here. Scope of the world model today: outdoors, noon, no interiors. M2 (A2.0) adds the interior CORE, below; nothing in the world model draws with it yet.
 
 ## Modules (`src/`)
 
@@ -15,14 +15,15 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | --- | --- |
 | `gl/GlStateCache.ts` | Shadow of the GL state the executor depends on; every setter compares first; `invalidate()` forgets everything; counts `glCalls`, program switches, texture binds, draws, triangles. |
 | `gl/Capabilities.ts` | Device limits read once, optional `WEBGL_multi_draw` / `KHR_parallel_shader_compile`, sizes derived from the limits, and the startup self-check (`{ ok, reason }`). |
-| `gl/MeshArena.ts` | One vertex buffer (32 B/vertex), one Uint32 index buffer with pre-offset indices, one VAO; free-list allocator (no compaction), doubling growth with a GPU-side copy. |
+| `gl/MeshArena.ts` | One vertex buffer (36 B/vertex: position, normal, uv, RGBA8 baked colour at attribute 3, white unless the geometry gives one), one Uint32 index buffer with pre-offset indices, one VAO; free-list allocator (no compaction), doubling growth with a GPU-side copy. |
 | `gl/TextureArrays.ts` | `TEXTURE_2D_ARRAY` buckets keyed by (width, height, wrap), plain RGBA8 (no sRGB decode on read), refcounted layers, full mip chains averaged in GAMMA space, limits from the device. |
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
+| `gl/Lights.ts` | The std140 `Lights` block (binding 1, 14352 B): 256 point lights (camera-relative position, range = falloff x 1.5, colour x intensity, static flag) and 192 light sets of 8 indices, the CPU `LightTable` that fills it each frame and the `LightUbo` that uploads the used part. Limits and what happens past them are in the file header: nothing throws, extras are dropped and counted. |
 | `gl/Ubo.ts` | The std140 `Frame` block, and the block-offset texture (RGBA32F, one texel per landblock slot: origin minus camera, cells per side): pure packers and the two per-frame GPU objects. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
-| `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
+| `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch`, `cell` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
-| `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (10 pipelines: land, punch, opaque, clip, and the alpha blend variants). |
+| `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (11 pipelines: land, punch, opaque, clip, the alpha blend variants, and `PIPE_CELL`). |
 | `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
 | `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture the arrays refused (decoded, but no room) is never cached as missing: its binding keeps the magenta layer and is retried on the next load, but only after a layer was actually freed since the last try; a texture that cannot be decoded at all falls to a solid colour for good and is never retried. |
 | `world/WorldLoader.ts` | Dat -> world: a landblock's terrain, LandblockInfo statics and buildings and generated scenery, placed exactly as the three.js path places them. Owns the block slots: a full world refuses (or, with a focus, evicts the farthest block for a nearer one). |
@@ -58,6 +59,15 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
   or, by default, the last frame's camera block. `stats.blocksLoaded` / `blocksCapacity` give the fill.
 - Device needs (checked at construction, `health.reason` names a miss): 6 fragment texture units, 3 vertex texture units, `MAX_TEXTURE_SIZE`
   of at least 1024, one uniform buffer binding.
+
+## Cell core (M2, A2.0)
+
+What the interior steps build on. Nothing in `world/` produces cell draws yet; a host or a later step uses these directly.
+
+- **Vertex colour.** `MeshArena` vertices are 36 B: the ninth word is an RGBA8 colour (attribute location 3, normalised). `MeshGeometryInput.colors` (one `packVertexColor(r, g, b, a)` word per vertex) is the retail per-vertex diffuse, the BAKED static light of an env cell; omitted = white, which is what objects and terrain write, so no M1 output changes. Double-sided reversed copies keep the colour.
+- **Part texel 3** is assigned once, `(blockIndex, lightSet, translucency, luminosity)`: `y` = index into the Lights block's sets, -1 = none; `z` = part translucency (alpha x (1 - z)); `w` = luminosity override (>= 0 replaces the surface's luminosity, -1 = none). `PartMatrices.set(index, m, origin, block, lightSet = -1, translucency = 0, luminosity = -1)`. Only the `cell` program reads `y`, `z` and `w`; `mesh` / `land` / `punch` ignore them, so a part with a light set drawn by `mesh` is lit by the sun only.
+- **Lights.** Per frame: `acgl2.lightTable.reset(camera)`, `addLight(...)`, `addSet(indices, n)`, then `acgl2.lights.update(acgl2.lightTable)`. Both draw paths (`drawList`, `drawOpaque` / `drawAlpha`) bind the block. Past 256 lights or 192 sets `addLight` / `addSet` return -1, the extra is dropped and counted in `lightTable.stats`; write -1 into the part's light set then.
+- **`cell` program** (`PIPE_CELL`, opaque pass; clip and alpha variants are `{ ...table[PIPE_CELL], pass, blend }`): per vertex `clamp(baked colour + Frame.ambient.rgb + the part's DYNAMIC lights)`, per fragment `texel * clamp(light + emissive)`, then the same fog and output encode as `mesh`. No sun, no object ambient scale (the host puts the dungeon ambient, white 0.2, in the Frame block). The light term is retail's fixed-function point light, `colour * intensity * max(0, N.L) / d` for `d < falloff * 1.5` (`config_hardware_light` @ 0059ad30); static lights in a set are skipped because they are already in the baked colour. Cell meshes are drawn UNCLIPPED (no clip plane), as retail does. The JS mirror is `shaders/cellLightMirror.ts`; `tests/verify-acgl2-cell-light.ts` pins it to goldens computed from `@ac/world-geom` lightingMath, and `tools/acgl2-gl-smoke.ts` reads a real cell pixel back against it.
 
 ## Known limitations (M1)
 

@@ -1,7 +1,9 @@
 /**
  * Static geometry arena: one ARRAY_BUFFER, one Uint32 index buffer, one VAO.
  *
- * Vertex layout, 32 bytes: position f32x3 (0), normal f32x3 (12), uv f32x2 (24). Indices are stored PRE-OFFSET: WebGL2 has no
+ * Vertex layout, 36 bytes: position f32x3 (0), normal f32x3 (12), uv f32x2 (24), colour RGBA8 normalised (32; attribute location 3).
+ * The colour is retail's per-vertex diffuse: the BAKED static light of an env cell (the `cell` program reads it), white (0xFFFFFFFF) for
+ * everything else (objects and terrain write white, and no M1 program reads it, so M1 output is unchanged). Indices are stored PRE-OFFSET: WebGL2 has no
  * base vertex, so every index already includes its mesh's first vertex and a draw is just `drawElements(firstIndex, count)`.
  *
  * Lifetime: `add()` allocates a vertex range and an index range from first-fit free lists (coalescing on free) and STAGES the
@@ -27,8 +29,18 @@
  */
 import type { GlStateCache } from './GlStateCache.js';
 
-export const VERTEX_BYTES = 32;
-export const VERTEX_FLOATS = 8;
+export const VERTEX_BYTES = 36;
+/** 32-bit words per vertex (the colour word is the ninth). */
+export const VERTEX_FLOATS = 9;
+/** Word index of the packed RGBA8 colour inside a vertex. */
+export const VERTEX_COLOR_WORD = 8;
+/** The default vertex colour: opaque white (R, G, B, A = 255 in memory order). */
+export const VERTEX_WHITE = 0xffffffff;
+
+/** Pack one RGBA8 vertex colour (each channel 0..255) into the word the arena stores (R is the lowest byte, so little-endian memory order is R, G, B, A). */
+export function packVertexColor(r: number, g: number, b: number, a = 255): number {
+  return ((a & 255) << 24 | (b & 255) << 16 | (g & 255) << 8 | (r & 255)) >>> 0;
+}
 
 export type BatchList = 'opaque' | 'clip' | 'alpha';
 
@@ -37,6 +49,8 @@ export interface MeshGeometryInput {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  /** Optional per-vertex RGBA8 colour words (see `packVertexColor`), one per vertex. Omitted = white. */
+  colors?: ArrayLike<number>;
   indices: ArrayLike<number>;
   /** Per triangle: the surface id the triangle belongs to. */
   surfaceIndices: ArrayLike<number>;
@@ -162,6 +176,7 @@ export class MeshArena {
     const baseVerts = geom.positions.length / 3;
     const triCount = (geom.indices.length / 3) | 0;
     if (geom.normals.length !== geom.positions.length || geom.uvs.length !== baseVerts * 2) throw new Error('MeshArena.add: attribute arrays disagree');
+    if (geom.colors && geom.colors.length !== baseVerts) throw new Error('MeshArena.add: attribute arrays disagree (colors)');
     if (geom.surfaceIndices.length < triCount) throw new Error('MeshArena.add: surfaceIndices shorter than the triangle count');
 
     // Group triangles by surface id, ascending (retail's batch order).
@@ -203,17 +218,20 @@ export class MeshArena {
     const firstIndex = this.allocate(this.iAlloc, indexCount);
 
     const verts = new Float32Array(vertexCount * VERTEX_FLOATS);
+    const words = new Uint32Array(verts.buffer);
     for (let v = 0; v < baseVerts; v++) {
       const o = v * VERTEX_FLOATS;
       verts[o] = geom.positions[v * 3]; verts[o + 1] = geom.positions[v * 3 + 1]; verts[o + 2] = geom.positions[v * 3 + 2];
       verts[o + 3] = geom.normals[v * 3]; verts[o + 4] = geom.normals[v * 3 + 1]; verts[o + 5] = geom.normals[v * 3 + 2];
       verts[o + 6] = geom.uvs[v * 2]; verts[o + 7] = geom.uvs[v * 2 + 1];
+      words[o + VERTEX_COLOR_WORD] = geom.colors ? geom.colors[v] >>> 0 : VERTEX_WHITE;
       const r = reversedOf[v];
       if (r >= 0) {
         const q = r * VERTEX_FLOATS;
         verts[q] = verts[o]; verts[q + 1] = verts[o + 1]; verts[q + 2] = verts[o + 2];
         verts[q + 3] = -verts[o + 3]; verts[q + 4] = -verts[o + 4]; verts[q + 5] = -verts[o + 5];
         verts[q + 6] = verts[o + 6]; verts[q + 7] = verts[o + 7];
+        words[q + VERTEX_COLOR_WORD] = words[o + VERTEX_COLOR_WORD];
       }
     }
 
@@ -291,12 +309,13 @@ export class MeshArena {
     if (relink) {
       cache.bindVertexArray(this.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-      for (let a = 0; a < 3; a++) gl.enableVertexAttribArray(a);
+      for (let a = 0; a < 4; a++) gl.enableVertexAttribArray(a);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX_BYTES, 0);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, VERTEX_BYTES, 12);
       gl.vertexAttribPointer(2, 2, gl.FLOAT, false, VERTEX_BYTES, 24);
+      gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, VERTEX_BYTES, 32);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
-      cache.note(8);
+      cache.note(10);
       this.linked = true;
     }
   }

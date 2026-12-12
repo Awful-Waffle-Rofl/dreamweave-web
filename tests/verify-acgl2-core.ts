@@ -3,7 +3,7 @@
  * compile at init, health, invalidateGlState, stats).
  */
 import { describe, expect, it } from 'vitest';
-import { Acgl2, programSources } from '../packages/acgl2/src/index.js';
+import { Acgl2, PIPELINE_COUNT, PIPE_CELL, PIPE_MESH_OPAQUE, programSources } from '../packages/acgl2/src/index.js';
 import {
   BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, COMPLETION_STATUS_KHR, MAX_BLOCKS, WEBGL2_MINIMUMS, assertLimitsUsable, maxParts, maxSurfaces, partsPerRow, readCapabilities, readLimits,
   runSelfCheck, surfacesPerRow,
@@ -144,7 +144,7 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.health).toEqual({ ok: true });
     expect(a.finishPrograms()).toBeNull();
     const expected = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).length;
-    expect(expected).toBe(3);
+    expect(expected).toBe(4); // land, mesh, punch, cell
     // the self-check owns one program; the family adds `expected`
     const links = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'linkProgram').map(([, i]) => i);
     expect(links.length).toBe(1 + expected);
@@ -172,10 +172,10 @@ describe('acgl2 Acgl2 constructor', () => {
   it('the gl_DrawID variants compile only when multidraw is on AND the extension exists (lazily, once)', () => {
     const off = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl });
     expect(off.finishPrograms()).toBeNull();
-    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'punch']); // extension present, switch off: no extra compile
+    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'punch']); // extension present, switch off: no extra compile
     const on = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
     expect(on.finishPrograms()).toBeNull();
-    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
     // switching it on later compiles them then, rebuilds the table, and a second switch compiles nothing more
     const fake = createFakeGl({ extensions: ['WEBGL_multi_draw'] });
     const late = new Acgl2({ gl: fake.gl });
@@ -183,16 +183,37 @@ describe('acgl2 Acgl2 constructor', () => {
     const links = fake.count('linkProgram');
     late.setExecutorOptions({ multidraw: true });
     expect(late.finishPrograms()).toBeNull();
-    expect(fake.count('linkProgram')).toBe(links + 2);
-    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    expect(fake.count('linkProgram')).toBe(links + 3);
+    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
     expect(late.standardPipelines()![0].programMulti?.name).toBe('meshMulti');
     late.setExecutorOptions({ multidraw: false }); late.setExecutorOptions({ multidraw: true });
-    expect(fake.count('linkProgram')).toBe(links + 2);
+    expect(fake.count('linkProgram')).toBe(links + 3);
     // without the extension the switch builds nothing
     const none = createFakeGl();
     const n = new Acgl2({ gl: none.gl, executor: { multidraw: true } });
     n.finishPrograms();
-    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['land', 'mesh', 'punch']);
+    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'punch']);
+  });
+
+  it('PIPE_CELL is the cell program in the opaque pass with the standard opaque state (LESS, depth write, cull back, no blend); its multi variant follows multidraw', () => {
+    const a = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
+    const table = a.standardPipelines()!;
+    expect(table.length).toBe(PIPELINE_COUNT);
+    expect(PIPELINE_COUNT).toBe(PIPE_CELL + 1);
+    const cell = table[PIPE_CELL];
+    expect(cell.program.name).toBe('cell');
+    expect(cell.programMulti?.name).toBe('cellMulti');
+    const opaque = table[PIPE_MESH_OPAQUE];
+    const { program, programMulti, ...state } = cell;
+    const { program: _p, programMulti: _m, ...opaqueState } = opaque;
+    expect(program).not.toBe(opaque.program);
+    expect(programMulti).not.toBe(opaque.programMulti);
+    expect(state).toEqual(opaqueState);
+    expect(cell.pass).toBe(0);
+    expect(cell.cullBack).toBe(true);
+    expect(cell.blend).toBeNull();
+    const plain = new Acgl2({ gl: createFakeGl().gl });
+    expect(plain.standardPipelines()![PIPE_CELL].programMulti).toBeUndefined();
   });
 
   it('a failed self-check leaves the core unusable with the reason, and builds nothing else', () => {
@@ -283,8 +304,14 @@ describe('acgl2 Acgl2 constructor', () => {
     };
     a.beginFrame(f);
     const t = { framebuffer: null, width: 64, height: 64 };
+    a.invalidateGlState(); // beginFrame already bound the Frame block through the cache: forget it so each pass has to bind both itself
+    const from = fake.log.length;
     a.drawOpaque(t);
+    expect(fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1]); // Frame and Lights, both through the cache
+    a.invalidateGlState();
+    const again = fake.log.length;
     a.drawAlpha(t);
+    expect(fake.since(again).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1]);
     expect(a.stats.draws).toBe(0);
   });
 

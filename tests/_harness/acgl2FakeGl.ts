@@ -306,13 +306,17 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         buffers.get(b)!.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
       }
     },
-    bufferSubData: (target, offset, data) => {
+    bufferSubData: (target, offset, data, srcOffset, length) => {
       const b = getBound(target as number);
       const store = b ? buffers.get(b) : undefined;
       if (!store) throw new Error('fakeGl: bufferSubData on an unallocated buffer');
-      const v = data as ArrayBufferView;
-      if ((offset as number) + v.byteLength > store.length) throw new Error(`fakeGl: bufferSubData out of range (${offset} + ${v.byteLength} > ${store.length})`);
-      store.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), offset as number);
+      const v = data as ArrayBufferView & { BYTES_PER_ELEMENT?: number };
+      // The WebGL2 overload (target, dstByteOffset, srcData, srcOffset, length): srcOffset and length count ELEMENTS of a typed array.
+      const el = v.BYTES_PER_ELEMENT ?? 1;
+      const from = v.byteOffset + ((srcOffset as number | undefined) ?? 0) * el;
+      const bytes = length === undefined || length === 0 ? v.byteLength - ((srcOffset as number | undefined) ?? 0) * el : (length as number) * el;
+      if ((offset as number) + bytes > store.length) throw new Error(`fakeGl: bufferSubData out of range (${offset} + ${bytes} > ${store.length})`);
+      store.set(new Uint8Array(v.buffer, from, bytes), offset as number);
     },
     copyBufferSubData: (rt, wt, ro, wo, size) => {
       const src = buffers.get(getBound(rt as number)!);
@@ -350,7 +354,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       return true;
     },
     getProgramInfoLog: () => (opts.failLink ? 'link failed (fake)' : ''),
-    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : REAL.INVALID_INDEX),
+    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : REAL.INVALID_INDEX),
     getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
     checkFramebufferStatus: () => (opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     readPixels: (...a) => {

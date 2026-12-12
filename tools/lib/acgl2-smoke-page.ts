@@ -7,14 +7,18 @@
  *   - opaque addressing, lighting, RETAIL's per-vertex linear fog (sampled at a quarter of the range, where smoothstep differs),
  *     screen-space fog interpolation across a triangle of varying depth, gamma-space mips, linear output
  *   - clip and alpha passes, the land program (two blocks, ambient scale fixed at 1), punch then a LEQUAL redraw at equal depth
+ *   - the `cell` program: a triangle with a different baked colour per vertex under ambient and one dynamic point light, read back and compared with the
+ *     JS mirror (shaders/cellLightMirror.ts, pinned to retail's equation by tests/verify-acgl2-cell-light.ts); a static light and an out-of-range light
+ *     in the sets, and set -1, must add nothing, a part luminosity override must lift the colour, and a control proves the light changes pixels
  *   - state three.js leaves behind (frontFace CW, alpha-to-coverage, depthFunc NEVER, stencil, FLIP_Y / PREMULTIPLY pixel store)
  *   - coalesce and multidraw leave frames byte-identical (mesh, land, punch)
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  type ExecOptions, type SurfaceRecord,
+  Acgl2, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  packVertexColor, type ExecOptions, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
+import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -268,6 +272,65 @@ function main(): unknown {
     check('land: coalesced run puts block 2 where block 2 is (gl_InstanceID)', lc, [{ part: 0, want: mul(R, 0.25) }, { part: 2, want: mul(R, 0.25) }]);
     results.push({ name: 'land: coalesced frame is byte-identical to the plain loop', samples: [], ok: eq(lp, lc), note: `draws ${before} -> ${a.cache.stats.draws}` });
     a.setExecutorOptions({ coalesce: false });
+  }
+
+  // 10b. the `cell` program (A2.0): baked vertex colour + ambient + the part's dynamic lights, per vertex, Gouraud-interpolated, then * texel.
+  {
+    const sx = [-0.2, 0.2, 0], sy = [-0.2, -0.2, 0.2]; // the triangle's own x/y (tri(): z = 0.5, normal +Z); a part shifts it by its partX
+    const bakedBytes = [[40, 0, 0, 255], [0, 80, 0, 255], [0, 0, 120, 255]];
+    const cellMesh = a.arena!.add({ ...tri(0.5), colors: bakedBytes.map(([r, g, b, al]) => packVertexColor(r, g, b, al)) }, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    // lights, WORLD positions (block origin ORIGIN, camera ORIGIN): L0 dynamic and in reach, L1 STATIC at the same place (huge: would saturate), L2 dynamic but out of range
+    a.lightTable.reset(CAM);
+    const lx = ORIGIN - 0.55, ly = 0.05, lz = 1.5;
+    const l0 = a.lightTable.addLight(lx, ly, lz, 1, 0.8, 0.6, 0.5, 2, false);
+    const l1 = a.lightTable.addLight(lx, ly, lz, 1, 1, 1, 50, 2, true);
+    const l2 = a.lightTable.addLight(lx, ly, 40, 1, 1, 1, 1, 2, false);
+    const setA = a.lightTable.addSet([l0, l2], 2); // dynamic in reach + dynamic out of range
+    const setB = a.lightTable.addSet([l1], 1); // the static light only: already burned in, the cell program skips it
+    a.lights!.update(a.lightTable);
+    const AMB = [0.1, 0.1, 0.1];
+    const mirrorLights: MirrorLight[] = [
+      { pos: [lx - ORIGIN, ly, lz], col: [0.5, 0.4, 0.3], range: 3, isStatic: false },
+      { pos: [lx - ORIGIN, ly, lz], col: [50, 50, 50], range: 3, isStatic: true },
+      { pos: [lx - ORIGIN, ly, 40], col: [1, 1, 1], range: 3, isStatic: false },
+    ];
+    // parts 20-22 at the three part positions: set A, no set, set B; part 23 at the middle position carries a luminosity override of 0.3
+    const cellParts: Array<{ part: number; at: number; set: number; lum: number }> = [
+      { part: 20, at: 0, set: setA, lum: -1 }, { part: 21, at: 1, set: -1, lum: -1 }, { part: 22, at: 2, set: setB, lum: -1 }, { part: 23, at: 1, set: setA, lum: 0.3 },
+    ];
+    for (const c of cellParts) a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0, c.set, 0, c.lum);
+    const R3 = colours[0][1].slice(0, 3);
+    const expectCell = (c: { at: number; set: number; lum: number }, lightsOn = true): number[] => {
+      // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
+      const set = c.set < 0 || !lightsOn ? null : c.set === setA ? [l0, l2] : [l1];
+      const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedBytes[k].slice(0, 3).map((v) => v / 255), AMB, mirrorLights, set));
+      const [X, Y] = toPix(partX[c.at], -0.1);
+      const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
+      const px0 = sx.map((v) => v + partX[c.at]);
+      const d = (sy[1] - sy[2]) * (px0[0] - px0[2]) + (px0[2] - px0[1]) * (sy[0] - sy[2]);
+      const l0b = ((sy[1] - sy[2]) * (nx - px0[2]) + (px0[2] - px0[1]) * (ny - sy[2])) / d;
+      const l1b = ((sy[2] - sy[0]) * (nx - px0[2]) + (px0[0] - px0[2]) * (ny - sy[2])) / d;
+      const bc = [l0b, l1b, 1 - l0b - l1b];
+      const light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
+      return cellShade(R3, light, c.lum >= 0 ? c.lum : 0).map((v) => Math.round(v));
+    };
+    frame({ ambient: AMB });
+    a.lights!.update(a.lightTable);
+    const rowsFor = (cs: typeof cellParts): number[][] => cs.map((c) => [PIPE_CELL, bucket4, c.part, 0, cellMesh.firstIndex, cellMesh.count]);
+    // three.js (or anything else) may have left another buffer on the Lights binding point: the draw path must bind its own, not rely on update()'s bind
+    const hostile = (): void => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, null); };
+    const buf = draw(rowsFor(cellParts.slice(0, 3)), hostile);
+    const want0 = expectCell(cellParts[0]), want1 = expectCell(cellParts[1]), want2 = expectCell(cellParts[2]);
+    const noLight0 = expectCell(cellParts[0], false);
+    check('cell: baked colour + ambient + one dynamic light, Gouraud, times the texel (mirror of the retail hardware term)', buf, [{ part: 0, want: want0 }, { part: 1, want: want1 }, { part: 2, want: want2 }],
+      `part0 ${want0} vs lit-less ${noLight0}`);
+    results.push({ name: 'cell: control - the light changes the pixel by more than the tolerance (a draw that ignored the Lights block would fail the check above)', samples: [], ok: Math.max(...want0.map((v, i) => Math.abs(v - noLight0[i]))) > TOL * 3, note: `${want0} vs ${noLight0}` });
+    const bufLum = draw(rowsFor([cellParts[3]]));
+    check('cell: part luminosity override 0.3 (w >= 0) replaces the surface luminosity and lifts the colour', bufLum, [{ part: 1, want: expectCell(cellParts[3]) }]);
+    // an empty Lights table (count 0): lit parts fall back to baked + ambient
+    a.lightTable.reset(CAM);
+    a.lights!.update(a.lightTable);
+    check('cell: an empty Lights block (count 0) leaves baked colour + ambient even for a part whose set index is 0', draw(rowsFor(cellParts.slice(0, 1))), [{ part: 0, want: noLight0 }]);
   }
 
   // 11. state three.js leaves behind: mirrored winding, alpha-to-coverage, a hostile depth func, the stencil test

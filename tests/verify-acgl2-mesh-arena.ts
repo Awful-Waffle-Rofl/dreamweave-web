@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { MeshArena, RangeAllocator, VERTEX_FLOATS, type BatchList, type MeshGeometryInput } from '../packages/acgl2/src/gl/MeshArena.js';
+import { MeshArena, RangeAllocator, VERTEX_BYTES, VERTEX_COLOR_WORD, VERTEX_FLOATS, VERTEX_WHITE, packVertexColor, type BatchList, type MeshGeometryInput } from '../packages/acgl2/src/gl/MeshArena.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 function resolve(surfaceId: number): { slot: number; list: BatchList } {
@@ -40,7 +40,13 @@ function setup(opts?: { initialVertices?: number; initialIndices?: number }) {
 
 function vertexFloats(r: ReturnType<typeof setup>, vertex: number): number[] {
   const b = r.fake.bufferBytes(r.arena.vertexBuffer)!;
-  return Array.from(new Float32Array(b.buffer, b.byteOffset + vertex * 32, VERTEX_FLOATS));
+  return Array.from(new Float32Array(b.buffer, b.byteOffset + vertex * VERTEX_BYTES, VERTEX_FLOATS - 1));
+}
+
+/** The packed colour word of a vertex, read from the bytes the fake context received. */
+function vertexColorWord(r: ReturnType<typeof setup>, vertex: number): number {
+  const b = r.fake.bufferBytes(r.arena.vertexBuffer)!;
+  return new Uint32Array(b.buffer, b.byteOffset + vertex * VERTEX_BYTES, VERTEX_FLOATS)[VERTEX_COLOR_WORD];
 }
 
 function indexAt(r: ReturnType<typeof setup>, i: number): number {
@@ -188,12 +194,43 @@ describe('acgl2 MeshArena', () => {
     }
   });
 
-  it('writes 32-byte interleaved vertices: position, normal, uv', () => {
+  it('writes 36-byte interleaved vertices: position, normal, uv, then the RGBA8 colour word (white when the geometry gives none)', () => {
     const r = setup();
+    expect(VERTEX_BYTES).toBe(36);
+    expect(VERTEX_FLOATS * 4).toBe(VERTEX_BYTES);
     r.arena.add(strip(1, 1), resolve);
     const m = r.arena.add(strip(1, 7), resolve);
     r.arena.upload(r.cache);
     expect(vertexFloats(r, m.vertexBase + 2)).toEqual([2, 7, 0, 0, 0, 1, 2, 7]);
+    // objects and terrain pass no colours: every vertex of both meshes is opaque white, and the stride really is 36 (vertex 4 starts at byte 144)
+    for (let v = 0; v < 8; v++) expect(vertexColorWord(r, v), `vertex ${v}`).toBe(VERTEX_WHITE);
+    expect(r.fake.bufferBytes(r.arena.vertexBuffer)![4 * 36 + 32]).toBe(255);
+  });
+
+  it('a colour attribute lands in the ninth word of its own vertex, byte order R G B A, and the double-sided reversed copy keeps it', () => {
+    const r = setup();
+    const g = strip(1, 1, [1], false);
+    g.colors = [packVertexColor(10, 20, 30, 40), packVertexColor(50, 60, 70, 80), packVertexColor(90, 100, 110, 120), packVertexColor(130, 140, 150, 160)];
+    g.doubleSided = [true, false];
+    const m = r.arena.add(g, resolve);
+    r.arena.upload(r.cache);
+    const bytes = r.fake.bufferBytes(r.arena.vertexBuffer)!;
+    for (let v = 0; v < 4; v++) expect(Array.from(bytes.subarray((m.vertexBase + v) * 36 + 32, (m.vertexBase + v) * 36 + 36)), `vertex ${v}`).toEqual([10 + 40 * v, 20 + 40 * v, 30 + 40 * v, 40 + 40 * v]);
+    // triangle 0 is double sided: its three vertices (0, 1, 2) have reversed copies at 4, 5, 6 with the same colour and a negated normal
+    for (let v = 0; v < 3; v++) {
+      expect(vertexColorWord(r, m.vertexBase + 4 + v)).toBe(vertexColorWord(r, m.vertexBase + v));
+      expect(vertexFloats(r, m.vertexBase + 4 + v).slice(3, 6).map((x) => (x === 0 ? 0 : x))).toEqual([0, 0, -1]); // -0 is a zero
+    }
+    expect(packVertexColor(1, 2, 3, 4)).toBe(0x04030201);
+    expect(packVertexColor(255, 255, 255)).toBe(VERTEX_WHITE);
+  });
+
+  it('a colours array that does not match the vertex count is refused and leaks no range', () => {
+    const r = setup({ initialVertices: 16, initialIndices: 32 });
+    const g = strip(1, 1);
+    g.colors = [1, 2, 3];
+    expect(() => r.arena.add(g, resolve)).toThrow(/colors/);
+    expect(r.arena.freeVertices).toBe(16);
   });
 
   it('batches tile the mesh range in ascending surface order and carry slot and list', () => {
@@ -330,13 +367,14 @@ describe('acgl2 MeshArena', () => {
     expect(r.fake.log.length).toBe(from);
   });
 
-  it('the VAO is linked once to the 32-byte layout and the cache is told it is bound', () => {
+  it('the VAO is linked once to the 36-byte layout, attribute 3 the normalised RGBA8 colour and the cache is told it is bound', () => {
     const r = setup();
     r.arena.add(strip(1, 1), resolve);
     r.arena.upload(r.cache);
     const ptrs = r.fake.log.filter((c) => c.name === 'vertexAttribPointer').map((c) => c.args.slice(0, 6));
     const FLOAT = r.fake.gl.FLOAT;
-    expect(ptrs).toEqual([[0, 3, FLOAT, false, 32, 0], [1, 3, FLOAT, false, 32, 12], [2, 2, FLOAT, false, 32, 24]]);
+    expect(ptrs).toEqual([[0, 3, FLOAT, false, 36, 0], [1, 3, FLOAT, false, 36, 12], [2, 2, FLOAT, false, 36, 24], [3, 4, r.fake.gl.UNSIGNED_BYTE, true, 36, 32]]);
+    expect(r.fake.log.filter((c) => c.name === 'enableVertexAttribArray').map((c) => c.args[0])).toEqual([0, 1, 2, 3]);
     const from = r.fake.log.length;
     r.cache.bindVertexArray(r.arena.vertexArray);
     expect(r.fake.log.length).toBe(from);

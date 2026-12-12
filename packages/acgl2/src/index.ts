@@ -10,6 +10,7 @@ import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
 import { TextureArrays, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
+import { LightTable, LightUbo } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
@@ -27,6 +28,7 @@ export * from './gl/MeshArena.js';
 export * from './gl/TextureArrays.js';
 export * from './gl/DataTextures.js';
 export * from './gl/Ubo.js';
+export * from './gl/Lights.js';
 export * from './gl/ProgramSet.js';
 export * from './gl/Units.js';
 export * from './shaders/index.js';
@@ -170,6 +172,12 @@ export class Acgl2 {
   readonly parts: PartMatrices | null = null;
   readonly surfaces: SurfaceRecords | null = null;
   readonly ubos: FrameUbos | null = null;
+  /**
+   * The `Lights` uniform block (gl/Lights.ts) and its CPU table. Per frame the host fills `lightTable` (`reset(camera)`, `addLight`, `addSet`) and calls
+   * `lights.update(lightTable)`; both the draw paths bind the block, so a `cell` draw sees whatever the last update wrote (count 0 before the first).
+   */
+  readonly lights: LightUbo | null = null;
+  readonly lightTable = new LightTable();
   readonly programs: ProgramSet | null = null;
   /** The world model (null while the GL core is unhealthy). */
   readonly world: World | null = null;
@@ -195,7 +203,7 @@ export class Acgl2 {
     }
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights']: Acgl2[K] };
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps) };
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
@@ -206,6 +214,7 @@ export class Acgl2 {
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
+    mutable.lights = new LightUbo(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty);
     this.cache.invalidate();
@@ -269,6 +278,7 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
+    this.lights?.bind();
     const tex = this.textures;
     return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
   }
@@ -383,6 +393,7 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
+    this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
     this.executor.execute(list, count, ctx);
@@ -412,12 +423,13 @@ export class Acgl2 {
   restoreContext(init: Pick<Acgl2Init, 'arena'> = {}): void {
     if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const gl = this.gl;
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
+    mutable.lights = new LightUbo(gl, this.cache);
     this.textures.contextLost();
     this.parts.tex.contextLost();
     this.surfaces.tex.contextLost();
@@ -461,6 +473,7 @@ export class Acgl2 {
     this.parts?.dispose();
     this.surfaces?.dispose();
     this.ubos?.dispose();
+    this.lights?.dispose();
     this.programs?.dispose();
     this.terrainArrays?.terr.dispose(); this.terrainArrays?.alpha.dispose();
     this.world?.cellTex?.dispose();

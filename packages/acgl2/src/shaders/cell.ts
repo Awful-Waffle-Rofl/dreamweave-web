@@ -1,0 +1,99 @@
+/**
+ * `cell` program: env-cell geometry (and anything else lit the way retail lights a cell), drawn per part like `mesh`.
+ *
+ * Colour: `texel * clamp(bakedVertexColour + ambient + dynamicPointLights + emissive)`, evaluated PER VERTEX for the first three (Gouraud, as the
+ * fixed-function pipeline does) and per fragment for the surface's emissive term, exactly like `mesh`'s luminosity:
+ *   - baked      vertex attribute 3 (RGBA8 normalised), the static DAT lights retail burns into the cell mesh at load
+ *                (`D3DPolyRender::SetStaticLightingVertexColors` @ 0059cfe0, fed to the pipeline as the EMISSIVE colour source);
+ *                the baking is CPU work done once per cell, not this program's.
+ *   - ambient    Frame.ambient.rgb with NO object scale: underground the host sets it to the dungeon ambient (white 0.2,
+ *                `DUNGEON_LIGHT_MINIMUM`), and retail never applies the object factor there (`calc_object_light` is not used).
+ *   - dynamic    the hardware term of `PrimD3DRender::config_hardware_light` @ 0059ad30, for every DYNAMIC light of the part's light set
+ *                (part texel 3, y): `colour * intensity * max(0, N.L) / d` for d < falloff * 1.5, nothing beyond. Static lights in the set are
+ *                SKIPPED here (they are already in the baked colour; `Render::minimize_envcell_lighting` @ 0054c170 enables dynamic lights only).
+ *                Set -1 = no lights. JS mirror: `cellLightMirror.ts`, pinned against `@ac/world-geom` lightingMath by a golden test.
+ *   There is no sun: `PView::DrawCells` draws cells under `useSunlightSet(0)`.
+ *
+ * Part texel 3 = (blockIndex, lightSet, translucency, luminosity override):
+ *   y   light set index into `Lights.u_lightSets`, -1 = none
+ *   z   part translucency 0..1, multiplies the alpha of the alpha pass by (1 - z) on top of the surface's own translucency
+ *   w   luminosity override: >= 0 replaces the surface record's luminosity for this part, < 0 = none
+ * Per-draw input is `ivec2 u_draw` = (part index, surface slot) and `u_pass` is 0 opaque / 1 clip / 2 alpha, exactly as `mesh`. Cell meshes are drawn
+ * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
+ */
+import {
+  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch,
+  type ShaderParams,
+} from './common.js';
+import { LIGHT_SET_SIZE } from '../gl/Lights.js';
+
+/**
+ * Vertex-stage light sum. `pos` is camera-relative (the light positions are too), `n` the world normal, `baked` the colour attribute.
+ * Out-of-range indices (a set entry past the live light count, a set past the live set count) are ignored, so a stale part cannot read garbage.
+ */
+export const GLSL_CELL_LIGHT = `vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set) {
+  vec3 sum = baked + u_ambient.rgb;
+  if (set >= 0 && set < u_lightCount.y) {
+    for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
+      int idx = u_lightSets[set * 2 + (k >> 2)][k & 3];
+      if (idx < 0 || idx >= u_lightCount.x) break;
+      Light l = u_lights[idx];
+      if (l.col.w > 0.5) continue;
+      vec3 lv = l.pos.xyz - pos;
+      float d = length(lv);
+      if (d >= l.pos.w || d <= 0.0) continue;
+      sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d);
+    }
+  }
+  return clamp(sum, 0.0, 1.0);
+}
+`;
+
+export function cellVertex(p: ShaderParams): string {
+  return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}invariant gl_Position;
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_color;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}out vec2 v_uv;
+out vec3 v_light;
+out vec2 v_fog;
+flat out int v_slot;
+flat out vec2 v_part;
+void main() {
+  vec3 n;
+  vec3 rel = partToCameraRel(a_pos, a_normal, n);
+  gl_Position = u_viewProj * vec4(rel, 1.0);
+  v_fog = vertexFog(gl_Position.w);
+  v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)));
+  vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
+  v_uv = a_uv + s1.yz * u_fogParams.w;
+  v_slot = u_draw.y;
+  v_part = g_partMeta.zw;
+}
+`;
+}
+
+export function cellFragment(p: ShaderParams): string {
+  return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
+${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
+uniform int u_pass;
+in vec2 v_uv;
+in vec3 v_light;
+in vec2 v_fog;
+flat in int v_slot;
+flat in vec2 v_part;
+out vec4 o_color;
+${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}void main() {
+  ivec2 st = surfaceTexel(v_slot);
+  vec4 s0 = texelFetch(u_surfaces, st, 0);
+  vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
+  vec4 texel = texture(u_tex, vec3(v_uv, s0.y));
+  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);
+  if (u_pass == 1 && texel.a < s0.z) discard;
+  bool additive = mod(s1.w, 2.0) >= 1.0;
+  float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;
+  o_color = vec4(retailColor(texel.rgb, v_light, emissive, v_fog, additive), alpha);
+}
+`;
+}

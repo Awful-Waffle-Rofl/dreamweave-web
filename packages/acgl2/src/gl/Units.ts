@@ -13,3 +13,5 @@ export const TEX_UNIT_CELLS = 5;
 export const TEX_UNIT_BLOCKS = 6;
 
 export const UBO_BINDING_FRAME = 0;
+/** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
+export const UBO_BINDING_LIGHTS = 1;

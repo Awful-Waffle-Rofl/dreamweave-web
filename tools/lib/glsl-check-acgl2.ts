@@ -21,6 +21,6 @@ export function acgl2Programs(): GlslProgram[] {
 
 export const ACGL2_PROVIDER: GlslProgramProvider = {
   id: 'acgl2',
-  description: 'acgl2 raw GL core: land, mesh, punch (+ gl_DrawID variants), full and narrow-device builds',
+  description: 'acgl2 raw GL core: land, mesh, punch, cell (+ gl_DrawID variants), full and narrow-device builds',
   programs: acgl2Programs,
 };
