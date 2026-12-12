@@ -30,6 +30,7 @@ import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
+import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
@@ -1159,12 +1160,20 @@ export class World {
     }
     const mi = chain.levelMesh[level];
     if (mi < 0) { fill.markHidden(i); return false; }
+    const fl = this.flags[i];
+    if ((fl & PART_UNDRAWN) !== 0) {
+      // translucency 1: CPhysicsPart::Draw @ 0050d7a0 returns before drawing (A4.0), so no record and no `partsDrawn`; but the part passed the frustum and the level pick, so
+      // `drawnLastFrame` (visibility, the bit a host gates animation on) still reads it as drawn: a fade-in from t = 1 must keep ticking to lower t.
+      this.markDrawn(i);
+      fill.markHidden(i);
+      return false;
+    }
     const mesh = lib.meshes[mi];
     st.partsDrawn++;
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
     fill.key[0] = raw; // by array: a double argument would be boxed
-    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk);
+    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
     return true;
   }
 

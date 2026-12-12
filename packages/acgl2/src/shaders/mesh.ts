@@ -5,11 +5,13 @@
  *   0 opaque  - output alpha forced to 1 (three's OPAQUE define), no alpha test
  *   1 clip    - `if (alpha < surface.alphaRef) discard` (the reference comes from the surface record, 100/255 or 200/255 like
  *               SetSurface's s_256AlphaTestRef / s_ddsAlphaTestRef; a uniform-driven branch, not a compile-time define)
- *   2 alpha   - alpha = textureAlpha * (1 - translucency), no test
+ *   2 alpha   - alpha = textureAlpha * (1 - surface translucency) * (1 - part translucency), no test
+ * Part translucency and luminosity (A4.0) come from the part row's texel 3 (z, w); see world/PartFade.ts for the retail rules. A faded part is never in
+ * pass 0 or 1: the list fill moves its subsets to the alpha pipeline.
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -22,6 +24,7 @@ ${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
+flat out vec2 v_part;
 flat out float v_dt;
 out vec2 v_duv;
 void main() {
@@ -33,6 +36,7 @@ void main() {
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
   v_slot = u_draw.y;
+  v_part = g_partMeta.zw; // A4.0: part translucency, part luminosity
   float dt = detailTiling();
   v_dt = dt;
   v_duv = a_uv * dt;
@@ -48,21 +52,23 @@ in vec2 v_uv;
 in vec3 v_light;
 in vec2 v_fog;
 flat in int v_slot;
+flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_DETAIL_FRAGMENT}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_DETAIL_FRAGMENT}void main() {
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x);
+${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
+  float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, s0.w, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
-  else rgb = retailColor(texel.rgb, v_light, s0.w, v_fog, additive);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
+  else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
   o_color = vec4(rgb, alpha);
 }
 `;
