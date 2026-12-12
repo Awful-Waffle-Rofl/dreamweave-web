@@ -13,6 +13,10 @@
  *                         `world.dyn.setObjectPose` with ObjScale applied: `entry` is the object's world matrix WITHOUT its ObjScale (rotation and
  *                         translation, Y-up, block origin included); the layer multiplies the scale in, as three.js's `group.scale` does. Everything else
  *                         is as `setObjectPose`. Then every attached item is recomposed from the holder's part and posed in the same cells.
+ *                         LIFETIME: `cells` is copied (a host may reuse one scratch array for every object). `frames` is NOT: the layer keeps the
+ *                         reference, because `attach` and the recomposition of the holder's items read the holder part's frame from it, so it must be a
+ *                         per-object array that stays valid and unchanged until that object's next `setPose` (`AnimationPlayer.getPartTransforms()` of
+ *                         that object is). A host that animates from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
  *   objects.attach(holder, item, location, placement?)
  *                         `item` becomes a child of `holder` at the holder Setup's holding location `location` (the ParentLocation of the ParentEvent /
  *                         CreateObject). `placement` is the item's own placement frame (the ParentEvent's, `SetPlacementFrame`); omitted keeps the
@@ -95,8 +99,10 @@ class ServerObj {
   /** The object's world matrix with its ObjScale applied, as last posed (a held item's: the held root). */
   readonly entryS = new Float64Array(16);
   posed = false;
+  /** The caller's `frames` of the last pose, by reference (see the header: it must stay valid until the next `setPose`). */
   lastFrames: ArrayLike<PoseFrame | null | undefined> | null = null;
-  lastCells: ArrayLike<number> | null = null;
+  /** The env cell ids of the last pose, COPIED (`id | 0`) into a buffer this object owns, so a host that reuses one scratch array across objects cannot move the items. */
+  lastCells: Int32Array | null = null;
   lastN = 0;
   holder: ServerObj | null = null;
   hold: HoldingLocation | null = null;
@@ -151,7 +157,9 @@ export class ServerObjects {
     o.scale = init.objScale !== undefined && Number.isFinite(init.objScale) && init.objScale > 0 ? init.objScale : 1;
     this.objs[h % this.dyn.cap] = o;
     this.nObjects++;
-    if (desc && this.onObjDesc) this.onObjDesc(h, desc, rec);
+    if (desc && this.onObjDesc) {
+      try { this.onObjDesc(h, desc, rec); } catch (e) { this.remove(h); throw e; } // the caller never gets the handle: no orphan
+    }
     return h;
   }
 
@@ -188,9 +196,14 @@ export class ServerObjects {
       e[12] = entry[12]; e[13] = entry[13]; e[14] = entry[14]; e[15] = entry[15];
     }
     o.lastFrames = frames ?? null;
-    o.lastCells = cells ?? null;
-    o.lastN = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
-    const ok = this.dyn.setObjectPose(o.h, e, frames, cells, nCells);
+    const nc = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
+    if (nc > 0) {
+      let buf = o.lastCells;
+      if (buf === null || buf.length < nc) { buf = new Int32Array(Math.max(4, 1 << (32 - Math.clz32(nc - 1)))); o.lastCells = buf; } // grows once, doubling
+      for (let k = 0; k < nc; k++) buf[k] = cells![k] | 0;
+    }
+    o.lastN = nc;
+    const ok = this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc);
     o.posed = ok;
     if (ok) for (let k = 0; k < o.held.length; k++) this.poseItem(o.held[k]);
     return ok;
@@ -208,9 +221,7 @@ export class ServerObjects {
     const c = this.chain, ps = part.scale, hs = holder.scale;
     c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
     heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
-    it.lastFrames = it.restFrames;
-    it.lastCells = holder.lastCells; it.lastN = holder.lastN;
-    it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastCells, holder.lastN);
+    it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
   }
 
   // ================================================================================================================ attachments

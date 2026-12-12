@@ -114,6 +114,8 @@ describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateO
 
   it('every recorded CreateObject: the part set equals the three.js build\'s and every part\'s world matrix is within 1e-5, rest and animated, at three transforms', () => {
     const so = a.serverObjects!;
+    a.lib!.collect(0); // the library's own numbers at rest, to compare with after the churn
+    const libAtStart = { ...a.lib!.stats };
     let objects = 0, parts = 0, withChanges = 0, scaled = 0, dropped = 0, replaced = 0;
     for (const d of created) {
       for (const x of XFORMS) for (const animated of [false, true]) {
@@ -151,6 +153,9 @@ describe.skipIf(!HAS_DATS)('acgl2 server objects vs three.js on recorded CreateO
     expect(replaced).toBeGreaterThan(0); // part changes that really replace a GfxObj were exercised, not only no-op ones
     expect(parts).toBeGreaterThan(1500);
     expect(a.world!.dyn!.stats.objects).toBe(0);
+    // 390 creates and removes of 65 recorded objects (variant records keyed by string included) leave nothing behind in the real ModelLib
+    a.lib!.collect(0);
+    expect(a.lib!.stats).toEqual(libAtStart);
   });
 
   it('the fixture names a part twice: the case the last-change-wins rule exists for', () => {
