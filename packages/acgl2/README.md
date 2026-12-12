@@ -24,7 +24,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
 | `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (10 pipelines: land, punch, opaque, clip, and the alpha blend variants). |
 | `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
-| `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture refused while the arrays were full is never cached as missing: it is retried on the next load. |
+| `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture the arrays refused (decoded, but no room) is never cached as missing: its binding keeps the magenta layer and is retried on the next load, but only after a layer was actually freed since the last try; a texture that cannot be decoded at all falls to a solid colour for good and is never retried. |
 | `world/WorldLoader.ts` | Dat -> world: a landblock's terrain, LandblockInfo statics and buildings and generated scenery, placed exactly as the three.js path places them. Owns the block slots: a full world refuses (or, with a focus, evicts the farthest block for a nearer one). |
 | `world/Terrain.ts` | One arena mesh per block at its retail LOD (`LandblockMesh` / `buildLandblockLod`, wound so the ground faces up under the host's mirrored view), the per-cell layer words (`planCellLayers`, the planner the three.js path shares) and the cell-layer texture (8 blocks per row). |
 | `world/Frustum.ts`, `world/Math4.ts` | f64 frustum planes from view-projection; 4x4 helpers. |
@@ -40,7 +40,12 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
    and clip objects), the host draws what it still owns (sky, creatures, particles), `drawAlpha(target)`, `renderer.resetState()`.
 4. `stats` is a snapshot object built per read (read it once per frame, not per draw). `profile = true` times the cull and the submission
    into `cullMs` / `submitMs` (clock reads allocate, so they are off by default and both read 0 while off). `beginFrame`, `drawOpaque`
-   and `drawAlpha` allocate nothing once the lists are at their working size (`tests/verify-acgl2-world.ts` measures the whole path).
+   and `drawAlpha` allocate nothing once the lists are at their working size and no terrain LOD plan is running (`tests/verify-acgl2-world.ts`
+   measures the whole path, `tests/verify-acgl2-world-capacity.ts` the same with terrain loaded). Reading `stats` allocates.
+   A terrain LOD plan (the viewer crossed a block boundary) allocates once when it is made (bounded by the block count) and then only for
+   the meshes it builds, `LOD_BUILDS_PER_FRAME` per frame, nearest blocks first; each group of touching changing blocks switches in one frame,
+   so a switched block never sits next to a neighbour still on its old mesh (no seam). The switch waits for the group's builds: a few
+   dozen frames on a long jump, during which the old meshes stay consistent with each other.
 
 ## Capacity
 
@@ -70,7 +75,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 - Do the shaders compile and link in a real browser: `npx tsx tools/glsl-compile-check.ts --provider acgl2`.
 - Does the core DRAW the right pixels on a real WebGL2 context (SwiftShader): `npx tsx tools/acgl2-gl-smoke.ts`. Both browser
   checks need a browser, so they run on the main PC, not through the sim queue.
-- The world on a real context (SwiftShader), with a per-cell terrain pixel check against a CPU composite of the same layers (diff image written): `npx tsx tools/acgl2-world-smoke.ts`.
+- The world on a real context (SwiftShader), with a per-cell and per-quadrant terrain pixel check against a CPU composite of the same layers (diff image written; the quadrants make a wrong alpha-map rotation fail): `npx tsx tools/acgl2-world-smoke.ts`.
 - What three.js generates for the colour output and fog: `npx tsx tools/acgl2-capture-three-programs.ts`.
 
 ## Colour and fog: retail, not three.js

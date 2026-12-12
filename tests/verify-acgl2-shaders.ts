@@ -106,6 +106,13 @@ describe('acgl2 shader family structure', () => {
     expect(f).toContain(`v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}`);
   });
 
+  it('the land fragment scales its terrain texture coordinates by the Frame landTexScale (sunDir.w), on top of the coarse-block crop', () => {
+    const f = byName(base, 'land').fragment;
+    expect(f).toContain('float crop = (v_side < 8 ? 0.25 : 1.0) * u_sunDir.w;');
+    // every terrain sample goes through crop (coordinates and gradients), so the scale reaches every layer
+    expect(f).toContain('gx * crop, gy * crop).rgb');
+  });
+
   it('every vertex shader declares invariant gl_Position (a punch and the redraw over it must produce the same depth)', () => {
     for (const p of multi) expect(p.vertex, p.name).toContain('invariant gl_Position;');
   });

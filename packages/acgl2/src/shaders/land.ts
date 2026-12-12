@@ -103,7 +103,8 @@ void main() {
   // Gradients of (east, north) cell fractions, continuous across cells.
   vec2 dpx = dFdx(p), dpy = dFdy(p);
   vec2 gx = vec2(dpx.x, -dpx.y), gy = vec2(dpy.x, -dpy.y);
-  float crop = v_side < 8 ? 0.25 : 1.0;
+  // Terrain texture coordinates per cell: the Frame's landTexScale (retail's merged cell size / 512: 2 at the default Very High, 1 at Medium).
+  float crop = (v_side < 8 ? 0.25 : 1.0) * u_sunDir.w;
   int cell = ci.x * v_side + ci.y;
   int cellRowX = (v_block & ${CELL_BLOCKS_PER_ROW - 1}) * ${CELL_TEXELS_PER_BLOCK};
   uvec4 t0 = texelFetch(u_cells, ivec2(cellRowX + cell * 2, v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}), 0);

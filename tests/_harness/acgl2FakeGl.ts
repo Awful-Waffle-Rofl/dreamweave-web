@@ -53,10 +53,16 @@ export const FAKE_DESKTOP: FakeLimits = {
   uniformBufferOffsetAlignment: 256,
 };
 
+/** EXT_texture_filter_anisotropic's enums (the extension object the fake returns carries them). */
+export const ANISO_PNAME = 0x84fe;
+export const ANISO_MAX_PNAME = 0x84ff;
+
 export interface FakeGlOptions {
   limits?: Partial<FakeLimits>;
   /** Extension names getExtension returns (WEBGL_multi_draw returns an object whose calls are logged). */
   extensions?: readonly string[];
+  /** MAX_TEXTURE_MAX_ANISOTROPY_EXT answered once 'EXT_texture_filter_anisotropic' is in `extensions` (default 16). */
+  maxAnisotropy?: number;
   /** Shader sources containing this text fail to compile (log = the text). */
   failCompileContaining?: string;
   /** Every program link fails. */
@@ -229,6 +235,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
         case REAL.COLOR_WRITEMASK: return colorMask.slice();
         case REAL.COPY_WRITE_BUFFER: return bound.get(REAL.COPY_WRITE_BUFFER) ?? null;
         default: {
+          if ((p as number) === ANISO_MAX_PNAME) return opts.maxAnisotropy ?? 16;
           if (pixelStore.has(p as number)) return pixelStore.get(p as number);
           if ((p as number) === K('UNPACK_COLORSPACE_CONVERSION_WEBGL')) return K('BROWSER_DEFAULT_WEBGL');
           if ((p as number) === K('UNPACK_ALIGNMENT')) return 4;
@@ -260,6 +267,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     drawElementsInstanced: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElementsInstanced'); },
     getExtension: (n) => {
       if (!(opts.extensions ?? []).includes(n as string)) return null;
+      if (n === 'EXT_texture_filter_anisotropic') return { TEXTURE_MAX_ANISOTROPY_EXT: ANISO_PNAME, MAX_TEXTURE_MAX_ANISOTROPY_EXT: ANISO_MAX_PNAME };
       return n === 'WEBGL_multi_draw' ? multi : {};
     },
     createBuffer: () => make('buffer'),
@@ -325,6 +333,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       const t = texBound.get(activeUnit * 0x100000 + (a[0] as number));
       t?.uploads.push({ target: a[0], level: a[1] as number, x: a[2] as number, y: a[3] as number, z: a[4] as number, w: a[5] as number, h: a[6] as number, d: a[7] as number, bytes: byteLength(a[10]), flipY: false, premultiply: false });
     },
+    texParameterf: (target, pname, v) => { const t = texBound.get(activeUnit * 0x100000 + (target as number)); if (t) t.params[String(pname)] = v as number; },
     texParameteri: (target, pname, v) => { const t = texBound.get(activeUnit * 0x100000 + (target as number)); if (t) t.params[String(pname)] = v as number; },
     shaderSource: (s, src) => { shaderSrc.set(s as FakeObject, src as string); },
     getShaderParameter: (s) => {

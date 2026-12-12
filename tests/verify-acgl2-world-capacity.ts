@@ -6,6 +6,7 @@
  * No dats: landblocks are synthetic (flat 9 x 9 heights), the portal is empty, the TexMerge tables are empty (the planner then lays down the
  * base terrain only), on the fake GL harness.
  */
+import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, LOD_BUILDS_PER_FRAME, MAX_BLOCKS, type Acgl2Dats, type FrameInput } from '../packages/acgl2/src/index.js';
 import { farLodBlock } from '../packages/world-geom/src/index.js';
@@ -175,7 +176,7 @@ describe('acgl2 terrain LOD builds are bounded per frame', () => {
       const grew = Math.max(0, a.arena!.meshCount - before);
       peak = Math.max(peak, grew);
       changed += grew;
-      if (frames > 2 && grew === 0 && !(a.world as unknown as { lodPending: boolean }).lodPending) break;
+      if (frames > 2 && grew === 0 && a.world!.lodQueued === 0) break;
     }
     expect(changed).toBeGreaterThan(LOD_BUILDS_PER_FRAME); // it did have work to spread
     expect(peak).toBeLessThanOrEqual(LOD_BUILDS_PER_FRAME);
@@ -190,4 +191,83 @@ describe('acgl2 terrain LOD builds are bounded per frame', () => {
     }
     expect(wrong).toBe(0);
   });
+});
+
+describe('acgl2 terrain LOD plan: nearest first, never a seam between a switched block and a stale neighbour', () => {
+  it('every connected group of changing blocks switches in ONE frame, and the group with the nearest block switches first', () => {
+    const { a } = world();
+    for (const k of gridIds(0x80, 0x80, 10)) a.loadBlock(k, false);
+    const target = { framebuffer: null, width: 64, height: 64 };
+    const cx = 0x80 * 192 + 96, cz = 0x80 * 192 + 96;
+    a.beginFrame(topDown(cx, cz, 4000, 1)); a.drawOpaque(target);
+    const w = a.world!;
+    const slots = [...a.loader!.blocks.entries()].map(([k, info]) => ({ bx: (k >>> 24) & 0xff, by: (k >>> 16) & 0xff, slot: info.slot }));
+    // the order meshes are BUILT in (a spy on the world's builder: the switch order alone cannot show it when one group switches at once)
+    const builds: number[] = [];
+    const inner = w as unknown as { buildLod: (slot: number, lod: unknown) => unknown };
+    const realBuild = inner.buildLod.bind(w);
+    inner.buildLod = (slot, lod) => { const before = a.arena!.meshCount; const r = realBuild(slot, lod); if (a.arena!.meshCount > before) builds.push(slot); return r; }; // only calls that built a mesh
+    const initial = new Map<number, number>(slots.map((b) => [b.slot, w.terrainMesh(b.slot)!.rec.id]));
+    // fly 8 blocks east, recording the frame in which each block first draws a different mesh
+    const switched = new Map<number, number>();
+    let queuedPeak = 0;
+    for (let f = 1; f < 400; f++) {
+      a.beginFrame(topDown(cx + 8 * 192, cz, 4000, f + 1)); a.drawOpaque(target);
+      queuedPeak = Math.max(queuedPeak, w.lodQueued);
+      for (const b of slots) if (!switched.has(b.slot) && w.terrainMesh(b.slot)!.rec.id !== initial.get(b.slot)) switched.set(b.slot, f);
+      if (f > 2 && w.lodQueued === 0) break;
+    }
+    expect(w.lodQueued).toBe(0);
+    const changed = slots.filter((b) => switched.has(b.slot));
+    expect(changed.length).toBeGreaterThan(20);
+    expect(queuedPeak).toBeGreaterThan(LOD_BUILDS_PER_FRAME); // there was a queue to order
+    // (1) no seam: two changing blocks that touch (8-neighbours) switch in the same frame
+    let split = 0;
+    for (const p of changed) for (const q of changed) {
+      if (p === q || Math.abs(p.bx - q.bx) > 1 || Math.abs(p.by - q.by) > 1) continue;
+      if (switched.get(p.slot) !== switched.get(q.slot)) split++;
+    }
+    expect(split).toBe(0);
+    // (2) nearest first: the changing block nearest the viewer's new block (0x88, 0x80) is in the first group to switch
+    const dist = (b: { bx: number; by: number }): number => { const dx = b.bx - 0x88, dy = b.by - 0x80; return Math.max(Math.abs(dx), Math.abs(dy)) * 1e6 + dx * dx + dy * dy; };
+    const nearest = changed.reduce((m, b) => (dist(b) < dist(m) ? b : m), changed[0]);
+    const firstFrame = Math.min(...changed.map((b) => switched.get(b.slot)!));
+    expect(switched.get(nearest.slot)).toBe(firstFrame);
+    // (3) builds go nearest first: the first mesh built is the nearest changing block's
+    expect(builds.length).toBeGreaterThan(LOD_BUILDS_PER_FRAME);
+    expect(builds[0]).toBe(nearest.slot);
+  });
+});
+
+describe('acgl2 whole frame with terrain allocates nothing once the LOD plan has finished', () => {
+  it('beginFrame + drawOpaque + drawAlpha over loaded terrain: no allocation in steady state, and the probe sees an allocation when one is added', () => {
+    const { a, fake } = world();
+    for (const k of gridIds(0x80, 0x80, 3)) a.loadBlock(k, false);
+    const target = { framebuffer: null, width: 64, height: 64 };
+    const f = topDown(0x80 * 192 + 96, 0x80 * 192 + 96, 900, 5);
+    const once = (): void => { a.beginFrame(f); a.drawOpaque(target); a.drawAlpha(target); };
+    for (let i = 0; i < 6; i++) once(); // real fake-GL frames: terrain meshes, cell rows and first binds happen here
+    expect(a.world!.lodQueued).toBe(0);
+    expect(a.world!.stats.blocksDrawn).toBeGreaterThan(20);
+    fake.setQuiet(true);
+    try {
+      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
+      const measure = (fn: () => void): number => {
+        let d = -1;
+        for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
+        return d;
+      };
+      for (let i = 0; i < 20_000; i++) once(); // JIT warm-up
+      const frames = (n: number, extra?: () => void): void => { for (let i = 0; i < n; i++) { once(); if (extra) extra(); } };
+      const delta = measure(() => frames(20_000));
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(delta).toBeLessThan(100_000);
+      let keep: unknown = null;
+      const control = measure(() => frames(20_000, () => { keep = { a: a.world!.opaqueCount, b: () => keep }; }));
+      void keep;
+      expect(control).toBeGreaterThan(500_000);
+    } finally {
+      fake.setQuiet(false);
+    }
+  }, 120_000);
 });

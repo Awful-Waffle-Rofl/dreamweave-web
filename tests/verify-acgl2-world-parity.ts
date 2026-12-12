@@ -196,4 +196,119 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
   it('the poses are discriminating: deg_mul changes how many parts are drawn, so a level-selection error cannot hide', () => {
     expect(new Set(sizes).size).toBeGreaterThanOrEqual(4);
   });
+
+  // ----------------------------------------------------------------------------------------------------- what each model draws
+  // The part sets above say WHICH GfxObj is drawn where. They cannot say what a GfxObj looks like once drawn: Holtburg's buildings drew
+  // inside out in acgl2 (live frames, 2026-12-12) with every set, level and matrix in agreement, because the winding of the arena
+  // meshes did not suit the frame transform's mirror. The two tests below pin the cull behaviour itself.
+
+  it('culling: a model triangle is front-facing on screen exactly when its dat normal faces the viewer, through acgl2\'s frame transform', () => {
+    // acgl2's frame contract (FrameInput): clip = P_plain * diag(-1,1,1,1) * V, V a proper right-handed look-at. Front = CCW on screen.
+    const lib = a.lib!;
+    const F = 1.5;
+    const proj = (view: number[], x: number, y: number, z: number): { sx: number; sy: number } | null => {
+      const ex = -(view[0] * x + view[1] * y + view[2] * z + view[3]);
+      const ey = view[4] * x + view[5] * y + view[6] * z + view[7];
+      const ez = view[8] * x + view[9] * y + view[10] * z + view[11];
+      const w = -ez;
+      if (w <= 1e-6) return null;
+      return { sx: (F * ex) / w, sy: (F * ey) / w };
+    };
+    const lookAt = (eye: number[], tgt: number[]): number[] => {
+      const f = [tgt[0] - eye[0], tgt[1] - eye[1], tgt[2] - eye[2]];
+      const fl = Math.hypot(f[0], f[1], f[2]); f[0] /= fl; f[1] /= fl; f[2] /= fl;
+      let r = [f[1] * 0 - f[2] * 1, f[2] * 0 - f[0] * 0, f[0] * 1 - f[1] * 0]; // f x up(0,1,0)
+      const rl = Math.hypot(r[0], r[1], r[2]); r = [r[0] / rl, r[1] / rl, r[2] / rl];
+      const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+      return [r[0], r[1], r[2], -(r[0] * eye[0] + r[1] * eye[1] + r[2] * eye[2]), u[0], u[1], u[2], -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]),
+        -f[0], -f[1], -f[2], f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2]];
+    };
+    const dirs = [[1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1], [0.7, 0.9, 0.7], [-0.7, 0.9, -0.7], [0.7, -0.5, -0.7], [-0.7, -0.5, 0.7]];
+    let facing = 0, facingCcw = 0, away = 0, awayCcw = 0, meshes = 0;
+    for (const m of lib.meshes) {
+      if (!m || m.dead) continue;
+      meshes++;
+      const p = m.geom.positions, nr = m.geom.normals, ix = m.geom.indices;
+      for (const d of dirs) {
+        const dl = Math.hypot(d[0], d[1], d[2]);
+        const eye = [m.cx + (d[0] / dl) * 3 * m.radius, m.cy + (d[1] / dl) * 3 * m.radius, m.cz + (d[2] / dl) * 3 * m.radius];
+        const view = lookAt(eye, [m.cx, m.cy, m.cz]);
+        for (let t = 0; t < ix.length; t += 3) {
+          const A = ix[t], B = ix[t + 1], C = ix[t + 2];
+          const cx = (p[A * 3] + p[B * 3] + p[C * 3]) / 3, cy = (p[A * 3 + 1] + p[B * 3 + 1] + p[C * 3 + 1]) / 3, cz = (p[A * 3 + 2] + p[B * 3 + 2] + p[C * 3 + 2]) / 3;
+          const nx = nr[A * 3] + nr[B * 3] + nr[C * 3], ny = nr[A * 3 + 1] + nr[B * 3 + 1] + nr[C * 3 + 1], nz = nr[A * 3 + 2] + nr[B * 3 + 2] + nr[C * 3 + 2];
+          const vx = eye[0] - cx, vy = eye[1] - cy, vz = eye[2] - cz;
+          const nl = Math.hypot(nx, ny, nz), vl = Math.hypot(vx, vy, vz);
+          if (nl < 1e-6) continue;
+          const cosv = (nx * vx + ny * vy + nz * vz) / (nl * vl);
+          if (Math.abs(cosv) < 0.3) continue; // grazing triangles: the normal / winding disagreement of a few percent of polygons lives there
+          const a0 = proj(view, p[A * 3], p[A * 3 + 1], p[A * 3 + 2]), b0 = proj(view, p[B * 3], p[B * 3 + 1], p[B * 3 + 2]), c0 = proj(view, p[C * 3], p[C * 3 + 1], p[C * 3 + 2]);
+          if (!a0 || !b0 || !c0) continue;
+          const ccw = (b0.sx - a0.sx) * (c0.sy - a0.sy) - (c0.sx - a0.sx) * (b0.sy - a0.sy) > 0;
+          if (cosv > 0) { facing++; if (ccw) facingCcw++; } else { away++; if (ccw) awayCcw++; }
+        }
+      }
+    }
+    console.log(JSON.stringify({ meshes, facing, facingCcw, away, awayCcw }));
+    expect(meshes).toBeGreaterThan(100);
+    expect(facing).toBeGreaterThan(5000);
+    // Measured 0.947 and 0.042 (the dat's normals disagree with the winding on a few percent of polygons); a model wound the wrong way
+    // round (the shipped bug) measures the mirror image, about 0.05 and 0.96.
+    expect(facingCcw / facing).toBeGreaterThanOrEqual(0.9);
+    expect(awayCcw / away).toBeLessThanOrEqual(0.1);
+  });
+
+  it('culling: every GfxObj the three.js pools draw is drawn through the same triangle set by acgl2 (three.js culls with the front face flipped for the mirrored camera)', () => {
+    // three.js (scene/WorldMirror.ts installMirrorAwareCulling) flips the front face to CW for the mirrored camera; acgl2 draws CCW-front
+    // through the same clip transform. So acgl2's triangle must be the REVERSE of three's, for a FrontSide batch; a DoubleSide batch (and
+    // acgl2's reversed copy of a double-sided triangle) draws both ways. Compared as multisets of oriented triangles per GfxObj.
+    const lib = a.lib!;
+    const key = (p: ArrayLike<number>, i0: number, i1: number, i2: number, reverse: boolean): string => {
+      const o = reverse ? [i0, i2, i1] : [i0, i1, i2];
+      const v = o.map((i) => `${p[i * 3].toFixed(3)},${p[i * 3 + 1].toFixed(3)},${p[i * 3 + 2].toFixed(3)}`);
+      let k = 0; for (let j = 1; j < 3; j++) if (v[j] < v[k]) k = j;
+      return [v[k], v[(k + 1) % 3], v[(k + 2) % 3]].join('|');
+    };
+    const acglMesh = new Map<string, (typeof lib.meshes)[number]>();
+    for (const m of lib.meshes) if (m && !m.dead) acglMesh.set(`${m.gfxId}:${m.building ? 1 : 0}`, m);
+    type Tpl = { material: { side: number }; geometry: { index: { array: ArrayLike<number> } | null; getAttribute: (n: string) => { array: ArrayLike<number> } } };
+    const bad: string[] = [];
+    let compared = 0;
+    for (const [name, pool, building] of [['statics', world.staticsPool, 0], ['scenery', world.sceneryPool, 0], ['buildings', world.buildingsPool, 1]] as const) {
+      const pl = pool as unknown as { instancer: { getTemplates: (id: number) => Tpl[] | null }; families: Map<number, { gfxObjId: number; lod: null | { chain: { degrades: Array<{ gfxObjId: number }> } } }> };
+      const ids = new Set<number>();
+      for (const fam of pl.families.values()) { ids.add(fam.gfxObjId); if (fam.lod) for (const d of fam.lod.chain.degrades) ids.add(d.gfxObjId); }
+      for (const id of [...ids].sort((p, q) => p - q)) {
+        if (id === 0 || id === 0xffffffff) continue;
+        const tpl = pl.instancer.getTemplates(id);
+        const m = acglMesh.get(`${id}:${building}`);
+        if (!tpl || !m) continue;
+        const want = new Map<string, number>();
+        for (const sub of tpl) {
+          const p = sub.geometry.getAttribute('position').array, ix = sub.geometry.index!.array;
+          for (let i = 0; i < ix.length; i += 3) {
+            const side = sub.material.side;
+            const ks = side === 2 ? [key(p, ix[i], ix[i + 1], ix[i + 2], false), key(p, ix[i], ix[i + 1], ix[i + 2], true)]
+              : side === 1 ? [key(p, ix[i], ix[i + 1], ix[i + 2], false)] : [key(p, ix[i], ix[i + 1], ix[i + 2], true)];
+            for (const k of ks) want.set(k, (want.get(k) ?? 0) + 1);
+          }
+        }
+        const have = new Map<string, number>();
+        const gp = m.geom.positions, gi = m.geom.indices, gd = m.geom.doubleSided;
+        for (let t = 0; t < gi.length; t += 3) {
+          const ks = [key(gp, gi[t], gi[t + 1], gi[t + 2], false)];
+          if (gd?.[t / 3]) ks.push(key(gp, gi[t], gi[t + 1], gi[t + 2], true));
+          for (const k of ks) have.set(k, (have.get(k) ?? 0) + 1);
+        }
+        compared++;
+        let miss = 0, extra = 0;
+        for (const [k, n] of want) miss += Math.max(0, n - (have.get(k) ?? 0));
+        for (const [k, n] of have) extra += Math.max(0, n - (want.get(k) ?? 0));
+        if (miss || extra) bad.push(`${name} 0x${id.toString(16)}: three draws ${miss} triangles acgl2 does not, acgl2 draws ${extra} three does not`);
+      }
+    }
+    console.log(JSON.stringify({ compared, bad: bad.length }));
+    expect(compared).toBeGreaterThan(150);
+    expect(bad.slice(0, 12)).toEqual([]);
+  });
 });
