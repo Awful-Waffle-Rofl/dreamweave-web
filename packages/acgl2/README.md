@@ -346,11 +346,13 @@ Retail facts the module follows (decomp build 11.4186; `ClassName::Method @ addr
 - Update pacing, `CPhysicsObj::update_object @ 00515d10`: a total under 0.0002 s is dropped (not carried: `update_time` catches up to `cur_time`), one over 2 s is dropped, a longer gap runs in `MAX_QUANTUM` (0.2 s)
   chunks, a final remainder of `MIN_QUANTUM` (1/30 s) or less carries. `update(dt)` applies this once for all emitters (retail applies it per object).
 
-Allocation (`tests/verify-acgl2-particles-alloc.ts`) is a MEASUREMENT, not a pin of zero. Stage probes found `Math.hypot` boxing (25 MB over 6000 frames, removed:
-`Math.sqrt`) and a computed-double argument boxed in `shouldDraw` (now inline); what remains is about 70 B per frame (0.1 to 0.4 MB over 6000 frames) that moves
-between the `update` stage and the `beginFrame` stage depending on what V8 inlined in that run, so no stable per-stage bound exists. The test measures the whole
-frame (parent move, `update`, `beginFrame`, both draws), prints the figure and bounds it at 2 MB, a guard for the hypot class of regression only. The allocation
-harness belongs to a separate acgl2 allocation investigation (branch `acgl2-alloc`); the residual is its follow-up.
+Allocation (`tests/verify-acgl2-particles-alloc.ts`, the windowed `allocProbe`): the particle path allocates nothing once warm. The 5 to 133 B per frame spread the
+earlier `youngGrowth` reading showed was one mechanism: a computed double passed as a call argument is boxed (16 B) whenever V8 did not inline the call, and whether it
+did depended on the run. The two places were `ParticleEmitter.readFrame` (`sim.setFrameOrigin(x, y, z)` with three typed-array reads) and `Particles.landCell`
+(`landCellCenterInto(x, z, out)`); the first now writes the sim's frame fields in place and the second computes the cell centre inline. Test 1 runs the update stage with
+`--no-turbo-inlining` set at run time (the stand-in for "not inlined", so the boxing shows in every run) and bounds it at 1 B; test 2 drives the whole host frame
+through `Acgl2` (`beginFrame`, `drawOpaque`, `drawAlpha` with particle alpha records merged into the world's alpha list) and bounds it at 12 B, under one boxed double.
+With inlining off the rest of `beginFrame` still boxes (about 2.4 KB per frame, the world's cull included); that is the stand-in over-reporting, not a particle cost.
 
 Differences from retail that remain (each is a place the shared simulation, pinned by the three.js goldens, or this draw differs):
 1. `GetRandomOffset @ 005174a0` draws z, y, x; the simulation draws x, y, z. Same distribution, different stream order.
@@ -367,12 +369,11 @@ Differences from retail that remain (each is a place the shared simulation, pinn
    O(n + R); a key inside the range scans the rest of the list. The planner's order is not monotone in CYpt,
    so a particle can land a cell off from where retail files it, but one outlier record cannot drag it in front of farther ones. Particle records at one split draw in
    one call. Exact retail order would need one virtual part per (emitter, mesh run) filed through `ListFill` (a larger change). Indoor view with a landscape backdrop
-   (`cellFrameMode` 1): `PView::DrawCells @ 005a4840` runs `LScape::draw`, `FlushAlphaList(0.0)`, then the depth `Clear(4)`, then the env cells, so a land-cell emitter's
-   opaque, clip AND alpha records draw before the clear and an env-cell emitter's after the cells (alpha records of the latter in `drawAlpha`'s merge); the world's own
-   landscape alpha entries still sit in the single alpha list after the clear, which retail does not do. Consequence in that mode: a land-cell emitter's alpha
-   particles always draw UNDER the landscape's own translucent entries (water, glass roofs), whatever their distances, and the distance merge does not apply to them
-   (retail flushes the landscape's alpha list in list order, particles inside it, before the clear). Fixing it means splitting `alphaList` at the landscape's last
-   flush (`FLUSH_LANDSCAPE_END`), a world-side change left to the follow-up. Particles are lit by the sun and ambient only: the env-cell
+   (`cellFrameMode` 1): `PView::DrawCells @ 005a4840` runs `LScape::draw`, `FlushAlphaList(0.0)`, then the depth `Clear(4)` (conditional on `forceClear` or a portal having
+   drawn; acgl2 clears every time), then the env cells. So `ListFill` splits `alphaList` at the landscape's last flush (`World.alphaSplit`, beside `opaqueSplit`) and
+   `drawOpaque` draws the landscape's alpha entries `[0, alphaSplit)` before the clear, against the landscape's depth, with the land-cell emitters' alpha records merged in by
+   distance like any other; `drawAlpha` then runs the cells' alpha entries `[alphaSplit, count)` with the env-cell emitters' records merged in. Outdoors and in a dungeon there is no split and `drawAlpha`
+   runs the whole list. Particle texels take the same sampler LOD bias as every other colour sample (`Frame.sunColor.w`; retail sets it once per scene on all 16 sampler stages, `RenderDeviceD3D::BeginScene @ 0059fc80`, its only callers being that and `SetMipmapLODBiasForAllSamplers @ 0059fc50`, and a particle has no sampler of its own). Particles are lit by the sun and ambient only: the env-cell
    light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 

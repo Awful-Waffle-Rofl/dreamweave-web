@@ -15,6 +15,8 @@ import { ParticleSplitter, particleSplit } from '../packages/acgl2/src/draw/Part
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { meshFragment } from '../packages/acgl2/src/shaders/mesh.js';
+import { particleFragment } from '../packages/acgl2/src/shaders/particle.js';
 import { PART_CELL } from '../packages/acgl2/src/world/World.js';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
@@ -654,5 +656,26 @@ describe('acgl2 particles - the manager', () => {
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.draw(1)).toBe(1);
     expect(s.r.fake.count('createVertexArray')).toBe(vaos + 1);
+  });
+});
+
+describe('acgl2 particles - texture LOD bias and the splitter over a list range (A4.4b)', () => {
+  it('the particle program\'s colour sample takes the same sampler LOD bias as the mesh program\'s (RenderDeviceD3D::BeginScene sets it on every stage once per scene)', () => {
+    const P = { partsPerRow: 256, surfacesPerRow: 512 };
+    const sample = (src: string): string => src.split('\n').filter((l) => l.includes('texture(u_tex'))[0].trim();
+    const mesh = sample(meshFragment(P)), particle = sample(particleFragment(P));
+    expect(mesh).toContain('u_sunColor.w)'); // the reference: the mesh program passes the bias as the third argument
+    expect(particle).toContain('texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w)');
+    expect(particle.replace(/^.*texture\(/, 'texture(')).toBe(mesh.replace(/^.*texture\(/, 'texture('));
+  });
+
+  it('ParticleSplitter.prepare(wk, count, lo) answers over [lo, count) exactly as particleSplit does, for keys above, inside and below the range', () => {
+    const wk = Float32Array.from([90, 10, 80, 20, 70, 30, 60, 40, 50, 55]); // not monotone, like the planner's order
+    const keys = Float64Array.from([200, 85, 45, 35, 5]);
+    for (const [lo, count] of [[0, 10], [4, 10], [3, 7]] as const) {
+      const sp = new ParticleSplitter();
+      sp.prepare(wk, count, lo);
+      for (let r = 0; r < keys.length; r++) expect(sp.split(r, lo, count, keys, wk), `lo ${lo} count ${count} key ${keys[r]}`).toBe(particleSplit(r, lo, count, keys, wk));
+    }
   });
 });

@@ -99,6 +99,8 @@ export interface ListOut {
   opaqueList: Int32Array;
   opaqueCount: number;
   opaqueSplit: number;
+  /** Split of `alphaList` at the same point: records [0, alphaSplit) are the alpha entries retail flushes with the landscape (`FlushAlphaList(0.0)` before the indoor view's depth clear). */
+  alphaSplit: number;
   alphaList: Int32Array;
   alphaCount: number;
   /** Per alpha record, its part's CYpt (`PartRec.sortKey`): the key the particle draws are merged into the alpha list by (`Acgl2.drawAlpha`). Same length in records as `alphaList`. */
@@ -428,18 +430,18 @@ export class ListFill {
     if (out.alphaList.length < nAlpha * REC_INTS) { out.growEvents++; out.alphaList = new Int32Array(Math.max(nAlpha * REC_INTS, out.alphaList.length * 2)); }
     if (out.alphaKey.length < nAlpha) { out.alphaKey = new Float32Array(Math.max(nAlpha, out.alphaKey.length * 2)); }
     const dst = out.opaqueList, src = this.srtRec;
-    let p = 0, split = -1, an = 0;
+    let p = 0, split = -1, an = 0, asplit = -1;
     for (let seg = 0; seg <= fc; seg++) {
       const from = segStart[seg], to = segStart[seg + 1];
       if (cellSplit && split < 0) {
         let k = from;
         for (; k < to; k++) if (rankOf(src[k * REC_INTS]) >= CELL_RANK_BASE) break;
-        if (k < to) split = p + (k - from);
+        if (k < to) { split = p + (k - from); asplit = an; }
       }
       for (let k = from * REC_INTS, o = p * REC_INTS, e2 = to * REC_INTS; k < e2; k++) dst[o++] = src[k]; // a loop, not set(subarray): the view would allocate per segment
       p += to - from;
       if (seg === fc) break;
-      if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_FRAME_END) split = p;
+      if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_FRAME_END) { split = p; asplit = an; }
       for (let k = plan.flushStart[seg]; k < plan.flushEnd[seg]; k++) {
         if (plan.kinds[k] === ENTRY_CLIP) p = this.emit(plan, k, batches, dst, p);
         else {
@@ -448,10 +450,11 @@ export class ListFill {
           an = this.emit(plan, k, batches, out.alphaList, an);
         }
       }
-      if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_LANDSCAPE_END) split = p;
+      if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_LANDSCAPE_END) { split = p; asplit = an; }
     }
     out.opaqueCount = p; out.alphaCount = an;
     out.opaqueSplit = split < 0 ? p : split;
+    out.alphaSplit = asplit < 0 ? an : asplit;
   }
 
   private segStarts = new Int32Array(64);

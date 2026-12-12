@@ -29,7 +29,7 @@
  * No per-frame allocation once the emitters exist: the instance staging, the draw records and the per-emitter scratch are typed arrays sized at start / by capacity.
  */
 import {
-  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, landCellCenterInto, selectDegradeLevel, type ParticleVec3,
+  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevel, type ParticleVec3,
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -483,7 +483,9 @@ export class Particles {
 
   /** `landCellViewerDistanceInto` of `@ac/world-geom` with the distance left in `cellDist`; the cell centre (at the viewer's height) goes to `outCenter`. */
   private landCell(pos: { x: number; y: number; z: number }, viewer: { x: number; y: number; z: number }, outCenter: { x: number; y: number; z: number }): void {
-    landCellCenterInto(pos.x, pos.z, outCenter);
+    // `landCellCenterInto`'s arithmetic, inline: that call takes two computed doubles, and a call V8 does not inline boxes each one (16 B apiece, per emitter per frame; README "Allocation rules")
+    outCenter.x = (Math.floor(pos.x / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE;
+    outCenter.z = (Math.floor(pos.z / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE;
     outCenter.y = viewer.y;
     const dx = outCenter.x - viewer.x, dz = outCenter.z - viewer.z;
     this.cellDist = Math.sqrt(dx * dx + dz * dz);
