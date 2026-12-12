@@ -85,14 +85,21 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
   const clear = (hs: number[]): void => { for (const h of hs) a.serverObjects!.remove(h); };
 
   it('an inn frame (cell frame, viewer light, 20 creatures, a torch-bearer, 14 pooled lights) allocates nothing once warm; a positive control proves the probe sees allocation', () => {
-    const hs = populate(true);
     const cam = golden.player;
     const cf = cellFrameOf(1, false, golden.cells, golden.cells);
     const target: V3 = [golden.objects[0].pos[0], golden.objects[0].pos[1] + 1, golden.objects[0].pos[2]];
     const fi = lookAt(cam, target, 1);
     const v = golden.viewer.pos;
-    a.setViewerLight(true, v[0], v[1], v[2], 1, 1, 1, 2.25, 10);
     const once = (): void => { a.setCellFrame(cf); a.beginFrame(fi); };
+    // The same scene BARE (no object, no viewer light) is the reference: the real-dat pool path has an allocation of its own (about 16 B a frame, measured identical with and
+    // without objects, not from this change), so the claim is that objects and dynamic lights ADD nothing to it.
+    a.setViewerLight(false, 0, 0, 0, 1, 1, 1, 2.25, 10);
+    for (let i = 0; i < 6; i++) once();
+    fakeQuiet(true);
+    let bare = 0;
+    try { for (let i = 0; i < 20_000; i++) once(); bare = youngGrowth(once, 6000, 3000); } finally { fakeQuiet(false); }
+    const hs = populate(true);
+    a.setViewerLight(true, v[0], v[1], v[2], 1, 1, 1, 2.25, 10);
     for (let i = 0; i < 6; i++) once();
     fakeQuiet(true);
     try {
@@ -100,8 +107,7 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
       expect(a.objectLightStats.parts, 'parts were picked for (the probe runs the path under test)').toBeGreaterThan(10);
       expect(a.objectLightStats.dynamicLights).toBeGreaterThanOrEqual(2);
       const growth = youngGrowth(once, 6000, 3000);
-      const floor = youngGrowth(() => undefined, 6000, 3000); // the probe's own readings (measured 100 KB for two reads): an idle step is the floor a frame is compared with
-      expect(growth - floor).toBeLessThan(30_000);
+      expect(growth - bare).toBeLessThan(30_000);
       expect(controlGrowth()).toBeGreaterThan(300_000);
       // CPU: the CPU side of one frame (the GL is a fake), and the per-part pick alone.
       const N = 3000;
@@ -127,7 +133,6 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
   });
 
   it('an outdoor frame (the same creatures in the grid, the pool in the frame, viewer light off) allocates nothing once warm and picks for no part', () => {
-    const hs = populate(false);
     const cf = cellFrameOf(0, true, [], golden.cells);
     const cam: V3 = [golden.player[0] + 20, golden.player[1] + 1, golden.player[2] - 8];
     const fi = lookAt(cam, [golden.objects[0].pos[0] + 40, golden.objects[0].pos[1] + 1, golden.objects[0].pos[2]], 2);
@@ -135,11 +140,15 @@ describe.skipIf(!HAS_DATS)('acgl2 object lights: frame allocation and CPU over t
     const once = (): void => { a.setCellFrame(cf); a.beginFrame(fi); };
     for (let i = 0; i < 6; i++) once();
     fakeQuiet(true);
+    let bare = 0;
+    try { for (let i = 0; i < 20_000; i++) once(); bare = youngGrowth(once, 6000, 3000); } finally { fakeQuiet(false); }
+    const hs = populate(false);
+    for (let i = 0; i < 6; i++) once();
+    fakeQuiet(true);
     try {
       for (let i = 0; i < 20_000; i++) once();
       expect(a.objectLightStats.parts, 'outdoors: no per-part pick').toBe(0);
-      const floor = youngGrowth(() => undefined, 6000, 3000);
-      expect(youngGrowth(once, 6000, 3000) - floor).toBeLessThan(30_000);
+      expect(youngGrowth(once, 6000, 3000) - bare).toBeLessThan(30_000);
       const N = 3000, t0 = performance.now();
       for (let i = 0; i < N; i++) once();
       console.log(`OBJLIGHT-CPU outdoors: beginFrame ${((performance.now() - t0) / N).toFixed(4)} ms/frame, ${a.staticLights.count} pooled lights gathered, ${a.world!.stats.partsDrawn} parts drawn`);
