@@ -20,7 +20,7 @@ import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { CellLandblock } from '../packages/dat-parser/src/file-types/CellLandblock.js';
-import { Acgl2 } from '../packages/acgl2/src/index.js';
+import { Acgl2, RECOMMENDED_DYNAMIC_PARTS } from '../packages/acgl2/src/index.js';
 import { makeTerrainSampler } from '../packages/world-geom/src/index.js';
 import { createFakeGl } from '../tests/_harness/acgl2FakeGl.ts';
 import { chooseBrowser, type BrowserPreference } from './lib/glsl-check.ts';
@@ -69,6 +69,16 @@ async function main(): Promise<number> {
   for (const id of blocks) a.loadBlock(id, objectBlocks.includes(id));
   console.log(`node load: ${Date.now() - t0} ms, ${a.world!.liveParts} parts, ${a.lib!.meshes.length} meshes, ${recorded.size} dat files`);
 
+  // A4.3: a second core WITH a dynamic band loads the 3x3 around 0x1035 (twelve real animated statics of Setup 0x0200186f) under the same recording, so the
+  // animation files and the models are embedded for the page's animated-static check.
+  const animBlocks: number[] = [];
+  const bandFake = createFakeGl();
+  const band = new Acgl2({ gl: bandFake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
+  band.finishPrograms();
+  band.attachDats({ cell: rec(cellDb), portal: rec(portalDb) as never, region });
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const id = (((0x10 + dx) << 24) | ((0x35 + dy) << 16) | 0xffff) >>> 0; animBlocks.push(id); band.loadBlock(id, true); }
+  console.log(`node animated statics: ${JSON.stringify(band.statics?.stats)}`);
+
   const lb = CellLandblock.read(new DatReader(cellDb.getFileData(((CENTER.bx << 24) | (CENTER.by << 16) | 0xffff) >>> 0)!));
   // Ground height under the eye (10 m west, 70 m south of the block centre) and under the look-at point (40 m north of it).
   const sampler = makeTerrainSampler(((CENTER.bx << 24) | (CENTER.by << 16) | 0xffff) >>> 0, lb, region);
@@ -81,7 +91,7 @@ async function main(): Promise<number> {
   for (const [id, buf] of recorded) { index.push([id, off, buf.byteLength]); parts.push(Buffer.from(buf)); off += buf.byteLength; }
   const b64 = Buffer.concat(parts).toString('base64');
   console.log(`embedded dat bytes: ${(off / 1048576).toFixed(1)} MiB (${(b64.length / 1048576).toFixed(1)} MiB base64)`);
-  const worldData = { index, b64, blocks, objectBlocks, center: [CENTER.bx * 192 + 96, CENTER.by * 192 + 96], eyeGround, targetGround, centerGround };
+  const worldData = { index, b64, blocks, objectBlocks, animBlocks, center: [CENTER.bx * 192 + 96, CENTER.by * 192 + 96], eyeGround, targetGround, centerGround };
 
   const bundle = await build({
     entryPoints: ['tools/lib/acgl2-world-smoke-page.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', write: false, logLevel: 'error',
@@ -117,6 +127,7 @@ async function main(): Promise<number> {
   console.log(`model facing (share of pixels that differ with culling off; right winding: ground < 0.05, overview < 0.01): ${JSON.stringify(res.modelFacing)}`);
   console.log(`terrain mip bias (mean abs channel difference of the ground rows, mipBias +4 against 0; the land program reads Frame.mipBias: > 4; with the land shader ignoring it the ground rows still differ by about 1 from the biased objects): ${res.terrainBiasDiff}`);
   console.log(`terrain pixel check: ${JSON.stringify(tp)}`);
+  console.log(`animated static (A4.3; a held static drawn at two clocks differs, at one clock does not): ${JSON.stringify(res.animatedStatic)}`);
   console.log(`GL errors: ${(res.errors as string[]).length === 0 ? 'none' : (res.errors as string[]).join('; ')}`);
   console.log(res.allOk ? 'PASS' : 'FAIL');
   return res.allOk ? 0 : 1;
