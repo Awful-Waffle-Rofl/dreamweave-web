@@ -15,6 +15,7 @@
     "@ac/shared": "*",
     "@ac/dat-parser": "*",
     "@ac/network": "*",
+    "@ac/world-geom": "*",
     "three": "^0.186.1"
   }
 }

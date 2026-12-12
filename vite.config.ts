@@ -7,7 +7,7 @@ import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
 import { agentBuild, agentBuildConfig, agentHtml } from './tools/lib/agent-build';
 import { threeCountersPlugin } from './tools/lib/three-counters';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { applyEdition } from './tools/lib/edition-html.mjs';
+import { applyEdition, editionEmittedFiles } from './tools/lib/edition-html.mjs';
 
 /**
  * The build id the update notifier compares against /version.json
@@ -53,6 +53,19 @@ function editionHtml(edition: 'webac' | 'dreamweave' | null): Plugin {
   return { name: 'acjs-edition-html', transformIndexHtml: { order: 'pre', handler: (html: string) => applyEdition(html, edition) } };
 }
 
+/** DreamWeave fork: files the edition adds beside index.html (the link-preview image; tools/lib/edition-html.mjs). */
+function editionAssets(edition: 'webac' | 'dreamweave' | null): Plugin {
+  return {
+    name: 'acjs-edition-assets',
+    apply: 'build',
+    generateBundle() {
+      for (const f of editionEmittedFiles(edition, __dirname) as { fileName: string; source: Uint8Array }[]) {
+        this.emitFile({ type: 'asset', fileName: f.fileName, source: f.source });
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
   const edition = resolveEdition();
@@ -75,7 +88,7 @@ export default defineConfig(({ command }) => {
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
   // threeCountersPlugin: null unless ACJS_THREE_COUNTERS=1 at build time (a measurement build, tools/lib/three-counters.ts; never shipped).
-  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null, threeCountersPlugin(),
+  plugins: [emitBuildId(buildId), editionHtml(edition), editionAssets(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null, threeCountersPlugin(),
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
     { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin,
     // DreamWeave fork: index.html says whether this bundle may expose the agent API (tools/lib/agent-build.ts agentHtml), serve and build.
@@ -108,6 +121,7 @@ export default defineConfig(({ command }) => {
       '@ac/network': resolve(__dirname, 'packages/network/src'),
       '@ac/dat-parser': resolve(__dirname, 'packages/dat-parser/src'),
       '@ac/acgl2': resolve(__dirname, 'packages/acgl2/src'),
+      '@ac/world-geom': resolve(__dirname, 'packages/world-geom/src'),
       '@ac/renderer': resolve(__dirname, 'packages/renderer/src'),
     },
   },

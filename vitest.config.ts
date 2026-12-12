@@ -28,6 +28,7 @@ export default defineConfig({
       '@ac/shared': resolve(__dirname, 'packages/shared/src'),
       '@ac/dat-parser': resolve(__dirname, 'packages/dat-parser/src'),
       '@ac/acgl2': resolve(__dirname, 'packages/acgl2/src'),
+      '@ac/world-geom': resolve(__dirname, 'packages/world-geom/src'),
       '@ac/renderer': resolve(__dirname, 'packages/renderer/src'),
       '@ac/network': resolve(__dirname, 'packages/network/src'),
     },
