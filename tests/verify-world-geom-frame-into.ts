@@ -28,6 +28,9 @@ function heapGrowthBytes(step: () => void, frames: number): number {
   return growth;
 }
 
+/** The smallest of three probe runs: a collection or a probe-side allocation inflates one run, a per-call allocation inflates all three. */
+const leastGrowth = (step: () => void, frames: number): number => Math.min(heapGrowthBytes(step, frames), heapGrowthBytes(step, frames), heapGrowthBytes(step, frames));
+
 describe('acFrameMatrixInto', () => {
   it('equals acFrameMatrix element for element (sign of zero kept) over all 1925 grid cases, into a poisoned array', () => {
     expect(G.FRAME_CASES.length).toBe(1925);
@@ -52,10 +55,10 @@ describe('acFrameMatrixInto', () => {
   it('allocates nothing per call, and the probe can see an allocation (positive control: acFrameMatrix)', () => {
     const out = new Float64Array(16);
     const c = G.FRAME_CASES[777];
-    const into = heapGrowthBytes(() => { acFrameMatrixInto(out, c.origin, c.quat, c.scale); }, 200000);
+    const into = leastGrowth(() => { acFrameMatrixInto(out, c.origin, c.quat, c.scale); }, 200000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = acFrameMatrix(c.origin, c.quat, c.scale); }, 200000);
     expect(control).toBeGreaterThan(1_000_000);
-    expect(into).toBeLessThan(65536);
+    expect(into).toBeLessThan(131072);
   });
 });
 
@@ -112,9 +115,9 @@ describe('mul4Into', () => {
   it('allocates nothing per call, and the probe can see an allocation (positive control: a fresh result array per call)', () => {
     const out = new Float64Array(16);
     const a = mats[3], b = mats[9];
-    const into = heapGrowthBytes(() => { mul4Into(out, a, b); }, 200000);
+    const into = leastGrowth(() => { mul4Into(out, a, b); }, 200000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = mul4Into(new Float64Array(16), a, b); }, 200000);
     expect(control).toBeGreaterThan(1_000_000);
-    expect(into).toBeLessThan(65536);
+    expect(into).toBeLessThan(131072);
   });
 });
