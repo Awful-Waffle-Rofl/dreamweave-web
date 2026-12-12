@@ -1,5 +1,5 @@
 /**
- * @ac/acgl2 packers and data textures: std140 layout of Frame and Blocks, part-row and surface-record round trips, and the
+ * @ac/acgl2 packers and data textures: std140 layout of Frame, the block-offset texture, part-row and surface-record round trips, and the
  * dirty-row upload policy of the two RGBA32F textures.
  */
 import { describe, expect, it } from 'vitest';
@@ -9,7 +9,7 @@ import {
 import {
   PART_FLOATS, PartMatrices, SURFACE_FLOATS, SurfaceRecords, packPart, packSurface, unpackSurface, type SurfaceRecord,
 } from '../packages/acgl2/src/gl/DataTextures.js';
-import { MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, maxParts, partsPerRow, surfacesPerRow } from '../packages/acgl2/src/gl/Capabilities.js';
+import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_TEXELS_PER_BLOCK, MAX_BLOCKS, PART_TEXELS, SURFACE_TEXELS, maxParts, partsPerRow, surfacesPerRow } from '../packages/acgl2/src/gl/Capabilities.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { FAKE_DESKTOP, FAKE_MINIMUMS, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -88,12 +88,19 @@ describe('acgl2 Frame UBO (std140)', () => {
   });
 });
 
-describe('acgl2 Blocks UBO (std140)', () => {
-  it('is MAX_BLOCKS vec4 offsets = 8192 bytes, and fits the WebGL2 minimum uniform block size', () => {
-    expect(MAX_BLOCKS).toBe(512);
-    expect(BLOCKS_BYTES).toBe(8192);
-    expect(BLOCKS_FLOATS).toBe(2048);
-    expect(BLOCKS_BYTES).toBeLessThanOrEqual(FAKE_MINIMUMS.maxUniformBlockSize);
+describe('acgl2 block-offset texture', () => {
+  it('holds every slot of the largest Landscape Draw Distance the menu offers (25 = 51 x 51 = 2601), as whole texture rows', () => {
+    expect(MAX_BLOCKS).toBeGreaterThanOrEqual(51 * 51);
+    expect(MAX_BLOCKS % BLOCK_TEX_WIDTH).toBe(0);
+    expect(BLOCK_TEX_ROWS * BLOCK_TEX_WIDTH).toBe(MAX_BLOCKS);
+    expect(BLOCKS_FLOATS).toBe(MAX_BLOCKS * 4);
+    expect(BLOCKS_BYTES).toBe(MAX_BLOCKS * 16);
+    // A uniform block could not hold it (the guaranteed minimum), a texture within the WebGL2 minimums can.
+    expect(BLOCKS_BYTES).toBeGreaterThan(FAKE_MINIMUMS.maxUniformBlockSize);
+    expect(BLOCK_TEX_ROWS).toBeLessThanOrEqual(FAKE_MINIMUMS.maxTextureSize);
+    expect(BLOCK_TEX_WIDTH).toBeLessThanOrEqual(FAKE_MINIMUMS.maxTextureSize);
+    expect(CELL_BLOCKS_PER_ROW * CELL_TEXELS_PER_BLOCK).toBeLessThanOrEqual(FAKE_MINIMUMS.maxTextureSize);
+    expect(MAX_BLOCKS / CELL_BLOCKS_PER_ROW).toBeLessThanOrEqual(FAKE_MINIMUMS.maxTextureSize);
     expect(FRAME_BYTES).toBeLessThanOrEqual(FAKE_MINIMUMS.maxUniformBlockSize);
   });
 
@@ -116,25 +123,29 @@ describe('acgl2 Blocks UBO (std140)', () => {
     const out = new Float32Array(BLOCKS_FLOATS).fill(7);
     packBlocks(out, [1, 2, 3], 1, [0, 0, 0]);
     expect(Array.from(out.subarray(4))).toEqual(new Array(BLOCKS_FLOATS - 4).fill(0));
-    expect(() => packBlocks(out, new Float64Array(513 * 3), 513, [0, 0, 0])).toThrow(/512/);
+    expect(() => packBlocks(out, new Float64Array((MAX_BLOCKS + 1) * 3), MAX_BLOCKS + 1, [0, 0, 0])).toThrow(new RegExp(String(MAX_BLOCKS)));
   });
 });
 
 describe('acgl2 FrameUbos', () => {
-  it('uploads each block with one bufferSubData and binds binding 0 and 1 through the cache', () => {
+  it('uploads the Frame block with one bufferSubData and the live block-texture rows with one texSubImage2D, bound through the cache', () => {
     const fake = createFakeGl();
     const cache = new GlStateCache(fake.gl);
     const ubos = new FrameUbos(fake.gl, cache);
     const from = fake.log.length;
     ubos.update(frameInput(), [0, 0, 0], 1, [0, 0, 0]);
-    expect(fake.count('bufferSubData', from)).toBe(2);
-    expect(fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1]);
+    expect(fake.count('bufferSubData', from)).toBe(1);
+    const sub = fake.since(from).filter((c) => c.name === 'texSubImage2D');
+    expect(sub.length).toBe(1);
+    expect(sub[0].args.slice(2, 6)).toEqual([0, 0, BLOCK_TEX_WIDTH, 1]); // x, y, width, rows: one row holds 64 slots
+    expect(fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0]);
     const frameBytes = fake.bufferBytes(ubos.frameBuffer)!;
     expect(frameBytes.length).toBe(FRAME_BYTES);
     expect(new Float32Array(frameBytes.buffer, frameBytes.byteOffset, FRAME_FLOATS)[FRAME_OFFSET.time]).toBe(12.5);
-    expect(fake.bufferBytes(ubos.blocksBuffer)!.length).toBe(BLOCKS_BYTES);
-    ubos.update(frameInput(), [0, 0, 0], 1, [0, 0, 0]);
-    expect(fake.count('bindBufferBase', from)).toBe(2);
+    ubos.update(frameInput(), new Float64Array(200 * 3), 200, [0, 0, 0]);
+    const sub2 = fake.since(from).filter((c) => c.name === 'texSubImage2D');
+    expect(sub2[1].args.slice(4, 6)).toEqual([BLOCK_TEX_WIDTH, 4]); // 200 slots = 4 rows
+    expect(fake.count('bindBufferBase', from)).toBe(1); // the cache skips the repeat bind
   });
 });
 

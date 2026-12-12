@@ -5,9 +5,10 @@
 import { describe, expect, it } from 'vitest';
 import { Acgl2, programSources } from '../packages/acgl2/src/index.js';
 import {
-  BLOCKS_UBO_BYTES, COMPLETION_STATUS_KHR, WEBGL2_MINIMUMS, assertLimitsUsable, maxParts, maxSurfaces, partsPerRow, readCapabilities, readLimits,
+  BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, COMPLETION_STATUS_KHR, MAX_BLOCKS, WEBGL2_MINIMUMS, assertLimitsUsable, maxParts, maxSurfaces, partsPerRow, readCapabilities, readLimits,
   runSelfCheck, surfacesPerRow,
 } from '../packages/acgl2/src/gl/Capabilities.js';
+import { FRAME_BYTES } from '../packages/acgl2/src/gl/Ubo.js';
 import { FAKE_DESKTOP, FAKE_MINIMUMS, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 describe('acgl2 Capabilities', () => {
@@ -38,7 +39,9 @@ describe('acgl2 Capabilities', () => {
     expect(surfacesPerRow(l) * 2).toBeLessThanOrEqual(l.maxTextureSize);
     expect(maxParts(l) / partsPerRow(l)).toBeLessThanOrEqual(l.maxTextureSize); // rows
     expect(maxSurfaces(l) / surfacesPerRow(l)).toBeLessThanOrEqual(l.maxTextureSize);
-    expect(BLOCKS_UBO_BYTES).toBeLessThanOrEqual(l.maxUniformBlockSize);
+    expect(FRAME_BYTES).toBeLessThanOrEqual(l.maxUniformBlockSize);
+    expect(MAX_BLOCKS / BLOCK_TEX_WIDTH).toBeLessThanOrEqual(l.maxTextureSize); // block-offset texture rows
+    expect(MAX_BLOCKS / CELL_BLOCKS_PER_ROW).toBeLessThanOrEqual(l.maxTextureSize); // cell-layer texture rows
     // a device with a narrower texture limit gets narrower rows, never wider than it can hold
     const narrow = { ...l, maxTextureSize: 64 };
     expect(partsPerRow(narrow) * 4).toBeLessThanOrEqual(64);
@@ -46,7 +49,8 @@ describe('acgl2 Capabilities', () => {
   });
 
   it('a device below what the package needs is refused with the limit named', () => {
-    expect(() => assertLimitsUsable({ ...FAKE_MINIMUMS, maxUniformBlockSize: 512 })).toThrow(/MAX_UNIFORM_BLOCK_SIZE/);
+    expect(() => assertLimitsUsable({ ...FAKE_MINIMUMS, maxUniformBlockSize: 128 })).toThrow(/MAX_UNIFORM_BLOCK_SIZE/);
+    expect(() => assertLimitsUsable({ ...FAKE_MINIMUMS, maxVertexTextureImageUnits: 2 })).toThrow(/3 vertex texture units/);
     expect(() => assertLimitsUsable({ ...FAKE_MINIMUMS, maxUniformBufferBindings: 1 })).toThrow(/uniform buffer bindings/);
     expect(() => assertLimitsUsable({ ...FAKE_MINIMUMS, maxTextureImageUnits: 2 })).toThrow(/texture units/);
   });
@@ -202,7 +206,7 @@ describe('acgl2 Acgl2 constructor', () => {
   });
 
   it('a device below the minimums is unhealthy without touching GL beyond the limit reads', () => {
-    const fake = createFakeGl({ limits: { maxUniformBlockSize: 512 } });
+    const fake = createFakeGl({ limits: { maxUniformBlockSize: 128 } });
     const a = new Acgl2({ gl: fake.gl });
     expect(a.health.ok).toBe(false);
     expect(fake.count('createProgram')).toBe(0);

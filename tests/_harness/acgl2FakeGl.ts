@@ -101,6 +101,8 @@ export interface FakeGl {
   /** Object lists, created/deleted. */
   created(kind: string): FakeObject[];
   deleted(kind: string): FakeObject[];
+  /** Allocation-free mode: methods are no-ops and nothing is logged (draw-path allocation probes). */
+  setQuiet(on: boolean): void;
   setOptions(o: Partial<FakeGlOptions>): void;
 }
 
@@ -349,10 +351,27 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     drawArrays: () => { if (opts.throwOnDrawArrays) throw new Error('fakeGl: drawArrays threw'); },
   };
 
+  // Quiet mode (allocation probes): every method is one shared no-op, nothing is logged, constants are served from a cache. The fake
+  // itself then allocates nothing per call, so a probe around a GL-issuing code path measures the code under test.
+  let quiet = false;
+  const quietCache = new Map<string, unknown>();
+  const noop = function (): undefined { return undefined; };
+  const quietOwn: string[] = [];
   const target: Record<string, unknown> = {};
   const proxy = new Proxy(target, {
-    get(_t, prop: string | symbol) {
+    get(_t, prop: string | symbol, receiver: unknown) {
       if (typeof prop === 'symbol') return undefined;
+      if (quiet) {
+        let c = quietCache.get(prop);
+        if (c === undefined) {
+          c = /^[A-Z][A-Z0-9_]*$/.test(prop) ? (consts.get(prop) ?? (consts.set(prop, nextConst++), consts.get(prop))) : noop;
+          quietCache.set(prop, c);
+        }
+        // Memoise as an OWN property of the object the caller holds, so the next read is an ordinary property load (a Proxy get per GL call
+        // would itself allocate); setQuiet(false) deletes them again.
+        if (receiver !== proxy && receiver !== null && typeof receiver === 'object') { Object.defineProperty(receiver, prop, { value: c, configurable: true }); quietOwn.push(prop); }
+        return c;
+      }
       if (/^[A-Z][A-Z0-9_]*$/.test(prop)) {
         let v = consts.get(prop);
         if (v === undefined) { v = nextConst++; consts.set(prop, v); }
@@ -366,8 +385,10 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     },
   });
 
+  const glObject = Object.create(proxy) as Record<string, unknown>;
+
   return {
-    gl: proxy as unknown as WebGL2RenderingContext,
+    gl: glObject as unknown as WebGL2RenderingContext,
     log,
     limits,
     names: (from = 0) => log.slice(from).map((c) => c.name),
@@ -378,5 +399,6 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
     setOptions: (o) => { opts = { ...opts, ...o }; },
+    setQuiet: (on) => { quiet = on; if (!on) { for (const k of quietOwn) delete glObject[k]; quietOwn.length = 0; } },
   };
 }

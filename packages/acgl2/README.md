@@ -5,7 +5,9 @@ prepared at load, a small program family, uniform buffers, texture arrays, a red
 one GL context and depth buffer with three.js for now. `tools/check-acgl2-boundary.ts` fails CI if this package ever pulls
 in `three` or `@ac/renderer`.
 
-This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) build on it.
+The GL core (M1-4) is `gl/`, `shaders/` and `draw/`; the world model (M1-5: terrain, statics, buildings and scenery as GPU resources and
+cell-filed part records, cull, level pick, draw lists, portal punch) is `world/`. The host bridge (`?acgl2=1`, SceneManager) is M1-6 and lives
+in the renderer package, not here. Scope of the world model today: outdoors, noon, no interiors.
 
 ## Modules (`src/`)
 
@@ -16,11 +18,51 @@ This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) bu
 | `gl/MeshArena.ts` | One vertex buffer (32 B/vertex), one Uint32 index buffer with pre-offset indices, one VAO; free-list allocator (no compaction), doubling growth with a GPU-side copy. |
 | `gl/TextureArrays.ts` | `TEXTURE_2D_ARRAY` buckets keyed by (width, height, wrap), plain RGBA8 (no sRGB decode on read), refcounted layers, full mip chains averaged in GAMMA space, limits from the device. |
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
-| `gl/Ubo.ts` | std140 `Frame` and `Blocks` packers (pure) and the two per-frame buffers. |
+| `gl/Ubo.ts` | The std140 `Frame` block, and the block-offset texture (RGBA32F, one texel per landblock slot: origin minus camera, cells per side): pure packers and the two per-frame GPU objects. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
 | `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
-| `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes. |
+| `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (10 pipelines: land, punch, opaque, clip, and the alpha blend variants). |
+| `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
+| `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture refused while the arrays were full is never cached as missing: it is retried on the next load. |
+| `world/WorldLoader.ts` | Dat -> world: a landblock's terrain, LandblockInfo statics and buildings and generated scenery, placed exactly as the three.js path places them. Owns the block slots: a full world refuses (or, with a focus, evicts the farthest block for a nearer one). |
+| `world/Terrain.ts` | One arena mesh per block at its retail LOD (`LandblockMesh` / `buildLandblockLod`, wound so the ground faces up under the host's mirrored view), the per-cell layer words (`planCellLayers`, the planner the three.js path shares) and the cell-layer texture (8 blocks per row). |
+| `world/Frustum.ts`, `world/Math4.ts` | f64 frustum planes from view-projection; 4x4 helpers. |
+
+## Using it (host call order)
+
+1. Once: `new Acgl2({ gl })`, `finishPrograms()` (null = ok), `attachDats({ cell, portal, region })`, then `renderer.resetState()`.
+2. Streaming: `loadBlock(landblockId, objects)` for every terrain block of the grid (`objects` = inside the object ring), `unloadBlock(id)`
+   and `setObjectsLoaded(id, bool)` as the ring moves. `loadBlock` returns false when the block has no file OR the world is full (see
+   Capacity); never ignore it.
+3. Every frame: `renderer.resetState()`, `invalidateGlState()`, `beginFrame(frame)` (view, proj, camera, `degMul`, the user's
+   `degradeDistance` (Render.DegradeDistance, 50 when omitted), sun / ambient / fog), `drawOpaque(target)` (terrain, portal punch, opaque
+   and clip objects), the host draws what it still owns (sky, creatures, particles), `drawAlpha(target)`, `renderer.resetState()`.
+4. `stats` is a snapshot object built per read (read it once per frame, not per draw). `profile = true` times the cull and the submission
+   into `cullMs` / `submitMs` (clock reads allocate, so they are off by default and both read 0 while off). `beginFrame`, `drawOpaque`
+   and `drawAlpha` allocate nothing once the lists are at their working size (`tests/verify-acgl2-world.ts` measures the whole path).
+
+## Capacity
+
+- `MAX_BLOCKS = 2688` landblock slots: the 51 x 51 = 2601 grid of Landscape Draw Distance 25 (the menu's largest) with 87 spare. Landscape
+  Draw Distance 15 ("High") is 961 blocks, 8 ("Medium") 289. Block origins live in an RGBA32F texture (a uniform block is only
+  guaranteed 16384 bytes = 1024 slots), the per-cell layers in an RGBA32UI texture 1024 texels wide x 336 rows (8 blocks per row), both
+  inside the WebGL2 minimum `MAX_TEXTURE_SIZE` of 2048.
+- A full world is loud: `loadBlock` returns false and `stats.blocksRefused` counts it (non-zero = terrain is missing). When full, a
+  requested block that is nearer the focus than the farthest loaded block evicts it (`stats.blocksEvicted`); the focus is `setFocus(id)`
+  or, by default, the last frame's camera block. `stats.blocksLoaded` / `blocksCapacity` give the fill.
+- Device needs (checked at construction, `health.reason` names a miss): 6 fragment texture units, 3 vertex texture units, `MAX_TEXTURE_SIZE`
+  of at least 1024, one uniform buffer binding.
+
+## Known limitations (M1)
+
+- Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
+  (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
+  order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
+- Billboard degrade modes draw the part unrotated; Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
+  placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
+  (the interior pass of M1-6 is its consumer).
+- A texture refused while the arrays are full leaves that surface on the magenta missing layer until the next load retries it.
 
 ## Checks
 
@@ -28,14 +70,16 @@ This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) bu
 - Do the shaders compile and link in a real browser: `npx tsx tools/glsl-compile-check.ts --provider acgl2`.
 - Does the core DRAW the right pixels on a real WebGL2 context (SwiftShader): `npx tsx tools/acgl2-gl-smoke.ts`. Both browser
   checks need a browser, so they run on the main PC, not through the sim queue.
+- The world on a real context (SwiftShader), with a per-cell terrain pixel check against a CPU composite of the same layers (diff image written): `npx tsx tools/acgl2-world-smoke.ts`.
 - What three.js generates for the colour output and fog: `npx tsx tools/acgl2-capture-three-programs.ts`.
 
 ## Colour and fog: retail, not three.js
 
 Retail's D3D9 fixed-function pipeline works in gamma space, and so does acgl2: textures are RGBA8 sampled with no sRGB decode,
 mips are averaged in gamma space, the vertex light and `texel * light` are gamma-space, fog is mixed in the same space, and the
-result is written as-is to any target that stores display-encoded values (the canvas, or the 8-bit RGBA8 scene target). Only a
-linear HalfFloat HDR target takes the finished colour decoded once at the end (`Frame.fogParams.z = 0`). Sun, ambient and fog colours in the Frame block are retail's raw values.
+result is written as-is to any target that holds display-encoded values (the canvas, or any scene target three.js treats as sRGB, whatever
+its storage format: the Enhanced scene target is tagged sRGB in both its 8-bit and HalfFloat forms). Only a target three.js treats as
+linear takes the finished colour decoded once at the end (`Frame.fogParams.z = 0`); the host sets `outputSrgb` by three's own encode rule. Sun, ambient and fog colours in the Frame block are retail's raw values.
 
 Fog is retail's `FOGVERTEXMODE=LINEAR`: the VERTEX stage computes `(depth - near) / (far - near)` clamped, the fragment stage mixes
 it. D3D interpolates that factor in screen space; the varying carries `vec2(f * w, w)` so the divide in the fragment stage recovers

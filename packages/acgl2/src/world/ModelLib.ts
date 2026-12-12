@@ -54,6 +54,10 @@ export class BatchTable {
     return i;
   }
 
+  set(row: number, pipeline: number, bucket: number, slot: number, first: number, count: number): void {
+    this.pipeline[row] = pipeline; this.bucket[row] = bucket; this.slot[row] = slot; this.first[row] = first; this.count[row] = count;
+  }
+
   private grow(): void {
     const g = (a: Int32Array): Int32Array => { const b = new Int32Array(a.length * 2); b.set(a); return b; };
     this.pipeline = g(this.pipeline); this.bucket = g(this.bucket); this.slot = g(this.slot); this.first = g(this.first); this.count = g(this.count);
@@ -77,6 +81,11 @@ export interface MeshEntry {
   /** Local bounding sphere (AC axes swapped to Y up): AABB centre and the farthest vertex. */
   cx: number; cy: number; cz: number; radius: number;
   triangles: number;
+  /** Library bookkeeping: the key in meshByKey, the number of chain levels naming this mesh, its distinct surface slots, freed flag. */
+  key: number;
+  refs: number;
+  slots: number[];
+  dead: boolean;
 }
 
 export interface ChainRec {
@@ -90,6 +99,10 @@ export interface ChainRec {
   sortX: number; sortY: number; sortZ: number;
   /** The mesh whose sphere bounds the part (first level that has one), or -1. */
   boundsMesh: number;
+  /** Library bookkeeping: the key in chainByKey, the number of object parts that use this chain, freed flag. */
+  key: number;
+  refs: number;
+  dead: boolean;
 }
 
 export interface ObjectPart {
@@ -103,6 +116,22 @@ export interface ObjectPart {
 export interface ObjectRec {
   objId: number;
   parts: ObjectPart[];
+  /** Library bookkeeping: the key in the object cache and the number of live parts placed from this record (0 = idle, evictable). */
+  key: number;
+  refs: number;
+}
+
+/** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean };
+
+/** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
+export const IDLE_OBJECT_LIMIT = 256;
+const NO_BYTES = new Uint8Array(0);
+
+export interface ModelLibStats {
+  meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number;
+  /** A texture was refused (array full) since the last `beginLoad`. */
+  pressure: boolean;
 }
 
 export class ModelLib {
@@ -113,11 +142,20 @@ export class ModelLib {
   readonly chains: ChainRec[] = [];
   private readonly chainByKey = new Map<number, number>();
   private readonly objects = new Map<number, ObjectRec | null>();
-  private readonly surfaceBindings = new Map<number, SurfaceBinding & { pipeline: number }>();
-  private readonly images = new Map<string, LayerHandle | null>();
+  private readonly surfaceBindings = new Map<number, Binding>();
+  private readonly bindingBySlot = new Map<number, Binding>();
+  /** Texture images this library holds layers for: size/wrap key and whether the image is paletted. A refused (null) acquire is never recorded. */
+  private readonly images = new Map<string, { key: { width: number; height: number; wrap: 'clamp' | 'repeat' }; paletted: boolean }>();
   private readonly slotPipeline: number[] = [];
   private nextSlot = 0;
-  private lostLayer: LayerHandle | null = null;
+  private readonly freeSlots: number[] = [];
+  private readonly freeMeshIdx: number[] = [];
+  private readonly freeChainIdx: number[] = [];
+  /** Batch-table row ranges of freed meshes, by row count. */
+  private readonly freeRows = new Map<number, number[]>();
+  /** Object records no live part uses, oldest first. */
+  private readonly idle = new Set<ObjectRec>();
+  private pressure = false;
 
   constructor(
     private readonly src: ModelSources,
@@ -137,61 +175,94 @@ export class ModelLib {
     } catch { return null; }
   }
 
-  private acquire(id: string, img: RgbaImage, clamp: boolean): LayerHandle | null {
+  /** Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). Null: refused, not cached. */
+  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean): { h: LayerHandle; paletted: boolean } | null {
     const have = this.images.get(id);
-    if (have !== undefined) return have;
-    const h = this.textures.acquire(id, { width: img.width, height: img.height, wrap: clamp ? 'clamp' : 'repeat' }, img.data);
-    this.images.set(id, h);
-    return h;
-  }
-
-  private solidLayer(rgb: number): LayerHandle | null {
-    const px = new Uint8Array([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255]);
-    return this.acquire(`c:${rgb.toString(16)}`, { data: px, width: 1, height: 1 }, false);
-  }
-
-  private missingLayer(): LayerHandle | null {
-    if (!this.lostLayer) {
-      const px = new Uint8Array([255, 0, 255, 255]);
-      this.lostLayer = this.acquire('c:missing', { data: px, width: 1, height: 1 }, false);
+    if (have) {
+      const h = this.textures.acquire(id, have.key, NO_BYTES);
+      return h ? { h, paletted: have.paletted } : null;
     }
-    return this.lostLayer;
+    const img = decode();
+    if (!img) return null;
+    const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
+    const h = this.textures.acquire(id, key, img.data);
+    if (!h) { this.pressure = true; return null; }
+    const paletted = isPalettedImage(img);
+    this.images.set(id, { key, paletted });
+    return { h, paletted };
+  }
+
+  private releaseImage(id: string): void {
+    if (!id) return;
+    this.textures.release(id);
+    if (this.textures.refs(id) === 0) this.images.delete(id);
+  }
+
+  private solidAcquire(rgb: number): { id: string; h: LayerHandle } | null {
+    const id = `c:${rgb.toString(16)}`;
+    const r = this.acquire(id, () => ({ data: new Uint8Array([(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255]), width: 1, height: 1 }), false);
+    return r ? { id, h: r.h } : null;
+  }
+
+  private missingAcquire(): { id: string; h: LayerHandle } | null {
+    const r = this.acquire('c:missing', () => ({ data: new Uint8Array([255, 0, 255, 255]), width: 1, height: 1 }), false);
+    return r ? { id: 'c:missing', h: r.h } : null;
   }
 
   /** The surface's slot, delayed list and pipeline for one wrap mode (surface id 0 / unreadable = the magenta missing layer, opaque). */
-  surfaceBinding(surfaceId: number, clamp: boolean): SurfaceBinding & { pipeline: number } {
+  surfaceBinding(surfaceId: number, clamp: boolean): Binding {
     const key = surfaceId * 2 + (clamp ? 1 : 0);
     const have = this.surfaceBindings.get(key);
     if (have) return have;
     const s = surfaceId ? this.readSurface(surfaceId) : null;
     let layer: LayerHandle | null = null;
+    let imageId = '';
     let paletted = false;
+    let degraded = false;
     let type = s ? s.type : 0;
     if (s) {
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
-        let img: RgbaImage | null = null;
-        try { img = this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { img = null; }
-        if (img) {
-          paletted = isPalettedImage(img);
-          layer = this.acquire(`t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`, img, clamp);
-        }
+        const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
+        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
+        if (r) { layer = r.h; imageId = id; paletted = r.paletted; } else if (this.pressure) degraded = true;
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
-        layer = this.solidLayer(s.colorValue ? s.colorValue & 0xffffff : unlit ? 0xffffff : 0xcccccc);
+        const r = this.solidAcquire(s.colorValue ? s.colorValue & 0xffffff : unlit ? 0xffffff : 0xcccccc);
+        if (r) { layer = r.h; imageId = r.id; }
       }
     } else {
-      layer = this.missingLayer();
+      const r = this.missingAcquire();
+      if (r) { layer = r.h; imageId = r.id; }
       type = 0;
     }
-    if (!layer) layer = this.missingLayer() ?? { bucket: 0, layer: 0 };
+    if (!layer) {
+      const r = this.missingAcquire();
+      if (r) { layer = r.h; imageId = r.id; } else { layer = { bucket: 0, layer: 0 }; imageId = ''; }
+      degraded = true;
+    }
     const st = surfaceDrawState(type);
     const delay = surfaceDelayList(type);
     const list = delay === 'none' ? 'opaque' : delay;
+    const rec = this.recordFor(s, type, layer, paletted);
+    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    this.surfaces.set(slot, rec);
+    delete this.slotBucket[slot];
+    const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
+    this.slotPipeline[slot] = pipeline;
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded };
+    this.surfaceBindings.set(key, b);
+    this.bindingBySlot.set(slot, b);
+    return b;
+  }
+
+  /** The surface record of a surface drawn with `layer`. */
+  private recordFor(s: Surface | null, type: number, layer: LayerHandle, paletted: boolean): SurfaceRecord {
+    const st = surfaceDrawState(type);
     const unlit = (type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
-    const rec: SurfaceRecord = {
+    return {
       bucket: layer.bucket, layer: layer.layer,
       alphaRef: st.alphaTest ? alphaTestRef(paletted) / 255 : 0,
       luminosity: unlit ? 1 : s && s.luminosity > 0 ? s.luminosity : 0,
@@ -199,13 +270,48 @@ export class ModelLib {
       uvScrollU: 0, uvScrollV: 0,
       flags: surfaceBlendsAdditive(type) ? SURFACE_FLAG_ADDITIVE : 0,
     };
-    const slot = this.nextSlot++;
-    this.surfaces.set(slot, rec);
-    const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
-    this.slotPipeline[slot] = pipeline;
-    const b = { slot, list, pipeline } as SurfaceBinding & { pipeline: number };
-    this.surfaceBindings.set(key, b);
-    return b;
+  }
+
+  /**
+   * Bindings that fell back to the missing-texture layer because the texture arrays were full are NOT final: a refused acquire is never
+   * cached, so once layers were freed (idle objects collected) each is tried again and, when its texture now fits, its surface record and
+   * the batch rows that name its slot are rewritten in place. Returns how many were upgraded.
+   */
+  private retryDegraded(): number {
+    let upgraded = 0;
+    const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
+    for (const b of this.bindingBySlot.values()) {
+      if (!b.degraded) continue;
+      const surfaceId = Math.floor(b.key / 2), clamp = (b.key & 1) === 1;
+      const s = surfaceId ? this.readSurface(surfaceId) : null;
+      if (!s) continue;
+      const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
+      if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) continue;
+      const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
+      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
+      if (!r) continue;
+      const old = b.imageId;
+      b.imageId = id; b.degraded = false;
+      this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
+      delete this.slotBucket[b.slot];
+      for (const m of this.meshes) {
+        if (m.dead) continue;
+        for (let row = m.batchStart; row < m.batchEnd; row++) if (this.batches.slot[row] === b.slot) this.batches.bucket[row] = r.h.bucket;
+      }
+      this.releaseImage(old);
+      upgraded++;
+    }
+    this.pressure = keep;
+    return upgraded;
+  }
+
+  private unrefBinding(slot: number): void {
+    const b = this.bindingBySlot.get(slot);
+    if (!b || --b.refs > 0) return;
+    this.releaseImage(b.imageId);
+    this.surfaceBindings.delete(b.key);
+    this.bindingBySlot.delete(slot);
+    this.freeSlots.push(slot);
   }
 
   // ---------------------------------------------------------------------------------------------------------------- meshes
@@ -224,12 +330,12 @@ export class ModelLib {
     if (have !== undefined) return have;
     let idx = -1;
     const gfx = this.loadGfx(gfxId);
-    if (gfx) idx = this.addMesh(gfx, gfxId, building);
+    if (gfx) idx = this.addMesh(gfx, gfxId, building, key);
     this.meshByKey.set(key, idx);
     return idx;
   }
 
-  private addMesh(gfx: GfxObj, gfxId: number, building: boolean): number {
+  private addMesh(gfx: GfxObj, gfxId: number, building: boolean, key: number): number {
     const g = buildGfxObjGeometry(gfx);
     if (g.indices.length === 0) return -1;
     const tri = g.surfaceIndices.length;
@@ -268,25 +374,42 @@ export class ModelLib {
     let r2 = 0;
     for (let i = 0; i < p.length; i += 3) r2 = Math.max(r2, (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 + (p[i + 2] - cz) ** 2);
     const entry: MeshEntry = {
-      index: this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
-      ordered: g.batchOrdered, cx, cy, cz, radius: Math.sqrt(r2), triangles: idx.length / 3,
+      index: this.freeMeshIdx.pop() ?? this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
+      ordered: g.batchOrdered, cx, cy, cz, radius: Math.sqrt(r2), triangles: idx.length / 3, key, refs: 0, slots: [], dead: false,
     };
     this.placeInArena(entry, true);
-    this.meshes.push(entry);
+    for (const b of entry.rec.batches) if (!entry.slots.includes(b.surfaceSlot)) { entry.slots.push(b.surfaceSlot); this.bindingBySlot.get(b.surfaceSlot)!.refs++; }
+    this.meshes[entry.index] = entry;
     return entry.index;
   }
 
   private placeInArena(e: MeshEntry, fresh: boolean): void {
     e.rec = this.arena.add(e.geom, e.resolve);
-    let row = fresh ? -1 : e.batchStart;
-    if (fresh) e.batchStart = this.batches.n;
-    for (const b of e.rec.batches) {
-      const pipeline = this.slotPipeline[b.surfaceSlot];
-      const bucket = this.bucketOfSlot(b.surfaceSlot);
-      if (fresh) this.batches.push(pipeline, bucket, b.surfaceSlot, b.firstIndex, b.count);
-      else { this.batches.first[row] = b.firstIndex; this.batches.count[row] = b.count; row++; }
+    let row = e.batchStart;
+    if (fresh) {
+      const n = e.rec.batches.length;
+      const reuse = this.freeRows.get(n);
+      if (reuse && reuse.length > 0) row = reuse.pop()!; else { row = this.batches.n; for (let k = 0; k < n; k++) this.batches.push(0, 0, 0, 0, 0); }
+      e.batchStart = row;
+      e.batchEnd = row + n;
     }
-    if (fresh) e.batchEnd = this.batches.n;
+    for (const b of e.rec.batches) {
+      this.batches.set(row++, this.slotPipeline[b.surfaceSlot], this.bucketOfSlot(b.surfaceSlot), b.surfaceSlot, b.firstIndex, b.count);
+    }
+  }
+
+  /** Return a mesh whose last chain level is gone: its arena range, its batch rows, and its surface references. */
+  private freeMesh(index: number): void {
+    const e = this.meshes[index];
+    if (!e || e.dead) return;
+    this.arena.remove(e.rec.id);
+    for (const slot of e.slots) this.unrefBinding(slot);
+    this.meshByKey.delete(e.key);
+    const n = e.batchEnd - e.batchStart;
+    const fr = this.freeRows.get(n);
+    if (fr) fr.push(e.batchStart); else this.freeRows.set(n, [e.batchStart]);
+    e.dead = true;
+    this.freeMeshIdx.push(index);
   }
 
   private readonly slotBucket: number[] = [];
@@ -301,7 +424,7 @@ export class ModelLib {
   /** Re-add every mesh to a fresh arena (context loss); the batch rows are rewritten in place (same batch count per mesh). */
   rebuildArena(arena: MeshArena): void {
     this.arena = arena;
-    for (const e of this.meshes) this.placeInArena(e, false);
+    for (const e of this.meshes) if (!e.dead) this.placeInArena(e, false);
   }
 
   // ---------------------------------------------------------------------------------------------------------------- chains
@@ -327,11 +450,11 @@ export class ModelLib {
       let bounds = -1;
       for (let i = 0; i < ids.length; i++) {
         levelMesh[i] = ids[i] < 0 ? -1 : this.meshFor(ids[i], building);
-        if (bounds < 0 && levelMesh[i] >= 0) bounds = levelMesh[i];
+        if (levelMesh[i] >= 0) { this.meshes[levelMesh[i]].refs++; if (bounds < 0) bounds = levelMesh[i]; } // counted at once: nothing later in this call may free it
       }
       if (bounds >= 0) {
-        out = this.chains.length;
-        this.chains.push({ gfxId, degrades, levelMesh, sortX: gfx.sortCenter.x, sortY: gfx.sortCenter.z, sortZ: gfx.sortCenter.y, boundsMesh: bounds });
+        out = this.freeChainIdx.pop() ?? this.chains.length;
+        this.chains[out] = { gfxId, degrades, levelMesh, sortX: gfx.sortCenter.x, sortY: gfx.sortCenter.z, sortZ: gfx.sortCenter.y, boundsMesh: bounds, key, refs: 0, dead: false };
       }
     }
     this.chainByKey.set(key, out);
@@ -347,9 +470,10 @@ export class ModelLib {
     if (have !== undefined) return have;
     let rec: ObjectRec | null = null;
     const hi = (objId >>> 24) & 0xff;
+    const made: number[] = [];
     if (hi === PortalFileType.GraphicsObject) {
       const chain = this.chainFor(objId, building);
-      if (chain >= 0) rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY }] };
+      if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY }], key, refs: 0 }; }
     } else if (hi === PortalFileType.Setup) {
       let setup: SetupModel | null = null;
       try { const d = this.src.portal.getFileData(objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
@@ -358,13 +482,73 @@ export class ModelLib {
         for (const pl of getPartPlacements(setup)) {
           const chain = this.chainFor(pl.gfxObjId, building);
           if (chain < 0) continue;
+          made.push(chain);
           parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale) });
         }
-        if (parts.length > 0) rec = { objId, parts };
+        if (parts.length > 0) rec = { objId, parts, key, refs: 0 };
       }
+    }
+    if (rec) {
+      for (const p of rec.parts) this.chains[p.chain].refs++;
+      this.idle.add(rec); // until a part is placed from it
+    } else {
+      for (const c of made) if (this.chains[c].refs === 0 && !this.chains[c].dead) this.evictChain(c);
     }
     this.objects.set(key, rec);
     return rec;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------- lifetime
+
+  /** A part placed from `rec` went live. */
+  retainObject(rec: ObjectRec): void {
+    if (rec.refs++ === 0) this.idle.delete(rec);
+  }
+
+  /** A part placed from `rec` was freed; a record with no live part becomes evictable. */
+  releaseObject(rec: ObjectRec): void {
+    if (rec.refs > 0 && --rec.refs === 0) this.idle.add(rec);
+  }
+
+  /**
+   * Evict idle object records beyond `maxIdle` (oldest first): their chains, meshes (arena range, batch rows) and surface bindings
+   * (texture layers, slots) go once nothing else refers to them.
+   */
+  collect(maxIdle = IDLE_OBJECT_LIMIT): void {
+    while (this.idle.size > maxIdle) {
+      const rec = this.idle.values().next().value as ObjectRec;
+      this.idle.delete(rec);
+      this.objects.delete(rec.key);
+      for (const p of rec.parts) { const c = this.chains[p.chain]; if (--c.refs === 0) this.evictChain(p.chain); }
+    }
+  }
+
+  /** Call before loading a block's objects: evicts what is idle (everything idle when a texture was refused since the last call). */
+  beginLoad(): void {
+    const p = this.pressure;
+    this.pressure = false;
+    this.collect(p ? 0 : IDLE_OBJECT_LIMIT);
+    this.retryDegraded();
+  }
+
+  private evictChain(index: number): void {
+    const c = this.chains[index];
+    if (!c || c.dead) return;
+    this.chainByKey.delete(c.key);
+    for (let i = 0; i < c.levelMesh.length; i++) {
+      const mi = c.levelMesh[i];
+      if (mi >= 0 && --this.meshes[mi].refs === 0) this.freeMesh(mi);
+    }
+    c.dead = true;
+    this.freeChainIdx.push(index);
+  }
+
+  get stats(): ModelLibStats {
+    let meshes = 0; for (const m of this.meshes) if (!m.dead) meshes++;
+    let chains = 0; for (const c of this.chains) if (!c.dead) chains++;
+    let degraded = 0; for (const b of this.bindingBySlot.values()) if (b.degraded) degraded++;
+    let objects = 0; for (const o of this.objects.values()) if (o) objects++;
+    return { meshes, chains, objects, idleObjects: this.idle.size, bindings: this.bindingBySlot.size, degradedBindings: degraded, pressure: this.pressure };
   }
 
   /** Parsed GfxObj (not cached): the punch builder reads a building part's drawing BSP once. */
