@@ -21,6 +21,9 @@ import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
+import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
+import { CellLightGather, CellLightStore } from './world/CellLights.js';
+import { degradeLevelDerived } from '@ac/world-geom';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
@@ -44,6 +47,7 @@ export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, ty
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
 export * from './world/CellBake.js';
+export * from './world/CellLights.js';
 
 export interface FrameStats {
   draws: number;
@@ -61,6 +65,9 @@ export interface FrameStats {
   /** Cumulative block requests refused for lack of a slot (`loadBlock` returned false), and loaded blocks evicted for a nearer one. Non-zero = terrain is missing. */
   blocksRefused: number;
   blocksEvicted: number;
+  /** Env cells drawn this frame (the host's `CellFrame.drawn`), and the static lights pooled for them. */
+  cellsDrawn?: number;
+  cellLights?: number;
 }
 
 export interface FrameInput {
@@ -119,7 +126,7 @@ export interface CellFrameInput {
   readonly pool: CellIdListInput;
 }
 
-/** What `setCellFrame` last recorded (scalars only: no per-frame allocation). The cell DRAW path (A2.5) replaces this stub. */
+/** What `setCellFrame` last recorded (scalars only: no per-frame allocation). */
 export interface CellFrameRecord { frames: number; mode: number; frameNo: number; landscape: boolean; drawn: number; rects: number; openGate: number; pool: number }
 
 export interface DrawTarget {
@@ -342,10 +349,38 @@ export class Acgl2 {
     mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
     // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
-    mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!);
+    this.cellLib!.bake = this.cellBake;
+    mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
+
+  // ------------------------------------------------------------------------------------------------ cell lighting (M2, A2.5)
+  /** The pooled static lights of this frame, the bake against them, each cell's own lights, and the gather that fills the pool. */
+  readonly staticLights = new StaticLightPool();
+  readonly cellBake = new CellBakeCache(this.staticLights);
+  private readonly cellLightStore = new CellLightStore();
+  private readonly cellLightGather = new CellLightGather(this.cellLightStore);
+  private poolIds = new Int32Array(64);
+  private poolN = 0;
+  private readonly lightIdx = new Int32Array(MAX_STATIC_LIGHTS);
+  private readonly pickIdx = new Int32Array(8);
+  private readonly pickD = new Float64Array(8);
+  private readonly centre = new Float64Array(3);
+  /** The viewer light (retail `SmartBox::viewer_light`, a dynamic point light riding the player): x, y, z (world), r, g, b, intensity, falloff. */
+  private readonly viewerLight = new Float64Array(8);
+  private viewerLightOn = false;
+  private readonly viewerPick = new Int32Array(1);
+  private readonly sealedAmbient = Float32Array.from(SEALED_CELL_AMBIENT);
+  private lastDegMul = NaN;
+  private maxStatic = 40;
+  private cellsDrawnN = 0;
+  /** Push a rebaked cell's colours to its arena mesh (the caller's `upload` sends them). */
+  private readonly recolor = (key: number, res: CellBakeResult): void => {
+    const rec = this.cellLib?.get(key >>> 0);
+    if (!rec || rec.mesh < 0 || !this.lib) return;
+    this.lib.meshArena.updateColors(this.lib.meshes[rec.mesh].rec.id, res.colors, res.backColors ?? undefined);
+  };
 
   /**
    * Load a landblock's terrain (and its statics, buildings and scenery when `objects`). Needs `attachDats`.
@@ -392,14 +427,97 @@ export class Acgl2 {
     return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
   }
 
-  /** The last `setCellFrame` snapshot, as scalars. A2.5 consumes the frame; until then it is only recorded. */
+  /** The last `setCellFrame` snapshot, as scalars. */
   readonly cellFrameRecord: CellFrameRecord = { frames: 0, mode: 0, frameNo: 0, landscape: true, drawn: 0, rects: 0, openGate: 0, pool: 0 };
 
-  /** This frame's cell visibility. Stub (A2.2): records the counts; the frame is the host's reused object, so nothing of it is kept. */
+  /**
+   * This frame's cell visibility (call it before `beginFrame`; it is kept until the next call). The drawn and pool ids are COPIED (the host reuses its sets).
+   * Without a cell frame, or after `clearCellFrame`, the world draws the landscape alone, exactly as before M2.
+   */
   setCellFrame(frame: CellFrameInput): void {
     const r = this.cellFrameRecord;
     r.frames++; r.mode = frame.mode; r.frameNo = frame.frameNo; r.landscape = frame.landscape;
     r.drawn = frame.drawn.count; r.rects = frame.rects.count; r.openGate = frame.openGate.count; r.pool = frame.pool.count;
+    const w = this.world;
+    if (!w) return;
+    w.setCellDraw(frame.mode, frame.landscape, frame.drawn.ids, frame.drawn.count);
+    const n = frame.pool.count;
+    if (n > this.poolIds.length) { let c = this.poolIds.length; while (c < n) c *= 2; this.poolIds = new Int32Array(c); }
+    for (let i = 0; i < n; i++) this.poolIds[i] = frame.pool.ids[i] | 0;
+    this.poolN = n;
+  }
+
+  /** The host's feed went away: draw the landscape alone again. */
+  clearCellFrame(): void { this.world?.clearCellDraw(); this.poolN = 0; this.viewerLightOn = false; }
+
+  /**
+   * The viewer light for this frame (call before `beginFrame`, with the cell frame): retail adds one white DYNAMIC point light to the player's cell every
+   * frame (`SmartBox::set_viewer` @ 00452c40: intensity `s_fViewerLightIntensity`, falloff `s_fViewerLightFalloff`, 2 m above the player), and the cell draw
+   * lights cell geometry and objects with the dynamic lights, so a wall near the player is lit by it. `on` false (the host's rule: the player is in a cell)
+   * leaves it out. `falloff` is the DAT-style falloff (the range is 1.5 times it). Scalars, so a frame allocates nothing.
+   */
+  setViewerLight(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void {
+    this.viewerLightOn = on;
+    const v = this.viewerLight;
+    v[0] = x; v[1] = y; v[2] = z; v[3] = r; v[4] = g; v[5] = b; v[6] = intensity; v[7] = falloff;
+  }
+
+  /**
+   * Per frame, after the camera is known and before the cull: the dungeon ambient, the pooled static lights (nearest `max_static_lights` of the cells in the pool),
+   * the rebake of cells whose pool count changed, and the Lights block (the pool as static lights, one set per drawn cell for the cell's objects).
+   */
+  private prepareCells(f: FrameInput): void {
+    const w = this.world!;
+    this.cellsDrawnN = 0;
+    if (!w.cellFrameActive) { w.ambientOverride = null; return; }
+    w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
+    if (f.degMul !== this.lastDegMul) { this.lastDegMul = f.degMul; this.maxStatic = degradeLevelDerived(f.degMul).maxStaticLights; }
+    const pool = this.staticLights;
+    this.cellLightGather.gather(this.poolIds, this.poolN, f.cameraPos, this.maxStatic, pool);
+    // Every DRAWN cell whose bake is at another pooled count is rebaked now, before anything draws, unthrottled (retail burns a mesh's static light as it draws it, D3DPolyRender::
+    // SetStaticLightingVertexColors: a building of 100+ cells must not light up 8 a frame, and a cell loaded this frame, which `bake` lit against the last frame's pool, must not
+    // draw stale). The cells that are loaded but not drawn (a dungeon holds 600+) are left to the throttled update, or to their first draw.
+    const nDrawn = w.drawnCellCount;
+    for (let k = 0; k < nDrawn; k++) this.cellBake.refresh(w.drawnCellKey(k), this.recolor);
+    this.cellBake.update(this.recolor);
+    this.beginLights();
+    const t = this.lightTable, d = pool.data;
+    for (let i = 0; i < pool.count; i++) {
+      const o = i * 8;
+      this.lightIdx[i] = t.addLight(d[o], d[o + 1], d[o + 2], d[o + 3], d[o + 4], d[o + 5], d[o + 6], d[o + 7], true);
+    }
+    const nl = pool.count, nd = w.drawnCellCount;
+    this.cellsDrawnN = nd;
+    // The viewer light: one dynamic light, in a set of its own for the cell geometry and as the last entry of every object set (after the nearest 7 static lights).
+    let vi = -1;
+    w.cellMeshLightSet = -1; // the set tables restart every beginFrame
+    if (this.viewerLightOn) {
+      const v = this.viewerLight;
+      vi = t.addLight(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], false);
+      if (vi >= 0) { this.viewerPick[0] = vi; w.cellMeshLightSet = t.addSet(this.viewerPick, 1); }
+    }
+    if (nl > 0 || vi >= 0) {
+      const cap = vi >= 0 ? 7 : 8;
+      const pick = this.pickIdx, pd = this.pickD, c = this.centre;
+      for (let k = 0; k < nd; k++) {
+        if (!w.drawnCellCentre(k, c)) continue;
+        let np = 0;
+        for (let i = 0; i < nl; i++) {
+          const li = this.lightIdx[i];
+          if (li < 0) continue;
+          const o = i * 8;
+          const dx = d[o] - c[0], dy = d[o + 1] - c[1], dz = d[o + 2] - c[2];
+          const dist = dx * dx + dy * dy + dz * dz;
+          if (np === cap && !(dist < pd[cap - 1])) continue;
+          let j = np < cap ? np++ : cap - 1;
+          while (j > 0 && pd[j - 1] > dist) { pd[j] = pd[j - 1]; pick[j] = pick[j - 1]; j--; }
+          pd[j] = dist; pick[j] = li;
+        }
+        if (vi >= 0) pick[np++] = vi;
+        w.setDrawnCellLightSet(k, np > 0 ? t.addSet(pick, np) : -1);
+      }
+    }
+    this.updateLights();
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -430,11 +548,12 @@ export class Acgl2 {
     this.cache.resetFrame();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
+    this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
+    this.cameraKnown = true;
+    this.prepareCells(f);
     w.cull(f);
     w.updateUniforms(f);
     this.lastFrame = f;
-    this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
-    this.cameraKnown = true;
     this.frameBegun = true;
   }
 
@@ -460,7 +579,8 @@ export class Acgl2 {
     this.cache.viewport(0, 0, t.width, t.height);
   }
 
-  private runWorldList(list: Int32Array, count: number, t: DrawTarget): void {
+  /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1): void {
     const w = this.world;
     const pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
@@ -487,7 +607,14 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
-    this.executor.execute(list, count, ctx);
+    if (splitAt < 0) this.executor.execute(list, count, ctx);
+    else {
+      this.executor.execute(list, splitAt, ctx);
+      this.cache.depthMask(true);
+      this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
+      this.cache.note();
+      this.executor.execute(list, count, ctx, splitAt);
+    }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
@@ -495,7 +622,9 @@ export class Acgl2 {
   drawOpaque(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    this.runWorldList(w.opaqueList, w.opaqueCount, t);
+    // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
+    const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
+    this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
@@ -557,6 +686,8 @@ export class Acgl2 {
       blocksCapacity: MAX_BLOCKS,
       blocksRefused: this.loader?.refused ?? 0,
       blocksEvicted: this.loader?.evicted ?? 0,
+      cellsDrawn: this.cellsDrawnN,
+      cellLights: this.staticLights.count,
     };
   }
 

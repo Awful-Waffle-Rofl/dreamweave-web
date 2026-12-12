@@ -36,7 +36,7 @@ describe.skipIf(!HAS_DATS)('acgl2 world lifecycle (Holtburg dats)', () => {
     const cellDb = openDat(DAT_PATHS.cell);
     const region = new RegionDesc(new DatReader(portalDb.getFileData(0x13000000)!));
     dats = { cell: cellDb, portal: portalDb, region } as unknown as Acgl2Dats;
-  });
+  }, 300_000); // opening the dats took 81 s on a loaded sim box; the default 60 s hook timeout failed the suite
 
   function fresh(): Acgl2 {
     const fake = createFakeGl();

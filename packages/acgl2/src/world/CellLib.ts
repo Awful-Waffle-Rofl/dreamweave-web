@@ -35,6 +35,7 @@ import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { BLOCK_SIZE } from './World.js';
+import type { CellBakeCache } from './CellBake.js';
 import { acFrameMatrix, buildCellGeometryData, retailPortalPunchDrawn } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import type { ModelLib } from './ModelLib.js';
@@ -101,6 +102,11 @@ export class CellLib {
   /** The arena the punch meshes are in; must be `lib.meshArena` (checked). */
   private arena: MeshArena;
   private readonly freePunchIds: number[] = [];
+  /**
+   * The static light bake (A2.3), set by the host of the cell side (`Acgl2.attachDats`): when present every cell is baked at `acquireBuilt` (keyed by its cell id) and its mesh is
+   * added `recolorable`, with the cache's live colour arrays as the vertex colours; `release` drops the bake. Null = white vertices (the A2.1 behaviour).
+   */
+  bake: CellBakeCache | null = null;
 
   constructor(
     private readonly lib: ModelLib,
@@ -181,7 +187,18 @@ export class CellLib {
       const geom: MeshGeometryInput = {
         positions: data.positions, normals: data.normals, uvs: data.uvs, indices: Uint32Array.from(idx), surfaceIndices: keys, doubleSided: dbl,
       };
-      ({ chain, mesh } = this.lib.addCellObject(geom, surfaceIds));
+      if (this.bake) {
+        // Cell frame in the renderer's world: origin (x, z, y) + the landblock offset, orientation (-x, -z, -y, w) (the quaternion the three.js path places the cell group with).
+        const o = source.position.origin, q = source.position.orientation;
+        const res = this.bake.bake(id, {
+          positions: data.positions, normals: data.normals,
+          origin: [((id >>> 24) & 0xff) * BLOCK_SIZE + o.x, o.z, ((id >>> 16) & 0xff) * BLOCK_SIZE + o.y],
+          orientation: [-q.x, -q.z, -q.y, q.w],
+        }, { back: doubleSidedTriangles > 0 });
+        geom.colors = res.colors;
+        if (res.backColors) geom.backColors = res.backColors;
+      }
+      ({ chain, mesh } = this.lib.addCellObject(geom, surfaceIds, this.bake !== null));
     }
 
     const punch = this.buildPunch(cellStruct, source);
@@ -208,6 +225,7 @@ export class CellLib {
     this.checkArena();
     if (--rec.refs > 0) return;
     this.cells.delete(rec.cellId);
+    this.bake?.release(rec.cellId);
     if (rec.chain >= 0) this.lib.releaseCellObject(rec.chain);
     const pun = this.punchGeoms.get(rec);
     if (pun) {

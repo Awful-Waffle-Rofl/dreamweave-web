@@ -23,6 +23,7 @@ import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { CellLib, CellRec, CellSource } from './CellLib.js';
 import type { ModelLib } from './ModelLib.js';
 import { BLOCK_SIZE, PART_CELL, PART_CELL_MESH, type World } from './World.js';
+import { CELL_LIGHT_FLOATS, type CellLightStore } from './CellLights.js';
 
 interface V3 { x: number; y: number; z: number }
 interface Q4 { w: number; x: number; y: number; z: number }
@@ -77,7 +78,8 @@ export interface CellStabs { readonly filed: readonly number[]; readonly unfiled
 
 interface LoadedCell { rec: CellRec; slot: number; punchId: number; parts: number; stabs: number; filed: number[]; unfiled: UnfiledStab[] }
 
-interface StabInfo { animated: boolean; scripted: boolean; parts: Array<{ box: Box; frame: FrameLike | null; scale: V3 | null }> }
+/** `lights`: the Setup's LightInfo as [offset x, y, z (render axes), r, g, b (bytes / 255), intensity, falloff] each. */
+interface StabInfo { animated: boolean; scripted: boolean; lights: number[]; parts: Array<{ box: Box; frame: FrameLike | null; scale: V3 | null }> }
 
 /** The model-keyed caches (a Setup's or GfxObj's boxes: small, shared by every block) hold this many entries; the oldest go first. */
 const CACHE_LIMIT = 4096;
@@ -106,6 +108,8 @@ export class CellLoader {
     private readonly reader: CellReader,
     private readonly slots: CellSlots,
     readonly policy: CellStabPolicy = { ...DEFAULT_STAB_POLICY },
+    /** Where each cell's static lights are filed for the per-frame pool (see CellLights.ts); null = none are kept. */
+    private readonly lightStore: CellLightStore | null = null,
   ) {}
 
   has(cellId: number): boolean { return this.loaded.has(cellId >>> 0); }
@@ -140,6 +144,7 @@ export class CellLoader {
     }
 
     // Its stabs.
+    const lights: number[] = [];
     const stabList = data.source.staticObjects;
     for (let si = 0; si < stabList.length; si++) {
       const stab = stabList[si];
@@ -154,11 +159,20 @@ export class CellLoader {
       sm[12] += ox; sm[14] += oz;
       const spill = this.spillOf(id, stab, info, data);
       const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
+      if (n > 0 && info.lights.length > 0) {
+        // The object frame applied to each LightInfo offset (render axes): the world position of a static light.
+        for (let k = 0; k + CELL_LIGHT_FLOATS <= info.lights.length; k += CELL_LIGHT_FLOATS) {
+          const lx = info.lights[k], ly = info.lights[k + 1], lz = info.lights[k + 2];
+          lights.push(sm[0] * lx + sm[4] * ly + sm[8] * lz + sm[12], sm[1] * lx + sm[5] * ly + sm[9] * lz + sm[13], sm[2] * lx + sm[6] * ly + sm[10] * lz + sm[14],
+            info.lights[k + 3], info.lights[k + 4], info.lights[k + 5], info.lights[k + 6], info.lights[k + 7]);
+        }
+      }
       if (n > 0) {
         entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;
       } else entry.unfiled.push({ index: si, id: stab.id, reason: 'noGeometry' });
     }
+    this.lightStore?.set(id, lights.length > 0 ? Float64Array.from(lights) : null);
     this.loaded.set(id, entry);
     this.stats.cells = this.loaded.size;
     return true;
@@ -169,6 +183,7 @@ export class CellLoader {
     const id = cellId >>> 0;
     const c = this.loaded.get(id);
     if (!c) return;
+    this.lightStore?.delete(id);
     this.world.removeCell(id);
     this.cells.release(c.rec);
     this.loaded.delete(id);
@@ -278,7 +293,7 @@ export class CellLoader {
     let info: StabInfo | null = null;
     if (hi === PortalFileType.GraphicsObject) {
       const box = this.gfxBox(stabId);
-      info = { animated: false, scripted: false, parts: box ? [{ box, frame: null, scale: null }] : [] };
+      info = { animated: false, scripted: false, lights: [], parts: box ? [{ box, frame: null, scale: null }] : [] };
     } else if (hi === PortalFileType.Setup) {
       const setup = this.lib.setupOf(stabId);
       if (setup) {
@@ -287,7 +302,7 @@ export class CellLoader {
           const box = this.gfxBox(pl.gfxObjId);
           if (box) parts.push({ box, frame: pl.frame, scale: pl.scale ?? null });
         }
-        info = { animated: setup.defaultAnimation !== 0, scripted: setup.defaultScript !== 0, parts };
+        info = { animated: setup.defaultAnimation !== 0, scripted: setup.defaultScript !== 0, lights: setupLights(setup), parts };
       }
     }
     return remember(this.stabCache, stabId, info);
@@ -300,4 +315,15 @@ function rotate(q: Q4, p: V3): V3 {
   const { w, x, y, z } = q;
   const ix = w * p.x + y * p.z - z * p.y, iy = w * p.y + z * p.x - x * p.z, iz = w * p.z + x * p.y - y * p.x, iw = -x * p.x - y * p.y - z * p.z;
   return { x: ix * w - iw * x - iy * z + iz * y, y: iy * w - iw * y - iz * x + ix * z, z: iz * w - iw * z - ix * y + iy * x };
+}
+
+/** A Setup's LightInfo as flat records [offset in render axes (x, z, y), r, g, b (bytes / 255), intensity, falloff]; none when the Setup has no lights. */
+function setupLights(setup: { lights?: Map<number, { color: number; intensity: number; falloff: number; viewerSpaceLocation: { origin: V3 } }> }): number[] {
+  const out: number[] = [];
+  if (!setup.lights) return out;
+  for (const l of setup.lights.values()) {
+    const o = l.viewerSpaceLocation.origin;
+    out.push(o.x, o.z, o.y, ((l.color >> 16) & 0xff) / 255, ((l.color >> 8) & 0xff) / 255, (l.color & 0xff) / 255, l.intensity, l.falloff);
+  }
+  return out;
 }

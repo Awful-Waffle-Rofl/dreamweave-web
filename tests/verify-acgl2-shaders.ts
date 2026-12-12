@@ -207,7 +207,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)));');
     expect(cell.vertex).not.toContain('u_sunColor.rgb');
     expect(cell.vertex).not.toContain('u_sunDir.xyz');
-    expect(cell.vertex).not.toContain('u_ambient.w'); // no object ambient scale underground
+    expect(cell.vertex).toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // a cell mesh takes the ambient as is; only an OBJECT in a cell (set >= 255) takes the object scale
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
     expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * (1.0 - v_part.x);');
     expect(cell.fragment).toContain('float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;');
@@ -216,10 +216,12 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
 
   it('the light sum is clamp(baked + ambient + dynamic term) and skips static lights and out-of-range indices', () => {
     const f = norm(GLSL_CELL_LIGHT);
-    expect(f).toContain('vec3 sum = baked + u_ambient.rgb;');
+    expect(f).toContain('bool obj = set >= 255;');
+    expect(f).toContain('if (obj) set -= 256;');
+    expect(f).toContain('vec3 sum = (obj ? vec3(0.0) : baked) + u_ambient.rgb * (obj ? u_ambient.w : 1.0);');
     expect(f).toContain('if (set >= 0 && set < u_lightCount.y)');
     expect(f).toContain('if (idx < 0 || idx >= u_lightCount.x) break;');
-    expect(f).toContain('if (l.col.w > 0.5) continue;');
+    expect(f).toContain('if (l.col.w > 0.5 && !obj) continue;');
     expect(f).toContain('if (d >= l.pos.w || d <= 0.0) continue;');
     expect(f).toContain('sum += l.col.rgb * (max(0.0, dot(n, lv) / d) / d);');
     expect(f).toContain('return clamp(sum, 0.0, 1.0);');

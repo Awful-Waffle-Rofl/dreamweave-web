@@ -60,7 +60,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { backdropTrace, cameraGateView, cellPortalGraph, floodIndoorView, openingStats, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { backdropTrace, backdropVisible, cameraGateView, cellPortalGraph, floodIndoorClips, floodIndoorView, openingStats, outsidePortalPolygons, type ClipRect, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
 import { ancestryKind } from './scene/WarmupTimeline.js';
@@ -196,7 +196,8 @@ import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStat
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
-import { createAcgl2Roots } from './dreamweave/acgl2/roots.js';
+import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
+import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -565,7 +566,7 @@ import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
-import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { RETAIL_LIGHT_RANGE_ADJUST, currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -2711,6 +2712,8 @@ async function main() {
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
   const acgl2Page = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
+  const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
+  const acgl2IndoorClips = new Map<number, ClipRect>();
   const acgl2PortedMeshes = new Set<THREE.Object3D>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
   if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
@@ -24380,7 +24383,7 @@ async function main() {
 
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), debug builds only, default OFF: `?acgl2=1` or `acDebug.setAcgl2(bool)` draws outdoor
   // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
-  if (DW_DIAG_BUILD && acgl2Hub) {
+  if (DW_DIAG_BUILD && acgl2Hub && acgl2CellHub) {
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub,
       setVisible: setVisibleQuiet,
@@ -24401,6 +24404,34 @@ async function main() {
       dats: () => (regionDesc && !ac1999World
         ? { cell: cellDb, portal: worldPortalDb, region: regionDesc, highRes: sharedPortal ? highResDb : null }
         : null),
+      // The env-cell feed (M2): acgl2 draws the cells too, in every view (outdoors, an indoor view, a dungeon). The sources are the three-side rules' own answers,
+      // read inside the draw (after applySurfaceCellVisibility / updateIndoorView / DungeonCellFlood.apply, before the flood's restore).
+      cells: {
+        hub: acgl2CellHub,
+        sources: {
+          surface: () => landblockObjects.surfaceCellRegistry,
+          indoorView: () => sceneManager.indoorView,
+          indoorClip: (cam) => floodIndoorClips(sceneManager.indoorView, cam, acgl2IndoorClips),
+          dungeon: {
+            active: () => playerInDungeon && !!activeDungeonGroup,
+            cells: () => dungeonRenderer.cellGroups,
+            drawnCells: (cam) => dungeonCellFlood.drawnCells(cam),
+          },
+          // An indoor view draws the landscape only while its backdrop test says so (retail: an outside portal in view); outdoors, as three does.
+          landscape: (cam) => (sceneManager.indoorView ? backdropVisible(cam, sceneManager.indoorView) : landblockObjects.landscapeVisible),
+        },
+        drawables: createAcgl2CellDrawables({
+          surface: (blockKey, index) => landblockObjects.surfaceCellRegistry.get(blockKey)?.meshes.get(index),
+          dungeon: (id) => dungeonRenderer.cellGroups.get(id),
+        }),
+        // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
+        viewerLight: (out) => {
+          const p = viewerLight.position, c = viewerLight.color;
+          out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = c.r; out[4] = c.g; out[5] = c.b;
+          out[6] = viewerLight.intensity; out[7] = viewerLight.distance / RETAIL_LIGHT_RANGE_ADJUST;
+          return viewerLight.visible;
+        },
+      },
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
       outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
