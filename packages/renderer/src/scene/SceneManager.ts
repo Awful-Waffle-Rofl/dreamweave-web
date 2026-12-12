@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { mirrorCameraX, installMirrorAwareCulling, type MirrorCullingRenderer } from './WorldMirror.js';
-import { retailVerticalFovDeg } from './RetailCamera.js';
-import { fovForViewDistanceRatio, nearForFovChange } from '../effects/PortalSpaceModel.js';
+import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { ProgramRetention, type RetainableProgram } from './ProgramRetention.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
@@ -250,18 +249,11 @@ export class SceneManager {
    * out-of-range result is rejected and the previous projection kept.
    */
   private applyGameFov(): void {
-    const v = retailVerticalFovDeg(this.gameFovDeg, this.aspect);
-    if (v !== null) {
-      if (this.viewDistanceRatio === null) {
-        this.camera.fov = v;
-        this.camera.near = this.baseNear;
-      } else {
-        const zoomed = fovForViewDistanceRatio(v, this.viewDistanceRatio);
-        this.camera.fov = zoomed;
-        // The portal zoom opens the FOV to ~179 degrees; scale the near plane with it so
-        // the floor beside the camera is not clipped to the clear colour.
-        this.camera.near = nearForFovChange(this.baseNear, v, zoomed);
-      }
+    // The lens maths is three-free (@ac/world-geom cameraMatrices.ts worldCameraLens); null keeps the previous projection.
+    const lens = worldCameraLens(this.gameFovDeg, this.aspect, this.baseNear, this.viewDistanceRatio);
+    if (lens !== null) {
+      this.camera.fov = lens.fovDeg;
+      this.camera.near = lens.near;
     }
   }
 
@@ -379,14 +371,16 @@ export class SceneManager {
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   /**
-   * DreamWeave acgl2 (dreamweave/acgl2/install.ts, debug builds only): draws an OUTDOOR world frame in place of the plain one;
-   * `plain` is the ordinary single three.js pass for a frame it hands back. Never called with an indoor view. Null (the default) = the plain draw.
+   * DreamWeave acgl2 (dreamweave/acgl2/install.ts, debug builds only): draws the world frame in place of the plain one;
+   * `plain` is the three.js draw for a frame it hands back (the single pass, or `renderIndoorView` while an indoor view is up).
+   * The hook decides whether it draws an indoor view: without the env-cell feed it hands those back. Null (the default) = the plain draw.
    */
   worldDrawHook: ((renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void) => void) | null = null;
   private readonly plainDraw = (): void => { this.renderer?.render(this.scene, this.camera); };
+  private readonly indoorDraw = (): void => { if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial); };
   private readonly drawWorld = (): void => {
-    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial);
-    else if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera, this.plainDraw);
+    if (this.worldDrawHook && this.renderer) this.worldDrawHook(this.renderer, this.scene, this.camera, this.indoorView ? this.indoorDraw : this.plainDraw);
+    else if (this.indoorView) this.indoorDraw();
     else this.plainDraw();
   };
 

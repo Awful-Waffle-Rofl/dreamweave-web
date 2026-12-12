@@ -118,7 +118,7 @@ class StubLib extends ModelLib {
       indices: Uint32Array.from([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0], doubleSided: [false, false],
     };
     const { chain } = this.addCellObject(geom, [0x08000001]); // the record owns the chain's one reference
-    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY }], key: objId, refs: 0 };
+    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY, index: 0, scale: null }], key: objId, refs: 0 };
     this.made.set(objId, rec);
     return rec;
   }

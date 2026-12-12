@@ -42,10 +42,12 @@ export interface Acgl2Handle {
   knobs: Acgl2Knobs;
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
+  /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
+  debugInstance?(): unknown;
 }
 
 export interface Acgl2Knobs {
-  /** Do not hide the ported roots from three's main pass (three draws its own world as well as acgl2). */
+  /** Do not hide the ported roots from three's main pass (three draws its own world as well as acgl2). With the cell feed attached acgl2 still draws the cells, and three's cell drawables are not hidden either, so every cell renders twice: a debug A/B only. */
   noPorted: boolean;
   /** Return from the frame early, after the named step (the rest of the frame is not drawn): what the frame holds at that point. */
   stopAfter: 'none' | 'sky' | 'opaque' | 'main';

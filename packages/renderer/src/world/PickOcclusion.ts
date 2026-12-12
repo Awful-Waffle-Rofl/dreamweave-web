@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import { occluderNearer, selfWinsPick } from '@ac/world-geom/pickGeom.js';
 
 /**
  * Whether `occluder` (the player's own model) is hit nearer along the ray than
@@ -11,7 +12,7 @@ export function occluderIsNearer(raycaster: THREE.Raycaster, occluder: THREE.Obj
   const self = raycaster.intersectObject(occluder, true)[0];
   if (!self) return false;
   const other = raycaster.intersectObject(target, true)[0];
-  return !!other && self.distance < other.distance;
+  return occluderNearer(self.distance, other?.distance);
 }
 
 /**
@@ -37,5 +38,5 @@ export function selfHitUnderRay(raycaster: THREE.Raycaster, playerModel: THREE.O
   if (!playerModel || !playerModel.visible) return null;
   const self = raycaster.intersectObject(playerModel, true)[0];
   if (!self) return null;
-  return targetDistance === undefined || self.distance < targetDistance ? self : null;
+  return selfWinsPick(self.distance, targetDistance) ? self : null;
 }

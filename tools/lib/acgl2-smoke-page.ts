@@ -180,6 +180,19 @@ function main(): unknown {
     a.invalidateGlState();
   }
 
+  // 1b. a part MOVED after its first upload, as the dynamic parts are every frame: the row is rewritten in place in the shadow (no view
+  //     allocated) and goes out as a partial row upload, and the draw lands at the new place. Part 1 moves up by 0.5; its old place empties.
+  {
+    a.parts!.tex.resetFrameStats();
+    a.parts!.set(1, translate(ORIGIN, 0.5, 0), [ORIGIN, 0, 0], 0);
+    const moved = draw(rows3);
+    checkAt('moved part: drawn at its new place (partial row upload of an in-place rewrite)', moved, ...toPix(0, 0.4), G.slice(0, 3));
+    checkAt('moved part: its old place is empty', moved, ...centre(1), [0, 0, 0]);
+    results.push({ name: 'moved part: the upload was one partial run, not the whole texture', samples: [], ok: a.parts!.tex.frameRuns === 1 && a.parts!.tex.frameFullUploads === 0 && a.parts!.tex.frameBytes === a.parts!.tex.width * 16, note: `runs ${a.parts!.tex.frameRuns}, bytes ${a.parts!.tex.frameBytes}` });
+    a.parts!.set(1, translate(ORIGIN + partX[1], 0, 0), [ORIGIN, 0, 0], 0); // back, for the scenarios below
+    draw(rows3);
+  }
+
   // 2. lighting: ambient 0.25, no sun -> texel * 0.25 (gamma-space modulate)
   frame({ ambient: [0.25, 0.25, 0.25] });
   check('lighting: ambient 0.25', draw(rows3), [{ part: 0, want: mul(R, 0.25) }, { part: 1, want: mul(G, 0.25) }, { part: 2, want: mul(B, 0.25) }]);
@@ -318,13 +331,15 @@ function main(): unknown {
   const cellParts: Array<{ part: number; at: number; set: number; lum: number; set0?: number[] }> = [
     { part: 20, at: 0, set: sets.setA, lum: -1, set0: [L.l0, L.l2] }, { part: 21, at: 1, set: -1, lum: -1 }, { part: 22, at: 2, set: sets.setB, lum: -1, set0: [L.l1] },
     { part: 23, at: 1, set: sets.setA, lum: 0.3, set0: [L.l0, L.l2] }, { part: 24, at: 1, set: sets.setHigh, lum: -1, set0: [3, 4, 5, 6, L.real4, 7, 8, L.real7] },
+    // OBJECTS in a cell (A2.5): light channel 256 + set. Part 25 sees set B (the STATIC light, which an object reads), part 26 sees set A; both ignore the baked colour.
+    { part: 25, at: 0, set: 256 + sets.setB, lum: -1, set0: [L.l1] }, { part: 26, at: 2, set: 256 + sets.setA, lum: -1, set0: [L.l0, L.l2] },
   ];
   for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
   const R3 = colours[0][1].slice(0, 3);
-  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255))): number[] => {
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1): number[] => {
     // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
     const set = c.set0 && lightsOn ? c.set0 : null;
-    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set));
+    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale));
     const [X, Y] = toPix(partX[c.at], -0.1);
     const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
     const px0 = sx.map((v) => v + partX[c.at]);
@@ -354,6 +369,26 @@ function main(): unknown {
     const noHigh = expectCell(cellParts[4], false);
     check('cell: set 191, lanes 4 and 7, light indices 254 and 255 (std140 set stride and lane indexing at the limits of the block)', draw(rowsFor([cellParts[4]]), hostile), [{ part: 1, want: wantHigh }], `${wantHigh} vs lit-less ${noHigh}`);
     results.push({ name: 'cell: control - the high set\'s two live lights change the pixel by more than the tolerance', samples: [], ok: Math.max(...wantHigh.map((v, i) => Math.abs(v - noHigh[i]))) > TOL * 3, note: `${wantHigh} vs ${noHigh}` });
+    {
+      // an object in a cell: no baked colour, ambient 0.1 * the object scale 0.5, the set's lights static or not
+      frame({ ambient: AMB, objectAmbientScale: 0.5 });
+      const o = { scale: 0.5 };
+      const objRows = [[PIPE_CELL, bucket4, 25, 0, cellMesh.firstIndex, cellMesh.count], [PIPE_CELL, bucket4, 26, 0, cellMesh.firstIndex, cellMesh.count]];
+      const want25 = expectCell(cellParts[5], true, undefined, o), want26 = expectCell(cellParts[6], true, undefined, o);
+      const bakedWouldBe = expectCell(cellParts[5]);
+      const noLight25 = expectCell(cellParts[5], false, undefined, o);
+      check('cell: an OBJECT in a cell (light channel 256 + set) ignores the baked colour, scales the ambient and reads the STATIC light of its set', draw(objRows), [{ part: 0, want: want25 }, { part: 2, want: want26 }], `${want25} vs cell-mesh reading ${bakedWouldBe}`);
+      results.push({ name: 'cell: control - the object\'s static light moves the pixel by more than the tolerance, and an object differs from the same part read as cell geometry', samples: [], ok: Math.max(...want25.map((v, i) => Math.abs(v - noLight25[i]))) > TOL * 3 && Math.max(...want25.map((v, i) => Math.abs(v - bakedWouldBe[i]))) > TOL * 3, note: `${want25} vs ${noLight25} / ${bakedWouldBe}` });
+      frame({ ambient: AMB });
+    }
+    {
+      // CELL GEOMETRY takes Frame.ambient.rgb * Frame.ambient.w as well (retail: one render ambient for walls and objects, SmartBox::SetWorldAmbientLight @ 004530a0)
+      frame({ ambient: AMB, objectAmbientScale: 2 });
+      const wantScaled = expectCell(cellParts[1], true, undefined, undefined, 2), wantBare = expectCell(cellParts[1]);
+      check('cell: GEOMETRY takes the ambient times Frame.ambient.w (objectAmbientScale 2)', draw(rowsFor([cellParts[1]])), [{ part: 1, want: wantScaled }], `${wantScaled} vs unscaled ${wantBare}`);
+      results.push({ name: 'cell: control - the ambient scale moves a wall pixel by more than the tolerance (a program that ignored Frame.ambient.w for geometry would fail the check above)', samples: [], ok: Math.max(...wantScaled.map((v, i) => Math.abs(v - wantBare[i]))) > TOL * 3, note: `${wantScaled} vs ${wantBare}` });
+      frame({ ambient: AMB });
+    }
     // an empty Lights table (count 0): lit parts fall back to baked + ambient
     a.lightTable.reset(CAM);
     a.lights!.update(a.lightTable);

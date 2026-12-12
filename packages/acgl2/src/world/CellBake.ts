@@ -229,14 +229,15 @@ export class CellBakeCache {
 
   get size(): number { return this.entries.size; }
 
-  has(key: number): boolean { return this.entries.has(key); }
+  /** Keys are held as int32 (`key | 0`): a cell id above 2^31 read from a typed array is a double, and a double Map key boxes a heap number per lookup. `onRebaked` therefore gets the int32 key (`>>> 0` for the id). */
+  has(key: number): boolean { return this.entries.has(key | 0); }
 
   /** The cell's current result, or undefined. */
-  get(key: number): CellBakeResult | undefined { return this.entries.get(key)?.result; }
+  get(key: number): CellBakeResult | undefined { return this.entries.get(key | 0)?.result; }
 
   /** True when the cell is unknown or was baked at a different pool count. */
   isStale(key: number): boolean {
-    const e = this.entries.get(key);
+    const e = this.entries.get(key | 0);
     return !e || e.result.bakedCount !== this.pool.count;
   }
 
@@ -248,6 +249,7 @@ export class CellBakeCache {
   bake(key: number, src: CellBakeSource, opts: CellBakeEntryOptions = {}): CellBakeResult {
     const vc = (src.positions.length / 3) | 0;
     const back = opts.back !== false;
+    key |= 0;
     const old = this.entries.get(key);
     const result: CellBakeResult = old ? old.result : { colors: new Uint32Array(vc), backColors: back ? new Uint32Array(vc) : null, bakedCount: -1 };
     if (result.colors.length !== vc) result.colors = new Uint32Array(vc);
@@ -272,9 +274,23 @@ export class CellBakeCache {
 
   /** Forget a cell (its mesh was freed). */
   release(key: number): boolean {
-    const had = this.entries.delete(key);
+    const had = this.entries.delete(key | 0);
     if (had) this.stats.cells--;
     return had;
+  }
+
+  /**
+   * Rebake ONE cell now when it is baked at another pool count (retail burns a mesh's static light when it is drawn, so the host calls this for the cells it is about to
+   * draw). `onRebaked(key, result)` follows a rebake. Returns whether it rebaked. Costs one lookup and a compare when the cell is current; allocates nothing then.
+   */
+  refresh(key: number, onRebaked: (key: number, result: CellBakeResult) => void): boolean {
+    const k = key | 0;
+    const e = this.entries.get(k);
+    if (!e || e.result.bakedCount === this.pool.count) return false;
+    this.run(e);
+    this.stats.rebakes++;
+    onRebaked(k, e.result);
+    return true;
   }
 
   /** Mark every cell stale (a light's colour or position changed without the count moving, a context rebuild): the next `update` rebakes them all. */

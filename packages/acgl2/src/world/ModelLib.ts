@@ -80,6 +80,8 @@ export interface MeshEntry {
   ordered: boolean;
   /** An env-cell mesh (`addCellObject`): its batch rows keep the SURFACE pipelines (mesh family); the cell program variants are the drawer's to pick. */
   cell: boolean;
+  /** Added with `recolorable` (a baked env cell): `geom.colors` / `backColors` are the live baked arrays, so a re-add after a lost context carries the current bake. */
+  recolorable: boolean;
   /** Local bounding sphere (AC axes swapped to Y up): AABB centre and the farthest vertex. */
   cx: number; cy: number; cz: number; radius: number;
   triangles: number;
@@ -113,6 +115,13 @@ export interface ObjectPart {
   chain: number;
   /** Column-major 4x4, f64: the part's frame inside the object. */
   local: Float64Array;
+  /**
+   * The part's index in its Setup (the index an animation frame list is addressed by). It differs from the part's position in `ObjectRec.parts`
+   * whenever an earlier Setup part has no geometry and was dropped. 0 for a bare GfxObj.
+   */
+  index: number;
+  /** The Setup's per-part scale in AC axes (what `local` was composed with); null = unit. Animated poses recompose the part with it. */
+  scale: Readonly<{ x: number; y: number; z: number }> | null;
 }
 
 export interface ObjectRec {
@@ -383,7 +392,7 @@ export class ModelLib {
   }
 
   /** Bounds, entry, arena range, batch rows and surface references of a mesh whose triangles are already in acgl2's winding. */
-  private registerMesh(geom: MeshGeometryInput, resolve: (key: number) => SurfaceBinding, gfxId: number, building: boolean, key: number, ordered: boolean, cell: boolean): number {
+  private registerMesh(geom: MeshGeometryInput, resolve: (key: number) => SurfaceBinding, gfxId: number, building: boolean, key: number, ordered: boolean, cell: boolean, recolorable = false): number {
     // Local bounding sphere.
     let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     const p = geom.positions;
@@ -397,7 +406,7 @@ export class ModelLib {
     for (let i = 0; i < p.length; i += 3) r2 = Math.max(r2, (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 + (p[i + 2] - cz) ** 2);
     const entry: MeshEntry = {
       index: this.freeMeshIdx.pop() ?? this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
-      ordered, cell, cx, cy, cz, radius: Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
+      ordered, cell, recolorable, cx, cy, cz, radius: Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
     };
     this.placeInArena(entry, true);
     for (const b of entry.rec.batches) if (!entry.slots.includes(b.surfaceSlot)) { entry.slots.push(b.surfaceSlot); this.bindingBySlot.get(b.surfaceSlot)!.refs++; }
@@ -416,12 +425,12 @@ export class ModelLib {
    * `ordinalSurface[ordinal]` that batch's full surface id, so the arena emits batches in the cell's own first-use order. Surfaces resolve through
    * `surfaceBinding` (the same refcounted slots and texture layers every model uses). The chain's sort centre is the mesh's bounding-box centre.
    */
-  addCellObject(geom: MeshGeometryInput, ordinalSurface: readonly number[]): { mesh: number; chain: number } {
+  addCellObject(geom: MeshGeometryInput, ordinalSurface: readonly number[], recolorable = false): { mesh: number; chain: number } {
     const resolve = (key: number): SurfaceBinding => {
       const b = this.surfaceBinding(ordinalSurface[key >> 1] ?? 0, (key & 1) === 1);
       return { slot: b.slot, list: b.list };
     };
-    const mesh = this.registerMesh(geom, resolve, 0, false, -1, false, true);
+    const mesh = this.registerMesh(geom, resolve, 0, false, -1, false, true, recolorable);
     const m = this.meshes[mesh];
     m.refs++;
     const chain = this.freeChainIdx.pop() ?? this.chains.length;
@@ -437,7 +446,7 @@ export class ModelLib {
   }
 
   private placeInArena(e: MeshEntry, fresh: boolean): void {
-    e.rec = this.arena.add(e.geom, e.resolve);
+    e.rec = this.arena.add(e.geom, e.resolve, e.recolorable ? { recolorable: true } : undefined);
     let row = e.batchStart;
     if (fresh) {
       const n = e.rec.batches.length;
@@ -526,7 +535,7 @@ export class ModelLib {
     const made: number[] = [];
     if (hi === PortalFileType.GraphicsObject) {
       const chain = this.chainFor(objId, building);
-      if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY }], key, refs: 0 }; }
+      if (chain >= 0) { made.push(chain); rec = { objId, parts: [{ gfxId: objId, chain, local: IDENTITY, index: 0, scale: null }], key, refs: 0 }; }
     } else if (hi === PortalFileType.Setup) {
       let setup: SetupModel | null = null;
       try { const d = this.src.portal.getFileData(objId); setup = d ? new SetupModel(new DatReader(d)) : null; } catch { setup = null; }
@@ -536,7 +545,7 @@ export class ModelLib {
           const chain = this.chainFor(pl.gfxObjId, building);
           if (chain < 0) continue;
           made.push(chain);
-          parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale) });
+          parts.push({ gfxId: pl.gfxObjId, chain, local: acFrameMatrix(pl.frame.origin, pl.frame.orientation, pl.scale), index: pl.partIndex, scale: pl.scale ?? null });
         }
         if (parts.length > 0) rec = { objId, parts, key, refs: 0 };
       }

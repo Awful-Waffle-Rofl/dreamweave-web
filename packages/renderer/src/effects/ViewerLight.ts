@@ -37,7 +37,7 @@
  * pre-CORE.17.q).
  */
 import * as THREE from 'three';
-import { retailLightRange } from '../models/RetailLighting.js';
+import { RETAIL_LIGHT_RANGE_ADJUST, retailLightRange } from '../models/RetailLighting.js';
 
 /** `DEFAULT_GAME_BRIGHTNESS` (acclient.exe .rdata @ 0x79b5e4). */
 export const VIEWER_LIGHT_DEFAULT_GAME_BRIGHTNESS = 0.5;
@@ -143,4 +143,15 @@ export function viewerLightLevel(perBrightness: number | null, b: number): Viewe
 export function setViewerLightLevel(light: THREE.PointLight, level: ViewerLightLevel): void {
   light.intensity = level.intensity;
   light.distance = retailLightRange(level.falloff);
+}
+
+/**
+ * The viewer light as the acgl2 cell draw takes it (`Acgl2.setViewerLight`): `out` = [x, y, z, r, g, b, intensity, falloff] and the return value is whether it is on this frame.
+ * The scene light carries the RANGE (falloff * 1.5, `retailLightRange`); acgl2 wants the DAT-style falloff and applies the 1.5 itself, so the range is divided back here.
+ */
+export function viewerLightToAcgl2(light: THREE.PointLight, out: Float64Array): boolean {
+  const p = light.position, c = light.color;
+  out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = c.r; out[4] = c.g; out[5] = c.b;
+  out[6] = light.intensity; out[7] = light.distance / RETAIL_LIGHT_RANGE_ADJUST;
+  return light.visible;
 }

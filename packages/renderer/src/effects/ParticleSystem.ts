@@ -1,9 +1,6 @@
 import * as THREE from 'three';
-import {
-  EmitterType,
-  ParticleType,
-  type ParticleEmitterInfo,
-} from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
+import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
+import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
 import {
   billboardRotation,
   isBillboardMode,
@@ -21,39 +18,6 @@ import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 import {
   BLOCK_M, BoundsAccumulator, geometryReach, landCellInView, particleCullStats, particleDrawCullOn, particleViewFreezeOn,
 } from '../dreamweave/perf/particleCull.js';
-
-interface Particle {
-  /** Emitter-elapsed time at spawn. */
-  birth: number;
-  /**
-   * World-frame mode: the parent frame's origin at birth (AC axes) —
-   * Particle::Init's StartFrame, which a non-parent-local particle keeps
-   * using for its whole life (it stays where it was emitted).
-   */
-  origin: THREE.Vector3;
-  /**
-   * World-frame mode: the parent frame's orientation at birth (three.js) —
-   * the StartFrame a non-parent-local GR particle spins from.
-   */
-  quat: THREE.Quaternion;
-  /**
-   * World-frame mode with a cell-stamping frame source: the landblock origin
-   * (AC axes) of the cell the particle was emitted in (AddPartToShadowCells).
-   */
-  cell: THREE.Vector3;
-  /** Per-particle randomized scale / translucency endpoints (EmitParticle). */
-  startScale: number;
-  finalScale: number;
-  startTrans: number;
-  finalTrans: number;
-  lifespan: number;
-  /** Random spawn offset (GetRandomOffset). May be scaled by `c` for Implode. */
-  offset: THREE.Vector3;
-  /** Randomized A/B/C vectors, masked per particleType (Particle.Init). */
-  a: THREE.Vector3;
-  b: THREE.Vector3;
-  c: THREE.Vector3;
-}
 
 /** Sprite rendering options for a particle system (resolveEmitterSprite). */
 export interface ParticleSpriteOptions {
@@ -169,10 +133,6 @@ export interface ParticleSkyPass {
   afterWorld: boolean;
   viewScale: number;
 }
-
-/** Particle scale clamp (the MINIMUM_SCALE / MAXIMUM_SCALE globals GetRandom*Scale reads). */
-const MINIMUM_SCALE = 0.1;
-const MAXIMUM_SCALE = 10;
 
 /**
  * VISUAL.particle-surfaces-unlit — a particle is drawn through the ordinary
@@ -310,11 +270,6 @@ interface ParticleDraw {
 
 const cullSphere = new THREE.Sphere();
 
-/** The GR particle types — Particle::Update copies the frame and spins it by C·t. */
-function isSpinningType(t: number): boolean {
-  return t === ParticleType.ParabolicLVGAGR || t === ParticleType.ParabolicLVLALR || t === ParticleType.ParabolicGVGAGR;
-}
-
 /**
  * ParticleSystem — runtime particle emitter driven by ParticleEmitterInfo data.
  *
@@ -361,19 +316,12 @@ export const particleStats = { whiteFallback: 0 };
 (globalThis as { __acParticleStats?: typeof particleStats }).__acParticleStats = particleStats;
 
 export class ParticleSystem {
-  private emitterInfo: ParticleEmitterInfo;
-  private particles: Particle[] = [];
-  /** REND.per-frame-allocations — expired particles, reused by spawnParticle. */
-  private pool: Particle[] = [];
-  private lastEmitTime = 0;
-  /** Emissions RecordParticleEmission counted while degraded out (part of num_particles). */
-  private recordedEmissions = 0;
-  /** The parent frame is gone (see readFrame). */
-  private parentGone = false;
+  /**
+   * The emitter's simulation (@ac/world-geom particleKinematics - shared with the acgl2 renderer): the counters, the live
+   * particles and the per-particle outputs. This class owns the parent frame read, the viewer-dependent cull and the drawing.
+   */
+  private readonly sim: ParticleEmitterSim;
   private disposed = false;
-  private totalEmitted = 0;
-  private elapsedTime = 0;
-  private stopped = false;
   /** The system's root (hidden by owners); holds `drawRoot`. */
   private readonly root = new THREE.Group();
   /** Hidden while the emitter is beyond its degrade distance (ShouldDrawParticles). */
@@ -385,23 +333,12 @@ export class ParticleSystem {
   /** Instances written per draw this frame (scratch). */
   private readonly drawCounts: number[];
   private readonly maxDegradeDistance: number;
-  /** Per-particle simulated state (three.js axes; system space). */
-  private positions: Float32Array;
-  private scales: Float32Array;
-  private alphas: Float32Array;
-  private quats: Float32Array;
   private view: ParticleView | null = null;
   private frameSource: ParticleFrameSource | null;
-  /** World-frame mode: the parent frame this tick (AC-axes origin + THREE quaternion). */
-  private readonly frameOrigin = new THREE.Vector3();
+  /** The frame source's getFrame target; copied into the simulation's parent frame (AC-axes origin there, THREE quaternion). */
   private readonly frameQuat = new THREE.Quaternion();
-  private frameValid = false;
-  /** The frame source's current landblock origin (AC axes; zero without cellOrigin). */
-  private readonly frameCell = new THREE.Vector3();
   /** GameSky::Draw's sky pass for a sky object's emitter (null = the world pass). */
   private skyPass: ParticleSkyPass | null = null;
-  /** BirthratePerMeter: the emitter origin at the last emission (RecordParticleEmission). */
-  private lastEmitOrigin: THREE.Vector3 | null = null;
   /** The pass the draws are in: false = landscape (the sun), true = an env cell (the pool lights). */
   private inCellPass = false;
   /** Fog on the non-additive surfaces (off for GameSky's sky objects). */
@@ -411,18 +348,14 @@ export class ParticleSystem {
   private readonly fades: boolean;
 
   constructor(info: ParticleEmitterInfo, color = 0xffffff, sprite?: ParticleSpriteOptions, frameSource?: ParticleFrameSource) {
-    this.emitterInfo = info;
     this.frameSource = frameSource ?? null;
+    this.sim = new ParticleEmitterSim(info, () => Math.random(), this.frameSource ? this.frameSource.offset : null);
     if (this.frameSource) this.readFrame();
 
     const maxPts = Math.max(info.maxParticles, 1);
     // RENDER.particle-surface-state — any particle translucency other than 0
     // gives the part a material alpha (makeParticleMaterial `fades`).
     this.fades = info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0;
-    this.positions = new Float32Array(maxPts * 3);
-    this.scales = new Float32Array(maxPts);
-    this.alphas = new Float32Array(maxPts);
-    this.quats = new Float32Array(maxPts * 4);
 
     this.gfx = sprite?.gfx ?? fallbackParticleGfx(sprite?.sizeScale ?? 1, sprite?.map ?? null, sprite?.additive ?? false);
     if (this.gfx.gfxObjs.some((subs) => subs.some((sub) => !sub.surface.map && sub.surface.color === 0xffffff))) particleStats.whiteFallback++;
@@ -463,10 +396,7 @@ export class ParticleSystem {
     // initial_particles (ACE's port emits TotalParticles instead). A world-
     // frame emitter whose parent is already gone emits nothing.
     this.syncLightingPass();
-    const burst = this.frameSource && !this.frameValid ? 0 : Math.min(info.initialParticles, info.maxParticles);
-    for (let i = 0; i < burst; i++) {
-      this.spawnParticle();
-    }
+    this.sim.burst();
     this.updateBuffers();
   }
 
@@ -562,35 +492,35 @@ export class ParticleSystem {
 
   /** Live particle `i`'s position (three.js axes; world for a parented emitter, else system-local). */
   positionAt(i: number, out = new THREE.Vector3()): THREE.Vector3 {
-    return out.fromArray(this.positions, i * 3);
+    return out.fromArray(this.sim.positions, i * 3);
   }
 
   /** Live particle `i`'s gfxobj_scale (Particle::Update's lerped scale). */
   scaleAt(i: number): number {
-    return this.scales[i];
+    return this.sim.scales[i];
   }
 
   /** Live particle `i`'s opacity (1 − translucency). */
   alphaAt(i: number): number {
-    return this.alphas[i];
+    return this.sim.alphas[i];
   }
 
   /** Live particle `i`'s part-frame orientation before calc_draw_frame (three.js). */
   orientationAt(i: number, out = new THREE.Quaternion()): THREE.Quaternion {
-    return out.fromArray(this.quats, i * 4);
+    return out.fromArray(this.sim.quats, i * 4);
   }
 
   get activeCount(): number {
-    return this.particles.length;
+    return this.sim.particles.length;
   }
 
   get totalEmittedCount(): number {
-    return this.totalEmitted;
+    return this.sim.totalEmitted;
   }
 
   /** True once the emitter no longer emits (StopEmitter / StopParticleEmitter). */
   get isStopped(): boolean {
-    return this.stopped;
+    return this.sim.stopped;
   }
 
   /**
@@ -601,7 +531,7 @@ export class ParticleSystem {
     // DECOMP.degraded-emitters-simulate — num_particles counts the emissions
     // recorded while degraded out; an emitter whose parent is gone has no
     // object left to hold it, so only its real particles keep it.
-    return this.stopped && (this.parentGone ? this.particles.length : this.numParticles) === 0;
+    return this.sim.isDone;
   }
 
   /** Disposed (removed from its manager) — no longer a live emitter. */
@@ -624,7 +554,7 @@ export class ParticleSystem {
    * set the emitter's stopped flag — no new particles; the live ones play out.
    */
   stop(): void {
-    this.stopped = true;
+    this.sim.stop();
   }
 
   /**
@@ -643,15 +573,15 @@ export class ParticleSystem {
    * scene origin, so the indoor view sorts the system by where its parent is (scene/IndoorView.ts).
    */
   anchorWorldPosition(out: THREE.Vector3): THREE.Vector3 | null {
-    if (!this.frameSource || !this.frameValid) return null;
-    const x = this.frameOrigin.x + this.frameCell.x, y = this.frameOrigin.y + this.frameCell.y, z = this.frameOrigin.z + this.frameCell.z;
+    if (!this.frameSource || !this.sim.frameValid) return null;
+    const x = this.sim.frameOrigin.x + this.sim.frameCell.x, y = this.sim.frameOrigin.y + this.sim.frameCell.y, z = this.sim.frameOrigin.z + this.sim.frameCell.z;
     return out.set(x, z, y); // AC (z-up) → three (y-up)
   }
 
   /** Emitter origin (AC axes) = parent frame ∘ hook offset, in the parent's current cell. */
   private emitterOrigin(out: THREE.Vector3): THREE.Vector3 {
-    const off = this.frameSource!.offset;
-    return this.toGlobal(out.set(off.x, off.y, off.z)).add(this.frameOrigin).add(this.frameCell);
+    const o = this.sim.emitterOriginInto(ParticleSystem.tmpEmitAc);
+    return out.set(o.x, o.y, o.z);
   }
 
   /** Refresh the parent frame; a vanished parent stops the emitter. */
@@ -659,28 +589,18 @@ export class ParticleSystem {
     const src = this.frameSource;
     if (!src) return;
     const pos = ParticleSystem.tmpFramePos;
-    if (src.getFrame(pos, this.frameQuat)) {
-      // THREE (y-up) → AC (z-up): swap y/z.
-      this.frameOrigin.set(pos.x, pos.z, pos.y);
-      this.frameValid = true;
+    const ok = src.getFrame(pos, this.frameQuat);
+    this.sim.setFrameQuat(this.frameQuat.x, this.frameQuat.y, this.frameQuat.z, this.frameQuat.w);
+    if (ok) {
+      // THREE (y-up) → AC (z-up): the simulation swaps y/z.
+      this.sim.setFrameOrigin(pos.x, pos.y, pos.z);
       if (src.cellOrigin) {
         src.cellOrigin(pos);
-        this.frameCell.set(pos.x, pos.z, pos.y);
+        this.sim.setFrameCell(pos.x, pos.y, pos.z);
       }
     } else {
-      this.stopped = true;
-      this.parentGone = true;
+      this.sim.loseParent();
     }
-  }
-
-  /**
-   * AFrame::LocalToGlobalVec for an AC-axes vector: rotate by the parent
-   * orientation. The THREE quaternion acts on THREE axes, so swap in and out.
-   */
-  private toGlobal(v: THREE.Vector3): THREE.Vector3 {
-    if (!this.frameSource) return v;
-    const t = ParticleSystem.tmpSwap.set(v.x, v.z, v.y).applyQuaternion(this.frameQuat);
-    return v.set(t.x, t.z, t.y);
   }
 
   /**
@@ -693,7 +613,7 @@ export class ParticleSystem {
    * takes the else-branch: see updateDegradedOut.
    */
   update(deltaTime: number): void {
-    this.elapsedTime += deltaTime;
+    this.sim.advance(deltaTime);
     if (this.frameSource) {
       this.readFrame();
       this.syncLightingPass();
@@ -708,11 +628,7 @@ export class ParticleSystem {
       return;
     }
 
-    this.killExpired();
-    if (!this.stopped) {
-      if (this.shouldEmitParticle()) this.spawnParticle();
-      this.stopEmitter();
-    }
+    this.sim.stepActive();
     this.updateBuffers();
   }
 
@@ -731,39 +647,10 @@ export class ParticleSystem {
     this.drawRoot.visible = false;
     // FX.relog-leak — the parent is gone: retail destroyed this emitter with
     // its object (~CPhysicsObj → ParticleManager), and the live particles we
-    // let play out are not drawn out here. A persistent emitter's freeze
-    // below kept them forever (birth reset every tick, so isDone never came):
-    // a world-frame emitter whose object left the scene far from the viewer
-    // was updated every frame for the rest of the page.
-    if (this.parentGone) {
-      for (const p of this.particles) this.pool.push(p);
-      this.particles.length = 0;
-      return;
-    }
-    if (this.isPersistent()) {
-      for (const p of this.particles) p.birth += deltaTime;
-      return;
-    }
-    this.killExpired();
-    if (this.stopped) return;
-    if (this.shouldEmitParticle()) this.recordParticleEmission();
-    this.stopEmitter();
-  }
-
-  /** KillParticle for every live particle: lifetime ≥ lifespan. */
-  private killExpired(): void {
-    // REND.per-frame-allocations — one stable compaction pass (O(n), was a
-    // splice per death = O(n²)); survivors keep their relative order, which
-    // is the buffer / draw order of the normal-blended (non-additive)
-    // emitters. Dead particles go back to the pool for reuse.
-    const ps = this.particles;
-    let w = 0;
-    for (let i = 0; i < ps.length; i++) {
-      const p = ps[i];
-      if (this.elapsedTime - p.birth >= p.lifespan) this.pool.push(p);
-      else ps[w++] = p;
-    }
-    ps.length = w;
+    // let play out are not drawn out here. A persistent emitter's freeze kept
+    // them forever (birth reset every tick, so isDone never came): the
+    // simulation drops them (ParticleEmitterSim.stepDegradedOut).
+    this.sim.stepDegradedOut(deltaTime);
   }
 
   /**
@@ -772,48 +659,7 @@ export class ParticleSystem {
    * never creates, and nothing ever un-counts it).
    */
   get numParticles(): number {
-    return this.particles.length + this.recordedEmissions;
-  }
-
-  /**
-   * ParticleEmitter::ShouldEmitParticle @ 0051c8b0 → ParticleEmitterInfo::
-   * ShouldEmitParticle @ 00517420: not past the total, below max_particles,
-   * and — per second — more than `birthrate` seconds since the last
-   * emission, or — per metre — the emitter moved more than `birthrate`
-   * metres since it (squared compare). Only an emitter riding a moving
-   * parent (a casting hand) ever moves.
-   */
-  private shouldEmitParticle(): boolean {
-    const info = this.emitterInfo;
-    if (info.totalParticles > 0 && this.totalEmitted >= info.totalParticles) return false;
-    if (this.numParticles >= info.maxParticles) return false;
-    if (info.emitterType === EmitterType.BirthratePerSec) {
-      return this.elapsedTime - this.lastEmitTime > info.birthrate;
-    }
-    if (info.emitterType === EmitterType.BirthratePerMeter) {
-      if (!this.frameSource || !this.frameValid) return false;
-      const here = this.emitterOrigin(ParticleSystem.tmpEmit);
-      return !this.lastEmitOrigin || here.distanceToSquared(this.lastEmitOrigin) > info.birthrate * info.birthrate;
-    }
-    return false;
-  }
-
-  /** ParticleEmitter::StopEmitter @ 0051c230: stop past total_seconds or at total_particles. */
-  private stopEmitter(): void {
-    if (this.stopped) return;
-    const info = this.emitterInfo;
-    if (info.totalSeconds > 0 && this.elapsedTime > info.totalSeconds) this.stopped = true;
-    if (info.totalParticles > 0 && this.totalEmitted >= info.totalParticles) this.stopped = true;
-  }
-
-  /** RecordParticleEmission @ 0051c870: an emission counted but not made. */
-  private recordParticleEmission(): void {
-    this.recordedEmissions++;
-    this.totalEmitted++;
-    this.lastEmitTime = this.elapsedTime;
-    if (this.frameSource && this.frameValid) {
-      this.lastEmitOrigin = this.emitterOrigin(this.lastEmitOrigin ?? new THREE.Vector3());
-    }
+    return this.sim.numParticles;
   }
 
   /** True while the emitter is beyond its degrade distance (UpdateParticles' degraded_out). */
@@ -821,229 +667,9 @@ export class ParticleSystem {
     return !this.drawRoot.visible;
   }
 
-  /**
-   * ParticleEmitterInfo::GetRandomOffset @ 005174a0 — a random direction
-   * perpendicular to offsetDir, magnitude min + (max − min)·rand(0,1).
-   * (ACE's port collapses the magnitude to maxOffset·rand; the retail
-   * client does not.)
-   */
-  private randomOffset(out: THREE.Vector3): THREE.Vector3 {
-    const info = this.emitterInfo;
-    const rng = ParticleSystem.tmpRng.set(
-      Math.random() * 2 - 1,
-      Math.random() * 2 - 1,
-      Math.random() * 2 - 1,
-    );
-    const dir = ParticleSystem.tmpDir.set(info.offsetDir.x, info.offsetDir.y, info.offsetDir.z);
-    const perp = out.copy(rng).sub(dir.multiplyScalar(rng.dot(dir)));
-    if (perp.lengthSq() < 1e-10) return out.set(0, 0, 0);
-    perp.normalize();
-    return perp.multiplyScalar((info.maxOffset - info.minOffset) * Math.random() + info.minOffset);
-  }
-
-  /** GetRandom{Start,Final}Scale @ 005170d0/00517120: ±scaleRand, clamped to [0.1, 10]. */
-  private randomScale(base: number): number {
-    const v = (Math.random() * 2 - 1) * this.emitterInfo.scaleRand + base;
-    return Math.min(Math.max(v, MINIMUM_SCALE), MAXIMUM_SCALE);
-  }
-
-  /** GetRandom{Start,Final}Trans @ 00517170/005171c0: ±transRand, clamped to [0, 1]. */
-  private randomTrans(base: number): number {
-    const v = (Math.random() * 2 - 1) * this.emitterInfo.transRand + base;
-    return Math.min(Math.max(v, 0), 1);
-  }
-
-  /** ParticleEmitter::EmitParticle @ 0051d010 → Particle::Init @ 0051c930. */
-  private spawnParticle(): void {
-    const birthTime = this.elapsedTime;
-    const info = this.emitterInfo;
-
-    // REND.per-frame-allocations — reuse a dead particle's vectors (pool)
-    // and module scratch for the unmasked a/b/c; no per-spawn Vector3s.
-    const p = this.pool.pop() ?? {
-      birth: 0, lifespan: 0, origin: new THREE.Vector3(), quat: new THREE.Quaternion(), cell: new THREE.Vector3(),
-      startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0,
-      offset: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(),
-    };
-
-    // EmitParticle's draw order: lifespan, final/start trans, final/start
-    // scale, C, B, A, offset.
-    const lifespan = Math.max(0, info.lifespan + (Math.random() * 2 - 1) * info.lifespanRand);
-    p.finalTrans = this.randomTrans(info.finalTrans);
-    p.startTrans = this.randomTrans(info.startTrans);
-    p.finalScale = this.randomScale(info.finalScale);
-    p.startScale = this.randomScale(info.startScale);
-    // GetRandomA/B/C: vector * (min + rand*(max-min))
-    const randMag = (min: number, max: number) => (max - min) * Math.random() + min;
-    const c = ParticleSystem.tmpC.set(info.c.x, info.c.y, info.c.z).multiplyScalar(randMag(info.minC, info.maxC));
-    const b = ParticleSystem.tmpB.set(info.b.x, info.b.y, info.b.z).multiplyScalar(randMag(info.minB, info.maxB));
-    const a = ParticleSystem.tmpA.set(info.a.x, info.a.y, info.a.z).multiplyScalar(randMag(info.minA, info.maxA));
-    const offset = this.randomOffset(p.offset);
-
-    // Particle::Init: StartFrame = the parent (or its part) frame now;
-    // Offset = StartFrame.localtoglobalvec(ParentOffset + random offset).
-    // Without a parent frame (a bare system) the frame is the identity.
-    if (this.frameSource) {
-      const off = this.frameSource.offset;
-      this.toGlobal(offset.add(ParticleSystem.tmpSwap.set(off.x, off.y, off.z)));
-      p.origin.copy(this.frameOrigin);
-      p.quat.copy(this.frameQuat);
-      // AddPartToShadowCells @ 00510e00: the part keeps this cell for life.
-      p.cell.copy(this.frameCell);
-      // RecordParticleEmission: last_emit_offset = the emitter's position.
-      this.lastEmitOrigin = this.emitterOrigin(this.lastEmitOrigin ?? new THREE.Vector3());
-    } else {
-      p.origin.set(0, 0, 0);
-      p.quat.identity();
-      p.cell.set(0, 0, 0);
-    }
-
-    // Particle::Init's per-type switch, fall-throughs included: the local
-    // (LV / LVLA) vectors rotate into the start frame, the global ones and
-    // the swarm's B/C stay as authored. Unlisted vectors stay 0.
-    const A = p.a.set(0, 0, 0);
-    const B = p.b.set(0, 0, 0);
-    const C = p.c.set(0, 0, 0);
-    switch (info.particleType) {
-      case ParticleType.Still:
-        break;
-      case ParticleType.ParabolicLVGAGR: // C, then falls into LVGA
-        C.copy(c);
-      // falls through
-      case ParticleType.ParabolicLVGA: // B, then falls into LocalVelocity
-        B.copy(b);
-      // falls through
-      case ParticleType.LocalVelocity:
-        A.copy(this.toGlobal(a));
-        break;
-      case ParticleType.Swarm:
-        A.copy(this.toGlobal(a)); B.copy(b); C.copy(c);
-        break;
-      case ParticleType.Explode: {
-        A.copy(a); B.copy(b);
-        // Random direction on a sphere, component-scaled by c, normalized
-        // (the z component is sin(po)·c.z — no cos(po) factor).
-        const ra = Math.random() * 2 * Math.PI - Math.PI;
-        const po = Math.random() * 2 * Math.PI - Math.PI;
-        const rb = Math.cos(po);
-        C.set(Math.cos(ra) * c.x * rb, Math.sin(ra) * c.y * rb, Math.sin(po) * c.z);
-        if (C.lengthSq() < 1e-10) C.set(0, 0, 0);
-        else C.normalize();
-        break;
-      }
-      case ParticleType.Implode:
-        A.copy(a); B.copy(b);
-        offset.multiply(c);
-        C.copy(offset);
-        break;
-      case ParticleType.ParabolicLVLALR: // C (rotated), then falls into LVLA
-        C.copy(this.toGlobal(c));
-      // falls through
-      case ParticleType.ParabolicLVLA:
-        B.copy(this.toGlobal(b));
-        A.copy(this.toGlobal(a));
-        break;
-      case ParticleType.ParabolicGVGAGR: // C, then falls into GVGA
-        C.copy(c);
-      // falls through
-      case ParticleType.ParabolicGVGA: // B, then falls into GlobalVelocity
-        B.copy(b);
-      // falls through
-      case ParticleType.GlobalVelocity:
-        A.copy(a);
-        break;
-      default:
-        A.copy(a); B.copy(b); C.copy(c);
-        break;
-    }
-
-    p.birth = birthTime;
-    p.lifespan = Math.max(lifespan, 0.01);
-    this.particles.push(p);
-    this.totalEmitted++;
-    this.lastEmitTime = birthTime;
-  }
-
-  /** Particle::Update @ 0051c290 — closed-form position by lifetime (frame-rate exact). */
-  private positionOf(p: Particle, out: THREE.Vector3): THREE.Vector3 {
-    const t = this.elapsedTime - p.birth;
-    const info = this.emitterInfo;
-    switch (info.particleType) {
-      case ParticleType.Still:
-        return out.copy(p.offset);
-      case ParticleType.LocalVelocity:
-      case ParticleType.GlobalVelocity:
-        return out.copy(p.a).multiplyScalar(t).add(p.offset);
-      // The GR types move exactly like their parabolic bases (C spins the
-      // part's frame — orientationOf).
-      case ParticleType.ParabolicLVGA:
-      case ParticleType.ParabolicLVLA:
-      case ParticleType.ParabolicGVGA:
-      case ParticleType.ParabolicLVGAGR:
-      case ParticleType.ParabolicLVLALR:
-      case ParticleType.ParabolicGVGAGR:
-        // offset + A·t + B·t²/2
-        return out.copy(p.b).multiplyScalar(t * t * 0.5)
-          .addScaledVector(p.a, t).add(p.offset);
-      case ParticleType.Swarm:
-        // A·t + (cos(B.x t)·C.x, sin(B.y t)·C.y, cos(B.z t)·C.z) + offset —
-        // an orbit of radius C (ACE's port adds C and a unit cos/sin instead).
-        return out.set(
-          p.a.x * t + Math.cos(p.b.x * t) * p.c.x + p.offset.x,
-          p.a.y * t + Math.sin(p.b.y * t) * p.c.y + p.offset.y,
-          p.a.z * t + Math.cos(p.b.z * t) * p.c.z + p.offset.z,
-        );
-      case ParticleType.Explode:
-        // x/y: (C·A.x + B·t)·t; z also carries A.z: (C.z·A.x + B.z·t + A.z)·t
-        return out.set(
-          (p.c.x * p.a.x + p.b.x * t) * t + p.offset.x,
-          (p.c.y * p.a.x + p.b.y * t) * t + p.offset.y,
-          (p.c.z * p.a.x + p.b.z * t + p.a.z) * t + p.offset.z,
-        );
-      case ParticleType.Implode:
-        // cos(A.x·t)·C + B·t² + offset
-        return out.copy(p.c).multiplyScalar(Math.cos(p.a.x * t))
-          .addScaledVector(p.b, t * t).add(p.offset);
-      default:
-        return out.copy(p.offset);
-    }
-  }
-
-  /**
-   * The particle part's frame orientation (three.js) — Particle::Update
-   * @ 0051c290. Only the GR types (4 / 9 / 11) write the part's frame: the
-   * parent frame (parent-local) or the StartFrame, then `Frame::rotate(C·t)`
-   * @ 004525b0 — C·t taken as a rotation vector in THAT frame's local axes
-   * (localtoglobal, then Frame::grotate @ 005357a0 premultiplies the
-   * axis-angle quaternion). Every other type only moves the part's origin,
-   * so its frame stays the identity: world axes (system axes for a bare
-   * system). The AC→three y/z swap is a reflection, so the three.js
-   * rotation is about (C.x, C.z, C.y) by −|C|·t.
-   */
-  private orientationOf(p: Particle, out: THREE.Quaternion): THREE.Quaternion {
-    if (!isSpinningType(this.emitterInfo.particleType)) return out.identity();
-    const base = this.frameSource ? (this.emitterInfo.isParentLocal ? this.frameQuat : p.quat) : ParticleSystem.IDENTITY;
-    const t = this.elapsedTime - p.birth;
-    const axis = ParticleSystem.tmpAxis.set(p.c.x, p.c.z, p.c.y);
-    const rate = axis.length();
-    // grotate ignores a rotation vector below F_EPSILON (0.0002).
-    if (rate * t < 0.0002) return out.copy(base);
-    axis.divideScalar(rate);
-    return out.copy(base).multiply(ParticleSystem.tmpSpin.setFromAxisAngle(axis, -rate * t));
-  }
-
-  private static readonly IDENTITY = new THREE.Quaternion();
-  private static readonly tmpVec = new THREE.Vector3();
   private static readonly tmpSwap = new THREE.Vector3();
-  private static readonly tmpEmit = new THREE.Vector3();
+  private static readonly tmpEmitAc = { x: 0, y: 0, z: 0 };
   private static readonly tmpFramePos = new THREE.Vector3();
-  private static readonly tmpRng = new THREE.Vector3();
-  private static readonly tmpDir = new THREE.Vector3();
-  private static readonly tmpA = new THREE.Vector3();
-  private static readonly tmpB = new THREE.Vector3();
-  private static readonly tmpC = new THREE.Vector3();
-  private static readonly tmpAxis = new THREE.Vector3();
-  private static readonly tmpSpin = new THREE.Quaternion();
   private static readonly tmpQuat = new THREE.Quaternion();
   private static readonly tmpDrawQuat = new THREE.Quaternion();
   private static readonly tmpPos = new THREE.Vector3();
@@ -1056,42 +682,9 @@ export class ParticleSystem {
   private static readonly tmpHeadingSrc = new THREE.Vector3();
   private static readonly tmpSort = new THREE.Vector3();
 
-  /** Particle::Update for every live particle: position, orientation, scale, translucency. */
+  /** Particle::Update for every live particle: position, orientation, scale, translucency (ParticleEmitterSim.updateOutputs). */
   private updateBuffers(): void {
-    const info = this.emitterInfo;
-    const v = ParticleSystem.tmpVec;
-    const q = ParticleSystem.tmpQuat;
-
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      this.positionOf(p, v);
-      // World-frame mode (Particle::Update's `parent` frame): a parent-local
-      // particle rides the parent's CURRENT origin; any other keeps its
-      // StartFrame origin (it stays where it was emitted).
-      // The frame is local to the particle's stamped cell (zero unless the
-      // frame source stamps cells).
-      if (this.frameSource) v.add(info.isParentLocal ? this.frameOrigin : p.origin).add(p.cell);
-      // Particle kinematics run in AC space (z-up) because the emitter's
-      // offsetDir/A/B/C come straight from the DAT and the closed forms are
-      // per-axis (Swarm: cos on x, sin on y, cos on z — a HORIZONTAL orbit
-      // in AC). Convert to THREE (y-up) only here — feeding AC vectors
-      // straight through made e.g. the portal vortex orbit in a vertical
-      // plane and its sink motion drift sideways
-      // (VISUAL.portal-renders-opaque-white follow-through).
-      this.positions[i * 3] = v.x;
-      this.positions[i * 3 + 1] = v.z;
-      this.positions[i * 3 + 2] = v.y;
-      this.orientationOf(p, q).toArray(this.quats, i * 4);
-
-      // min(lifetime/lifespan, 1) — linear scale + translucency interp
-      const k = Math.min((this.elapsedTime - p.birth) / p.lifespan, 1);
-      const scale = p.startScale + (p.finalScale - p.startScale) * k;
-      const trans = p.startTrans + (p.finalTrans - p.startTrans) * k;
-      this.scales[i] = scale;
-      // trans is TRANSLUCENCY (1 = invisible): opacity = 1 - trans
-      this.alphas[i] = Math.max(0, Math.min(1, 1 - trans));
-    }
-
+    this.sim.updateOutputs();
     this.writeInstances();
   }
 
@@ -1133,12 +726,7 @@ export class ParticleSystem {
     if (cyPt > this.maxDegradeDistance) return 'distance';
     // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its
     // lifespan still shows it (particleCull.ts, the retail deviation). The distance half above is retail's, for both kinds.
-    return landCell && this.isPersistent() && !this.parentCellInView() ? 'view' : null;
-  }
-
-  /** No time or count bound: the emitter lives until its owner stops it (UpdateParticles' freeze case, as against the bounded ageing case). */
-  private isPersistent(): boolean {
-    return this.emitterInfo.totalParticles <= 0 && this.emitterInfo.totalSeconds <= 0;
+    return landCell && this.sim.isPersistent && !this.parentCellInView() ? 'view' : null;
   }
 
   /**
@@ -1148,8 +736,8 @@ export class ParticleSystem {
    */
   private parentCellInView(): boolean {
     const frustum = this.view?.frustum;
-    if (!frustum || !this.frameValid || !particleViewFreezeOn()) return true;
-    const o = this.frameOrigin, c = this.frameCell;
+    if (!frustum || !this.sim.frameValid || !particleViewFreezeOn()) return true;
+    const o = this.sim.frameOrigin, c = this.sim.frameCell;
     // AC axes (x, y, z up) -> three.js world (x, up, z).
     const x = o.x + c.x, y = o.z + c.z, z = o.y + c.y;
     return landCellInView(frustum, x, y, z, this.view?.blockZRange?.(Math.floor(x / BLOCK_M), Math.floor(z / BLOCK_M)) ?? null);
@@ -1237,12 +825,12 @@ export class ParticleSystem {
       const hasSort = sortCenter.x !== 0 || sortCenter.y !== 0 || sortCenter.z !== 0;
       const degradeDistance = view?.degradeDistance ?? RETAIL_DEGRADE_PREFS.degradeDistance;
       const bias = view?.bias ?? RETAIL_DEGRADE_PREFS.adaptiveDegradeBias;
-      for (let i = 0; i < this.particles.length; i++) {
-        const alpha = this.alphas[i];
+      for (let i = 0; i < this.sim.particles.length; i++) {
+        const alpha = this.sim.alphas[i];
         if (alpha <= 0) continue;
-        const s = this.scales[i];
-        pos.fromArray(this.positions, i * 3);
-        base.fromArray(this.quats, i * 4);
+        const s = this.sim.scales[i];
+        pos.fromArray(this.sim.positions, i * 3);
+        base.fromArray(this.sim.quats, i * 4);
         let level = 0;
         let mode: number = DegradeMode.Normal;
         if (degrades.length > 0) {

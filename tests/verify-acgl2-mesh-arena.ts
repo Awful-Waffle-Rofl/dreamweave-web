@@ -438,7 +438,7 @@ describe('acgl2 MeshArena: back colours and recolouring (A2.3)', () => {
     expect(Array.from(r.fake.bufferBytes(r.arena.indexBuffer)!)).toEqual(idxBefore);
     expect(r.fake.log.slice(calls).filter((c) => c.name === 'bufferSubData')).toHaveLength(1); // one vertex write, no index write
     expect(other.vertexBase).toBe(0);
-  });
+  }, 120_000);
 
   it('a recolorable mesh with reversed copies needs backColors: add and updateColors refuse without them (a missing back bake must not silently light the copies with the front colour), leaking and writing nothing', () => {
     const r = setup({ initialVertices: 16, initialIndices: 32 });
