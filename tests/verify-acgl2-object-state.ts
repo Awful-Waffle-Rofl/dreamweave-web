@@ -344,6 +344,23 @@ describe('part diffuse in the layer\'s part row (the texel the shaders read)', (
     expect(sh()[first * 16 + 12]).toBe(block);
   });
 
+  it('PartMatrices.set and setPose, used directly, carry dq across a re-place (the dynamic band rewrites it itself, so this is the layer\'s own contract)', () => {
+    const { r } = scene();
+    const parts = r.a.parts!, sh = (): Float32Array => parts.tex.shadow;
+    const m = matrix(5, 0, 5), origin = [0, 0, 0];
+    const i = 900;
+    parts.set(i, m, origin, 3);
+    parts.setFadeFast(i, 0, -1, 166);
+    expect(sh()[i * 16 + 12]).toBe(3 + 4096 * 166);
+    parts.set(i, m, origin, 5); // the placement write again, another block
+    expect(sh()[i * 16 + 12]).toBe(5 + 4096 * 166);
+    parts.setPose(i, m, origin, 7);
+    expect(sh()[i * 16 + 12]).toBe(7 + 4096 * 166);
+    parts.setFadeFast(i, 0, -1, 0);
+    expect(sh()[i * 16 + 12]).toBe(7);
+    parts.release(i);
+  });
+
   it('a diffuse set before the first pose lands with it', () => {
     const { r, h, first } = scene();
     r.w.dyn!.setPartDiffuse(h, 9, 0);
