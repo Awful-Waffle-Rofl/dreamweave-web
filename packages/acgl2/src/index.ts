@@ -53,6 +53,7 @@ export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type Pose
 export * from './world/Viewports.js';
 export * from './world/PortalTunnel.js';
 export * from './world/ObjectLights.js';
+export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';
 export { ServerObjects, type ServerObjectBand, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { AppearanceLib, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
