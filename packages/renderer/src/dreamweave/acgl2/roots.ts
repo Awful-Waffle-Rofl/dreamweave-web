@@ -9,6 +9,8 @@ export interface Acgl2RootSources {
   skyObjectsGroup(): THREE.Object3D | null;
   /** The Enhanced Veil's root in the scene (a plain Object3D, depthTest off), or null. */
   veil(): THREE.Object3D | null;
+  /** The pivots of the retail sky objects, or null while three draws them (see Acgl2Roots.skyPivots). */
+  skyPivots?(): readonly THREE.Object3D[] | null;
   /** Append every terrain pool mesh (base, then overlays) to `out`. */
   appendTerrainMeshes(out: THREE.Object3D[]): void;
   /** The pooled building meshes. */
@@ -38,6 +40,7 @@ export function createAcgl2Roots(src: Acgl2RootSources): Acgl2Roots {
       if (veil) sky.push(veil);
       return sky;
     },
+    skyPivots: src.skyPivots,
     ported() {
       ported.length = 0;
       src.appendTerrainMeshes(ported);

@@ -160,7 +160,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const seenTimes: number[] = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
@@ -209,7 +209,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
     expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -217,7 +217,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -240,7 +240,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(f.restored()).toBe(true);
     expect(f.win.__ac.sceneManager.render).toBeUndefined();
     expect(f.perf.now() - f.perf.now()).not.toBe(0);

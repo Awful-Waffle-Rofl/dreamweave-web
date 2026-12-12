@@ -55,6 +55,8 @@ export interface Acgl2Knobs {
   keepShadowCasters: boolean;
   /** Render the sky pre-pass through the world scene with everything else hidden, as before the host-tax work (the A/B arm `acgl2-legacy`). */
   legacyPrepass: boolean;
+  /** Draw the sky with three.js as before A4.5 (the A/B arm for the sky): the pre-pass keeps the sky objects and acgl2 draws no sky pass. */
+  threeSky: boolean;
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -67,7 +69,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

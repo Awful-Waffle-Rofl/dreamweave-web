@@ -7,6 +7,8 @@ export interface Acgl2FrameApi {
   drawOpaque(t: DrawTarget): void;
   drawAlpha(t: DrawTarget): void;
   invalidateGlState(): void;
+  /** The sky (A4.5): pass 0 before drawOpaque, pass 1 after drawAlpha. Absent: the host draws the sky with three.js. */
+  drawSky?(t: DrawTarget, pass: 0 | 1): number;
 }
 
 /** The slice of THREE.WebGLRenderer the frame uses. */
@@ -32,10 +34,16 @@ export interface Acgl2FrameDeps {
    * with every non-sky child hidden (the A/B arm `acgl2-legacy`, and the fallback when the host passes none).
    */
   skyScene?: THREE.Scene | null;
+  /**
+   * Set = acgl2 draws the retail sky objects (pass 0 before the world, pass 1 after it): these are three's pivots of those objects, hidden from the pre-pass
+   * (what stays in the pre-pass is the clear, the gradient fallback and the script anchors with their particle emitters, which three still owns).
+   * The FrameInput must carry `sky` (see `input`). null / omitted: three draws the sky objects in the pre-pass, as before.
+   */
+  acglSkyPivots?: readonly THREE.Object3D[] | null;
   /** Roots acgl2 draws instead (terrain, statics, buildings, scenery, punch): hidden from three's main pass for this call only. */
   ported: readonly THREE.Object3D[];
-  /** The FrameInput for this frame; `outputSrgb` is known only once the target is. */
-  input(outputSrgb: boolean): FrameInput;
+  /** The FrameInput for this frame; `outputSrgb` is known only once the target is. `sky` is true when acgl2 draws the sky objects (`acglSkyPivots` set): the input then carries the sky state. */
+  input(outputSrgb: boolean, sky: boolean): FrameInput;
   /** The framebuffer three has bound right now (`gl.getParameter(gl.FRAMEBUFFER_BINDING)`); read once per frame. */
   readFramebuffer(): WebGLFramebuffer | null;
   /** An empty scene, drawn to resolve a multisampled target after acgl2's last pass (see step f). */
@@ -51,7 +59,7 @@ export interface Acgl2FrameDeps {
   stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
 }
 
-export type Acgl2Phase = 'beginFrame' | 'drawOpaque' | 'drawAlpha';
+export type Acgl2Phase = 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha';
 
 /** acgl2 threw. Every hide, autoClear and info flag is already restored when this reaches the caller. */
 export class Acgl2FrameError extends Error {
@@ -105,12 +113,13 @@ export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): bool
  */
 export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
   const { renderer, scene, camera, acgl2 } = d;
+  const skyPivots = d.acglSkyPivots && acgl2.drawSky ? d.acglSkyPivots : null;
   const rt = renderer.getRenderTarget();
   const framebuffer = d.readFramebuffer();
   let width: number, height: number;
   if (rt) { width = rt.width; height = rt.height; } else { renderer.getDrawingBufferSize(SIZE); width = SIZE.x; height = SIZE.y; }
   const target: DrawTarget = { framebuffer, width, height };
-  const input = d.input(targetIsDisplayEncoded(rt));
+  const input = d.input(targetIsDisplayEncoded(rt), skyPivots !== null);
 
   const prevAutoClear = renderer.autoClear;
   const prevAutoReset = renderer.info.autoReset;
@@ -144,6 +153,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // bumped the version twice a frame, which made three rebuild the program parameters (getParameters, getProgram) of EVERY material the main pass drew.
     const sky = d.sky;
     const skyScene = d.skyScene ?? null;
+    if (skyPivots) for (const o of skyPivots) hide(o); // acgl2 draws them (below); the anchors and emitters beside them stay in the pre-pass
     if (skyScene) {
       const kids = skyScene.children;
       kids.length = 0;
@@ -164,6 +174,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       }
       try { renderer.render(scene, camera); } finally { unhide(); }
     }
+    if (skyPivots) unhide(); // the pre-pass is over: the pivots are visible again for the next frame's evaluation
     if (d.stopAfter === 'sky') { resetTo(); finished = true; return { frameMs }; }
 
     // c. opaque.
@@ -172,6 +183,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
+    if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
     phase = 'drawOpaque';
     acgl2.drawOpaque(target);
     frameMs += d.now() - t;
@@ -197,6 +209,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     t = d.now();
     phase = 'drawAlpha';
     acgl2.drawAlpha(target);
+    if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
     frameMs += d.now() - t;
     phase = null;
     resetTo();

@@ -1,0 +1,176 @@
+/**
+ * acgl2 sky (A4.5), the draw: `SkyPass` on the fake GL with hand-built day-group models. What each pass DRAWS and in what GL STATE: pass 0 the before-world objects in
+ * index order, pass 1 the after-world (props & 1) ones; depth test and depth write off; the base sky opaque, an arc additive, a cloud layer alpha, a DAT additive
+ * surface additive; fog off unless the environs override is on; the weather and outside gates; the lighting and scroll uniforms; no allocation per frame.
+ * The per-object STATE (what is drawn, Emissive, rotation, position) is pinned against the three.js renderer in tests/verify-acgl2-sky-frame.ts.
+ */
+import { describe, expect, it } from 'vitest';
+import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, type ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
+import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
+import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+
+const GFX = [0x01000a00, 0x01000a01, 0x01000a02, 0x01000a03, 0x01000a04];
+
+function group(): DayGroup {
+  const o = (gfx: number, over: Partial<DayGroup['skyObjects'][number]>): DayGroup['skyObjects'][number] => ({
+    beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: gfx, defaultPESObjectId: 0, properties: 0, ...over,
+  });
+  const key = (begin: number, lum: number): DayGroup['skyTime'][number] => ({
+    begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0,
+    skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: lum, maxBright: 0 }],
+  });
+  return {
+    chanceOfOccur: 1, dayName: 'Synth',
+    skyObjects: [
+      o(GFX[0], {}),                                                  // 0 the base sky (its replace has transparent -1)
+      o(GFX[1], { beginAngle: 10, endAngle: 170, beginTime: 0.25, endTime: 0.75 }), // 1 the sun: an arc
+      o(GFX[2], { texVelocityX: 0.01, texVelocityY: 0.02 }),          // 2 a cloud layer: scrolls
+      o(GFX[3], { properties: 0x5, texVelocityY: -2 }),               // 3 the rain sheet: weather + after-sky
+      o(0x02000714, { properties: 0x4 }),                             // 4 a Setup: a script carrier, never drawn here
+    ],
+    skyTime: [key(0, 100), key(0.5, 100)],
+  };
+}
+
+function build() {
+  const r = rig();
+  // one mesh per sky object: base opaque, sun alpha, cloud alpha, rain with one DAT additive batch and one alpha batch
+  const meshes = [
+    addMesh(r, [PIPE_MESH_OPAQUE], { slotBase: 0 }),
+    addMesh(r, [PIPE_MESH_ALPHA], { slotBase: 10 }),
+    addMesh(r, [PIPE_MESH_ALPHA], { slotBase: 20 }),
+    addMesh(r, [PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA], { slotBase: 30 }),
+  ];
+  const recs = meshes.map((m, k) => makeRec(GFX[k], [addChain(r, [m])]));
+  const lib = {
+    batches: r.batches, meshes: r.meshes, chains: r.chains,
+    objectFor: (id: number) => recs[GFX.indexOf(id)] ?? null,
+    retainObject() { r.refs.retained++; }, releaseObject() { r.refs.released++; },
+  } as unknown as ModelLib;
+  const sky = new SkyPass(particleHostOf(r.a, lib), [group()]);
+  const input: SkyFrameInput = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 3.5, follow: false };
+  const cam = new Float64Array([100, 50, 100]);
+  // Frame block and data textures: a real beginFrame through the rig's frame (no world content), so the uniform block is written.
+  return { r, sky, input, cam, recs };
+}
+
+interface Pass { firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
+
+/** Run `draw(pass)` and read what the GL saw: the draws' first indices, the blend each used, the last depth test and mask, and the uniform values set. */
+function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
+  const { r, sky } = t;
+  const gl = r.fake.gl as unknown as { BLEND: number; DEPTH_TEST: number };
+  const from = r.fake.log.length;
+  sky.draw(pass);
+  const calls = r.fake.since(from);
+  const out: Pass = { firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
+  let blend: [number, number] | null = null;
+  for (const c of calls) {
+    if (c.name === 'enable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = true;
+    else if (c.name === 'disable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = false;
+    else if (c.name === 'depthMask') out.depthMask = c.args[0] as boolean;
+    else if (c.name === 'disable' && c.args[0] === gl.BLEND) blend = null;
+    else if (c.name === 'enable' && c.args[0] === gl.BLEND) blend = [-1, -1];
+    else if (c.name === 'blendFuncSeparate') blend = [c.args[0] as number, c.args[1] as number];
+    else if (c.name === 'uniform4f') {
+      const name = (c.args[0] as { name: string }).name;
+      if (name === 'u_skyParams') out.params.push(c.args.slice(1) as number[]);
+      else if (name === 'u_skyUv') out.uvs.push(c.args.slice(1) as number[]);
+    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.blends.push(blend); out.draws++; }
+  }
+  return out;
+}
+
+describe('SkyPass - what each pass draws and in what state', () => {
+  it('pass 0 draws the before-world objects in index order, pass 1 the after-sky ones; a Setup sky object draws nothing', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    t.r.a.beginFrame({ ...(t.r.a as never as { x?: never }).x, view: new Float64Array(16), proj: new Float32Array(16), cameraPos: t.cam, env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null }, degMul: 0, outputSrgb: true, frameNo: 1 });
+    const p0 = observe(t, 0);
+    const p1 = observe(t, 1);
+    // the arena gives each mesh's batches their own index ranges, in the order the meshes were added; objects 0, 1, 2 then (pass 1) 3's two batches
+    const starts = t.r.meshes.map((m) => t.r.batches.first[m.batchStart]);
+    expect(p0.firstIndices).toEqual([starts[0], starts[1], starts[2]]);
+    expect(p1.firstIndices).toEqual([starts[3], t.r.batches.first[t.r.meshes[3].batchStart + 1]]);
+    expect(t.sky.stats.objects).toBe(5);
+    expect(t.sky.stats.modelled).toBe(4); // the Setup has no model
+  });
+
+  it('the sky never reads or writes depth, and blends per the renderer: base opaque, arc additive, cloud alpha, a DAT additive surface additive', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    const p1 = observe(t, 1);
+    for (const p of [p0, p1]) { expect(p.depthTest).toBe(false); expect(p.depthMask).toBe(false); }
+    const gl = t.r.fake.gl as unknown as { SRC_ALPHA: number; ONE: number; ONE_MINUS_SRC_ALPHA: number };
+    expect(p0.blends[0]).toBeNull();                                               // the base sky: no blend
+    expect(p0.blends[1]).toEqual([gl.SRC_ALPHA, gl.ONE]);                          // the sun: an arc
+    expect(p0.blends[2]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);          // a cloud layer
+    expect(p1.blends[0]).toEqual([gl.SRC_ALPHA, gl.ONE]);                          // the rain sheet's DAT additive surface
+    expect(p1.blends[1]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);          // its alpha surface
+  });
+
+  it('fog is off for the sky unless the environs override is active (GameSky::Draw SetFFFogEnable(m_override_enabled)), per draw, as a uniform', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).params.every((p) => p[3] === 0)).toBe(true);
+    t.sky.update({ ...t.input, fogOverrideActive: true }, t.cam);
+    const on = observe(t, 0);
+    expect(on.params.length).toBeGreaterThan(0);
+    expect(on.params.every((p) => p[3] === 1)).toBe(true);
+  });
+
+  it('the gates: weather off hides the rain sheet; a player indoors keeps pass 0 and drops pass 1', () => {
+    const t = build();
+    t.sky.update({ ...t.input, weatherEnabled: false }, t.cam);
+    expect(observe(t, 0).draws).toBe(3);
+    expect(observe(t, 1).draws).toBe(0);
+    t.sky.update({ ...t.input, playerOutside: false }, t.cam);
+    expect(observe(t, 0).draws).toBe(3);
+    expect(observe(t, 1).draws).toBe(0);
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 1).draws).toBe(2); // positive control: both back on
+  });
+
+  it('the lighting and scroll reach the shader: Emissive from the replace (0..1), Diffuse 1, opacity 1, the cloud and rain scroll offsets, clamp only on the base sky', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    expect(p0.params[0].slice(0, 3)).toEqual([1, 1, 1]);   // the base sky: luminosity 100 * 0.01
+    expect(p0.params[1][0]).toBe(-1);                       // the sun: no SetLuminosity, the Surface's own
+    expect(p0.uvs[0][2]).toBe(1);                           // clamp: the base sky box only
+    expect(p0.uvs[1][2]).toBe(0);
+    expect(p0.uvs[2].slice(0, 2)).toEqual([(3.5 * 0.01) % 1, (3.5 * 0.02) % 1]);
+    expect(observe(t, 1).uvs[0].slice(0, 2)).toEqual([0, (3.5 * -2) % 1]);
+  });
+
+  it('the day group changing rebuilds the set and gives the old models back; an empty group index draws nothing', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    expect(t.r.refs.retained).toBe(4);
+    t.sky.update({ ...t.input, dayGroup: -1 }, t.cam);
+    expect(t.r.refs.released).toBe(4);
+    expect(observe(t, 0).draws).toBe(0);
+  });
+});
+
+describe('SkyPass - a frame allocates nothing once warm', () => {
+  it('update + both passes read at the probe floor, and the probe sees a positive control', () => {
+    const t = build();
+    t.r.a.beginFrame({ view: new Float64Array(16), proj: new Float32Array(16), cameraPos: t.cam, env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null }, degMul: 0, outputSrgb: true, frameNo: 1 });
+    const clock = new Float64Array(1);
+    const step = (): void => {
+      clock[0] += 0.016; t.input.timeOfDay = (t.input.timeOfDay + 0.0001) % 1; t.input.cloudUvTime = clock[0]; t.cam[0] = 100 + clock[0];
+      t.sky.update(t.input, t.cam); t.sky.draw(0); t.sky.draw(1);
+    };
+    for (let i = 0; i < 6; i++) step(); // real fake-GL frames first: uploads, first binds, the pipelines
+    t.r.fake.setQuiet(true);
+    try {
+      const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+      console.log(`acgl2 sky frame: ${describeAlloc(r)}`);
+      expect(r.bytesPerFrame).toBeLessThanOrEqual(r.noiseFloor + 1);
+      expect(positiveControl().bytesPerFrame).toBeGreaterThan(100);
+    } finally { t.r.fake.setQuiet(false); }
+  }, 180_000);
+});

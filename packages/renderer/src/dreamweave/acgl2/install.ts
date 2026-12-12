@@ -56,6 +56,11 @@ export interface Acgl2SceneHost {
 export interface Acgl2Roots {
   /** Sky roots, direct children of the scene: all the pre-pass draws. */
   sky(): readonly THREE.Object3D[];
+  /**
+   * A4.5: the pivots of the retail sky objects (SkyboxRenderer's entries) when acgl2 draws them instead of the pre-pass, else null. Called every frame; null
+   * keeps three drawing the sky objects (the Enhanced sky layers work in place on those meshes, so they need three's draw).
+   */
+  skyPivots?(): readonly THREE.Object3D[] | null;
   /** The roots acgl2 has ported (terrain, statics, buildings, scenery, punch): hidden from three's main pass. Reused array allowed. */
   ported(): readonly THREE.Object3D[];
 }
@@ -322,11 +327,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
         skyScene: handle.knobs.legacyPrepass ? null : skyScene,
+        acglSkyPivots: handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null),
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
         ported,
         stopAfter: handle.knobs.stopAfter,
         setVisible: deps.setVisible,
-        input: (srgb) => inputs.build(srgb),
+        input: (srgb, sky) => inputs.build(srgb, sky),
         readFramebuffer, emptyScene, now,
       });
       handle.frameMs = res.frameMs;

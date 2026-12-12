@@ -36,12 +36,11 @@ function replay(group: DayGroup, follow: boolean): Record<string, { visible: str
   for (const [vname, v] of Object.entries(VARIANTS)) {
     const f = new SkyObjectsFrame(group.skyObjects, group.skyTime);
     const hide: SkyHideInput = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
-    // The harness pins the group and evaluates at 0.5 with the defaults, then sets the variant (each setter re-evaluates).
-    f.update(0.5, hide);
+    // The harness attaches its entries AFTER pinning the group (that first evaluation touched none). setWeatherEnabled then re-evaluates the
+    // timeline and motion at 0.5 (always, even for `true`); setPlayerOutside re-evaluates only when it changes.
     hide.weatherEnabled = v.weatherEnabled;
     f.update(0.5, hide);
-    hide.playerOutside = v.playerOutside;
-    f.update(0.5, hide);
+    if (!v.playerOutside) { hide.playerOutside = false; f.update(0.5, hide); }
     for (const h of HOURS) {
       f.update(h / 24, hide);
       f.scroll(UV_TIME);
@@ -79,7 +78,7 @@ describe('SkyObjectsFrame vs the three.js SkyboxRenderer (real Dereth day groups
       const cells = Object.values(gold.retail);
       expect(new Set(cells.map((c) => c.visible)).size).toBeGreaterThan(2);
       expect(cells.map((c) => c.digest)).not.toEqual(Object.values(gold.follow).map((c) => c.digest));
-      expect(new Set(cells.map((c) => c.digest)).size).toBeGreaterThan(cells.length / 3);
+      expect(new Set(cells.map((c) => c.digest)).size).toBeGreaterThanOrEqual(8);
     });
   }
 

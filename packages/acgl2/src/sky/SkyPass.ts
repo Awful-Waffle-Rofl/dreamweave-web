@@ -1,0 +1,236 @@
+/**
+ * The retail sky (A4.5): the sky objects of the day group in force, drawn by acgl2 in the two passes `LScape::draw` @ 00506330 runs around the landscape.
+ *
+ * Retail (decomp build 11.4186; `Name @ addr`, every rule read in the decomp, see README "Sky"):
+ *  - `LScape::draw` @ 00506330 calls `GameSky::Draw(sky, 0)` FIRST, then the landscape blocks, then `GameSky::Draw(sky, 1)` when `LScape::weather_enabled`;
+ *    `PView::DrawCells` @ 005a4840 calls `LScape::draw` and then `FlushAlphaList`.
+ *  - `GameSky::Draw` @ 00506ff0: pass 0 always runs, pass 1 only while `SmartBox::is_player_outside`. Both set `SetFFFogEnable(LScape::m_override_enabled)`,
+ *    `Render::set_zfar(zfar x 4)` and `SetDepthBufferMode(DEPTHTEST_ALWAYS, false)`; pass 0 walks the sky objects in index order and draws those whose
+ *    `property_array` bit 0 is clear, that are not weather (bit 2) while `LScape::weather_enabled` is off, and that are not bit 1 while the override is on;
+ *    pass 1 draws the objects `GameSky::MakeObject` @ 00506ee0 put in `after_sky_cell` (bit 0 set).
+ *  - `GameSky::UpdatePosition` @ 00506dd0 places every sky object at (0, 0, 0) of the viewer's landblock, a weather object (bit 2) at the viewer.
+ *  - The sky-draw flag `GameSky::Draw` raises makes `RenderMeshSubset` @ 0059ca10 light every sky surface (`SetFFLighting(true)`).
+ *
+ * What is NOT retail here, on purpose: the world is drawn AFTER pass 0 with the host's own depth clear in front of it, and pass 1 draws after the host's alpha pass
+ * (so the weather sheet covers the landscape AND the host's objects, where retail draws it between the landscape walk and the alpha flush); a sky object is placed
+ * under the viewer horizontally when `follow` is set (DreamWeave, owner ruling 2026-12-02), where retail anchors it at the landblock corner.
+ *
+ * The state of every object (drawn, Emissive, Diffuse, opacity, rotation, position, texture scroll) is `@ac/world-geom` `SkyObjectsFrame`, the evaluator the
+ * three.js renderer's loop was lifted into; this class owns the models (through ModelLib: arena meshes, surface slots, texture layers) and the draw.
+ * Nothing allocates per frame once the day group is built.
+ */
+import type { DayGroup } from '@ac/dat-parser/file-types/RegionDesc.js';
+import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE, SkyObjectsFrame, type SkyHideInput } from '@ac/world-geom';
+import type { ExecPipeline } from '../draw/Executor.js';
+import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_INVALPHA_ADD } from '../draw/Pipelines.js';
+import type { ParticleHost } from '../particles/Particles.js';
+import type { ObjectRec } from '../world/ModelLib.js';
+import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
+
+/** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
+export interface SkyFrameInput {
+  /** Index of the day group in force (SkyboxRenderer.dayGroupIndex); -1 draws nothing. */
+  dayGroup: number;
+  /** Day phase 0..1 (SkyboxRenderer.currentTimeOfDay). */
+  timeOfDay: number;
+  weatherEnabled: boolean;
+  playerOutside: boolean;
+  /** A server environs override is active: fog on for the sky, and the props & 2 cloud banks hidden. */
+  fogOverrideActive: boolean;
+  /** Seconds the texture scroll has run (SkyboxRenderer.cloudTime). */
+  cloudUvTime: number;
+  /** DreamWeave: non-weather objects follow the viewer horizontally (dreamweave/world/skyFollow.ts). */
+  follow: boolean;
+}
+
+export interface SkyStats {
+  /** Objects of the group in force and how many have a model. */
+  objects: number;
+  modelled: number;
+  /** Draw calls and objects drawn by the last `draw` of each pass. */
+  drawn: [number, number];
+  draws: [number, number];
+}
+
+const BASE = 0, ALPHA = 1, ADD = 2;
+const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
+
+interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number }
+
+export class SkyPass {
+  private groups: readonly DayGroup[] | null;
+  private group = -2;
+  private frame: SkyObjectsFrame | null = null;
+  private objs: SkyObject[] = [];
+  private readonly hide: SkyHideInput = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
+  private fogOn = 0;
+  private readonly m = new Float32Array(16);
+  private pipes: ExecPipeline[] | null = null;
+  private pipesFor: unknown = null;
+  private locFor: WebGLProgram | null = null;
+  private uModel: WebGLUniformLocation | null = null;
+  private uParams: WebGLUniformLocation | null = null;
+  private uUv: WebGLUniformLocation | null = null;
+  private uBase: WebGLUniformLocation | null = null;
+  readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
+
+  constructor(private readonly host: ParticleHost, groups: readonly DayGroup[] | null) {
+    this.groups = groups;
+  }
+
+  /** The state evaluator of the group in force (null before the first `update` and for a region with no sky). */
+  get evaluator(): SkyObjectsFrame | null { return this.frame; }
+
+  /** Per frame, after the host's `beginFrame` input is known: pick the day group (rebuilding on a change), evaluate every object. */
+  update(f: SkyFrameInput, camera: Float64Array): void {
+    if (f.dayGroup !== this.group) this.rebuild(f.dayGroup);
+    const fr = this.frame;
+    if (!fr) return;
+    const hide = this.hide;
+    hide.weatherEnabled = f.weatherEnabled; hide.playerOutside = f.playerOutside; hide.fogOverrideActive = f.fogOverrideActive;
+    this.fogOn = f.fogOverrideActive ? 1 : 0;
+    fr.update(f.timeOfDay, hide);
+    fr.scroll(f.cloudUvTime);
+    fr.place(camera[0], camera[1], camera[2], f.follow);
+  }
+
+  private release(): void {
+    const lib = this.host.lib;
+    for (const o of this.objs) if (o.rec && lib) lib.releaseObject(o.rec);
+    this.objs = [];
+    this.frame = null;
+  }
+
+  private rebuild(index: number): void {
+    this.release();
+    this.group = index;
+    const lib = this.host.lib;
+    const g = this.groups && index >= 0 && index < this.groups.length ? this.groups[index] : null;
+    if (!g || !lib) { this.stats.objects = 0; this.stats.modelled = 0; return; }
+    const drawable: number[] = [];
+    let modelled = 0;
+    for (const so of g.skyObjects) {
+      const gfxId = so.defaultGFXObjectId >>> 0;
+      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0 };
+      // Only a GfxObj (0x01) is a dome: a Setup (0x02) sky object is a script carrier (rain loops, thunder, the sky emitter), drawn by its emitters.
+      if (gfxId !== 0 && (gfxId >>> 24) === 0x01) {
+        const rec = lib.objectFor(gfxId, false);
+        if (rec && rec.parts.length > 0) {
+          const chain = lib.chains[rec.parts[0].chain];
+          const mesh = chain.levelMesh[0];
+          if (mesh >= 0) {
+            lib.retainObject(rec);
+            const me = lib.meshes[mesh];
+            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd };
+            modelled++;
+          }
+        }
+      }
+      this.objs.push(entry);
+      drawable.push(entry.rec ? 1 : 0);
+    }
+    this.frame = new SkyObjectsFrame(g.skyObjects, g.skyTime, drawable);
+    this.stats.objects = g.skyObjects.length;
+    this.stats.modelled = modelled;
+  }
+
+  /** Whether `draw(pass)` would draw anything this frame (so the host can skip the GL setup). */
+  hasDraws(pass: 0 | 1): boolean {
+    const fr = this.frame;
+    if (!fr) return false;
+    for (let i = 0; i < fr.count; i++) if (fr.visible[i] === 1 && fr.flags[i].isForeground === (pass === 1)) return true;
+    return false;
+  }
+
+  /** The sky's three pipelines (depth test and write off, fog by uniform): opaque base, alpha blend and additive. Built once per program set. */
+  private pipelines(): ExecPipeline[] | null {
+    const progs = this.host.programs;
+    if (!progs) return null;
+    const prog = progs.programs.get('sky');
+    if (!prog) return null;
+    if (this.pipes && this.pipesFor === prog) return this.pipes;
+    const gl = this.host.gl;
+    const st = { program: prog, depthTest: false, depthWrite: false, depthFunc: gl.ALWAYS, cullBack: true, colorWrite: true, pass: 0 } as const;
+    this.pipes = [
+      { ...st, blend: null },
+      { ...st, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } },
+      { ...st, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } },
+    ];
+    this.pipesFor = prog;
+    return this.pipes;
+  }
+
+  private locate(handle: WebGLProgram): void {
+    if (this.locFor === handle) return;
+    const gl = this.host.gl;
+    this.uModel = gl.getUniformLocation(handle, 'u_skyModel');
+    this.uParams = gl.getUniformLocation(handle, 'u_skyParams');
+    this.uUv = gl.getUniformLocation(handle, 'u_skyUv');
+    this.uBase = gl.getUniformLocation(handle, 'u_skyBase');
+    this.locFor = handle;
+  }
+
+  /**
+   * Draw one pass: 0 = the before-world objects (index order), 1 = the after-world (weather, props & 1) objects. Call after `Acgl2.beginFrame` (the Frame block
+   * holds this frame's view, sun, ambient and fog) with the target bound. Returns the draw calls issued.
+   */
+  draw(pass: 0 | 1): number {
+    const fr = this.frame;
+    const h = this.host;
+    this.stats.drawn[pass] = 0; this.stats.draws[pass] = 0;
+    if (!fr || !this.hasDraws(pass)) return 0;
+    const pl = this.pipelines();
+    if (!pl || !h.arena || !h.textures || !h.surfaces || !h.ubos || !h.lib) return 0;
+    const gl = h.gl, cache = h.cache, lib = h.lib;
+    h.arena.upload(cache);
+    h.textures.flush();
+    h.surfaces.flush();
+    cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
+    h.ubos.bind();
+    cache.bindVertexArray(h.arena.vertexArray);
+    const prog = pl[BASE].program;
+    this.locate(prog.handle);
+    const m = this.m;
+    let curPl = -1, curBucket = -2, draws = 0, drawn = 0;
+    for (let i = 0; i < fr.count; i++) {
+      if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
+      const o = this.objs[i];
+      if (!o.rec) continue;
+      // Rotation: the renderer's Euler (0, y, z) = Ry * Rz, then the 1/4 sky scale, then the position (and the group's small offset off the eye plane).
+      const cy = Math.cos(fr.rotY[i]), sy = Math.sin(fr.rotY[i]), cz = Math.cos(fr.rotZ[i]), sz = Math.sin(fr.rotZ[i]);
+      const S = SKY_OBJ_SCALE;
+      m[0] = cy * cz * S; m[1] = sz * S; m[2] = -sy * cz * S; m[3] = 0;
+      m[4] = -cy * sz * S; m[5] = cz * S; m[6] = sy * sz * S; m[7] = 0;
+      m[8] = sy * S; m[9] = 0; m[10] = cy * S; m[11] = 0;
+      m[12] = fr.posX[i] + SKY_GROUP_EPS_X; m[13] = fr.posY[i]; m[14] = fr.posZ[i] + SKY_GROUP_EPS_Z; m[15] = 1;
+      gl.uniformMatrix4fv(this.uModel, false, m);
+      const fl = fr.flags[i];
+      // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
+      const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
+      gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
+      gl.uniform4f(this.uUv, fr.uvX[i], fr.uvY[i], fl.isBaseSky ? 1 : 0, 0);
+      gl.uniform1f(this.uBase, fl.isBaseSky ? 1 : 0);
+      cache.note(4);
+      drawn++;
+      for (let r = o.batchStart; r < o.batchEnd; r++) {
+        const count = lib.batches.count[r];
+        if (count === 0) continue;
+        const p = kind === BASE ? BASE : (kind === ADD || ADDITIVE_BATCH[lib.batches.pipeline[r]] === true) ? ADD : ALPHA;
+        if (p !== curPl) { h.executor.applyPipeline(pl[p]); curPl = p; }
+        const bucket = lib.batches.bucket[r];
+        if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures.texture(bucket)); curBucket = bucket; }
+        cache.uniform2i(prog.uDraw, 0, lib.batches.slot[r]);
+        cache.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, lib.batches.first[r] * 4);
+        draws++;
+      }
+    }
+    this.stats.drawn[pass] = drawn; this.stats.draws[pass] = draws;
+    return draws;
+  }
+
+  dispose(): void {
+    this.release();
+    this.group = -2;
+    this.pipes = null; this.pipesFor = null; this.locFor = null;
+  }
+}

@@ -201,6 +201,7 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
+import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -24421,16 +24422,21 @@ async function main() {
         skyObject: () => skybox.skyObject,
         skyObjectsGroup: () => skybox.skyObjectsGroup ?? null,
         veil: () => veilRootIn(sceneManager.scene),
+        // A4.5: acgl2 draws the retail sky objects while no Enhanced sky layer is on (those work in place on three's sky meshes, so they keep three's draw).
+        skyPivots: () => { const e = gfxForBlackFrame?.get().effects; return !e || !(e.sky || e.clouds || e.skydetail) ? skybox.skyPivots : null; },
         appendTerrainMeshes: (out) => terrainRenderer.appendPoolMeshes(out),
         buildingMeshes: () => pooledBuildingMeshes,
         portedMeshes: () => acgl2PortedMeshes,
       }),
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
-      sources: acgl2FrameSources({
-        sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
-        degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
-        farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
-      }),
+      sources: {
+        ...acgl2FrameSources({
+          sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
+          degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
+          farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
+        }),
+        sky: skyFrameSource(skybox, () => isDreamWeave()),
+      },
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world
       // (those dats are not in the format acgl2 decodes).

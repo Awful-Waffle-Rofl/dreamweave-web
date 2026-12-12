@@ -668,6 +668,22 @@ export class SkyboxRenderer {
     console.log(`[Sky] Initialized ${this.skyObjectEntries.length} sky objects`);
   }
 
+  /** A server environs override is active (GameSky::Draw's fog switch, LScape::m_override_enabled). */
+  get isFogOverrideActive(): boolean { return this.fogOverrideActive; }
+
+  private pivotCache: THREE.Object3D[] = [];
+  /**
+   * The pivots of the retail sky objects (one per GfxObj entry), in index order; a reused array, rebuilt when the entries change. acgl2 draws these
+   * instead of three (dreamweave/acgl2): the host hides them from the pre-pass.
+   */
+  get skyPivots(): readonly THREE.Object3D[] {
+    const es = this.skyObjectEntries;
+    let same = this.pivotCache.length === es.length;
+    for (let i = 0; same && i < es.length; i++) if (this.pivotCache[i] !== es[i].mesh) same = false;
+    if (!same) { this.pivotCache = es.map(e => e.mesh); }
+    return this.pivotCache;
+  }
+
   /** Get the sky objects group to add to scene. */
   get skyObjectsGroup(): THREE.Group | null {
     return this.skyObjectGroup;
