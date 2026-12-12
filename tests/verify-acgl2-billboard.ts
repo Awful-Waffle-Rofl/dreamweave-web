@@ -8,7 +8,6 @@
  * object origin beyond the object sort distance, else the part's sort centre). Plus hand-derived golden matrices computed on paper, which
  * depend on neither renderer.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -19,6 +18,7 @@ import { billboardRotation, DegradeLod, type DegradeChain } from '../packages/re
 import { composeInto, decomposeInto } from '../packages/acgl2/src/world/Billboard.js';
 import { REC_INTS } from '../packages/acgl2/src/draw/Executor.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { blockId, makeRec, matrix } from './_harness/acgl2WorldRig.ts';
 
 interface Rig {
@@ -661,25 +661,16 @@ describe('acgl2 billboard parts: per-frame allocation', () => {
     for (let i = 0; i < r.w.partLimit; i++) if (r.w.isBillboardOriented(i)) oriented++;
     expect(oriented).toBeGreaterThan(30);
 
-    const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-    const measure = (fn: () => void): number => {
-      let d = -1;
-      for (let k = 0; k < 20 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
-      return d;
-    };
-    for (let i = 0; i < 20_000; i++) { r.w.cull(f1); r.w.cull(f2); } // JIT warm-up
-    let keep: Float64Array | null = null;
-    const control = measure(() => { for (let i = 0; i < 20_000; i++) keep = new Float64Array(4); }); // ~1.3 MB
-    void keep;
-    expect(control).toBeGreaterThan(800_000);
-    // The positive control inside the billboard pass: the same loop with one object allocated per frame (what a per-part {x,y,z} would cost).
+    const both = (): void => { r.w.cull(f1); r.w.cull(f2); };
+    const delta = allocPerFrame(both, {});
+    expect(delta.dirty, describeAlloc(delta)).toBeLessThan(30);
+    expect(Math.abs(delta.bytesPerFrame), describeAlloc(delta)).toBeLessThan(1); // one 16-byte box a frame reads 16
+    // The positive controls, through the same probe: an empty loop of allocations, and the same pass with one object allocated per frame (what a per-part {x,y,z} would cost).
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     let sink: Float64Array | null = null;
-    const withLeak = measure(() => { for (let i = 0; i < 5_000; i++) { r.w.cull(f1); sink = new Float64Array(4); } });
+    const withLeak = allocPerFrame(() => { r.w.cull(f1); sink = new Float64Array(4); }, {});
     void sink;
-    expect(withLeak).toBeGreaterThan(300_000); // 5000 typed arrays, ~100 B each
-    const delta = measure(() => { for (let i = 0; i < 5_000; i++) { r.w.cull(f1); r.w.cull(f2); } });
-    expect(delta).toBeGreaterThanOrEqual(0);
-    expect(delta).toBeLessThan(100_000); // 10000 frames: one 16-byte allocation per frame would be 160 KB
+    expect(withLeak.bytesPerFrame, describeAlloc(withLeak)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   }, 120_000);
 });
 
