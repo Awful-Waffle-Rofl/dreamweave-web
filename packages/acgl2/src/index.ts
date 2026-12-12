@@ -20,6 +20,7 @@ import { makeStandardPipelines } from './draw/Pipelines.js';
 import { World, type ModelStore } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
+import { ServerObjects } from './world/ServerObjects.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -44,6 +45,7 @@ export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
+export { ServerObjects, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
@@ -245,6 +247,8 @@ export class Acgl2 {
   /** Env cells (M2): the cell library and the loader that files cells into the world (set by `attachDats`). */
   readonly cellLib: CellLib | null = null;
   readonly cellLoader: CellLoader | null = null;
+  /** The server-object build layer over the dynamic band (A3.2): null until `attachDats`, and null when the band is off (`dynamicParts` 0). */
+  readonly serverObjects: ServerObjects | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -355,7 +359,7 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader' | 'serverObjects']: Acgl2[K] };
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -375,6 +379,7 @@ export class Acgl2 {
     mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
+    mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
