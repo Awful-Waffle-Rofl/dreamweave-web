@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "eastham-square-classic",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 0,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "classic",
+  "tier": {
+    "landscapeDrawDistance": 5,
+    "degradeDistance": 25,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": -0.5
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "M1-8 scratch (uncommitted): eastham-square on Classic."
+}
