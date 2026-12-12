@@ -1,0 +1,39 @@
+{
+  "generatedBy": "a scratch script equivalent to tools/gen-trace-fixture.ts (see its header)",
+  "browser": "HeadlessChrome/148.0.7778.96 (Playwright chromium headless shell, Linux, SwiftShader)",
+  "flags": [
+    "--ignore-gpu-blocklist",
+    "--enable-unsafe-swiftshader",
+    "--use-angle=swiftshader",
+    "--js-flags=--expose-gc"
+  ],
+  "seconds": 1.5,
+  "categories": [
+    "toplevel",
+    "benchmark",
+    "gpu",
+    "viz",
+    "cc",
+    "blink",
+    "v8",
+    "devtools.timeline",
+    "disabled-by-default-devtools.timeline",
+    "disabled-by-default-devtools.timeline.frame",
+    "disabled-by-default-v8.cpu_profiler",
+    "disabled-by-default-gpu.service",
+    "disabled-by-default-gpu.device",
+    "latencyInfo",
+    "renderer.scheduler",
+    "input"
+  ],
+  "rawEvents": 40509,
+  "keptEvents": 23394,
+  "rawBytesGzip": 907922,
+  "kept": "metadata events, every event on CrRendererMain / CrGpuMain / VizCompositorThread, PipelineReporter, Display::FrameDisplayed, Profile and ProfileChunk; nothing edited",
+  "page": {
+    "hitchEvery": 10,
+    "hitchMs": 30,
+    "spinMs": 2,
+    "glPairs": 20
+  }
+}

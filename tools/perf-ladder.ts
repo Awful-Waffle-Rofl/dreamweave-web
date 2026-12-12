@@ -216,7 +216,7 @@ async function ladderUrl(pins: PerfScenario['pins']): Promise<string> {
 }
 
 /** Open the given browser on a blank page, read what it is and the display's refresh interval, and close it. No world. */
-async function probeBlank(mode: 'headless' | 'headed' | null): Promise<{ observed: ObservedLaunch; refreshMs: number | null; visibility: string }> {
+export async function probeBlank(mode: 'headless' | 'headed' | null): Promise<{ observed: ObservedLaunch; refreshMs: number | null; visibility: string }> {
   const { openSession, sessionArgs } = await import('./lib/game-session.ts');
   const { browser, page } = await openSession({ ...sessionArgs(), timing: true, ...(mode === 'headless' ? { viewport: LIVE_VIEWPORT } : {}) });
   try {
