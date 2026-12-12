@@ -4495,12 +4495,13 @@ export class GameUI {
    * Load specific chargen UI textures by their known DAT file IDs.
    * These IDs come from the LayoutDesc files (0x21000038-0x2100004c).
    */
-  private loadChargenTextures(): void {
-    const tm = this.uiTextureManager;
-    if (!tm) return;
-
+  /**
+   * The preload art's ids: what loadChargenTextures loads into `uiTextures`. Static so the local dat streaming prefetch
+   * (dreamweave/localDats/roots.ts) makes the same files resident before this runs.
+   */
+  static preloadTextureIds(): number[] {
     // Known chargen texture IDs from LayoutDesc analysis
-    const texturesToLoad = [
+    return [
       0x06004d26, // Chargen full-screen background (JPEG)
       0x06004d27, // Heritage image: Aluvian
       0x06004d28, // Heritage image: Gharu'ndim
@@ -4747,6 +4748,12 @@ export class GameUI {
       0x06001276, 0x0600127a,
       // Portal space textures now loaded directly by PortalSpaceRenderer via TextureManager
     ];
+  }
+
+  private loadChargenTextures(): void {
+    const tm = this.uiTextureManager;
+    if (!tm) return;
+    const texturesToLoad = GameUI.preloadTextureIds();
 
     let loaded = 0;
     const missEpoch = datMissEpoch();

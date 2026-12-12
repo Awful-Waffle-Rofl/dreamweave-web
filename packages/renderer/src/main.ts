@@ -152,7 +152,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
-import { localStreamApplies } from './dreamweave/localDats/config.js';
+import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -1878,11 +1878,17 @@ async function main() {
   }
   // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
+  const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
+  // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
+  const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
-    search: window.location.search, flags: { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD },
+    search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
-  })) {
+  }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
+      phase: localStreamPhase,
+      wantsHighRes: () => wantsHighRes,
+      preloadTextureIds: () => GameUI.preloadTextureIds(),
       readWhole: (role) => loadEraDat(eraDatPlan.sources[role], role === 'local' ? 'language.dat' : `${role}.dat`),
       onPortal: (db) => { try { if (!datSplashBuilt && patchPlan.splash) initDatSplash(new TextureManager(db), db); } catch { /* the boot's own splash step below retries */ } },
       onFailed: (err) => {
