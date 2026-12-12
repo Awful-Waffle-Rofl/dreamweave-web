@@ -211,7 +211,7 @@ describe('acgl2 world: cull and level pick', () => {
 });
 
 describe('acgl2 world: list order', () => {
-  it('opaque list: pipeline rank, then bucket (stable); ordered meshes keep surface order in a tail; alpha is back to front', () => {
+  it('opaque list: one segment batches its immediates by pipeline rank then bucket (ordered meshes keep surface order in a tail), then the flush drains its clip entries in cell-walk order; alpha follows the walk (A4.1)', () => {
     const r = rig();
     const slot = r.w.addBlock(0x00000000);
     const mOpq1 = addMesh(r, [PIPE_MESH_OPAQUE], { bucket: 1 });
@@ -229,11 +229,14 @@ describe('acgl2 world: list order', () => {
     const pMix = r.w.addPart(slot, cs[3], matrix(94, 0, 90), 94, 0, 90);
     r.w.cull(frame([96, 3, 60]));
     const op = records(r.w.opaqueList, r.w.opaqueCount);
+    // One frame-end flush, so one segment: the immediates (batched by rank then bucket; the ordered mesh's opaque surface in the tail rank), then the flush's
+    // clip entries in the cell walk's order. The viewer is in cell (4, 2); pMix (x 94) is in cell (3, 3) and pClip (x 100) in cell (4, 3), both ring 1.
+    // retailDrawOrder's ringWalk generates ring 1 as (4, 3) then ... (3, 3) (slots 0 and 5) and the client draws that order reversed, so (3, 3) draws first.
     expect(op.map((x) => [x[0], x[1], x[2]])).toEqual([
-      [PIPE_MESH_OPAQUE, 0, pOpq0], [PIPE_MESH_OPAQUE, 1, pOpq1], [PIPE_MESH_CLIP, 0, pClip],
-      // ordered tail: the mixed mesh's batches in surface order (clip then opaque), after everything sorted
-      [PIPE_MESH_CLIP, 0, pMix], [PIPE_MESH_OPAQUE, 0, pMix],
+      [PIPE_MESH_OPAQUE, 0, pOpq0], [PIPE_MESH_OPAQUE, 1, pOpq1], [PIPE_MESH_OPAQUE, 0, pMix],
+      [PIPE_MESH_CLIP, 0, pMix], [PIPE_MESH_CLIP, 0, pClip],
     ]);
+    // alpha: the far cell (4, 7, ring 5) before the near one (4, 4, ring 2): far to near by cell, not by a global distance sort
     const al = records(r.w.alphaList, r.w.alphaCount);
     expect(al.map((x) => x[2])).toEqual([pFar, pNear]);
   });

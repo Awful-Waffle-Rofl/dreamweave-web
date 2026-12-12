@@ -20,6 +20,7 @@ import { makeStandardPipelines } from './draw/Pipelines.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
+import { AppearanceLib } from './world/Appearance.js';
 import { ServerObjects } from './world/ServerObjects.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
@@ -44,12 +45,14 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export * from './world/ObjectLights.js';
 export { ServerObjects, type ServerObjectInit, type ServerObjectLib, type ServerObjectStats, type ObjDesc } from './world/ServerObjects.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
-export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
+export { AppearanceLib, type AppearanceInput, type ResolvedSurface, type AppearanceStats } from './world/Appearance.js';
+export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, OVERRIDE_GRACE_LIMIT, OVERRIDE_REFUSED, type OverrideBinding, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
@@ -279,6 +282,8 @@ export class Acgl2 {
   /** Dat-backed loading (set by `attachDats`). */
   readonly loader: WorldLoader | null = null;
   readonly lib: ModelLib | null = null;
+  /** ObjDesc -> surfaces for dynamic objects (A3.1): `appearance.set(handle, { perPartTextureOverrides, paletteColors })`. Set by `attachDats` when the world has a dynamic band. */
+  readonly appearance: AppearanceLib | null = null;
   /** Env cells (M2): the cell library and the loader that files cells into the world (set by `attachDats`). */
   readonly cellLib: CellLib | null = null;
   readonly cellLoader: CellLoader | null = null;
@@ -395,10 +400,11 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader' | 'serverObjects']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects']: Acgl2[K] };
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
+    if (this.world.dyn) mutable.appearance = new AppearanceLib(this.world.dyn, lib);
     const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64, filterSpace: this.filterSpace });
     const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
     terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso); terr.setMipFilter(this.wantMip); alpha.setMipFilter(this.wantMip);
@@ -907,6 +913,9 @@ export class Acgl2 {
     this.cache.invalidate();
     this.executor.reset();
   }
+
+  /** What the retail list fill counted in the last `beginFrame` (list entries, flushes by reason, drops, segments). Not part of `FrameStats`, whose host keys are pinned. */
+  get listStats(): Readonly<import('./world/ListFill.js').ListStats> | null { return this.world?.listStats ?? null; }
 
   get stats(): FrameStats {
     const s = this.cache.stats;

@@ -45,6 +45,7 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
   let showCapabilityScreen: any;
   let capabilityProblems: any;
   let showPatchFailureNotice: any;
+  let showLocalFilesFailure: any;
   let createLoadingOverlay: any;
   /* eslint-enable @typescript-eslint/no-explicit-any */
   const ok = { webgl2: true, websocket: true, deviceMemoryGb: 8, finePointer: true };
@@ -53,7 +54,7 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
     installDomGlobals(domWindow, DOM_GLOBALS, saved, 'functions');
     ({ showBootNotice } = await import('../packages/renderer/src/boot/BootNotice.js'));
     ({ showCapabilityScreen, capabilityProblems } = await import('../packages/renderer/src/boot/Capability.js'));
-    ({ showPatchFailureNotice } = await import('../packages/renderer/src/ui/PatchScreen.js'));
+    ({ showPatchFailureNotice, showLocalFilesFailure } = await import('../packages/renderer/src/ui/PatchScreen.js'));
     ({ createLoadingOverlay } = await import('../packages/renderer/src/ui/LoadingOverlay.js'));
   });
   afterAll(() => restoreDomGlobals(DOM_GLOBALS, saved));
@@ -153,6 +154,18 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
     expect(doc().activeElement).toBe(reload);
     reload.click();
     expect(reloads).toEqual([2]);
+  });
+
+  it('a local game file read failure while playing is the persistent plate with its Reload button, not a spew line (round-2 F4)', async () => {
+    const { LocalGameFileError } = await import('../packages/renderer/src/dreamweave/files/localGameFileError.js');
+    const { LOCAL_GAME_FILES_UNREADABLE_TEXT } = await import('../packages/renderer/src/ui/PatchScreen.js');
+    const reloads: number[] = [];
+    const n = showLocalFilesFailure(doc(), new LocalGameFileError('read failed twice', 'unreadable'), () => reloads.push(1));
+    expect(doc().querySelectorAll('#patch-failure').length).toBe(1);
+    expect(n.root.querySelector('.patch-failure-text')?.textContent).toBe(LOCAL_GAME_FILES_UNREADABLE_TEXT);
+    expect(n.root.textContent).not.toContain('read failed twice'); // the raw message is for the console
+    (n.root.querySelector('.patch-failure-reload') as HTMLButtonElement).click();
+    expect(reloads).toEqual([1]);
   });
 });
 

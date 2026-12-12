@@ -40,14 +40,14 @@ export function localDatRefusal(role: DatRole, state: DatStateV1 | null): string
   return null;
 }
 
-async function datsDir(root?: LocalDatDir): Promise<LocalDatDir> {
+export async function datsDir(root?: LocalDatDir): Promise<LocalDatDir> {
   let dir = root ?? (await navigator.storage.getDirectory() as unknown as LocalDatDir);
   for (const part of OPFS_DATS_DIR) dir = await dir.getDirectoryHandle(part);
   return dir;
 }
 
 /** A stored file for the version check (a window File: it slices), or null when it is not there. */
-async function openForVersion(root: LocalDatDir | undefined, role: DatRole): Promise<{ file: DatSlices; close(): Promise<void> } | null> {
+export async function openForVersion(root: LocalDatDir | undefined, role: DatRole): Promise<{ file: DatSlices; close(): Promise<void> } | null> {
   try {
     const file = await (await (await datsDir(root)).getFileHandle(DAT_FILE_NAMES[role])).getFile();
     return { file: file as unknown as DatSlices, close: async () => undefined };

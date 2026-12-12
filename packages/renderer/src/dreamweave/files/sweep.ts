@@ -20,6 +20,7 @@ import { JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, SPOOL_EXPIRY_MS, spool
 import { PINNED_ARCHIVE, type ArchiveConfig } from './megaDownload.js';
 import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore } from './store.js';
+import { removeDatIndexFiles } from '../localDats/indexCache.js';
 
 export interface SweepOptions {
   archive?: ArchiveConfig;
@@ -62,6 +63,7 @@ export async function sweepWorkDir(store: GameFileStore, opts: SweepOptions = {}
       expired.push(pin.role);
       if (f && f.source === 'mega') {
         await store.remove(OPFS_DATS_DIR, pin.name);
+        await removeDatIndexFiles(store, [pin.role]);
         delete keeper.state.files[pin.role];
         changed = true;
       }

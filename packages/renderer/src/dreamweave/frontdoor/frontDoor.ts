@@ -15,6 +15,7 @@ import { FRONT_DOOR_ROOT_ID, ICONS, createHeader, headerShape, h, installKit, ty
 import { createStore, filesPlayable, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
+import { localFilesNeedReload } from '../localDats/session.js';
 import { createStartView } from './start.js';
 import { createFilesScreen, wrapTabFocus, type FilesScreen } from './filesScreen.js';
 import { createSelectView, localSelectionMemory, type LookPreviewLike, type SelectionMemory } from './select/index.js';
@@ -105,6 +106,8 @@ export interface FrontDoorDeps {
    * earlier. The door itself does not enter the world. Absent = Play only marks the screen as handed off.
    */
   onPlay?: (slot: CharacterSlot, session: Readonly<Session>) => void;
+  /** Reloads the page (default: `location.reload()`). Play calls it, instead of entering the world, once a files job closed this tab's game files. Test seam. */
+  reload?: () => void;
   /**
    * The clock idle() waits on (ACE_RELEASE_MS after the door's last headless session). Default: Date.now and
    * setTimeout. Test seam.
@@ -232,6 +235,13 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     const s = store.get();
     const slot = s.session?.characters.find((c) => c.guid === guid && !c.deleted);
     if (!s.session || !slot) { store.update((x) => ({ ...x, play: null })); return; }
+    // A files job closed this tab's streaming store (localDats/session.ts): the world would open on it with every cell
+    // read refused and no lasting explanation. Reload the page instead (the player signs in again; the files stay put).
+    if ((deps.files.needsReload ?? localFilesNeedReload)()) {
+      store.update((x) => ({ ...x, play: null }));
+      (deps.reload ?? (() => doc.defaultView?.location.reload()))();
+      return;
+    }
     store.update((x) => ({ ...x, play: { guid, phase: 'handed' } })); // before the callback: a second Play cannot fire it twice
     try { deps.onPlay?.(slot, store.get().session ?? s.session); } catch (e) {
       console.error('[DreamWeave] the play hand-off threw', e);
