@@ -125,7 +125,12 @@
     ],
     "eastham": [
       "eastham-square",
-      "eastham-square-low"
+      "eastham-square-low",
+      "eastham-square-classic"
+    ],
+    "a9b4-presets": [
+      "a9b4-census-low",
+      "a9b4-census-classic"
     ]
   }
 }

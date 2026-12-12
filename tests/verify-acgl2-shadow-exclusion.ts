@@ -33,7 +33,7 @@ function stubRenderer(world: THREE.Scene) {
   const r = {
     shadowMap: {
       enabled: false, type: THREE.PCFShadowMap,
-      render(lights: THREE.Light[]) {
+      render(lights: THREE.Light[], ..._rest: unknown[]) {
         if (!r.shadowMap.enabled || lights.length === 0) return;
         if (r.boom) throw new Error('caster boom');
         const seen: string[] = [];
