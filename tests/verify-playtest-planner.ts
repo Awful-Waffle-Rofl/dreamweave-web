@@ -642,6 +642,12 @@ describe('latches (F1): an earlier action must not satisfy a later step early', 
     expect(p.steps[1].note).toBe('latched-by:hand');
   });
 
+  it('hasItem shortcuts are give-if-missing, so two of them for one wcid do not add up: a later count of 2 keeps its pre', () => {
+    const p = planGuide(pbOf([guide('G', [step('a', { hasItem: 9 }), step('b', { hasItem: 9 }), step('c', { hasItem: 9, count: 2 })])]), 'G');
+    expect(p.steps.map((s) => s.pre.kind)).toEqual(['step', 'none', 'step']); // b holds as soon as a gives the item; c needs two and nothing gives a second
+    expect(p.steps[1].note).toBe('latched-by:a');
+  });
+
   // HeartOfInnocence: requires holds the same stamp as step 0.
   it('setup that satisfies step 0: its pre is dropped, noted latched-by:setup, and the guide is not full', () => {
     const base = (requires: Condition[]): Plan =>

@@ -30,6 +30,9 @@
  *    to the LATER required steps (the setup: to all of them). A hit drops the `pre` assertion of every required step it makes read done (note
  *    `latched-by:<step|setup>`) and the guide cannot be `full` (it reports `wired`). Before that, the planner passes over a writer route whose effects
  *    would hit (a Refuse writer keeps its item) in favour of the next one, ranking a bare Use/Portal ahead of a Give/Refuse within a tier.
+ *    Writer side-effect stamps are deliberately unmodelled (the playbook has no write op, so a counter initialiser cannot be told from a plain stamp):
+ *    the executor classifies the latches that result as `latched-unplanned`. A hasItem shortcut is `give ... ifMissing`, so its effect on the pack
+ *    is max(existing, n), not a sum; unconditional gives (setup, hand-ins, writers) add.
  *  - Inside a wrapped step, a `wait` of SUBSTEP_WAIT_MS precedes every live detector-type sub-step (kill, enter, talk, hand-in) that is not the first:
  *    its row is only written once the earlier sub-steps are seen done, and sub-steps cannot be asserted.
  *  - A writer is a pack item only when the playbook knows its weenie type and it is in CARRIED_ITEM_TYPES; any other type (and an unknown wcid) is placed.
@@ -231,7 +234,8 @@ export function chooseStampWriter(pb: Playbook, name: string, stepNpc: number | 
  */
 export type Effect =
   | { kind: 'stamp'; name: string; n: number }
-  | { kind: 'item'; wcid: number; n: number; consumed: boolean };
+  /** `ifMissing`: the give is skipped when the pack already holds `n`, so the pack ends with max(existing, n), not the sum. */
+  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean };
 
 interface State {
   stamps: Map<string, number>;
@@ -244,7 +248,10 @@ const cloneState = (st: State): State => ({ stamps: new Map(st.stamps), items: n
 function applyEffects(st: State, effects: Effect[], keepConsumed: boolean): void {
   for (const e of effects) {
     if (e.kind === 'stamp') st.stamps.set(e.name.toLowerCase(), Math.max(st.stamps.get(e.name.toLowerCase()) ?? 0, e.n));
-    else if (keepConsumed || !e.consumed) st.items.set(e.wcid, (st.items.get(e.wcid) ?? 0) + e.n);
+    else if (keepConsumed || !e.consumed) {
+      const have = st.items.get(e.wcid) ?? 0;
+      st.items.set(e.wcid, e.ifMissing ? Math.max(have, e.n) : have + e.n);
+    }
   }
 }
 
@@ -355,7 +362,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
   if ('hasItem' in c) {
-    return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false }]);
+    return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
   if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
   if ('talk' in c) {
