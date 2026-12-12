@@ -38,7 +38,7 @@ import { coverageRow, planGuide, planGuides, planLines, selectGuides, type Plan,
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, ReportError, renderSummary, runDirName, writeReport, type Report } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
-import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, ChainError } from './run-data.ts';
+import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, ChainError } from './run-data.ts';
 import { openPlaytestSession, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 
@@ -256,7 +256,7 @@ async function main(): Promise<number> {
       const onProgress: NonNullable<BatchOptions['onProgress']> = (guides, pending, aborted) => writeReport(runDir, buildReport(header, guides, aborted, pending));
       const opts: BatchOptions = {
         playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: args.repeat, resume, retries: args.retries,
-        stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, readStamps: stepStampReader(pb),
+        stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))),
         shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = sha; },
       };
       const r: BatchResult = chainSpec !== null

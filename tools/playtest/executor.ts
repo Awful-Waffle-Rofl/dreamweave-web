@@ -63,6 +63,8 @@ export interface ExecOptions {
   names?: Map<string, string>;
   /** First attempt only: replaces the plan's setup (chain mode). */
   setupOverride?: Action[];
+  /** The stamps the guide's own NPCs write (see run-data.ts gateStampReader): erased in the setup of a plain guide and of a chain's first guide, so a rerun starts clean. */
+  gateStamps?: (guideId: string) => string[];
   /** Runs after `assert guide <id> complete` held (chain mode); it adds the record of what it did with `a.record` (also when it throws). A throw fails the guide. */
   afterFinal?: (a: AttemptApi) => Promise<void>;
   /** The round, when the run repeats the selection. */
@@ -602,6 +604,16 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   }
 }
 
+/** `stamp erase <name>` for each of `names`, put right after the plan's `reset inv` (its `reset quests` when it has no `reset inv`); unchanged when it has neither. */
+export function withGateErases(setup: Action[], names: readonly string[]): Action[] {
+  if (names.length === 0) return setup;
+  let at = setup.findIndex((a) => a.kind === 'shard' && a.verb === 'reset inv');
+  if (at < 0) at = setup.findIndex((a) => a.kind === 'shard' && a.verb.startsWith('reset quests '));
+  if (at < 0) return setup;
+  const erases = names.map((n): Action => ({ kind: 'shard', verb: `stamp erase ${n}` }));
+  return [...setup.slice(0, at + 1), ...erases, ...setup.slice(at + 1)];
+}
+
 /**
  * Run one plan: the attempt, and after a `fail` (not `skipped`, not guide-data, which a rerun cannot change) up to `retries` full retries with the
  * plan's own fresh setup. A guide that holds on a retry is `flaky`. Throws AbortBatch when the batch cannot go on.
@@ -611,7 +623,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
   let first: FailureInfo | undefined;
   let total = 0;
   for (let attempt = 1; ; attempt++) {
-    const setup = attempt === 1 && o.setupOverride ? o.setupOverride : plan.setup;
+    const setup = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
     const out = await attemptOnce(plan, ports, o, setup, attempt);
     total += out.ms;
     const retry = out.result === 'fail' && out.classification !== 'guide-data' && attempt <= retries;
@@ -788,7 +800,9 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
       }
     };
     try {
-      const rec = await runPlan(plan, ports, { ...o, names, setupOverride: chainSetup(plan, i === 0, ids), afterFinal });
+      // The first guide of a chain resets every listed guide, so it erases the gate stamps of every listed guide's NPCs too.
+      const chainErases = i === 0 && o.gateStamps ? [...new Set(ids.flatMap((id) => o.gateStamps!(id)))].sort() : [];
+      const rec = await runPlan(plan, ports, { ...o, names, setupOverride: withGateErases(chainSetup(plan, i === 0, ids), chainErases), afterFinal });
       guides.push(rec);
       o.onProgress?.(guides, ids.slice(i + 1), null);
       if (rec.result !== 'pass' && rec.result !== 'wired') stoppedBy = `${rec.id} (${rec.result})`;

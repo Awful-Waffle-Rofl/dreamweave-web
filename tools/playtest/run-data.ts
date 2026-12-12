@@ -8,6 +8,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type { Condition, Playbook } from './playbook.ts';
+import type { Plan } from './planner.ts';
 import type { ChainLink, ChainSpec } from './executor.ts';
 
 export class ChainError extends Error {
@@ -105,5 +106,26 @@ export function stepStampReader(pb: Playbook): (guideId: string, stepId: string)
     if (!step || step.guide !== undefined) return null;
     const out: string[] = [];
     return leafStamps(step.done, out) ? out : null;
+  };
+}
+
+/**
+ * `guideId => the stamps the guide's own NPCs write` (the playbook's writers, inverted): the NPCs the plan's agent actions talk to or give to, plus the
+ * guide's giver. `reset quests` erases only the stamps a guide's steps READ, but an NPC's emote branches on stamps it wrote itself (Alcott answers a
+ * second visit with a different line and never writes the stamp the step reads), so a rerun from the previous round's state fails as `content` unless
+ * these are erased too. Lowercase names, sorted; the server's stamp lookup is case-insensitive.
+ */
+export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>): (guideId: string) => string[] {
+  const cache = new Map<string, string[]>();
+  return (guideId) => {
+    const hit = cache.get(guideId);
+    if (hit) return hit;
+    const npcs = new Set<number>();
+    const g = pb.guides[guideId];
+    if (g?.giver) npcs.add(g.giver.wcid);
+    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent') npcs.add(a.target.wcid);
+    const out = Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k).sort();
+    cache.set(guideId, out);
+    return out;
   };
 }

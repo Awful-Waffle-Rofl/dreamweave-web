@@ -112,7 +112,7 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
 - **Chain mode** (`--chain`) plays an ordered list (`chains/onboarding.json`: Training Academy, the Holtburg Pathwarden, the four Unbidden Door guides,
   the Facility Hub intro; the order follows each guide's `next`). It resets every listed guide in one call, tracks only the first, and after each guide
   asserts it complete and that the server now tracks the next one; for a `leave` link (the Academy) it first does `goto step <next> <its step 0>`. A
-  failing guide stops the chain and the rest are `skipped`.
+  failing guide stops the chain and the rest are `skipped`. `--chain` cannot be combined with `--repeat`: to run a chain N times in a row, loop the CLI (one `run-guides.ts --chain ...` per round, stop at the first non-zero exit). Every guide's setup, and a chain's first setup for all its guides, also runs `stamp erase` for each stamp the guide's NPCs write (`gateStampReader`), because `reset quests` clears only the stamps the steps read and an NPC answers a second visit differently (Alcott), so a rerun from the previous round's state fails as `content`.
 - **On the sim queue** (the same `--no-page`, account and character rules as the Phase 0 gate; the game server is the owner's local ACE, with the
   playbook exported from the same checkout it runs):
   `sim submit --class batch --no-page --account simb01 --budget 90m --source worktree:<abs worktree path> --repo dreamweave-web --label guides -- npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --all --shard 1/2 --label guides-1`

@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
 import { defaultRunTimeoutS, parseArgs, selectIds, UsageError } from '../tools/playtest/run-guides.ts';
-import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader } from '../tools/playtest/run-data.ts';
+import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader } from '../tools/playtest/run-data.ts';
+import { withGateErases } from '../tools/playtest/executor.ts';
 import { asciiEscape, buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
 import { agentAnswer, makeAgentPort } from '../tools/playtest/session.ts';
 import { result as toolResult, TOOL_BY_NAME } from '../tools/ac-agent/tools.ts';
@@ -142,6 +143,27 @@ describe('run data', () => {
     const talk = Object.values(book.guides).flatMap((g) => g.steps.map((s) => [g.id, s] as const)).find(([, s]) => 'talk' in s.done || 'handIn' in s.done);
     expect(talk).toBeDefined();
     expect(read(talk![0], talk![1].id)).toBeNull();
+  });
+});
+
+describe('gate stamps (a rerun starts clean)', () => {
+  it('lists the stamps the guide NPCs write: Alcott writes ToTheBarkeep and ToPathwarden, which the Pathwarden steps never read', () => {
+    const book = pb();
+    // The committed fixture keeps only the writers of stamps some step reads; the live export also has these two (Alcott, wcid 44895, both on Use).
+    for (const name of ['tothebarkeep', 'topathwarden']) book.writers[name] = [{ wcid: 44895, trigger: 'Use', itemWcid: null, itemName: null }];
+    const plans = new Map(planGuides(book, ['PathwardenHoltburg']).map((p) => [p.guideId, p]));
+    const gate = gateStampReader(book, plans)('PathwardenHoltburg');
+    expect(gate).toEqual(expect.arrayContaining(['tothebarkeep', 'topathwarden', 'lifestonefound1111', 'pathwardencomplete']));
+    expect(gate).toEqual([...gate].sort());
+    expect(gateStampReader(book, plans)('Nope')).toEqual([]);
+  });
+
+  it('puts one stamp erase per name right after reset inv, and leaves a setup with no reset alone', () => {
+    const setup = [{ kind: 'shard' as const, verb: 'reset quests G' }, { kind: 'shard' as const, verb: 'reset inv' }, { kind: 'shard' as const, verb: 'track G' }];
+    expect(withGateErases(setup, ['a', 'b']).map((a) => (a.kind === 'shard' ? a.verb : a.kind))).toEqual(['reset quests G', 'reset inv', 'stamp erase a', 'stamp erase b', 'track G']);
+    expect(withGateErases(setup, [])).toBe(setup);
+    const none = [{ kind: 'shard' as const, verb: 'give 1' }];
+    expect(withGateErases(none, ['a'])).toBe(none);
   });
 });
 
