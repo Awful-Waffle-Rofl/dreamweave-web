@@ -1184,9 +1184,9 @@ describe('N1: the live runner restores AC_BASE, so every session excludes the sa
     const { degmul, renderAdapt } = SC[0].pins;
     const old = `http://127.0.0.1:3290/?ace&bridge=ws://127.0.0.1:9090&account=perfacct&password=perfpw&cb=perf-ab&diag=1&degmul=${degmul}&renderAdapt=${renderAdapt}`;
     const url = await sessionGameUrl(SC[0], env, []);
-    expect(url).toBe(old.replace('&diag=1&', '&diag=1&debug=1&'));
+    expect(url).toBe(`${old.replace('&diag=1&', '&diag=1&debug=1&')}&tips=0`); // the tools' tips=0 (withToolTipsOff) rides last
     // The old URL is the new one with debug removed: nothing else moved or dropped (password and param order included).
-    expect(url.replace('&debug=1', '')).toBe(old);
+    expect(url.replace('&debug=1', '').replace('&tips=0', '')).toBe(old);
   });
 
   it('a --param after the tool params still wins (debug included), and diag=0 stays honoured', async () => {

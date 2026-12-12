@@ -5,6 +5,7 @@
  * and leaves nothing on the document, the "Map unavailable" Retry, and the Ctrl+M keybind (DreamWeave only).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DAT_ARRIVAL_COALESCE_MS, noteDatMissResolved } from '../packages/dat-parser/src/streaming/DatMiss.ts';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { DAT_PINS } from '../packages/renderer/src/dreamweave/files/pins.ts';
 import {
@@ -593,6 +594,48 @@ describe('host glue', () => {
       expect(c.win.isOpen).toBe(false);
       for (const x of [a, b, c]) { x.win.dispose(); x.parent.remove(); }
     } finally {
+      if (savedLs) Object.defineProperty(globalThis, 'localStorage', savedLs); else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+
+  it('the house icon draws again once its texture arrives (a streamed portal.dat had no URL at the first draw)', async () => {
+    const savedLs = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { value: new MemStorage(), configurable: true, writable: true });
+    const parent = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(parent);
+    const frames: Array<() => void> = [];
+    const canvas = domWindow.document.createElement('canvas') as HTMLCanvasElement;
+    (canvas as unknown as { getContext: () => unknown }).getContext = () => new Proxy({}, { get: () => () => undefined, set: () => true });
+    const asked: number[] = [];
+    let url: string | null = null;
+    try {
+      setEdition({ edition: 'dreamweave', features: { automation: false } });
+      const win = installWorldMap({
+        parent, storage: new MemStorage(), scope: () => 's', screen: () => ({ w: 1024, h: 768 }), era: () => EOR_ERA_ID,
+        textureUrl: (id) => { asked.push(id); return url; }, houseLabel: () => 'Your House', register: () => undefined,
+        viewDeps: {
+          raf: (cb) => { frames.push(cb); return frames.length; }, caf: () => undefined, dpr: 1,
+          makeCanvas: () => canvas,
+        },
+        document: domWindow.document,
+      });
+      win.open();
+      win.setHouse({ cell: { x: 10.5, y: 10.5 }, iconId: 0x06004d11 });
+      const view = win.mapView!;
+      view.setView({ cx: 10.5, cy: 10.5, s: 8, locked: false });
+      const at = cellToScreen(view.getContext(), view.getView(), 10.5, 10.5);
+      const move = new domWindow.Event('pointermove', { bubbles: true, cancelable: true });
+      Object.assign(move, { button: 0, pointerId: 1, clientX: at.x, clientY: at.y });
+      canvas.dispatchEvent(move); // hovering the house asks the host for its icon (the draw asks the same way)
+      expect(asked).toContain(0x06004d11); // asked, and there was no URL yet
+      const spy = vi.spyOn(win, 'setHouse');
+      noteDatMissResolved(); // its file arrived
+      await new Promise((r) => setTimeout(r, DAT_ARRIVAL_COALESCE_MS + 60));
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0]).toEqual({ cell: { x: 10.5, y: 10.5 }, iconId: 0x06004d11 });
+      win.dispose();
+    } finally {
+      parent.remove();
       if (savedLs) Object.defineProperty(globalThis, 'localStorage', savedLs); else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
   });

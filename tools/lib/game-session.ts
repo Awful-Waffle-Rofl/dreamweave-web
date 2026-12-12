@@ -27,6 +27,9 @@
  *                 explicit userDataDir and without --attach). The game files (about 1.8 GB) are imported once per profile and origin, so a
  *                 per-run temp profile re-imports them every run. Unset = a temporary profile, with one line saying so. One browser process
  *                 per profile folder: concurrent sessions each need their own folder.
+ *   AC_TIPS       '1' / 'on' / 'true' / 'yes': leave the new-player tips ON (a tool that tests tips). Unset = every gameUrl / doorUrl page
+ *                 gets `tips=0` (withToolTipsOff), so the DreamWeave tips card is not on every screenshot. `--param tips=1` does the
+ *                 same for one run, and a URL (AC_URL) that already names `tips` is left alone.
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *                 `diag=1` is added unless the URL or a --param names `diag` (withToolDiagnostics): `--param diag=0`
@@ -188,11 +191,12 @@ export async function claimAccountOrExit(login: { url?: string; account?: string
 }
 
 /** Every page.goto on this page claims the account its URL names first (claimAccountOrExit). */
-function claimOnGoto(page: Page, browser: Browser, attached: boolean): void {
+export function claimOnGoto(page: Page, browser: Browser, attached: boolean, claim: typeof claimAccountOrExit = claimAccountOrExit): void {
   const goto = page.goto.bind(page);
   page.goto = (async (url: string, options?: Parameters<Page['goto']>[1]) => {
-    await claimAccountOrExit({ url }, browser, attached);
-    return goto(url, options);
+    await claim({ url }, browser, attached);
+    // The tips-off decision rides on the navigation, never on the claim above (which read the raw URL).
+    return goto(navigationUrl(url), options);
   }) as Page['goto'];
 }
 
@@ -243,6 +247,54 @@ export function withToolDiagnostics(url: string, params: Array<[string, string]>
   return [['diag', '1'], ...params];
 }
 
+/** AC_TIPS values that keep the tips on (a tool that tests them). */
+const TIPS_ON_RE = /^(1|on|true|yes)$/i;
+
+/**
+ * DreamWeave fork: the live tools run with the new-player tips OFF, so the tips card (which sits over the lower middle of the
+ * screen) is not on every screenshot. The page honours `?tips=0` only in a dev or agent build (dreamweave/tips/urlOverride.ts),
+ * stores nothing for it, and a player build ignores it. Added to the final params of gameUrl and doorUrl, which every live tool's
+ * page URL goes through, so a caller that passes its own `params` is covered too. Not added when the URL or a `--param` already
+ * names `tips` (`--param tips=1` runs one tool with the tips on), or when `AC_TIPS` is 1/on/true/yes. Upstream pages ignore it.
+ */
+export function withToolTipsOff(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  if (params.some(([k]) => k === 'tips') || /[?&]tips=/.test(url) || TIPS_ON_RE.test((env.AC_TIPS ?? '').trim())) return params;
+  return [...params, ['tips', '0']];
+}
+
+/**
+ * The URL a tool actually navigates to: `url` with the tools' `tips=0` decision applied (withToolTipsOff), idempotent, and `url`
+ * untouched when it already names `tips` or `AC_TIPS` opts out. enterWorld / enterCharSelect take a caller's own URL (often one
+ * the tool assembled by hand), so the decision is made here, on the way to `page.goto`, and ONLY there: the account claim and
+ * accountOf keep reading the raw URL the caller gave. A deployed player page ignores the param (dev / agent builds only), so a
+ * tool pointed at one (tools/live-drive.ts is) is not harmed by it and needs no exclusion.
+ */
+export function finalPageUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!isGamePageUrl(url)) return url;
+  // The param goes before any `#fragment`: after it, it would be part of the fragment and the page would never see it.
+  const hash = url.indexOf('#');
+  const head = hash < 0 ? url : url.slice(0, hash);
+  const tail = hash < 0 ? '' : url.slice(hash);
+  return withParams(head, withToolTipsOff(head, [], env)) + tail;
+}
+
+/** A URL that loads the game: it carries `ace` or `bridge` in its query (gameUrl and doorUrl always do). Any other URL is not ours to add to. */
+export function isGamePageUrl(url: string): boolean {
+  try {
+    const q = new URL(url).searchParams;
+    return q.has('ace') || q.has('bridge');
+  } catch { return false; }
+}
+
+/**
+ * What `page.goto` is handed for `url` on a page from openSession: a URL that names an account AND is a game page (carries `ace` or
+ * `bridge`; a tool's own hand-built URL included) gets finalPageUrl; any other URL (a launcher page, an about: page, a download) is passed as given.
+ * The account claim reads the raw URL, before this.
+ */
+export function navigationUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  return accountOf(url) ? finalPageUrl(url, env) : url;
+}
+
 /** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
 function paramArgsOrExit(): Array<[string, string]> {
   try { return paramArgs(); } catch (e) { console.error(`[game-session] ${(e as Error).message}`); return process.exit(2); }
@@ -291,7 +343,8 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
-  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
+  const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
+  return withParams(url, withToolTipsOff(url, params, env));
 }
 
 /** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */
@@ -316,7 +369,8 @@ export function doorUrl(opts: { door: boolean; cb?: string; env?: NodeJS.Process
   const bridge = env.AC_BRIDGE ?? 'ws://localhost:9090';
   let url = `${base}?${opts.door ? 'frontDoor=1&' : ''}bridge=${bridge}`;
   if (opts.cb) url += `&cb=${encodeURIComponent(opts.cb)}`;
-  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
+  const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
+  return withParams(url, withToolTipsOff(url, params, env));
 }
 
 /** `--gpu` / `--attach [endpoint]` from argv, with the env fallbacks. */
@@ -997,7 +1051,8 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   });
   const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
   if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const pageUrl = finalPageUrl(url); // what the page loads (and reloads): the raw `url` above stays the claim's and the account's
+  await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
   let onPoll = opts.onPoll ?? (opts.createCharacter ? createCharacterIfNeeded(opts.createCharacter) : undefined);
@@ -1024,7 +1079,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
     if (inner) await inner(p);
   };
   const ok = await waitForWorld(page, {
-    ...opts, url, onPoll,
+    ...opts, url: pageUrl, onPoll,
     ...(opts.launcher ? { reloadEveryMs: 0 } : {}),
   });
   if (!ok) {
@@ -1035,7 +1090,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const ms = Date.now() - t0;
   if (opts.needsStaff) await assertStaffAccount(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
-  return { browser, page, url, ms, profileMode };
+  return { browser, page, url: pageUrl, ms, profileMode };
 }
 
 /** Launch with autoenter=false and wait for character select. */
@@ -1044,14 +1099,15 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   const claim = await claimAccountOrExit({ url });
   const { browser, page } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  const pageUrl = finalPageUrl(url);
+  await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 90_000 });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
-  if (!(await waitForCharSelect(page, { ...opts, url }))) {
+  if (!(await waitForCharSelect(page, { ...opts, url: pageUrl }))) {
     await browser.close().catch(() => {});
     throw new Error(`character select never appeared (${redactSecrets(url)})`);
   }
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
-  return { browser, page, url };
+  return { browser, page, url: pageUrl };
 }
 
 // ── Front door driver (perf-login-hitch --door) ─────────────────────────────
