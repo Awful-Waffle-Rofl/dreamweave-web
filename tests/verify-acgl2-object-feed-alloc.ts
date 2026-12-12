@@ -27,15 +27,15 @@ class NullTarget implements Acgl2ObjectTarget {
   setScale(): boolean { return true; }
 }
 
-function build(variant: 'outdoor' | 'cells' | 'frames' | 'held'): { step(): void; read(): number; drawn(): number } {
+function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): { step(): void; read(): number; drawn(): number } {
   const world = new Map<number, FeedObject>();
   const meshes: THREE.Group[] = [];
   for (let i = 0; i < N; i++) {
     const g = new THREE.Group();
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
-    if (variant === 'cells') g.userData.objCellId = (0xa9b40100 + i) >>> 0;
+    if (variant === 'cells') g.userData.objCellId = ((low ? 0x29b40100 : 0xa9b40100) + i) >>> 0; // `low`: the same id below 2^31 (a small integer, no heap number): attribution probe
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
-      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x90000000 + i;
+      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
       g.children[1].add(copy);
     }
     meshes.push(g);
@@ -46,8 +46,8 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held'): { step(): void
   }
   if (variant === 'held') {
     for (let i = 0; i < N; i += 10) {
-      world.set(0x90000000 + i, {
-        guid: 0x90000000 + i, setupId: 0x02000100, itemType: ItemType.MeleeWeapon, objectDescFlags: 0, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      world.set((low ? 0x10000000 : 0x90000000) + i, {
+        guid: (low ? 0x10000000 : 0x90000000) + i, setupId: 0x02000100, itemType: ItemType.MeleeWeapon, objectDescFlags: 0, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
         wielderId: 0x80000100 + i, placement: undefined, translucency: 0, physics: { scale: 1 },
       } as unknown as FeedObject);
     }
@@ -92,6 +92,12 @@ describe('server-object feed: bytes per update, isolated', () => {
     const cellRead = build('cells');
     const readOnly = worst(() => { cellRead.read(); });
     out.push(`bare read of objCellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
+    // Attribution probes (printed, not asserted): the same loops with the id below 2^31. If the bytes vanish, they come from a number above 2^31 (a heap number) read from the host's userData or passed to Map.get.
+    for (const v of ['cells', 'held'] as const) {
+      const lo = build(v, true);
+      const a = worst(() => lo.step());
+      out.push(`${v} with the id below 2^31 ${a} (${(a / (N * FRAMES)).toFixed(2)} B/object/frame)`);
+    }
     const c = build('outdoor');
     let keep: number[] | null = null;
     const control = worst(() => { c.step(); keep = new Array<number>(128).fill(1.5); });

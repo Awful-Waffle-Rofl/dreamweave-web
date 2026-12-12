@@ -288,7 +288,7 @@ describe('the recorded session', () => {
 
   it('by default the recoloured NPCs are taken too and dressed: each recoloured object gets exactly one appearance.set with the converted texture overrides and palette; plain ones none', () => {
     const r = rig(objs);
-    r.run(4);
+    r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2); // the dress cap spreads the recoloured NPCs over frames
     expect(r.errors).toEqual([]);
     const recol = withMesh.filter((o) => recoloured(o));
     expect(recol.length).toBeGreaterThan(10);
@@ -338,7 +338,7 @@ describe('the recorded session', () => {
     expect(holder).toBeTruthy();
     const copy = new THREE.Group(); copy.name = 'wielded_1'; copy.userData.wieldedGuid = held[0].guid; copy.userData[WIELDED_PLACEMENT_KEY] = 3;
     holder.mesh.getObjectByName('part_2')!.add(copy);
-    r.run(4, KNOBS({ recolour: true }));
+    r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     expect(r.errors).toEqual([]);
     expect(r.layer.live.size).toBe(withMesh.length + 1); // every object, plus the held copy
     expect(new Set(withMesh.map((o) => r.feed.handleOf(o.guid))).size).toBe(withMesh.length); // distinct handles
@@ -351,12 +351,12 @@ describe('the recorded session', () => {
     expect(r.layer.live.get(itemH)!.scale).toBeCloseTo(0.9, 6);
     expect(r.layer.live.get(itemH)!.placement).toBe(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
-    expect(r.layer.creates).toBe(withMesh.length + 1); // four frames, no re-creates
+    expect(r.layer.creates).toBe(withMesh.length + 1); // no re-creates
   });
 
   it('a despawn removes the object once and takes its held copy with it; the rest stay', () => {
     const r = rig(objs);
-    r.run(2, KNOBS({ recolour: true }));
+    r.run(Math.ceil(withMesh.length / DRESSES_PER_FRAME) + 2, KNOBS({ recolour: true }));
     const gone = withMesh[3];
     const h = r.feed.handleOf(gone.guid);
     r.world.delete(gone.guid);
@@ -621,10 +621,10 @@ describe('a scale ramp and the cell cache', () => {
     const e = r.layer.posed.get(h)!.entry;
     const unit = matrixOf(a.mesh);
     for (let i = 0; i < 16; i++) expect(Math.abs(e[i] - unit[i]), String(i)).toBeLessThan(1e-12); // the pose carries no scale: the layer multiplies its own
-    expect(r.layer.scaleCalls.length).toBe(30); // once per change
+    expect(r.layer.scaleCalls.length).toBe(29); // once per change (the first step keeps the creation scale)
     expect(r.layer.live.get(h)!.scale).toBe(a.mesh.scale.x);
     r.run(5);
-    expect(r.layer.scaleCalls.length).toBe(30); // none while it stays
+    expect(r.layer.scaleCalls.length).toBe(29); // none while it stays
   });
   it('with a cell version the hub is asked once per object per change, not every frame; a version bump asks again, a new cell asks again', () => {
     const a = plain(0x80000090, 0x02000001, ItemType.Creature), b = plain(0x80000091, 0x02000002, ItemType.Creature, 30);
@@ -1051,6 +1051,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const holder = plain(0x80000150, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000151, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
+    (item as { basePalette: number }).basePalette = 0x04000001;
     (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     holder.mesh.getObjectByName('part_1')!.add(copy);

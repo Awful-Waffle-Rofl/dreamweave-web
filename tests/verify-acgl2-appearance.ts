@@ -504,14 +504,17 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
   /** The feed's target over the real dynamic band: what `ServerObjects.create` / `remove` do to the band, without a Setup. */
   function target(r: Rig): Acgl2ObjectTarget {
     const dyn = r.a.world!.dyn!;
-    return {
-      create: (init) => addCreature(r, 1, init.setupId),
-      setPose: (h, entry) => dyn.setObjectPose(h, entry as never),
-      attach: () => false, detach: () => false, hide: () => true,
-      remove: (h) => { dyn.removeObject(h); return true; },
-      isFiled: (h) => dyn.isFiled(h),
-      setScale: () => true,
-    } as unknown as Acgl2ObjectTarget;
+    const t: Acgl2ObjectTarget = {
+      create: (init: { setupId: number }): number => addCreature(r, 1, init.setupId),
+      setPose: (h: number, entry: ArrayLike<number>): boolean => { dyn.setObjectPose(h, entry as never); return true; },
+      attach: (): boolean => false,
+      detach: (): boolean => false,
+      hide: (): boolean => true,
+      remove: (h: number): boolean => { dyn.removeObject(h); return true; },
+      isFiled: (h: number): boolean => dyn.isFiled(h),
+      setScale: (): boolean => true,
+    };
+    return t;
   }
   function feedOf(r: Rig, world: Map<number, FeedObject>): Acgl2ObjectFeed {
     const feed = new Acgl2ObjectFeed({
