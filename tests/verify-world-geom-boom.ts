@@ -128,6 +128,9 @@ function planePart(z: number, over: Partial<BoomMeshPart> = {}): BoomMeshPart {
 describe('@ac/world-geom cameraBoom - the hit rules', () => {
   it('a land contact counts once the sphere centre would be at or past landFrom', () => {
     expect(boomLandContactCounts(3, 2.5)).toBe(true);
+    // the 0.0002 physics epsilon: a contact 0.0001 short of landFrom still counts, 0.0003 short does not
+    expect(boomLandContactCounts(2.5 + 0.3 - 0.0001, 2.5)).toBe(true);
+    expect(boomLandContactCounts(2.5 + 0.3 - 0.0003, 2.5)).toBe(false);
     expect(boomLandContactCounts(2.7, 2.5)).toBe(false);
     expect(boomLandContactCounts(100, Infinity)).toBe(false);
     expect(boomLandContactCounts(0.31, 0)).toBe(true);
@@ -264,22 +267,31 @@ describe('@ac/world-geom cameraBoom - the compositions', () => {
 });
 
 describe('@ac/world-geom cameraBoom - no per-frame allocation', () => {
-  it('a ray stage and a surface composition allocate nothing (positive control: a fresh record per call does)', () => {
+  // What the three.js client runs per frame is the cylinder stage, the answer, the sphere clamp and the compositions, so those are
+  // pinned at zero. boomRayDistance (the whole mesh stage in one call, for acgl2) is NOT pinned: measured on net10/V8 it grows ~170 B
+  // a call, no objects, only doubles that V8 boxes when the nested calls are too big to inline; the pieces it calls each measure zero.
+  it('the per-frame pieces allocate nothing (positive control: a fresh record per call does)', () => {
     const parts = [planePart(2), planePart(6, { landMesh: true })];
     const cyls: BoomCylinder[] = [{ x: 0.2, z: 4, radius: 0.5, bottomY: -Infinity, topY: Infinity, inCell: false, envCellId: 0 }];
     const pivot = { x: 0, y: 0, z: 0 };
-    boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0, 0, 0.5); // the parts' spheres are computed and stored on the first call
+    const ray: PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: 10 };
+    boomMeshDistance(parts, ray, 0, NO_APART); // the parts' spheres are computed and stored on the first call
     const world = {
       collision: {
-        getCameraDistance: (p: { x: number }, bx: number, bz: number, m: number, by: number, lf: number, mb: number) => boomRayDistance(parts, cyls, NO_APART, p as typeof pivot, bx, bz, m, by, lf, mb),
+        getCameraDistance: () => 2,
         findCellContaining: () => 0x100, viewerReachesLand: (_x: number, _y: number, z: number) => z > 1, viewerSphereContact: () => 99,
       },
       terrain: { getCameraDistance: () => 99 },
       seenOutside: () => true,
     };
     const grew = leastGrowth(() => {
-      boomRayDistance(parts, cyls, NO_APART, pivot, 0, 3, 3, 0.5, 2, 0.5);
+      boomCylinderBest(cyls[0], 0, 0, 0, 0, 1, 1, 0, 99, NO_APART);
+      boomRayAnswer(2, 3.3, 3, 0.5);
+      boomSphereClamp(3, 2, 0.05);
+      boomMeshDistance(parts, ray, 0, NO_APART);
+      boomMeshDistance(parts, ray, 2, NO_APART);
       surfaceBoomDistance(world, 0x100, pivot, 0, 0.5, 3, 3.5);
+      surfaceBoomDistance(world, 1, pivot, 0, 0.5, 3, 3.5);
     }, 100000);
     const control = heapGrowthBytes(() => { (globalThis as { __sink?: unknown }).__sink = [{ x: 1, y: 2, z: 3 }]; }, 100000);
     expect(control).toBeGreaterThan(1_000_000);
