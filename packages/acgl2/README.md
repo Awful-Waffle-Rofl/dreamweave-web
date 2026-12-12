@@ -145,6 +145,7 @@ Creatures, players and items are posed by the HOST (AnimationPlayer / MotionMana
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
   (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
   order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
+- The billboard pass runs only on frames that draw the landscape (`landscapeDraws`); a dungeon-view frame (cell mode 2, or the landscape switched off) poses no outdoor billboard part, and the first landscape frame after it poses them for the camera of that frame.
 - Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
 - Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
   still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting

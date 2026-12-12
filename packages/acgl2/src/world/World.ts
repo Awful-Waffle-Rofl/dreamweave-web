@@ -1139,7 +1139,9 @@ export class World {
     const dyn = this.dyn;
     if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
-    if (this.billCount > 0) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
+    // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
+    // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
+    if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     if (this.landscapeDraws) this.cullLandscape(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
     if (this.cellFrameOn && this.cellDrawN > 0) this.cullCells(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
     this.sortOpaque();
