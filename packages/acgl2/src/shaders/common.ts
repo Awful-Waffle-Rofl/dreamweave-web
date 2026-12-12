@@ -190,6 +190,25 @@ export const GLSL_COLOR_PATH = `vec3 retailColor(vec3 texel, vec3 light, float e
  * The fixed-function fog is applied to the second draw's colour too (the fog state is untouched by SetDetailSurfaceInternal), so `src` is fogged toward
  * the fog colour exactly as `dst` was. A subset the base draw alpha-TESTED keeps the test on for the second draw (SetSurface's alpha-test state is
  * not touched), with the detail image's alpha as the tested value: a pixel the detail alpha fails (`detail.a < alphaRef`) draws no detail.
+ *
+ * Reachability, resolved statically from the decomp (11.4186; a review asked whether this second draw can run at all):
+ *  - The second draw needs `MeshBuffer.detailTilingFactorSet` (+0xc) non-zero (`fcomp` against 0.0 at 0059ca23, the flag tested again at the second-draw
+ *    gate). `D3DPolyRender::ConstructMesh @ 0059dfa0` zeroes the field at allocation but its LAST store (0059e982: `mov [eax+0xc], ecx`, ecx = its stack
+ *    argument `param_6`, which Ghidra's body drops) writes the tiling it was called with: 1.0 from `CGfxObj::InitLoad @ 005346b0` via the wrapper
+ *    @ 0059ea90 (push 0x3f800000) and 3.0 from `CEnvCell::UnPack @ 0052d470` (push 0x40400000). A positive value also selects FVF 0x252 (a second UV set),
+ *    which `copyVert @ 0059c080` fills with the same factor x UV. So every built mesh starts with a non-zero factor and the gate passes; `SetDetailTiling
+ *    @ 0059c150` only rescales UV set 1 to the current tiling when the two differ.
+ *  - The single-pass branch of `RenderMeshSubset` reads `trysinglepass @ 008ed064`, a zero-initialised static in .bss with one reference in the whole
+ *    executable (the read at 0059ca45), so it is always 0 and every detailed subset takes the two-pass (DESTCOLOR) route modelled here.
+ *  - `use_built_mesh` is not a preference: `CGfxObj::InitLoad @ 005346b0` and `CEnvCell::UnPack @ 0052d470` set it to 1 whenever `DBCache::IsRunTime()`
+ *    and `ConstructMesh` succeeded. The poly-list route of `DrawEnvCell` (`DrawPolyInternal`, whose single-pass BLENDCURRENTALPHA lerp is a different
+ *    equation) is only the fallback for a failed build, and is not modelled.
+ *  - Landscape is never re-enabled: every caller of `LScape::SetDetailTexturing @ 00506b40` passes landscape = 0 (`SmartBox::ResetDetailTexturing
+ *    @ 00453070` and `LScape::ChangeRegion @ 00506cb0` as a literal 0, `SmartBox::SetDetailTexturing @ 00451df0` the forced-false preference).
+ *  - Fog: the second draw changes only texture, sampler, blend and depth (`SetDetailSurfaceInternal @ 006b6280`; `SetBlendFunction @ 005a2b90` does not
+ *    touch fog), so D3DRS_FOGENABLE keeps the value `SetSurface @ 0059c4d0` gave the base draw (`SetFFFogAlphaDisabled @ 005a2f30` = SetRenderState 28:
+ *    on for a non-additive surface when the device fog is on) and the fog colour is the one global state. Fixed-function fog is applied to the pixel
+ *    colour before the blend, so `src` is fogged exactly as the base colour is [drv from D3D9 fixed-function semantics; no retail frame compared].
  * Translucent / additive subsets (the alpha pass) are NOT folded: retail modulates the framebuffer AFTER their blend, which a per-fragment fold of one
  * draw cannot reproduce (a known difference, README "Detail textures").
  *

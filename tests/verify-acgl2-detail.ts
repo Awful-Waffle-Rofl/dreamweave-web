@@ -4,6 +4,9 @@
  * derivation. The GLSL itself is not executed here (vitest never compiles it); `tools/acgl2-gl-smoke.ts` reads real pixels back against the mirror, and
  * `tests/verify-acgl2-detail-dat.ts` repeats the wiring over the real region and a real Holtburg landblock.
  *
+ * What each kind of assertion here is: the `toContain` checks on the generated GLSL are WIRING pins (which tiling member a program reads), not behaviour;
+ * the behaviour is the last describe (the fold's equation against an independent emulation of retail's two draws) and, for the GLSL itself, the GL smoke.
+ *
  * Retail facts the expectations come from (decomp, build 11.4186): `LScape::SetDetailTexturing` @ 00506b40, `RenderDeviceD3D::DrawBuilding` @ 0059f2a0 /
  * `DrawEnvCell` @ 0059f170, `D3DPolyRender::RenderMeshSubset` @ 0059ca10, `ACRender::SetDetailSurfaceInternal` @ 006b6280, `Render::UpdateFromPreferences`
  * @ 0054d850 (landscape detail forced off).
@@ -369,5 +372,70 @@ describe('acgl2 detail textures: the equation', () => {
     // emissive lifts the clamped light before both factors: light 0.4 + 0.3 = 0.7 -> dst = texel * 0.7
     const emi = retailDetailColor([1, 1, 1], [0.4, 0.4, 0.4], 0.3, 0, [0, 0, 0], d, 0, 0);
     expect(emi[0]).toBeCloseTo(0.42 * 0.7 + 0.7 * 0.8, 12);
+  });
+});
+
+describe('acgl2 detail textures: the fold against an independent emulation of retail\'s two draws', () => {
+  // The emulation follows the fixed-function pipeline the decomp describes, step by step, and shares NO code with `retailDetailColor` or the GLSL:
+  //   draw 1 (SetSurface @ 0059c4d0): stage 0 MODULATE(texture, diffuse), fog on the colour, blend ONE / ZERO (opaque) into the framebuffer.
+  //   draw 2 (RenderMeshSubset @ 0059ca10 + SetDetailSurfaceInternal @ 006b6280): stage 0 MODULATE(detail, diffuse) for colour and alpha, fog on the colour,
+  //     alpha test GREATEREQUAL ref when the subset is alpha-tested, blend SRCBLEND DESTCOLOR (9) / DESTBLEND INVSRCALPHA (6), LESSEQUAL depth (passes).
+  // Blend mode numbers are the decomp's BlendMode enum (1 ZERO, 2 ONE, 6 INVSRCALPHA, 9 DESTCOLOR).
+  type C3 = [number, number, number];
+  const sat = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const fogTo = (c: C3, fogColor: C3, f: number): C3 => [0, 1, 2].map((i) => c[i] * (1 - f) + fogColor[i] * f) as C3; // D3D linear fog: lerp(fogColor, colour, 1 - f)
+  function factor(mode: number, src: C3, srcA: number, dst: C3): C3 {
+    switch (mode) {
+      case 1: return [0, 0, 0];
+      case 2: return [1, 1, 1];
+      case 6: return [1 - srcA, 1 - srcA, 1 - srcA];
+      case 9: return [dst[0], dst[1], dst[2]];
+      default: throw new Error(`blend mode ${mode}`);
+    }
+  }
+  function emulate(texel: C3, light: C3, emissive: number, fog: number, fogColor: C3, detail: [number, number, number, number], alphaTestRef: number | null): C3 {
+    const diffuse = light.map((v) => sat(v + emissive)) as C3;                     // lit vertex colour, emissive included, saturated
+    // draw 1
+    const base = fogTo(texel.map((t, i) => sat(t * diffuse[i])) as C3, fogColor, fog);
+    let fb: C3 = base;                                                             // ONE / ZERO: the framebuffer becomes the fogged base colour
+    // draw 2
+    const src = fogTo([0, 1, 2].map((i) => sat(detail[i] * diffuse[i])) as C3, fogColor, fog);
+    const srcA = sat(detail[3] * 1);                                               // diffuse alpha is 1
+    if (alphaTestRef !== null && !(detail[3] >= alphaTestRef)) return fb;          // the pixel fails the second draw's alpha test: nothing is blended
+    const sf = factor(9, src, srcA, fb), df = factor(6, src, srcA, fb);
+    fb = [0, 1, 2].map((i) => sat(src[i] * sf[i] + fb[i] * df[i])) as C3;
+    return fb;
+  }
+  // A fixed LCG, not Math.random (the gameplay-random scan reads this tree).
+  let seed = 987654;
+  const rnd = (): number => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+
+  it('retailDetailColor equals the emulated two draws over 1500 random pixels: opaque and alpha-tested, fogged and not, emissive on and off', () => {
+    let tested = 0, failedTest = 0;
+    for (let i = 0; i < 1500; i++) {
+      const texel: C3 = [rnd(), rnd(), rnd()], light: C3 = [rnd(), rnd(), rnd()], fogColor: C3 = [rnd(), rnd(), rnd()];
+      const d: [number, number, number, number] = [rnd(), rnd(), rnd(), rnd()];
+      const emissive = i % 3 === 0 ? rnd() * 0.5 : 0, fog = i % 2 === 0 ? 0 : rnd();
+      const clip = i % 5 === 0, ref = 0.2 + rnd() * 0.5;
+      const want = emulate(texel, light, emissive, fog, fogColor, d, clip ? ref : null);
+      const got = retailDetailColor(texel, light, emissive, fog, fogColor, d, ref, clip ? 1 : 0);
+      for (let c = 0; c < 3; c++) expect(got[c], `pixel ${i} channel ${c}`).toBeCloseTo(want[c], 12);
+      if (clip) { tested++; if (!(d[3] >= ref)) failedTest++; }
+    }
+    expect(tested).toBeGreaterThan(200);
+    expect(failedTest).toBeGreaterThan(30); // the alpha-test rejection branch was exercised, not just the pass branch
+  });
+
+  it('golden: hand-derived from the emulation steps for one fogged, alpha-tested pixel, and the framebuffer is returned unchanged when the test fails', () => {
+    // texel (0.6, 0.4, 0.2), light 0.5 + emissive 0.1 -> diffuse 0.6; base = (0.36, 0.24, 0.12); fog 0.25 toward (1, 1, 1): fb = (0.52, 0.43, 0.34)
+    // detail (0.5, 0.25, 0.75, a 0.8): src = (0.3, 0.15, 0.45) fogged = (0.475, 0.3625, 0.5875); out = src * fb + fb * (1 - 0.8)
+    const out = emulate([0.6, 0.4, 0.2], [0.5, 0.5, 0.5], 0.1, 0.25, [1, 1, 1], [0.5, 0.25, 0.75, 0.8], 0.5);
+    expect(out[0]).toBeCloseTo(0.475 * 0.52 + 0.52 * 0.2, 12);
+    expect(out[1]).toBeCloseTo(0.3625 * 0.43 + 0.43 * 0.2, 12);
+    expect(out[2]).toBeCloseTo(0.5875 * 0.34 + 0.34 * 0.2, 12);
+    expect(out[0]).toBeCloseTo(0.351, 6); // the number itself, so a wrong emulation step cannot hide behind both sides sharing it
+    const rejected = emulate([0.6, 0.4, 0.2], [0.5, 0.5, 0.5], 0.1, 0.25, [1, 1, 1], [0.5, 0.25, 0.75, 0.4], 0.5);
+    expect(rejected[0]).toBeCloseTo(0.52, 12);
+    expect(retailDetailColor([0.6, 0.4, 0.2], [0.5, 0.5, 0.5], 0.1, 0.25, [1, 1, 1], [0.5, 0.25, 0.75, 0.4], 0.5, 1)[0]).toBeCloseTo(0.52, 12);
   });
 });

@@ -185,6 +185,17 @@ Retail facts (decomp build 11.4186, cited as `Name @ addr`):
   its alpha test for the second draw, against the DETAIL alpha. acgl2 follows retail on both ([drv] from the state set-up above; not compared
   against a retail frame).
 
+Does retail's second draw actually run? (resolved statically from the decomp, after a review asked; no live probing): yes. `RenderMeshSubset` gates it on
+`MeshBuffer.detailTilingFactorSet` != 0, and the field looks write-once-by-itself in the Ghidra body, but `ConstructMesh @ 0059dfa0` stores its tiling
+argument there as its last store (0059e982), 1.0 for a GfxObj (`CGfxObj::InitLoad @ 005346b0`) and 3.0 for an env cell (`CEnvCell::UnPack @ 0052d470`);
+`copyVert @ 0059c080` fills UV set 1 with the same factor x UV and `SetDetailTiling @ 0059c150` rescales it to the current tiling. The single-pass branch is
+dead (`trysinglepass @ 008ed064` is a never-written .bss static), so every detailed subset takes the DESTCOLOR two-pass route modelled here. `use_built_mesh`
+is 1 whenever the client runs (`DBCache::IsRunTime()`) and the build succeeded; the poly-list route of `DrawEnvCell` (a single-pass BLENDCURRENTALPHA lerp,
+a different equation) is only the fallback for a failed build and is not modelled. Landscape is never re-enabled: every caller of
+`LScape::SetDetailTexturing` passes 0 for it (`ResetDetailTexturing @ 00453070`, `LScape::ChangeRegion @ 00506cb0`) or the forced-false preference. Fog:
+the second draw leaves D3DRS_FOGENABLE as `SetSurface` set it for the base draw (`SetFFFogAlphaDisabled @ 005a2f30` is SetRenderState 28), so the detail
+source is fogged like the base colour [drv from D3D9 semantics, not compared against a retail frame].
+
 How acgl2 does it, with no extra draw call: the `mesh` and `cell` programs take a second texture sample in the same fragment. A building shell
 part carries `PART_DETAIL_BUILDING` (512) in part-meta y (outside the light-set ranges, which the mesh program ignores); the cell program tells the
 cell structure from a stab by the light-set range already in that texel. The Frame block grew to 160 B: `u_detailTiling` (x building, y
