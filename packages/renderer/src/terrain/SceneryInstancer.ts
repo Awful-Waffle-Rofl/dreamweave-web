@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { prepareSurfaceMesh } from '../models/MaterialFactory.js';
 import type { SceneryPlacement } from './SceneryGenerator.js';
 import { getPartPlacements } from '../models/SetupModelGroup.js';
+import { acFrameMatrix } from '@ac/world-geom/acFrame.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 
@@ -256,16 +257,9 @@ export class SceneryInstancer {
         parts = [];
         for (const placement of getPartPlacements(setup)) {
           const f = placement.frame;
-          const pos = new THREE.Vector3(f.origin.x, f.origin.z, f.origin.y);
-          const quat = new THREE.Quaternion(
-            -f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w,
-          );
-          const scale = placement.scale
-            ? new THREE.Vector3(placement.scale.x, placement.scale.z, placement.scale.y)
-            : new THREE.Vector3(1, 1, 1);
           parts.push({
             gfxObjId: placement.gfxObjId,
-            localMatrix: new THREE.Matrix4().compose(pos, quat, scale),
+            localMatrix: new THREE.Matrix4().fromArray(acFrameMatrix(f.origin, f.orientation, placement.scale)),
           });
         }
       }
