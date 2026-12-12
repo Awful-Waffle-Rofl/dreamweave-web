@@ -295,7 +295,7 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     // The front door's Move to a folder / Remove browser copy run in this tab: it closes the store before them (session.ts).
     registerLocalFilesSession({ close: async () => { store.close(); await lock?.released; } });
     scheduleIndexSaves(store, toSave, deps.indexRoot);
-    const sd = localStreamingDats(store, t0, streamingDatsOptionsFor(opts, ranged.portal !== undefined));
+    const sd = localStreamingDats(store, t0, { wantsHighRes: opts.wantsHighRes, portalRanged: ranged.portal !== undefined });
     if (ranged.portal && phase.portal.prefetchRoots) opts.onPrefetch?.(await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys)));
     return sd;
   } catch (e) {
@@ -325,14 +325,6 @@ function scheduleIndexSaves(
 export function exposeMissUnresolved(store: Pick<LocalDatStore, 'unresolvedMissKeys'>, target?: Record<string, unknown> | null): boolean {
   const read = (): string[] => store.unresolvedMissKeys();
   return target === undefined ? exposeDebugGlobal('__missUnresolved', read) : exposeDebugGlobal('__missUnresolved', read, target);
-}
-
-/**
- * What `localStreamingDats` is given for this open. Phase 1 stays exactly as it was: the live `wantsHighRes` is wired
- * only when the portal is ranged (phase 2), where the closure walk reads texture levels that are not resident yet.
- */
-export function streamingDatsOptionsFor(opts: Pick<OpenLocalStreamingOptions, 'wantsHighRes'>, portalRanged: boolean): LocalStreamingDatsOptions {
-  return { wantsHighRes: portalRanged ? opts.wantsHighRes : undefined, portalRanged };
 }
 
 export interface LocalStreamingDatsOptions {

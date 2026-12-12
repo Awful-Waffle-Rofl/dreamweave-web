@@ -10,8 +10,8 @@
  *   phase 3  portal ranged with a small eager set.
  *
  * Two switches, both code constants: LOCAL_DAT_STREAM_DEFAULT turns the mechanism on at all, and LOCAL_DAT_ACTIVE_PHASE
- * says which row of LOCAL_DAT_PHASES it runs. They are independent: flipping the master switch ships the active phase and
- * nothing else, so a later phase stays dark until its own constant moves.
+ * says which row of LOCAL_DAT_PHASES it runs (phase 2 today; `?localPhase=1` is the A/B switch in a dev or agent build).
+ * They are independent: flipping the master switch ships the active phase and nothing else.
  *
  * This module is imported by main.ts at boot whether or not the switch is on, so it imports nothing: the store, the
  * reader and the directory (open.ts and the files it pulls in) are loaded with a dynamic import only when the decision
@@ -124,10 +124,10 @@ export const LOCAL_DAT_PHASES: Readonly<Record<LocalDatPhaseNumber, Readonly<Rec
 };
 
 /**
- * The phase the build runs when LOCAL_DAT_STREAM_DEFAULT (or a dev override) turns the mechanism on. 1 until phase 2 has
- * had its own live sweep: flipping the master switch must not also turn the portal streaming on.
+ * The phase the build runs when LOCAL_DAT_STREAM_DEFAULT (or a dev override) turns the mechanism on. 2: the portal is
+ * ranged too (owner direction 2026-12-12: phase 2 is the target and is on by default).
  */
-export const LOCAL_DAT_ACTIVE_PHASE: LocalDatPhaseNumber = 1;
+export const LOCAL_DAT_ACTIVE_PHASE: LocalDatPhaseNumber = 2;
 
 /** The table of the active phase (what `localStreamApplies` and the open path default to). */
 export const LOCAL_DAT_PHASE: Readonly<Record<LocalDatRole, LocalDatRoleConfig>> = LOCAL_DAT_PHASES[LOCAL_DAT_ACTIVE_PHASE];

@@ -1877,7 +1877,7 @@ async function main() {
     preworldReporter?.bootStage('patch_download');
   }
   // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
-  // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
+  // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
   const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);

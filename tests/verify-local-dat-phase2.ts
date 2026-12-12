@@ -23,7 +23,7 @@ import {
 import { buildLocalDatDirectory } from '../packages/renderer/src/dreamweave/localDats/directory.js';
 import { createMapIconSource } from '../packages/renderer/src/dreamweave/map/mapIcons.js';
 import { datIndexFileName, type IndexCacheDir } from '../packages/renderer/src/dreamweave/localDats/indexCache.js';
-import { localStreamingDats, openLocalStreamingDats, streamingDatsOptionsFor, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
+import { localStreamingDats, openLocalStreamingDats, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
 import { createLocalChainReader } from '../packages/renderer/src/dreamweave/localDats/reader.js';
 import { PORTAL_SPACE_IDS, UI_FONT_ID, chargenFigureRootIds, planPortalRoots, readSplashSubset, terrainRootIds } from '../packages/renderer/src/dreamweave/localDats/roots.js';
 import { LocalDatStore } from '../packages/renderer/src/dreamweave/localDats/store.js';
@@ -83,47 +83,46 @@ const plan = (search: string, flags: LocalStreamBuildFlags, base: boolean) => ({
 // ---- the gate ----------------------------------------------------------------------------------------------------
 
 describe('phase 2 gate: its own constant, independent of the master switch', () => {
-  it('ships on phase 1: the active phase is 1 and LOCAL_DAT_PHASE is its table', () => {
-    expect(LOCAL_DAT_ACTIVE_PHASE).toBe(1);
-    expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASES[1]);
-    expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASE_1);
-    expect(LOCAL_DAT_PHASE.portal.mode).toBe('whole');
-    expect(LOCAL_DAT_STREAM_DEFAULT).toBe(false); // phase 2 is a second constant: this one stays whatever the other PR makes it
+  it('the active phase is 2 (default on) and LOCAL_DAT_PHASE is its table; the master switch is a separate constant', () => {
+    expect(LOCAL_DAT_ACTIVE_PHASE).toBe(2);
+    expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASES[2]);
+    expect(LOCAL_DAT_PHASE).toBe(LOCAL_DAT_PHASE_2);
+    expect(LOCAL_DAT_PHASE.portal.mode).toBe('ranged');
+    expect(LOCAL_DAT_STREAM_DEFAULT).toBe(false); // the mechanism's own switch stays whatever the other PR makes it
   });
 
-  it('the master switch ON alone runs phase 1: the portal stays whole, whatever LOCAL_DAT_STREAM_DEFAULT is', () => {
+  it('the player build runs the constant phase: portal, cell and highres ranged, the language dat whole', () => {
     const table = localDatPhaseTable('', PLAYER);
-    expect(table).toBe(LOCAL_DAT_PHASE_1);
+    expect(table).toBe(LOCAL_DAT_PHASE_2);
     expect(localStreamApplies(plan('', PLAYER, true), table)).toBe(true);
-    expect(rolesWithMode(table, 'ranged')).toEqual(['cell', 'highres']);
-    expect(rolesWithMode(table, 'whole')).toEqual(['portal', 'local']);
+    expect(rolesWithMode(table, 'ranged')).toEqual(['portal', 'cell', 'highres']);
+    expect(rolesWithMode(table, 'whole')).toEqual(['local']);
   });
 
-  it('?localPhase=2 selects phase 2 in a dev build and in an agent build', () => {
+  it('?localPhase=1 selects phase 1 (the A/B switch) in a dev build and in an agent build', () => {
     for (const flags of [DEV, AGENT]) {
-      expect(localDatPhaseNumber('?localPhase=2', flags)).toBe(2);
-      expect(localDatPhaseTable('?localPhase=2', flags)).toBe(LOCAL_DAT_PHASE_2);
-      expect(rolesWithMode(localDatPhaseTable('?localStream=1&localPhase=2', flags), 'ranged')).toEqual(['portal', 'cell', 'highres']);
-      expect(localStreamApplies(plan('?localStream=1&localPhase=2', flags, false), localDatPhaseTable('?localStream=1&localPhase=2', flags))).toBe(true);
+      expect(localDatPhaseNumber('?localPhase=1', flags)).toBe(1);
+      expect(localDatPhaseTable('?localPhase=1', flags)).toBe(LOCAL_DAT_PHASE_1);
+      expect(rolesWithMode(localDatPhaseTable('?localStream=1&localPhase=1', flags), 'ranged')).toEqual(['cell', 'highres']);
+      expect(localStreamApplies(plan('?localStream=1&localPhase=1', flags, false), localDatPhaseTable('?localStream=1&localPhase=1', flags))).toBe(true);
     }
   });
 
   it('?localPhase is ignored in the player build, in both directions, whatever the constant says', () => {
-    expect(localDatPhaseNumber('?localPhase=2', PLAYER)).toBe(1);
-    expect(localDatPhaseNumber('?localPhase=1', PLAYER, 2)).toBe(2);
-    expect(localDatPhaseTable('?localPhase=2', PLAYER)).toBe(LOCAL_DAT_PHASE_1);
-    expect(localDatPhaseTable('?localPhase=1', PLAYER, 2)).toBe(LOCAL_DAT_PHASE_2);
+    expect(localDatPhaseNumber('?localPhase=1', PLAYER)).toBe(LOCAL_DAT_ACTIVE_PHASE);
+    expect(localDatPhaseNumber('?localPhase=2', PLAYER, 1)).toBe(1);
+    expect(localDatPhaseTable('?localPhase=1', PLAYER)).toBe(LOCAL_DAT_PHASE);
   });
 
   it('an unknown value keeps the constant; ?localPhase=1 turns a constant of 2 back to phase 1 in a dev build', () => {
-    for (const q of ['', '?localPhase=', '?localPhase=3', '?localPhase=x', '?localPhase=2.0']) expect(localDatPhaseNumber(q, DEV)).toBe(1);
-    expect(localDatPhaseNumber('?localPhase=3', DEV, 2)).toBe(2);
-    expect(localDatPhaseNumber('?localPhase=1', DEV, 2)).toBe(1);
+    for (const q of ['', '?localPhase=', '?localPhase=3', '?localPhase=x', '?localPhase=2.0']) expect(localDatPhaseNumber(q, DEV)).toBe(LOCAL_DAT_ACTIVE_PHASE);
+    expect(localDatPhaseNumber('?localPhase=3', DEV, 1)).toBe(1);
+    expect(localDatPhaseNumber('?localPhase=2', DEV, 1)).toBe(2);
   });
 
   it('a phase number never turns the mechanism on: master switch off + ?localPhase=2 is the whole boot', () => {
     const table = localDatPhaseTable('?localPhase=2', DEV);
-    expect(localStreamApplies(plan('?localPhase=2', DEV, false), table)).toBe(false);
+    expect(localStreamApplies(plan('?localPhase=2', DEV, false), table)).toBe(false); // the master switch off
     // ... and ?localStream=0 still wins over a master switch that is on.
     expect(localStreamApplies(plan('?localStream=0&localPhase=2', DEV, true), localDatPhaseTable('?localStream=0&localPhase=2', DEV))).toBe(false);
   });
@@ -728,13 +727,13 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(leaves.filter((id) => !sd.store.isResident('portal', id)).map((id) => `0x${id.toString(16)}`)).toEqual([]);
   });
 
-  it('phase 1 on the same open path (the shipped table): the portal is whole, nothing is prefetched, no HUD roots', async () => {
+  it('phase 1 (the ?localPhase=1 A/B table) on the same open path: the portal is whole, nothing is prefetched, no HUD roots', async () => {
     const reports: PortalPrefetchReport[] = [];
     const wholeRoles: string[] = [];
     let onPortalArg: unknown = null;
     const sd1 = await openLocalStreamingDats({
       readWhole: async (role) => { wholeRoles.push(role); return readFileSync(DAT_PATHS.local).buffer.slice(0) as ArrayBuffer; },
-      phase: localDatPhaseTable('', PLAYER),
+      phase: LOCAL_DAT_PHASE_1,
       onPortal: (db) => { onPortalArg = db; },
       onPrefetch: (r) => reports.push(r),
       deps: {
@@ -753,10 +752,6 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(onPortalArg).toBe(sd1.portal); // the whole, parsed portal, as before
     expect(sd1.uiArtRoots()).toEqual([]);
     expect((sd1.store.stats as { pinnedBytes?: number }).pinnedBytes).toBe(0);
-    // Phase 1 is exact: the live wantsHighRes is wired only for a ranged portal.
-    const live = (): boolean => true;
-    expect(streamingDatsOptionsFor({ wantsHighRes: live }, false)).toEqual({ wantsHighRes: undefined, portalRanged: false });
-    expect(streamingDatsOptionsFor({ wantsHighRes: live }, true)).toEqual({ wantsHighRes: live, portalRanged: true });
   });
 
   it('SOUNDS: Waves are not eager; SoundPlayer\'s fetchMissing (store.request, Critical: main.ts) makes a first play load', async () => {
