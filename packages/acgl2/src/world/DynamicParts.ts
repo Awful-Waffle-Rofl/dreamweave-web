@@ -198,6 +198,8 @@ export class DynamicParts {
   private readonly words: number;
   private cur: Uint32Array;
   private readonly last: Uint32Array;
+  /** Per band row: 0 = the part was not drawn by the most recent `cull`, else the degrade level it was drawn at plus one (A5.3, picking). */
+  private readonly lvl: Uint8Array;
 
   constructor(private readonly w: World, private readonly parts: PartMatrices, readonly cap: number) {
     this.objGen = new Int32Array(cap);
@@ -219,6 +221,7 @@ export class DynamicParts {
     this.words = (cap + 31) >> 5;
     this.cur = new Uint32Array(this.words);
     this.last = new Uint32Array(this.words);
+    this.lvl = new Uint8Array(cap);
     this.stats = { objects: 0, parts: 0, bandCapacity: cap, bandUsed: 0, filedNodes: 0, posed: 0, skipped: 0, refiles: 0, rejected: 0, refused: 0 };
   }
 
@@ -239,7 +242,7 @@ export class DynamicParts {
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
-      this.partT[i] = 0; this.partL[i] = -1;
+      this.partT[i] = 0; this.partL[i] = -1; this.lvl[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
@@ -606,6 +609,7 @@ export class DynamicParts {
     s.posed = a.posed; s.skipped = a.skipped; s.refiles = a.refiles;
     a.posed = 0; a.skipped = 0; a.refiles = 0;
     this.cur.fill(0);
+    this.lvl.fill(0);
   }
 
   /** End of `World.cull`: publish the drawn set. */
@@ -617,6 +621,34 @@ export class DynamicParts {
     this.cur[x >> 5] |= 1 << (x & 31);
     return this.objRemap[x];
   }
+
+  /**
+   * `cull` drew band row `i` at degrade level `level` (the level `World.visitPart` picked; a part that is frustum-culled, has no mesh at its level or is
+   * undrawn (translucency 1) is never recorded). Written only for drawn parts, so `drawnLevelAt` says exactly what retail would have handed
+   * `GfxObjUnderSelectionRay`: the parts the last frame drew, at the level it drew them (A5.3).
+   */
+  noteDrawnLevel(i: number, level: number): void { this.lvl[i] = level < 254 ? level + 1 : 255; }
+
+  /** The degrade level band row `i` was drawn at by the most recent `cull`, or -1 when it was not drawn. */
+  drawnLevelAt(i: number): number { return i >= 0 && i < this.cap ? this.lvl[i] - 1 : -1; }
+
+  // ---- picking reads (A5.3): slot-indexed so a pick walks the band without a closure or a handle round trip. Allocate nothing. ----
+  /** One past the highest object slot ever used: slots `[0, slotTop)` may be live. */
+  get slotTop(): number { return this.objTop; }
+  /** The handle of the object in slot `x`, or -1 when the slot is free. */
+  slotHandle(x: number): number { return this.objLive[x] === 1 ? this.objGen[x] * this.cap + x : -1; }
+  slotFirst(x: number): number { return this.objFirst[x]; }
+  slotCount(x: number): number { return this.objCount[x]; }
+  slotRec(x: number): ObjectRec | null { return this.objRec[x]; }
+  /** Copy band row `i`'s f64 world matrix (as last posed) into `out` (16 numbers). False when the row is not posed. */
+  rowWorldInto(i: number, out: Float64Array): boolean {
+    if (this.posedRow[i] !== 1) return false;
+    const o = i * 16;
+    for (let c = 0; c < 16; c++) out[c] = this.worldM[o + c];
+    return true;
+  }
+  /** The world this band belongs to (its chains and part flags). */
+  get world(): World { return this.w; }
 
   /** Bit `x` set = the object in slot `x` (`handle % cap`) had a part drawn by the most recent `cull`; `drawnLastFrameOf(handle)` does the mapping. The array is stable (rewritten in place at the end of each cull). */
   get drawnLastFrame(): Uint32Array { return this.last; }

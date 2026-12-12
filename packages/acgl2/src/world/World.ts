@@ -1175,6 +1175,7 @@ export class World {
     }
     const mesh = lib.meshes[mi];
     st.partsDrawn++;
+    if (i < this.dynCap) this.dyn!.noteDrawnLevel(i, level); // A5.3: what a pick may hit is what this frame drew, at this level
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
     fill.key[0] = raw; // by array: a double argument would be boxed

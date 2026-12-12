@@ -54,6 +54,7 @@ import {
   type AcFrameVec3, type HeldHoldFrame, type ResolvedSetupPart, type SetupPartsSource,
 } from '@ac/world-geom';
 import type { DynamicParts, PoseFrame } from './DynamicParts.js';
+import { PICK_RAY_FLOATS, PickResult, pickDynamic, type PickModels } from './Pick.js';
 import type { ObjectRec } from './ModelLib.js';
 import { CTOR_PHYSICS_STATE, LIGHT_FLOATS, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, type LightList } from './ObjectLights.js';
 
@@ -90,6 +91,8 @@ export interface ServerObjectLib {
   setupOf(objId: number): SetupPartsSource | null;
   objectFor(objId: number, building: boolean): ObjectRec | null;
   objectForParts(objId: number, variantKey: string | null, parts: readonly ResolvedSetupPart[]): ObjectRec | null;
+  /** The CPU geometry a pick tests (`ModelLib` has it); absent: `pick` finds nothing. */
+  pickGeometryOf?(meshIndex: number): ReturnType<PickModels['pickGeometryOf']>;
 }
 
 export interface ServerObjectStats {
@@ -270,6 +273,22 @@ export class ServerObjects {
 
   /** Whether any part of the object is filed in a cell list now (`DynamicParts.isFiled`): false for a dead handle, an unposed or hidden object, one that touches nothing loaded. An attached item reports its own filing. */
   isFiled(h: number): boolean { return this.lookup(h) !== null && this.dyn.isFiled(h); }
+
+  private readonly pickRay = new Float64Array(PICK_RAY_FLOATS);
+  private readonly pickOut = new PickResult();
+  /**
+   * The nearest object under a ray among the parts the last `cull` drew, at the degrade level they were drawn at (A5.3, `world/Pick.ts`): `{ handle, part, distance }`
+   * or null. `ray` is a world-space ray (the three.js `Ray` shape, unit direction; `near` / `far` bound the distance, far may be Infinity). A held item answers
+   * with the ITEM's handle. The result object is reused by the next call (read it, do not keep it), so a pick allocates nothing. Needs a model library with
+   * `pickGeometryOf`; without one nothing is found.
+   */
+  pick(ray: { origin: { x: number; y: number; z: number }; direction: { x: number; y: number; z: number }; near: number; far: number }): PickResult | null {
+    const models = this.lib as Partial<PickModels>;
+    if (typeof models.pickGeometryOf !== 'function') return null;
+    const r = this.pickRay, o = ray.origin, d = ray.direction;
+    r[0] = o.x; r[1] = o.y; r[2] = o.z; r[3] = d.x; r[4] = d.y; r[5] = d.z; r[6] = ray.near; r[7] = ray.far;
+    return pickDynamic(this.dyn.world, models as PickModels, r, this.pickOut) ? this.pickOut : null;
+  }
 
   /** The ObjDesc the object was created with (null: none), for A3.1. */
   descOf(h: number): ObjDesc | null { return this.lookup(h)?.desc ?? null; }
