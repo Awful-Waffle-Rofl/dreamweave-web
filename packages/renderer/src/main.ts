@@ -312,7 +312,7 @@ import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIs
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
-import { graphFor, graphForReady, kickLandblockCells } from './dreamweave/streaming/cellResidency.js';
+import { graphFor, graphForReady, kickLandblockCells, readRetryingOnArrival } from './dreamweave/streaming/cellResidency.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -3256,7 +3256,8 @@ async function main() {
       surfacePvs.clear();
       if (currentSurfaceCellId !== 0) {
         surfacePvs.add(currentSurfaceCellId & 0xffff);
-        const env = envCellRenderer.loadEnvCell(currentSurfaceCellId);
+        // DreamWeave fork (local dat streaming): a cell still in flight is read again after its arrival, not kept as an own-cell-only PVS.
+        const env = readRetryingOnArrival(() => envCellRenderer.loadEnvCell(currentSurfaceCellId), () => { appliedSurfaceCellId = -1; });
         if (env) for (const v of env.visibleCells) surfacePvs.add(v);
         // PERF.3 — non-stab interior cells are built on demand: the PVS
         // cells the rule below is about to show exist before it runs.
@@ -3290,6 +3291,8 @@ async function main() {
   // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
+  let indoorViewReread = false;
   let indoorViewPvs = new Set<number>();
   // PERF.indoor-two-pass-cost — the PVS cells' outside portals (PView::DrawCells
   // draws the landscape only while one is in view); null until every cell's data is loaded.
@@ -3312,10 +3315,11 @@ async function main() {
       camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
-    if (camCell !== indoorViewCellId) {
+    if (camCell !== indoorViewCellId || indoorViewReread) {
+      indoorViewReread = false;
       indoorViewCellId = camCell;
       indoorViewPvs = new Set<number>();
-      const env = camCell !== 0 ? envCellRenderer.loadEnvCell(camCell) : null;
+      const env = camCell !== 0 ? readRetryingOnArrival(() => envCellRenderer.loadEnvCell(camCell), () => { indoorViewReread = true; }) : null;
       // A cell that never sees outside draws no landscape at all (the sealed-interior toggle owns that case).
       if (env && (env.flags & EnvCellFlags.SeenOutside) !== 0) {
         indoorViewPvs.add(camCell & 0xffff);

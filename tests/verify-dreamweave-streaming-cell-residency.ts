@@ -279,4 +279,42 @@ describe('readRetryingOnArrival: a lookup kept until its key changes is repeated
     vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 1);
     expect(quiet).not.toHaveBeenCalled();
   });
+
+  it('the per-cell-change lookup shape of main.ts: a PVS read that missed is recomputed after the arrival and is then whole; one that still misses retries again', () => {
+    vi.useFakeTimers();
+    const store = new FakeStreamedCells([CELLS[0]]);
+    const visibleOf = (id: number): number[] | null => (store.getFileData(id) ? [CELLS[1], CELLS[2]] : null);
+    // The memo main.ts keeps: the cell the PVS was applied for (-1: none), recomputed when the cell changes or a retry clears it.
+    let applied = -1;
+    let pvs: number[] = [];
+    const frame = (cell: number): void => {
+      if (cell === applied) return;
+      applied = cell;
+      pvs = [cell];
+      const visible = readRetryingOnArrival(() => visibleOf(cell), () => { applied = -1; });
+      if (visible) pvs.push(...visible);
+    };
+    // The store notes the miss the way the real one does (noteMiss), and announces the arrival.
+    const realGet = store.getFileData.bind(store);
+    store.getFileData = (id: number) => { const r = realGet(id); if (!r && store.inDat.has(id >>> 0)) noteDatMiss(); return r; };
+    frame(CELLS[0]);
+    expect(pvs).toEqual([CELLS[0]]); // missed: own cell only, for now
+    frame(CELLS[0]);
+    expect(pvs).toEqual([CELLS[0]]); // nothing arrived: not recomputed every frame
+    store.resident.set(CELLS[0], fakeBytes(CELLS[0]));
+    noteDatMissResolved();
+    vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 1);
+    frame(CELLS[0]);
+    expect(pvs).toEqual([CELLS[0], CELLS[1], CELLS[2]]); // recomputed after the arrival, whole now
+    // A cell that arrives and still misses another file asks again after the next arrival.
+    store.resident.delete(CELLS[0]);
+    applied = -1;
+    frame(CELLS[0]);
+    expect(pvs).toEqual([CELLS[0]]);
+    store.resident.set(CELLS[0], fakeBytes(CELLS[0]));
+    noteDatMissResolved();
+    vi.advanceTimersByTime(DAT_ARRIVAL_COALESCE_MS + 1);
+    frame(CELLS[0]);
+    expect(pvs).toEqual([CELLS[0], CELLS[1], CELLS[2]]);
+  });
 });
