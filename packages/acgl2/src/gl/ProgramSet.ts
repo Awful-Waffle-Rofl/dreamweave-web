@@ -9,7 +9,7 @@
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
-import { UBO_BINDING_FRAME } from './Units.js';
+import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS } from './Units.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
@@ -78,6 +78,7 @@ export class ProgramSet {
         if (i !== gl.INVALID_INDEX) gl.uniformBlockBinding(h, i, binding);
       };
       bind('Frame', UBO_BINDING_FRAME);
+      bind('Lights', UBO_BINDING_LIGHTS);
       // Sampler uniforms are program state: set once now (the program must be current to set them).
       const prev = gl.getParameter(gl.CURRENT_PROGRAM) as WebGLProgram | null;
       gl.useProgram(h);

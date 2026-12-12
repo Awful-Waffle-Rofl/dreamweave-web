@@ -4,7 +4,7 @@ import { casterExclusion } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
-import { acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -170,7 +170,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!renderer) { fail('no WebGL renderer'); return false; }
     let a: Acgl2Instance;
     try {
-      a = factory({ gl: renderer.getContext() as WebGL2RenderingContext });
+      a = factory({ gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search) } });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
       return false;

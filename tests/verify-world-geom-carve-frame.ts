@@ -1,7 +1,7 @@
 /**
  * @ac/world-geom acFrame carve: the AC (Z-up) frame -> world (Y-up) matrix SceneryInstancer.getPartList built inline.
  * Expected matrices come from tools/wg-carve-golden-gen.ts run on the pre-carve commit
- * (tests/_harness/worldGeomGoldenValues.ts): the old getPartList over the same 180 frames, element for element,
+ * (tests/_harness/worldGeomGoldenValues.ts): the old getPartList over the same 1925 frames, element for element,
  * with the sign of zero kept.
  */
 import { describe, it, expect } from 'vitest';
@@ -16,8 +16,8 @@ const viaInstancer = G.frameMatricesViaInstancer(instancer);
 const text = (m: Map<string, number[]>, name: string): string => (m.get(name) as number[]).map((v) => (Object.is(v, -0) ? '-0' : String(v))).join(' ');
 
 describe('world-geom acFrame', () => {
-  it('acFrameMatrix returns the old composed matrix for 180 origin x orientation x scale cases', () => {
-    expect(G.FRAME_CASES.length).toBe(180);
+  it('acFrameMatrix returns the old composed matrix for 1925 origin x orientation x scale cases (55 orientations incl. 40 fixed-seed random ones, 7 scales)', () => {
+    expect(G.FRAME_CASES.length).toBe(1925);
     expect(G.frameDigest(direct)).toBe(GOLDEN.frameDigest);
   });
 

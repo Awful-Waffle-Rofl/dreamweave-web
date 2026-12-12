@@ -23,6 +23,7 @@
  */
 
 import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
+import { MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -43,6 +44,21 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
 };
 `;
 
+/**
+ * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from
+ * them (`cell`). Declared separately from Frame so a program that never reads it does not pay for the block.
+ */
+export const GLSL_LIGHTS_BLOCK = `struct Light {
+  vec4 pos;
+  vec4 col;
+};
+layout(std140) uniform Lights {
+  ivec4 u_lightCount;
+  Light u_lights[${MAX_LIGHTS}];
+  ivec4 u_lightSets[${MAX_LIGHT_SETS * 2}];
+};
+`;
+
 /** Vertex-stage block-offset fetch: xyz = block origin minus camera, w = the block's terrain cells per side. */
 export const GLSL_BLOCK_OFFSETS = `uniform sampler2D u_blocks;
 vec4 blockOffset(int i) { return texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0); }
@@ -53,6 +69,22 @@ export const GLSL_COLOR_FUNCS = `vec3 acSRGBToLinear( in vec3 c ) {
   return mix( c / 12.92, pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), step( 0.04045, c ) );
 }
 `;
+
+/** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
+export function texelSample(p: ShaderParams, rgb: string): string {
+  return p.linearTex ? `acLinearToSRGB( ${rgb} )` : rgb;
+}
+/** The encode function, declared only when the program samples SRGB8_ALPHA8 arrays: the default programs are byte-identical to before. */
+export function encodeFunc(p: ShaderParams): string {
+  return p.linearTex ? `vec3 acLinearToSRGB( in vec3 c ) {
+  return mix( c * 12.92, 1.055 * pow( c, vec3( 1.0 / 2.4 ) ) - 0.055, step( 0.0031308, c ) );
+}
+` : '';
+}
+/** A statement re-encoding `v.rgb` after its sample (empty by default). */
+export function reencode(p: ShaderParams, v: string): string {
+  return p.linearTex ? `  ${v}.rgb = acLinearToSRGB( ${v}.rgb );\n` : '';
+}
 
 /** Vertex-stage fog (see the header): the varying carries vec2(f * w, w). */
 export const GLSL_VERTEX_FOG = `vec2 vertexFog(float depth) {
@@ -68,6 +100,8 @@ export interface ShaderParams {
   surfacesPerRow: number;
   /** Compile the gl_DrawID variant (needs WEBGL_multi_draw). */
   multiDraw?: boolean;
+  /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
+  linearTex?: boolean;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
@@ -86,7 +120,9 @@ export function partFetch(p: ShaderParams): string {
   return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
 uniform ivec2 u_draw;
 ${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const int PARTS_PER_ROW = ${p.partsPerRow};
-// Part texels: row0 (m00 m01 m02 tx), row1, row2, meta (blockIndex). Translation is relative to the part's block origin.
+// Part texels: row0 (m00 m01 m02 tx), row1, row2, meta = (blockIndex, lightSet, translucency, luminosity); see gl/DataTextures.ts.
+// Translation is relative to the part's block origin. The meta texel of the part last fetched is left in g_partMeta.
+vec4 g_partMeta;
 vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   int part = ${partExpr};
   ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
@@ -94,6 +130,7 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec4 r1 = texelFetch(u_parts, t + ivec2(1, 0), 0);
   vec4 r2 = texelFetch(u_parts, t + ivec2(2, 0), 0);
   vec4 meta = texelFetch(u_parts, t + ivec2(3, 0), 0);
+  g_partMeta = meta;
   vec4 p = vec4(pos, 1.0);
   vec3 w = vec3(dot(r0, p), dot(r1, p), dot(r2, p));
   // Normal through the inverse transpose of the linear part, renormalised: M = R S gives R S^-1 n = M (n / s^2) with s the column lengths

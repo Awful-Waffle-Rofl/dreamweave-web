@@ -7,14 +7,18 @@
  *   - opaque addressing, lighting, RETAIL's per-vertex linear fog (sampled at a quarter of the range, where smoothstep differs),
  *     screen-space fog interpolation across a triangle of varying depth, gamma-space mips, linear output
  *   - clip and alpha passes, the land program (two blocks, ambient scale fixed at 1), punch then a LEQUAL redraw at equal depth
+ *   - the `cell` program: a triangle with a different baked colour per vertex under ambient and one dynamic point light, read back and compared with the
+ *     JS mirror (shaders/cellLightMirror.ts, pinned to retail's equation by tests/verify-acgl2-cell-light.ts); a static light and an out-of-range light
+ *     in the sets, and set -1, must add nothing, a part luminosity override must lift the colour, and a control proves the light changes pixels
  *   - state three.js leaves behind (frontFace CW, alpha-to-coverage, depthFunc NEVER, stencil, FLIP_Y / PREMULTIPLY pixel store)
  *   - coalesce and multidraw leave frames byte-identical (mesh, land, punch)
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
-  type ExecOptions, type SurfaceRecord,
+  Acgl2, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  packVertexColor, type ExecOptions, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
+import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -270,6 +274,91 @@ function main(): unknown {
     a.setExecutorOptions({ coalesce: false });
   }
 
+  // 10b. the `cell` program (A2.0): baked vertex colour + ambient + the part's dynamic lights, per vertex, Gouraud-interpolated, then * texel.
+  //      The Lights block is filled to its LIMITS here (all 256 lights, a set at the last index 191, a set whose live entries sit in lanes 4-7 of
+  //      its second ivec4 and refer to light indices 254 and 255), so a wrong `set * 2 + (k >> 2)` / `k & 3` index or stride fails on a real driver.
+  const AMB = [0.1, 0.1, 0.1];
+  const sx = [-0.2, 0.2, 0], sy = [-0.2, -0.2, 0.2]; // the triangle's own x/y (tri(): z = 0.5, normal +Z); a part shifts it by its partX
+  const bakedBytes = [[40, 0, 0, 255], [0, 80, 0, 255], [0, 0, 120, 255]];
+  const cellMesh = a.arena!.add({ ...tri(0.5), colors: bakedBytes.map(([r, g, b, al]) => packVertexColor(r, g, b, al)) }, () => ({ slot: 0, list: 'opaque' })).batches[0];
+  const mirrorLights: MirrorLight[] = [];
+  const HIGH_SET = 191; // MAX_LIGHT_SETS - 1
+  const lx = ORIGIN - 0.55, ly = 0.05, lz = 1.5;
+  const L = { l0: 0, l1: 1, l2: 2, real4: 254, real7: 255 };
+  /** Fill the Lights block: returns the three set indices (A, B and the high one). Called again before every cell draw group, since the empty-block check resets it. */
+  const fillCellLights = (): { setA: number; setB: number; setHigh: number } => {
+    a.lightTable.reset(CAM);
+    mirrorLights.length = 0;
+    const add = (x: number, y: number, z: number, c: Rgb, intensity: number, falloff: number, isStatic: boolean): number => {
+      mirrorLights.push({ pos: [x - ORIGIN, y, z], col: [c[0] * intensity, c[1] * intensity, c[2] * intensity], range: falloff * 1.5, isStatic });
+      return a.lightTable.addLight(x, y, z, c[0], c[1], c[2], intensity, falloff, isStatic);
+    };
+    // 0: dynamic and in reach; 1: STATIC at the same place (huge: would saturate); 2: dynamic but out of range
+    add(lx, ly, lz, [1, 0.8, 0.6], 0.5, 2, false);
+    add(lx, ly, lz, [1, 1, 1], 50, 2, true);
+    add(lx, ly, 40, [1, 1, 1], 1, 2, false);
+    // 3..253 alternate two kinds of dummy that must add nothing: static in reach (huge) and dynamic out of range
+    for (let i = 3; i < 254; i++) add(lx, ly, i % 2 === 1 ? lz : 40, [1, 1, 1], i % 2 === 1 ? 50 : 1, 2, i % 2 === 1);
+    // 254 and 255: the two live lights the high set reaches (the last light index, MAX_LIGHTS - 1, is 255)
+    add(lx - 0.1, ly, lz, [0.2, 0.9, 0.3], 0.4, 2, false);
+    add(lx + 0.1, ly + 0.05, lz - 0.2, [0.9, 0.1, 0.5], 0.3, 2, false);
+    const setA = a.lightTable.addSet([L.l0, L.l2], 2); // dynamic in reach + dynamic out of range
+    const setB = a.lightTable.addSet([L.l1], 1); // the static light only: already burned in, the cell program skips it
+    for (let i = 2; i < HIGH_SET; i++) a.lightTable.addSet([], 0); // empty sets pad the table so the next set is the last one
+    // lanes 0-3 hold dummies (static, out of range, static, out of range), lane 4 a live light (254), lanes 5 and 6 dummies again, lane 7 a live light (255)
+    const setHigh = a.lightTable.addSet([3, 4, 5, 6, L.real4, 7, 8, L.real7], 8);
+    a.lights!.update(a.lightTable);
+    return { setA, setB, setHigh };
+  };
+  const sets = fillCellLights();
+  results.push({ name: 'cell: the Lights block is full (256 lights, a set at index 191) and nothing was dropped', samples: [], ok: a.lightTable.lightCount === 256 && sets.setHigh === HIGH_SET && a.lightTable.stats.droppedLights === 0 && a.lightTable.stats.droppedSets === 0 });
+  // parts 20-22 at the three part positions: set A, no set, set B; part 23 at the middle position carries a luminosity override of 0.3; part 24 uses the high set
+  const cellParts: Array<{ part: number; at: number; set: number; lum: number; set0?: number[] }> = [
+    { part: 20, at: 0, set: sets.setA, lum: -1, set0: [L.l0, L.l2] }, { part: 21, at: 1, set: -1, lum: -1 }, { part: 22, at: 2, set: sets.setB, lum: -1, set0: [L.l1] },
+    { part: 23, at: 1, set: sets.setA, lum: 0.3, set0: [L.l0, L.l2] }, { part: 24, at: 1, set: sets.setHigh, lum: -1, set0: [3, 4, 5, 6, L.real4, 7, 8, L.real7] },
+  ];
+  for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
+  const R3 = colours[0][1].slice(0, 3);
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true): number[] => {
+    // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
+    const set = c.set0 && lightsOn ? c.set0 : null;
+    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedBytes[k].slice(0, 3).map((v) => v / 255), AMB, mirrorLights, set));
+    const [X, Y] = toPix(partX[c.at], -0.1);
+    const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
+    const px0 = sx.map((v) => v + partX[c.at]);
+    const d = (sy[1] - sy[2]) * (px0[0] - px0[2]) + (px0[2] - px0[1]) * (sy[0] - sy[2]);
+    const l0b = ((sy[1] - sy[2]) * (nx - px0[2]) + (px0[2] - px0[1]) * (ny - sy[2])) / d;
+    const l1b = ((sy[2] - sy[0]) * (nx - px0[2]) + (px0[0] - px0[2]) * (ny - sy[2])) / d;
+    const bc = [l0b, l1b, 1 - l0b - l1b];
+    const light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
+    return cellShade(R3, light, c.lum >= 0 ? c.lum : 0).map((v) => Math.round(v));
+  };
+  const rowsFor = (cs: typeof cellParts): number[][] => cs.map((c) => [PIPE_CELL, bucket4, c.part, 0, cellMesh.firstIndex, cellMesh.count]);
+  // three.js (or anything else) may have left another buffer on the Lights binding point: the draw path must bind its own, not rely on update()'s bind
+  const hostile = (): void => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 1, null); };
+  {
+    frame({ ambient: AMB });
+    a.lights!.update(a.lightTable);
+    const buf = draw(rowsFor(cellParts.slice(0, 3)), hostile);
+    const want0 = expectCell(cellParts[0]), want1 = expectCell(cellParts[1]), want2 = expectCell(cellParts[2]);
+    const noLight0 = expectCell(cellParts[0], false);
+    check('cell: baked colour + ambient + one dynamic light, Gouraud, times the texel (mirror of the retail hardware term)', buf, [{ part: 0, want: want0 }, { part: 1, want: want1 }, { part: 2, want: want2 }],
+      `part0 ${want0} vs lit-less ${noLight0}`);
+    results.push({ name: 'cell: control - the light changes the pixel by more than the tolerance (a draw that ignored the Lights block would fail the check above)', samples: [], ok: Math.max(...want0.map((v, i) => Math.abs(v - noLight0[i]))) > TOL * 3, note: `${want0} vs ${noLight0}` });
+    const bufLum = draw(rowsFor([cellParts[3]]));
+    check('cell: part luminosity override 0.3 (w >= 0) replaces the surface luminosity and lifts the colour', bufLum, [{ part: 1, want: expectCell(cellParts[3]) }]);
+    // the high set: index 191, live lights in lanes 4 and 7 (the second ivec4 of the set) at light indices 254 and 255, dummies everywhere else
+    const wantHigh = expectCell(cellParts[4]);
+    const noHigh = expectCell(cellParts[4], false);
+    check('cell: set 191, lanes 4 and 7, light indices 254 and 255 (std140 set stride and lane indexing at the limits of the block)', draw(rowsFor([cellParts[4]]), hostile), [{ part: 1, want: wantHigh }], `${wantHigh} vs lit-less ${noHigh}`);
+    results.push({ name: 'cell: control - the high set\'s two live lights change the pixel by more than the tolerance', samples: [], ok: Math.max(...wantHigh.map((v, i) => Math.abs(v - noHigh[i]))) > TOL * 3, note: `${wantHigh} vs ${noHigh}` });
+    // an empty Lights table (count 0): lit parts fall back to baked + ambient
+    a.lightTable.reset(CAM);
+    a.lights!.update(a.lightTable);
+    check('cell: an empty Lights block (count 0) leaves baked colour + ambient even for a part whose set index is 0', draw(rowsFor(cellParts.slice(0, 1))), [{ part: 0, want: noLight0 }]);
+    fillCellLights(); // for the modes comparison below
+  }
+
   // 11. state three.js leaves behind: mirrored winding, alpha-to-coverage, a hostile depth func, the stencil test
   frame();
   const poisoned = draw(rows3, () => {
@@ -289,6 +378,7 @@ function main(): unknown {
   const punchRedraw = [...rowsOf(PIPE_PUNCH, -1, [[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0], [1, 0], [2, 0]])];
   const frames: Record<string, Uint8Array> = {};
   const pframes: Record<string, Uint8Array> = {};
+  const cframes: Record<string, Uint8Array> = {};
   const sums: Record<string, unknown> = {};
   frame();
   for (const [name, o] of Object.entries(modes)) {
@@ -300,10 +390,17 @@ function main(): unknown {
     check(`mode ${name}: three parts, one surface`, frames[name], [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
     pframes[name] = draw(punchRedraw);
     check(`mode ${name}: punch then LEQUAL redraw`, pframes[name], [{ part: 0, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
+    // the cell program: parts 20, 21, 22 are consecutive with three different texel-3 metas (set A, none, set B), so coalesce makes ONE instanced run
+    // (part = u_draw.x + gl_InstanceID) and multidraw one gl_DrawID run; each part must still read its own meta and the pixels must not change
+    frame({ ambient: AMB });
+    cframes[name] = draw(rowsFor(cellParts.slice(0, 3)), hostile);
+    check(`mode ${name}: cell program, three parts with three light sets`, cframes[name], [{ part: 0, want: expectCell(cellParts[0]) }, { part: 1, want: expectCell(cellParts[1]) }, { part: 2, want: expectCell(cellParts[2]) }], `draws ${a.stats.draws}`);
+    if (name === 'coalesce') results.push({ name: 'mode coalesce: the three cell parts really went out as one instanced draw', samples: [], ok: a.stats.draws === 1, note: `draws ${a.stats.draws}` });
+    frame();
   }
   const ext = a.caps.multiDraw ? 'extension present' : 'extension absent: ran the fallback loop';
-  results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) && eq(pframes.plain, pframes.coalesce) });
-  results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw) && eq(pframes.plain, pframes.multidraw), note: ext });
+  results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) && eq(pframes.plain, pframes.coalesce) && eq(cframes.plain, cframes.coalesce) });
+  results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw) && eq(pframes.plain, pframes.multidraw) && eq(cframes.plain, cframes.multidraw), note: ext });
   out.modeStats = sums;
   e.err('end of main scenarios');
   a.dispose();
