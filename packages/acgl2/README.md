@@ -147,7 +147,7 @@ The retail options panel (`gmConfigUI::InitOptions @ 0049e400`) writes `Render::
 moment it happens (no restart); dreamweave-web keeps the same rows in `GameUI.optionsSettings` (`ui/OptionsStrings.ts` lists them, `dreamweave/gfx/qualityTiers.ts`
 writes them for the Classic / Low / Medium / High tiers, so a tier reaches acgl2 only through the rows below). The host answers each row live every frame
 (`dreamweave/acgl2/frameInput.ts` + `optionSources.ts`, read from the same objects three.js consumes), so an option change shows on the next frame with no
-reload and no per-frame allocation. `tests/verify-acgl2-options.ts` drives every "consumed" row from the real option class to what `Acgl2` holds.
+reload and no per-frame allocation on acgl2's side (`tests/verify-acgl2-options-alloc.ts`; the host builder's source callbacks measured 32 bytes a frame with two non-integer answers, boxing being the hypothesis). `tests/verify-acgl2-options.ts` drives every "consumed" row from the real option class to what `Acgl2` holds.
 
 | Row (options key) | Retail meaning | three.js consumer | acgl2 |
 | --- | --- | --- | --- |
