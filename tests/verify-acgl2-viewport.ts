@@ -1,0 +1,272 @@
+/**
+ * @ac/acgl2 second viewport (A4.8, retail's CreatureMode): what the GL receives for a viewport, against expectations derived by hand from retail's
+ * values and from the projection algebra (not from the code under test). No dats: hand-built models on the fake GL; the real-pixel counterpart is
+ * tools/acgl2-gl-smoke.ts and the dat counterpart is verify-acgl2-viewport-dat.ts.
+ *
+ * Retail values used (decomp 11.4186): CreatureMode ctor @ 00454390 (ambient 0.3, FOV pi/4 vertical), UIViewportObject::Render @ 00695030 (viewport =
+ * the element's rect, a DEPTH-only clear, no colour clear), CreatureMode::Render @ 004529d0 (level 0, one distant light, the opaque list then the alpha
+ * list), gmSmartBoxUI::PostInit @ 004d6b60 (camera (0.24, -2.7, 0.88), light 2.0 along (0.3, -1.9, 0.65)).
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  CREATURE_MODE_AMBIENT, CREATURE_MODE_FOV_RADIANS, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, REC_INTS, creatureEntryInto, nearForViewDistance, resolveLensInto,
+  toLightInto, ViewportSet,
+} from '../packages/acgl2/src/index.js';
+import { frame } from './_harness/acgl2WorldRig.ts';
+import { ALPHA_GFX, OPAQUE_GFX, TWO_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
+
+const TARGET = { framebuffer: null, width: 640, height: 480 };
+const RECT = { x: 40, y: 30, width: 200, height: 100 };
+const EPS = 1e-5;
+const SCISSOR_TEST = 0x0c11, CULL_FACE = 0x0b44;
+
+/** The clip position of a camera-relative point through a packed viewRot*proj (column-major f32): x, y, z, w. */
+function clipOf(frameBlock: Float32Array, p: [number, number, number]): number[] {
+  const out = [0, 0, 0, 0];
+  for (let row = 0; row < 4; row++) out[row] = frameBlock[row] * p[0] + frameBlock[4 + row] * p[1] + frameBlock[8 + row] * p[2] + frameBlock[12 + row];
+  return out;
+}
+
+describe('viewport lens and light helpers (hand-derived)', () => {
+  it('a fixed lens is CreatureMode\'s pi/4 vertical with the 0.1 near; a smartbox lens is gameFov / (aspect - 0.1)', () => {
+    const out = { fovDeg: 0, near: 0 };
+    resolveLensInto(out, { kind: 'fixed' }, 2);
+    expect(out.fovDeg).toBeCloseTo((0.7853982 * 180) / Math.PI, 9);
+    expect(out.near).toBe(0.1);
+    // 90 degrees at 16:9: (pi/2) / (16/9 - 0.1) radians = 53.64 degrees (the world camera's own rule, SmartBox::SetDefaultFov / Render::SetFOVRad)
+    resolveLensInto(out, { kind: 'smartbox' }, 16 / 9);
+    expect(out.fovDeg).toBeCloseTo(90 / (16 / 9 - 0.1), 9);
+    expect(out.near).toBe(0.1);
+    // a rejected angle (>= pi) falls back to the 90 degree default, as the tunnel does
+    resolveLensInto(out, { kind: 'smartbox', gameFovDeg: 400 }, 1.5);
+    expect(out.fovDeg).toBeCloseTo(90 / (1.5 - 0.1), 9);
+  });
+
+  it('a view-distance ratio widens the angle by tan(half) * ratio and shrinks the near plane below v = 0.4 (Render::set_vdst @ 0054b240)', () => {
+    const out = { fovDeg: 0, near: 0 };
+    resolveLensInto(out, { kind: 'smartbox', gameFovDeg: 90, viewDistanceRatio: 10 }, 16 / 9);
+    const base = 90 / (16 / 9 - 0.1);
+    const half = Math.atan(Math.tan((base * Math.PI) / 360) * 10);
+    expect(out.fovDeg).toBeCloseTo((half * 360) / Math.PI, 9);
+    const v = 1 / Math.tan((out.fovDeg * Math.PI) / 360);
+    expect(v).toBeLessThan(0.4);
+    expect(out.near).toBeCloseTo(0.25 * v, 12);
+    expect(nearForViewDistance(60, 0.1)).toBe(0.1); // v = 1.73 >= 0.4: the base near
+  });
+
+  it('the light vector toward a light travelling along AC (0.3, -1.9, 0.65) is the negated, normalised, axis-swapped direction', () => {
+    const out = new Float32Array(3);
+    toLightInto(out, [0.3, -1.9, 0.65]);
+    const len = Math.sqrt(0.3 * 0.3 + 1.9 * 1.9 + 0.65 * 0.65);
+    expect(Array.from(out)).toEqual([Math.fround(-0.3 / len), Math.fround(-0.65 / len), Math.fround(1.9 / len)]);
+  });
+
+  it('an object entry puts a model that faces AC +y at heading 90 facing AC +x (Frame::set_heading: 0 north, 90 east)', () => {
+    const m = creatureEntryInto(new Float64Array(16), [1, 2, 3], 90);
+    // the model's forward is three +z (AC +y): column 2 of the matrix
+    expect([m[8], m[9], m[10]].map((v) => Math.round(v * 1e9) / 1e9)).toEqual([1, 0, 0]);
+    expect([m[12], m[13], m[14]]).toEqual([1, 3, 2]); // AC (x, y, z) -> (x, z, y)
+  });
+});
+
+describe('what the GL receives for a viewport', () => {
+  function posed(rollDeg = 0) {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    vp.setCamera([0.24, -2.7, 0.88], rollDeg);
+    vp.setLight([0.3, -1.9, 0.65], 2.0);
+    const h = vp.objects.create({ setupId: OPAQUE_GFX });
+    expect(h).toBeGreaterThanOrEqual(0);
+    vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [1, 2, 3], 90));
+    return { v, vp, h };
+  }
+
+  it('sets the viewport and the scissor to the rect, clears depth only (retail Clear(4)), draws, then turns the scissor off', () => {
+    const { v, vp } = posed();
+    const from = v.r.fake.log.length;
+    vp.render(TARGET);
+    const log = v.r.fake.log.slice(from);
+    const names = log.map((c) => c.name);
+    const vpIdx = names.indexOf('viewport');
+    expect(log[vpIdx].args).toEqual([40, 30, 200, 100]);
+    expect(callsOf(log, 'scissor')[0].args).toEqual([40, 30, 200, 100]);
+    const enable = log.findIndex((c) => c.name === 'enable' && c.args[0] === SCISSOR_TEST);
+    const clear = names.indexOf('clear');
+    const firstDraw = names.indexOf('drawElements');
+    const lastDraw = names.lastIndexOf('drawElements');
+    const disable = log.findIndex((c) => c.name === 'disable' && c.args[0] === SCISSOR_TEST);
+    expect(vpIdx).toBeGreaterThan(-1);
+    expect(enable).toBeGreaterThan(vpIdx);
+    expect(clear).toBeGreaterThan(enable);
+    expect(firstDraw).toBeGreaterThan(clear);
+    expect(disable).toBeGreaterThan(lastDraw);
+    // retail clears depth only: no colour bit, no clearColor call
+    expect(callsOf(log, 'clear')[0].args[0]).toBe(v.r.a.gl.DEPTH_BUFFER_BIT);
+    expect(callsOf(log, 'clearColor')).toHaveLength(0);
+  });
+
+  it('a clear colour adds the colour bit and the colour', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT, clearColor: [0, 0, 0, 1] });
+    const from = v.r.fake.log.length;
+    vp.render(TARGET);
+    const log = v.r.fake.log.slice(from);
+    expect(callsOf(log, 'clearColor')[0].args).toEqual([0, 0, 0, 1]);
+    expect(callsOf(log, 'clear')[0].args[0]).toBe(v.r.a.gl.DEPTH_BUFFER_BIT | v.r.a.gl.COLOR_BUFFER_BIT);
+  });
+
+  it('the Frame block holds the retail camera, light and ambient: clip positions follow the projection algebra by hand', () => {
+    const { v, vp } = posed();
+    const from = v.r.fake.log.length;
+    vp.render(TARGET, 3.5);
+    const fb = lastFrameBlock(v.r.fake.since(from))!;
+    expect(fb).not.toBeNull();
+    const f = 1 / Math.tan(CREATURE_MODE_FOV_RADIANS / 2), asp = 2, near = 0.1, far = 100;
+    // roll 0: the camera looks along three +z; the mirror flips clip x: a point (a, b, c) camera-relative lands at x = f a / asp, y = f b, w = c.
+    const c = clipOf(fb, [1, 2, 5]);
+    expect(c[0]).toBeCloseTo((f * 1) / asp, 5);
+    expect(c[1]).toBeCloseTo(f * 2, 5);
+    expect(c[3]).toBeCloseTo(5, 5);
+    expect(c[2]).toBeCloseTo(((far + near) / (far - near)) * 5 - (2 * far * near) / (far - near), 4);
+    // light: 2.0 white from the retail direction; ambient 0.3 grey, object ambient scale 1; the target holds sRGB; the time is the frame's
+    const len = Math.sqrt(0.3 ** 2 + 1.9 ** 2 + 0.65 ** 2);
+    expect(Array.from(fb.slice(16, 19))).toEqual([Math.fround(-0.3 / len), Math.fround(-0.65 / len), Math.fround(1.9 / len)]);
+    expect(Array.from(fb.slice(20, 23))).toEqual([2, 2, 2]);
+    expect(Array.from(fb.slice(24, 27)).map((x) => Math.round(x * 1e6) / 1e6)).toEqual([CREATURE_MODE_AMBIENT, CREATURE_MODE_AMBIENT, CREATURE_MODE_AMBIENT]);
+    expect(fb[27]).toBe(1);
+    expect(fb[28 + 3]).toBe(0); // no fog
+    expect(fb[34]).toBe(1);
+  });
+
+  it('a roll turns the picture about the view axis: at 90 degrees x = -f b / asp, y = f a', () => {
+    const { v, vp } = posed(90);
+    const from = v.r.fake.log.length;
+    vp.render(TARGET);
+    const fb = lastFrameBlock(v.r.fake.since(from))!;
+    const f = 1 / Math.tan(CREATURE_MODE_FOV_RADIANS / 2);
+    const c = clipOf(fb, [1, 2, 5]);
+    expect(c[0]).toBeCloseTo((-f * 2) / 2, 5);
+    expect(c[1]).toBeCloseTo(f * 1, 5);
+    expect(c[3]).toBeCloseTo(5, 5);
+  });
+
+  it('the block offset is origin minus camera: the viewport\'s one block sits at -camera (three space)', () => {
+    const { v, vp } = posed();
+    vp.render(TARGET);
+    const ups = v.r.fake.textures.flatMap((t) => t.uploads).filter((u) => u.w === 64 && u.h === 1 && u.d === 1);
+    expect(ups.length).toBeGreaterThan(0); // the block-offset texture of the viewport is one row of 64 texels, not the world's 42
+    expect(vp.lastFrame.cameraPos[0]).toBeCloseTo(0.24, 12);
+    expect(vp.lastFrame.cameraPos[1]).toBeCloseTo(0.88, 12);
+    expect(vp.lastFrame.cameraPos[2]).toBeCloseTo(-2.7, 12);
+  });
+
+  it('the part row holds entry x part frame for block 0, and the object draws at level 0 in the opaque list', () => {
+    const { v, vp, h } = posed();
+    const rows = { first: 0, count: 0 };
+    expect(v.r.w.dyn!.rowsOf(h, rows)).toBe(true);
+    const stats = vp.render(TARGET);
+    const sh = v.r.a.parts!.tex.shadow;
+    const i = rows.first;
+    // heading 90: rotation about Y by 90 degrees: row0 = (cos, 0, sin) = (0, 0, 1); translation (1, 3, 2); block index 0
+    expect([sh[i * 16], sh[i * 16 + 1], sh[i * 16 + 2]].map((x) => Math.round(x * 1e9) / 1e9)).toEqual([0, 0, 1]);
+    expect([sh[i * 16 + 3], sh[i * 16 + 7], sh[i * 16 + 11]]).toEqual([1, 3, 2]);
+    expect(sh[i * 16 + 12]).toBe(0);
+    expect(stats.records).toBe(1);
+    expect(stats.alphaRecords).toBe(0);
+    const rec = vp.recordsForTest();
+    expect(Array.from(rec.opaque.slice(0, REC_INTS))).toEqual([PIPE_MESH_OPAQUE, 0, i, 0, v.r.batches.first[v.r.meshes[0].batchStart], v.r.batches.count[v.r.meshes[0].batchStart]]);
+  });
+
+  it('draws opaque records before alpha ones, and the alpha ones back to front by sort-centre distance', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    vp.setCamera([0, -10, 0], 0);
+    vp.setLight([0, 1, 0], 1);
+    const near = vp.objects.create({ setupId: ALPHA_GFX });
+    const far = vp.objects.create({ setupId: ALPHA_GFX });
+    const both = vp.objects.create({ setupId: TWO_GFX });
+    vp.objects.setPose(near, creatureEntryInto(new Float64Array(16), [0, -2, 0], 0));
+    vp.objects.setPose(far, creatureEntryInto(new Float64Array(16), [0, 5, 0], 0));
+    vp.objects.setPose(both, creatureEntryInto(new Float64Array(16), [0, 1, 0], 0));
+    const from = v.r.fake.log.length;
+    const stats = vp.render(TARGET);
+    expect(stats.records).toBe(1); // TWO_GFX's opaque batch
+    expect(stats.alphaRecords).toBe(3);
+    const rec = vp.recordsForTest();
+    expect(rec.opaque[0]).toBe(PIPE_MESH_OPAQUE);
+    const rows = { first: 0, count: 0 };
+    const part = (h: number): number => { v.r.w.dyn!.rowsOf(h, rows); return rows.first; };
+    // alpha order: farthest first. Distances from the camera at y = -10 (AC): far 15, both 11, near 8.
+    expect([rec.alpha[2], rec.alpha[REC_INTS + 2], rec.alpha[2 * REC_INTS + 2]]).toEqual([part(far), part(both), part(near)]);
+    expect(rec.alpha[0]).toBe(PIPE_MESH_ALPHA);
+    // the GL saw four draws: opaque first
+    const draws = callsOf(v.r.fake.since(from), 'drawElements');
+    expect(draws).toHaveLength(4);
+  });
+
+  it('draws nothing of the world: the main frame never lists the viewport\'s rows and `drawnLastFrame` never names them', () => {
+    const { v, vp, h } = posed();
+    vp.render(TARGET);
+    const a = v.r.a;
+    a.invalidateGlState();
+    a.beginFrame(frame([0, 0, -10]));
+    expect(v.r.w.opaqueCount).toBe(0);
+    expect(v.r.w.alphaCount).toBe(0);
+    expect(v.r.w.dyn!.drawnLastFrameOf(h)).toBe(false);
+    expect(v.r.w.dyn!.stats.posed).toBe(0);
+  });
+
+  it('hide draws nothing, remove frees the rows, dispose removes every object', () => {
+    const { v, vp, h } = posed();
+    const dyn = v.r.w.dyn!;
+    expect(vp.render(TARGET).records).toBe(1);
+    vp.objects.hide(h);
+    expect(vp.render(TARGET).records).toBe(0);
+    vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    expect(vp.render(TARGET).records).toBe(1);
+    expect(dyn.stats.objects).toBe(1);
+    vp.dispose();
+    expect(dyn.stats.objects).toBe(0);
+    expect(dyn.stats.bandUsed).toBe(0);
+    expect(() => vp.render(TARGET)).toThrow(/disposed/);
+  });
+
+  it('cullNone draws both sides (cull off); the default culls back faces', () => {
+    for (const cullNone of [false, true]) {
+      const v = viewportRig();
+      const vp = v.make({ rect: RECT, cullNone });
+      vp.setCamera([0, -3, 0]);
+      vp.setLight([0, 1, 0], 1);
+      vp.objects.setPose(vp.objects.create({ setupId: OPAQUE_GFX }), creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      v.r.a.invalidateGlState();
+      const from = v.r.fake.log.length;
+      vp.render(TARGET);
+      const cull = v.r.fake.since(from).filter((c) => (c.name === 'enable' || c.name === 'disable') && c.args[0] === CULL_FACE);
+      expect(cull.length).toBeGreaterThan(0);
+      expect(cull[cull.length - 1].name).toBe(cullNone ? 'disable' : 'enable');
+    }
+  });
+
+  it('two viewports keep separate objects, cameras and Frame blocks', () => {
+    const v = viewportRig();
+    const a = v.make({ rect: RECT });
+    const b = v.make({ rect: { x: 0, y: 0, width: 100, height: 100 } });
+    a.setCamera([0, -3, 0]); b.setCamera([5, -3, 0]);
+    a.objects.setPose(a.objects.create({ setupId: OPAQUE_GFX }), creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    expect(a.render(TARGET).objects).toBe(1);
+    expect(b.render(TARGET).objects).toBe(0);
+    expect(b.lastFrame.cameraPos[0]).toBe(5);
+    expect(a.lastFrame.cameraPos[0]).toBe(0);
+    expect(a.lastFrame.aspect).toBe(2);
+    expect(b.lastFrame.aspect).toBe(1);
+  });
+
+  it('a set refuses an empty rect and an Acgl2 without dats', () => {
+    const v = viewportRig();
+    const set = new ViewportSet(() => v.host);
+    expect(() => set.create({ rect: { x: 0, y: 0, width: 0, height: 10 } })).toThrow(/positive/);
+    expect(() => new ViewportSet(() => null).create({ rect: RECT })).toThrow(/attachDats/);
+    expect(set.create({ rect: RECT })).toBeTruthy();
+    expect(EPS).toBeGreaterThan(0);
+  });
+});
