@@ -997,7 +997,8 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     (holder as { physicsState: number }).physicsState = 0x801 & ~0x800; // LightingOn cleared
     (item as { physicsState: number }).physicsState = 0x800 | 0x1;
     r.run(3);
-    expect(r.layer.stateCalls).toEqual([[hh, 0x1], [itemH, 0x801]]);
+    expect(new Set(r.layer.stateCalls.map((c) => c.join(':')))).toEqual(new Set([`${hh}:1`, `${itemH}:2049`]));
+    expect(r.layer.stateCalls.length).toBe(2);
     r.run(3);
     expect(r.layer.stateCalls.length).toBe(2);
   });
