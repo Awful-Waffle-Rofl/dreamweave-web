@@ -6,6 +6,25 @@ tell any Claude Code session 'go play' and they'd be able to", with automation (
 `docs/automation-and-plugins.md`) planned on the same layer, and Claude able to **configure** a player's
 routines, not only play.
 
+## The DreamWeave agent TEST build (owner ruling 2026-12-11)
+
+A DreamWeave player bundle exposes no page agent API: `window.__acAgent` is not in it. Automated live playtests of DreamWeave on a
+local or sim shard use a separate TEST build, made only with a build-time flag, and it never deploys.
+
+- **Build it:** `ACJS_AGENT_TEST_BUILD=1 VITE_ACJS_URL_OVERRIDES=1 VITE_ACJS_EDITION=dreamweave npx vite build` (or the same variables on
+  `npx vite` for the dev server). The flag is not `VITE_`-prefixed on purpose, so client code can never read it at runtime. A test build is
+  always a diagnostics-on build: the flag without `VITE_ACJS_URL_OVERRIDES=1` on a production build throws at config time.
+- **What it does:** `?agent` exposes `window.__acAgent` (and sets `document.documentElement.dataset.dwAgentApi = 'exposed'`). Nothing else changes:
+  `automationAllowed()` and `pluginSurfacesAllowed()` stay false, so there is no UtilityBelt, VTank, relay, routine sync or plugin window, and
+  every DreamWeave edition behaviour is as in the player build. The code is `DW_AGENT_BUILD` (`packages/renderer/src/dreamweave/agentBuild.ts`,
+  the `__DW_AGENT__` define from `tools/lib/agent-build.ts`) and `agentTestApiAllowed()` in `dreamweave/edition.ts`. An upstream (webAC) build always has the API, as before.
+- **It never deploys, three ways:** the page is stamped `<meta name="acjs-agent" content="on">` (a player page says `off`); the image build
+  (`deploy/web/Dockerfile`) and `tools/build-web-release.mjs` refuse a DreamWeave bundle not stamped `off`; and `tools/check-built-assets.mjs`
+  scans the built `assets/*.js` (never `.map`) of a DreamWeave page for the literals `__acAgent` and `dwAgentApi` and fails the build if either is
+  there, or if the page is stamped `on` or unstamped. `--expect-agent` inverts it (the positive control for a test bundle).
+- **Prove it:** `bash tools/agent-build-proof.sh` builds a player bundle and a test bundle and checks all three outcomes (exit 0 = proven).
+  Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:
