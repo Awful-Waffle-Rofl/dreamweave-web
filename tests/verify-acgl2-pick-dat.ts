@@ -123,6 +123,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     }
     // eslint-disable-next-line no-console
     console.log(`[a53] rays ${rays}, three hits ${threeHits}, acgl2 answered ${acglAnswers}, agree ${agreeAcgl}, frames with objects drawn ${drawnFrames}, differences ${diffs.length}`);
+    for (const d of diffs.slice(0, 25)) console.log(`[a53] diff ${d}`); // eslint-disable-line no-console
     expect(diffs.slice(0, 20)).toEqual([]);
     expect(rays).toBeGreaterThan(1000);
     expect(threeHits).toBeGreaterThan(200);
