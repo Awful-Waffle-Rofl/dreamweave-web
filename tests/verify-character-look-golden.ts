@@ -105,6 +105,18 @@ function presets(sex: {
   ];
 }
 
+describe('ChargenViewAnimator.frames (no DATs)', () => {
+  it('is the player\'s own cached pose array: the same reference on every call, empty before a sequence plays', async () => {
+    const { ChargenViewAnimator } = await import('../packages/renderer/src/ui/ChargenViewAnimation.js');
+    const anim = new ChargenViewAnimator(null);
+    const a = anim.frames();
+    expect(a).toEqual([]);
+    expect(anim.frames()).toBe(a);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(anim.frames()).toBe((anim as any).player.getPartTransforms());
+  });
+});
+
 describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let builder: any;
@@ -154,6 +166,22 @@ describe.skipIf(!datPresent)('character look golden (needs portal.dat)', () => {
     expect(Object.keys(got).length).toBeGreaterThanOrEqual(13 * 2 * 6 / 2); // a real corpus, not an empty one
     expect(Object.keys(got)).toEqual(Object.keys(golden));
     expect(got).toEqual(golden);
+  }, 300_000);
+
+  it('buildCharacterLook (the plain-data look) matches the same golden, and buildCharacterModel draws exactly it', () => {
+    const golden = JSON.parse(readFileSync(GOLDEN, 'utf8')) as Record<string, Digest>;
+    let n = 0;
+    for (const { heritage, gender, sex } of builder.sexes()) {
+      for (const p of presets(sex)) {
+        if (p.setupIdOverride) continue; // the override is the model build's, not the look's
+        const look = builder.buildCharacterLook(heritage, gender, p.appearance);
+        expect(look, `${heritage}/${gender}/${p.name}`).not.toBeNull();
+        expect(digestLook(look.setupId, look.partChanges, look.perPartTextureOverrides, look.paletteColors ?? undefined))
+          .toEqual(golden[`h${heritage}-g${gender}-${p.name}`]);
+        n++;
+      }
+    }
+    expect(n).toBe(Object.keys(golden).length - Object.keys(golden).filter((k) => k.endsWith('-alternate-setup')).length);
   }, 300_000);
 
   it('the corpus is not trivial: the presets differ from each other and carry real parts, overrides and palettes', () => {

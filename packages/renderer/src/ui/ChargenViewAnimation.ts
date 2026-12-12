@@ -233,6 +233,8 @@ export class ChargenViewAnimator {
   get playing(): boolean { return this.mode === 'idle' && this.player.isPlaying; }
   /** The fractional frame on the sequence. */
   get frame(): number { return this.player.currentFrame; }
+  /** The sequence's current part transforms (the player's own array, as `pose` reads them): no copy, no allocation. */
+  frames(): ReturnType<AnimationPlayer['getPartTransforms']> { return this.player.getPartTransforms(); }
   /** The bound group's parts (nulls for holes). */
   get partCount(): number { return this.partObjects.length; }
 
