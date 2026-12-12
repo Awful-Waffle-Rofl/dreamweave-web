@@ -435,13 +435,14 @@ describe('dreamweaveBootGate (bootEntry)', () => {
 // ── the first-run screen ──
 const ev = (win: { Event: typeof Event }, el: Element, type: string) => el.dispatchEvent(new win.Event(type));
 
-async function screen(opts: { pick?: () => Promise<File[] | null>; busyPollMs?: number; doneDelayMs?: number; lockHeld?: () => Promise<boolean | null> } = {}) {
+async function screen(opts: { pick?: () => Promise<File[] | null>; busyPollMs?: number; doneDelayMs?: number; lockHeld?: () => Promise<boolean | null>; persisted?: boolean } = {}) {
+  const { persisted = true, ...screenOpts } = opts; // what the browser answers persist() with; the fake worker's result should agree
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 720 });
   const doc = win.document as Document;
   const workers: FakeWorker[] = [];
-  const client = new GameFilesClient(() => { const w = new FakeWorker(); workers.push(w); return w; }, async () => true);
-  const done = showFirstRunScreen(client, { doc, ...{ doneDelayMs: 0, busyPollMs: 5 }, ...opts });
+  const client = new GameFilesClient(() => { const w = new FakeWorker(); workers.push(w); return w; }, async () => persisted);
+  const done = showFirstRunScreen(client, { doc, ...{ doneDelayMs: 0, busyPollMs: 5 }, ...screenOpts });
   let finished = false;
   void done.then(() => { finished = true; });
   const q = <T extends HTMLElement>(sel: string) => doc.querySelector(sel) as T;
@@ -566,7 +567,7 @@ describe('the first-run screen: progress, pause, cancel, failure, success', () =
   });
 
   it('F3: success with persist REFUSED keeps the screen, shows the note and a Continue button, and waits for the click', async () => {
-    const { startMega, resultOf, tick2, doc, q, isFinished, done } = await screen();
+    const { startMega, resultOf, tick2, doc, q, isFinished, done } = await screen({ persisted: false });
     const w = await startMega();
     resultOf(w, OK(false));
     await tick2();

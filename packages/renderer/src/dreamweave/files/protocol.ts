@@ -12,6 +12,8 @@ export type ToWorker =
   | { type: 'sweep'; id: number }
   | { type: 'throttle'; throttle: ThrottleOptions }
   | { type: 'read-state'; id: number }
+  /** The browser's late answer to the persistent-storage request: written into state.json when no job holds the files. */
+  | { type: 'record-storage-persisted'; id: number; value: boolean | null }
   /** Copy this browser's finished game files into a folder (folderMove.ts). The handle needs 'readwrite' already. */
   | { type: 'move-to-folder'; id: number; handle: FolderTargetHandle; owner?: string }
   /** Delete this browser's game files, only when a vouched folder stands in for them (folderMove.ts). */

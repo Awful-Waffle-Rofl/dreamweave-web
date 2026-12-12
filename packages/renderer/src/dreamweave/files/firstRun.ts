@@ -358,17 +358,44 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
       done.setAttribute('role', 'status');
       body.insertBefore(done, note);
       // A creator still open finishes first: the boot must not pull the screen out from under it.
-      const leave = (): void => { void (creatorOpen ?? Promise.resolve()).then(() => { notice.close(); resolve(); }); };
+      // `viaContinue`: the player pressed Continue. The done timer's leave must not close a screen that turned into the
+      // Continue screen while it waited for the creator (a refusal can arrive between the timer and the close).
+      const leave = (viaContinue: boolean): void => {
+        void (creatorOpen ?? Promise.resolve()).then(() => {
+          if (closed || (continueShown && !viaContinue)) return;
+          closed = true;
+          unsubPersist(); notice.close(); resolve();
+        });
+      };
+      leaveNow = leave;
       if (r.state?.storagePersisted === false) {
-        // The browser may evict these files: keep the warning up until the player has seen it.
-        note.style.display = '';
-        const go = button(FIRST_RUN_COPY.continueButton, 'first-run-continue', leave);
-        body.insertBefore(go, note.nextSibling);
-        go.focus();
+        showContinue();
       } else {
-        setTimeout(leave, doneDelay);
+        // The browser may not have answered the persistent-storage request yet (Firefox waits for the player): do not
+        // hold the screen for it. An answer that comes while this screen is still up turns it into the Continue screen.
+        leaveTimer = setTimeout(() => leave(false), doneDelay);
       }
     };
+    /** The refusal note and the Continue button: the browser may evict these files, so keep the warning up until the player has seen it. */
+    const showContinue = (): void => {
+      if (continueShown || closed) return;
+      continueShown = true;
+      if (leaveTimer !== null) { clearTimeout(leaveTimer); leaveTimer = null; }
+      note.style.display = '';
+      const go = button(FIRST_RUN_COPY.continueButton, 'first-run-continue', () => leaveNow?.(true));
+      body.insertBefore(go, note.nextSibling);
+      go.focus();
+    };
+    let leaveNow: ((viaContinue: boolean) => void) | null = null;
+    let closed = false;
+    let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+    let continueShown = false;
+    // The browser's answer to the persistent-storage request, however late (GameFilesClient.onStoragePersisted).
+    const unsubPersist: () => void = client.onStoragePersisted?.((persisted) => {
+      if (persisted !== false) return;
+      if (!finished) { note.style.display = ''; return; }
+      if (leaveNow) showContinue();
+    }) ?? ((): void => {});
     const finish = (r: AcquisitionResult): void => {
       if (r.state?.storagePersisted === false) note.style.display = '';
       if (r.ok) { succeed(r); return; }

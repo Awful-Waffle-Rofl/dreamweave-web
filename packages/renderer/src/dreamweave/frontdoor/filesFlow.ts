@@ -27,7 +27,8 @@ import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } fro
 import { CONSENT_DEFAULT } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
-export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'ownerId' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
+export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'forceStop' | 'ownerId' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>
+  & Partial<Pick<GameFilesClient, 'onStoragePersisted'>>;
 
 export interface FilesFlowDeps {
   client: () => FilesClientLike;
@@ -116,6 +117,7 @@ export class FilesFlow {
   private retryNeeded = false;
   private restartRetrying = false;
   private restartAbandoned = false;
+  private unsubPersist: (() => void) | null = null;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -572,7 +574,12 @@ export class FilesFlow {
   }
 
   private finish(r: AcquisitionResult, error: string | null): void {
-    if (r.ok) { this.becomeReady(r.state?.storagePersisted === false); return; }
+    if (r.ok) {
+      const warn = r.state?.storagePersisted === false;
+      this.becomeReady(warn);
+      if (!warn) this.watchLatePersist();
+      return;
+    }
     if (this.forced === 'restart') return; // the run is started again at once
     if (this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: null }); return; } // Cancel pressed meanwhile
     if (this.retryable && !this.stopping && (r.busy || r.errorCode === 'storage-locked')) { this.retryNeeded = true; return; }
@@ -581,6 +588,19 @@ export class FilesFlow {
     const offer = r.mirrorFault === true && r.mirror !== 'archive';
     this.set({ kind: 'choose', consent: CONSENT_DEFAULT, error: r.status === 'cancelled' ? null : error ?? TODO_COPY.filesFailed, ...(offer ? { archiveOffer: true } : {}) });
     if (r.busy) this.startPoll();
+  }
+
+  /**
+   * The browser's answer to the persistent-storage request may come after the files are ready (Firefox waits for the
+   * player; the download does not): a refusal then still puts the warning on the ready card.
+   */
+  private watchLatePersist(): void {
+    this.unsubPersist?.();
+    this.unsubPersist = this.deps.client().onStoragePersisted?.((persisted) => {
+      if (persisted !== false) return;
+      const f = this.store.get().files;
+      if (f.kind === 'ready' && !f.persistWarning) this.set({ ...f, persistWarning: true });
+    }) ?? null;
   }
 
   private stopPoll(): void { if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; } }
@@ -607,7 +627,7 @@ export class FilesFlow {
     }, this.deps.busyPollMs ?? 3000);
   }
 
-  dispose(): void { this.restartAbandoned = true; this.stopPoll(); this.clearRunTimers(); this.unsub?.(); this.unsub = null; }
+  dispose(): void { this.unsubPersist?.(); this.unsubPersist = null; this.restartAbandoned = true; this.stopPoll(); this.clearRunTimers(); this.unsub?.(); this.unsub = null; }
 }
 
 async function defaultLockHeld(): Promise<boolean | null> {

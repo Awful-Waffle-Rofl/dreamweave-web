@@ -85,7 +85,8 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
   const now = deps.now ?? (() => performance.now());
   const { store } = deps;
   const keeper = await StateKeeper.load(store, pins);
-  if (storagePersisted !== undefined) keeper.state.storagePersisted = storagePersisted;
+  // null is "not known yet": it never replaces an answer already saved in state.json.
+  if (storagePersisted !== undefined && storagePersisted !== null) keeper.state.storagePersisted = storagePersisted;
   const { byRole, ignored, duplicates } = mapFilesToRoles(files);
   const outcomes = new Map<DatRole, LocalFileOutcome>();
   const valid: Array<{ role: DatRole; file: LocalFileLike }> = [];
