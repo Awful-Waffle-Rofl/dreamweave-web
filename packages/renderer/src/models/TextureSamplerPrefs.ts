@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import {
+  RETAIL_MIN_TEX_SIZE, isPalettedImage, markPalettedImage, shiftedTextureSize, boxDownsampleRGBA, downsampleRGBA,
+  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage,
+} from '@ac/world-geom/TextureDecoder.js';
+
+// The three.js-free image helpers moved to @ac/world-geom (TextureDecoder); every old import path keeps working.
+export {
+  isPalettedImage, markPalettedImage, shiftedTextureSize, boxDownsampleRGBA, downsampleRGBA,
+  scaleRGBAForShift, cropRGBA, pointSubsampleRGBA, type RgbaImage,
+};
 
 /**
  * CORE.17.h.g.c — the Config tab's Rendering Quality texture preferences
@@ -108,8 +118,8 @@ export const RETAIL_DEFAULT_ENVIRONMENT_TEXTURE_DETAIL = 1;
 
 /** RenderDeviceD3D::BeginScene: D3DSAMP_MIPMAPLODBIAS for Sharp. */
 export const SHARP_MIP_LOD_BIAS = -1.4;
-/** ImgTex::min_tex_size (.data 0x81e918). */
-export const RETAIL_MIN_TEX_SIZE = 8;
+/** ImgTex::min_tex_size (.data 0x81e918) - lives with the decoder (@ac/world-geom), re-exported here. */
+export { RETAIL_MIN_TEX_SIZE };
 /** ImageShift (.rdata 0x7c638c), indexed by the landscape texture scale. */
 export const LANDSCAPE_IMAGE_SHIFT: readonly number[] = [0, 1, 2, 4, 8];
 /** DDDManager.HiFi_String_As_Int ("HiFi") — the DBCache id RenderTexture::ShouldDropHighDetail probes for client_highres.dat. */
@@ -238,16 +248,6 @@ export function landscapeRepeatsPerCell(mergedSize: number, sourceSize: number):
   return mergedSize / landscapeTerrainImageSize(mergedSize, sourceSize);
 }
 
-/**
- * ImgTex::CreateD3DTexture's size rule: `size >> shift`, but never below
- * min_tex_size unless the source itself is smaller than that.
- */
-export function shiftedTextureSize(size: number, shift: number, minSize = RETAIL_MIN_TEX_SIZE): number {
-  if (shift <= 0 || size <= 0) return size;
-  const shifted = Math.max(1, size >> shift);
-  if (shifted >= minSize) return shifted;
-  return Math.min(size, minSize);
-}
 
 export interface SamplerFilters {
   minFilter: THREE.MinificationTextureFilter;
@@ -304,116 +304,6 @@ export function fixedSamplerFilters(rule: TextureSamplingRule): SamplerFilters |
   return rule === 'bilinearNoMips'
     ? { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, anisotropy: 1 }
     : null;
-}
-
-export interface RgbaImage {
-  data: Uint8Array;
-  width: number;
-  height: number;
-}
-
-/**
- * Box-filter an RGBA image down by integer factors (fx × fy source pixels
- * per output pixel, rounded average — what a D3D mip-chain fill does level
- * by level). Odd remainders fold into the last cell; the result never
- * drops below 1 px on either axis.
- */
-export function boxDownsampleRGBA(src: RgbaImage, fx: number, fy: number): RgbaImage {
-  fx = Math.max(1, Math.floor(fx));
-  fy = Math.max(1, Math.floor(fy));
-  if (fx === 1 && fy === 1) return src;
-  const sw = src.width;
-  const sh = src.height;
-  const w = Math.max(1, Math.floor(sw / fx));
-  const h = Math.max(1, Math.floor(sh / fy));
-  const out = new Uint8Array(w * h * 4);
-  const n = fx * fy;
-  const half = n >> 1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let r = 0, g = 0, b = 0, a = 0;
-      for (let dy = 0; dy < fy; dy++) {
-        const sy = Math.min(sh - 1, y * fy + dy);
-        for (let dx = 0; dx < fx; dx++) {
-          const sx = Math.min(sw - 1, x * fx + dx);
-          const i = (sy * sw + sx) * 4;
-          r += src.data[i]; g += src.data[i + 1]; b += src.data[i + 2]; a += src.data[i + 3];
-        }
-      }
-      const o = (y * w + x) * 4;
-      out[o] = (r + half) / n | 0;
-      out[o + 1] = (g + half) / n | 0;
-      out[o + 2] = (b + half) / n | 0;
-      out[o + 3] = (a + half) / n | 0;
-    }
-  }
-  return { data: out, width: w, height: h };
-}
-
-/** Halve an image `shift` times (2×2 box per step), stopping at 1×1. */
-export function downsampleRGBA(src: RgbaImage, shift: number): RgbaImage {
-  let cur = src;
-  for (let s = 0; s < shift; s++) {
-    if (cur.width <= 1 && cur.height <= 1) break;
-    cur = boxDownsampleRGBA(cur, cur.width > 1 ? 2 : 1, cur.height > 1 ? 2 : 1);
-  }
-  return cur;
-}
-
-/**
- * Downsample to exactly the retail target size — `shiftedTextureSize` per
- * axis, so a texture whose short side hits the min_tex_size floor keeps
- * that side while the long side still shrinks (CreateD3DTexture sizes the
- * axes independently). Returns the source image itself when nothing
- * changes.
- */
-export function scaleRGBAForShift(src: RgbaImage, shift: number, minSize = RETAIL_MIN_TEX_SIZE): RgbaImage {
-  const targetW = shiftedTextureSize(src.width, shift, minSize);
-  const targetH = shiftedTextureSize(src.height, shift, minSize);
-  if (targetW === src.width && targetH === src.height) return src;
-  return boxDownsampleRGBA(src, src.width / targetW, src.height / targetH);
-}
-
-/**
- * TileCSI's effect on a merge window smaller than the source: the top-left
- * w×h pixels, copied (the source itself when nothing is cut).
- */
-export function cropRGBA(src: RgbaImage, w: number, h: number): RgbaImage {
-  w = Math.max(1, Math.min(src.width, Math.floor(w)));
-  h = Math.max(1, Math.min(src.height, Math.floor(h)));
-  if (w === src.width && h === src.height) return src;
-  const out = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    out.set(src.data.subarray(y * src.width * 4, (y * src.width + w) * 4), y * w * 4);
-  }
-  return { data: out, width: w, height: h };
-}
-
-/**
- * MergeTexture's alpha read when the alpha map is larger than the merge
- * window: every (width / M)-th texel of every (height / M)-th row, the
- * first of each block (nearest, no averaging). Returns the source itself
- * when nothing shrinks.
- */
-export function pointSubsampleRGBA(src: RgbaImage, w: number, h: number): RgbaImage {
-  w = Math.max(1, Math.min(src.width, Math.floor(w)));
-  h = Math.max(1, Math.min(src.height, Math.floor(h)));
-  if (w === src.width && h === src.height) return src;
-  const fx = Math.floor(src.width / w);
-  const fy = Math.floor(src.height / h);
-  const out = new Uint8Array(w * h * 4);
-  for (let y = 0; y < h; y++) {
-    const row = y * fy * src.width;
-    for (let x = 0; x < w; x++) {
-      const i = (row + x * fx) * 4;
-      const o = (y * w + x) * 4;
-      out[o] = src.data[i];
-      out[o + 1] = src.data[i + 1];
-      out[o + 2] = src.data[i + 2];
-      out[o + 3] = src.data[i + 3];
-    }
-  }
-  return { data: out, width: w, height: h };
 }
 
 // ── Sharp-mode mip LOD bias in the shaders ────────────────────────────────
@@ -498,22 +388,10 @@ export function markSamplerBias(material: THREE.Material): void {
 export type HiResSource = () => RgbaImage | null;
 
 /**
- * RENDER.alpha-ref-follows-bound-texture — decoded images that came from a
- * palettized (P8 / INDEX16) texture, i.e. retail's ImgTex has an
- * `m_pPalette`: D3DPolyRender::SetSurface @ 0059c4d0 alpha-tests those
- * against s_256AlphaTestRef (100), anything else (DXT highres levels
- * included) against s_ddsAlphaTestRef (200). TextureManager marks the
- * images it decodes; `applyTo` tags the texture with the image it binds
- * (`userData.acPaletted`), so the tag follows a Very High level swap.
+ * RENDER.alpha-ref-follows-bound-texture: the paletted-image mark lives with the decoder that sets it
+ * (@ac/world-geom TextureDecoder: markPalettedImage / isPalettedImage, re-exported at the top of this file). `applyTo`
+ * tags the texture with the image it binds (`userData.acPaletted`), so the tag follows a Very High level swap.
  */
-const PALETTED_IMAGES = new WeakSet<object>();
-export function markPalettedImage<T extends object>(image: T): T {
-  PALETTED_IMAGES.add(image);
-  return image;
-}
-export function isPalettedImage(image: object | null | undefined): boolean {
-  return !!image && PALETTED_IMAGES.has(image);
-}
 
 export interface RegisterOptions {
   /** The level-0 source for an environment texture (ignored for landscape textures). */
