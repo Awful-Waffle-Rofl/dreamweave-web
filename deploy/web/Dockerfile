@@ -24,6 +24,8 @@ COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
 # DreamWeave fork: vite.config.ts also imports these two (F1).
 COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
+# DreamWeave fork: the DreamWeave edition's link-preview image, which vite.config.ts emits into dist/web (editionEmittedFiles).
+COPY deploy/web/dreamweave/og-image.jpg ./deploy/web/dreamweave/og-image.jpg
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
 COPY tools/lib/agent-build.ts ./tools/lib/agent-build.ts

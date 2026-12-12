@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 // @ts-expect-error -- plain .mjs tools without type declarations
 import { buildConfig, buildCsp, buildHeadersFile } from '../tools/lib/web-release.mjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { applyEdition } from '../tools/lib/edition-html.mjs';
+import { applyEdition, editionEmittedFiles, DREAMWEAVE_DESCRIPTION, DREAMWEAVE_OG_IMAGE_ALT, DREAMWEAVE_OG_IMAGE_URL, DREAMWEAVE_URL } from '../tools/lib/edition-html.mjs';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { automationAllowed, brandText, buildEdition, resetEdition, setEdition, telemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from '../packages/renderer/src/dreamweave/automationEntry.js';
@@ -322,12 +322,42 @@ describe('7. index.html carries no webAC identity in the DreamWeave build', () =
   it('the DreamWeave page has the owner copy and no playwebac, jakemmarsh, og, canonical or JSON-LD', () => {
     const out: string = applyEdition(html, 'dreamweave');
     expect(out).not.toMatch(/playwebac|jakemmarsh|webac/i);
-    expect(out).not.toMatch(/og:|twitter:|canonical|ld\+json|og-image/);
+    expect(out).not.toMatch(/canonical|ld\+json/);
     expect(out).toContain('<title>DreamWeave</title>');
     expect(out).toContain('<meta name="description" content="Play DreamWeave, an Asheron\'s Call server, in your web browser." />');
     expect(out).toContain('DreamWeave needs JavaScript. On your first visit it can download the original game files (about 500 MB) with your permission, or use your own copy.');
     expect(out).toContain('<meta name="acjs-edition" content="dreamweave" />');
     expect(out).toContain('<script type="module" src="./src/main.ts"></script>');
+  });
+  it('the DreamWeave page carries its own link preview, and none of upstream\'s', () => {
+    const out: string = applyEdition(html, 'dreamweave');
+    const metas = [...out.matchAll(/<meta (property|name)="((?:og|twitter):[^"]*)" content="([^"]*)" \/>/g)].map((m) => [m[2], m[3]]);
+    expect(Object.fromEntries(metas)).toEqual({
+      'og:type': 'website', 'og:site_name': 'DreamWeave', 'og:url': 'https://play.acdreamweave.com/', 'og:title': 'DreamWeave',
+      'og:description': DREAMWEAVE_DESCRIPTION, 'og:image': 'https://play.acdreamweave.com/og-image.jpg',
+      'og:image:width': '1200', 'og:image:height': '630',
+      'og:image:alt': 'A DreamWeave character casting a spell at a monster in a torch-lit dungeon', 'twitter:card': 'summary_large_image',
+    });
+    expect(metas.length).toBe(10); // each tag exactly once
+    expect(DREAMWEAVE_OG_IMAGE_URL).toBe(`${DREAMWEAVE_URL}og-image.jpg`);
+    expect(DREAMWEAVE_OG_IMAGE_ALT).toContain('torch-lit dungeon');
+    expect(out).not.toContain('playwebac.com');
+  });
+  it('only the DreamWeave edition emits the preview image, and it is the 1200x630 JPEG', () => {
+    expect(editionEmittedFiles('webac', ROOT)).toEqual([]);
+    expect(editionEmittedFiles(null, ROOT)).toEqual([]);
+    const files = editionEmittedFiles('dreamweave', ROOT) as { fileName: string; source: Buffer }[];
+    expect(files.map((f) => f.fileName)).toEqual(['og-image.jpg']);
+    const b = files[0].source;
+    expect([b[0], b[1]]).toEqual([0xff, 0xd8]);
+    // Walk to the SOF0/SOF2 marker for the dimensions.
+    let i = 2, w = 0, h = 0;
+    while (i < b.length) {
+      const m = b[i + 1], len = b.readUInt16BE(i + 2);
+      if (m === 0xc0 || m === 0xc2) { h = b.readUInt16BE(i + 5); w = b.readUInt16BE(i + 7); break; }
+      i += 2 + len;
+    }
+    expect([w, h]).toEqual([1200, 630]);
   });
   it('upstream: unset is the page unchanged; webac adds only the edition marker', () => {
     expect(applyEdition(html, null)).toBe(html);
