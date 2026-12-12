@@ -577,15 +577,44 @@ describe('held copies are re-evaluated every frame', () => {
     expect(r.layer.attached.size).toBe(1);
     expect(r.dresser.calls.length).toBe(2);
   });
-  it('a refused attach is not retried every frame, only when the copy turns eligible again', () => {
+  it('a refused attach is not retried every frame: the copy is asked again on the backoff (30 frames, doubling), and attaches once the layer accepts', () => {
     const { holder, item, r } = attached();
     r.layer.refuseAttachSetups.add(item.setupId);
     (item as { translucency: number }).translucency = 0.5; r.run(1);
     (item as { translucency: number }).translucency = 0; r.run(1);
     const creates = r.layer.creates;
     r.run(20);
-    expect(r.layer.creates).toBe(creates);
+    expect(r.layer.creates).toBe(creates); // inside the first wait
     expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    r.run(OBJECT_REFUSED_RETRY_FRAMES);
+    expect(r.layer.creates).toBe(creates + 1); // asked again once, not every frame
+    r.run(OBJECT_REFUSED_RETRY_FRAMES - 2);
+    expect(r.layer.creates).toBe(creates + 1); // the wait doubled
+    r.layer.refuseAttachSetups.clear();
+    r.run(2 * OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+  it('R3-2: a held copy whose dress is incomplete is retried on the backoff, and the holder is drawn once it dresses', () => {
+    const holder = plain(0x80000200, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000201, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    (item as { basePalette: number }).basePalette = 0x04000001;
+    (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.dresser.partialAll = true;
+    r.run(3);
+    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    const calls = r.dresser.calls.length;
+    r.run(OBJECT_REFUSED_RETRY_FRAMES - 6);
+    expect(r.dresser.calls.length).toBe(calls); // not once per frame
+    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.dresser.calls.length).toBe(calls + 1);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
 });
 

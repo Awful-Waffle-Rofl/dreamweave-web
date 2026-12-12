@@ -1,8 +1,7 @@
 /**
  * acgl2 host: what the server-object feed's `update` allocates per frame, measured on its own (the driver writes poses from precomputed arrays, so no
  * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
- * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31; 16 B per object per frame, attributed to the number above 2^31 by the probes below)
- * and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
+ * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31, every mesh stamped with `objCellId` as the host does) and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
@@ -34,7 +33,9 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): {
   for (let i = 0; i < N; i++) {
     const g = new THREE.Group();
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
-    if (variant === 'cells') g.userData.objCellId = ((low ? 0x29b40100 : 0xa9b40100) + i) >>> 0; // `low`: the same id below 2^31 (a small integer, no heap number): attribution probe
+    // Every mesh carries the key, as the host stamps it (ServerObjectManager.updateInteriorVisibility, every frame): an env cell for the indoor variant (`low`: the same id below 2^31),
+    // a land cell (isEnvCell false, so cell 0) for the rest. Without it the feed's one load site sees meshes with and without the key and boxes the double (16 B): a fixture artefact.
+    g.userData.objCellId = variant === 'cells' ? ((low ? 0x29b40100 : 0xa9b40100) + i) >>> 0 : (0xa9b40000 + i) >>> 0;
     if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = (low ? 0x10000000 : 0x90000000) + i;
       g.children[1].add(copy);
@@ -89,11 +90,11 @@ describe('server-object feed: bytes per update, isolated', () => {
       per[v] = a / (N * FRAMES);
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
-    // A bare read of the host's `userData.objCellId` in this loop costs ~0; the indoor 16 B is a number above 2^31 inside the feed's own load (the below-2^31 probes below read ~0).
+    // A bare read of the host's `userData.objCellId` in this loop (reference: costs ~0).
     const cellRead = build('cells');
     const readOnly = worst(() => { cellRead.read(); });
     out.push(`bare read of objCellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
-    // Attribution probes (printed, not asserted): the same loops with the id below 2^31. If the bytes vanish, they come from a number above 2^31 (a heap number) read from the host's userData or passed to Map.get.
+    // Probes (printed, not asserted): the same loops with the id below 2^31 (a Smi): the reference for what a number above 2^31 costs.
     for (const v of ['cells', 'held'] as const) {
       const lo = build(v, true);
       const a = worst(() => lo.step());
@@ -106,7 +107,7 @@ describe('server-object feed: bytes per update, isolated', () => {
     console.log('ALLOC ' + out.join(' | ') + ` | control ${control}`);
     expect(controlGrowth()).toBeGreaterThan(250_000);
     expect(control).toBeGreaterThan(800_000);
-    // Ceilings (not zero): 8 B outdoors, animated and with held copies (measured 0.07 to 0.09 B); 24 B indoors against a measured 16 B that is still unattributed.
-    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(v === 'cells' ? 24 : 8);
+    // Ceiling (not zero): 8 B per object per frame for every variant (measured 0.04 to 0.09 B).
+    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(8);
   });
 });

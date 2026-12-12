@@ -23,17 +23,18 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *   - an object whose pose acgl2 could not file (its sphere touches no loaded block, or the env cell it stands in is not one acgl2 holds);
  *   - a holder that has a held copy acgl2 did not take (the copy is drawn by hanging under the holder's part: hiding the part hides the copy), and
  *     a held copy that carries a light (hiding its part would put the light out);
- *   - an object whose look acgl2 cannot reproduce yet: a recoloured / retextured one (A3.1 builds that; `recolour` knob draws them anyway,
- *     wrong), a translucent or cloaked one, and the one the player has selected (the highlight is a material copy).
+ *   - an object whose look acgl2 cannot reproduce: one whose dress the appearance layer refused or only partly bound (a recoloured / retextured
+ *     one; `?acgl2recolour=0` keeps all of them on three), per-part state three honours, a translucent or cloaked one, and the one the player has
+ *     selected (the highlight is a material copy).
  *   - every kind the knobs turned off.
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
  * subtree would break picking and every reader of the part matrices. `drawables` appends them for the host frame to hide for three's main pass.
  *
- * Allocation: NOT proven zero. The maps are walked with member callbacks and the pose matrix and cell id are scratch buffers, but the per-frame cost has
- * not been measured in isolation (the only loop measured, an 80-object driver, read 24 to 36 B per object per frame with the driver's own writes in the
- * window). The cell lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.
+ * Allocation: measured in isolation by tests/verify-acgl2-object-feed-alloc.ts (80 objects, outdoor, indoor, animated, held copies: 0.04 to 0.09 B per
+ * object per frame, pinned under 8 B), not proven zero. The maps are walked with member callbacks, the pose matrix and cell id are scratch buffers, the cell
+ * lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.
  */
 
 /** Part rows to reserve in acgl2's dynamic band when the host feeds objects: `RECOMMENDED_DYNAMIC_PARTS` of @ac/acgl2 (a test pins them equal; this package cannot import it at runtime). */
@@ -126,6 +127,10 @@ class HeldRec {
   dressedSub: unknown = null;
   dressedTex: unknown = null;
   dressedRecoloured = false;
+  /** The last attach failed (the dress was refused or incomplete, `create` or `attach` refused or threw): it is asked again at `retryAt`, on the object backoff. */
+  failed = false;
+  retryAt = 0;
+  retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   /** The PhysicsState the copy's object got. */
   physicsState = 0;
   /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
@@ -163,10 +168,10 @@ class ObjRec {
 const PART_PREFIX = 'part_';
 const WIELDED_PREFIX = 'wielded_';
 
-/** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
 /** The host's PhysicsState as an int32 (0 when the object has none). */
 function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
 
+/** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
 function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
 
 /**
@@ -210,8 +215,7 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
-  /** The records posed and filed this update, in walk order (the host hides their parts). */
-  /** The records drawn this frame: `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
+  /** The records drawn this frame (posed and filed, in walk order; the host hides their parts): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
   private readonly drawnRecs: ObjRec[] = [];
   private drawnN = 0;
   private readonly entry = new Float64Array(16);
@@ -467,7 +471,7 @@ export class Acgl2ObjectFeed {
         const eligible = this.heldEligible(item, node);
         if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
         if (eligible && !hr.wasEligible && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
-        if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
+        if (eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt))) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
         if (hr.ok && item) { const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); } }
@@ -526,14 +530,16 @@ export class Acgl2ObjectFeed {
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
+    if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; }
+    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, hr.retryDelay * 2); }
   }
 
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
 
   /**
    * The object's env cell as the host stamped it on the root, as an INT32 (the full id's bits), or 0 outdoors. The id is cached per object, so the hub is asked only when
-   * the cell or the hub's loaded set changes. The indoor allocation (16 B per object per frame, tests/verify-acgl2-object-feed-alloc.ts) is measured AFTER this and is
-   * not attributed: the int32 return and the cache did not remove it, and a bare read of the host's `objCellId` costs nothing.
+   * the cell or the hub's loaded set changes. The host stamps `objCellId` on every mesh (ServerObjectManager.updateInteriorVisibility), so this load site is
+   * monomorphic; the alloc test stamps its meshes the same way and reads 0.04 B per indoor object per frame (an unstamped mix of shapes boxed the double: 16 B).
    */
   private cellOf(mesh: THREE.Object3D): number {
     const id = mesh.userData.objCellId;
