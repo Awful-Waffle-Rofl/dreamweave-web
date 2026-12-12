@@ -23,6 +23,7 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
   scans the built `assets/*.js` (never `.map`) of a DreamWeave page for the literals `__acAgent` and `dwAgentApi` and fails the build if either is
   there, or if the page is stamped `on` or unstamped. `--expect-agent` inverts it (the positive control for a test bundle).
 - **Prove it:** `bash tools/agent-build-proof.sh` builds a player bundle and a test bundle and checks all three outcomes (exit 0 = proven).
+  This positive control is MANUAL: no workflow or vitest runs it (it costs two production builds), so run it when `main.ts`'s `DW_AGENT_BUILD && exposeApi` exposure or the `?agent` test start changes. The player-side guard, by contrast, runs on every image build (`check-built-assets.mjs`).
   Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
 
 ## How to play (any Claude Code session in this repo)

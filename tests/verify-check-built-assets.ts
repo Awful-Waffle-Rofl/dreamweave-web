@@ -193,6 +193,25 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
       expect(findAgentSurface(dist())).toMatchObject({ applies: false, problems: [] });
     }
   });
+  it('is checked whenever an acjs-agent stamp is present, whatever the edition meta says (or lacks)', () => {
+    bundle(page(null, 'on'), { 'index-AbCd1234.js': AGENT });
+    const r = findAgentSurface(dist());
+    expect(r.applies).toBe(true);
+    expect(r.problems.join('\n')).toContain('acjs-agent=on');
+    bundle(page('webac', 'off'), { 'index-AbCd1234.js': AGENT });
+    expect(findAgentSurface(dist()).problems.join('\n')).toContain('__acAgent');
+    bundle(page(null, 'off'), { 'index-AbCd1234.js': CLEAN });
+    expect(findAgentSurface(dist()).problems).toEqual([]);
+  });
+  it('a dir with no index.html: fails when its JS carries a marker, passes (not applicable) without one, fails under expectAgent', () => {
+    writeFileSync(join(assets, 'index-AbCd1234.js'), AGENT);
+    const bad = findAgentSurface(dist());
+    expect(bad.problems.join('\n')).toContain('no index.html');
+    expect(bad.problems.join('\n')).toContain('__acAgent');
+    writeFileSync(join(assets, 'index-AbCd1234.js'), CLEAN);
+    expect(findAgentSurface(dist())).toMatchObject({ applies: false, problems: [] });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('no index.html');
+  });
   it('CLI: a player bundle with a marker exits 1 naming it; --expect-agent inverts it', () => {
     mkdirSync(join(root, 'packages/a/src'), { recursive: true });
     touch(join(root, 'packages/a/src/foo.woff2'));

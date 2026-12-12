@@ -74,8 +74,8 @@ export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS
 export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi'];
 
 /**
- * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: only a page stamped
- * `acjs-edition=dreamweave` is checked (upstream's bundle keeps the API). The agent stamp is `acjs-agent` (on|off; vite.config.ts,
+ * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: a page stamped
+ * `acjs-edition=dreamweave`, or carrying any acjs-agent stamp, is checked (upstream's bundle keeps the API). The agent stamp is `acjs-agent` (on|off; vite.config.ts,
  * tools/lib/agent-build.ts). Scans assets/*.js only, never the .map files (a source map carries the source text, which names the markers).
  * Returns { applies, stamp, hits: [{ file, marker }], problems: string[] }; a DreamWeave page with no acjs-agent stamp is a problem
  * (fails closed). `expectAgent` inverts the check: the stamp must be `on` and every marker must be found (a positive control for the test build).
@@ -83,21 +83,24 @@ export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi'];
 export function findAgentSurface(outDir, { expectAgent = false } = {}) {
   const result = { applies: false, stamp: null, hits: [], problems: [] };
   const indexPath = join(outDir, 'index.html');
-  if (!existsSync(indexPath)) return result; // not a page we can identify (the image and release tooling fail a missing index.html themselves)
-  const html = readFileSync(indexPath, 'utf8');
+  const hasIndex = existsSync(indexPath);
+  const html = hasIndex ? readFileSync(indexPath, 'utf8') : '';
   const edition = /<meta name="acjs-edition" content="([a-z]+)"/.exec(html)?.[1] ?? null;
-  if (edition !== 'dreamweave') return result;
-  result.applies = true;
   result.stamp = /<meta name="acjs-agent" content="([a-z]+)"/.exec(html)?.[1] ?? null;
   const assets = join(outDir, 'assets');
   const jsFiles = existsSync(assets) ? readdirSync(assets).filter((f) => f.endsWith('.js')).sort() : [];
-  if (jsFiles.length === 0) result.problems.push(`no assets/*.js in ${outDir}: nothing was scanned`);
   const found = new Set();
   for (const f of jsFiles) {
     const text = readFileSync(join(assets, f), 'utf8');
     for (const marker of AGENT_MARKERS) if (text.includes(marker)) { result.hits.push({ file: f, marker }); found.add(marker); }
   }
-  if (result.stamp === null) result.problems.push('index.html has no acjs-agent stamp (a DreamWeave page must say on or off; built before the stamp existed?)');
+  // Checked when the page says DreamWeave or carries an acjs-agent stamp (whatever its edition meta says), or when --expect-agent asks, or when a
+  // dir with no index.html has the markers in its JS (a page this tool cannot identify must not pass with the agent API in it). Upstream's bundle keeps the API.
+  result.applies = edition === 'dreamweave' || result.stamp !== null || expectAgent || (!hasIndex && found.size > 0);
+  if (!result.applies) return result;
+  if (!hasIndex) result.problems.push(`no index.html in ${outDir} (the acjs-agent stamp cannot be read)`);
+  if (jsFiles.length === 0) result.problems.push(`no assets/*.js in ${outDir}: nothing was scanned`);
+  if (hasIndex && result.stamp === null) result.problems.push('index.html has no acjs-agent stamp (a DreamWeave page must say on or off; built before the stamp existed?)');
   if (expectAgent) {
     if (result.stamp !== 'on') result.problems.push(`expected an agent test build stamped acjs-agent=on, got ${result.stamp ?? '(none)'}`);
     for (const m of AGENT_MARKERS) if (!found.has(m)) result.problems.push(`expected marker ${m} in assets/*.js (the positive control), found none`);

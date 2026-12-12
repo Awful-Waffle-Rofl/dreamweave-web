@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Proves the DreamWeave PLAYER bundle carries no page agent API, and that ACJS_AGENT_TEST_BUILD=1 makes a test bundle that does.
 #
-#   bash tools/agent-build-proof.sh      (run from any checkout; runs npm ci when node_modules is missing; PROOF_DIR default /tmp/agent-build-proof)
+#   bash tools/agent-build-proof.sh      (run from any checkout; runs npm ci when node_modules is missing)
+#   PROOF_DIR unset: a fresh mktemp -d, removed on exit (KEEP_PROOF=1 keeps it). PROOF_DIR set: used as given, never deleted (it must be empty or absent).
 #
 # Two production builds of THIS worktree, each into its own folder under $PROOF_DIR, edition dreamweave:
 #   player  no flags (what the deployed image builds)
@@ -12,12 +13,17 @@
 #   test --expect-agent   must pass (the positive control: the markers really are in the test bundle)
 # Exit 0 proven; 1 a check failed; 2 a build failed. Every build runs under timeout and at low priority.
 set -u
-PROOF_DIR=${PROOF_DIR:-/tmp/agent-build-proof}
 BUDGET=${BUILD_BUDGET_SECS:-1200}
 ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2   # not git: a sim machine gets the tree without .git
 cd "$ROOT" || exit 2
 [ -d node_modules ] || timeout -k 30 600 npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1 || { echo "[proof] npm ci failed"; exit 2; }
-rm -rf "$PROOF_DIR"; mkdir -p "$PROOF_DIR"
+if [ -z "${PROOF_DIR:-}" ]; then
+  PROOF_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agent-build-proof.XXXXXX") || exit 2
+  [ "${KEEP_PROOF:-}" = 1 ] || trap 'rm -rf "$PROOF_DIR"' EXIT
+else
+  mkdir -p "$PROOF_DIR" && [ -z "$(ls -A "$PROOF_DIR")" ] || { echo "[proof] PROOF_DIR=$PROOF_DIR is not an empty directory; the script only deletes a dir it created"; exit 2; }
+fi
+echo "[proof] working dir $PROOF_DIR"
 
 build() { # name [env assignments...]
   local name=$1; shift
