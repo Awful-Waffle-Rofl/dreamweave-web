@@ -13,7 +13,7 @@
 # anything else is run as the command (for example: bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-probe.ts --label p), with AC_BASE set. Output: <runs-dir>/<label>/pixel-twin.json
 # and the frame / diff PNGs. The last line is LIVE_EXIT=<code> (the tool's exit code: 0 identical and trusted, 4 a trusted sample differs,
 # 3 untrusted; the ACGL2 vs OFF comparison is report-only and never changes the verdict). Exit 5: Vite did not come up. Exit 6: npm ci failed
-# (4 is only ever the tool's own code). Vite and the tool run as children of this script and are killed by PID when it exits for any reason,
+# (4 is only ever the tool's own code: for tools/acgl2-ab-uncapped.ts it means the --verdict failed, not the run). Vite and the tool run as children of this script and are killed by PID when it exits for any reason,
 # including a SIGTERM / SIGINT (a sim budget or cancel), so no Vite is left on the machine. The logs go to a fresh mktemp directory.
 # `-e` is left off ON PURPOSE: the tool's non-zero exit must reach `rc=$?`, the kill and the LIVE_EXIT line, not abort the script first.
 set -uo pipefail
