@@ -20,6 +20,7 @@ import { resolve, join } from 'node:path';
 const REPO = resolve(__dirname, '..');
 const SCAN_DIRS = [
   resolve(REPO, 'packages/renderer/src'),
+  resolve(REPO, 'packages/world-geom/src'),
   resolve(REPO, 'packages/dat-parser/src'),
 ];
 

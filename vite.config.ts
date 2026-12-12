@@ -107,6 +107,7 @@ export default defineConfig(({ command }) => {
       // parser served the CORE.17.o.a after-capture until a --force restart).
       '@ac/network': resolve(__dirname, 'packages/network/src'),
       '@ac/dat-parser': resolve(__dirname, 'packages/dat-parser/src'),
+      '@ac/world-geom': resolve(__dirname, 'packages/world-geom/src'),
       '@ac/renderer': resolve(__dirname, 'packages/renderer/src'),
     },
   },

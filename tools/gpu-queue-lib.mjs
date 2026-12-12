@@ -33,7 +33,7 @@ export const STREAMING_AB_OUT = 'verification/dat-streaming/ab/gpu';
 /** The A/B's own account on the local ACE (it refuses testacjs*; created as admin, gear made once with @ci). */
 export const STREAMING_AB_ACCOUNT = 'streamab1';
 /** Paths whose change makes an automatic streaming-ab due. */
-export const STREAMING_AB_PATHS = ['packages/renderer/', 'packages/dat-parser/'];
+export const STREAMING_AB_PATHS = ['packages/renderer/', 'packages/dat-parser/', 'packages/world-geom/'];
 /** At most one automatic streaming-ab per this many hours. */
 export const STREAMING_AB_MIN_INTERVAL_H = 6;
 
