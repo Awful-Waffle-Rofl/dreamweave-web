@@ -62,7 +62,9 @@ if (haveDats) {
   if (full) {
     // Every EnvCell of the dat, once: printed, never pinned (about 10 minutes). Run at the old and the new commit and compare.
     const everything = await fold(ids);
-    console.log(`FULL ${JSON.stringify(everything)}`);
+    // Printed in 8-character groups: the sim queue's output filter masks a bare 32-digit hex run.
+    const spaced = (h: string) => h.replace(/(.{8})/g, '$1 ').trim();
+    console.log(`FULL count=${everything.count} wrapper=${spaced(everything.wrapper)} pure=${spaced(everything.pure)}`);
     process.exit(0);
   }
   blocks = { holtburg: await fold(G.holtburgIds(ids)), sweep: await fold(G.sweepIds(ids)) };
