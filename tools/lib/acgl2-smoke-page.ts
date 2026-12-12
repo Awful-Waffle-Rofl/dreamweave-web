@@ -398,6 +398,21 @@ function main(): unknown {
     part(0, -1);
     check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     part(0, -1);
+    // part diffuse (A4.7): the vertex light is multiplied by 1 - dq / 255 (D3D's material diffuse times the light sum), the emissive is added after. dq 166 = diffuse 0.349
+    // (the retail LIGHT_LOW 0.35 as a quantised step); the expected values are hand-derived: light 0.25 x (1 - 166/255) = 0.0873, emissive 0.5 added after = 0.5873.
+    const diffuse = (dq: number, lum: number): void => a.parts!.setFadeFast(0, 0, lum, dq);
+    const dFactor = 1 - 166 / 255;
+    diffuse(166, -1);
+    check('part diffuse: dq 166 scales the lit colour (ambient 0.25) by 1 - 166/255', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 * dFactor, 1) }]);
+    diffuse(255, -1);
+    check('part diffuse: dq 255 (diffuse 0) draws black', draw(opaqueRow(0)), [{ part: 0, want: [0, 0, 0] }]);
+    diffuse(166, 0.5);
+    check('part diffuse: the part luminosity is added AFTER the diffuse product (0.25 x 0.349 + 0.5)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 * dFactor + 0.5, 1) }]);
+    diffuse(0, -1);
+    check('part diffuse: dq 0 (the default) is the plain lit colour, and the block index decodes unchanged', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: the next part (dq 0) is unaffected', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.25, 1) }]);
+    diffuse(0, -1);
     frame(); // the scenarios below expect the default frame (ambient 1)
   }
 
