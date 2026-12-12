@@ -38,8 +38,13 @@
  * Only AnimPartChanges are applied here. `desc` is kept whole (`descOf(h)`) and `onObjDesc(h, desc, rec)` is called after every create that carries
  * one: the palette and texture changes become a `SurfaceRemap` there (`world.dyn.setRemap(h, remap)`). Nothing here reads a texture or a palette.
  *
+ * ---- Translucency and luminosity (A4.0) ------------------------------------------------------------------------------------
+ *   objects.setTranslucency(h, part | -1, t)   part translucency; 1 = not drawn, above 0 = drawn with alpha x (1 - t) from the alpha list
+ *   objects.setLuminosity(h, part | -1, v)     part luminosity (emissive); a surface with luminosity of its own wins
+ * `part` is a Setup part index. Held items are separate objects: set theirs by handle. world/PartFade.ts has the retail rules with addresses.
+ *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
- * An ObjDescEvent that changes the part set (remove and create again), a held item with animated parts of its own, an item held by an item.
+ * CPhysicsObj::SetTranslucencyHierarchical (an item's translucency following its holder's), the host's translucency floor and Cloaked rule, An ObjDescEvent that changes the part set (remove and create again), a held item with animated parts of its own, an item held by an item.
  *
  * Allocation: `setPose` (with and without attached items) allocates nothing once the band's records are at their working size.
  */
@@ -254,6 +259,23 @@ export class ServerObjects {
     if (k >= 0) holder.held.splice(k, 1);
     item.holder = null; item.hold = null; item.restFrames = null;
     this.nAttached--;
+  }
+
+  // ============================================================================================================ translucency (A4.0)
+  /**
+   * Part translucency 0..1 (retail CPhysicsPart::SetTranslucency @ 0050e670; world/PartFade.ts has the whole retail rule): `part` is a Setup part index
+   * (what a PartTranslucency hook names), -1 = every part of THIS object (an item it holds is its own object, as in retail's non-hierarchical call).
+   * 1 = the part is not drawn; above 0 it is drawn with alpha x (1 - t) from the alpha list, whatever its surface. The host applies the object floor
+   * (`translucencyOriginal`, CPhysicsObj::SetTranslucencyInternal @ 0050f960) and the Cloaked rule before calling. False for a dead handle, an unknown
+   * part or a NaN. Allocates nothing.
+   */
+  setTranslucency(h: number, part: number, value: number): boolean {
+    return this.lookup(h) !== null && this.dyn.setPartTranslucency(h, part, value);
+  }
+
+  /** Part luminosity 0..1 (CPhysicsPart::SetLuminosity @ 0050e5f0), a negative value clears it. A surface with luminosity of its own wins. Addressing as `setTranslucency`. */
+  setLuminosity(h: number, part: number, value: number): boolean {
+    return this.lookup(h) !== null && this.dyn.setPartLuminosity(h, part, value);
   }
 
   // ================================================================================================================== lifetime

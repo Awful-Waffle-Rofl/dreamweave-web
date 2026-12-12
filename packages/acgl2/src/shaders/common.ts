@@ -72,6 +72,17 @@ export const GLSL_COLOR_FUNCS = `vec3 acSRGBToLinear( in vec3 c ) {
 }
 `;
 
+/**
+ * A4.0, per-part translucency and luminosity (fragment helpers shared by `mesh` and `cell`; world/PartFade.ts has the retail rules and addresses).
+ * `partEmissive` is RenderMeshSubset @ 0059ca10: a surface with luminosity above 0 replaces the part material's emissive with its own, otherwise the
+ * part's value (texel 3 w, -1 = none) is used. Mirrored by `emissiveOf` in PartFade.ts. The alpha factor (1 - part translucency, texel 3 z) is applied
+ * where `alpha` is computed.
+ */
+export const GLSL_PART_FADE = `float partEmissive( float surfaceLum, float partLum ) {
+  return surfaceLum > 0.0 ? surfaceLum : max( partLum, 0.0 );
+}
+`;
+
 /** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
 export function texelSample(p: ShaderParams, rgb: string): string {
   return p.linearTex ? `acLinearToSRGB( ${rgb} )` : rgb;

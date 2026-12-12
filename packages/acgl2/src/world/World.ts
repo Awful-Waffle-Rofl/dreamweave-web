@@ -27,8 +27,9 @@ import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import {
-  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
+  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_ALPHA, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
 } from '../draw/Pipelines.js';
+import { PART_FADED, PART_UNDRAWN, fadedPipeline } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
@@ -1002,7 +1003,8 @@ export class World {
       case PIPE_MESH_OPAQUE: return 2;
       case PIPE_MESH_OPAQUE_LEQUAL: return 3;
       case PIPE_CELL: return CELL_RANK_BASE;
-      case PIPE_CELL_CLIP: return CELL_RANK_BASE + 1;
+      case PIPE_CELL_CLIP: case PIPE_CELL_ALPHA: return CELL_RANK_BASE + 1; // PIPE_CELL_ALPHA here is a FADED clip row (A4.0): the clip segment, alpha state
+      case PIPE_MESH_ALPHA: return 4; // a FADED clip row (A4.0): the clip segment, alpha state. Alpha rows of the alpha list never reach pushOp.
       default: return 4; // PIPE_MESH_CLIP
     }
   }
@@ -1201,17 +1203,24 @@ export class World {
           const mi = chain.levelMesh[level];
           if (mi < 0) continue;
           const mesh = meshes[mi];
+          const fl = this.flags[i];
+          if ((fl & PART_UNDRAWN) !== 0) continue; // translucency 1: CPhysicsPart::Draw returns before drawing (draw_state bit 0), the part is not drawn
           st.partsDrawn++;
           const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one)
           const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
           const ordered = mesh.ordered;
+          const faded = (fl & PART_FADED) !== 0;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
           let dsq = -1;
           for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
-            const p = batches.pipeline[b];
+            let p = batches.pipeline[b];
             let bk = batches.bucket[b], sl = batches.slot[b];
             if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+            if (faded) { // A4.0: DrawMesh's third branch, then SetSurface's has_alpha state (see PartFade). A clip row stays in the clip segment, drawn as alpha.
+              if (p === PIPE_MESH_CLIP) { this.pushOp(PIPE_MESH_ALPHA, bk, i, sl, batches.first[b], batches.count[b]); continue; }
+              p = fadedPipeline(p);
+            }
             if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
               if (ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
               else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
@@ -1249,18 +1258,25 @@ export class World {
         const mi = chain.levelMesh[level];
         if (mi < 0) continue;
         const mesh = meshes[mi];
+        const fl = this.flags[i];
+        if ((fl & PART_UNDRAWN) !== 0) continue; // translucency 1: not drawn, not counted as drawn (see PartFade)
         st.partsDrawn++;
         const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
         const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
+        const faded = (fl & PART_FADED) !== 0;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];
         if (pun >= 0 && punchOn) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
         let dsq = -1;
         for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
-          const p = CELL_PIPELINE_OF[batches.pipeline[b]];
+          let p = CELL_PIPELINE_OF[batches.pipeline[b]];
           let bk = batches.bucket[b], sl = batches.slot[b];
           if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+          if (faded) { // A4.0 (see PartFade): a clip row stays in the clip segment, drawn as alpha; an opaque row moves to the alpha list
+            if (p === PIPE_CELL_CLIP) { this.pushOp(PIPE_CELL_ALPHA, bk, i, sl, batches.first[b], batches.count[b]); continue; }
+            p = fadedPipeline(p);
+          }
           if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
           else {
             if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
