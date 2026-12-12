@@ -24,8 +24,6 @@ COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
 # DreamWeave fork: vite.config.ts also imports these two (F1).
 COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
-# DreamWeave fork: the DreamWeave edition's link-preview image, which vite.config.ts emits into dist/web (editionEmittedFiles).
-COPY deploy/web/dreamweave/og-image.jpg ./deploy/web/dreamweave/og-image.jpg
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
 COPY tools/lib/agent-build.ts ./tools/lib/agent-build.ts
@@ -37,6 +35,8 @@ COPY tools/check-built-assets.mjs ./tools/check-built-assets.mjs
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is
 # for tools/tests only).
 RUN npm ci --ignore-scripts --no-audit --no-fund
+# DreamWeave fork (after npm ci, so a new image does not bust the install layer): the DreamWeave edition's link-preview image, which vite.config.ts emits into dist/web (editionEmittedFiles).
+COPY deploy/web/dreamweave/og-image.jpg ./deploy/web/dreamweave/og-image.jpg
 # The vite build peaks near 2.7 GB. On a 2 GB host (with swap) Node's default heap
 # limit, sized from physical memory, aborts it (exit 134); give it room explicitly.
 ENV NODE_OPTIONS=--max-old-space-size=3584
@@ -54,6 +54,9 @@ RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-agent" conte
 # DreamWeave fork: the DreamWeave bundle must be the one without diagnostics (vite.config.ts stamps acjs-diag; tools/lib/diag-build.ts).
 RUN if [ "$EDITION" = "dreamweave" ] && ! grep -q '<meta name="acjs-diag" content="off"' dist/web/index.html; then \
       echo "dist/web/index.html is not stamped acjs-diag=off: the DreamWeave image must not ship a diagnostics build" >&2; exit 1; fi
+# DreamWeave fork: the DreamWeave bundle must carry its link-preview image (vite.config.ts acjs-edition-assets); a dropped plugin would silently ship a text-only preview.
+RUN if [ "$EDITION" = "dreamweave" ] && ! [ -s dist/web/og-image.jpg ]; then \
+      echo "dist/web/og-image.jpg is missing or empty: the DreamWeave image must ship its link-preview image" >&2; exit 1; fi
 
 # Static site files outside the bundle: webAC's (the link-preview image, the pages) or DreamWeave's (robots.txt only).
 FROM scratch AS site-webac
