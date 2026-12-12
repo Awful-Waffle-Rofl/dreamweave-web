@@ -27,6 +27,9 @@
  *                 explicit userDataDir and without --attach). The game files (about 1.8 GB) are imported once per profile and origin, so a
  *                 per-run temp profile re-imports them every run. Unset = a temporary profile, with one line saying so. One browser process
  *                 per profile folder: concurrent sessions each need their own folder.
+ *   AC_TIPS       '1' / 'on' / 'true' / 'yes': leave the new-player tips ON (a tool that tests tips). Unset = every gameUrl / doorUrl page
+ *                 gets `tips=0` (withToolTipsOff), so the DreamWeave tips card is not on every screenshot. `--param tips=1` does the
+ *                 same for one run, and a URL (AC_URL) that already names `tips` is left alone.
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *                 `diag=1` is added unless the URL or a --param names `diag` (withToolDiagnostics): `--param diag=0`
@@ -243,6 +246,21 @@ export function withToolDiagnostics(url: string, params: Array<[string, string]>
   return [['diag', '1'], ...params];
 }
 
+/** AC_TIPS values that keep the tips on (a tool that tests them). */
+const TIPS_ON_RE = /^(1|on|true|yes)$/i;
+
+/**
+ * DreamWeave fork: the live tools run with the new-player tips OFF, so the tips card (which sits over the lower middle of the
+ * screen) is not on every screenshot. The page honours `?tips=0` only in a dev or agent build (dreamweave/tips/urlOverride.ts),
+ * stores nothing for it, and a player build ignores it. Added to the final params of gameUrl and doorUrl, which every live tool's
+ * page URL goes through, so a caller that passes its own `params` is covered too. Not added when the URL or a `--param` already
+ * names `tips` (`--param tips=1` runs one tool with the tips on), or when `AC_TIPS` is 1/on/true/yes. Upstream pages ignore it.
+ */
+export function withToolTipsOff(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  if (params.some(([k]) => k === 'tips') || /[?&]tips=/.test(url) || TIPS_ON_RE.test((env.AC_TIPS ?? '').trim())) return params;
+  return [...params, ['tips', '0']];
+}
+
 /** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
 function paramArgsOrExit(): Array<[string, string]> {
   try { return paramArgs(); } catch (e) { console.error(`[game-session] ${(e as Error).message}`); return process.exit(2); }
@@ -291,7 +309,8 @@ export function gameUrl(opts: UrlOptions = {}): string {
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
   // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
-  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
+  const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
+  return withParams(url, withToolTipsOff(url, params, env));
 }
 
 /** `url` with each [k, v] appended, replacing the same key when the URL already carries it (the last value of a repeated key wins). */
@@ -316,7 +335,8 @@ export function doorUrl(opts: { door: boolean; cb?: string; env?: NodeJS.Process
   const bridge = env.AC_BRIDGE ?? 'ws://localhost:9090';
   let url = `${base}?${opts.door ? 'frontDoor=1&' : ''}bridge=${bridge}`;
   if (opts.cb) url += `&cb=${encodeURIComponent(opts.cb)}`;
-  return withParams(url, opts.params ?? withToolDiagnostics(url, paramArgsOrExit()));
+  const params = opts.params ?? withToolDiagnostics(url, paramArgsOrExit());
+  return withParams(url, withToolTipsOff(url, params, env));
 }
 
 /** `--gpu` / `--attach [endpoint]` from argv, with the env fallbacks. */

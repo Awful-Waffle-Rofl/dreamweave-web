@@ -26,7 +26,7 @@ import { createServer as createNetServer } from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld } from '../lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld, withParams, withToolTipsOff } from '../lib/game-session.ts';
 import { READ_PAGE_STORAGE_JS, gameOriginOf, mergePageStorage, pageStorageFile, readPageStorage, restorePageStorageScript, writePageStorage, type SavedPageStorage } from './pageStorage.ts';
 import { STATE_DIR, accountForProfile, clearInfo, listInfos, logFile, pickStaleSnapshots, readInfo, writeInfo } from './state.ts';
 import { type AgentEra, agentEra, eraAccount } from './eras.ts';
@@ -392,6 +392,7 @@ async function main(): Promise<void> {
   }
   // A base may carry its own query (e.g. ?datSet=<production set> to play on the streamed DATs).
   let url = args.attach ?? `${base}${base!.includes('?') ? '&' : '?'}ace&agent&bridge=${bridge}&account=${encodeURIComponent(args.account)}&password=${encodeURIComponent(args.account)}${args.era.id ? `&era=${args.era.id}` : ''}${process.env.AC_EXTRA_QUERY ? `&${process.env.AC_EXTRA_QUERY}` : ''}`;
+  if (!args.attach) url = withParams(url, withToolTipsOff(url, [])); // the tips card stays off the agent's screenshots (AC_TIPS=1 or a tips= in AC_EXTRA_QUERY keeps it)
 
   // ── Browser: headed on the real GPU (watchable), or headless GPU; or the human's own, attached ──
   let browser: Browser;
