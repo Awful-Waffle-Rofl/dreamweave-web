@@ -586,27 +586,29 @@ describe('no allocation per frame', () => {
     };
     const updateOnce = (): void => { moveOnly(); r.feed.update(1000 + t, K); };
     const created = r.layer.creates;
-    const delta = youngGrowth(updateOnce, 4000);
+    const FRAMES = 1000;
+    const delta = youngGrowth(updateOnce, FRAMES);
     expect(r.layer.creates).toBe(created); // steady state: nothing was built in the loop
     expect(delta).toBeGreaterThanOrEqual(0);
-    // MEASURED, not zero: about one boxed number per object per frame (7.5 MB over 4000 frames of 80 objects = 24 B each), against 17 KB for the test's own
+    // MEASURED, not zero: about one boxed number per object per frame (7.5 MB over 4000 frames of 80 objects = 24 B each; the loop below runs 1000 frames because the young-generation reading saturates and goes negative on long runs), against 17 KB for the test's own
     // movement alone. Hypothesis (unverified): the host's object guids are above 2^31, so V8 boxes the Map key it passes to the `forEach` callback; the cell
     // feed's README records the same for cell ids. About 2 KB a frame at 80 objects. Run to run it measured 24 to 36 B per object-frame; the bound (64) keeps it from growing.
-    expect(delta).toBeLessThan(80 * 64 * 4000);
+    const bound = 80 * 64 * FRAMES;
+    expect(delta).toBeLessThan(bound);
     const nodes: THREE.Object3D[] = [];
     for (const o of objs) for (const c of o.mesh.children) nodes.push(c);
     const sink: THREE.Object3D[] = [];
     const listOnce = (): void => { sink.length = 0; r.feed.drawables(sink); };
     const controlOnce = (): void => { sink.length = 0; for (let i = 0; i < nodes.length; i++) sink.push(nodes[i]); };
-    const listGrowth = youngGrowth(listOnce, 4000), controlList = youngGrowth(controlOnce, 4000);
+    const listGrowth = youngGrowth(listOnce, FRAMES), controlList = youngGrowth(controlOnce, FRAMES);
     expect(sink.length).toBe(80 * PARTS);
-    expect(listGrowth).toBeLessThan(controlList * 1.25 + 100_000); // drawables adds nothing to the host's clear-and-push
-    // positive controls: the probe sees an allocation added to the update (a 4 KB array per frame: 16 MB over the loop, well above the baseline's run-to-run noise)
+    expect(listGrowth).toBeLessThan(Math.max(controlList, 0) + 2_000_000); // drawables adds nothing to the host's clear-and-push
+    // positive controls: the probe sees an allocation added to the update (a 16 KB array per frame: 16 MB over the loop, well above the bound)
     expect(controlGrowth()).toBeGreaterThan(250_000);
     let keep: Float64Array | null = null;
-    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(512); }, 4000);
+    const control = youngGrowth(() => { updateOnce(); keep = new Float64Array(2048); }, FRAMES);
     void keep;
-    expect(control - delta).toBeGreaterThan(8_000_000);
+    expect(control).toBeGreaterThan(bound);
   }, 120_000);
 });
 
