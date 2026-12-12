@@ -53,6 +53,7 @@ import type { PartMatrices } from '../gl/DataTextures.js';
 import type { ObjectRec } from './ModelLib.js';
 import { mul4 } from './Math4.js';
 import { PART_FADED, PART_UNDRAWN, clampUnit, fadeBitsOf } from './PartFade.js';
+import { PART_NO_DEGRADE } from './PartFlags.js';
 import type { World } from './World.js';
 
 /** A part frame as the animation system gives it: AC axes (Z up), origin and orientation quaternion. Structural: no import from the renderer. */
@@ -433,6 +434,19 @@ export class DynamicParts {
       if (this.rowSlot[i] >= 0) this.parts.setFadeFast(i, this.partT[i], this.partL[i]);
     }
     return found;
+  }
+
+  /**
+   * Mark every part row of THIS object as never degrading (A5.4, `PART_NO_DEGRADE`) or clear it: the degrade pick then returns level 0 whatever the distance.
+   * Retail's rule is per CPhysicsObj (`physobj->id == player_iid`), so an item the object holds is not touched. Sets one bit on each row; allocates nothing and
+   * does not touch the cell lists (the next cull reads the flag). False for a dead handle.
+   */
+  setObjectNoDegrade(h: number, on: boolean): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x], fl = this.w.flags;
+    for (let k = 0; k < n; k++) fl[first + k] = on ? fl[first + k] | PART_NO_DEGRADE : fl[first + k] & ~PART_NO_DEGRADE;
+    return true;
   }
 
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */

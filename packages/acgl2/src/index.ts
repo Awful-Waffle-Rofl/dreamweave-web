@@ -48,7 +48,7 @@ export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export * from './world/ObjectLights.js';
 export { PART_FADED, PART_UNDRAWN, fadeBitsOf, fadedPipeline, partAlphaOf, emissiveOf } from './world/PartFade.js';

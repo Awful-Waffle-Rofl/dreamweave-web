@@ -29,6 +29,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
 import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -100,13 +101,16 @@ class FakeLayer implements Acgl2ObjectTarget {
   /** `setScale` calls, in order. */
   scaleCalls: Array<[number, number]> = [];
   record = true;
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number }): number {
+  /** The `noDegrade` each object was created with (A5.4). */
+  readonly noDegrade = new Map<number, boolean | undefined>();
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown; physicsState?: number; noDegrade?: boolean }): number {
     if (this.throwCreate) throw new Error('create fault');
     if (this.refuseSetups.has(init.setupId)) return -1;
     const h = this.next++;
     this.creates++;
     this.live.set(h, { setupId: init.setupId, scale: init.objScale, placement: init.placement, desc: init.desc ?? null });
     this.states.set(h, init.physicsState);
+    this.noDegrade.set(h, init.noDegrade);
     return h;
   }
   setPose(h: number, entry: ArrayLike<number>, frames?: unknown, cells?: ArrayLike<number> | null, nCells?: number): boolean {
@@ -372,6 +376,17 @@ describe('the recorded session', () => {
     expect(r.layer.live.size).toBe(withMesh.length - 1);
     const hide = new Set(r.parts());
     for (const c of gone.mesh.children) expect(hide.has(c)).toBe(false);
+  });
+});
+
+describe('the player\'s own model never degrades (A5.4)', () => {
+  it('an object whose mesh carries DegradeLod.NO_DEGRADE_KEY (the local player\'s model, LocalPlayerObject) is created with noDegrade; an ordinary object is not', () => {
+    const me = plain(0x50000001, 0x02000001, ItemType.Creature, 10), other = plain(0x50000002, 0x02000002, ItemType.Creature, 20);
+    me.mesh.userData[DegradeLod.NO_DEGRADE_KEY] = true;
+    const r = rig([me, other]);
+    r.run(1);
+    expect(r.layer.noDegrade.get(r.feed.handleOf(me.guid))).toBe(true);
+    expect(r.layer.noDegrade.get(r.feed.handleOf(other.guid))).toBe(false);
   });
 });
 

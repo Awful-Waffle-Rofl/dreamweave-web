@@ -14,10 +14,11 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type ResolvedSetupPart, type SetupPartsSource } from '../packages/world-geom/src/index.js';
-import { PIPE_MESH_OPAQUE, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
+import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec, type PoseFrame, type ServerObjectLib } from '../packages/acgl2/src/index.js';
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
 
 const EPS = 1e-9;
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -631,4 +632,111 @@ describe('server objects: no allocation per pose', () => {
       w.r.fake.setQuiet(false);
     }
   }, 180_000);
+});
+
+// ------------------------------------------------------------------------------------------------------------------ A5.4: the player's parts never degrade
+
+describe('server objects: noDegrade (A5.4, CPhysicsPart::UpdateViewerDistance @ 0050e030)', () => {
+  const lod = (g: number, min: number, ideal: number, max: number) => ({ gfxObjId: g, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max }) as never;
+
+  /** A world whose every chain has two levels: level 0 (one batch) up to 20 m, level 1 (two batches) beyond it. The camera sits ~300 m away, far past both Degrade Distance and the level-0 range. */
+  function degradeWorld() {
+    const w = world();
+    w.r.w.addBlock(blockId(0, 0));
+    return { w, far: addMesh(w.r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE], { radius: 1 }) };
+  }
+  /** Give the chains the library has made so far the two levels (a chain is made when its first object is created). */
+  function twoLevels(w: ReturnType<typeof world>, farMesh: number): void {
+    const nearMesh = w.r.chains[0].levelMesh[0];
+    for (const c of w.r.chains) { c.degrades = [lod(1, 0, 20, 20), lod(2, 20, 1e9, 1e9)]; c.levelMesh = Int32Array.from([nearMesh, farMesh]); }
+  }
+  const entry = (x: number, z: number): Float64Array => { const m = new Float64Array(16); m[0] = m[5] = m[10] = m[15] = 1; m[12] = x; m[13] = 1; m[14] = z; return m; };
+  /** Draw records the object's own rows put in the opaque list this frame (a part at level 0 draws 1, at level 1 draws 2). */
+  function recordsOf(w: ReturnType<typeof world>, h: number): number {
+    const o = { first: 0, count: 0 };
+    expect(w.dyn.rowsOf(h, o)).toBe(true);
+    let n = 0;
+    for (let k = 0; k < w.r.w.opaqueCount; k++) { const id = w.r.w.opaqueList[k * REC_INTS + 2]; if (id >= o.first && id < o.first + o.count) n++; }
+    return n;
+  }
+  const cam = camera([96, 5, -200]);
+
+  it('create({ noDegrade }) draws every part of the object at level 0 where the same object degrades without it; the setter flips it both ways; a held item is its own object and still degrades', () => {
+    const { w, far } = degradeWorld();
+    const plain = w.so.create({ setupId: ITEM_ID });
+    const keep = w.so.create({ setupId: ITEM_ID, noDegrade: true });
+    const holder = w.so.create({ setupId: HOLDER_ID, noDegrade: true });
+    const held = w.so.create({ setupId: ITEM_ID });
+    twoLevels(w, far); // every chain is made by now
+    expect(w.so.attach(holder, held, 1)).toBe(true);
+    expect(w.so.setPose(plain, entry(60, 100))).toBe(true);
+    expect(w.so.setPose(keep, entry(96, 100))).toBe(true);
+    expect(w.so.setPose(holder, entry(130, 100))).toBe(true);
+    w.r.w.cull(cam);
+    const nParts = (h: number): number => { const o = { first: 0, count: 0 }; w.dyn.rowsOf(h, o); return o.count; };
+    expect(nParts(plain)).toBe(2);
+    expect(recordsOf(w, plain)).toBe(2 * 2); // level 1: two batches a part
+    expect(recordsOf(w, keep)).toBe(2 * 1); // noDegrade: level 0 at the same distance
+    expect(recordsOf(w, holder)).toBe(nParts(holder) * 1);
+    expect(recordsOf(w, held)).toBe(nParts(held) * 2); // the holder's flag does not reach the item it holds
+    // the setter, both ways, and on a dead handle
+    expect(w.so.setNoDegrade(plain, true)).toBe(true);
+    w.r.w.cull(cam);
+    expect(recordsOf(w, plain)).toBe(2 * 1);
+    expect(w.so.setNoDegrade(plain, false)).toBe(true);
+    w.r.w.cull(cam);
+    expect(recordsOf(w, plain)).toBe(2 * 2);
+    expect(w.so.setNoDegrade(keep, false)).toBe(true);
+    w.r.w.cull(cam);
+    expect(recordsOf(w, keep)).toBe(2 * 2);
+    expect(w.so.remove(plain)).toBe(true);
+    expect(w.so.setNoDegrade(plain, true)).toBe(false);
+  });
+
+  it('pickLevel agrees with the frame: level 0 for a flagged row at any distance, the distance level for an unflagged one; a removed flagged object\'s row does not carry the flag to the next object', () => {
+    const { w, far } = degradeWorld();
+    const a = w.so.create({ setupId: ITEM_ID, noDegrade: true });
+    twoLevels(w, far);
+    const o = { first: 0, count: 0 };
+    expect(w.so.setPose(a, entry(96, 100))).toBe(true);
+    w.dyn.rowsOf(a, o);
+    const row = o.first;
+    expect(w.r.w.pickLevel(row, 96, 5, -200, 0, 625)).toBe(0);
+    expect(w.so.setNoDegrade(a, false)).toBe(true);
+    expect(w.r.w.pickLevel(row, 96, 5, -200, 0, 625)).toBe(1);
+    expect(w.so.setNoDegrade(a, true)).toBe(true);
+    expect(w.so.remove(a)).toBe(true);
+    const b = w.so.create({ setupId: ITEM_ID }); // first fit: the same rows
+    w.dyn.rowsOf(b, o);
+    expect(o.first).toBe(row);
+    expect(w.so.setPose(b, entry(96, 100))).toBe(true);
+    w.r.w.cull(cam);
+    expect(recordsOf(w, b)).toBe(2 * 2);
+  });
+
+  it('toggling the flag and drawing flagged and unflagged objects allocates nothing once warm; a control that allocates per frame reads far above it', () => {
+    const { w, far } = degradeWorld();
+    const hs = [0, 1, 2, 3].map((k) => w.so.create({ setupId: ITEM_ID, noDegrade: (k & 1) === 0 }));
+    twoLevels(w, far);
+    hs.forEach((h, k) => expect(w.so.setPose(h, entry(60 + k * 20, 100))).toBe(true));
+    let t = 0;
+    const once = (): void => {
+      t++;
+      w.so.setNoDegrade(hs[t & 3], (t & 4) === 0);
+      w.r.w.cull(cam);
+    };
+    for (let i = 0; i < 4; i++) once();
+    w.r.fake.setQuiet(true);
+    try {
+      const r = allocPerFrame(once, {});
+      expect(r.dirty, describeAlloc(r)).toBeLessThan(30);
+      expect(Math.abs(r.bytesPerFrame), describeAlloc(r)).toBeLessThan(1);
+      let keep: unknown = null;
+      const control = allocPerFrame(() => { once(); keep = { a: t, b: () => keep }; }, {});
+      void keep;
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    } finally {
+      w.r.fake.setQuiet(false);
+    }
+  }, 120_000);
 });

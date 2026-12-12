@@ -322,12 +322,17 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     const slot = w.addBlock(0x00000000);
     w.addPart(slot, 0, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 96, 0, 100, 1]), 96, 0, 100, 1); // a building part: its own distance decides
     // The host frame carries the option answers; the camera pose (distance 140 from the part, looking down +z) is the harness's.
-    const cam = [96, 0, -40];
-    const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, -cam[0], -cam[1], cam[2], 1]);
     const f = 1 / Math.tan((60 * Math.PI) / 360), n = 0.5, fa = 2000, asp = 1.5;
     const proj = new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (fa + n) / (n - fa), -1, 0, 0, (2 * fa * n) / (n - fa), 0]);
-    const levelCount = (): number => { const fr = { ...r.build(), view, proj, cameraPos: new Float64Array(cam) }; w.cull(fr); return w.opaqueCount; };
-    return { r, levelCount };
+    // `dist` is how far the viewer stands from the part (z 100), default 140 m.
+    const levelCount = (dist = 140): number => {
+      const cam = [96, 0, 100 - dist];
+      const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, -cam[0], -cam[1], cam[2], 1]);
+      const fr = { ...r.build(), view, proj, cameraPos: new Float64Array(cam) };
+      w.cull(fr);
+      return w.opaqueCount;
+    };
+    return { r, levelCount, world: w };
   }
 
   it('Degrade Distance: the slider shifts every level threshold out (the part at 140 m counts as 140 - DD): far level at 0 and 30, near level from 50', () => {
@@ -366,6 +371,48 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
     expect(r.build().degMul).toBe(r.degrade.controller.degMul);
     expect(r.build().degMul).not.toBe(1);
     expect(levelCount()).toBe(2); // the controller starts at 0: the far level at 140 m
+  });
+});
+
+describe('Adaptive Degrade end to end (A5.4): the host DegMulController\'s frame rate answer reaches acgl2 as FrameInput.degMul, the picked level and the object degrade distance', () => {
+  /** acgl2's own `Render::object_distance_2dsq` of the last cull (World derives it from the frame's degMul; private, read as state the frame left). */
+  const odSqOf = (w: unknown): number => (w as { odSq: number }).odSq;
+  const tick = (d: { tick(dt: number): void }, fps: number, n: number): void => { for (let i = 0; i < n; i++) d.tick(1 / fps); };
+
+  it('5 fps drives deg_mul to -1 (near parts degrade at 60 m), 60 fps back to +1 (a part at 190 m keeps level 0): degMul, level and object distance follow the controller each time', () => {
+    const { r, levelCount, world } = degradeRig();
+    r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
+    expect(r.degrade.controller.degMul).toBe(0);
+    expect(levelCount(60)).toBe(1); // deg_mul 0: level 0 reaches its 100 m ideal distance
+    expect(odSqOf(world)).toBe(625); // 25 m, retail's ideal object distance
+
+    tick(r.degrade, 5, 40); // Render::CalcDegLevel @ 0054caf0: "very low" frame rate pushes deg_mul down 0.15 a frame to the clamp
+    expect(r.degrade.controller.degMul).toBe(-1);
+    expect(r.build().degMul).toBe(-1); // what acgl2 receives
+    expect(levelCount(60)).toBe(2); // bias -1 pulls level 0's limit in to its min distance (0): even 60 m shows the far level
+    expect(odSqOf(world)).toBe(64); // SetDegradeLevelInternal @ 0054c3c0: 8 m squared
+    expect(odSqOf(world)).toBe(r.degrade.objectDistance2dSq); // and it is the controller's own value
+
+    tick(r.degrade, 60, 440); // the smoothed rate climbs past 25 fps: "very high" pushes +0.1 a frame to the clamp
+    expect(r.degrade.controller.degMul).toBe(1);
+    expect(r.build().degMul).toBe(1);
+    expect(levelCount(190)).toBe(1); // bias +1: level 0 reaches its max distance (200 m)
+    expect(odSqOf(world)).toBe(2500); // 50 m squared
+    expect(odSqOf(world)).toBe(r.degrade.objectDistance2dSq);
+
+    tick(r.degrade, 5, 60); // and back: the chain is live both ways, not a one-way latch
+    expect(r.degrade.controller.degMul).toBe(-1);
+    expect(levelCount(60)).toBe(2);
+    expect(odSqOf(world)).toBe(64);
+  });
+
+  it('with Adaptive Degrade off the controller\'s ticks change nothing acgl2 receives: the slider is the bias', () => {
+    const { r, levelCount } = degradeRig();
+    r.degrade.setPrefs({ adaptiveDegrade: false, degradeDistance: 0, adaptiveDegradeBias: 0.5 });
+    tick(r.degrade, 5, 40);
+    expect(r.degrade.controller.degMul).toBe(0);
+    expect(r.build().degMul).toBe(0.5);
+    expect(levelCount(60)).toBe(1);
   });
 });
 

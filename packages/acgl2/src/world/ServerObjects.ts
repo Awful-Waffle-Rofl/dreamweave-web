@@ -83,6 +83,11 @@ export interface ServerObjectInit {
    * the state gets no phantom lamp.
    */
   physicsState?: number;
+  /**
+   * The object never degrades (A5.4): every part draws its level-0 mesh whatever the distance. Retail does this for the LOCAL player only
+   * (`CPhysicsPart::UpdateViewerDistance @ 0050e030` skips `get_degrade` when `physobj->id == player_iid`); the host decides which object that is. Default false.
+   */
+  noDegrade?: boolean;
 }
 
 /** What the layer needs of the model library (`ModelLib` implements it; tests give a hand-built one). */
@@ -184,6 +189,7 @@ export class ServerObjects {
     // no state is given none: it carries no light (the host that has the server's state passes it).
     this.objs[h % this.dyn.cap] = o;
     this.nObjects++;
+    if (init.noDegrade === true) this.dyn.setObjectNoDegrade(h, true);
     this.buildLights(o);
     this.applyState(o, init.physicsState !== undefined && Number.isFinite(init.physicsState) ? init.physicsState | 0 : 0);
     if (desc && this.onObjDesc) {
@@ -360,6 +366,11 @@ export class ServerObjects {
     if (k >= 0) holder.held.splice(k, 1);
     item.holder = null; item.hold = null; item.restFrames = null;
     this.nAttached--;
+  }
+
+  /** Mark the object as never degrading, or clear it (A5.4; see `ServerObjectInit.noDegrade`). Applies to this object's own parts, not to an item it holds. False for a dead handle. */
+  setNoDegrade(h: number, on: boolean): boolean {
+    return this.lookup(h) !== null && this.dyn.setObjectNoDegrade(h, on);
   }
 
   // ============================================================================================================ translucency (A4.0)
