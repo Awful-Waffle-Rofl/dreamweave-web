@@ -635,13 +635,16 @@ export class PatchStatusLatch {
 /** DreamWeave fork (orchestrator copy): shown when the local game files cannot be read at boot. */
 export const LOCAL_GAME_FILES_DAMAGED_TEXT = 'Your game files are missing or damaged. Reload to set them up again.';
 
+/** DreamWeave fork: a read from the player's own game files failed while playing (localDats/store.ts). */
+export const LOCAL_GAME_FILES_UNREADABLE_TEXT = 'Your game files changed or could not be read. Reload to try again.';
+
 /** What a fatal boot error says when nothing more specific is known (the detail goes to the console and telemetry). */
 export const PATCH_FAILURE_GENERIC_TEXT = 'The game data couldn\'t be loaded. Check your connection and reload.';
 
 /** Player-facing text for a fatal boot error. Never the raw error message: that is for the console and telemetry. */
 export function patchFailureText(err: unknown): string {
   // DreamWeave fork: the player's own game files are missing or damaged (dreamweave/files/localSource.ts).
-  if (err instanceof LocalGameFileError) return err.kind === 'busy' ? LOCAL_FILES_BUSY_TEXT : LOCAL_GAME_FILES_DAMAGED_TEXT;
+  if (err instanceof LocalGameFileError) return err.kind === 'busy' ? LOCAL_FILES_BUSY_TEXT : err.kind === 'unreadable' ? LOCAL_GAME_FILES_UNREADABLE_TEXT : LOCAL_GAME_FILES_DAMAGED_TEXT;
   const msg = err instanceof Error ? err.message : String(err);
   const status = /:\s*(\d{3})\b/.exec(msg)?.[1];
   if (/Failed to fetch .*\.(dat|json)/.test(msg) && status) {
@@ -670,6 +673,16 @@ export function showPatchFailureNotice(doc: Document, text: string, reload: () =
     paragraphs: [{ text, className: 'patch-failure-text' }],
     buttons: [{ label: 'Reload', className: 'patch-failure-reload', onClick: reload }],
   });
+}
+
+/**
+ * DreamWeave local dat streaming: a read of the player's own game files failed while the game was running
+ * (dreamweave/localDats/store.ts). The persistent plate with its Reload button, never a transient spew line:
+ * a dead store leaves interiors and far scenery missing, and a line that fades explains nothing afterwards.
+ * It needs only the document, so it is the same call before the game UI exists and after.
+ */
+export function showLocalFilesFailure(doc: Document, err: unknown, reload?: () => void): BootNoticeHandle {
+  return showPatchFailureNotice(doc, patchFailureText(err), reload);
 }
 
 // ── ERA.switch-no-splash — an era-switch reload is not a new launch ──────

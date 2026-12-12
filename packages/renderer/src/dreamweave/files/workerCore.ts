@@ -26,7 +26,11 @@ import type { AcquisitionProgress, AcquisitionResult, CommandResult, LocalImport
 import type { DatStateV1 } from './state.js';
 
 export const LOCK_NAME = DATS_LOCK_NAME;
-export const BUSY_MESSAGE = 'The game files are already being downloaded or copied in another tab or window.';
+/**
+ * A game tab holds the files' lock SHARED for its whole session (localDats/open.ts, local dat streaming), so any number of game
+ * tabs coexist and only these exclusive jobs are refused: the text says what to do about either holder.
+ */
+export const BUSY_MESSAGE = 'The game files are in use by another DreamWeave tab or window (a game, a download or a copy). Close the game tabs first, then try again.';
 /** A refusal from a worker whose last job may still hold a storage handle: the page starts a fresh worker and retries. */
 export const WORKER_SPENT_MESSAGE = 'The download helper is restarting. Try again.';
 
