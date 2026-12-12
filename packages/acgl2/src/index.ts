@@ -7,7 +7,7 @@
 import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
-import { TextureArrays, type TextureArraysOptions } from './gl/TextureArrays.js';
+import { TextureArrays, type FilterSpace, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { ProgramSet } from './gl/ProgramSet.js';
@@ -181,6 +181,7 @@ export class Acgl2 {
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
 
   constructor(init: Acgl2Init) {
@@ -196,7 +197,8 @@ export class Acgl2 {
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos']: Acgl2[K] };
-    this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps) };
+    this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), linearTex: init.textures?.filterSpace === 'linear' };
+    this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -283,7 +285,7 @@ export class Acgl2 {
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
-    const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
+    const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64, filterSpace: this.filterSpace });
     const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
     terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso);
     this.terrainArrays = { terr, alpha };

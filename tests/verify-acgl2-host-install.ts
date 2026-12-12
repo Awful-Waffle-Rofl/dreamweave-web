@@ -5,11 +5,18 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_STAT_KEYS, acgl2Requested, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_STAT_KEYS, acgl2FilterSpace, acgl2Requested, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+
+describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
+  it.each([
+    ['', 'gamma'], ['?acgl2=1', 'gamma'], ['?acgl2filter=gamma', 'gamma'], ['?acgl2filter=', 'gamma'], ['?acgl2filter=srgb', 'gamma'],
+    ['?acgl2filter=linear', 'linear'], ['?acgl2=1&acgl2filter=LINEAR', 'linear'],
+  ])('%s -> %s', (search, want) => { expect(acgl2FilterSpace(search)).toBe(want); });
+});
 
 describe('acgl2 URL switch', () => {
   it.each([
@@ -81,7 +88,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
-  const loads = { n: 0 };
+  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string } }> } = { n: 0, inits: [] };
   const logs: string[] = [];
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
@@ -92,7 +99,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     setVisible: opts.setVisible,
-    load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve(() => a); },
+    load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as { textures?: { filterSpace?: string } }); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
@@ -119,6 +126,15 @@ describe('acgl2 install / switch', () => {
     r.frame();
     expect(r.renders).toEqual(['plain']);
     expect(r.a.calls).toEqual([]);
+  });
+
+  it('the instance is built with retail gamma-space texture filtering unless ?acgl2filter=linear asks for the measurement mode', async () => {
+    const def = rig({ search: '?acgl2=1' });
+    await def.settle();
+    expect(def.loads.inits.map((i) => i.textures?.filterSpace)).toEqual(['gamma']);
+    const lin = rig({ search: '?acgl2=1&acgl2filter=linear' });
+    await lin.settle();
+    expect(lin.loads.inits.map((i) => i.textures?.filterSpace)).toEqual(['linear']);
   });
 
   it('?acgl2=1 turns it on once the module has loaded, and fills the handle from the frame', async () => {

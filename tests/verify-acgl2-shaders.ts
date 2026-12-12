@@ -152,6 +152,17 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     }
   });
 
+  it('the default programs never decode or encode a texel (retail samples display-encoded bytes); only the linearTex measurement variant re-encodes', () => {
+    for (const n of ['mesh', 'land']) {
+      expect(frag(n), n).not.toContain('acLinearToSRGB');
+      const lin = byName(programSources({ partsPerRow: 256, surfacesPerRow: 512, linearTex: true }), n).fragment;
+      expect(lin, n).toContain('acLinearToSRGB(');
+    }
+    const lin = (n: string): string => byName(programSources({ partsPerRow: 256, surfacesPerRow: 512, linearTex: true }), n).fragment;
+    expect(lin('mesh')).toContain('texel.rgb = acLinearToSRGB( texel.rgb );');
+    expect(lin('land')).toContain('return acLinearToSRGB( textureGrad(u_terr');
+  });
+
   it('fog is LINEAR in view depth, computed PER VERTEX, and travels as vec2(f * w, w) for screen-space interpolation', () => {
     expect(norm(GLSL_VERTEX_FOG)).toContain('clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0)');
     expect(norm(GLSL_VERTEX_FOG)).toContain('u_fogColor.w > 0.5 ?');

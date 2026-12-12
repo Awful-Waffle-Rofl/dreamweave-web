@@ -5,6 +5,14 @@ export function acgl2Requested(search: string): boolean {
   return /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
+/**
+ * `?acgl2filter=linear` builds acgl2's texture arrays the way three.js filters (SRGB8_ALPHA8, mips averaged in linear light). A MEASUREMENT
+ * switch for the gamma-vs-linear question (docs/acgl2-light-parity.md), not a look: anything else, or no parameter, is retail's gamma-space filtering.
+ */
+export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
+  return new URLSearchParams(search).get('acgl2filter')?.trim().toLowerCase() === 'linear' ? 'linear' : 'gamma';
+}
+
 /** Per-frame numbers acgl2 reports (`__ac.acgl2.stats`; names are the contract tools/lib/perf-frame-recorder.ts and pixel-twin-lib.ts read). */
 export interface Acgl2HandleStats {
   draws: number;

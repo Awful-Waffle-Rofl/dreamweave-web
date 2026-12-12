@@ -53,8 +53,16 @@ export function mipSize(w: number, h: number, level: number): [number, number] {
   return [Math.max(1, w >> level), Math.max(1, h >> level)];
 }
 
-/** A full mip chain (level 0 first) by 2x2 box filtering, every channel averaged in gamma space (retail's mip generation). */
-export function buildMipChain(level0: Uint8Array, w: number, h: number): Uint8Array[] {
+const SRGB_TO_LIN = new Float32Array(256);
+for (let i = 0; i < 256; i++) { const c = i / 255; SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function linToSrgbByte(v: number): number { const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; return Math.round(Math.min(1, Math.max(0, c)) * 255); }
+
+/**
+ * A full mip chain (level 0 first) by 2x2 box filtering. Every channel is averaged in GAMMA space (retail's mip generation) unless
+ * `space` is 'linear': then the colour channels are averaged in linear light and re-encoded (what a driver does for an SRGB8_ALPHA8
+ * texture); alpha is always averaged as is.
+ */
+export function buildMipChain(level0: Uint8Array, w: number, h: number, space: FilterSpace = 'gamma'): Uint8Array[] {
   if (level0.length !== w * h * 4) throw new Error(`buildMipChain: ${level0.length} bytes for ${w}x${h}`);
   const chain: Uint8Array[] = [level0];
   const n = mipLevelCount(w, h);
@@ -69,7 +77,11 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number): Uint8Ar
         const x0 = Math.min(pw - 1, x * 2), x1 = Math.min(pw - 1, x * 2 + 1);
         const p = [(y0 * pw + x0) * 4, (y0 * pw + x1) * 4, (y1 * pw + x0) * 4, (y1 * pw + x1) * 4];
         const o = (y * cw + x) * 4;
-        for (let c = 0; c < 4; c++) dst[o + c] = Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
+        for (let c = 0; c < 4; c++) {
+          dst[o + c] = space === 'linear' && c < 3
+            ? linToSrgbByte((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) / 4)
+            : Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
+        }
       }
     }
     chain.push(dst);
@@ -107,10 +119,22 @@ interface Bucket {
   aniso: number;
 }
 
+/**
+ * The colour space texels are filtered in. 'gamma' (the default) is retail's: plain RGBA8, bilinear / trilinear / anisotropic filtering
+ * and the box-filtered mip chain all on the display-encoded bytes (RenderDeviceD3D has no sampler sRGB state and `D3DXFilterTexture` is
+ * called with D3DX_FILTER_BOX | MIRROR, no SRGB_IN / SRGB_OUT). 'linear' is three.js's: SRGB8_ALPHA8 storage (the sampler decodes before it
+ * filters) and a mip chain averaged in linear light; the shader must encode the sample again (ShaderParams.linearTex). It exists to
+ * MEASURE how much of the difference between acgl2 and three.js is filtering space (tools/acgl2-live-twin.sh with ?acgl2filter=linear);
+ * it is not a look the world should ship.
+ */
+export type FilterSpace = 'gamma' | 'linear';
+
 export interface TextureArraysOptions {
   maxGroupBytes?: number;
   maxTotalBytes?: number;
   startLayers?: number;
+  /** Default 'gamma' (retail). See FilterSpace. */
+  filterSpace?: FilterSpace;
 }
 
 export class TextureArrays {
@@ -120,6 +144,7 @@ export class TextureArrays {
   private readonly maxGroupBytes: number;
   private readonly maxTotalBytes: number;
   private readonly startLayers: number;
+  private readonly filterSpace: FilterSpace;
   /** EXT_texture_filter_anisotropic's TEXTURE_MAX_ANISOTROPY_EXT, or 0 when the device lacks it. */
   private readonly anisoParam: number;
   /** The device's largest anisotropy (1 without the extension). */
@@ -131,6 +156,7 @@ export class TextureArrays {
     this.maxGroupBytes = opts.maxGroupBytes ?? MAX_GROUP_BYTES;
     this.maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
     this.startLayers = opts.startLayers ?? START_LAYERS;
+    this.filterSpace = opts.filterSpace ?? 'gamma';
     const ext = gl.getExtension('EXT_texture_filter_anisotropic') as { TEXTURE_MAX_ANISOTROPY_EXT: number; MAX_TEXTURE_MAX_ANISOTROPY_EXT: number } | null;
     this.anisoParam = ext ? ext.TEXTURE_MAX_ANISOTROPY_EXT : 0;
     this.maxAnisotropy = ext ? Math.max(1, Math.floor(Number(gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 1)) : 1;
@@ -198,7 +224,7 @@ export class TextureArrays {
     }
     const b = this.bucketFor(key);
     if (!b) return null;
-    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height);
+    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height, this.filterSpace);
     if (chain.length !== b.mipLevels) throw new Error(`TextureArrays.acquire: ${chain.length} mip levels given, ${b.mipLevels} needed for ${b.width}x${b.height}`);
     for (let l = 0; l < chain.length; l++) {
       const [w, h] = mipSize(b.width, b.height, l);
@@ -263,7 +289,7 @@ export class TextureArrays {
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
         const tex = gl.createTexture();
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, gl.RGBA8, b.width, b.height, b.capacity);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, this.filterSpace === 'linear' ? gl.SRGB8_ALPHA8 : gl.RGBA8, b.width, b.height, b.capacity);
         const wrap = b.wrap === 'clamp' ? gl.CLAMP_TO_EDGE : gl.REPEAT;
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);

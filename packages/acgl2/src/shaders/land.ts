@@ -20,7 +20,7 @@
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import {
-  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
+  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
 export function landVertex(_p: ShaderParams): string {
@@ -67,7 +67,7 @@ flat in int v_block;
 flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${GLSL_COLOR_PATH}
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}
 // CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
 const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
 const int SW_C[4] = int[4](0, 3, 2, 1);
@@ -75,7 +75,7 @@ const int SE_C[4] = int[4](1, 0, 3, 2);
 const int NW_C[4] = int[4](3, 2, 1, 0);
 
 vec3 terrainTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
-  return textureGrad(u_terr, vec3(vec2(ab.x, 1.0 - ab.y) * crop, float(layerPlus1) - 1.0), gx * crop, gy * crop).rgb;
+  return ${texelSample(p, 'textureGrad(u_terr, vec3(vec2(ab.x, 1.0 - ab.y) * crop, float(layerPlus1) - 1.0), gx * crop, gy * crop).rgb')};
 }
 // Opacity of an overlay: the alpha map's alpha channel inverted (TexMerge alpha 0 = overlay here).
 float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
@@ -92,7 +92,7 @@ void main() {
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y));
-    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w, v_fog, false), 1.0);
+${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w, v_fog, false), 1.0);
     return;
   }
   float side = float(v_side);

@@ -35,6 +35,15 @@ describe('acgl2 mip chain', () => {
     expect(buildMipChain(l1, 2, 2)[1][0]).toBe(160);
   });
 
+  it('the linear-light chain (three.js\'s SRGB8_ALPHA8 sampler) is brighter: black and white average to 188, alpha stays a plain average', () => {
+    const l0 = new Uint8Array([0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255]);
+    expect(Array.from(buildMipChain(l0, 2, 2, 'linear')[1])).toEqual([188, 188, 188, 128]);
+    // the gap the filtering space makes on a mid-range noisy texel set (hand computed: lin(40) = 0.0212, lin(200) = 0.5776 -> mean 0.4385 -> encode 0.6932 -> 176.7)
+    const l1 = new Uint8Array(16).fill(200); l1[0] = 40;
+    expect(buildMipChain(l1, 2, 2, 'linear')[1][0]).toBe(177);
+    expect(buildMipChain(l1, 2, 2)[1][0]).toBe(160); // the default stays retail's gamma average
+  });
+
   it('rejects a level-0 of the wrong size', () => {
     expect(() => buildMipChain(new Uint8Array(10), 2, 2)).toThrow();
   });
@@ -59,6 +68,21 @@ describe('acgl2 TextureArrays', () => {
     const layer1 = t.uploads.filter((u) => u.z === 1);
     expect(layer1.map((u) => [u.level, u.w, u.h, u.bytes])).toEqual([[0, 8, 8, 256], [1, 4, 4, 64], [2, 2, 2, 16], [3, 1, 1, 4]]);
     expect(r.arrays.info(d.bucket).wrap).toBe('clamp');
+  });
+
+  it('filterSpace \'linear\' (a measurement mode) stores SRGB8_ALPHA8 and uploads a linear-light chain; the default is RGBA8 and the gamma chain', () => {
+    const lin = rig();
+    const arrays = new TextureArrays(lin.fake.gl, lin.cache, lin.fake.limits, { filterSpace: 'linear' });
+    const l0 = new Uint8Array(2 * 2 * 4); l0.set([0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+    arrays.acquire('a', { width: 2, height: 2 }, l0);
+    arrays.flush();
+    const t = lin.fake.textures.find((x) => x.storage && x.storage[2] === lin.fake.gl.SRGB8_ALPHA8)!;
+    expect(t).toBeTruthy();
+    expect(t.uploads.find((u) => u.level === 1)!.bytes).toBe(4);
+    const def = rig();
+    def.arrays.acquire('a', { width: 2, height: 2 }, l0);
+    def.arrays.flush();
+    expect(def.fake.textures.some((x) => x.storage && x.storage[2] === def.fake.gl.SRGB8_ALPHA8)).toBe(false);
   });
 
   it('a repeated image id shares its layer and counts references; release frees at zero and the layer is reused', () => {

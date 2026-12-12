@@ -54,6 +54,22 @@ export const GLSL_COLOR_FUNCS = `vec3 acSRGBToLinear( in vec3 c ) {
 }
 `;
 
+/** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
+export function texelSample(p: ShaderParams, rgb: string): string {
+  return p.linearTex ? `acLinearToSRGB( ${rgb} )` : rgb;
+}
+/** The encode function, declared only when the program samples SRGB8_ALPHA8 arrays: the default programs are byte-identical to before. */
+export function encodeFunc(p: ShaderParams): string {
+  return p.linearTex ? `vec3 acLinearToSRGB( in vec3 c ) {
+  return mix( c * 12.92, 1.055 * pow( c, vec3( 1.0 / 2.4 ) ) - 0.055, step( 0.0031308, c ) );
+}
+` : '';
+}
+/** A statement re-encoding `v.rgb` after its sample (empty by default). */
+export function reencode(p: ShaderParams, v: string): string {
+  return p.linearTex ? `  ${v}.rgb = acLinearToSRGB( ${v}.rgb );\n` : '';
+}
+
 /** Vertex-stage fog (see the header): the varying carries vec2(f * w, w). */
 export const GLSL_VERTEX_FOG = `vec2 vertexFog(float depth) {
   float f = u_fogColor.w > 0.5 ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
@@ -68,6 +84,8 @@ export interface ShaderParams {
   surfacesPerRow: number;
   /** Compile the gl_DrawID variant (needs WEBGL_multi_draw). */
   multiDraw?: boolean;
+  /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
+  linearTex?: boolean;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
