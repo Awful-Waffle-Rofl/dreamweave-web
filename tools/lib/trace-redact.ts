@@ -5,7 +5,20 @@
  */
 
 /** Query parameter names whose values are credentials: password and variants, account / user names, tokens, secrets, any `...key`, auth and session ids. */
-const SECRET_PARAM = /(^|[?&;#])((?:pass(?:word|wd|phrase)?|pwd|account|user(?:name)?|login|token|secret|[a-z0-9_-]*key|auth[a-z0-9_-]*|sid|session[a-z0-9_-]*)=)([^&\s"'\\#<>]*)/gi;
+export const SECRET_NAMES: readonly { pattern: string; sample: string; credential: boolean }[] = [
+  { pattern: 'pass(?:word|wd|phrase)?', sample: 'password', credential: true },
+  { pattern: 'pwd', sample: 'pwd', credential: true },
+  { pattern: 'account', sample: 'account', credential: false },
+  { pattern: 'user(?:name)?', sample: 'username', credential: false },
+  { pattern: 'login', sample: 'login', credential: false },
+  { pattern: 'token', sample: 'token', credential: true },
+  { pattern: 'secret', sample: 'secret', credential: true },
+  { pattern: '[a-z0-9_-]*key', sample: 'apikey', credential: true },
+  { pattern: 'auth[a-z0-9_-]*', sample: 'authorization', credential: true },
+  { pattern: 'sid', sample: 'sid', credential: false },
+  { pattern: 'session[a-z0-9_-]*', sample: 'sessionid', credential: false },
+];
+const SECRET_PARAM = new RegExp(`(^|[?&;#])((?:${SECRET_NAMES.map((n) => n.pattern).join('|')})=)([^&\\s"'\\\\#<>]*)`, 'gi');
 
 export const REDACTED = 'REDACTED';
 
