@@ -211,6 +211,51 @@ describe('what the GL receives for a viewport', () => {
     expect([rec.opaque[0], rec.opaque[REC_INTS]]).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]);
   });
 
+  it('part translucency and luminosity reach the viewport rows and its lists as in the world (A4.0): faded opaque -> alpha list, faded clip keeps its rank, t = 1 draws nothing', () => {
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    const op = vp.objects.create({ setupId: OPAQUE_GFX });
+    const clip = vp.objects.create({ setupId: CLIP_GFX });
+    // set before the first pose: the values land in texel 3 when the row is placed
+    expect(vp.objects.setTranslucency(op, -1, 0.5)).toBe(true);
+    expect(vp.objects.setLuminosity(op, -1, 0.25)).toBe(true);
+    vp.objects.setPose(op, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    vp.objects.setPose(clip, creatureEntryInto(new Float64Array(16), [0, 1, 0], 0));
+    const rows = { first: 0, count: 0 }, crows = { first: 0, count: 0 };
+    expect(v.r.w.dyn!.rowsOf(op, rows)).toBe(true);
+    expect(v.r.w.dyn!.rowsOf(clip, crows)).toBe(true);
+    const i = rows.first, c = crows.first;
+    let stats = vp.render(TARGET);
+    let sh = v.r.a.parts!.tex.shadow;
+    expect([sh[i * 16 + 14], sh[i * 16 + 15]]).toEqual([0.5, 0.25]);
+    expect([sh[c * 16 + 14], sh[c * 16 + 15]]).toEqual([0, -1]);
+    expect([stats.records, stats.alphaRecords]).toEqual([1, 1]);
+    let rec = vp.recordsForTest();
+    expect([rec.alpha[0], rec.alpha[2]]).toEqual([PIPE_MESH_ALPHA, i]);
+    expect([rec.opaque[0], rec.opaque[2]]).toEqual([PIPE_MESH_CLIP, c]);
+    // a faded clip part stays in the clip rank, drawn with the alpha state (ListFill.emit's fadedPipeline); set after the pose: written at once
+    expect(vp.objects.setTranslucency(clip, -1, 0.3)).toBe(true);
+    sh = v.r.a.parts!.tex.shadow;
+    expect(sh[c * 16 + 14]).toBeCloseTo(0.3, 6);
+    stats = vp.render(TARGET);
+    rec = vp.recordsForTest();
+    expect([stats.records, stats.alphaRecords]).toEqual([1, 1]);
+    expect([rec.opaque[0], rec.opaque[2]]).toEqual([PIPE_MESH_ALPHA, c]);
+    // t = 1: the part is not drawn at all (CPhysicsPart::Draw returns), and back to 0 it is opaque again
+    expect(vp.objects.setTranslucency(op, -1, 1)).toBe(true);
+    stats = vp.render(TARGET);
+    expect([stats.records, stats.alphaRecords, stats.parts]).toEqual([1, 0, 1]);
+    expect(vp.objects.setTranslucency(op, -1, 0)).toBe(true);
+    expect(vp.objects.setTranslucency(clip, -1, 0)).toBe(true);
+    stats = vp.render(TARGET);
+    rec = vp.recordsForTest();
+    expect([stats.records, stats.alphaRecords]).toEqual([2, 0]);
+    expect([rec.opaque[0], rec.opaque[REC_INTS]]).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]);
+    // a dead handle is refused
+    vp.objects.remove(op);
+    expect(vp.objects.setTranslucency(op, -1, 0.5)).toBe(false);
+  });
+
   it('draws opaque records before alpha ones, and the alpha ones back to front by sort-centre distance', () => {
     const v = viewportRig();
     const vp = v.make({ rect: RECT });

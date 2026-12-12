@@ -55,6 +55,7 @@ import { FrameUbos, type FrameUboInput } from '../gl/Ubo.js';
 import { TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { REC_INTS, type ExecContext, type ExecPipeline, type Executor } from '../draw/Executor.js';
 import { PIPE_MESH_CLIP, PIPE_MESH_OPAQUE } from '../draw/Pipelines.js';
+import { PART_FADED, PART_UNDRAWN, fadedPipeline } from './PartFade.js';
 import { ServerObjects, type ServerObjectBand } from './ServerObjects.js';
 import type { DynamicParts, PoseFrame, SurfaceRemap } from './DynamicParts.js';
 import type { ModelLib, ObjectRec } from './ModelLib.js';
@@ -234,8 +235,26 @@ class ViewportBand implements ServerObjectBand {
       mul4(m, entry, local);
       for (let c = 0; c < 16; c++) wm[k * 16 + c] = m[c];
       parts.set(first + k, m, ZERO_ORIGIN, VIEWPORT_BLOCK);
+      parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k)); // a value set before the first pose lands here
     }
     this.posed[x] = 1;
+    return true;
+  }
+
+  /**
+   * Part translucency / luminosity (A4.0), as `DynamicParts.setPartTranslucency` / `setPartLuminosity`: the band keeps the values and the
+   * PART_FADED / PART_UNDRAWN flags of the rows, and this writes texel 3 of the rows the viewport placed (an unplaced row gets it at its first pose).
+   * The viewport's fill reads the flags the way `World.visitPart` and `ListFill` do, so a faded object draws in the viewport as it does in the world.
+   */
+  setPartTranslucency(h: number, part: number, t: number): boolean {
+    return this.isLive(h) && this.dyn.setPartTranslucency(h, part, t) && this.writeFade(h);
+  }
+  setPartLuminosity(h: number, part: number, v: number): boolean {
+    return this.isLive(h) && this.dyn.setPartLuminosity(h, part, v) && this.writeFade(h);
+  }
+  private writeFade(h: number): boolean {
+    const x = h % this.dyn.cap, first = this.first[x], n = this.count[x], parts = this.parts();
+    for (let k = 0; k < n; k++) parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k));
     return true;
   }
 
@@ -504,14 +523,19 @@ export class Viewport {
         const chain = chains[w.chainOf[i]];
         const mi = chain.levelMesh[0];
         if (mi < 0) continue;
+        const fl = w.flags[i];
+        if ((fl & PART_UNDRAWN) !== 0) continue; // translucency 1: CPhysicsPart::Draw @ 0050d7a0 returns before drawing (world/PartFade.ts)
+        const faded = (fl & PART_FADED) !== 0;
         const mesh = meshes[mi];
         nparts++;
         let dsq = -1;
         for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
-          const p = batches.pipeline[b];
+          const p0 = batches.pipeline[b];
+          // a faded part (world/PartFade.ts, as ListFill): its opaque rows move to the alpha list, its clip rows keep their clip rank; both draw with the alpha state
+          const p = faded ? fadedPipeline(p0) : p0;
           let bk = batches.bucket[b], sl = batches.slot[b];
           if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } }
-          if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
+          if (p0 === PIPE_MESH_CLIP || (p0 === PIPE_MESH_OPAQUE && !faded)) {
             if (mesh.ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
             else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
           } else {
