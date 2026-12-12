@@ -1,0 +1,697 @@
+/**
+ * Quest-playtest planner: a guide plus the playbook's writer table in, a deterministic plan out. PURE: no I/O, no clock, no randomness, so a plan is
+ * a function of (playbook, guide id, options) and its goldens never flake.
+ *
+ * A plan is what a later executor runs against a LOCAL or SIM shard: shard `/test` verbs (ACE `AutoTestCommands`), agent operations for the
+ * browser bot (modelled here as data; the executor maps them), and waits. Per-step assertion order is an invariant, enforced by `planStep`:
+ *   pre `assert step <guide> <step> notdone`  ->  the step's actions  ->  post `assert step <guide> <step> done` (the executor polls it).
+ * An item is never given before its own step begins: every `give` lives in the actions of the step that needs it.
+ *
+ * Step modes (the enums are defined once, here):
+ *   real      the step is completed by a path a player can take (talk, hand in, use, walk in); the agent does it.
+ *   kill      completed by killing (`kill <wcid> [n]`, a server-side kill credit), not by an agent fight.
+ *   shortcut  the shard writes the outcome (`stamp set`, `give` an item the quest would have yielded): the step's own mechanism is NOT exercised.
+ *   skip      nothing is done: an optional step without `--optional`, or a `manual` step (only a later step being done passes it).
+ *   gap       the planner cannot plan it (e.g. an `enter` step with no pin, npc, coordinate or landblock set).
+ * Guide modes: `full` = every required step real or kill (the only mode that may later report "pass"); `wired` = no gap but at least one shortcut;
+ * `partial-gap` = a gap step, with some real or kill step; `none` = no real or kill step at all.
+ *
+ * Decisions the task text left open (each is pinned by a test):
+ *  - allOf: step mode = the worst leaf; `manual` leaves are ignored (they can never be done by an action); anyOf: the single best leaf by
+ *    real > kill > shortcut > gap > skip, ties broken in favour of a leaf that is not `enter` (the organic path, e.g. "use the gem" over "teleport
+ *    into the hub"), then by order.
+ *  - `stamp` with `min` of 2 or more counts, so it is a `stamp set` shortcut; `min` 1 is the same as presence and plans like a plain stamp.
+ *  - A writer whose trigger is Give or Refuse is only usable when the exporter names the item (`itemWcid`): there is nothing to give otherwise.
+ *  - A wrapped step's actions are the flattened actions of its sub-steps (the inner guide's steps up to `through`), so the wrapper's own assertion
+ *    can truly become true; the sub-steps are listed in `sub`, each with note 'unasserted' and no assertions. When the inner guide or `through`
+ *    is missing from the playbook the wrapper is planned from its own `done` instead, with a note.
+ *  - Latches (README "Step latches"): a required step whose condition holds latches at once and makes every earlier required step read done. After
+ *    planning, a post-pass applies the effects of the setup and of each live step (`stamp set N n`, `give W n`, the item a Give/Refuse writer route hands over; NOT the stamp a writer writes, whose count is unknown)
+ *    to the LATER required steps (the setup: to all of them). A hit drops the `pre` assertion of every required step it makes read done (note
+ *    `latched-by:<step|setup>`) and the guide cannot be `full` (it reports `wired`). Before that, the planner passes over a writer route whose effects
+ *    would hit (a Refuse writer keeps its item) in favour of the next one, ranking a bare Use/Portal ahead of a Give/Refuse within a tier.
+ *    Writer side-effect stamps are deliberately unmodelled (the playbook has no write op, so a counter initialiser cannot be told from a plain stamp):
+ *    the executor classifies the latches that result as `latched-unplanned`. A hasItem shortcut is `give ... ifMissing`, so its effect on the pack
+ *    is max(existing, n), not a sum; unconditional gives (setup, hand-ins, writers) add.
+ *  - Inside a wrapped step, a `wait` of SUBSTEP_WAIT_MS precedes every live detector-type sub-step (kill, enter, talk, hand-in) that is not the first:
+ *    its row is only written once the earlier sub-steps are seen done, and sub-steps cannot be asserted.
+ *  - A writer is a pack item only when the playbook knows its weenie type and it is in CARRIED_ITEM_TYPES; any other type (and an unknown wcid) is placed.
+ *  - A skipped optional step and a manual step carry no pre assertion; a manual step's post assertion is `deferred` until the next step that is not
+ *    skipped completes (or the guide completes, `until: null`).
+ *
+ * `Plan.final` and `Plan.notes` and `PlannedStep.sub` are additions to the minimal model: the closing `assert guide <id> complete`, planner remarks,
+ * and the expanded sub-steps of a wrapper.
+ */
+import type { Condition, Guide, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
+
+// ----------------------------------------------------------------------------------------------------------------------------------- model
+
+export type StepMode = 'real' | 'kill' | 'shortcut' | 'skip' | 'gap';
+export type GuideMode = 'full' | 'wired' | 'partial-gap' | 'none';
+export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'attack';
+
+export interface Target {
+  wcid: number;
+  name?: string;
+}
+
+export type Action =
+  /** A `/test` verb, without the `@test` prefix or `#seq`. `ifMissing`: the executor skips it when `assert item <wcid> [n]` already passes. */
+  | { kind: 'shard'; verb: string; ifMissing?: boolean }
+  /** A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack `target`. */
+  | { kind: 'agent'; op: AgentOp; target: Target; item?: Target }
+  | { kind: 'wait'; ms: number };
+
+export type Assertion =
+  | { kind: 'none' }
+  | { kind: 'step'; guideId: string; stepId: string; state: 'done' | 'notdone' }
+  /** The step becomes done only when a later step does: assert it once step `until` has completed (null: once the guide has). */
+  | { kind: 'deferred'; guideId: string; stepId: string; until: string | null }
+  | { kind: 'guide'; guideId: string; state: 'complete' };
+
+export interface PlannedStep {
+  id: string;
+  idx: number;
+  mode: StepMode;
+  optional: boolean;
+  actions: Action[];
+  pre: Assertion;
+  post: Assertion;
+  note?: string;
+  /** A wrapped step's expanded inner steps (informational: their actions are already in this step's `actions`). */
+  sub?: PlannedStep[];
+}
+
+export interface Plan {
+  guideId: string;
+  tier: GuideTier;
+  setup: Action[];
+  steps: PlannedStep[];
+  mode: GuideMode;
+  /** `assert guide <id> complete`, to run after the last step. */
+  final: Assertion;
+  notes: string[];
+}
+
+export interface PlanOptions {
+  /** Plan optional steps as ordinary steps (the CLI's `--optional`); otherwise they are mode `skip`. */
+  includeOptional?: boolean;
+}
+
+// -------------------------------------------------------------------------------------------------------------------------------- constants
+
+/** Emote triggers the agent can cause by itself. */
+const DIRECT_TRIGGERS: ReadonlySet<string> = new Set(['Use', 'Give', 'Refuse', 'Portal']);
+
+/**
+ * WeenieType numbers (ACE `Source/ACE.Entity/Enum/WeenieType.cs`, counted from `Undef = 0`; verified against origin/master) of things a player
+ * CARRIES in the pack. A writer is a pack item (give it, then useItem) only when the playbook knows its type and it is in this set; every other
+ * type, and an unknown wcid, is placed in the world (the agent walks to and uses it). Deliberately NOT in the set: Book 8 (signs and plaques are
+ * placed books), Container 21 (chests and bags are indistinguishable), Corpse 14, Portal 7, Creature 10, Door 19, Chest 20, LifeStone 25,
+ * Switch 26, House 53, SlumLord 55, Hook 56, Storage 57, BootSpot 58, HousePortal 59, Game 60, AllegianceBindstone 65 and the rest.
+ */
+export const CARRIED_ITEM_TYPES: ReadonlySet<number> = new Set([
+  1, //  Generic
+  2, //  Clothing
+  3, //  MissileLauncher
+  4, //  Missile
+  5, //  Ammunition
+  6, //  MeleeWeapon
+  9, //  Coin
+  18, // Food
+  22, // Key
+  23, // Lockpick
+  28, // Healer
+  29, // LightSource
+  32, // SpellComponent
+  34, // Scroll
+  35, // Caster
+  37, // ManaStone
+  38, // Gem
+  44, // CraftTool
+  51, // Stackable
+  54, // Deed
+  62, // SkillAlterationDevice
+  63, // AttributeTransferDevice
+  67, // AugmentationDevice
+  70, // PetDevice
+]);
+
+/** How long a `hasItem` shortcut waits for the real path to deliver the item before the shard gives it. */
+export const HAS_ITEM_WAIT_MS = 5000;
+
+/** Inside a wrapped step, the wait before a detector-type sub-step (kill, enter, talk, hand-in): its row is only written once the earlier sub-steps are seen done. */
+export const SUBSTEP_WAIT_MS = 1500;
+
+const MODE_RANK: Record<StepMode, number> = { real: 4, kill: 3, shortcut: 2, gap: 1, skip: 0 };
+
+// ------------------------------------------------------------------------------------------------------------------------------- utilities
+
+const shard = (verb: string, ifMissing?: boolean): Action => (ifMissing ? { kind: 'shard', verb, ifMissing: true } : { kind: 'shard', verb });
+const first = (v: WcidOrList): number => (Array.isArray(v) ? v[0] : v);
+const withCount = (verb: string, n: number | undefined): string => (n !== undefined && n > 1 ? `${verb} ${n}` : verb);
+
+function target(pb: Playbook, wcid: number): Target {
+  const name = pb.weenies[String(wcid)]?.name;
+  return typeof name === 'string' && name !== '' ? { wcid, name } : { wcid };
+}
+
+/** README "Locations": a step has a place when it has a pin, an npc, or exactly one coordinate pair in its text. */
+const COORD_RE = /(\d+(?:\.\d+)?)\s*\u00b0?\s*([NS])\s*,?\s*(\d+(?:\.\d+)?)\s*\u00b0?\s*([EW])/g;
+export function stepHasPlace(step: GuideStep): boolean {
+  if (step.pin !== undefined || step.npc !== undefined) return true;
+  return (step.text.match(COORD_RE) ?? []).length === 1;
+}
+
+function pinWcid(pin: Pin | undefined): number | null {
+  return pin !== undefined && 'wcid' in pin ? pin.wcid : null;
+}
+
+function writerBase(w: Writer): string {
+  return w.trigger.split(':')[0];
+}
+
+function isPlacedType(pb: Playbook, wcid: number): boolean {
+  const info = pb.weenies[String(wcid)];
+  return info === undefined || !CARRIED_ITEM_TYPES.has(info.type);
+}
+
+/**
+ * A writer the agent can trigger: a direct trigger, and for Give/Refuse an item to hand over. Every other trigger the exporter emits (Death is
+ * handled separately; PickUp and Wield have no agent operation yet; 38, Activation, Drop, HeartBeat, Scream, Vendor, WoundedTaunt, orphan, and any
+ * value not seen yet) is simply not usable, so the stamp falls back to `stamp set`.
+ */
+function usable(w: Writer): boolean {
+  const base = writerBase(w);
+  if (!DIRECT_TRIGGERS.has(base)) return false;
+  return base === 'Give' || base === 'Refuse' ? w.itemWcid !== null : true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------- stamp writers
+
+export type WriterRoute =
+  /** The writer is placed in the world: goto it and walk/use it (Give/Refuse: hand it `writer.itemWcid` first). */
+  | { via: 'placed'; writer: Writer }
+  /** The writer is a carried item: give it to the pack, then use it. */
+  | { via: 'item'; writer: Writer }
+  /** The writer fires on death: kill it. */
+  | { via: 'death'; writer: Writer };
+
+/** Use and Portal need nothing from the pack; Give and Refuse hand over an item (an extra shard give, and a Refuse keeps the item in the pack). */
+const needsItem = (w: Writer): boolean => writerBase(w) === 'Give' || writerBase(w) === 'Refuse';
+const bareFirst = (list: Writer[]): Writer[] => [...list.filter((w) => !needsItem(w)), ...list.filter(needsItem)];
+
+/**
+ * Every writer route for stamp `name`, best first. Tiers, in order: writers on the step's own npc; any usable writer placed in the world; carried-item
+ * Use writers; Death writers. Inside the first two tiers a bare Use/Portal comes before a Give/Refuse (cheaper, and no item left in the pack), stable by
+ * the exporter's order otherwise. A route repeated by an earlier tier is dropped.
+ */
+export function stampRoutes(pb: Playbook, name: string, stepNpc: number | undefined): WriterRoute[] {
+  const list = pb.writers[name.toLowerCase()] ?? [];
+  const out: WriterRoute[] = [];
+  const seen = new Set<Writer>();
+  const add = (via: WriterRoute['via'], ws: Writer[]): void => {
+    for (const writer of ws) if (!seen.has(writer)) { seen.add(writer); out.push({ via, writer }); }
+  };
+  if (stepNpc !== undefined) add('placed', bareFirst(list.filter((w) => w.wcid === stepNpc && usable(w))));
+  add('placed', bareFirst(list.filter((w) => usable(w) && isPlacedType(pb, w.wcid))));
+  add('item', list.filter((w) => writerBase(w) === 'Use' && !isPlacedType(pb, w.wcid)));
+  add('death', list.filter((w) => writerBase(w) === 'Death'));
+  return out;
+}
+
+/** The best route, or null when none applies (the caller then shortcuts with `stamp set`). */
+export function chooseStampWriter(pb: Playbook, name: string, stepNpc: number | undefined): WriterRoute | null {
+  return stampRoutes(pb, name, stepNpc)[0] ?? null;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------ side effects
+
+/**
+ * What an action leaves behind that a LATER step's condition could already be satisfied by (README "Step latches": a required step whose condition
+ * holds latches at once and makes every earlier required step read done). `consumed`: the item is handed away again (a hand-in or a Give writer),
+ * so it is not left in the pack for later steps; it still counts at the moment it arrives.
+ */
+export type Effect =
+  | { kind: 'stamp'; name: string; n: number }
+  /** `ifMissing`: the give is skipped when the pack already holds `n`, so the pack ends with max(existing, n), not the sum. */
+  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean };
+
+interface State {
+  stamps: Map<string, number>;
+  items: Map<number, number>;
+}
+
+const emptyState = (): State => ({ stamps: new Map(), items: new Map() });
+const cloneState = (st: State): State => ({ stamps: new Map(st.stamps), items: new Map(st.items) });
+
+function applyEffects(st: State, effects: Effect[], keepConsumed: boolean): void {
+  for (const e of effects) {
+    if (e.kind === 'stamp') st.stamps.set(e.name.toLowerCase(), Math.max(st.stamps.get(e.name.toLowerCase()) ?? 0, e.n));
+    else if (keepConsumed || !e.consumed) {
+      const have = st.items.get(e.wcid) ?? 0;
+      st.items.set(e.wcid, e.ifMissing ? Math.max(have, e.n) : have + e.n);
+    }
+  }
+}
+
+/** Does `c` hold in `st`? Only the leaves effects can satisfy; kill, enter, talk, hand-in and manual never hold from effects. */
+function holds(c: Condition, st: State): boolean {
+  if ('stamp' in c) return (st.stamps.get(c.stamp.toLowerCase()) ?? 0) >= (c.min ?? 1);
+  if ('stampCount' in c) return (st.stamps.get(c.stampCount.toLowerCase()) ?? 0) >= c.need;
+  if ('hasItem' in c) return (st.items.get(c.hasItem) ?? 0) >= (c.count ?? 1);
+  if ('allOf' in c) return c.allOf.every((x) => holds(x, st));
+  if ('anyOf' in c) return c.anyOf.some((x) => holds(x, st));
+  return false;
+}
+
+/** Indexes (> `after`) of the REQUIRED steps whose condition holds in `after` but did not in `before`. */
+function newHits(guide: Guide, from: number, before: State, afterState: State): number[] {
+  const out: number[] = [];
+  for (let j = from; j < guide.steps.length; j++) {
+    const gs = guide.steps[j];
+    if (gs.optional === true || isManualOnly(gs.done)) continue;
+    if (holds(gs.done, afterState) && !holds(gs.done, before)) out.push(j);
+  }
+  return out;
+}
+
+// -------------------------------------------------------------------------------------------------------------------------------- leaf plans
+
+interface Ctx {
+  pb: Playbook;
+  /** The guide the assertions and `goto step` refer to (the wrapper's guide inside a wrapped step). */
+  guide: Guide;
+  /** The guide whose landblockSets resolve an `enter` key. */
+  setsGuide: Guide;
+  step: GuideStep;
+  /** The step id `goto step` names (the wrapper step inside a wrapped step). */
+  gotoStepId: string;
+  /** True when `goto step` has somewhere to go (own pin/npc/coordinate, or the wrapper's pin for a sub-step). */
+  hasPlace: boolean;
+  /** True when carrying out `effects` would make a later required step already hold (see Effect); a writer route that does is passed over. */
+  latches?: (effects: Effect[]) => boolean;
+}
+
+interface Leaf {
+  mode: StepMode;
+  actions: Action[];
+  notes: string[];
+  /** False for an `enter` leaf: it teleports instead of exercising the quest's own mechanism (anyOf tie-break). */
+  organic: boolean;
+  /** What the actions leave behind (see Effect). */
+  effects: Effect[];
+}
+
+const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = []): Leaf => ({ mode, actions, notes, organic, effects });
+const stampEffect = (name: string, n = 1): Effect => ({ kind: 'stamp', name, n });
+
+function stampSet(name: string, n?: number): Action {
+  return shard(withCount(`stamp set ${name}`, n));
+}
+
+function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
+  const w = route.writer;
+  // The stamp the writer writes is NOT an effect: the playbook carries no write op, so a SetQuestCompletions counter writer (which initialises a
+  // kill counter) cannot be told from a StampQuest, and the count it leaves is unknown. Items are known exactly, so they are.
+  switch (route.via) {
+    case 'death':
+      return leaf('kill', [shard(`kill ${w.wcid}`)]);
+    case 'item':
+      return leaf('real', [shard(`give ${w.wcid}`), { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }]);
+    case 'placed': {
+      const base = writerBase(w);
+      const actions: Action[] = [];
+      const effects: Effect[] = [];
+      if (needsItem(w) && w.itemWcid !== null) {
+        actions.push(shard(`give ${w.itemWcid}`), shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
+        effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
+      } else {
+        actions.push(shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) });
+      }
+      return leaf('real', actions, [], true, effects);
+    }
+  }
+}
+
+function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
+  if (min !== undefined && min > 1) return leaf('shortcut', [stampSet(name, min)], [], true, [stampEffect(name, min)]);
+  const routes = stampRoutes(ctx.pb, name, ctx.step.npc);
+  if (routes.length === 0) {
+    const writers = ctx.pb.writers[name.toLowerCase()] ?? [];
+    const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
+    return leaf('shortcut', [stampSet(name)], notes, true, [stampEffect(name)]);
+  }
+  // The first route that does not satisfy a later step early; when every route does, the best one (the post-pass then flags the plan).
+  const leaves = routes.map((r) => routeLeaf(ctx, name, r));
+  return leaves.find((l) => !ctx.latches?.(l.effects)) ?? leaves[0];
+}
+
+function planEnter(ctx: Ctx, key: string): Leaf {
+  if (ctx.hasPlace) {
+    const actions: Action[] = [shard(`goto step ${ctx.guide.id} ${ctx.gotoStepId}`)];
+    const pw = pinWcid(ctx.step.pin);
+    if (pw !== null) actions.push({ kind: 'agent', op: 'walkUse', target: target(ctx.pb, pw) });
+    return leaf('real', actions, [], false);
+  }
+  if (key in ctx.setsGuide.landblockSets) return leaf('real', [shard(`goto set ${ctx.setsGuide.id} ${key}`)], [], false);
+  return leaf('gap', [], [`enter ${key}: no pin, npc or coordinate, and the guide has no landblock set ${key}`], false);
+}
+
+function planCondition(ctx: Ctx, c: Condition): Leaf {
+  if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
+  if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
+  if ('hasItem' in c) {
+    return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
+  }
+  if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
+  if ('talk' in c) {
+    const npc = first(c.talk);
+    return leaf('real', [shard(`goto npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc) }]);
+  }
+  if ('handIn' in c) {
+    const item = first(c.handIn);
+    const npc = first(c.npc);
+    return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
+  }
+  if ('enter' in c) return planEnter(ctx, c.enter);
+  if ('manual' in c) return leaf('skip', []);
+  if ('allSteps' in c) return leaf('gap', [], ['allSteps is not a step condition']);
+  if ('allOf' in c) {
+    const leaves = c.allOf.map((x) => planCondition(ctx, x));
+    const live = leaves.filter((l) => l.mode !== 'skip');
+    const actions = leaves.flatMap((l) => l.actions);
+    const notes = leaves.flatMap((l) => l.notes);
+    const effects = leaves.flatMap((l) => l.effects);
+    if (live.length === 0) return leaf('skip', actions, notes, true, effects);
+    const worst = live.reduce((a, b) => (MODE_RANK[b.mode] < MODE_RANK[a.mode] ? b : a));
+    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects);
+  }
+  // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode.
+  const leaves = c.anyOf.map((x) => planCondition(ctx, x));
+  let best = leaves[0];
+  for (const l of leaves.slice(1)) {
+    if (MODE_RANK[l.mode] > MODE_RANK[best.mode] || (MODE_RANK[l.mode] === MODE_RANK[best.mode] && l.organic && !best.organic)) best = l;
+  }
+  return best;
+}
+
+function isManualOnly(c: Condition): boolean {
+  if ('manual' in c) return true;
+  if ('allOf' in c) return c.allOf.every(isManualOnly);
+  if ('anyOf' in c) return c.anyOf.every(isManualOnly);
+  return false;
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------- steps
+
+const NO_ASSERT: Assertion = { kind: 'none' };
+const stepAssert = (guideId: string, stepId: string, state: 'done' | 'notdone'): Assertion => ({ kind: 'step', guideId, stepId, state });
+
+function worstOf(modes: StepMode[]): StepMode {
+  const live = modes.filter((m) => m !== 'skip');
+  if (live.length === 0) return 'skip';
+  return live.reduce((a, b) => (MODE_RANK[b] < MODE_RANK[a] ? b : a));
+}
+
+interface PlannedWithMeta {
+  step: PlannedStep;
+  manual: boolean;
+  /** What the step's actions leave behind (a wrapped step: its live sub-steps' together). */
+  effects: Effect[];
+}
+
+type Latches = (effects: Effect[]) => boolean;
+
+/** True when a leaf of `c` is a detector (kill, enter, talk, hand-in): its row is only written while the step is reachable. */
+function hasDetector(c: Condition): boolean {
+  if ('allOf' in c) return c.allOf.some(hasDetector);
+  if ('anyOf' in c) return c.anyOf.some(hasDetector);
+  return 'kill' in c || 'enter' in c || 'talk' in c || 'handIn' in c;
+}
+
+function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, latches: Latches): PlannedWithMeta {
+  const gs = guide.steps[idx];
+  const optional = gs.optional === true;
+  const base = { id: gs.id, idx, optional };
+  if (optional && !opts.includeOptional) {
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'optional (skipped)' }, manual: false, effects: [] };
+  }
+  if (isManualOnly(gs.done)) {
+    // The post assertion is filled in by planGuide once the next live step is known.
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [] };
+  }
+  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches };
+  const notes: string[] = [];
+  let sub: PlannedStep[] | undefined;
+  let mode: StepMode | null = null;
+  let actions: Action[] = [];
+  let effects: Effect[] = [];
+
+  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches) : null;
+  if (wrap !== null && 'sub' in wrap) {
+    const live = wrap.sub.filter((s) => s.step.mode !== 'skip');
+    if (live.length > 0) {
+      sub = wrap.sub.map((s) => s.step);
+      mode = worstOf(live.map((s) => s.step.mode));
+      live.forEach((s, i) => {
+        if (i > 0 && s.detector) actions.push({ kind: 'wait', ms: SUBSTEP_WAIT_MS });
+        actions.push(...s.step.actions);
+        effects.push(...s.effects);
+      });
+      notes.push(`wraps ${gs.guide!.id} through ${gs.guide!.through}`);
+    } else notes.push(`wrapped guide ${gs.guide!.id} has no live step through ${gs.guide!.through}`);
+  } else if (wrap !== null) notes.push(wrap.missing);
+  if (mode === null) {
+    const l = planCondition(ctx, gs.done);
+    mode = l.mode;
+    actions = l.actions;
+    effects = l.effects;
+    notes.push(...l.notes);
+  }
+  const step: PlannedStep = { ...base, mode, actions, pre: stepAssert(guide.id, gs.id, 'notdone'), post: stepAssert(guide.id, gs.id, 'done') };
+  if (sub !== undefined) step.sub = sub;
+  if (notes.length > 0) step.note = notes.join('; ');
+  return { step, manual: false, effects };
+}
+
+interface PlannedSub {
+  step: PlannedStep;
+  effects: Effect[];
+  detector: boolean;
+}
+
+/** The inner guide's steps up to `through`, planned as unasserted sub-steps; or why that is not possible. */
+function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches): { sub: PlannedSub[] } | { missing: string } {
+  const link = wrapper.guide!;
+  const inner = pb.guides[link.id];
+  if (inner === undefined) return { missing: `wrapped guide ${link.id} is not in the playbook` };
+  const through = inner.steps.findIndex((s) => s.id === link.through);
+  if (through < 0) return { missing: `wrapped guide ${link.id} has no step ${link.through}` };
+  const sub: PlannedSub[] = [];
+  for (let i = 0; i <= through; i++) {
+    const is = inner.steps[i];
+    const optional = is.optional === true;
+    const id = `${wrapper.id}/${is.id}`;
+    const common = { id, idx: i, optional, pre: NO_ASSERT, post: NO_ASSERT };
+    if (optional && !opts.includeOptional) {
+      sub.push({ step: { ...common, mode: 'skip', actions: [], note: 'unasserted' }, effects: [], detector: false });
+      continue;
+    }
+    // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches };
+    const l = planCondition(ctx, is.done);
+    sub.push({ step: { ...common, mode: l.mode, actions: l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, detector: hasDetector(is.done) });
+  }
+  return { sub };
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------ setup
+
+/** Actions that satisfy `requires` (the run-start gate): stamp leaves set, hasItem leaves given. Leaves the shard cannot write are skipped with a note. */
+function planRequires(conds: Condition[], notes: string[]): { actions: Action[]; effects: Effect[] } {
+  const actions: Action[] = [];
+  const effects: Effect[] = [];
+  const walk = (c: Condition): void => {
+    if ('stamp' in c) {
+      actions.push(stampSet(c.stamp, c.min));
+      effects.push(stampEffect(c.stamp, c.min ?? 1));
+    } else if ('stampCount' in c) {
+      actions.push(stampSet(c.stampCount, c.need));
+      effects.push(stampEffect(c.stampCount, c.need));
+    } else if ('hasItem' in c) {
+      actions.push(shard(withCount(`give ${c.hasItem}`, c.count)));
+      effects.push({ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false });
+    } else if ('allOf' in c) c.allOf.forEach(walk);
+    else if ('anyOf' in c) walk(c.anyOf[0]);
+    else notes.push(`requires: cannot set up ${Object.keys(c)[0]}`);
+  };
+  conds.forEach(walk);
+  return { actions, effects };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------- guides
+
+/** `latched`: a step's pre assertion had to be dropped because an earlier action satisfies it early, so the guide cannot report `full`. */
+export function classifyGuide(steps: ReadonlyArray<Pick<PlannedStep, 'mode'>>, latched = false): GuideMode {
+  const live = steps.filter((s) => s.mode !== 'skip');
+  if (!live.some((s) => s.mode === 'real' || s.mode === 'kill')) return 'none';
+  if (live.some((s) => s.mode === 'gap')) return 'partial-gap';
+  if (latched || live.some((s) => s.mode === 'shortcut')) return 'wired';
+  return 'full';
+}
+
+export function planGuide(pb: Playbook, guideId: string, opts: PlanOptions = {}): Plan {
+  const guide = pb.guides[guideId];
+  if (guide === undefined) throw new Error(`guide ${guideId} is not in the playbook`);
+  const notes: string[] = [];
+
+  const req = planRequires(guide.requires, notes);
+  const setup: Action[] = [shard(`reset quests ${guide.id}`), shard('reset inv'), ...req.actions];
+  if (guide.untrackOnLeave) setup.push(shard(`goto step ${guide.id} ${guide.steps[0].id}`));
+  setup.push(shard(`track ${guide.id}`));
+
+  // Plan the steps in order, tracking what the setup and the earlier steps leave behind, so a stamp writer whose side effects (a Refuse writer keeps
+  // the item) would satisfy a later step early is passed over for another writer.
+  const retained = emptyState();
+  applyEffects(retained, req.effects, false);
+  const planned: PlannedWithMeta[] = [];
+  for (let i = 0; i < guide.steps.length; i++) {
+    const latches: Latches = (effects) => {
+      const after = cloneState(retained);
+      applyEffects(after, effects, true);
+      return newHits(guide, i + 1, retained, after).length > 0;
+    };
+    const p = planStep(pb, guide, i, opts, latches);
+    planned.push(p);
+    applyEffects(retained, p.effects, false);
+  }
+
+  // A manual step is done only once a later step is: defer its post assertion to the next step that is not skipped.
+  planned.forEach((p, i) => {
+    if (!p.manual) return;
+    const next = planned.slice(i + 1).find((q) => q.step.mode !== 'skip');
+    p.step.post = { kind: 'deferred', guideId: guide.id, stepId: p.step.id, until: next ? next.step.id : null };
+  });
+
+  // Latch post-pass (README "Step latches"). Walk the sources in order: the setup, then each live step. When a source's effects make a later REQUIRED
+  // step j hold, that step latches at once and every required step before it reads done too, so their `pre ... notdone` could never pass. Those
+  // pre assertions are dropped, noted `latched-by:<source>`, and the guide cannot be `full`. (The setup is checked against every step, a step against
+  // the steps after it.)
+  let latched = false;
+  const flag = (from: number, j: number, source: string): void => {
+    for (let i = from; i <= j; i++) {
+      const st = planned[i].step;
+      if (planned[i].manual || st.optional || st.mode === 'skip' || st.pre.kind === 'none') continue;
+      st.pre = NO_ASSERT;
+      st.note = [st.note, `latched-by:${source}`].filter((x) => x).join('; ');
+      latched = true;
+    }
+  };
+  const seen = emptyState();
+  const sources: Array<{ from: number; source: string; effects: Effect[] }> = [{ from: 0, source: 'setup', effects: req.effects }];
+  planned.forEach((p, i) => sources.push({ from: i + 1, source: p.step.id, effects: p.step.mode === 'skip' ? [] : p.effects }));
+  for (const src of sources) {
+    const after = cloneState(seen);
+    applyEffects(after, src.effects, true);
+    for (const j of newHits(guide, src.from, seen, after)) flag(src.from, j, src.source);
+    applyEffects(seen, src.effects, false);
+  }
+  if (latched) notes.push('latch: an earlier action satisfies a later step early, see the latched-by notes');
+
+  const steps = planned.map((p) => p.step);
+  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes };
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------- selection
+
+export interface Selection {
+  ids?: string[];
+  all?: boolean;
+  tier?: GuideTier;
+}
+
+/** The guide ids a selection names, sorted for `all` and `tier`, in the given order for `ids`. Throws on an unknown id. */
+export function selectGuides(pb: Playbook, sel: Selection): string[] {
+  if (sel.ids !== undefined) {
+    const unknown = sel.ids.filter((id) => pb.guides[id] === undefined);
+    if (unknown.length > 0) throw new Error(`not in the playbook: ${unknown.join(', ')}`);
+    return [...sel.ids];
+  }
+  const ids = Object.keys(pb.guides).sort();
+  if (sel.tier !== undefined) return ids.filter((id) => pb.guides[id].tier === sel.tier);
+  if (sel.all) return ids;
+  throw new Error('select guides with ids, all or tier');
+}
+
+export function planGuides(pb: Playbook, ids: string[], opts: PlanOptions = {}): Plan[] {
+  return ids.map((id) => planGuide(pb, id, opts));
+}
+
+// --------------------------------------------------------------------------------------------------------------------------------- coverage
+
+export interface CoverageRow {
+  guideId: string;
+  tier: GuideTier;
+  mode: GuideMode;
+  steps: number;
+  counts: Record<StepMode, number>;
+}
+
+export function coverageRow(plan: Plan): CoverageRow {
+  const counts: Record<StepMode, number> = { real: 0, kill: 0, shortcut: 0, skip: 0, gap: 0 };
+  for (const s of plan.steps) counts[s.mode]++;
+  return { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------- rendering
+
+export function describeAction(a: Action): string {
+  switch (a.kind) {
+    case 'shard':
+      return `shard ${a.verb}${a.ifMissing ? ' (if missing)' : ''}`;
+    case 'wait':
+      return `wait ${a.ms}ms`;
+    case 'agent': {
+      const t = `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
+      if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}`;
+      return `agent ${a.op} ${t}`;
+    }
+  }
+}
+
+/** The `/test` verb that checks an assertion, or null when it is not a direct check (none, deferred). */
+export function assertionVerb(a: Assertion): string | null {
+  switch (a.kind) {
+    case 'step':
+      return `assert step ${a.guideId} ${a.stepId} ${a.state}`;
+    case 'guide':
+      return `assert guide ${a.guideId} complete`;
+    default:
+      return null;
+  }
+}
+
+export function describeAssertion(a: Assertion): string {
+  if (a.kind === 'none') return '-';
+  if (a.kind === 'deferred') return `deferred: ${a.stepId} is done once ${a.until === null ? 'the guide completes' : `step ${a.until} is done`}`;
+  return assertionVerb(a)!;
+}
+
+/** A plan as indented text lines (the golden format). */
+export function planLines(plan: Plan): string[] {
+  const out: string[] = [`${plan.guideId} tier=${plan.tier} mode=${plan.mode}`];
+  out.push('  setup:');
+  for (const a of plan.setup) out.push(`    ${describeAction(a)}`);
+  const stepLines = (s: PlannedStep, pad: string): void => {
+    out.push(`${pad}[${s.idx}] ${s.id} ${s.mode}${s.optional ? ' optional' : ''}${s.note ? `  (${s.note})` : ''}`);
+    out.push(`${pad}    pre  ${describeAssertion(s.pre)}`);
+    for (const a of s.actions) out.push(`${pad}    ${describeAction(a)}`);
+    out.push(`${pad}    post ${describeAssertion(s.post)}`);
+    for (const x of s.sub ?? []) stepLines(x, `${pad}    `);
+  };
+  for (const s of plan.steps) stepLines(s, '  ');
+  out.push(`  final ${describeAssertion(plan.final)}`);
+  for (const n of plan.notes) out.push(`  note: ${n}`);
+  return out;
+}
