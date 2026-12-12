@@ -26,6 +26,52 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
   This positive control is MANUAL: no workflow or vitest runs it (it costs two production builds), so run it when `main.ts`'s `DW_AGENT_BUILD && exposeApi` exposure or the `?agent` test start changes. The player-side guard, by contrast, runs on every image build (`check-built-assets.mjs`).
   Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
 
+### Phase 0 gate: one talk step and one hand-in step, driven by the bot
+
+`tools/playtest/phase0-gate.ts` drives one NPC talk step and one hand-in step of a real quest guide (`UnbiddenDoorHoltburg`: talk to Edda
+Coleward, wcid 1000080, then hand her The Doorwright's Hand, wcid 1000084; why this guide is in the header of `tools/playtest/phase0-gate-lib.ts`)
+through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (WaffleACE #2657) for setup and assertions. **Local and sim shards only.**
+
+- **Server prerequisites:** ACE with #2657; `Server.AutoTestCommandsAllowed: true` in `Config.js`; `@modifybool autotest_commands_enabled true` on the
+  shard; the character at Developer access (`/test` is Developer-only). A closed gate answers `@@T1 <seq> gate ERR disabled` and the gate exits 2
+  naming both switches. No reply at all (no `/test` command, or not Developer) also exits 2.
+- **On the sim queue, the game server is the owner's local ACE.** Every sim live stack, on any machine, sends its game traffic to the one ACE.Server
+  on the main PC (`server.host` / `lan_host` in the sim config; the manager never starts, stops or restarts it). There is no separate sim ACE to
+  switch on, so before a run the owner's server must be a build containing WaffleACE `f4c8b8d0c` (#2657), with `Server.AutoTestCommandsAllowed: true` in
+  its `Config.js` and `@modifybool autotest_commands_enabled true` run on its shard (turn both off again afterwards). An older build answers
+  nothing and the gate exits 2.
+- **A sim run must pass `--no-page`.** Without it the manager serves its own page (a player build, `AC_BASE` set), the gate uses that page and exits 3
+  ("acjs-agent is off"). With `--no-page` the gate serves this worktree as the TEST build itself.
+  Exit 3 on a wrong meta stamp under a sim grant says so. The line (`--character` must name a character on `simb01` that has Developer access on the local shard, spelled as the client shows it: a Developer or Admin character carries a leading `+`, so `Simb One` is `+Simb One`, and the daemon's tab match is exact; verify with `@test ping`. The ACE build also needs `Content/quest-guides` in its content folder, or `ping` says `guides=0` and `reset-quests` answers `ERR unknownguide`; a local Debug build does not copy that folder to its output, so copy it under `bin/.../Content/quest-guides` and restart, or point the shard's `content_folder` at the repo `Content`):
+  `sim submit --class batch --no-page --account simb01 --budget 60m --source worktree:<abs worktree path> --repo dreamweave-web --label phase0-gate -- npx tsx tools/playtest/phase0-gate.ts --character "<name>" --run-timeout-s 3500`,
+  then `sim wait <job>` as a background command with an outer `timeout -k 30 <max-wait + budget + 2m>`. Add `--dry-run` (and use `--accounts 0 --no-staff` in place of `--account`, and drop
+  `--character`) to check only the build identity: it needs no ACE and no account.
+- **Run it** (the daemon needs the diagnostics-on, agent-enabled page; the script serves this worktree as the TEST build unless `AC_BASE` already points
+  at one, and opens it with `?agent&debug&diag=1`): `AC_ACCOUNT=<acct> AC_BRIDGE=ws://127.0.0.1:9090 npx tsx tools/playtest/phase0-gate.ts --character "<name>"`.
+  The browser is launched through `openSession` like every live tool, so set `AC_BROWSER_PROFILE_DIR` to ONE persistent profile folder (one browser
+  per folder, a lock names the holder) and `AC_DW_FILES_DIR` to a folder holding the client dats: the gate feeds them to the first-run screen
+  right after the first `goto` (`importDreamWeaveFilesIfRequested`), because a fresh profile otherwise sits on "Get the game files" forever. The first
+  run on a profile imports about 1.8 GB (raise `--run-timeout-s`, e.g. 3600); later runs say "not-needed". For an attached Windows browser
+  `AC_DW_FILES_DIR` is a Windows path (see `tools/lib/game-session.ts`). Before any navigation the gate refuses (exit 2) unless `AC_URL`, `AC_BASE`
+  and `AC_BRIDGE` (and the bridge named inside a URL) are localhost, loopback or RFC1918, or a valid sim grant is present and the host is the job's own bridge host (`AC_BRIDGE`); an empty host and any bad second `bridge=` value are refused; `playwebac.com` and
+  `acdreamweave.com` are refused whatever the grant says. It also refuses to serve Vite from a worktree that has a `dat` symlink (remove it first).
+  `--run-timeout-s` is an overall ceiling (default 1200 s; exit 2 when it fires).
+  It runs inside `runLive` (the live-stack lock, or a sim grant), launches its own headless Chromium with a DevTools port unless `--attach`/`AC_ATTACH`
+  names one, and starts an attached `ac-agent` daemon (profile `playtest-gate`). `--dry-run` only serves the page, opens it without logging in and
+  prints the build identity (no account, server or daemon; exit 0 meta stamps ok, 3 not).
+- **Which chat prefix reaches ACE:** both `@test` and `/test`. The client rewrites a leading `/` to `@` (`CommandSystem.onChatCommand`), `test` is not a
+  retail command or channel alias, so the line goes to the server as Event_Talk, and `GameActionTalk` runs any message starting with `@`. The gate
+  sends `@test` (`--command /test` to use the slash form). It cannot use `ac_say`, which refuses a leading `@` (`AgentApi.ts`), so it sends through
+  `window.acDebug.sendChat` (installed on the Vite dev page, or on a build with `?debug` and `VITE_ACJS_URL_OVERRIDES=1`).
+- **Replies:** ACE sends `@@T1 <seq|-> <verb> <PASS|FAIL|OK|PEND|ERR> [reason] k=v ...` on chat type 0x1C. The daemon logs each `[AC:Chat]` console
+  line to `$TMPDIR/acjs-agent/<profile>.chat.log`; `ShardControl` (`tools/playtest/shard-control.ts`) tails that file (`--chat-source page` listens to the
+  page's console instead), matches replies by a per-call `#seq`, reassembles `p=i/n` pages and decodes the percent-encoding.
+- **Exit codes:** 0 pass | 1 a step failed | 2 usage, setup or the `/test` gate closed | 3 not the agent TEST build (identity: `acjs-edition=dreamweave`,
+  `acjs-agent=on`, `window.__acAgent`, `dataset.dwAgentApi=exposed`) | 10 live preflight skip. A failure writes `failure.txt`, `chat-tail.txt` and
+  `screenshot.png` to `verification/playtest/<utc>/` (gitignored) and prints the path.
+- **Tests:** `tests/verify-playtest-shard-control.ts` (parser, waiting logic, the runner with a fake ACE; no stack). Run it through the queue:
+  `sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/sim-vitest.sh tests/verify-playtest-shard-control.ts`.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:
@@ -52,7 +98,7 @@ in the cloud) uses the CLI; it is the same tool table (`tools/ac-agent/tools.ts`
 Prereqs: ACE + its DB in Docker (`npm run check-stack`). The daemon starts its own bridge (9127+) and, unless
 you pass `base=`, its own Vite on a **snapshot of the committed HEAD** (a sparse worktree under
 `$TMPDIR/acjs-agent/tree-<sha>`, Vite on 3127+), so other sessions saving files can't reload the game under
-the player. That Vite runs with HMR **and its WebSocket** off (`vite.agent.config.mjs`, `tools/lib/vite-no-reload.ts`): `hmr: false` alone left /@vite/client's socket, which reloads the page whenever it closes, and closing the Mac's lid (DarkWake, Chrome closes every socket) reloaded both stream players four times on 2026-10-18. The lid still drops the game socket (the client resumes, but ACE's logout quits the fellowship): keep the lid open while a stream or a party runs. A new daemon prunes old snapshots: it keeps the 3 newest plus any a live daemon serves (before 2026-10-12 none were ever removed: 57 trees, 2.9 GB). The snapshot links `node_modules` and `dat/` from the checkout you start from, or from the main checkout when that is a fresh `git worktree` without them (before 2026-10-11 such a snapshot had no `node_modules` and Vite failed with "Cannot find package 'vite'"; the daemon now repairs those trees). To verify *uncommitted* work, pass `base=http://localhost:<your vite>/`. Logs:
+the player. That Vite runs with HMR **and its WebSocket** off (`vite.agent.config.mjs`, `tools/lib/vite-no-reload.ts`; its inert /@vite/client stand-in imports /@vite/env so dev defines such as `__DW_AGENT__` still reach the page): `hmr: false` alone left /@vite/client's socket, which reloads the page whenever it closes, and closing the Mac's lid (DarkWake, Chrome closes every socket) reloaded both stream players four times on 2026-10-18. The lid still drops the game socket (the client resumes, but ACE's logout quits the fellowship): keep the lid open while a stream or a party runs. A new daemon prunes old snapshots: it keeps the 3 newest plus any a live daemon serves (before 2026-10-12 none were ever removed: 57 trees, 2.9 GB). The snapshot links `node_modules` and `dat/` from the checkout you start from, or from the main checkout when that is a fresh `git worktree` without them (before 2026-10-11 such a snapshot had no `node_modules` and Vite failed with "Cannot find package 'vite'"; the daemon now repairs those trees). To verify *uncommitted* work, pass `base=http://localhost:<your vite>/`. Logs:
 `$TMPDIR/acjs-agent/<profile>.log` (daemon, bridge, Vite, and the client's `[AC] Sent …` / server refusal
 lines, the first place to look when an action "did nothing").
 

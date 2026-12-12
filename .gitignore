@@ -40,3 +40,6 @@ dreamweave.env
 
 # tools/gen-ml-fight-replay.ts --density-sql output (local ace_world SQL, generated on demand, never committed)
 verification/density/
+
+# Phase 0 playtest gate failure dumps (tools/playtest/phase0-gate.ts)
+verification/playtest/
