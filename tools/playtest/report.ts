@@ -117,6 +117,36 @@ export function computeTotals(guides: readonly GuideRecord[]): Totals {
   return t;
 }
 
+export interface RoundStats {
+  /** Rounds with at least one record or pending guide. */
+  rounds: number;
+  /** Rounds in which every guide held (pass or wired) and none is still pending. */
+  held: number;
+  /** Held rounds in a row from round 1. */
+  streak: number;
+}
+
+/** The round a pending key (`id` or `id#N`) belongs to; a plain id is round 1. */
+const roundOfKey = (k: string): number => { const m = /#(\d+)$/.exec(k); return m ? Number(m[1]) : 1; };
+
+/**
+ * Per-round results of a repeated run, or null when the run did not repeat (no record carries `repeat`). A record with no `repeat` in a repeated run
+ * is round 1; a round with a failed, skipped or still pending guide did not hold.
+ */
+export function roundStats(r: Pick<Report, 'guides' | 'pending'>): RoundStats | null {
+  if (!r.guides.some((g) => g.repeat !== undefined)) return null;
+  const state = new Map<number, boolean>();
+  for (const g of r.guides) {
+    const n = g.repeat ?? 1;
+    state.set(n, (state.get(n) ?? true) && (g.result === 'pass' || g.result === 'wired'));
+  }
+  for (const k of r.pending) state.set(roundOfKey(k), false);
+  const order = [...state.keys()].sort((a, b) => a - b);
+  let streak = 0;
+  for (const n of order) { if (state.get(n) !== true) break; streak++; }
+  return { rounds: order.length, held: order.filter((n) => state.get(n) === true).length, streak };
+}
+
 export interface ReportHeader {
   runId: string;
   label: string;
@@ -173,6 +203,8 @@ function renderSummaryRaw(r: Report): string[] {
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
     `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,
   ];
+  const rs = roundStats(r);
+  if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
   const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);

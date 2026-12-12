@@ -11,8 +11,8 @@
  *
  *   --guide / --list / --all / --tier   which guides (exactly one of these or --chain). --list reads ids from a file (newlines, commas or spaces; # comments).
  *   --chain <file>   run a chain (tools/playtest/chains/onboarding.json): reset every listed guide once, track only the first, and after each guide assert it
- *                    complete and that the server now tracks the next. Not combinable with --repeat, --shard or --resume.
- *   --repeat N       run the whole selection N times (flake hunting); --stop-on-fail stops at the first failed guide.
+ *                    complete and that the server now tracks the next. With --repeat N the chain runs N rounds, each from a fresh reset; the summary shows rounds held and the streak. Not combinable with --shard or --resume.
+ *   --repeat N       run the whole selection N times (flake hunting); --stop-on-fail stops at the first failed guide (a chain: at the end of the first round that did not hold).
  *   --shard i/n      this machine's share of the selection (every n-th guide from the i-th): run n sim jobs, one per shard.
  *   --retries N      full retries of a failed guide, each with fresh setup (default 1); a guide that holds on a retry is flagged flaky.
  *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions). --step-timeout-s: how long one assertion is polled (default 90).
@@ -38,7 +38,7 @@ import { coverageRow, planGuide, planGuides, planLines, selectGuides, type Plan,
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, ReportError, renderSummary, runDirName, writeReport, type Report } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
-import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, ChainError } from './run-data.ts';
+import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
 import { openPlaytestSession, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 
@@ -169,7 +169,6 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   if (out.playbook === '') throw new UsageError('--playbook is required');
   if (chosen.length !== 1) throw new UsageError('give exactly one of --guide, --list, --all, --tier, --chain');
   if (out.chain !== null) {
-    if (out.repeat > 1) throw new UsageError('--chain cannot be combined with --repeat: a chain runs once, in order');
     if (out.shard !== null) throw new UsageError('--chain cannot be combined with --shard: the guides depend on each other');
     if (out.resume !== null) throw new UsageError('--chain cannot be combined with --resume: a chain starts again from its first guide');
     if (out.optional) throw new UsageError('--chain cannot be combined with --optional');
@@ -190,6 +189,11 @@ function clientSha(): string {
 }
 
 /** Overall run ceiling: every guide's budget over all its attempts and rounds, plus a quarter hour of setup, capped at 8 h. */
+/** The three stamp readers a run hands the executor: classification (readStamps), the gate erase set (gateStamps) and what earlier chain guides read (guideReads). */
+export function stampReaders(pb: Playbook, plans: readonly Plan[]): Pick<BatchOptions, 'readStamps' | 'gateStamps' | 'guideReads'> {
+  return { readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))), guideReads: guideReadStamps(pb) };
+}
+
 export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'>): number {
   const per = plans.reduce((s, p) => s + (args.guideTimeoutS !== null ? args.guideTimeoutS * 1000 : defaultGuideTimeoutMs(p)), 0);
   return Math.min(8 * 3600, Math.ceil((per * (args.retries + 1) * args.repeat) / 1000) + 900);
@@ -256,7 +260,7 @@ async function main(): Promise<number> {
       const onProgress: NonNullable<BatchOptions['onProgress']> = (guides, pending, aborted) => writeReport(runDir, buildReport(header, guides, aborted, pending));
       const opts: BatchOptions = {
         playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: args.repeat, resume, retries: args.retries,
-        stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))),
+        stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stampReaders(pb, plans),
         shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = sha; },
       };
       const r: BatchResult = chainSpec !== null

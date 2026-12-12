@@ -65,6 +65,8 @@ export interface ExecOptions {
   setupOverride?: Action[];
   /** The stamps the guide's own NPCs write (see run-data.ts gateStampReader): erased in the setup of a plain guide and of a chain's first guide, so a rerun starts clean. */
   gateStamps?: (guideId: string) => string[];
+  /** Every stamp a guide's own conditions read (steps, complete, requires), lowercase or not: a chain retry of a later guide must not erase what an EARLIER guide of the chain needs. */
+  guideReads?: (guideId: string) => string[];
   /** Runs after `assert guide <id> complete` held (chain mode); it adds the record of what it did with `a.record` (also when it throws). A throw fails the guide. */
   afterFinal?: (a: AttemptApi) => Promise<void>;
   /** The round, when the run repeats the selection. */
@@ -756,15 +758,58 @@ export function chainSetup(plan: Plan, first: boolean, allIds: readonly string[]
 export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan>, ports: ExecPorts, o: BatchOptions): Promise<BatchResult> {
   const guides: GuideRecord[] = [];
   const ids = chain.links.map((l) => l.id);
+  const rounds = Math.max(1, o.repeat ?? 1);
+  const keyOf = (id: string, round: number): string => recordKey(id, rounds > 1 ? round : undefined);
+  const pendingFrom = (round: number, link: number): string[] => {
+    const out: string[] = [];
+    for (let r = round; r <= rounds; r++) for (let k = r === round ? link : 0; k < ids.length; k++) out.push(keyOf(ids[k], r));
+    return out;
+  };
   const check = await checkServer(ports.control, o.playbookSha, o.allowUnknownSha ?? false);
   if (!check.ok) {
     const aborted = { guide: null, reason: redactSecrets(check.message) };
-    o.onProgress?.(guides, ids, aborted);
-    return { guides, aborted, pending: ids, guidesSha: null, exit: EXIT.SETUP };
+    const pending = pendingFrom(1, 0);
+    o.onProgress?.(guides, pending, aborted);
+    return { guides, aborted, pending, guidesSha: null, exit: EXIT.SETUP };
   }
   if (check.warning) ports.log(redactSecrets(`[run] WARNING: ${check.warning}`));
   o.onServerChecked?.(check.guidesSha);
   const names = o.names ?? new Map<string, string>();
+  let aborted: Report['aborted'] = null;
+  let pending: string[] = [];
+  for (let round = 1; round <= rounds && aborted === null; round++) {
+    const res = await runChainRound(chain, plans, ports, { ...o, names, repeat: rounds > 1 ? round : undefined }, guides, pendingFrom(round + 1, 0));
+    aborted = res.aborted;
+    pending = res.aborted ? pendingFrom(round, res.stoppedAt) : [];
+    if (aborted === null && o.stopOnFail && !roundHeld(guides, round)) {
+      pending = pendingFrom(round + 1, 0);
+      break;
+    }
+  }
+  o.onProgress?.(guides, pending, aborted);
+  return { guides, aborted, pending, guidesSha: check.guidesSha, exit: exitFor(guides, aborted) };
+}
+
+/** True when every record of round `round` held (pass or wired). A record with no `repeat` is round 1. */
+function roundHeld(guides: readonly GuideRecord[], round: number): boolean {
+  const of = guides.filter((g) => (g.repeat ?? 1) === round);
+  return of.length > 0 && of.every((g) => g.result === 'pass' || g.result === 'wired');
+}
+
+/** One pass over the chain's links, appending to `guides`. Returns the abort (or null) and the link it stopped at. */
+async function runChainRound(
+  chain: ChainSpec, plans: ReadonlyMap<string, Plan>, ports: ExecPorts, o: BatchOptions, guides: GuideRecord[],
+  laterRounds: string[],
+): Promise<{ aborted: Report['aborted']; stoppedAt: number }> {
+  const ids = chain.links.map((l) => l.id);
+  const names = o.names ?? new Map<string, string>();
+  // A retry of link i runs the plan's own setup, which would erase the gate stamps of that guide's NPCs mid-chain: leave out every stamp an EARLIER link reads.
+  const retryGate = (i: number): BatchOptions['gateStamps'] => {
+    const gate = o.gateStamps;
+    if (!gate) return undefined;
+    const earlier = new Set(chain.links.slice(0, i).flatMap((l) => o.guideReads?.(l.id) ?? []).map((n) => n.toLowerCase()));
+    return (id) => gate(id).filter((n) => !earlier.has(n.toLowerCase()));
+  };
   let aborted: Report['aborted'] = null;
   let stoppedBy: string | null = null;
   let i = 0;
@@ -773,7 +818,9 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
     const plan = plans.get(link.id);
     if (!plan) throw new Error(`chain ${chain.id}: no plan for ${link.id}`);
     if (stoppedBy !== null) {
-      guides.push({ id: plan.guideId, tier: plan.tier, mode: plan.mode, attempt: 0, result: 'skipped', flaky: false, classification: null, ms: 0, steps: [], failure: { step: 'chain', reason: `chain stopped after ${stoppedBy}`, dumpDir: null } });
+      const skipped: GuideRecord = { id: plan.guideId, tier: plan.tier, mode: plan.mode, attempt: 0, result: 'skipped', flaky: false, classification: null, ms: 0, steps: [], failure: { step: 'chain', reason: `chain stopped after ${stoppedBy}`, dumpDir: null } };
+      if (o.repeat !== undefined && o.repeat > 1) skipped.repeat = o.repeat;
+      guides.push(skipped);
       continue;
     }
     if (o.shouldStop?.()) { aborted = { guide: null, reason: 'the run deadline passed' }; break; }
@@ -802,17 +849,15 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
     try {
       // The first guide of a chain resets every listed guide, so it erases the gate stamps of every listed guide's NPCs too.
       const chainErases = i === 0 && o.gateStamps ? [...new Set(ids.flatMap((id) => o.gateStamps!(id)))].sort() : [];
-      const rec = await runPlan(plan, ports, { ...o, names, setupOverride: withGateErases(chainSetup(plan, i === 0, ids), chainErases), afterFinal });
+      const rec = await runPlan(plan, ports, { ...o, names, gateStamps: retryGate(i), setupOverride: withGateErases(chainSetup(plan, i === 0, ids), chainErases), afterFinal });
       guides.push(rec);
-      o.onProgress?.(guides, ids.slice(i + 1), null);
+      o.onProgress?.(guides, [...ids.slice(i + 1).map((id) => recordKey(id, o.repeat)), ...laterRounds], null);
       if (rec.result !== 'pass' && rec.result !== 'wired') stoppedBy = `${rec.id} (${rec.result})`;
     } catch (e) {
       if (!(e instanceof AbortBatch)) throw e;
-      aborted = { guide: link.id, reason: e.message };
+      aborted = { guide: recordKey(link.id, o.repeat), reason: e.message };
       break;
     }
   }
-  const pending = aborted ? ids.slice(i) : [];
-  o.onProgress?.(guides, pending, aborted);
-  return { guides, aborted, pending, guidesSha: check.guidesSha, exit: exitFor(guides, aborted) };
+  return { aborted, stoppedAt: i };
 }

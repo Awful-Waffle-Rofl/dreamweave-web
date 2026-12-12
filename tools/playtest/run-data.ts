@@ -129,3 +129,26 @@ export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>):
     return out;
   };
 }
+
+function allStamps(c: Condition, out: string[]): void {
+  if ('stamp' in c) out.push(c.stamp.toLowerCase());
+  else if ('stampCount' in c) out.push(c.stampCount.toLowerCase());
+  else if ('allOf' in c) c.allOf.forEach((x) => allStamps(x, out));
+  else if ('anyOf' in c) c.anyOf.forEach((x) => allStamps(x, out));
+}
+
+/**
+ * `guideId => every stamp the guide's conditions read` (each step's `done`, `complete` and `requires`, at any depth), lowercase, sorted, unique. Unlike
+ * stepStampReader this keeps the stamp leaves of a step that also reads a detector (a hand-in step's `anyOf` stamp): a chain retry must not erase those.
+ */
+export function guideReadStamps(pb: Playbook): (guideId: string) => string[] {
+  return (guideId) => {
+    const g = pb.guides[guideId];
+    if (!g) return [];
+    const out: string[] = [];
+    for (const s of g.steps) allStamps(s.done, out);
+    allStamps(g.complete, out);
+    g.requires.forEach((c) => allStamps(c, out));
+    return [...new Set(out)].sort();
+  };
+}

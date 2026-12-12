@@ -10,10 +10,10 @@ import * as fsMod from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
-import { defaultRunTimeoutS, parseArgs, selectIds, UsageError } from '../tools/playtest/run-guides.ts';
-import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader } from '../tools/playtest/run-data.ts';
+import { defaultRunTimeoutS, parseArgs, selectIds, stampReaders, UsageError } from '../tools/playtest/run-guides.ts';
+import { ChainError, guideReadStamps, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader } from '../tools/playtest/run-data.ts';
 import { withGateErases } from '../tools/playtest/executor.ts';
-import { asciiEscape, buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
+import { asciiEscape, buildReport, computeTotals, loadReport, roundStats, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
 import { agentAnswer, makeAgentPort } from '../tools/playtest/session.ts';
 import { result as toolResult, TOOL_BY_NAME } from '../tools/ac-agent/tools.ts';
 import { toolContent } from '../tools/ac-agent/mcp-server.ts';
@@ -59,9 +59,10 @@ describe('run-guides arguments', () => {
     expect(parseArgs(['--playbook', 'p', '--all', '--allow-unknown-sha'], {}).allowUnknownSha).toBe(true);
   });
 
-  it('a chain stands alone: no --repeat, --shard, --resume or --optional with it', () => {
+  it('a chain takes --repeat and --stop-on-fail, but not --shard, --resume or --optional', () => {
     expect(parseArgs(['--playbook', 'p', '--chain', 'c.json'], {}).chain).toBe('c.json');
-    for (const extra of [['--repeat', '2'], ['--shard', '1/2'], ['--resume', 'r.json'], ['--optional']]) expect(bad(['--playbook', 'p', '--chain', 'c.json', ...extra]), extra.join(' ')).toContain('--chain cannot be combined');
+    expect(parseArgs(['--playbook', 'p', '--chain', 'c.json', '--repeat', '3', '--stop-on-fail'], {})).toMatchObject({ chain: 'c.json', repeat: 3, stopOnFail: true });
+    for (const extra of [['--shard', '1/2'], ['--resume', 'r.json'], ['--optional']]) expect(bad(['--playbook', 'p', '--chain', 'c.json', ...extra]), extra.join(' ')).toContain('--chain cannot be combined');
     expect(bad(['--playbook', 'p', '--chain', 'c.json', '--all'])).toContain('exactly one of');
   });
 
@@ -158,6 +159,38 @@ describe('gate stamps (a rerun starts clean)', () => {
     expect(gateStampReader(book, plans)('Nope')).toEqual([]);
   });
 
+  it('a guide giver that no step talks to still counts: its stamps are in the erase list', () => {
+    const book = pb();
+    const guide = Object.values(book.guides).find((g) => g.giver)!;
+    book.writers['onlygiverstamp'] = [{ wcid: guide.giver!.wcid, trigger: 'Use', itemWcid: null, itemName: null }];
+    const bare = { ...planGuides(book, [guide.id])[0], steps: [] };
+    const gate = gateStampReader(book, new Map([[guide.id, bare]]))(guide.id);
+    expect(gate).toContain('onlygiverstamp');
+    const ungiven = { ...book, guides: { ...book.guides, [guide.id]: { ...guide, giver: null } } };
+    expect(gateStampReader(ungiven, new Map([[guide.id, bare]]))(guide.id)).not.toContain('onlygiverstamp');
+  });
+
+  it('guideReadStamps lists every stamp leaf of the guide conditions, including the stamp inside an anyOf with a hand-in', () => {
+    const book = pb();
+    const read = guideReadStamps(book);
+    const g = book.guides.PathwardenHoltburg;
+    const all = read('PathwardenHoltburg');
+    expect(all).toEqual([...all].sort());
+    expect(all).toContain('lifestonefound1111');
+    expect(all.every((n) => n === n.toLowerCase())).toBe(true);
+    expect(read('Nope')).toEqual([]);
+    expect(g).toBeDefined();
+  });
+
+  it('stampReaders hands the executor all three readers, each answering for the plans it was given', () => {
+    const book = pb();
+    const plans = planGuides(book, ['PathwardenHoltburg']);
+    const r = stampReaders(book, plans);
+    expect(r.readStamps).toBeTypeOf('function');
+    expect(r.gateStamps!('PathwardenHoltburg')).toEqual(gateStampReader(book, new Map(plans.map((p) => [p.guideId, p])))('PathwardenHoltburg'));
+    expect(r.guideReads!('PathwardenHoltburg')).toContain('lifestonefound1111');
+  });
+
   it('puts one stamp erase per name right after reset inv, and leaves a setup with no reset alone', () => {
     const setup = [{ kind: 'shard' as const, verb: 'reset quests G' }, { kind: 'shard' as const, verb: 'reset inv' }, { kind: 'shard' as const, verb: 'track G' }];
     expect(withGateErases(setup, ['a', 'b']).map((a) => (a.kind === 'shard' ? a.verb : a.kind))).toEqual(['reset quests G', 'reset inv', 'stamp erase a', 'stamp erase b', 'track G']);
@@ -175,6 +208,17 @@ describe('report', () => {
     const t = computeTotals([rec(), rec({ id: 'B', result: 'wired' }), rec({ id: 'C', result: 'fail', classification: 'content', failure: { step: 's', reason: 'r', dumpDir: '/d' } }), rec({ id: 'D', result: 'skipped', classification: 'env' }), rec({ id: 'E', flaky: true, attempt: 2 })]);
     expect(t).toMatchObject({ guides: 5, pass: 2, wired: 1, fail: 1, skipped: 1, flaky: 1, ms: 7500 });
     expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1 });
+  });
+
+  it('roundStats: null without repeat; a held round, a failed round and a pending round break the streak at the right place', () => {
+    expect(roundStats({ guides: [rec()], pending: [] })).toBeNull();
+    const held = (n: number): GuideRecord[] => [rec({ id: 'A', repeat: n }), rec({ id: 'B', repeat: n, result: 'wired' })];
+    expect(roundStats({ guides: [...held(1), ...held(2), ...held(3)], pending: [] })).toEqual({ rounds: 3, held: 3, streak: 3 });
+    const failed = [rec({ id: 'A', repeat: 3 }), rec({ id: 'B', repeat: 3, result: 'fail' })];
+    expect(roundStats({ guides: [...held(1), ...held(2), ...failed, ...held(4)], pending: [] })).toEqual({ rounds: 4, held: 3, streak: 2 });
+    expect(roundStats({ guides: [...held(1), rec({ id: 'A', repeat: 2 })], pending: ['B#2', 'A#3', 'B#3'] })).toEqual({ rounds: 3, held: 1, streak: 1 });
+    expect(roundStats({ guides: [rec({ id: 'A', repeat: undefined })], pending: [] })).toBeNull();
+    expect(renderSummary(buildReport(header, [...held(1), ...held(2)], null, [])).join('\n')).toContain('- rounds: 2  held 2  streak 2');
   });
 
   it('the report carries schema 1, the header, totals, the abort and the pending ids; json round-trips through parseReport', () => {

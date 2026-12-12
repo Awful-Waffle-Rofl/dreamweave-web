@@ -772,6 +772,113 @@ describe('chains', () => {
     expect(r.w.sent).toContain('track B');
   });
 
+  const erased = (r: Rig): string[] => r.w.sent.filter((l) => l.startsWith('stamp erase '));
+  const gates: Record<string, string[]> = { A: ['a1', 'shared'], B: ['b1', 'shared'], C: [] };
+
+  it('gate stamps: the chain\'s first guide erases the union once, after reset inv; guide 2\'s first attempt sends none', async () => {
+    const r = rig();
+    healthy(r);
+    await runChain(chain, plans(), r.ports, { ...NO_RETRY, stepMs: 3000, gateStamps: (id) => gates[id] ?? [] });
+    expect(erased(r)).toEqual(['stamp erase a1', 'stamp erase b1', 'stamp erase shared']);
+    const first = r.w.sent.indexOf('stamp erase a1');
+    expect(first).toBeGreaterThan(idx(r.w, 'reset inv'));
+    expect(first).toBeLessThan(idx(r.w, 'stamp set Req'));
+    expect(first).toBeLessThan(idx(r.w, 'assert guide A complete'));
+  });
+
+  it('gate stamps: a retry of a later guide erases its own NPC stamps, but never one an EARLIER guide of the chain reads', async () => {
+    const r = rig();
+    healthy(r);
+    let skip = true;
+    const base = r.agent.onAct;
+    r.agent.onAct = (k, n) => { if (n === 'B.b0' && skip) { skip = false; return; } base(k, n); };
+    const out = await runChain(chain, plans(), r.ports, { playbookSha: SHA, retries: 1, stepMs: 3000, gateStamps: (id) => gates[id] ?? [], guideReads: (id) => (id === 'A' ? ['Shared', 'a-done'] : []) });
+    expect(out.guides[1]).toMatchObject({ id: 'B', result: 'pass', flaky: true, attempt: 2 });
+    expect(erased(r)).toEqual(['stamp erase a1', 'stamp erase b1', 'stamp erase shared', 'stamp erase b1']);
+  });
+
+  it('gate stamps: a retry of the FIRST guide erases its own stamps (nothing earlier to protect)', async () => {
+    const r = rig();
+    healthy(r);
+    let skip = true;
+    const base = r.agent.onAct;
+    r.agent.onAct = (k, n) => { if (n === 'A.a0' && skip) { skip = false; return; } base(k, n); };
+    await runChain(chain, plans(), r.ports, { playbookSha: SHA, retries: 1, stepMs: 3000, gateStamps: (id) => gates[id] ?? [], guideReads: () => ['shared'] });
+    expect(erased(r)).toEqual(['stamp erase a1', 'stamp erase b1', 'stamp erase shared', 'stamp erase a1', 'stamp erase shared']);
+  });
+
+  it('runPlan with gateStamps: erases after reset inv and before track, on the first attempt and again on a retry', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    let acts = 0;
+    r.agent.onAct = () => { if (++acts >= 2) r.w.done.add('s0'); };
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 1, stepMs: 2000, gateStamps: () => ['x', 'y'] });
+    expect(rec.attempt).toBe(2);
+    expect(erased(r)).toEqual(['stamp erase x', 'stamp erase y', 'stamp erase x', 'stamp erase y']);
+    const firstTrack = r.w.sent.indexOf('track G');
+    expect(r.w.sent.indexOf('stamp erase x')).toBeGreaterThan(r.w.sent.indexOf('reset inv'));
+    expect(r.w.sent.indexOf('stamp erase y')).toBeLessThan(firstTrack);
+  });
+
+  it('runPlan without gateStamps sends no erase', async () => {
+    const r = rig();
+    r.agent.onAct = () => { r.w.done.add('s0'); };
+    await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, NO_RETRY);
+    expect(erased(r)).toEqual([]);
+  });
+
+  it('repeat: each round resets and erases afresh, records carry the round, pending keys name the rounds, and the summary has the streak', async () => {
+    const r = rig();
+    healthy(r);
+    const out = await runChain(chain, plans(), r.ports, { ...NO_RETRY, stepMs: 3000, repeat: 3, gateStamps: (id) => gates[id] ?? [] });
+    expect(out.exit).toBe(0);
+    expect(out.guides.map((x) => [x.id, x.repeat ?? 1, x.result])).toEqual([
+      ['A', 1, 'pass'], ['B', 1, 'pass'], ['C', 1, 'pass'], ['A', 2, 'pass'], ['B', 2, 'pass'], ['C', 2, 'pass'], ['A', 3, 'pass'], ['B', 3, 'pass'], ['C', 3, 'pass'],
+    ]);
+    expect(r.w.sent.filter((l) => l.startsWith('reset quests'))).toEqual(['reset quests A,B,C', 'reset quests A,B,C', 'reset quests A,B,C']);
+    expect(erased(r)).toHaveLength(9);
+    expect(out.pending).toEqual([]);
+    const header = { runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'c' };
+    expect(renderSummary(buildReport(header, out.guides, out.aborted, out.pending)).join('\n')).toContain('- rounds: 3  held 3  streak 3');
+  });
+
+  it('repeat with stopOnFail stops after the first round that did not hold; without it the next round still runs', async () => {
+    const mk = async (stopOnFail: boolean) => {
+      const r = rig();
+      healthy(r);
+      let round = 0;
+      r.w.override = (l, w) => {
+        if (l === 'reset quests A,B,C') round++;
+        if (l === 'goto step B b0') { if (round === 2) return res('goto-step', 'OK'); w.tracked = 'B'; return res('goto-step', 'OK'); }
+        return undefined;
+      };
+      return { r, out: await runChain(chain, plans(), r.ports, { ...NO_RETRY, stepMs: 3000, repeat: 3, stopOnFail }) };
+    };
+    const stop = await mk(true);
+    expect(stop.out.guides.map((x) => [x.id, x.repeat ?? 1, x.result])).toEqual([
+      ['A', 1, 'pass'], ['B', 1, 'pass'], ['C', 1, 'pass'], ['A', 2, 'fail'], ['B', 2, 'skipped'], ['C', 2, 'skipped'],
+    ]);
+    expect(stop.out.pending).toEqual(['A#3', 'B#3', 'C#3']);
+    expect(stop.out.exit).toBe(1);
+    const header = { runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'c' };
+    expect(renderSummary(buildReport(header, stop.out.guides, stop.out.aborted, stop.out.pending)).join('\n')).toContain('- rounds: 3  held 1  streak 1');
+    const go = await mk(false);
+    expect(go.out.guides.filter((x) => (x.repeat ?? 1) === 3).map((x) => x.result)).toEqual(['pass', 'pass', 'pass']);
+    expect(go.out.pending).toEqual([]);
+  });
+
+  it('repeat: a deadline abort in round 2 names the rest of round 2 and all of round 3 as pending', async () => {
+    const r = rig();
+    healthy(r);
+    let calls = 0;
+    const out = await runChain(chain, plans(), r.ports, { ...NO_RETRY, stepMs: 3000, repeat: 3, shouldStop: () => ++calls > 4 });
+    expect(out.aborted?.reason).toContain('deadline');
+    expect(out.guides.length).toBeLessThan(9);
+    const ran = out.guides.map((x) => `${x.id}${(x.repeat ?? 1) > 1 ? '#' + x.repeat : ''}`);
+    const all = ['A', 'B', 'C', 'A#2', 'B#2', 'C#2', 'A#3', 'B#3', 'C#3'];
+    expect([...ran, ...out.pending]).toEqual(all);
+  });
+
   it('the server check applies to a chain too', async () => {
     const r = rig();
     r.w.guidesSha = '0000000000000000';
