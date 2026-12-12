@@ -51,13 +51,24 @@ describe('acgl2 Frame UBO (std140)', () => {
     const out = new Float32Array(FRAME_FLOATS);
     packFrame(out, frameInput());
     expect(Array.from(out.subarray(16, 19)).map((v) => +v.toFixed(4))).toEqual([0.1, 0.9, 0.2]);
-    expect(out[19]).toBe(0);
+    expect(out[19]).toBe(1); // landTexScale, 1 when the input leaves it out
     expect(Array.from(out.subarray(20, 23)).map((v) => +v.toFixed(4))).toEqual([0.8, 0.7, 0.6]);
     expect(Array.from(out.subarray(24, 27)).map((v) => +v.toFixed(4))).toEqual([0.35, 0.3, 0.25]);
     expect(out[27]).toBeCloseTo(1.4, 6);
     expect(Array.from(out.subarray(28, 31)).map((v) => +v.toFixed(4))).toEqual([0.5, 0.55, 0.6]);
     expect(out[31]).toBe(1);
     expect([out[32], out[33], out[34], out[35]]).toEqual([30, 500, 1, 12.5]);
+  });
+
+  it('landTexScale rides sunDir.w: the terrain texture coordinates per cell, 1 when omitted', () => {
+    expect(FRAME_OFFSET.landTexScale).toBe(FRAME_OFFSET.sunDir + 3);
+    const out = new Float32Array(FRAME_FLOATS);
+    packFrame(out, frameInput({ landTexScale: 2 }));
+    expect(out[19]).toBe(2);
+    packFrame(out, frameInput({ landTexScale: 0.5 }));
+    expect(out[19]).toBe(0.5);
+    packFrame(out, frameInput());
+    expect(out[19]).toBe(1);
   });
 
   it('no fog: enabled = 0 and near/far/colour are zero; outputSrgb false writes 0', () => {

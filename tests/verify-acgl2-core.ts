@@ -247,6 +247,29 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.stats.glCalls).toBe(a.cache.stats.glCalls);
   });
 
+  it('beginFrame hands the frame input\'s landscapeTexScale to the Frame block and its anisotropy to the texture arrays (and 1 / 1 when omitted)', () => {
+    const fake = createFakeGl({ extensions: ['EXT_texture_filter_anisotropic'], maxAnisotropy: 8 });
+    const a = new Acgl2({ gl: fake.gl });
+    a.finishPrograms();
+    const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const proj = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, -1, 0, 0, -1, 0]);
+    const base = {
+      view, proj, cameraPos: new Float64Array(3),
+      env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    const sunW = (): number => {
+      const bytes = fake.bufferBytes(a.ubos!.frameBuffer)!;
+      return new Float32Array(bytes.buffer, bytes.byteOffset, FRAME_BYTES / 4)[19];
+    };
+    a.beginFrame({ ...base, landscapeTexScale: 2, anisotropy: 64 });
+    expect(sunW()).toBe(2);
+    expect(a.textures!.anisotropy).toBe(8); // clamped to the device cap
+    a.beginFrame({ ...base, frameNo: 2 });
+    expect(sunW()).toBe(1);
+    expect(a.textures!.anisotropy).toBe(1);
+  });
+
   it('beginFrame/drawOpaque/drawAlpha run an empty world without drawing anything', () => {
     const fake = createFakeGl();
     const a = new Acgl2({ gl: fake.gl });

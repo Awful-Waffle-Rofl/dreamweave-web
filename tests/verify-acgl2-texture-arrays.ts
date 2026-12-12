@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { MAX_GROUP_BYTES, TextureArrays, buildMipChain, mipLevelCount, mipSize } from '../packages/acgl2/src/gl/TextureArrays.js';
-import { FAKE_MINIMUMS, createFakeGl, type FakeLimits } from './_harness/acgl2FakeGl.ts';
+import { ANISO_PNAME, FAKE_MINIMUMS, createFakeGl, type FakeLimits } from './_harness/acgl2FakeGl.ts';
 
 function rig(limits: Partial<FakeLimits> = {}, opts: { startLayers?: number; maxTotalBytes?: number } = {}) {
   const fake = createFakeGl({ limits });
@@ -168,5 +168,79 @@ describe('acgl2 TextureArrays', () => {
     expect(() => r.arrays.acquire('a', { width: 8, height: 8 }, [img(8, 8), img(4, 4)])).toThrow(/mip levels/);
     const ok = buildMipChain(img(8, 8), 8, 8);
     expect(r.arrays.acquire('a', { width: 8, height: 8 }, ok)).not.toBeNull();
+  });
+});
+
+describe('acgl2 TextureArrays anisotropy', () => {
+  const aniso = (fake: ReturnType<typeof createFakeGl>): number[] => fake.textures.map((t) => t.params[String(ANISO_PNAME)]).filter((v) => v !== undefined);
+  function anisoRig(maxAnisotropy = 16, ext = true) {
+    const fake = createFakeGl({ extensions: ext ? ['EXT_texture_filter_anisotropic'] : [], maxAnisotropy });
+    const cache = new GlStateCache(fake.gl);
+    const arrays = new TextureArrays(fake.gl, cache, fake.limits, {});
+    return { fake, arrays };
+  }
+
+  it('is isotropic by default: the level set is 1', () => {
+    const r = anisoRig();
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.flush();
+    expect(r.arrays.anisotropy).toBe(1);
+    expect(r.fake.textures.length).toBe(1);
+    expect(aniso(r.fake)).toEqual([1]); // an explicit 1 (isotropic), never the device cap
+  });
+
+  it('a level is clamped to [1, the device cap] and set on a texture made after it', () => {
+    const r = anisoRig(8);
+    r.arrays.setAnisotropy(64);
+    expect(r.arrays.maxAnisotropy).toBe(8);
+    expect(r.arrays.anisotropy).toBe(8);
+    r.arrays.setAnisotropy(0);
+    expect(r.arrays.anisotropy).toBe(1);
+    r.arrays.setAnisotropy(Number.NaN);
+    expect(r.arrays.anisotropy).toBe(1);
+    r.arrays.setAnisotropy(4);
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.flush();
+    expect(aniso(r.fake)).toEqual([4]);
+  });
+
+  it('a change reaches textures that already exist, once, and costs no GL calls while the level holds', () => {
+    const r = anisoRig();
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.acquire('b', { width: 16, height: 16 }, img(16, 16));
+    r.arrays.flush();
+    expect(aniso(r.fake)).toEqual([1, 1]);
+    r.arrays.setAnisotropy(16);
+    const from = r.fake.log.length;
+    r.arrays.flush();
+    expect(aniso(r.fake)).toEqual([16, 16]);
+    const set = r.fake.since(from).filter((c) => c.name === 'texParameterf');
+    expect(set.length).toBe(2);
+    const quiet = r.fake.log.length;
+    r.arrays.flush();
+    r.arrays.setAnisotropy(16);
+    r.arrays.flush();
+    expect(r.fake.log.length).toBe(quiet); // nothing to do: not one GL call
+  });
+
+  it('a texture that grows or is restored after a context loss gets the level again', () => {
+    const r = anisoRig();
+    r.arrays.setAnisotropy(16);
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.flush();
+    r.arrays.contextLost();
+    r.arrays.flush();
+    expect(aniso(r.fake)).toEqual([16, 16]); // the second texture is the restored one
+  });
+
+  it('does nothing without the extension (the level reads back as 1)', () => {
+    const r = anisoRig(16, false);
+    r.arrays.setAnisotropy(16);
+    expect(r.arrays.maxAnisotropy).toBe(1);
+    expect(r.arrays.anisotropy).toBe(1);
+    r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8));
+    r.arrays.flush();
+    expect(aniso(r.fake)).toEqual([]);
+    expect(r.fake.count('texParameterf')).toBe(0);
   });
 });

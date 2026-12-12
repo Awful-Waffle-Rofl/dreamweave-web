@@ -21,7 +21,7 @@
  * buffer may still use. The vertex buffer uses COPY_WRITE_BUFFER and never touches the VAO.
  *
  * Input shape: a structural copy of `buildGfxObjGeometry`'s output (packages/renderer/src/models/GfxObjMesh.ts): typed arrays,
- * Y-up, winding already reversed, `surfaceIndices` and `doubleSided` per TRIANGLE. A double-sided triangle gets a reversed copy
+ * Y-up, winding already in acgl2's order (CCW front for the mirrored frame, i.e. world-geom's order with two indices swapped per triangle, done by `ModelLib.addMesh`; the arena does not touch it), `surfaceIndices` and `doubleSided` per TRIANGLE. A double-sided triangle gets a reversed copy
  * (a, c, b) on negated-normal vertices immediately after it, as retail's ConstructMesh and the renderer's oneProgramMesh do, so
  * the shader never has to flip a normal. Batches come out in ascending surface-index order (retail's batch order).
  */

@@ -8,7 +8,7 @@
  *   land    like opaque, with the land program
  *   opaqueLequal  opaque with depthFunc LEQUAL (the redraw after a punch stamped the same depth)
  * Additive surfaces (dst ONE) are a per-surface blend: the world model adds pipelines for them in M1-5. All cull back faces
- * (the arena's winding is already the renderer's CCW-front); `land` too.
+ * (the arena's winding is already acgl2's CCW-front: see the winding contract in the README); `land` too.
  */
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';

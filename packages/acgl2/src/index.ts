@@ -70,6 +70,19 @@ export interface FrameInput {
   /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
   degradeDistance?: number;
   /**
+   * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
+   * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
+   * Detail of the EoL region), 0.5 the top-left half (Low). 1 when omitted.
+   */
+  landscapeTexScale?: number;
+  /**
+   * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
+   * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
+   * samples at the device's cap. The max anisotropy wanted, clamped to the device's (EXT_texture_filter_anisotropic; 1 or an absent
+   * extension = isotropic). 1 when omitted.
+   */
+  anisotropy?: number;
+  /**
    * true = the target holds display-encoded (sRGB) values: the canvas, or any scene target three.js treats as sRGB whatever its storage format
    * (the Enhanced scene target is tagged sRGB in both its 8-bit and HalfFloat forms). false = only a target three.js treats as linear. The host
    * sets it by three's own encode rule.
@@ -272,6 +285,7 @@ export class Acgl2 {
     this.world.store = lib;
     const terr = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
     const alpha = new TextureArrays(this.gl, this.cache, this.caps, { startLayers: 64 });
+    terr.setAnisotropy(this.wantAniso); alpha.setAnisotropy(this.wantAniso);
     this.terrainArrays = { terr, alpha };
     const tt = new TerrainTextures(terr, alpha, lib.decoder);
     const texMerge = dats.region.terrainInfo.landSurfaces.texMerge;
@@ -316,12 +330,24 @@ export class Acgl2 {
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
 
+  /** The anisotropy last asked for, so a terrain array made by a later `attachDats` starts at it. */
+  private wantAniso = 1;
+
+  /** Every texture array: the model/surface textures and both terrain arrays (colour and alpha maps; three filters its landscape alpha maps like the rest). */
+  private setAnisotropy(level: number): void {
+    this.wantAniso = level;
+    this.textures?.setAnisotropy(level);
+    this.terrainArrays?.terr.setAnisotropy(level);
+    this.terrainArrays?.alpha.setAnisotropy(level);
+  }
+
   /** Cull, pick levels and fill the lists, then upload the uniforms. CPU work plus the uniform upload. */
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
     this.submitMs = 0;
+    this.setAnisotropy(f.anisotropy ?? 1);
     w.cull(f);
     w.updateUniforms(f);
     this.lastFrame = f;

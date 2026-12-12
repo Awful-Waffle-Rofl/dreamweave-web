@@ -136,31 +136,46 @@ function terrainPixelCheck(a: Acgl2, canvas: HTMLCanvasElement, gl: WebGL2Render
   };
   const lo = 0.2, hi = 0.8;
   const cells: Array<{ cell: number; render: number[]; oracle: number[]; meanAbs: number; maxAbs: number; px: number }> = [];
+  // Quadrant windows: the inner window split into SW, SE, NW, NE sub-windows (cell-local fa east, fb north). A per-cell mean is blind to an
+  // alpha map rotated or mirrored inside a symmetric window; a quadrant mean is not.
+  const quads: Array<{ cell: number; q: number; render: number[]; oracle: number[]; meanAbs: number; maxAbs: number; px: number }> = [];
+  const mid = (lo + hi) / 2;
   const render = [0, 0, 0], acc = [0, 0, 0], tmp = [0, 0, 0];
+  /** Mean rendered colour and mean oracle colour of the sub-window [fa0,fa1] x [fb0,fb1] of one cell. */
+  const windowMeans = (col: number, row: number, cell: number, fa0: number, fa1: number, fb0: number, fb1: number): { r: number[]; o: number[]; n: number } => {
+    const corner = (fa: number, fb: number): [number, number] => {
+      const lx = (col + fa) * 24, ly = (row + fb) * 24;
+      const g = sampler.sample(lx, ly);
+      return project(bx * 192 + lx, g ? g.z : 0, by * 192 + ly);
+    };
+    const cs = [corner(fa0, fb0), corner(fa1, fb0), corner(fa0, fb1), corner(fa1, fb1)];
+    const x0 = Math.ceil(Math.min(...cs.map((c) => c[0]))), x1 = Math.floor(Math.max(...cs.map((c) => c[0])));
+    const y0 = Math.ceil(Math.min(...cs.map((c) => c[1]))), y1 = Math.floor(Math.max(...cs.map((c) => c[1])));
+    render[0] = render[1] = render[2] = 0;
+    let n = 0;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = (y * SIZE + x) * 4; render[0] += buf[i]; render[1] += buf[i + 1]; render[2] += buf[i + 2]; n++; }
+    acc[0] = acc[1] = acc[2] = 0;
+    const G = 16;
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { oracle(cell, fa0 + ((i + 0.5) / G) * (fa1 - fa0), fb0 + ((j + 0.5) / G) * (fb1 - fb0), tmp); acc[0] += tmp[0]; acc[1] += tmp[1]; acc[2] += tmp[2]; }
+    return { r: render.map((v) => v / Math.max(1, n)), o: acc.map((v) => v / (G * G)), n };
+  };
   for (let col = 0; col < 8; col++) {
     for (let row = 0; row < 8; row++) {
       const cell = col * 8 + row;
-      const corner = (fa: number, fb: number): [number, number] => {
-        const lx = (col + fa) * 24, ly = (row + fb) * 24;
-        const g = sampler.sample(lx, ly);
-        return project(bx * 192 + lx, g ? g.z : 0, by * 192 + ly);
-      };
-      const cs = [corner(lo, lo), corner(hi, lo), corner(lo, hi), corner(hi, hi)];
-      const x0 = Math.ceil(Math.min(...cs.map((c) => c[0]))), x1 = Math.floor(Math.max(...cs.map((c) => c[0])));
-      const y0 = Math.ceil(Math.min(...cs.map((c) => c[1]))), y1 = Math.floor(Math.max(...cs.map((c) => c[1])));
-      render[0] = render[1] = render[2] = 0;
-      let n = 0;
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = (y * SIZE + x) * 4; render[0] += buf[i]; render[1] += buf[i + 1]; render[2] += buf[i + 2]; n++; }
-      acc[0] = acc[1] = acc[2] = 0;
-      const G = 16;
-      for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { oracle(cell, lo + ((i + 0.5) / G) * (hi - lo), lo + ((j + 0.5) / G) * (hi - lo), tmp); acc[0] += tmp[0]; acc[1] += tmp[1]; acc[2] += tmp[2]; }
-      const r = render.map((v) => v / Math.max(1, n)), o = acc.map((v) => v / (G * G));
-      const d = [Math.abs(r[0] - o[0]), Math.abs(r[1] - o[1]), Math.abs(r[2] - o[2])];
-      cells.push({ cell, render: r.map((v) => +v.toFixed(1)), oracle: o.map((v) => +v.toFixed(1)), meanAbs: (d[0] + d[1] + d[2]) / 3, maxAbs: Math.max(...d), px: n });
+      const w = windowMeans(col, row, cell, lo, hi, lo, hi);
+      const d = [Math.abs(w.r[0] - w.o[0]), Math.abs(w.r[1] - w.o[1]), Math.abs(w.r[2] - w.o[2])];
+      cells.push({ cell, render: w.r.map((v) => +v.toFixed(1)), oracle: w.o.map((v) => +v.toFixed(1)), meanAbs: (d[0] + d[1] + d[2]) / 3, maxAbs: Math.max(...d), px: w.n });
+      for (let q = 0; q < 4; q++) {
+        const qa = q & 1, qb = q >> 1; // 0 SW, 1 SE, 2 NW, 3 NE
+        const wq = windowMeans(col, row, cell, qa ? mid : lo, qa ? hi : mid, qb ? mid : lo, qb ? hi : mid);
+        const dq = [Math.abs(wq.r[0] - wq.o[0]), Math.abs(wq.r[1] - wq.o[1]), Math.abs(wq.r[2] - wq.o[2])];
+        quads.push({ cell, q, render: wq.r.map((v) => +v.toFixed(1)), oracle: wq.o.map((v) => +v.toFixed(1)), meanAbs: (dq[0] + dq[1] + dq[2]) / 3, maxAbs: Math.max(...dq), px: wq.n });
+      }
     }
   }
   const meanAbs = cells.reduce((s, c) => s + c.meanAbs, 0) / cells.length;
   const worst = cells.reduce((m, c) => (c.maxAbs > m.maxAbs ? c : m), cells[0]);
+  const worstQ = quads.reduce((m, c) => (c.maxAbs > m.maxAbs ? c : m), quads[0]);
   // Diff image.
   const out = document.createElement('canvas');
   out.width = 3 * 512; out.height = 512;
@@ -184,6 +199,9 @@ function terrainPixelCheck(a: Acgl2, canvas: HTMLCanvasElement, gl: WebGL2Render
   return {
     cells: cells.length, meanAbsAllCells: +meanAbs.toFixed(2), worstCell: { cell: worst.cell, render: worst.render, oracle: worst.oracle, maxAbs: +worst.maxAbs.toFixed(1) },
     cellsOver16: cells.filter((c) => c.meanAbs > 16).length, minWindowPixels: Math.min(...cells.map((c) => c.px)),
+    quadrants: quads.length, meanAbsAllQuadrants: +(quads.reduce((m, c) => m + c.meanAbs, 0) / quads.length).toFixed(2),
+    worstQuadrant: { cell: worstQ.cell, quadrant: worstQ.q, render: worstQ.render, oracle: worstQ.oracle, maxAbs: +worstQ.maxAbs.toFixed(1) },
+    quadrantsOver8: quads.filter((c) => c.meanAbs > 8).length, minQuadrantPixels: Math.min(...quads.map((c) => c.px)),
     blendCells: Array.from(plan.blendMask).filter((m) => m !== 0).length, roadCells: Array.from(plan.roadMask).filter((m, i) => m !== 0 || plan.roadFull[i] !== 0).length,
     png: out.toDataURL('image/png'),
   };
@@ -259,6 +277,48 @@ function main(): unknown {
     err(`${label} readPixels`);
     return { label, frames, coverage: { drawn: +(drawn / (W * H)).toFixed(3), lowerHalf: +(lower / lowerTotal).toFixed(3) }, png: canvas.toDataURL('image/png') };
   };
+  // MODEL FACING. The same view drawn with back-face culling on (the real pipelines) and off: a model wound for the right front face
+  // draws (nearly) the same either way, because its nearest surface is front-facing; a model wound inside out loses its near faces to
+  // culling and shows its far inner faces, so the two frames differ over the whole model. Measured on the Holtburg poses (share of
+  // pixels that differ by more than 24 of 255 in any channel): right winding ground 0.0135 / overview 0.0001; inside out (the ModelLib
+  // swap reverted) ground 0.2499 / overview 0.0293.
+  const cullOffShare = (eye: number[], target: number[]): number => {
+    const frame: FrameInput = {
+      view: viewMatrix(eye, target), proj: perspective(Math.PI / 3, W / H, 0.5, 2500), cameraPos: new Float64Array(eye),
+      env: { sunDir: new Float32Array([0.35, 0.82, 0.45]), sunColor: new Float32Array([1, 0.97, 0.9]), ambient: new Float32Array([0.35, 0.35, 0.4]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    const shot = (): Uint8Array => {
+      for (let f = 0; f < 2; f++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(0.53, 0.8, 0.92, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState();
+        a.beginFrame({ ...frame, frameNo: 200 + f });
+        a.drawOpaque(target0);
+        a.drawAlpha(target0);
+      }
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const pl = a.standardPipelines() as unknown as Array<{ cullBack: boolean }>;
+    const kept = pl.map((p) => p.cullBack);
+    const on = shot();
+    pl.forEach((p) => { p.cullBack = false; });
+    const off = shot();
+    pl.forEach((p, i) => { p.cullBack = kept[i]; });
+    let differ = 0;
+    for (let i = 0; i < W * H * 4; i += 4) {
+      if (Math.abs(on[i] - off[i]) > 24 || Math.abs(on[i + 1] - off[i + 1]) > 24 || Math.abs(on[i + 2] - off[i + 2]) > 24) differ++;
+    }
+    return +(differ / (W * H)).toFixed(4);
+  };
+  const facing = { ground: cullOffShare([cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]), overview: cullOffShare([cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20]) };
+  err('model facing');
+  out.modelFacing = facing;
   const ground = pose('ground', [cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]);
   const over = pose('overview', [cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20]);
   out.frames = ground.frames;
@@ -278,7 +338,8 @@ function main(): unknown {
   out.glError = errors.length;
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
-    && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0;
+    && facing.ground < 0.05 && facing.overview < 0.01
+    && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
   return out;
 }
 
