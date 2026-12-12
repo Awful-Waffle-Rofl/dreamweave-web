@@ -306,12 +306,12 @@
       "name": "landscape-hard-flush-then-indoor-passes",
       "rules": [
         "PView::DrawCells @ 005a4840: with an outside view it runs LScape::draw, then FlushAlphaList(0.0) (disassembly: push 0; call 0x59d2e0 at 005a4872), then bumps m_nFrameStamp",
-        "PView::DrawCells: every cell_draw_list entry is walked from the END down, first through DrawEnvCell (structure mesh; drawing_bsp must be non-null; once per frame), then, in a second pass, through DrawObjCellForDummies",
+        "PView::DrawCells: every cell_draw_list entry is walked from the END down, first through DrawEnvCell (structure mesh; only when drawing_bsp is non-null; once per frame), then, in a second pass, through DrawObjCellForDummies with NO structure test (disassembly 005a4af0..005a4b17 loads the cell and calls vslot +0x64 directly)",
         "RenderDeviceD3D::DrawObjCellForDummies @ 005a0760: sorts the cell's shadow parts (count > 1, no shadow-object test) and draws them with DrawPartCell",
         "D3DPolyRender::DrawMesh @ 0059d4a0 queues the env structure's alpha surfaces the same way",
         "no flush follows inside the indoor passes; SmartBox::RenderNormalMode @ 00453aa0 flushes once at the end"
       ],
-      "trace": "Landscape: n=2 viewer (0,0), one cell 3 with part 1 [immediate, alpha]: T3 o1.0, a1.1 queued, hard flush L emits it, stamp bumped (part 1 may draw again). Indoor list [c1, c2, c3]: walked c3 (no structure: skipped in both passes), c2, c1. Env pass: c2 [immediate, clip] -> o1002.0, queue c1002.1; c1 [alpha] -> queue a1001.0. Object pass: c3 skipped; c2 parts [P1 key 2, P5 key 3] sorted descending -> P5 then P1: o5.0, o1.0, queue a1.1; c1 part P5 already drawn this stamp: skipped. Frame end: clip [c1002.1], alpha [a1001.0, a1.1].",
+      "trace": "Landscape: n=2 viewer (0,0), one cell 3 with part 1 [immediate, alpha]: T3 o1.0, a1.1 queued, hard flush L emits it, stamp bumped (part 1 may draw again). Indoor list [c1, c2, c3]: walked c3 (no structure: skipped in the structure pass only), c2, c1. Env pass: c2 [immediate, clip] -> o1002.0, queue c1002.1; c1 [alpha] -> queue a1001.0. Object pass: c3 (no structure, but its parts still draw) o9.0; c2 parts [P1 key 2, P5 key 3] sorted descending -> P5 then P1: o5.0, o1.0, queue a1.1; c1 part P5 already drawn this stamp: skipped. Frame end: clip [c1002.1], alpha [a1001.0, a1.1].",
       "input": {
         "kind": "indoor",
         "landscape": {
@@ -326,7 +326,7 @@
           { "id": 1003, "structure": false, "env": "a", "parts": [ { "id": 9, "key": 0, "s": "o" } ] }
         ]
       },
-      "expected": "T3 o1.0 [L a1.1 ] o1002.0 o5.0 o1.0 [F c1002.1 a1001.0 a1.1 ]"
+      "expected": "T3 o1.0 [L a1.1 ] o1002.0 o9.0 o5.0 o1.0 [F c1002.1 a1001.0 a1.1 ]"
     },
     {
       "name": "indoor-walks-both-passes-from-the-end",
@@ -360,6 +360,22 @@
         ]
       },
       "expected": "o11.0 [F a2001.0 ]"
+    },
+    {
+      "name": "indoor-cell-without-structure-still-draws-its-parts",
+      "rules": [
+        "PView::DrawCells @ 005a4840: the structure pass (DrawEnvCell, vslot +0x5c) is inside the drawing_bsp != null test; the object pass (DrawObjCellForDummies, vslot +0x64) is not (disassembly 005a4af0..005a4b17)"
+      ],
+      "trace": "List [2001 (structure), 2002 (no structure, env [alpha] ignored, part 12 [immediate, alpha])]. Structure pass from the end: 2002 skipped, 2001 queues a2001.0. Object pass from the end: 2002 draws o12.0 and queues a12.1, then 2001 draws o11.0. Frame end: alpha [a2001.0, a12.1].",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] },
+          { "id": 2002, "structure": false, "env": "a", "parts": [ { "id": 12, "key": 0, "s": "oa" } ] }
+        ]
+      },
+      "expected": "o12.0 o11.0 [F a2001.0 a12.1 ]"
     },
     {
       "name": "indoor-without-outside-view",
@@ -410,13 +426,15 @@
         "name": "a list refuses its 3001st mesh; the cell-end flush then empties it",
         "cells": [ { "alpha": 3001, "clip": 0 } ],
         "flushes": [ { "reason": "T", "afterCell": 0, "clip": 0, "alpha": 3000 } ],
-        "dropped": 1
+        "dropped": 1,
+        "droppedFirst": { "id": 100, "surface": 3000 }
       },
       {
         "name": "the clip list refuses its 3001st mesh too",
         "cells": [ { "alpha": 0, "clip": 3001 } ],
         "flushes": [ { "reason": "T", "afterCell": 0, "clip": 3000, "alpha": 0 } ],
-        "dropped": 1
+        "dropped": 1,
+        "droppedFirst": { "id": 100, "surface": 3000 }
       },
       {
         "name": "the two lists have separate capacity",

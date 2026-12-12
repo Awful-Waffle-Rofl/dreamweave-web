@@ -17,15 +17,15 @@
  *   3. before the cells draw, every in-view cell with shadow objects and more than one shadow part has its part list sorted IN
  *      PLACE by CYpt (viewer distance), descending, stable (CShadowPart::insertion_sort @ 006b5130);
  *   4. per cell: terrain (when the cell is in view), then DrawSortCell @ 0059f140: the building first (DrawBuilding @ 0059f2a0),
- *      then the cell's parts in list order; then FlushAlphaList(0.75) @ 0059d2e0, which only flushes when a list holds 2250 or
+ *      then the cell's parts in list order (DrawObjCell @ 005a1a40 -> DrawPartCell @ 005a07a0); then FlushAlphaList(0.75) @ 0059d2e0, which only flushes when a list holds 2250 or
  *      more entries;
  *   5. FlushAlphaList(0.0) once at the end (RenderNormalMode), which always flushes.
  * A part is drawn at most once per frame stamp (DrawMeshInternal @ 0059f360), except the player's own parts.
  *
  * THE FRAME, indoors (PView::DrawCells @ 005a4840): when the camera sees outside, the landscape pass above runs first, then a
  * hard flush and a new frame stamp; then every cell of the portal list, walked from the end, draws its structure (DrawEnvCell
- * @ 0059f170), and a second walk from the end draws each cell's parts (DrawObjCellForDummies @ 005a0760, which sorts them too).
- * Nothing flushes inside those two passes except the final frame-end flush.
+ * @ 0059f170; only cells with a structure), and a second walk from the end draws each cell's parts (DrawObjCellForDummies @ 005a0760,
+ * which sorts them too; no structure test, so a cell without one still draws its parts). Nothing flushes inside those two passes except the final frame-end flush.
  *
  * A FLUSH draws the Clip list in insertion order, then the Alpha list in insertion order (FlushAlphaList @ 0059d2e0). Each list
  * holds 3000 entries; a surface that finds its list full is dropped, not drawn (AddMeshToAlphaList @ 0059c230).
@@ -253,7 +253,7 @@ export interface Landscape {
 export interface IndoorCell {
   /** Identifies the cell for the once-per-frame structure test; its entries report this id. Keep it apart from part ids. */
   id: number;
-  /** structure->drawing_bsp != null: a cell without one is skipped by both passes. */
+  /** structure->drawing_bsp != null. Gates ONLY the structure pass (DrawEnvCell); a cell without one still draws its parts in the second pass. */
   hasStructure: boolean;
   /** One SURFACE_* per surface of the cell's constructed mesh (DrawEnvCell -> DrawMesh). */
   envSurfaces: ArrayLike<number>;
@@ -273,7 +273,9 @@ export interface PlanOptions {
  * its arrays only grow.
  *
  * Entry i (0 <= i < count) is `ids[i]`, `surfaces[i]`, `kinds[i]` (an ENTRY_*): terrain, an immediate draw, or a queued surface
- * at the moment its flush draws it. Flush segment f (0 <= f < flushCount) is the entries [flushStart[f], flushEnd[f]), drawn
+ * at the moment its flush draws it. `ids` mixes three id spaces: a land id for ENTRY_LAND, a DrawPart id, and an IndoorCell id
+ * (structure surfaces use the same ENTRY_IMMEDIATE / ALPHA / CLIP kinds as parts), so the caller must keep part ids and
+ * cell ids in disjoint ranges to tell them apart. The caller also supplies every SURFACE_* kind itself. Flush segment f (0 <= f < flushCount) is the entries [flushStart[f], flushEnd[f]), drawn
  * Clip list first, then Alpha list, because of `flushReason[f]`. Only flushes that drew something are recorded.
  */
 export class DrawPlan {
@@ -391,8 +393,9 @@ export class RetailDrawPlanner {
       this.queueSurfaces(c.id, c.envSurfaces, out);
     }
     for (let i = cells.length - 1; i >= 0; i--) {
+      // No structure test here: the second walk of PView::DrawCells (disassembly 005a4af0..005a4b17) goes straight to
+      // DrawObjCellForDummies, so a cell without a drawing_bsp still draws its parts.
       const c = cells[i];
-      if (!c.hasStructure) continue;
       if (c.parts.length > 1) sortShadowParts(c.parts);
       this.drawParts(c.parts, out);
     }

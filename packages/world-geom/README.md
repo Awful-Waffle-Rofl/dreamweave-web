@@ -39,6 +39,10 @@ Inputs (all plain objects; see the interfaces in the source):
   `SURFACE_*` per mesh surface of the current degrade level), `playerPart`.
 - `IndoorCell` (one `PView::cell_draw_list` entry, in the list's own order): `id`, `hasStructure`, `envSurfaces`, `parts`.
 
+`plan.ids` mixes three id spaces (land id for `ENTRY_LAND`, `DrawPart.id`, `IndoorCell.id`), and structure surfaces use the same
+`ENTRY_IMMEDIATE / ALPHA / CLIP` kinds as parts, so keep part ids and indoor cell ids in disjoint ranges. The caller supplies every
+`SURFACE_*` kind itself (`classifySurface` needs inputs that are not confirmed, below).
+
 Output order helpers are exported too: `blockDrawOrder`, `cellDrawOrder`, `closestCellIndex`, `landDefsGetDir`,
 `sortShadowParts`, `classifySurface`.
 
@@ -55,14 +59,14 @@ array per cell across frames.
 | Each block's cells draw far to near, in the same ring order from a "closest" cell picked by the block's Direction | `CLandBlock::calc_sq_draw_order` @ 0052f4a0 (via `calc_draw_order` @ 00530300), `RenderDeviceD3D::DrawBlock` @ 005a17c0 |
 | Direction = which side of the viewer's block a block lies on | `LandDefs::get_dir` @ 005a9aa0, `LScape::calc_draw_order` @ 00505c70 |
 | An in-view cell with shadow objects and more than one shadow part sorts its part list in place, stable, descending CYpt (far first) | `DrawBlock` first loop, `CShadowPart::insertion_sort` @ 006b5130 |
-| Per cell: terrain (in view), then the building, then the parts in list order | `DrawSortCell` @ 0059f140, `DrawPartCell` @ 005a07a0 |
+| Per cell: terrain (in view), then the building, then the parts in list order | `DrawSortCell` @ 0059f140, `DrawObjCell` @ 005a1a40, `DrawPartCell` @ 005a07a0 |
 | A part draws at most once per frame stamp; the player's own parts are exempt | `DrawMeshInternal` @ 0059f360, `CPhysicsPart::Draw` @ 0050d7a0 |
 | Alpha and clip surfaces queue into two lists (3000 each), in insertion order, no sorting; a full list drops the surface | `D3DPolyRender::AddMeshToAlphaList` @ 0059c230 |
 | A flush draws the whole Clip list, then the whole Alpha list | `D3DPolyRender::FlushAlphaList` @ 0059d2e0 |
 | After every cell: flush only when a list holds 2250 or more (0.75 x 3000; `flush` = float 0.75 at .data 0x820ed0) | `DrawBlock` |
 | Before drawing a building: a hard flush (it empties what earlier cells queued) | `RenderDeviceD3D::DrawBuilding` @ 0059f2a0 |
 | After the landscape pass inside `DrawCells`: a hard flush, then the frame stamp advances | `PView::DrawCells` @ 005a4840 |
-| Indoors: all structure meshes first, walking the cell list from the end, then all parts, walking it from the end again, each cell's parts sorted | `PView::DrawCells`, `DrawEnvCell` @ 0059f170, `DrawObjCellForDummies` @ 005a0760 |
+| Indoors: all structure meshes first, walking the cell list from the end (only cells with a `drawing_bsp`), then all parts, walking it from the end again (every cell, with or without a structure; disassembly 005a4af0..005a4b17 has no test), each cell's parts sorted | `PView::DrawCells`, `DrawEnvCell` @ 0059f170, `DrawObjCellForDummies` @ 005a0760 |
 | One hard flush at the end of the frame | `SmartBox::RenderNormalMode` @ 00453aa0 |
 
 The golden set that pins each rule is `tests/fixtures/world-geom-draw-order-golden.json`: traced by hand from the decompiled
@@ -82,8 +86,8 @@ client and committed before the module.
 - UNCONFIRMED: what sets each bit of `MeshBuffer::isStippledOrAlphaedMask`, and the run-time value of `s_AlphaDelayMask`
   (written through an address-take in `D3DPolyRender::Begin` @ 0059ead0). `classifySurface` restates `DrawMesh`'s branches for a
   textured surface; the untextured-surface branch (`skipNoTexture`) is not modelled. The caller decides each surface's kind.
-- UNCONFIRMED by a run: that DrawBlock's Ghidra decompilation of the flush condition (`flush < 1.0 != flush == 1.0`) means
-  `flush <= 1.0`. The disassembly (`fcomp 1.0; fnstsw; test ah,0x41; jp`) reads that way and the constant is 0.75 either way.
+- Resolved: DrawBlock's per-cell `FlushAlphaList(flush)` guard is true iff `flush <= 1.0` and not NaN (disassembly 005a19ee..005a1a07:
+  `fcomp 1.0; fnstsw; test ah,0x41; jp`), so with the constant 0.75 it always fires.
 - CYpt is the caller's input. Retail computes it in `RenderDeviceD3D::UpdateObjCell` @ 005a0690 before the sort: when the cell is
   within 50 of the viewer each object runs `CPhysicsObj::UpdateViewerDistance` @ 00510b30 (per-part distance to the part's
   sort centre while the object is inside `Render::object_distance_2dsq`, otherwise the object's own distance for every part);

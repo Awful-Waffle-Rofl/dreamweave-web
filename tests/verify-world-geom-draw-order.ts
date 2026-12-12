@@ -183,6 +183,7 @@ describe('retailDrawOrder: flush threshold and capacity', () => {
 
       expect(plan.flushCount).toBe(c.flushes.length);
       expect(plan.droppedCount).toBe(c.dropped);
+      if (c.droppedFirst) expect({ id: plan.droppedIds[0], surface: plan.droppedSurfaces[0] }).toEqual(c.droppedFirst);
       c.flushes.forEach((f: any, i: number) => {
         expect(plan.flushReason[i]).toBe(f.reason === 'T' ? FLUSH_CELL_THRESHOLD : FLUSH_FRAME_END);
         let clip = 0; let alpha = 0; let terrainBefore = 0;
