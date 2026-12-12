@@ -16,7 +16,7 @@ import { applyRetailLighting } from '../models/RetailLighting.js';
 import { textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE } from '../models/TextureSamplerPrefs.js';
 import { disposeOwnedMaterials } from '../models/MaterialOwnership.js';
 import { cellAlphaUVs } from './TexMergeCodes.js';
-import { planCellLayers, MAX_BLEND_LAYERS, MAX_ROAD_LAYERS, type CellView, type LayerTexMerge } from '@ac/world-geom/terrainLayers.js';
+import { planCellLayers, MAX_BLEND_LAYERS, MAX_ROAD_LAYERS, ROAD_TERRAIN_TYPE, type CellView, type LayerTexMerge } from '@ac/world-geom/terrainLayers.js';
 
 /** What a terrain material is, as terrainMaterialHooks.created reports it. */
 export interface TerrainMaterialInfo {
@@ -334,9 +334,8 @@ export class TerrainRenderer {
     // instance's 8-cells-per-UV repeat used to reach the roads too (16
     // repeats per cell). Sampled through the unrotated `uv1` channel:
     // MergeTexture rotates only the alpha map, never the road texture.
-    const ROAD_TYPE = 0x20;
     for (const desc of texMerge.terrainDesc) {
-      if (desc.terrainType === ROAD_TYPE) {
+      if (desc.terrainType === ROAD_TERRAIN_TYPE) {
         const tex = textureManager.getTexture(desc.terrainTex.texGID, undefined, false, 'landscape');
         if (tex) {
           if (this.roadBaseTex) { textureSamplerPrefs.unregister(this.roadBaseTex); this.roadBaseTex.dispose(); }

@@ -93,6 +93,7 @@ function makeLbMesh(opts: {
   }
   return {
     geometry: { positions },
+    cellTerrainTypes: new Array(64).fill(1),
     cellRoadMasks,
     cellCornerTerrainTypes,
     cellCornerRoadBits,
