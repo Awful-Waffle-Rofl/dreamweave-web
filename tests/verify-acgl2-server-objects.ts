@@ -292,6 +292,30 @@ describe('server objects: the build', () => {
   });
 });
 
+describe('server objects: isFiled (A3.3)', () => {
+  it('is true once a pose put a part into a loaded block, false for a dead handle, an unposed object, one posed outside every loaded block and one hidden; an item reads as its holder', () => {
+    const w = world();
+    w.r.w.addBlock(blockId(0, 0));
+    const h = w.so.create({ setupId: HOLDER_ID }), item = w.so.create({ setupId: ITEM_ID });
+    expect(w.so.isFiled(h)).toBe(false); // created, never posed
+    expect(w.so.attach(h, item, 1)).toBe(true);
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(true);
+    expect(w.so.isFiled(item)).toBe(true);
+    // posed where no block is loaded: setPose still answers true for a live handle, nothing is filed
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [5 * 192 + 50, 1, 5 * 192 + 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(false);
+    expect(w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }))).toBe(true);
+    expect(w.so.isFiled(h)).toBe(true);
+    w.so.hide(h);
+    expect(w.so.isFiled(h)).toBe(false);
+    expect(w.so.isFiled(-1)).toBe(false);
+    w.so.setPose(h, entryOf({ ...XFORMS[0], pos: [50, 1, 50] }));
+    w.so.remove(h);
+    expect(w.so.isFiled(h)).toBe(false); // a dead handle
+  });
+});
+
 // --------------------------------------------------------------------------------------------------------------------------- held
 
 interface HeldCase { holdLoc: number; itemPlacement: number | undefined; itemScale: number; x: Xform; frames: Array<PoseFrame | null> | null }
@@ -331,6 +355,33 @@ describe('server objects: held items', () => {
     }
     expect(n).toBe(4 * 3 * 2 * 2 * 2);
     expect(held).toBe(n * 2);
+  });
+
+  it('N1: a holder rescaled after create (setScale) poses itself and its held item exactly like a holder created at that scale, and like three.js; a dead handle and a bad scale', () => {
+    let n = 0;
+    for (const x of XFORMS) for (const frames of [null, FRAMES]) {
+      const w = world();
+      const holder = w.so.create({ setupId: HOLDER_ID, objScale: 1 });
+      const item = w.so.create({ setupId: ITEM_ID, objScale: 1.4 });
+      expect(w.so.attach(holder, item, 1, 3)).toBe(true);
+      expect(w.so.setPose(holder, entryOf({ ...x, objScale: 1 }), frames)).toBe(true);
+      expect(w.so.setScale(holder, x.objScale)).toBe(true);
+      expect(w.so.setPose(holder, entryOf(x), frames)).toBe(true);
+      const t = threeHeld({ holdLoc: 1, itemPlacement: 3, itemScale: 1.4, x, frames });
+      expectPartsEqualThree(w, item, t.item, `${x.name} rescaled item`);
+      expectPartsEqualThree(w, holder, t.root, `${x.name} rescaled holder`);
+      n++;
+    }
+    expect(n).toBe(XFORMS.length * 2);
+    const w = world();
+    const h = w.so.create({ setupId: HOLDER_ID, objScale: 2 });
+    expect(w.so.setScale(h, 0)).toBe(true); // a bad scale is 1, as at create
+    w.so.setPose(h, entryOf({ ...XFORMS[0], objScale: 1 }));
+    const t = threeObject(HOLDER, PLACEMENT_RESTING, null, { ...XFORMS[0], objScale: 1 });
+    t.updateMatrixWorld(true);
+    expectPartsEqualThree(w, h, t, 'bad scale');
+    w.so.remove(h);
+    expect(w.so.setScale(h, 2)).toBe(false);
   });
 
   it('the held item follows its holder: a holder part that moves, the holder walking and ObjScale all re-pose it, and each pose equals three.js', () => {

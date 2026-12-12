@@ -181,6 +181,8 @@ export class Acgl2CellFeedHub {
   private readonly seen = new Map<number, number>();
   /** Cells the target took, and the ones it refused (id -> tick of the last attempt). */
   private readonly told = new Set<number>();
+  /** Bumped whenever the set of cells acgl2 holds changes (`holds` answers can only change when this does): lets a per-frame reader cache its answer. */
+  version = 0;
   private readonly refused = new Map<number, number>();
   private gen = 0;
   private tick = 0;
@@ -217,6 +219,7 @@ export class Acgl2CellFeedHub {
     this.seen.forEach(this.forgetStamp);
     this.seen.clear();
     this.told.clear();
+    this.version++;
     this.refused.clear();
   }
 
@@ -282,7 +285,7 @@ export class Acgl2CellFeedHub {
     this.loadCalls++;
     let ok = false;
     try { ok = t.loadCell(id); } catch (err) { this.onError('loadCell', err); }
-    if (ok) { this.loads++; this.told.add(id); this.refused.delete(id); } else this.refused.set(id, this.tick);
+    if (ok) { this.loads++; this.told.add(id); this.version++; this.refused.delete(id); } else this.refused.set(id, this.tick);
   }
 
   private readonly retryRefused = (at: number, id: number): void => {
@@ -295,6 +298,7 @@ export class Acgl2CellFeedHub {
     this.refused.delete(id);
     this.frame.drawn.forget(id); this.frame.openGate.forget(id); this.frame.pool.forget(id); this.frame.rects.forget(id);
     if (this.told.delete(id)) {
+      this.version++;
       this.unloads++;
       try { this.target?.unloadCell(id); } catch (err) { this.onError('unloadCell', err); }
     }
