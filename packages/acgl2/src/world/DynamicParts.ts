@@ -434,6 +434,8 @@ export class DynamicParts {
   /** The translucency / luminosity of row `i` (a row of a live object; the viewport band writes them into its own rows' texel 3). */
   rowTranslucency(i: number): number { return this.partT[i]; }
   rowLuminosity(i: number): number { return this.partL[i]; }
+  /** The diffuse of row `i` as a dq (`diffuseQOf`, 0 = default; A4.7): the viewport band writes it with the other two. */
+  rowDiffuseQ(i: number): number { return this.partD[i]; }
 
   private fadeOf(h: number, part: number, arr: Float32Array): number {
     const x = this.slotOfHandle(h);
