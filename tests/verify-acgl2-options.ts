@@ -143,10 +143,49 @@ describe('acgl2 TextureArrays: mip filter and base level', () => {
     expect(r.fake.log.length).toBe(quiet);
     r.arrays.setMipFilter('bogus' as never);
     expect(r.arrays.mipFilter).toBe('linear');
+    for (const inherited of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) { // names every object inherits are not filters
+      r.arrays.setMipFilter(inherited as never);
+      expect(r.arrays.mipFilter, inherited).toBe('linear');
+    }
+    r.arrays.flush();
+    expect(param(r.fake, 'TEXTURE_MIN_FILTER')).toEqual([gl.LINEAR_MIPMAP_LINEAR]); // every unknown name, inherited ones included, is the default 'linear' on the texture too
+    const held = r.fake.log.length;
+    r.arrays.flush();
+    expect(r.fake.log.length, 'a held filter costs no GL').toBe(held);
     r.arrays.setMipFilter('nearest');
     r.arrays.acquire('b', { width: 32, height: 32 }, img(32, 32)); // made while nearest is wanted
     r.arrays.flush();
     expect(param(r.fake, 'TEXTURE_MIN_FILTER')).toEqual([gl.LINEAR_MIPMAP_NEAREST, gl.LINEAR_MIPMAP_NEAREST]);
+  });
+
+  it('the retail chain length: the sampler may use 4 mip levels from the top level (ImgTex::CreateD3DTexture @ 0053edb0), live, and not at all by default', () => {
+    const r = arraysRig();
+    r.arrays.acquire('big', { width: 64, height: 64 }, img(64, 64)); // 7 levels
+    r.arrays.acquire('tiny', { width: 8, height: 8 }, img(8, 8)); // 4 levels: the cap reaches the end of its chain
+    r.arrays.flush();
+    expect(param(r.fake, 'TEXTURE_MAX_LEVEL')).toEqual([]); // no cap by default: the GL default samples the whole stored chain
+    r.arrays.setMaxMipLevels(4);
+    r.arrays.flush();
+    expect(r.arrays.maxMipLevels).toBe(4);
+    expect(param(r.fake, 'TEXTURE_MAX_LEVEL')).toEqual([3]); // the 64 px texture: levels 0..3 (64, 32, 16, 8 px); the 8 px one already ends at level 3
+    expect([0, 1].map((b) => r.arrays.maxLevelOf(b))).toEqual([3, 3]);
+    r.arrays.setBaseShift(2); // the top level is now level 2 (16 px): four levels from it are 2..5
+    r.arrays.flush();
+    expect(r.arrays.maxLevelOf(0)).toBe(5);
+    expect(param(r.fake, 'TEXTURE_MAX_LEVEL')).toEqual([5]);
+    const quiet = r.fake.log.length;
+    r.arrays.flush();
+    expect(r.fake.log.length).toBe(quiet);
+    r.arrays.setMaxMipLevels(0); // back to the whole stored chain
+    r.arrays.flush();
+    expect(param(r.fake, 'TEXTURE_MAX_LEVEL')).toEqual([6]);
+    r.arrays.setMaxMipLevels(Number.NaN);
+    expect(r.arrays.maxMipLevels).toBe(0);
+  });
+
+  it('acgl2 caps the model and surface arrays at retail\'s 4 levels', () => {
+    const r = hostRig();
+    expect(r.a.textures!.maxMipLevels).toBe(4);
   });
 });
 

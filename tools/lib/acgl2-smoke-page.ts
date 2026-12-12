@@ -275,6 +275,7 @@ function main(): unknown {
     sample('sampler: mipBias -1.4 (Sharp) cannot go below level 0', 'nearest', 0, -1.4, lc[0]);
     sample('sampler: base shift 1 shows level 1 as the top level', 'nearest', 1, 0, lc[1]);
     sample('sampler: base shift 2 is floored at the retail minimum size (8 px): a 16 px texture stays at level 1', 'nearest', 2, 0, lc[1]);
+    sample('sampler: retail builds 4 mip levels (ImgTex::CreateD3DTexture): lod ~4.2 reads level 3 (2 px), not the stored level 4 (1 px)', 'nearest', 0, 4, lc[3]);
     sample('sampler: no mip chain (the 1999 sampler) reads the base level alone: level 0', 'none', 0, 0, lc[0]);
     sample('sampler: no mip chain with base shift 1 reads level 1', 'none', 1, 0, lc[1]);
     a.textures!.setMipFilter('linear'); a.textures!.setBaseShift(0); frame({ mipBias: 0 });

@@ -400,20 +400,20 @@ describe('FrameInputBuilder', () => {
     const sun = new THREE.DirectionalLight(); scene.add(sun);
     const base = { scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 };
     const bare = new FrameInputBuilder(base).build(true);
-    expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.buildingDetailTextures, bare.landscapeDetailTextures, bare.multiPassAlpha])
-      .toEqual(['linear', 0, 0, 'retail', true, true, false]);
+    expect([bare.mipFilter, bare.mipBias, bare.environmentTextureShift, bare.farLodScheme, bare.detailTexturing, bare.landscapeDetailTextures, bare.multiPassAlpha])
+      .toEqual(['linear', 0, 0, 'retail', false, true, false]); // detailTexturing false: what a host that never heard of the option draws
     let n = 0;
     const b = new FrameInputBuilder({
       ...base,
       mipFilter: () => (n === 0 ? 'nearest' : 'none'), mipBias: () => (n === 0 ? -1.4 : 0), environmentTextureShift: () => 2 + n, farLodScheme: () => (n === 0 ? 'high' : 'medium'),
-      buildingDetailTextures: () => n === 0, landscapeDetailTextures: () => n === 0, multiPassAlpha: () => n === 0,
+      detailTexturing: () => n === 0, landscapeDetailTextures: () => n === 0, multiPassAlpha: () => n === 0,
     });
     let f = b.build(true);
-    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.buildingDetailTextures, f.landscapeDetailTextures, f.multiPassAlpha])
+    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.detailTexturing, f.landscapeDetailTextures, f.multiPassAlpha])
       .toEqual(['nearest', -1.4, 2, 'high', true, true, true]);
     n = 1;
     f = b.build(true);
-    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.buildingDetailTextures, f.landscapeDetailTextures, f.multiPassAlpha])
+    expect([f.mipFilter, f.mipBias, f.environmentTextureShift, f.farLodScheme, f.detailTexturing, f.landscapeDetailTextures, f.multiPassAlpha])
       .toEqual(['none', 0, 3, 'medium', false, false, false]);
   });
 

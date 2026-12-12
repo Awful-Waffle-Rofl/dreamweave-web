@@ -61,7 +61,7 @@ ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, s0.w, v_fog, additive, textureGrad(u_detail, v_duv, dduvx, dduvy), s0.z, u_pass);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, s0.w, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
   else rgb = retailColor(texel.rgb, v_light, s0.w, v_fog, additive);
   o_color = vec4(rgb, alpha);
 }

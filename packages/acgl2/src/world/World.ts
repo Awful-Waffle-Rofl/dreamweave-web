@@ -39,7 +39,7 @@ export const DEFAULT_DEGRADE_DISTANCE = 50;
 export const STAMP_LIMIT = 0x3fffffff;
 /** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
 export const LOD_BUILDS_PER_FRAME = 2;
-import { farLodBlock, type BlockLod, type FarLodScheme } from '@ac/world-geom';
+import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
@@ -349,7 +349,8 @@ export class World {
     this.cellTex?.clearRow(slot);
   }
 
-  private lodKey(l: BlockLod): number { return l.sideCells * 16 + (l.dir as number); }
+  /** The mesh-cache key: world-geom's `blockLodKey` (side count, seam plan, retail seam where it draws), the one rule TerrainRenderer.sameLod also uses. */
+  private lodKey(l: BlockLod): number { return blockLodKey(l); }
 
   /** Build (once) the mesh of a block at `lod` and keep it in the block's mesh cache. Null when the block has no terrain or the world has no terrain textures. */
   private buildLod(slot: number, lod: BlockLod): { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number } | null {
@@ -380,6 +381,8 @@ export class World {
 
   /** The current terrain mesh of a block (tests, the smoke tool). */
   terrainMesh(slot: number): { rec: MeshRec; side: number } | null { return this.terrain[slot]?.current ?? null; }
+  /** The `blockLodKey` of the mesh the block's slot draws now (-1: no mesh yet). For the tests and tools: the LOD the block is actually drawn at. */
+  terrainLodKey(slot: number): number { return this.terrain[slot]?.curKey ?? -1; }
 
   // ===================================================================================================== part storage
   private growParts(cap: number): void {

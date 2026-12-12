@@ -46,6 +46,12 @@ export const MAX_GROUP_BYTES = 48 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 export const START_LAYERS = 16;
 
+/**
+ * Retail builds at most this many mip levels for a texture (`ImgTex::CreateD3DTexture @ 0053edb0`: the level count is floor(log2(max side)) + 1, then
+ * `if (4 < n) n = 4`), counted from the size the texture is created at, which is its top level after Environment Texture Detail's `size >> scale`.
+ */
+export const RETAIL_MAX_MIP_LEVELS = 4;
+
 export function mipLevelCount(w: number, h: number): number {
   return Math.floor(Math.log2(Math.max(w, h))) + 1;
 }
@@ -123,6 +129,8 @@ interface Bucket {
   minMode: number;
   /** The TEXTURE_BASE_LEVEL set on the GL texture (0 on a new or restored texture). */
   baseLevel: number;
+  /** The TEXTURE_MAX_LEVEL set on the GL texture (the last stored level on a new or restored one: the GL default samples exactly that). */
+  maxLevel: number;
 }
 
 /**
@@ -132,6 +140,15 @@ interface Bucket {
  */
 export type MipFilter = 'linear' | 'nearest' | 'none';
 const MIP_FILTER_INDEX: Readonly<Record<MipFilter, number>> = { linear: 0, nearest: 1, none: 2 };
+
+/**
+ * The TEXTURE_MAX_LEVEL for a bucket whose top level is `base`: `cap` levels from it (retail's chain length), never past the stored chain. cap 0 = no cap:
+ * the last stored level, which is what a GL texture with the default max level samples anyway.
+ */
+export function bucketMaxLevel(mipLevels: number, base: number, cap: number): number {
+  const last = mipLevels - 1;
+  return cap > 0 ? Math.min(last, base + cap - 1) : last;
+}
 
 /**
  * The retail floor on a shrunk texture: `ImgTex::CreateD3DTexture @ 0053edb0` shifts each side by the texture scale but not below
@@ -187,6 +204,8 @@ export class TextureArrays {
   private wantMip: MipFilter = 'linear';
   /** The retail texture scale (a power-of-two shift of every texture's size) the next `flush` applies as the base mip level; 0 = full size. */
   private wantShift = 0;
+  /** How many mip levels from the top level the sampler may use (retail's chain length, RETAIL_MAX_MIP_LEVELS); 0 = the whole stored chain. */
+  private wantMaxLevels = 0;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly limits: Limits, opts: TextureArraysOptions = {}) {
     this.maxGroupBytes = opts.maxGroupBytes ?? MAX_GROUP_BYTES;
@@ -215,7 +234,7 @@ export class TextureArrays {
    * The mip filter for every array texture (retail's Texture Filtering: see MipFilter). Applied at the next `flush` to the existing textures and
    * to every one made after (a texParameteri per texture, only when the choice changes). An unknown value is 'linear'.
    */
-  setMipFilter(mode: MipFilter): void { this.wantMip = mode in MIP_FILTER_INDEX ? mode : 'linear'; }
+  setMipFilter(mode: MipFilter): void { this.wantMip = typeof mode === 'string' && Object.hasOwn(MIP_FILTER_INDEX, mode) ? mode : 'linear'; }
   get mipFilter(): MipFilter { return this.wantMip; }
 
   /**
@@ -226,6 +245,17 @@ export class TextureArrays {
    */
   setBaseShift(shift: number): void { this.wantShift = Number.isFinite(shift) && shift > 0 ? Math.floor(shift) : 0; }
   get baseShift(): number { return this.wantShift; }
+
+  /**
+   * Retail's chain length: a texture has at most `n` mip levels counted from its top level (`ImgTex::CreateD3DTexture @ 0053edb0`: 4), so the sampler is
+   * kept from reading coarser levels than retail has (TEXTURE_MAX_LEVEL = top level + n - 1), where a distant surface would otherwise go on to 1 px. 0 (the
+   * default) keeps the whole stored chain. Applied at the next `flush`; an integer >= 0 (anything else is 0).
+   */
+  setMaxMipLevels(n: number): void { this.wantMaxLevels = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+  get maxMipLevels(): number { return this.wantMaxLevels; }
+
+  /** The max level a bucket's texture is set to now (tests). */
+  maxLevelOf(bucket: number): number { const b = this.buckets[bucket]; return b ? bucketMaxLevel(b.mipLevels, bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels), this.wantMaxLevels) : 0; }
 
   /** The base level a bucket's texture is set to now (tests). */
   baseLevelOf(bucket: number): number { const b = this.buckets[bucket]; return b ? bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels) : 0; }
@@ -256,7 +286,7 @@ export class TextureArrays {
     if (this.totalBytes() + capacity * key.width * key.height * 4 > this.maxTotalBytes) return null;
     const b: Bucket = {
       index: this.buckets.length, width: key.width, height: key.height, format, wrap, mipLevels: mipLevelCount(key.width, key.height),
-      maxLayers, capacity, glCapacity: 0, texture: null, next: 0, free: [], live: new Map(), pending: [], fullUpload: true, aniso: 0, minMode: -1, baseLevel: 0,
+      maxLayers, capacity, glCapacity: 0, texture: null, next: 0, free: [], live: new Map(), pending: [], fullUpload: true, aniso: 0, minMode: -1, baseLevel: 0, maxLevel: mipLevelCount(key.width, key.height) - 1,
     };
     this.buckets.push(b);
     this.byKey.set(k, b);
@@ -351,7 +381,7 @@ export class TextureArrays {
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, wrap);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, wrap);
         this.cache.note(6);
-        b.aniso = 0; b.minMode = 0; b.baseLevel = 0; // a new texture: the defaults set just above (LINEAR_MIPMAP_LINEAR, level 0)
+        b.aniso = 0; b.minMode = 0; b.baseLevel = 0; b.maxLevel = b.mipLevels - 1; // a new texture: the defaults set just above (LINEAR_MIPMAP_LINEAR, level 0, no cap)
         this.applySampler(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
@@ -379,7 +409,8 @@ export class TextureArrays {
   private samplerDirty(b: Bucket): boolean {
     return (this.anisoParam !== 0 && b.aniso !== this.wantAniso)
       || b.minMode !== MIP_FILTER_INDEX[this.wantMip]
-      || b.baseLevel !== bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels);
+      || b.baseLevel !== bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels)
+      || b.maxLevel !== bucketMaxLevel(b.mipLevels, bucketBaseLevel(b.width, b.height, this.wantShift, b.mipLevels), this.wantMaxLevels);
   }
 
   /** Set the wanted sampler state (anisotropy, mip filter, base level) on the texture bound to the array unit; each is a no-op when the texture already holds it. */
@@ -401,6 +432,12 @@ export class TextureArrays {
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_BASE_LEVEL, base);
       this.cache.note();
       b.baseLevel = base;
+    }
+    const top = bucketMaxLevel(b.mipLevels, base, this.wantMaxLevels);
+    if (b.maxLevel !== top) {
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, top);
+      this.cache.note();
+      b.maxLevel = top;
     }
   }
 

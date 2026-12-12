@@ -7,7 +7,7 @@
 import { MAX_BLOCKS, assertLimitsUsable, partsPerRow, readCapabilities, runSelfCheck, surfacesPerRow, type Capabilities } from './gl/Capabilities.js';
 import { GlStateCache } from './gl/GlStateCache.js';
 import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
-import { TextureArrays, type FilterSpace, type MipFilter, type TextureArraysOptions } from './gl/TextureArrays.js';
+import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
@@ -109,7 +109,8 @@ export interface FrameInput {
   mipFilter?: MipFilter;
   /**
    * The texture LOD bias every colour sample adds: retail's Sharp filtering is -1.4 (RenderDeviceD3D::BeginScene @ 0059fc80 -> SetSamplerMipmapLODBias),
-   * every other choice 0 (the default). The alpha maps of the terrain blend are not biased.
+   * every other choice 0 (the default; [?] retail reads that value from a field of `Render::m_pRenderer` whose initial value is not traced). Every colour sample
+   * and the terrain's alpha maps take it (retail sets it on all 16 sampler stages).
    */
   mipBias?: number;
   /**
@@ -307,6 +308,7 @@ export class Acgl2 {
     this.multiBuilt = this.wantsMulti(init.executor);
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
+    mutable.textures.setMaxMipLevels(RETAIL_MAX_MIP_LEVELS); // retail builds at most 4 levels per object / building / env-cell texture (ImgTex::CreateD3DTexture @ 0053edb0)
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);

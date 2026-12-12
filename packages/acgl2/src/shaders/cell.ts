@@ -115,7 +115,7 @@ ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = v_part.y >= 0.0 ? v_part.y : s0.w;
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx, dduvy), s0.z, u_pass);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
   else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
   o_color = vec4(rgb, alpha);
 }
