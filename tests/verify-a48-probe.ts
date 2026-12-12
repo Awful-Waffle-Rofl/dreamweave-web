@@ -17,7 +17,16 @@ it('probe', () => {
     entry: () => { n++; pos[0] = 1; creatureEntryInto(entry, pos, n % 360); },
     setPose: () => { n++; for (let k = 0; k < hs.length; k++) vp.objects.setPose(hs[k], entry); },
     render: () => { n++; vp.render(TARGET, n * 0.016); },
+    prepare: () => { n++; (vp as any).prepareFrame(0.5); },
+    fill: () => { n++; (vp as any).fill(); },
+    ubos: () => { n++; const q = vp as any; q.ubos.update(q.frameIn, q.origins, 1, q.lastFrame.cameraPos); },
+    glstate: () => { n++; const q = vp as any; const c = q.host.cache; const r = q.rect; c.viewport(r.x, r.y, r.width, r.height); c.setScissorTest(true); c.scissorBox(r.x, r.y, r.width, r.height); c.depthMask(true); c.colorMask(true, true, true, true); c.setScissorTest(false); },
+    clear: () => { n++; const q = vp as any; q.host.gl.clear(q.host.gl.DEPTH_BUFFER_BIT); q.host.cache.note(1); },
+    exec: () => { n++; const q = vp as any; const ctx = q.execCtx; ctx.vao = q.host.vao; ctx.pipelines = q.pipelines(); q.host.executor.execute(q.list, q.opN + q.tailN, ctx); q.host.executor.execute(q.alphaList, q.alN, ctx); },
+    flushes: () => { n++; const q = vp as any; const h = q.host; h.arena.upload(h.cache); h.textures.flush(); h.parts.flush(); h.surfaces.flush(); h.detail?.flush(); },
+    pipes: () => { n++; (vp as any).pipelines(); },
   };
+  vp.setCamera(cam, 0); vp.objects.setPose(hs[0], entry); vp.render(TARGET, 0); vp.render(TARGET, 0);
   v.r.fake.setQuiet(true);
   for (const k of Object.keys(variants)) {
     for (let i = 0; i < 3000; i++) variants[k]();
