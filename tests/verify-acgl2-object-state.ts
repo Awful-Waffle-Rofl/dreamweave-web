@@ -13,7 +13,7 @@
  *   hidden     `CPhysicsObj::set_state @ 00514dd0` sends the NoDraw (0x20) edge to `set_nodraw @ 0050fca0`, which sets the no-draw bit of the object's OWN parts
  *              (`CPartArray::SetNoDrawInternal @ 00518300`), and the Hidden (0x4000) edge to `set_hidden @ 00514c60`, whose hide branch calls SetNoDrawInternal only
  *              inside its loop over the CHILDREN (the single call site at 00514ccf in the disassembly; the other, 00514d77, is the unhide loop), freezes the object and
- *              plays script 0x76. So a Hidden-only object is drawn, its held items are not; a NoDraw object is not drawn. Three hides both (interim) and is not changed.
+ *              plays script 0x76. So a Hidden-only object is drawn, its held items are not; a NoDraw object is not drawn. Three draws a Hidden-only object too since #495.
  *
  * WHAT THE LAYER RECEIVES. A recording layer: the luminosity / diffuse / translucency values the feed hands acgl2 for the host states above, the hidden
  * object never posed and never in `drawables`' drawn set (the part the layer would draw), and the layer's own rows (the part texel acgl2's shader reads).
@@ -28,7 +28,7 @@ import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2
 import {
   LIGHT_HIGH, LIGHT_LOW, SELECTION_FLIP_END_COUNT, SELECTION_FLIP_TIME, SearchReason, SelectionLighting, lightingLevelsForMode, type LightingMode,
 } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { PHYSICS_HIDE_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
+import { PHYSICS_NODRAW_MASK } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
@@ -135,10 +135,10 @@ describe('goldens: three\'s numbers, derived from the decompiled client', () => 
     expect(cameraPlayerTranslucency(false, 0.05)).toBe(1);
   });
 
-  it('hidden: the feed\'s mask is NoDraw alone (set_nodraw @ 0050fca0); three\'s host mask stays NoDraw | Hidden (0x4020, interim) and the two differ on purpose', () => {
-    expect(PHYSICS_HIDE_MASK).toBe(0x4020);
+  it('hidden: the feed\'s mask is NoDraw alone (set_nodraw @ 0050fca0) and three\'s host mask is the same since #495 (a Hidden-only object is drawn by both)', () => {
+    expect(PHYSICS_NODRAW_MASK).toBe(0x20);
     expect(HIDE_MASK).toBe(0x20);
-    expect(HIDE_MASK).not.toBe(PHYSICS_HIDE_MASK);
+    expect(HIDE_MASK).toBe(PHYSICS_NODRAW_MASK);
     expect(PhysicsState.NoDraw).toBe(0x20);
     expect(PhysicsState.Hidden).toBe(0x4000);
   });
