@@ -14,6 +14,7 @@
  *
  * Both run in the game-file worker under the exclusive Web Lock (workerCore.ts).
  */
+import { removeDatIndexFiles } from '../localDats/indexCache.js';
 import { FatalDownloadError, isFolderTargetError, isOutOfSpace, isStorageWriteError, storageCauseName } from './errors.js';
 import { assertFolderWritable, folderOutputTarget, type FolderTargetHandle, type OutputSink } from './outputTarget.js';
 import { SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, type FolderBindingV1 } from './folderBinding.js';
@@ -345,6 +346,7 @@ export async function removeBrowserCopy(store: GameFileStore, deps: RemoveCopyDe
     removed.push(name);
     await keeper.save();
   }
+  await removeDatIndexFiles(store); // the cached directories describe files that are gone
   emit('complete');
   return { ok: true, removed };
 }

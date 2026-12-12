@@ -216,6 +216,7 @@ not rows, and are not sent. The Enhanced anisotropy boost is part of `anisotropy
   still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
   placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
   (the interior pass of M1-6 is its consumer).
+- Local dat streaming (dreamweave/localDats) is forced OFF while `?acgl2=1` (`localStreamApplies`, `acgl2Enabled`): with streaming, `getFileData` returns null for a not-yet-read cell/highres file and the file arrives later, but acgl2 treats null as permanently absent (CellLib caches a missing Environment, WorldLoader skips a landblock whose file is missing). Merge checklist: before acgl2 ships to players it must adopt the miss rule (retry on arrival, never cache a null), then this guard goes.
 - A texture refused while the arrays are full leaves that surface on the magenta missing layer until the next load retries it.
 
 ## Billboard parts
