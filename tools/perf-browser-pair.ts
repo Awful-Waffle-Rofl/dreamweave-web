@@ -7,11 +7,12 @@
  * opens no browser, takes no live lock and runs nothing. It is NOT a live tool. A `--run` mode that drives both lanes was left out of v1.
  *
  * Per scenario: firefox-only regression, edge-only regression, both regressed, both improved, firefox-only improvement, edge-only improvement, agree neutral, or
- * not-comparable (either side not-comparable/undecidable/any non-decided verdict, base or cand shas differ, scenario sets differ, or a file's browser is not the one
- * claimed). Each browser is judged against its own floor; the two sides' ms figures are printed separately and never combined (tools/lib/perf-browser-pair-lib.ts).
+ * not-comparable (either side not-comparable/undecidable/any other non-decided verdict, base or cand shas differ, a file's browser is not the one claimed, or the
+ * scenario is in only one file: a scenario-set mismatch is per row, shared scenarios are still compared). Exactly one side pixels-changed gives
+ * `<browser>-only pixel change`, both give `both pixels-changed`. A file whose kind is not `ab` is refused (exit 2). Each browser is judged against its own floor; the two sides' ms figures are printed separately and never combined (tools/lib/perf-browser-pair-lib.ts).
  *
- * Exit codes (the perf-lab ones, nothing new): 0 verdicts computed (even when a browser-only regression was found: read the table or `--json`
- * `browserOnlyRegression`), 2 unexpected error (unreadable or malformed file), 64 usage.
+ * Exit codes (the perf-lab ones, nothing new): 0 verdicts computed (even when a browser-only regression or pixel change was found: read the table or `--json`
+ * `browserOnlyRegression` / `browserOnlyPixelChange`), 2 unexpected error (unreadable or malformed file), 64 usage.
  */
 import { readFileSync } from 'node:fs';
 import { formatPair, pair, type PairInput, type PairReport } from './lib/perf-browser-pair-lib.ts';

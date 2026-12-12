@@ -11,8 +11,8 @@ const check = (name: string, ok: boolean, detail = '') => { if (!ok) { fail++; c
 
 type V = string;
 const sc = (verdict: V, deltaMs: number, minDetectableMs: number) => ({ verdict, frame: { deltaMs }, minDetectableMs });
-const edgeFile = (scen: Record<string, ReturnType<typeof sc>>, o: Partial<PairInput> = {}): PairInput => ({ base: 'aaa', cand: 'bbb', scenarios: scen, ...o });
-const ffFile = (scen: Record<string, ReturnType<typeof sc>>, o: Partial<PairInput> = {}): PairInput => ({ base: 'aaa', cand: 'bbb', browser: { name: 'firefox', version: '134.0' }, scenarios: scen, ...o });
+const edgeFile = (scen: Record<string, ReturnType<typeof sc>>, o: Partial<PairInput> = {}): PairInput => ({ kind: 'ab', base: 'aaa', cand: 'bbb', scenarios: scen, ...o });
+const ffFile = (scen: Record<string, ReturnType<typeof sc>>, o: Partial<PairInput> = {}): PairInput => ({ kind: 'ab', base: 'aaa', cand: 'bbb', browser: { name: 'firefox', version: '134.0' }, scenarios: scen, ...o });
 
 // --- all 3x3 pairs: [edge, firefox] -> class
 const EXPECT: Record<string, PairClass> = {
@@ -43,13 +43,12 @@ const cause = (name: string, e: PairInput, f: PairInput, match: RegExp) => {
   const r = pair(e, f);
   check(`not-comparable: ${name}`, r.rows.length > 0 && r.rows.every((x) => x.class === 'not-comparable' && match.test(x.why)), JSON.stringify(r.rows.map((x) => x.why)));
 };
-for (const v of ['not-comparable', 'undecidable', 'pixels-changed', 'screened-out', 'undecided (budget)']) {
+for (const v of ['not-comparable', 'undecidable', 'screened-out', 'undecided (budget)']) {
   cause(`edge verdict ${v}`, edgeFile({ s: sc(v, 0, 1) }), ffFile(okE), new RegExp(`edge verdict is ${v.replace(/[()]/g, '\\$&')}`));
   cause(`firefox verdict ${v}`, edgeFile(okE), ffFile({ s: sc(v, 0, 1) }), new RegExp(`firefox verdict is ${v.replace(/[()]/g, '\\$&')}`));
 }
 cause('base sha differs', edgeFile(okE), ffFile(okE, { base: 'zzz' }), /base differs/);
 cause('cand sha differs', edgeFile(okE), ffFile(okE, { cand: 'zzz' }), /cand differs/);
-cause('scenario sets differ', edgeFile({ s: sc('neutral', 0, 1), t: sc('neutral', 0, 1) }), ffFile(okE), /scenario sets differ/);
 cause('edge file is a firefox run', edgeFile(okE, { browser: { name: 'firefox', version: '1' } }), ffFile(okE), /not an Edge run/);
 cause('firefox file has no browser key (an Edge run)', edgeFile(okE), edgeFile(okE), /not a Firefox run/);
 cause('firefox file is edge-named', edgeFile(okE), ffFile(okE, { browser: { name: 'edge', version: '1' } }), /not a Firefox run/);
@@ -58,9 +57,42 @@ cause('missing sha', edgeFile(okE, { base: undefined }), ffFile(okE), /no base o
   const r = pair(edgeFile({ s: sc('improved', -1, 1) }), ffFile({ s: sc('regressed', 1, 1) }, { cand: 'zzz' }));
   check('a sha mismatch never yields a regression', r.rows[0]!.class === 'not-comparable' && !r.browserOnlyRegression);
 }
+// --- R2: scenario-set mismatch is per row
 {
-  const r = pair(edgeFile({ a: sc('improved', -1, 1) }), ffFile({ b: sc('regressed', 1, 1) }));
-  check('disjoint scenarios list both rows', r.rows.length === 2 && r.rows.every((x) => x.class === 'not-comparable'));
+  const r = pair(edgeFile({ s: sc('improved', -1, 1), t: sc('neutral', 0, 1) }), ffFile({ s: sc('regressed', 1, 1), u: sc('neutral', 0, 1) }));
+  const by = Object.fromEntries(r.rows.map((x) => [x.scenario, x]));
+  check('R2 shared scenario still compared', by.s!.class === 'firefox-only regression' && r.browserOnlyRegression === true);
+  check('R2 edge-only scenario', by.t!.class === 'not-comparable' && by.t!.why === 'not-comparable (only in edge)');
+  check('R2 firefox-only scenario', by.u!.class === 'not-comparable' && by.u!.why === 'not-comparable (only in firefox)');
+  check('R2 no file-level problem for a set mismatch', r.fileProblems.length === 0);
+}
+{
+  const r = pair(edgeFile({ s: sc('neutral', 0, 1) }), ffFile({ s: sc('regressed', 1, 1) }, { base: 'zzz' }));
+  check('R2 sha mismatch stays file-level', r.fileProblems.length === 1 && r.rows[0]!.class === 'not-comparable');
+}
+
+// --- R1: pixels-changed on one side
+for (const other of ['improved', 'neutral', 'regressed']) {
+  const a = pair(edgeFile({ s: sc(other, 0, 1) }), ffFile({ s: sc('pixels-changed', 0, 1) }));
+  check(`R1 firefox pixels-changed vs edge ${other}`, a.rows[0]!.class === 'firefox-only pixel change' && a.browserOnlyPixelChange === true && a.browserOnlyRegression === false);
+  const b = pair(edgeFile({ s: sc('pixels-changed', 0, 1) }), ffFile({ s: sc(other, 0, 1) }));
+  check(`R1 edge pixels-changed vs firefox ${other}`, b.rows[0]!.class === 'edge-only pixel change' && b.browserOnlyPixelChange === true && b.browserOnlyRegression === false);
+}
+{
+  const r = pair(edgeFile({ s: sc('pixels-changed', 0, 1) }), ffFile({ s: sc('pixels-changed', 0, 1) }));
+  check('R1 both pixels-changed', r.rows[0]!.class === 'both pixels-changed' && r.browserOnlyPixelChange === false);
+  cause('R1 pixels-changed vs undecidable is not-comparable', edgeFile({ s: sc('pixels-changed', 0, 1) }), ffFile({ s: sc('undecidable', 0, 1) }), /edge verdict is pixels-changed/);
+  check('R1 flag false with no pixel change', pair(edgeFile(okE), ffFile(okE)).browserOnlyPixelChange === false);
+}
+
+// --- C1: kind must be ab
+for (const k of ['ablate', 'aa', undefined]) {
+  let msg = '';
+  try { pair(edgeFile(okE, { kind: k }), ffFile(okE)); } catch (e) { msg = (e as Error).message; }
+  check(`C1 edge kind ${String(k)} refused`, /not a perf-ab A\/B result/.test(msg) && msg.includes(k ?? 'absent'), msg);
+  msg = '';
+  try { pair(edgeFile(okE), ffFile(okE, { kind: k })); } catch (e) { msg = (e as Error).message; }
+  check(`C1 firefox kind ${String(k)} refused`, /--firefox file is not a perf-ab/.test(msg), msg);
 }
 
 // --- CLI exit codes
@@ -85,6 +117,10 @@ check('exit 64: unknown flag', main(['--edge', 'e', '--firefox', 'f', '--run'], 
 check('exit 64: flag without value', main(['--edge', '--firefox', 'f'], io(files).deps) === 64);
 check('exit 2: unreadable file', main(['--edge', 'nope', '--firefox', 'f'], io(files).deps) === 2);
 check('exit 2: malformed JSON', main(['--edge', 'bad', '--firefox', 'f'], io(files).deps) === 2);
+{
+  const t = io({ ...files, abl: JSON.stringify(edgeFile(okE, { kind: 'ablate' })) });
+  check('exit 2: kind not ab, message names the kind', main(['--edge', 'abl', '--firefox', 'f'], t.deps) === 2 && t.err.join('\n').includes('kind: ablate'));
+}
 check('exit 2: not an object', main(['--edge', 'arr', '--firefox', 'f'], io(files).deps) === 2);
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

@@ -16,10 +16,14 @@ export type PairClass =
   | 'firefox-only improvement'
   | 'edge-only improvement'
   | 'agree neutral'
+  | 'edge-only pixel change'
+  | 'firefox-only pixel change'
+  | 'both pixels-changed'
   | 'not-comparable';
 
 /** The slice of a perf-ab result.json this tool reads (extra keys are ignored). A file with no `browser` key is an Edge run (perf-ab's resultFile). */
 export interface PairInput {
+  kind?: unknown;
   base?: unknown;
   cand?: unknown;
   browser?: { name?: unknown; version?: unknown };
@@ -46,6 +50,8 @@ export interface PairReport {
   rows: PairRow[];
   /** True when any row is a firefox-only or edge-only regression. */
   browserOnlyRegression: boolean;
+  /** True when any row has `pixels-changed` on exactly one side and a decided verdict on the other. */
+  browserOnlyPixelChange: boolean;
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
@@ -76,7 +82,14 @@ export function classify(edge: 'improved' | 'neutral' | 'regressed', firefox: 'i
   return 'edge-only improvement'; // edge improved, firefox neutral
 }
 
+/** Throws (the CLI exits 2) when a file is not a perf-ab A/B result: a perf-ablate or aa.json file must not be read as one. */
+function requireAb(f: PairInput, slot: string): void {
+  if (f.kind !== 'ab') throw new Error(`the --${slot} file is not a perf-ab A/B result (kind: ${typeof f.kind === 'string' ? f.kind : 'absent'}, expected ab)`);
+}
+
 export function pair(edge: PairInput, firefox: PairInput): PairReport {
+  requireAb(edge, 'edge');
+  requireAb(firefox, 'firefox');
   const eb = browserOf(edge);
   const fb = browserOf(firefox);
   const problems: string[] = [];
@@ -90,15 +103,16 @@ export function pair(edge: PairInput, firefox: PairInput): PairReport {
   }
   const eNames = Object.keys(edge.scenarios ?? {}).sort();
   const fNames = Object.keys(firefox.scenarios ?? {}).sort();
-  const sameSet = eNames.length === fNames.length && eNames.every((n, i) => n === fNames[i]);
-  if (!sameSet) problems.push(`scenario sets differ (edge: ${eNames.join(',') || 'none'}; firefox: ${fNames.join(',') || 'none'})`);
   const names = [...new Set([...eNames, ...fNames])].sort();
   const rows: PairRow[] = names.map((scenario) => {
     const e = reading(edge, scenario);
     const f = reading(firefox, scenario);
     const row = (cls: PairClass, why: string): PairRow => ({ scenario, class: cls, why, edge: e, firefox: f });
     if (problems.length) return row('not-comparable', problems.join('; '));
-    if (!e || !f) return row('not-comparable', `scenario ran in only one file (${e ? 'edge' : 'firefox'} lacks it)`);
+    if (!e || !f) return row('not-comparable', `not-comparable (only in ${e ? 'edge' : 'firefox'})`);
+    if (e.verdict === 'pixels-changed' && f.verdict === 'pixels-changed') return row('both pixels-changed', '');
+    if (e.verdict === 'pixels-changed' && DECIDED.has(f.verdict)) return row('edge-only pixel change', '');
+    if (f.verdict === 'pixels-changed' && DECIDED.has(e.verdict)) return row('firefox-only pixel change', '');
     if (!DECIDED.has(e.verdict)) return row('not-comparable', `edge verdict is ${e.verdict}`);
     if (!DECIDED.has(f.verdict)) return row('not-comparable', `firefox verdict is ${f.verdict}`);
     return row(classify(e.verdict as 'improved', f.verdict as 'improved'), '');
@@ -109,6 +123,7 @@ export function pair(edge: PairInput, firefox: PairInput): PairReport {
     browsers: { edge: eb.version, firefox: fb.version },
     fileProblems: problems,
     rows,
+    browserOnlyPixelChange: rows.some((r) => r.class === 'edge-only pixel change' || r.class === 'firefox-only pixel change'),
     browserOnlyRegression: rows.some((r) => r.class === 'firefox-only regression' || r.class === 'edge-only regression'),
   };
 }
