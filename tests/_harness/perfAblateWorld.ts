@@ -94,6 +94,11 @@ export interface WorldSpec {
    * the pooled scenery, statics and buildings (both cascades) and the doorway-held parts (both). Implies the pass is running.
    */
   shadowCasters?: boolean;
+  /**
+   * The acgl2 page contract (`acDebug.setAcgl2(on)` and `__ac.acgl2 = { enabled, frameMs, stats }`): absent or false leaves both off the page (a build without acgl2);
+   * `true` installs them with acgl2 off, and while it is on each frame reports `stats.draws` draws and `frameMs` of its own CPU time. `noDraws` is a renderer that is on and draws nothing.
+   */
+  acgl2?: boolean | { noDraws: true };
   /** The WebGL renderer string the fake context answers for UNMASKED_RENDERER_WEBGL (a real GPU by default). */
   gpu?: string;
   /** The canvas drawing-buffer size and the window's devicePixelRatio the page reports. */
@@ -257,6 +262,9 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     add(g);
   }
   let cullCastersOn = true; // acDebug.setCullCasters (main.ts)
+  // The acgl2 contract: the stats are what the LAST frame did, so they stay 0 until a frame ran with it on.
+  const acgl2State = { enabled: false, frameMs: 0, stats: { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 } };
+  const acgl2Draws = typeof spec.acgl2 === 'object' ? 0 : 12;
   // acDebug.setCreatureWalk (main.ts, dreamweave/perf/creatureWalk.ts): the DreamWeave page default is on; `walks` counts each server root's owned walk per render, reset by each report.
   let creatureWalkOverride: boolean | null = null;
   // acDebug.setOffscreenObjects (main.ts, dreamweave/perf/offscreenObjects.ts): the DreamWeave page default is on; the fake camera sees every
@@ -621,6 +629,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     devicePixelRatio: spec.dpr ?? 1,
     // main.ts acDebug.setCullCasters: no argument reports only.
     acDebug: {
+      ...(spec.acgl2 ? { setAcgl2: (on: boolean) => { acgl2State.enabled = !!on; if (!on) { acgl2State.frameMs = 0; acgl2State.stats.draws = 0; acgl2State.stats.glCalls = 0; } return acgl2State.enabled; } } : {}),
       setCullCasters: (on?: boolean) => { if (on !== undefined) cullCastersOn = !!on; return { on: cullCastersOn, objectPartsCulled: cullCastersOn ? held.length : 0 }; },
       setOffscreenObjects: (on?: boolean | null) => {
         if (on !== undefined) offscreenOverride = on === null ? null : !!on;
@@ -731,6 +740,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
       // main.ts __ac.cellVisibility (the probe handle) and __ac.dungeonCollision.findCellContaining, the pair the unreached ablation rows read: a fake dungeon whose flood reaches cell 0x133 only.
       cellVisibility: () => ({ camCell: 0x70133, pvs: [0x133, 0x140], flood: [0x133], graphCells: 2 }),
       dungeonCollision: { findCellContaining: (x: number, _z: number, _y: number, lb: number): number => ((lb & 0xffff0000) | (x < 10 ? 0x133 : 0x140)) >>> 0 },
+      ...(spec.acgl2 ? { acgl2: acgl2State } : {}),
       framePhases, sceneManager, datLightBudget, serverObjectManager: som, gameUI, get playerModel() { return objects.get(ME)!.mesh; }, combatOverlay, spellEffects, ...(gfxDebug ? { gfxDebug } : {}),
       landblockObjects: { loadedBuildingMeshes: new Map([[0xa8b4, buildingFallbacks]]) },
       // Like the pools: a new mesh takes the current flag; `undefined` keeps the hook, and the hook is called only while culling is on.
@@ -786,6 +796,7 @@ export function createFakeWorld(spec: WorldSpec): FakeWorld {
     datLightBudget.update(lightOrigin, clock, RETAIL_MAX_LIGHT_CAPS); // main.ts: the light budget, before the draw
     if (spec.lightPool?.loopMsPerLight) advance(spec.lightPool.loopMsPerLight * (datLightBudget.totalLights - datLightBudget.fillerSkippedCount)); // the per-vertex light loop, in the render phase (a skipped filler is one compare: free here)
     sceneManager.render();
+    if (spec.acgl2 && acgl2State.enabled) { acgl2State.stats.draws = acgl2Draws; acgl2State.stats.glCalls = acgl2Draws * 3; acgl2State.frameMs = 0.8; }
     // The owned walk runs once per visible server root inside the render's scene walk (HiddenSubtreeMatrixSkip skips a hidden root).
     if (creatureWalkLive()) for (const c of scene.children) if (c.name.startsWith('server_') && c.visible) creatureWalks++;
     animLodFrozen = 0;

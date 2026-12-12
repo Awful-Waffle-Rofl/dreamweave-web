@@ -65,10 +65,13 @@ describe('catalog', () => {
 });
 
 /** The page a perf-ablate session opens for a row: the doorway rules are ON by default (the fake too), and Ablation.baseParams holds the ones the row is not measuring OFF; the generic loops below start every world that way, as the night run does. */
-const rowWorld = (name: string, spec: WorldSpec = FULL_WORLD): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...pageFlagsFor(ablationBaseParams([name])), ...spec });
+const rowWorld = (name: string, spec: WorldSpec = FULL_WORLD): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...pageFlagsFor(ablationBaseParams([name])), ...spec, ...(name === 'renderer.acgl2' ? { acgl2: true } : {}) });
 /** shadows.indoorskip.off measures an indoor pose with a shadow pass the skip can hold off (the fake's `indoorShadowSkip`); every other row's world is as given. */
 const INDOOR_SKIP_ROW = 'shadows.indoorskip.off';
-const forAblation = (a: { name: string }, spec: WorldSpec): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...spec, ...(a.name === INDOOR_SKIP_ROW ? { shadows: true, indoorShadowSkip: true } : {}), ...pageFlagsFor(ablationBaseParams([a.name])) });
+/** renderer.acgl2 measures a page that has the acgl2 contract (a world without it is the row's refusal case). */
+const ACGL2_ROW = 'renderer.acgl2';
+const ACGL2_WORLD: WorldSpec = { ...FULL_WORLD, acgl2: true };
+const forAblation = (a: { name: string }, spec: WorldSpec): ReturnType<typeof createFakeWorld> => createFakeWorld({ ...spec, ...(a.name === ACGL2_ROW ? { acgl2: true } : {}), ...(a.name === INDOOR_SKIP_ROW ? { shadows: true, indoorShadowSkip: true } : {}), ...pageFlagsFor(ablationBaseParams([a.name])) });
 
 describe('apply then revert', () => {
   for (const a of ABLATIONS) {
@@ -205,7 +208,9 @@ describe('controls', () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
       const w = forAblation(a, SHADOW_ROW_NAMES.includes(a.name) ? { ...FULL_WORLD, shadowCasters: true } : a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
-      expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
+      // A row that SETS a condition (expect 'equals') is read in the other state in base: it must not already read as the wanted value there, or the control would pass by itself.
+      if (a.control.expect.kind === 'equals') expect(base, `${a.name} base quantity must not already be the wanted condition`).not.toBe(a.control.expect.value);
+      else expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
       const abl = (await w.page.evaluate(a.control.observe)) as number;
       expect(judgeControl(a.control.expect, [base], [abl]).ok, `${a.name}: base ${base} ablated ${abl}`).toBe(true);
@@ -215,6 +220,57 @@ describe('controls', () => {
       expect(Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(w.som), 'updateAnimations')).toBe(true);
     });
   }
+  describe('renderer.acgl2 control', () => {
+    const row = ablationByName('renderer.acgl2');
+    it('is in the catalog and says its delta is acgl2 minus three', () => {
+      expect(ABLATION_NAMES).toContain('renderer.acgl2');
+      expect(row.describe).toMatch(/acgl2 MINUS three/);
+      expect(row.describe).toMatch(/negative = acgl2 cheaper/);
+      expect(ablationAddsWork('renderer.acgl2')).toBe(false);
+    });
+    it('apply turns acgl2 on through acDebug.setAcgl2(true), revert turns it off, and the control reads 1 only while it draws', async () => {
+      const w = createFakeWorld(ACGL2_WORLD);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(false);
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+      await w.page.evaluate(row.apply);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(true);
+      expect(await w.page.evaluate(row.control.observe)).toBe(1);
+      await w.page.evaluate(row.revert);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(false);
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+    });
+    it('FAILS LOUDLY when window.acDebug.setAcgl2 is missing (a build without acgl2): apply and the control both throw', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, acgl2: false });
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/setAcgl2 is missing/);
+      await expect(w.page.evaluate(row.apply)).rejects.toThrow(/setAcgl2 is missing/);
+      await expect(w.page.evaluate(row.revert)).rejects.toThrow(/setAcgl2 is missing/);
+    });
+    it('FAILS LOUDLY when window.__ac.acgl2 (or its stats) is missing although setAcgl2 exists', async () => {
+      const w = createFakeWorld(ACGL2_WORLD);
+      await w.page.evaluate('delete window.__ac.acgl2.stats');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/__ac\.acgl2 \(with \.stats\) is missing/);
+      await w.page.evaluate('delete window.__ac.acgl2');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/__ac\.acgl2 \(with \.stats\) is missing/);
+    });
+    it('FAILS when, after apply, acgl2 is on but stats.draws is not above 0: the control reads 0 and judgeControl refuses', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, acgl2: { noDraws: true } });
+      await w.page.evaluate(row.apply);
+      const abl = (await w.page.evaluate(row.control.observe)) as number;
+      expect(abl).toBe(0);
+      expect(judgeControl(row.control.expect, [0], [abl]).ok).toBe(false);
+    });
+    it('FAILS when stats.draws is not a number', async () => {
+      const w = createFakeWorld(ACGL2_WORLD);
+      await w.page.evaluate(row.apply);
+      await w.page.evaluate('Object.defineProperty(window.__ac.acgl2.stats, "draws", { get: () => "9", set: () => undefined })');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/draws is not a number/);
+    });
+    it('FAILS when draws are above 0 but acgl2 is not enabled (stale stats from a run that was switched off)', async () => {
+      const w = createFakeWorld(ACGL2_WORLD);
+      await w.page.evaluate('window.__ac.acgl2.stats.draws = 50');
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+    });
+  });
   it('the draw observer agrees with an independent host-side count', async () => {
     const w = createFakeWorld(FULL_WORLD);
     expect(await w.page.evaluate(ablationByName('scenery.hidden').control.observe)).toBe(w.drawsByPrefix('sceneryinst_', 3));
@@ -3768,6 +3824,27 @@ describe('gpuLine: the GPU evidence the summary prints beside each row', () => {
     const { records, ablations } = await record(FULL_WORLD, ['hud.hidden']);
     const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
     expect(a.ablations['hud.hidden'].context.gpuMean).toEqual({ base: null, ablated: null }); // the fake page has no timer: unavailable, never 0
+  });
+});
+
+describe('renderer.acgl2 row context: acgl2 own time is reported beside the work delta', () => {
+  it('carries acgl2Ms {base, ablated} (mean of render.acgl2, base 0 while off), and the acgl2Draws / acgl2GlCalls medians, from the recorded frames', async () => {
+    const { records, ablations } = await record(ACGL2_WORLD, ['renderer.acgl2']);
+    const a = analyze(records, ablations, { cycles: CYCLES, seed: 5 });
+    const c = a.ablations['renderer.acgl2'].context as Record<string, { base: number | null; ablated: number | null }>;
+    // The fake reports 0.8 ms and 12 draws / 36 GL calls per frame while acgl2 is on, and 0 while it is off.
+    expect(c.acgl2Ms.base).toBe(0);
+    expect(c.acgl2Ms.ablated as number).toBeGreaterThan(0.7);
+    expect(c.acgl2Ms.ablated as number).toBeLessThanOrEqual(0.8 + 1e-9);
+    expect(c.acgl2Draws).toEqual({ base: 0, ablated: 12 });
+    expect(c.acgl2GlCalls).toEqual({ base: 0, ablated: 36 });
+    expect(METRIC_KEYS).not.toContain('render.acgl2'); // the key must not become a metric (metricSeries throws on a frame without it)
+  });
+  it('is null (never 0) on a page without acgl2', async () => {
+    const { records, ablations } = await record(FULL_WORLD, ['hud.hidden']);
+    const c = analyze(records, ablations, { cycles: CYCLES, seed: 5 }).ablations['hud.hidden'].context as Record<string, unknown>;
+    expect(c.acgl2Ms).toEqual({ base: null, ablated: null });
+    expect(c.acgl2Draws).toEqual({ base: null, ablated: null });
   });
 });
 

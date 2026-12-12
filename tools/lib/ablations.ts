@@ -2391,6 +2391,35 @@ const particlesUnreachedUpdateOff: Ablation = {
   },
 };
 
+/**
+ * renderer.acgl2: the world drawn by acgl2 (the three-free WebGL2 renderer) instead of three.js, switched live with `acDebug.setAcgl2(on)`. The row swaps one renderer for the other,
+ * so its delta means acgl2 MINUS three: NEGATIVE is acgl2 cheaper (it is not a removed kind of work, and it is not `addsWork`). ASSUMPTION, to confirm when the page side lands: acgl2's own CPU time
+ * (`__ac.acgl2.frameMs`) is spent outside the timed frame phases, so the row's `work` delta may OMIT it. The recorder carries it as the cost key `render.acgl2` (not part of `work`), and the analysis
+ * reports it beside the delta in the row's context as `acgl2Ms {base, ablated}` (null = no acgl2 on the page, never 0) with `acgl2Draws` / `acgl2GlCalls`: read `work` together with `acgl2Ms`. If acgl2 turns out to run
+ * INSIDE a timed phase, `render.acgl2` is a subset of `work` and must not be added to it.
+ *
+ * The control is a condition the row SETS (like the ladder's rows): after apply, over CONTROL_FRAMES frames, acgl2 must be enabled and have drawn (`stats.draws > 0`), observed as 1.
+ * It throws, so the run fails loudly and never silently measures three against three, when `acDebug.setAcgl2` or `__ac.acgl2` is missing (a build without the contract) or its stats are malformed.
+ */
+export const ACGL2_OBSERVE_JS = `(async () => {
+    ${FRAMES_JS}
+    const dbg = window.acDebug, ac = window.__ac;
+    if (!dbg || typeof dbg.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing (this page build has no acgl2)');
+    if (!ac || !ac.acgl2 || typeof ac.acgl2 !== 'object' || !ac.acgl2.stats || typeof ac.acgl2.stats !== 'object') throw new Error('renderer.acgl2: window.__ac.acgl2 (with .stats) is missing (this page build has no acgl2)');
+    await frames(${CONTROL_FRAMES});
+    const d = ac.acgl2.stats.draws;
+    if (typeof d !== 'number' || !Number.isFinite(d)) throw new Error('renderer.acgl2: __ac.acgl2.stats.draws is not a number');
+    return ac.acgl2.enabled === true && d > 0 ? 1 : 0;
+  })()`;
+
+const rendererAcgl2: Ablation = {
+  name: 'renderer.acgl2',
+  describe: 'draws the world with acgl2 (the three-free WebGL2 renderer) instead of three.js via acDebug.setAcgl2; the delta is acgl2 MINUS three (negative = acgl2 cheaper); acgl2\'s own CPU time (assumed outside the timed phases) is reported beside it as the row context\'s acgl2Ms',
+  apply: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(true); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
+  revert: `(() => { const d = window.acDebug; if (!d || typeof d.setAcgl2 !== 'function') throw new Error('renderer.acgl2: window.acDebug.setAcgl2 is missing'); d.setAcgl2(false); return { enabled: !!(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.enabled) }; })()`,
+  control: { quantity: '1 when acgl2 is enabled and drew (stats.draws > 0) over the control frames, else 0', observe: ACGL2_OBSERVE_JS, expect: { kind: 'equals', value: 1, tol: 0 } },
+};
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -2412,6 +2441,7 @@ export const ABLATIONS: readonly Ablation[] = [
   lightsFillerSkipOff,
   shadowsLightsOff,
   renderNull,
+  rendererAcgl2,
   objectsCullCastersOff,
   interiorsHidden,
   interiorsFar,
@@ -2514,6 +2544,8 @@ export function fingerprintTask(): string {
       'gfxDebug.setupLights': lightsRep ? String(lightsRep.setupEnabled) : 'none',
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
+      // renderer.acgl2: which renderer draws the world (absent = a build without acgl2).
+      'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
       'gfxDebug.fillerSkip': lightsRep ? String(lightsRep.fillerSkipEnabled) : 'none',
       // lights.total8: the budget's forced total (a property of the DatLightBudget instance).
       'datLightBudget.totalOverride': ac.datLightBudget && 'totalOverride' in ac.datLightBudget ? String(ac.datLightBudget.totalOverride) : 'none',

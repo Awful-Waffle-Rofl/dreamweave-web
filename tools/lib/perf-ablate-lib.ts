@@ -26,7 +26,7 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
-  type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
+  ACGL2_KEY, type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
 import { type Ablation, type ControlJudgement, type PageMeter, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
@@ -423,7 +423,7 @@ export interface AblateAnalysis {
   baseWorkMs: number;
 }
 
-function ctxMedian(frames: readonly RecordedFrame[], key: 'drawCalls' | 'drawCallsTotal' | 'triangles'): number | null {
+function ctxMedian(frames: readonly RecordedFrame[], key: 'drawCalls' | 'drawCallsTotal' | 'triangles' | 'acgl2Draws' | 'acgl2GlCalls'): number | null {
   const v = frames.map((f) => f.context[key]).filter((x): x is number => typeof x === 'number');
   return v.length ? median(v) : null;
 }
@@ -683,6 +683,11 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
       gpu: { base: gpuSummary(baseFrames), ablated: gpuSummary(ablFrames) },
       // The MEAN GPU ms per frame beside the median above: a pass that runs on some frames only (the far shadow cascade, every 4th) is invisible to a median.
       gpuMean: { base: meanCost(baseFrames, 'gpuMs'), ablated: meanCost(ablFrames, 'gpuMs') },
+      // acgl2's own CPU ms per frame (mean over the frames that carry render.acgl2; null = the page has no acgl2, never 0) and its draw / GL-call medians. render.acgl2 is not a METRIC_KEYS member and is not part of `work`: it is
+      // reported here so a renderer.acgl2 delta can be read against acgl2's own time (see the renderer.acgl2 row's describe).
+      acgl2Ms: { base: meanCost(baseFrames, ACGL2_KEY), ablated: meanCost(ablFrames, ACGL2_KEY) },
+      acgl2Draws: { base: ctxMedian(baseFrames, 'acgl2Draws'), ablated: ctxMedian(ablFrames, 'acgl2Draws') },
+      acgl2GlCalls: { base: ctxMedian(baseFrames, 'acgl2GlCalls'), ablated: ctxMedian(ablFrames, 'acgl2GlCalls') },
       // Where the GPU timeline of a frame went (pre, shadow, gap, main; ms, mean and median over the frames whose stamps landed): null = unavailable, never 0. See perf-frame-recorder.ts.
       gpuSplit: { base: gpuSplitSummary(baseFrames), ablated: gpuSplitSummary(ablFrames) },
       // What the shadow pass handed the GPU per pass, from the caster rows' stub (null for every other row): see shadowTallySummary.
