@@ -10,6 +10,9 @@ import {
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
+import {
+  BOOM_PHYSICS_EPSILON, BOOM_VIEWER_RADIUS, boomApartHitSkipped, boomCylinderBest, boomLandContactCounts, boomLandMeshSkipped, boomRayAnswer, type BoomApart,
+} from '@ac/world-geom/cameraBoom.js';
 
 /**
  * DungeonCollision — BSP-based wall collision and floor detection.
@@ -434,7 +437,7 @@ interface SphereObstacle extends GridEntry {
 }
 
 /** ACE PhysicsGlobals.EPSILON (Physics/PhysicsGlobals.cs:9) — the radsum slack in CylSphere/Sphere tests. */
-const PHYSICS_EPSILON = 0.0002;
+const PHYSICS_EPSILON = BOOM_PHYSICS_EPSILON;
 
 /**
  * BUG.bunker-camera-in-head — a camera contact `surfaceDist` along the boom
@@ -443,7 +446,7 @@ const PHYSICS_EPSILON = 0.0002;
  * the land cells (at or past `landFrom`).
  */
 function landContactCounts(surfaceDist: number, landFrom: number): boolean {
-  return surfaceDist - DungeonCollision.VIEWER_SPHERE_RADIUS >= landFrom - PHYSICS_EPSILON;
+  return boomLandContactCounts(surfaceDist, landFrom);
 }
 
 /** How far below the search height getFloorHeight looks for a BSP floor by default. */
@@ -3034,10 +3037,9 @@ export class DungeonCollision {
       const hits = this.intersectRenderMeshes();
       for (const hit of hits) {
         if (hit.distance >= bestDist) break;
-        if (landFrom > 0 && this.landCellMeshes.has(hit.object)
-          && !landContactCounts(hit.distance, landFrom)) continue;
+        if (boomLandMeshSkipped(hit.distance, landFrom > 0 && this.landCellMeshes.has(hit.object), landFrom)) continue;
         const cellId = this.meshCells.get(hit.object);
-        if (cellId !== undefined && this.apart(cellId) && (landFrom === 0 || !landContactCounts(hit.distance, landFrom))) continue;
+        if (cellId !== undefined && this.apart(cellId) && boomApartHitSkipped(hit.distance, landFrom)) continue;
         bestDist = hit.distance;
         break;
       }
@@ -3069,34 +3071,11 @@ export class DungeonCollision {
         ? this.cylinderGrid.queryBox(Math.min(px, ex) - pad, Math.max(px, ex) + pad, Math.min(pz, ez) - pad, Math.max(pz, ez) + pad, this.camCyls)
         : this.cylinders.values();
       for (const cyl of cyls) {
-        // Skip cylinders entirely above or below the camera's vertical range
-        // — the boom starts at the pivot, so use py.
-        if (py < cyl.bottomY - 0.5 || py > cyl.topY + 0.5) continue;
-        const ox = px - cyl.x;
-        const oz = pz - cyl.z;
-        const r = cyl.radius + 0.25; // small padding so the camera doesn't clip side
-        // Quadratic: a*s² + 2*b*s + c = 0 where a=1, b=ox*dirX + oz*dirZ, c=ox²+oz²-r²
-        const b = ox * dirX + oz * dirZ;
-        const c = ox * ox + oz * oz - r * r;
-        if (c <= 0) {
-          // Player is already inside the cylinder's XZ disk — keep maxDist
-          // since we can't sensibly pull camera back from where it can't go.
-          continue;
-        }
-        const disc = b * b - c;
-        if (disc <= 0) continue; // ray misses
-        const sqrtDisc = Math.sqrt(disc);
-        const s1 = -b - sqrtDisc;
-        // We want the smallest positive s (entry point into the cylinder).
-        const t1 = s1 * toBoom;
-        if (landFrom > 0 && !cyl.inCell && !landContactCounts(t1, landFrom)) continue;
-        if (cyl.envCellId !== 0 && this.apart(cyl.envCellId) && (landFrom === 0 || !landContactCounts(t1, landFrom))) continue;
-        if (s1 > 0 && t1 < bestDist) bestDist = t1;
+        bestDist = boomCylinderBest(cyl, px, py, pz, dirX, dirZ, toBoom, landFrom, bestDist, this.apartTester);
       }
     }
 
-    if (bestDist >= reach) return maxDist;
-    return Math.min(maxDist, Math.max(bestDist - DungeonCollision.VIEWER_SPHERE_RADIUS, minBoom));
+    return boomRayAnswer(bestDist, reach, maxDist, minBoom);
   }
 
   /** getCameraDistance's scratch: the boom direction, its cylinder candidates, and the lazily built scope of the pivot (see apart). */
@@ -3115,6 +3094,8 @@ export class DungeonCollision {
     return !this.inScope(this.apartSrc, this.apartScope);
   }
   private readonly apartSrc = { landCell: false, envCellId: 0 };
+  /** The pure ray stage's view of apart() (cameraBoom boomCylinderBest), one object for every cast. */
+  private readonly apartTester: BoomApart = { apart: (envCellId: number): boolean => this.apart(envCellId) };
 
   /**
    * BUG.camera-wall-clip - where the 0.3 m viewer sphere, moved from `pivot` along the unit boom (dx, dy, dz) (THREE
@@ -3203,7 +3184,7 @@ export class DungeonCollision {
   private readonly viewerProbeTo = { x: 0, y: 0, z: 0 };
 
   /** The camera's viewer sphere (SmartBox viewer_sphere.radius; TerrainCollision.VIEWER_SPHERE_RADIUS). */
-  static readonly VIEWER_SPHERE_RADIUS = 0.3;
+  static readonly VIEWER_SPHERE_RADIUS = BOOM_VIEWER_RADIUS;
 
   // ── Raycaster fallback (outdoor collision) ────────────────
 

@@ -151,8 +151,23 @@ function meetsBox(box: PickBox): boolean {
 /**
  * The nearest hit distance of `ray` on one part, or Infinity (three's `Mesh.raycast` then the minimum of its intersections).
  * Distances are in world space, measured from the ray's own origin.
+ *
+ * `gateMin` (default off) keeps only hits with `distance - gateRadius >= gateMin`: the camera boom's land-contact rule
+ * (cameraBoom.ts), applied per triangle hit so a part's nearer hits that fail it do not hide its farther ones that pass.
  */
-export function rayPartDistance(ray: PickRay, part: PickPart): number {
+export function rayPartDistance(ray: PickRay, part: PickPart, gateMin = -Infinity, gateRadius = 0): number {
+  const o = ray.origin, d = ray.direction;
+  return rayPartDistanceXyz(o.x, o.y, o.z, d.x, d.y, d.z, ray.near, ray.far, part, gateMin, gateRadius);
+}
+
+/**
+ * rayPartDistance with the ray as plain numbers (origin, unit direction, near, far): the same arithmetic, for callers that must
+ * not store doubles into a ray object every call (a store into an object's double field allocates a heap number).
+ */
+export function rayPartDistanceXyz(
+  orgx: number, orgy: number, orgz: number, dirx: number, diry: number, dirz: number, near: number, far: number,
+  part: PickPart, gateMin = -Infinity, gateRadius = 0,
+): number {
   const e = part.world;
   const positions = part.positions;
   if (part.sphere == null) part.sphere = computePickSphere(positions);
@@ -166,16 +181,15 @@ export function rayPartDistance(ray: PickRay, part: PickPart): number {
   const syq = e[4] * e[4] + e[5] * e[5] + e[6] * e[6];
   const szq = e[8] * e[8] + e[9] * e[9] + e[10] * e[10];
   const sr = sp.r * Math.sqrt(Math.max(sxq, syq, szq));
-  const dir = ray.direction, org = ray.origin;
   // Ray.recast(near): origin + direction * near.
-  rox = org.x + dir.x * ray.near; roy = org.y + dir.y * ray.near; roz = org.z + dir.z * ray.near;
+  rox = orgx + dirx * near; roy = orgy + diry * near; roz = orgz + dirz * near;
   {
     const dx = rox - scx, dy = roy - scy, dz = roz - scz;
     if (!(dx * dx + dy * dy + dz * dz <= sr * sr)) {
       // Ray.intersectSphere on the recast ray.
       if (sr < 0) return Infinity;
       const vx = scx - rox, vy = scy - roy, vz = scz - roz;
-      const tca = vx * dir.x + vy * dir.y + vz * dir.z;
+      const tca = vx * dirx + vy * diry + vz * dirz;
       const d2 = (vx * vx + vy * vy + vz * vz) - tca * tca;
       const radius2 = sr * sr;
       if (d2 > radius2) return Infinity;
@@ -183,20 +197,20 @@ export function rayPartDistance(ray: PickRay, part: PickPart): number {
       const t0 = tca - thc, t1 = tca + thc;
       if (t1 < 0) return Infinity;
       const t = t0 < 0 ? t1 : t0;
-      const hitx = rox + dir.x * t, hity = roy + dir.y * t, hitz = roz + dir.z * t;
+      const hitx = rox + dirx * t, hity = roy + diry * t, hitz = roz + dirz * t;
       const ddx = rox - hitx, ddy = roy - hity, ddz = roz - hitz;
-      if (ddx * ddx + ddy * ddy + ddz * ddz > (ray.far - ray.near) ** 2) return Infinity;
+      if (ddx * ddx + ddy * ddy + ddz * ddz > (far - near) ** 2) return Infinity;
     }
   }
   // The ray in the part's local space: origin through the inverse (w divide), direction transformed and normalised.
   invert4Into(inv, e);
   {
-    const x = org.x, y = org.y, z = org.z;
+    const x = orgx, y = orgy, z = orgz;
     const w = 1 / (inv[3] * x + inv[7] * y + inv[11] * z + inv[15]);
     lox = (inv[0] * x + inv[4] * y + inv[8] * z + inv[12]) * w;
     loy = (inv[1] * x + inv[5] * y + inv[9] * z + inv[13]) * w;
     loz = (inv[2] * x + inv[6] * y + inv[10] * z + inv[14]) * w;
-    const tx = dir.x, ty = dir.y, tz = dir.z;
+    const tx = dirx, ty = diry, tz = dirz;
     const ax = inv[0] * tx + inv[4] * ty + inv[8] * tz;
     const ay = inv[1] * tx + inv[5] * ty + inv[9] * tz;
     const az = inv[2] * tx + inv[6] * ty + inv[10] * tz;
@@ -209,7 +223,6 @@ export function rayPartDistance(ray: PickRay, part: PickPart): number {
   const triangles = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
   const backfaceCulling = part.side === PICK_FRONT_SIDE;
   const flip = part.side === PICK_BACK_SIDE;
-  const near = ray.near, far = ray.far;
   let best = Infinity;
   for (let t = 0; t < triangles; t++) {
     const a = indices ? indices[t * 3] : t * 3, b = indices ? indices[t * 3 + 1] : t * 3 + 1, c = indices ? indices[t * 3 + 2] : t * 3 + 2;
@@ -224,9 +237,10 @@ export function rayPartDistance(ray: PickRay, part: PickPart): number {
     const wx = (e[0] * hx + e[4] * hy + e[8] * hz + e[12]) * w;
     const wy = (e[1] * hx + e[5] * hy + e[9] * hz + e[13]) * w;
     const wz = (e[2] * hx + e[6] * hy + e[10] * hz + e[14]) * w;
-    const ex = org.x - wx, ey = org.y - wy, ez = org.z - wz;
+    const ex = orgx - wx, ey = orgy - wy, ez = orgz - wz;
     const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (distance < near || distance > far) continue;
+    if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
     if (distance < best) best = distance;
   }
   return best;
