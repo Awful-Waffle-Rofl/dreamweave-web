@@ -451,21 +451,24 @@ export function skyObjectHiddenByState(
   return false;
 }
 
+/** Whether a sky object travels an arc (sun, moon): beginAngle or endAngle is non-zero. */
+export function skyObjectHasArc(skyObj: SkyObject): boolean {
+  return skyObj.beginAngle !== 0 || skyObj.endAngle !== 0;
+}
+
 /**
- * An arc object's (sun, moon) window and angle at a day phase, or null for an object with no arc. It is only drawn inside its
- * begin/end time (begin = end = 0 means always); `angle` is the interpolated arc angle in degrees (meaningful only inWindow - an
- * object past its window holds its last angle until the window hides it).
+ * An arc object's (sun, moon) angle in degrees at a day phase, or NaN while it is outside its window. It is only drawn inside its
+ * begin/end time (begin = end = 0 means always); an object past its window holds its last angle until the window hides it. Call
+ * only for an object with skyObjectHasArc (no allocation: this runs per object per frame).
  */
-export function skyObjectArc(skyObj: SkyObject, t: number): { inWindow: boolean; angle: number } | null {
-  if (skyObj.beginAngle === 0 && skyObj.endAngle === 0) return null;
+export function skyObjectArcAngle(skyObj: SkyObject, t: number): number {
   const bt = skyObj.beginTime;
   const et = skyObj.endTime;
-  let angle = skyObj.beginAngle;
   if (bt !== 0 || et !== 0) {
-    if (t < bt || t > et) return { inWindow: false, angle };
-    angle = lerp(skyObj.beginAngle, skyObj.endAngle, (t - bt) / (et - bt));
+    if (t < bt || t > et) return NaN;
+    return lerp(skyObj.beginAngle, skyObj.endAngle, (t - bt) / (et - bt));
   }
-  return { inWindow: true, angle };
+  return skyObj.beginAngle;
 }
 
 /**
@@ -486,6 +489,67 @@ export function skySetupWindowOpen(skyObj: SkyObject, t: number): boolean {
   const bt = skyObj.beginTime;
   const et = skyObj.endTime;
   return bt === et || (bt < t && t < et);
+}
+
+/** What a lit sky material and its mesh take from a sky object's sticky material state (skyObjectDrawState). */
+export interface SkyObjectDrawState {
+  emissive: number;
+  diffuse: number;
+  opacity: number;
+  /** Whether the part is drawn (before the arc window and the draw-state gates). */
+  visible: boolean;
+}
+
+/**
+ * The material values GameSky::UseTime leaves on a sky object: Emissive = the last SetLuminosity, else the Surface's own; Diffuse =
+ * the last SetDiffusion, else 1; opacity = 1 - translucency (the base sky never takes a translucency); and
+ * `CPhysicsPart::SetTranslucency(1.0)` stops the part drawing (the base sky always draws). Writes into `out`.
+ */
+export function skyObjectDrawState(state: SkyMaterialState, isBaseSky: boolean, surfaceLuminosity: number, out: SkyObjectDrawState): SkyObjectDrawState {
+  const translucency = state.translucency ?? 0;
+  out.emissive = state.luminosity ?? surfaceLuminosity;
+  out.diffuse = state.diffuse ?? 1;
+  out.opacity = isBaseSky ? 1 : 1 - translucency;
+  out.visible = isBaseSky || translucency < 1;
+  return out;
+}
+
+/** One environs-override transition step, as LScape::UseTime does on a tick: `m_override_transition += 0.04f` in float32. */
+export function stepOverrideTransition(transition: number): number {
+  return Math.fround(transition + ENVIRON_OVERRIDE_TRANSITION_STEP);
+}
+
+/** LScape's static next_tick / next_light_tick (DECOMP.lighting-tick-cadence); SetDay resets both to 0. */
+export interface SkyTickSchedule {
+  nextTick: number;
+  nextLightTick: number;
+}
+
+/** Which ticks LScape::UseTime runs this frame. */
+export interface SkyTickDue {
+  /** The fog tick (every sky_info.tick_size; also the sky-object tick for the 1999 cadence). */
+  tick: boolean;
+  /** The light tick (every light_tick_size, inside a fog tick). */
+  light: boolean;
+}
+
+/**
+ * LScape::UseTime's cadence: a tick runs when `next_tick <= cur_time` (and sets next_tick = tick_size + cur_time); inside it the
+ * light tick runs when `next_light_tick < cur_time` (and sets next_light_tick = light_tick_size + cur_time). Updates the schedule
+ * and writes which ticks are due into `out`.
+ */
+export function skyTickSchedule(sched: SkyTickSchedule, curTime: number, tickSize: number, lightTickSize: number, out: SkyTickDue): SkyTickDue {
+  out.tick = false;
+  out.light = false;
+  if (sched.nextTick <= curTime) {
+    out.tick = true;
+    sched.nextTick = tickSize + curTime;
+    if (sched.nextLightTick < curTime) {
+      out.light = true;
+      sched.nextLightTick = lightTickSize + curTime;
+    }
+  }
+  return out;
 }
 
 /** Outdoor landblock edge (m): LandDefs block_length. */

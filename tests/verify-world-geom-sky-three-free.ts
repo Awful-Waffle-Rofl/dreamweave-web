@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('three', () => { throw new Error('@ac/world-geom must not import three'); });
 
 import {
-  findTimeSlot, retailDayGroupIndex, skyFogTick, skyLightTick, skyObjectArc, skyObjectFlags, skyObjectFrameRaw, skyObjectHiddenByState,
+  findTimeSlot, retailDayGroupIndex, skyFogTick, skyLightTick, skyObjectArcAngle, skyObjectDrawState, stepOverrideTransition, skyTickSchedule, skyObjectFlags, skyObjectFrameRaw, skyObjectHiddenByState,
   skySunDirection,
 } from '@ac/world-geom/skyState.js';
 
@@ -33,8 +33,13 @@ describe('world-geom skyState: three-free', () => {
 
   it('evaluates sky objects, the sun direction, the day group and the frame on plain objects', () => {
     const so = { beginTime: 0.25, endTime: 0.75, beginAngle: 10, endAngle: 170, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: 1, defaultPESObjectId: 0, properties: 0x5 };
-    expect(skyObjectArc(so, 0.5)).toEqual({ inWindow: true, angle: 90 });
-    expect(skyObjectArc(so, 0.9)?.inWindow).toBe(false);
+    expect(skyObjectArcAngle(so, 0.5)).toBe(90);
+    expect(skyObjectArcAngle(so, 0.9)).toBeNaN();
+    const draw = skyObjectDrawState({ luminosity: null, diffuse: 0.5, translucency: 0.25 }, false, 0.3, { emissive: 0, diffuse: 0, opacity: 0, visible: false });
+    expect(draw).toEqual({ emissive: 0.3, diffuse: 0.5, opacity: 0.75, visible: true });
+    expect(stepOverrideTransition(0)).toBe(Math.fround(0.04));
+    const due = { tick: false, light: false };
+    expect(skyTickSchedule({ nextTick: 0, nextLightTick: 0 }, 0.9, 0.8, 15, due)).toEqual({ tick: true, light: true });
     expect(skyObjectFlags(so, skyTime, 0)).toMatchObject({ isWeather: true, isForeground: true, isArc: true, isBaseSky: true });
     expect(skyObjectHiddenByState(true, so.properties, false, { weatherEnabled: true, playerOutside: false, fogOverrideActive: false })).toBe(true);
     expect(skySunDirection(90, 0).x).toBeCloseTo(1, 12);

@@ -12,16 +12,16 @@ import { additiveSkyQuadMap } from '../dreamweave/world/skyQuadEdge.js';
 import {
   retailDayGroupIndex, absoluteDayFromClock, aceEmuTicksNow, findTimeSlot, skyArgbToRgb, skyLightTick, skyFogTick, skySunDirection,
   skyDirBrightnessAt, skyReplaceAt, applySkyReplace, skyObjectFlags, skyObjectHiddenByState, skyAfterPassDrawn,
-  skyObjectArc, skyObjectStaticRotate, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
+  skyObjectHasArc, skyObjectArcAngle, skyObjectStaticRotate, skyObjectDrawState, stepOverrideTransition, skyTickSchedule, skySetupWindowOpen, skyObjectFrameRaw, ENVIRON_OVERRIDE_TRANSITION_STEP,
   RETAIL_INITIAL_SUNLIGHT, RETAIL_INITIAL_SUNLIGHT_BRIGHTNESS, RETAIL_DEFAULT_DEVICE_FOG, ACE_EMU_EPOCH_MS,
-  type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw,
+  type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw, type SkyTickSchedule, type SkyTickDue, type SkyObjectDrawState,
 } from '@ac/world-geom/skyState.js';
 
 /**
  * The sky STATE evaluation (keyframe lighting and fog, the day group, sky object visibility and placement) lives in
  * @ac/world-geom/skyState.ts, three-free, so acgl2 shares it; this file applies its raw results to three.js objects.
  *
- * The colour bytes are stored RAW (no sRGB→linear decode): retail multiplied them against 8-bit texels in gamma space, and the
+ * The colour bytes are stored RAW (no sRGB-to-linear decode): retail multiplied them against 8-bit texels in gamma space, and the
  * RetailLighting shader patch consumes light colours as those same gamma-space factors. Anything that three.js will itself
  * convert to the output colour space (fog, scene background) must go through `setSrgbFromRaw` instead.
  */
@@ -33,7 +33,7 @@ function argbToColor(argb: number): THREE.Color {
 }
 
 /**
- * CORE.17.e — write a raw-byte colour (see above) into a managed THREE.Color so that, after three.js's working→output
+ * CORE.17.e - write a raw-byte colour (see above) into a managed THREE.Color so that, after three.js's working-to-output
  * conversion, the DISPLAYED value is the DAT byte. Used for fog + background: D3D8 blended the fog colour bytes straight into
  * the frame.
  */
@@ -239,8 +239,11 @@ export class SkyboxRenderer {
    * update() time) and LScape's static next_tick / next_light_tick.
    */
   private tickClock = 0;
-  private nextTick = 0;
-  private nextLightTick = 0;
+  private readonly sched: SkyTickSchedule = { nextTick: 0, nextLightTick: 0 };
+  private readonly tickDue: SkyTickDue = { tick: false, light: false };
+  /** Scratch for skyObjectHiddenByState / skyObjectDrawState: no per-frame allocation. */
+  private readonly hideState = { weatherEnabled: true, playerOutside: true, fogOverrideActive: false };
+  private readonly drawState: SkyObjectDrawState = { emissive: 0, diffuse: 1, opacity: 1, visible: true };
   /** The sun brightness the last light tick applied (fallback sky gradient). */
   private litDirBright = 0;
 
@@ -380,8 +383,8 @@ export class SkyboxRenderer {
   setLandscapeMinAmbient(level: number): void {
     if (!Number.isFinite(level) || level === this.minAmbient) return;
     this.minAmbient = level;
-    this.nextTick = 0;
-    this.nextLightTick = 0;
+    this.sched.nextTick = 0;
+    this.sched.nextLightTick = 0;
   }
 
   /** Current game clock estimate (null before the first server sync). */
@@ -481,7 +484,6 @@ export class SkyboxRenderer {
       //   0x2 = hidden while the fog override is active (cloud banks).
       //   0x4 = weather object: created/drawn only while
       //         LScape::weather_enabled (DisableMostWeatherEffects gate).
-      const props = (skyObj.properties ?? 0) >>> 0;
       const { isWeather, isForeground } = flags;
       // CORE.9.d — static replace-driven overlay (the star dome 0x10015ef:
       // no arc, no scroll): layered over the base sky via alpha, opacity
@@ -1006,8 +1008,8 @@ export class SkyboxRenderer {
    * light tick.
    */
   resetTickTimers(): void {
-    this.nextTick = 0;
-    this.nextLightTick = 0;
+    this.sched.nextTick = 0;
+    this.sched.nextLightTick = 0;
   }
 
   /**
@@ -1310,14 +1312,13 @@ export class SkyboxRenderer {
       // so the sky objects' timeline state (luminosity, translucency, arc windows) changes on the
       // tick. Their motion does not (BUG.sky-steps-not-smooth): updateSkyMotion below, every frame.
       if (!this.skyObjectsOnTick) this.updateSkyFrame();
-      if (this.nextTick <= this.tickClock && this.skyDesc) {
-        this.nextTick = this.skyDesc.tickSize + this.tickClock;
-        if (this.skyObjectsOnTick) this.updateSkyFrame();
-        if (this.nextLightTick < this.tickClock) {
-          this.lightTick(true);
-          this.nextLightTick = this.skyDesc.lightTickSize + this.tickClock;
+      if (this.skyDesc) {
+        const due = skyTickSchedule(this.sched, this.tickClock, this.skyDesc.tickSize, this.skyDesc.lightTickSize, this.tickDue);
+        if (due.tick) {
+          if (this.skyObjectsOnTick) this.updateSkyFrame();
+          if (due.light) this.lightTick(true);
+          this.fogTick(true);
         }
-        this.fogTick(true);
       }
       this.updateSkyMotion();
     } else {
@@ -1360,7 +1361,7 @@ export class SkyboxRenderer {
       minAmbient: this.minAmbient, override: this.environOverride, overrideTransition: this.overrideTransition,
       alwaysDaylight: this.forceDaylight,
     });
-    if (tick.overrideBlending && advanceTransition) this.overrideTransition = Math.fround(this.overrideTransition + ENVIRON_OVERRIDE_TRANSITION_STEP);
+    if (tick.overrideBlending && advanceTransition) this.overrideTransition = stepOverrideTransition(this.overrideTransition);
     const sun = tick.sun;
     const ambLevel = tick.ambLevel;
     this.tmpDirColor.setRGB(sun.dirColor.r, sun.dirColor.g, sun.dirColor.b);
@@ -1396,7 +1397,7 @@ export class SkyboxRenderer {
    * yields nothing when either bracketing SkyTimeOfDay has world_fog = 0.
    * An environs override blends min / max / colour toward the override the
    * same way as the ambient (DECOMP.environs-fog-snap: 25 fog ticks of 0.8 s
-   * ≈ 20 s to full), stepping the SAME transition +0.04. The evaluation is
+   * about 20 s to full), stepping the SAME transition +0.04. The evaluation is
    * skyFogTick, in @ac/world-geom/skyState.ts.
    */
   private fogTick(advanceTransition: boolean): void {
@@ -1407,7 +1408,7 @@ export class SkyboxRenderer {
     this.worldFogOn = tick.on;
     if (!tick.on) return;
     this.tmpFogColor.setRGB(tick.color.r, tick.color.g, tick.color.b);
-    if (tick.overrideBlending && advanceTransition) this.overrideTransition = Math.fround(this.overrideTransition + ENVIRON_OVERRIDE_TRANSITION_STEP);
+    if (tick.overrideBlending && advanceTransition) this.overrideTransition = stepOverrideTransition(this.overrideTransition);
     const fogNear = tick.near;
     const fogFar = tick.far;
     // The retail result, kept alongside the extended one for restoreRetailFog.
@@ -1448,6 +1449,11 @@ export class SkyboxRenderer {
     if (this.skyObjectEntries.length === 0) return;
 
     const t = this.timeOfDay;
+    const hide = this.hideState;
+    hide.weatherEnabled = this.weatherEnabled;
+    hide.playerOutside = this.playerOutside;
+    hide.fogOverrideActive = this.fogOverrideActive;
+    const draw = this.drawState;
 
     for (const entry of this.skyObjectEntries) {
       const { mesh, skyObj, index } = entry;
@@ -1460,9 +1466,7 @@ export class SkyboxRenderer {
       // cloud banks (properties&0x2) are hidden while a server EnvironChange fog
       // override is active (retail GameSky::Draw checks LScape::m_override_enabled
       // + the FF fog toggle + props&2). (skyObjectHiddenByState.)
-      if (skyObjectHiddenByState(entry.isWeather, skyObj.properties, entry.hideOnFogOverride, {
-        weatherEnabled: this.weatherEnabled, playerOutside: this.playerOutside, fogOverrideActive: this.fogOverrideActive,
-      })) {
+      if (skyObjectHiddenByState(entry.isWeather, skyObj.properties, entry.hideOnFogOverride, hide)) {
         mesh.visible = false;
         continue;
       }
@@ -1473,29 +1477,29 @@ export class SkyboxRenderer {
       // Emissive / Diffuse / translucency, -1 = keep the last value.
       const { state } = entry;
       applySkyReplace(state, skyReplaceAt(prev, next, index, frac));
-      const translucency = state.translucency ?? 0;
+      let litVisible = entry.isBaseSky || (state.translucency ?? 0) < 1;
       for (const lit of entry.litMaterials) {
-        lit.material.emissive.setScalar(state.luminosity ?? lit.surfaceLuminosity);
-        setSkyDiffuse(lit.material, state.diffuse ?? 1);
-        lit.material.opacity = entry.isBaseSky ? 1 : 1 - translucency;
+        skyObjectDrawState(state, entry.isBaseSky, lit.surfaceLuminosity, draw);
+        lit.material.emissive.setScalar(draw.emissive);
+        setSkyDiffuse(lit.material, draw.diffuse);
+        lit.material.opacity = draw.opacity;
+        litVisible = draw.visible;
       }
       // CPhysicsPart::SetTranslucency(1.0) stops the part drawing; the base
       // sky never takes a translucency (its replace column is -1).
-      const litVisible = entry.isBaseSky || translucency < 1;
 
       mesh.visible = entry.litMaterials.length > 0 && litVisible;
 
       // --- Arc window: sun / moon / celestial bodies are only drawn inside
       // their begin/end time (the arc angle itself is updateSkyMotion's) ---
-      const arc = skyObjectArc(skyObj, t);
-      if (arc && !arc.inWindow) {
+      if (skyObjectHasArc(skyObj) && Number.isNaN(skyObjectArcAngle(skyObj, t))) {
         mesh.visible = false;
         continue;
       }
 
       // --- Static rotation from SkyObjectReplace (star field rotation) ---
       // SkyDesc::GetSky @ 00501ec0 (decomp :248376): heading = the PREVIOUS
-      // keyframe's replace `rotate` when non-zero — never interpolated
+      // keyframe's replace `rotate` when non-zero - never interpolated
       // (luminosity / max_bright / transparent are; rotate is not).
       const rotate = skyObjectStaticRotate(skyObj, prev, index);
       if (rotate !== 0) {
@@ -1530,12 +1534,12 @@ export class SkyboxRenderer {
     const t = this.timeOfDay;
     for (const entry of this.skyObjectEntries) {
       const { mesh, skyObj } = entry;
-      const arc = skyObjectArc(skyObj, t);
-      if (arc) {
-        if (!arc.inWindow) continue;
+      if (skyObjectHasArc(skyObj)) {
+        const angle = skyObjectArcAngle(skyObj, t);
+        if (Number.isNaN(angle)) continue;
         // Rotate around Z-axis (north-south) for east-west sky arc
         // AC sun geometry is pre-positioned on the sky sphere; rotation moves it across the sky
-        mesh.rotation.set(0, 0, arc.angle * Math.PI / 180);
+        mesh.rotation.set(0, 0, angle * Math.PI / 180);
       }
       if (skyObj.texVelocityX !== 0 || skyObj.texVelocityY !== 0) {
         for (const lit of entry.litMaterials) {

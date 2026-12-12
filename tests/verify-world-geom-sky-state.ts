@@ -30,7 +30,7 @@ import {
 } from './_harness/worldGeomSkyDayGoldenValues.js';
 import {
   absoluteDayFromClock, aceEmuTicksNow, applySkyReplace, retailDayGroupIndex, skyDirBrightnessAt, skyFogTick, skyLightTick,
-  skyObjectArc, skyObjectFlags, skyObjectFrameRaw, skyObjectHiddenByState, skyObjectStaticRotate, skyReplaceAt, skySunDirection,
+  skyObjectHasArc, skyObjectArcAngle, skyObjectDrawState, stepOverrideTransition, skyTickSchedule, skyObjectFlags, skyObjectFrameRaw, skyObjectHiddenByState, skyObjectStaticRotate, skyReplaceAt, skySunDirection,
   findTimeSlot, type EnvironOverride, type SkyFogExtension, type SkyMaterialState, type SkyObjectFrameRaw,
 } from '@ac/world-geom/skyState.js';
 
@@ -93,7 +93,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom skyState - real D
 
 // ---- the pure path -------------------------------------------------------------------------------------------------------
 
-/** What each recorded variant sets on the renderer, as the pure functions' inputs (ticks > 0 variants step a transition: not replayed). */
+/** What each recorded variant sets on the renderer, as the pure functions' inputs. */
 interface PureOpts {
   weatherEnabled: boolean; playerOutside: boolean; alwaysDaylight: boolean; minAmbient: number; fogEnabled: boolean;
   extension: SkyFogExtension | null; override: EnvironOverride | null;
@@ -109,12 +109,20 @@ const PURE_VARIANTS: Record<string, Partial<PureOpts>> = {
   'fog-extension': { extension: (r) => ({ near: r.near * 0.5 + 3, far: r.far * 2 }) },
   'fog-off': { fogEnabled: false },
   'override-snap': { override: G.RED_OVERRIDE },
+  'override-blend3': { override: G.RED_OVERRIDE },
+  'override-done': { override: G.RED_OVERRIDE },
+  'override-daylight': { override: G.RED_OVERRIDE, alwaysDaylight: true },
+  'override-extension': { override: G.RED_OVERRIDE, extension: (r) => ({ near: r.near, far: r.far * 3 }) },
 };
+/** The variants that run update(0.9) this many times after each updateTimeOfDay (the recorded `ticks`). */
+const PURE_TICKS: Record<string, number> = { 'override-blend3': 3, 'override-done': 40, 'override-daylight': 5, 'override-extension': 6 };
+
 /**
  * The renderer evaluates its sky objects once at phase 0.5 when these options are applied (setWeatherEnabled runs a full
  * updateTimeOfDay; setPlayerOutside and the fog-override flag run the object pass only), and the sticky material state carries
  * on from there. Each step is the option state at that moment and whether the motion pass ran too.
  */
+const OVERRIDE_PRE = [{ weatherEnabled: true, playerOutside: true, fogOverrideActive: true, motion: false }];
 const PRE_STEPS: Record<string, Array<{ weatherEnabled: boolean; playerOutside: boolean; fogOverrideActive: boolean; motion: boolean }>> = {
   'weather-off': [{ weatherEnabled: false, playerOutside: true, fogOverrideActive: false, motion: true }],
   indoors: [{ weatherEnabled: true, playerOutside: false, fogOverrideActive: false, motion: false }],
@@ -122,7 +130,7 @@ const PRE_STEPS: Record<string, Array<{ weatherEnabled: boolean; playerOutside: 
     { weatherEnabled: false, playerOutside: true, fogOverrideActive: false, motion: true },
     { weatherEnabled: false, playerOutside: false, fogOverrideActive: false, motion: false },
   ],
-  'override-snap': [{ weatherEnabled: true, playerOutside: true, fogOverrideActive: true, motion: false }],
+  'override-snap': OVERRIDE_PRE, 'override-blend3': OVERRIDE_PRE, 'override-done': OVERRIDE_PRE, 'override-daylight': OVERRIDE_PRE, 'override-extension': OVERRIDE_PRE,
 };
 
 const n = (x: number): string => String(x);
@@ -131,13 +139,16 @@ const rgbText = (c: { r: number; g: number; b: number }): string => `${n(c.r)},$
 /** `emi`, `opa` and `dif` are the material values: untouched (0, 1, 1) until the first pass that is not hidden by state. */
 interface EntryState { mat: SkyMaterialState; visible: boolean; rot: [number, number, number]; surfaceLuminosity: number; emi: number; opa: number; dif: number }
 
-/** The pure replay of one variant over its hours: the same text the renderer path records. */
+/**
+ * The pure replay of one variant over its hours: the same text the renderer path records. It carries the renderer's state from
+ * hour to hour (the sticky material state, the rotations, the fog, the override transition, the tick clock and schedule), using
+ * only skyState functions for every decision.
+ */
 function pureVariant(groups: DayGroup[], index: number, name: string, hours: number[]): Record<string, G.State> {
   const group = groups[index];
   const o: PureOpts = { ...BASE, ...PURE_VARIANTS[name] };
   const flags = group.skyObjects.map((so, i) => skyObjectFlags(so, group.skyTime, i));
   const entries: EntryState[] = group.skyObjects.map((_, i) => ({ mat: { luminosity: null, diffuse: null, translucency: null }, visible: true, rot: [0, 0, 0], surfaceLuminosity: 0.05 * (i + 1), emi: 0, opa: 1, dif: 1 }));
-  // The state the renderer starts with: setEnvironOverride applies the fog-override flag at once, a pinned group re-evaluates.
   const fogOverrideActive = o.override !== null;
   const fog = { color: new THREE.Color(0, 0, 0), near: 1, far: 2 };
   // setSceneBackground publishes the renderer's never-written fog colour (a default THREE.Color: white) as the backdrop.
@@ -150,53 +161,82 @@ function pureVariant(groups: DayGroup[], index: number, name: string, hours: num
     fog.near = pinned.near; fog.far = pinned.far;
     bg.setRGB(pinned.color.r, pinned.color.g, pinned.color.b, THREE.SRGBColorSpace);
   } else wf = 0;
-  const objectPass = (t: number, st: { weatherEnabled: boolean; playerOutside: boolean; fogOverrideActive: boolean }, motion: boolean): void => {
+
+  let tod = 0.5;
+  let tr = 0;
+  let tickClock = 0;
+  const sched = { nextTick: 0, nextLightTick: 0 };
+  const due = { tick: false, light: false };
+  let lightBody = '';
+  const draw = { emissive: 0, diffuse: 1, opacity: 1, visible: true };
+  const dayLength = (G.GAME_TIME as unknown as { dayLength: number }).dayLength;
+
+  const evalLight = (advance: boolean): void => {
+    const lt = skyLightTick(group.skyTime, tod, { minAmbient: o.minAmbient, override: o.override, overrideTransition: tr, alwaysDaylight: o.alwaysDaylight });
+    if (lt.overrideBlending && advance) tr = stepOverrideTransition(tr);
+    const sun = lt.sun;
+    const dir = skySunDirection(sun.dirHeading, sun.dirPitch);
+    lightBody = `sun=${n(sun.dirBright)}|${rgbText(sun.dirColor)}|${n(dir.x * 200)},${n(dir.y * 200)},${n(dir.z * 200)} amb=${n(lt.ambLevel)}|${rgbText(lt.ambColor)}`;
+  };
+  const evalFog = (advance: boolean): void => {
+    if (!o.fogEnabled) return;
+    const ft = skyFogTick(group.skyTime, tod, { override: o.override, overrideTransition: tr, extension: o.extension });
+    wf = ft.on ? 1 : 0;
+    if (!ft.on) return;
+    if (ft.overrideBlending && advance) tr = stepOverrideTransition(tr);
+    fog.color.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+    fog.near = ft.near; fog.far = ft.far;
+    bg.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+  };
+  const framePass = (t: number, st: { weatherEnabled: boolean; playerOutside: boolean; fogOverrideActive: boolean }): void => {
     const { prev, next, frac } = findTimeSlot(group.skyTime, t);
     group.skyObjects.forEach((so, i) => {
       const e = entries[i];
       const f = flags[i];
       if (skyObjectHiddenByState(f.isWeather, so.properties, f.hideOnFogOverride, st)) { e.visible = false; return; }
       applySkyReplace(e.mat, skyReplaceAt(prev, next, i, frac));
-      const translucency = e.mat.translucency ?? 0;
-      e.emi = e.mat.luminosity ?? e.surfaceLuminosity;
-      e.dif = e.mat.diffuse ?? 1;
-      e.opa = f.isBaseSky ? 1 : 1 - translucency;
-      e.visible = f.isBaseSky || translucency < 1;
-      const arc = skyObjectArc(so, t);
-      if (arc && !arc.inWindow) { e.visible = false; return; }
+      skyObjectDrawState(e.mat, f.isBaseSky, e.surfaceLuminosity, draw);
+      e.emi = draw.emissive; e.dif = draw.diffuse; e.opa = draw.opacity; e.visible = draw.visible;
+      if (skyObjectHasArc(so) && Number.isNaN(skyObjectArcAngle(so, t))) { e.visible = false; return; }
       const rotate = skyObjectStaticRotate(so, prev, i);
       if (rotate !== 0) e.rot = [0, rotate * Math.PI / 180, 0];
     });
-    if (!motion) return;
+  };
+  const motionPass = (t: number): void => {
     group.skyObjects.forEach((so, i) => {
-      const arc = skyObjectArc(so, t);
-      if (arc && arc.inWindow) entries[i].rot = [0, 0, arc.angle * Math.PI / 180];
+      if (!skyObjectHasArc(so)) return;
+      const angle = skyObjectArcAngle(so, t);
+      if (!Number.isNaN(angle)) entries[i].rot = [0, 0, angle * Math.PI / 180];
     });
   };
-  for (const step of PRE_STEPS[name] ?? []) objectPass(0.5, step, step.motion);
+  const state = { weatherEnabled: o.weatherEnabled, playerOutside: o.playerOutside, fogOverrideActive };
+  for (const step of PRE_STEPS[name] ?? []) { framePass(0.5, step); if (step.motion) motionPass(0.5); }
+
   const out: Record<string, G.State> = {};
   for (const h of hours) {
-    const t = (((h / 24) % 1.0) + 1.0) % 1.0;
-    const lt = skyLightTick(group.skyTime, t, { minAmbient: o.minAmbient, override: o.override, overrideTransition: 0, alwaysDaylight: o.alwaysDaylight });
-    const sun = lt.sun;
-    const dir = skySunDirection(sun.dirHeading, sun.dirPitch);
-    const light = `sun=${n(sun.dirBright)}|${rgbText(sun.dirColor)}|${n(dir.x * 200)},${n(dir.y * 200)},${n(dir.z * 200)} amb=${n(lt.ambLevel)}|${rgbText(lt.ambColor)} sb=${n(skyDirBrightnessAt(group.skyTime, t))}`;
-    if (o.fogEnabled) {
-      const ft = skyFogTick(group.skyTime, t, { override: o.override, overrideTransition: 0, extension: o.extension });
-      wf = ft.on ? 1 : 0;
-      if (ft.on) {
-        fog.color.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
-        fog.near = ft.near; fog.far = ft.far;
-        bg.setRGB(ft.color.r, ft.color.g, ft.color.b, THREE.SRGBColorSpace);
+    // updateTimeOfDay: the light and fog evaluated at once (the transition is not stepped), then the objects and their motion.
+    tod = (((h / 24) % 1.0) + 1.0) % 1.0;
+    evalLight(false);
+    evalFog(false);
+    framePass(tod, state);
+    motionPass(tod);
+    // update(0.9) x ticks: the phase advances, the objects follow every frame, the tick schedule decides the light and fog ticks.
+    for (let k = 0; k < (PURE_TICKS[name] ?? 0); k++) {
+      tickClock += 0.9;
+      const next = tod + 0.9 / dayLength;
+      tod = ((next % 1.0) + 1.0) % 1.0;
+      framePass(tod, state);
+      skyTickSchedule(sched, tickClock, 0.8, 15, due);
+      if (due.tick) {
+        if (due.light) evalLight(true);
+        evalFog(true);
       }
+      motionPass(tod);
     }
-    objectPass(t, { weatherEnabled: o.weatherEnabled, playerOutside: o.playerOutside, fogOverrideActive }, true);
-    const lines = entries.map((e, i) => {
-      return `${i}:${e.visible ? 1 : 0}|${n(e.emi)}|${n(e.opa)}|${n(e.dif)}|${n(e.rot[0])},${n(e.rot[1])},${n(e.rot[2])}`;
-    });
+    const lines = entries.map((e, i) => `${i}:${e.visible ? 1 : 0}|${n(e.emi)}|${n(e.opa)}|${n(e.dif)}|${n(e.rot[0])},${n(e.rot[1])},${n(e.rot[2])}`);
     out[`${name}@${h}`] = {
-      light,
-      fog: `fog=${rgbText(fog.color)}|${n(fog.near)}|${n(fog.far)} bg=${rgbText(bg)} wf=${wf} tr=0`,
+      light: `${lightBody} sb=${n(skyDirBrightnessAt(group.skyTime, tod))}`,
+      fog: `fog=${rgbText(fog.color)}|${n(fog.near)}|${n(fog.far)} bg=${rgbText(bg)} wf=${wf} tr=${n(tr)}`,
       objects: createHash('sha256').update(lines.join('\n')).digest('hex'),
       visible: entries.map((e) => (e.visible ? '1' : '0')).join(''),
     };
@@ -223,8 +263,8 @@ describe('@ac/world-geom skyState - the pure functions vs the pre-extraction ren
 
   groups.forEach((g, index) => {
     it(`${g.dayName}: lighting, fog, visibility and rotation from the pure functions equal what the old renderer did`, () => {
-      // 9 variants replayed: 24 + 24 + 7 x 4 hours.
-      expect(expectPureMatchesGolden(groups, index, SYNTH_SKY_GOLDEN[g.dayName])).toBe(24 * 2 + 4 * 7);
+      // all 13 variants replayed: 24 + 24 + 11 x 4 hours.
+      expect(expectPureMatchesGolden(groups, index, SYNTH_SKY_GOLDEN[g.dayName])).toBe(24 * 2 + 4 * 11);
     });
   });
 
@@ -283,7 +323,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('@ac/world-geom skyState - the pu
 
   for (const [name, gold] of Object.entries(REAL_SKY_GOLDEN)) {
     it(`${name}: lighting, fog, visibility and rotation from the pure functions equal what the old renderer did`, () => {
-      expect(expectPureMatchesGolden(region, gold.index, gold.states)).toBe(24 * 2 + 4 * 7);
+      expect(expectPureMatchesGolden(region, gold.index, gold.states)).toBe(24 * 2 + 4 * 11);
       region[gold.index].skyObjects.forEach((so, i) => expect(skyObjectFlags(so, region[gold.index].skyTime, i)).toEqual(G.oldFlags(region[gold.index], i)));
     }, 120_000);
   }
