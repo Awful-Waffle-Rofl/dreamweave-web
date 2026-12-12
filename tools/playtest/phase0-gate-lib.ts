@@ -68,6 +68,16 @@ export function identityProblem(id: BuildIdentity): string | null {
   return bad.length ? bad.join('; ') : null;
 }
 
+/**
+ * Appended to a "wrong build" message when the page was NOT served by the gate: under a sim grant the manager starts its own page server (a player
+ * build), and sets AC_BASE to it. `baseFromEnv` is whether AC_BASE was already set when the gate started (the gate sets it itself when it serves Vite).
+ * Empty otherwise.
+ */
+export function wrongBuildHint(env: NodeJS.ProcessEnv, baseFromEnv: boolean): string {
+  if (!baseFromEnv || !env.SIM_GRANT) return '';
+  return ' (this page is the sim manager\'s own page server, a player build: pass --no-page to sim so the gate serves the agent TEST build)';
+}
+
 /** Null when the page can send chat as the bot; else the setup problem (exit 2, before the first send). */
 export function senderProblem(id: BuildIdentity): string | null {
   return id.canSend ? null : 'window.acDebug.sendChat is not on the page: open it with ?debug on a VITE_ACJS_URL_OVERRIDES=1 build, or serve it with the Vite dev server';

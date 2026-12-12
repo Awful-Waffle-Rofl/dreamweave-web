@@ -33,7 +33,7 @@ import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { runLive } from '../lib/perf-preflight.ts';
 import { gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import {
-  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, IDENTITY_JS, identityProblem, PHASE0_GUIDE, runGate, shardTargetProblem, waitForHttp, withDeadline,
+  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, IDENTITY_JS, identityProblem, PHASE0_GUIDE, wrongBuildHint, runGate, shardTargetProblem, waitForHttp, withDeadline,
   type AgentPort, type BuildIdentity, type GatePorts,
 } from './phase0-gate-lib.ts';
 import { acDebugSender, DEFAULT_COMMAND, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
@@ -84,6 +84,7 @@ async function main(): Promise<number> {
   if (args.help) { console.log(USAGE); return EXIT.PASS; }
   if (!args.character && !args.dryRun) { console.error(`--character (or AC_CHARACTER) is required: the Developer-access character the gate plays\n${USAGE}`); return EXIT.SETUP; }
   const character = args.character ?? '';
+  const buildHint = wrongBuildHint(process.env, !!process.env.AC_BASE); // read BEFORE the gate sets AC_BASE itself
   // Local and sim shards only, decided BEFORE any browser or navigation: a page's autologin starts at goto, so the identity check would be too late.
   const refused = shardTargetProblem([{ label: 'AC_URL', value: process.env.AC_URL }, { label: 'AC_BASE', value: process.env.AC_BASE }, { label: 'AC_BRIDGE', value: process.env.AC_BRIDGE }]);
   if (refused) { console.error(refused); return EXIT.SETUP; }
@@ -133,7 +134,7 @@ async function main(): Promise<number> {
         const id = await readIdentity();
         console.log(`[dry-run] identity ${JSON.stringify(id)}`);
         const bad = id.edition !== 'dreamweave' || id.agent !== 'on';
-        console.log(bad ? `[dry-run] wrong build: ${identityProblem({ ...id, apiExposed: true, apiDataset: 'exposed' })}` : '[dry-run] meta stamps ok (dreamweave, acjs-agent=on); the runtime API is only checked in a real run');
+        console.log(bad ? `[dry-run] wrong build: ${identityProblem({ ...id, apiExposed: true, apiDataset: 'exposed' })}${buildHint}` : '[dry-run] meta stamps ok (dreamweave, acjs-agent=on); the runtime API is only checked in a real run');
         return bad ? EXIT.WRONG_BUILD : EXIT.PASS;
       }
 
@@ -150,7 +151,7 @@ async function main(): Promise<number> {
         inWorld: () => isTrue(page, IN_WORLD_JS),
         log: (l) => console.log(l),
       });
-      if (boot) { console.error(boot.message); return boot.exit; }
+      if (boot) { console.error(boot.exit === EXIT.WRONG_BUILD ? boot.message + buildHint : boot.message); return boot.exit; }
 
       if (expiredAt('starting the daemon')) return EXIT.SETUP;
       // 4. The ac-agent daemon attaches to this tab (an attached daemon never logs in).
@@ -177,7 +178,7 @@ async function main(): Promise<number> {
         },
       };
       const r = await runGate(ports, PHASE0_GUIDE, { ...DEFAULT_TIMEOUTS, stepMs: args.stepMs });
-      console.log(r.message);
+      console.log(r.exit === EXIT.WRONG_BUILD ? r.message + buildHint : r.message);
       if (r.dumpDir) console.log(`[gate] failure details: ${r.dumpDir}`);
       return r.exit;
     };

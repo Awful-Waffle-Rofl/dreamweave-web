@@ -16,7 +16,7 @@ import {
 import { persistentLaunchArgs } from '../tools/lib/game-session.ts';
 import { parseArgs } from '../tools/playtest/phase0-gate.ts';
 import {
-  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline,
+  bootPage, datLinkProblem, DEFAULT_TIMEOUTS, EXIT, identityProblem, isLocalHost, PHASE0_GUIDE, runGate, senderProblem, shardTargetProblem, waitForHttp, withDeadline, wrongBuildHint,
   type AgentPort, type BootPorts, type BuildIdentity, type GatePorts,
 } from '../tools/playtest/phase0-gate-lib.ts';
 
@@ -249,6 +249,16 @@ describe('acDebugSender', () => {
       g.window = {};
       await expect(acDebugSender(page)('x')).rejects.toThrow(/acDebug\.sendChat is not on this page/);
     } finally { g.window = prev; }
+  });
+});
+
+describe('wrongBuildHint (a sim grant with the sim manager page server)', () => {
+  const grant = { SIM_GRANT: 'job1.' + 'a'.repeat(32) };
+  it('names --no-page only under a sim grant whose AC_BASE the gate did not set itself', () => {
+    expect(wrongBuildHint(grant, true)).toMatch(/pass --no-page to sim so the gate serves the agent TEST build/);
+    expect(wrongBuildHint(grant, false)).toBe(''); // the gate served Vite itself: --no-page is already in effect
+    expect(wrongBuildHint({}, true)).toBe(''); // a hand-set AC_BASE with no grant: the advice is about sim
+    expect(wrongBuildHint({}, false)).toBe('');
   });
 });
 
