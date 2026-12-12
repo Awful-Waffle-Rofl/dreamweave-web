@@ -17,6 +17,12 @@ import * as geomMerge from '@ac/world-geom/TexMergeCodes.js';
 import * as shimMerge from '@ac/renderer/terrain/TexMergeCodes.js';
 import * as geomSetup from '@ac/world-geom/SetupModelGroup.js';
 import * as shimSetup from '@ac/renderer/models/SetupModelGroup.js';
+import * as geomViews from '@ac/world-geom/portalViews.js';
+import * as shimViews from '@ac/renderer/dreamweave/world/portalViews.js';
+import * as geomSpill from '@ac/world-geom/cellStaticSpill.js';
+import * as shimSpill from '@ac/renderer/world/cellStaticSpill.js';
+import * as geomPunch from '@ac/world-geom/portalPunch.js';
+import * as shimPunch from '@ac/renderer/world/PortalPunch.js';
 
 const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
   ['LruMap', geomLru, shimLru],
@@ -26,6 +32,8 @@ const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> =
   ['farLod', geomFar, shimFar],
   ['TexMergeCodes', geomMerge, shimMerge],
   ['SetupModelGroup', geomSetup, shimSetup],
+  ['portalViews', geomViews, shimViews],
+  ['cellStaticSpill', geomSpill, shimSpill],
 ];
 
 describe('@ac/world-geom shims', () => {
@@ -36,4 +44,9 @@ describe('@ac/world-geom shims', () => {
       for (const key of Object.keys(geom)) expect(shim[key]).toBe(geom[key]);
     });
   }
+
+  it('PortalPunch re-exports the portal punch rule and constants from the package', () => {
+    for (const key of Object.keys(geomPunch)) expect((shimPunch as Record<string, unknown>)[key]).toBe((geomPunch as Record<string, unknown>)[key]);
+    expect(Object.keys(geomPunch).sort()).toEqual(['PORTAL_PUNCH_D3D_Z', 'PORTAL_PUNCH_STENCIL_BIT', 'retailPortalPunchDrawn']);
+  });
 });

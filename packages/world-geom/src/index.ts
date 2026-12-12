@@ -7,3 +7,6 @@ export * from './SetupModelGroup.js';
 export * from './LruMap.js';
 export * from './TextureDecoder.js';
 export * from './terrainLayers.js';
+export * from './portalPunch.js';
+export * from './portalViews.js';
+export * from './cellStaticSpill.js';
