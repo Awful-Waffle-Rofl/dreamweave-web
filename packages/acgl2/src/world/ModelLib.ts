@@ -362,7 +362,7 @@ export class ModelLib {
     for (let t = 0; t < tri; t++) {
       const si = g.surfaceIndices[t];
       if (building && !textured(si)) continue;
-      // Wound for acgl2's CCW-front test: world-geom's order is front-facing for an UNMIRRORED right-handed view, and this frame's clip
+      // Wound for acgl2's CCW-front test (the winding contract is in the README): world-geom's order is front-facing for an UNMIRRORED right-handed view, and this frame's clip
       // transform carries the CORE.18 mirror (three.js flips its own front face to CW for it, scene/WorldMirror.ts), so swap two
       // indices. Without the swap every model draws inside out: its far side's inner faces show and its near side is culled.
       idx.push(g.indices[t * 3], g.indices[t * 3 + 2], g.indices[t * 3 + 1]);

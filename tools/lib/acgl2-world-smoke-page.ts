@@ -277,6 +277,48 @@ function main(): unknown {
     err(`${label} readPixels`);
     return { label, frames, coverage: { drawn: +(drawn / (W * H)).toFixed(3), lowerHalf: +(lower / lowerTotal).toFixed(3) }, png: canvas.toDataURL('image/png') };
   };
+  // MODEL FACING. The same view drawn with back-face culling on (the real pipelines) and off: a model wound for the right front face
+  // draws (nearly) the same either way, because its nearest surface is front-facing; a model wound inside out loses its near faces to
+  // culling and shows its far inner faces, so the two frames differ over the whole model. Measured on the Holtburg poses (share of
+  // pixels that differ by more than 24 of 255 in any channel): right winding ground 0.0135 / overview 0.0001; inside out (the ModelLib
+  // swap reverted) ground 0.2499 / overview 0.0293.
+  const cullOffShare = (eye: number[], target: number[]): number => {
+    const frame: FrameInput = {
+      view: viewMatrix(eye, target), proj: perspective(Math.PI / 3, W / H, 0.5, 2500), cameraPos: new Float64Array(eye),
+      env: { sunDir: new Float32Array([0.35, 0.82, 0.45]), sunColor: new Float32Array([1, 0.97, 0.9]), ambient: new Float32Array([0.35, 0.35, 0.4]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    const shot = (): Uint8Array => {
+      for (let f = 0; f < 2; f++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(0.53, 0.8, 0.92, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState();
+        a.beginFrame({ ...frame, frameNo: 200 + f });
+        a.drawOpaque(target0);
+        a.drawAlpha(target0);
+      }
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const pl = a.standardPipelines() as unknown as Array<{ cullBack: boolean }>;
+    const kept = pl.map((p) => p.cullBack);
+    const on = shot();
+    pl.forEach((p) => { p.cullBack = false; });
+    const off = shot();
+    pl.forEach((p, i) => { p.cullBack = kept[i]; });
+    let differ = 0;
+    for (let i = 0; i < W * H * 4; i += 4) {
+      if (Math.abs(on[i] - off[i]) > 24 || Math.abs(on[i + 1] - off[i + 1]) > 24 || Math.abs(on[i + 2] - off[i + 2]) > 24) differ++;
+    }
+    return +(differ / (W * H)).toFixed(4);
+  };
+  const facing = { ground: cullOffShare([cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]), overview: cullOffShare([cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20]) };
+  err('model facing');
+  out.modelFacing = facing;
   const ground = pose('ground', [cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]);
   const over = pose('overview', [cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20]);
   out.frames = ground.frames;
@@ -296,6 +338,7 @@ function main(): unknown {
   out.glError = errors.length;
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
+    && facing.ground < 0.05 && facing.overview < 0.01
     && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
   return out;
 }

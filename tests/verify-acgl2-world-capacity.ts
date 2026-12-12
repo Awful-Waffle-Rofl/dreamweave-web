@@ -10,7 +10,7 @@ import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, LOD_BUILDS_PER_FRAME, MAX_BLOCKS, type Acgl2Dats, type FrameInput } from '../packages/acgl2/src/index.js';
 import { farLodBlock } from '../packages/world-geom/src/index.js';
-import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { ANISO_PNAME, createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const id = (bx: number, by: number): number => ((bx << 24) | (by << 16) | 0xffff) >>> 0;
 
@@ -270,4 +270,27 @@ describe('acgl2 whole frame with terrain allocates nothing once the LOD plan has
       fake.setQuiet(false);
     }
   }, 120_000);
+});
+
+describe('acgl2 anisotropy reaches every texture array', () => {
+  it('beginFrame({ anisotropy }) sets the level, clamped to the device cap, on the model/surface arrays AND both terrain arrays; a later frame without it drops them back to 1', () => {
+    const fake = createFakeGl({ extensions: ['EXT_texture_filter_anisotropic'], maxAnisotropy: 8 });
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    a.attachDats(synthDats()); // the terrain arrays exist from here on (they hold no images with these empty tables)
+    const px = new Uint8Array(4 * 4 * 4).fill(90);
+    const internals = a as unknown as { terrainArrays: { terr: { acquire(id: string, k: { width: number; height: number }, d: Uint8Array): unknown; texture(b: number): object | null }; alpha: { acquire(id: string, k: { width: number; height: number }, d: Uint8Array): unknown; texture(b: number): object | null } } };
+    const arrays = { models: a.textures!, terr: internals.terrainArrays.terr, alpha: internals.terrainArrays.alpha };
+    for (const [name, arr] of Object.entries(arrays)) expect(arr.acquire(`probe-${name}`, { width: 4, height: 4 }, px), name).not.toBeNull();
+    const levelOf = (arr: { texture(b: number): object | null }): unknown => (arr.texture(0) as unknown as { params: Record<string, number> }).params[String(ANISO_PNAME)];
+    const target = { framebuffer: null, width: 64, height: 64 };
+    a.loadBlock(id(0x80, 0x80), false);
+    const f = topDown(0x80 * 192 + 96, 0x80 * 192 + 96, 500);
+    a.beginFrame({ ...f, anisotropy: 64 });
+    a.drawOpaque(target);
+    for (const [name, arr] of Object.entries(arrays)) expect(levelOf(arr), name).toBe(8);
+    a.beginFrame({ ...f, frameNo: 2 });
+    a.drawOpaque(target);
+    for (const [name, arr] of Object.entries(arrays)) expect(levelOf(arr), name).toBe(1);
+  });
 });
