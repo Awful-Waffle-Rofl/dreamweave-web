@@ -33,7 +33,7 @@ export function hardwareLightTerm(vertex: ArrayLike<number>, normal: ArrayLike<n
  */
 export function cellVertexLight(
   vertex: ArrayLike<number>, normal: ArrayLike<number>, baked: ArrayLike<number>, ambient: ArrayLike<number>,
-  lights: readonly MirrorLight[], set: ArrayLike<number> | null, object?: { scale: number }, ambientScale = 1,
+  lights: readonly MirrorLight[], set: ArrayLike<number> | null, object?: { scale: number }, ambientScale = 1, diffuse = 1,
 ): Rgb {
   const as = object ? object.scale : ambientScale;
   const sum: Rgb = object ? [ambient[0] * as, ambient[1] * as, ambient[2] * as] : [baked[0] + ambient[0] * as, baked[1] + ambient[1] * as, baked[2] + ambient[2] * as];
@@ -44,7 +44,7 @@ export function cellVertexLight(
       const l = lights[idx];
       if (l.isStatic && !object) continue;
       const t = hardwareLightTerm(vertex, normal, l);
-      sum[0] += t[0]; sum[1] += t[1]; sum[2] += t[2];
+      sum[0] += t[0] * diffuse; sum[1] += t[1] * diffuse; sum[2] += t[2] * diffuse;
     }
   }
   return [Math.min(1, Math.max(0, sum[0])), Math.min(1, Math.max(0, sum[1])), Math.min(1, Math.max(0, sum[2]))];
