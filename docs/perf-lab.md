@@ -139,3 +139,15 @@ The restart protocol allows one outstanding request: after a reply timeout the n
 Without `SIM_BROWSER_CTL` (an older manager, a hand run) only the browser the job was given exists: the arm it is runs once, and every other arm or repeat launch is refused with `no browser control (SIM_BROWSER_CTL unset)`. Nothing is skipped or downgraded: every refusal is in `ladder.json` and `ladder.md` with its reason, and the exit code is 3 when there is any. Output: `<runs-dir>/<label>/ladder.json`, `ladder.md`, and per launch `launch-<n>-<arm>/` (`records.json`, `ablate.json`).
 
 Not verified live when this was written: the panels window selector (`[data-panels-window-frame]`, the same element `tools/probe-settings-persistence.ts` reads) as the "panels are open" control, and the headed arms (they need a manager with browser control).
+
+## 8. Edge/Firefox pair (`tools/perf-browser-pair.ts`)
+
+Finds a regression that only one browser shows. Run `perf-ab --browser edge` and `perf-ab --browser firefox` with the same `--base`, `--cand` and `--scenarios`, then:
+
+```
+npx tsx tools/perf-browser-pair.ts --edge <edge runs-dir>/<label>/result.json --firefox <firefox runs-dir>/<label>/result.json [--json]
+```
+
+Compare-only: it reads the two `result.json` files and runs nothing (no browser, no live lock; it is not a live tool). Each scenario gets one class: `firefox-only regression` (Firefox regressed, Edge neutral or improved), `edge-only regression` (the mirror), `both regressed`, `both improved`, `firefox-only improvement`, `edge-only improvement`, `agree neutral`, or `not-comparable`. A scenario is `not-comparable` when either side's verdict is anything but improved / neutral / regressed (`not-comparable`, `undecidable`, `pixels-changed`, `screened-out`, `undecided`), when the base or cand shas differ between the files, when the scenario sets differ, or when a file's browser is not the one claimed (a file with no `browser` key is Edge).
+
+Each browser is judged only against its own floor and verdict. The table prints each side's `deltaMs` and `minDetectableMs` on separate lines and never subtracts or compares a Firefox figure with an Edge one (Firefox costs about 2x per draw and has its own noise). Exit codes: 0 verdicts computed (a browser-only regression still exits 0; read the class, or `browserOnlyRegression` in `--json`), 2 unreadable or malformed file, 64 usage.
