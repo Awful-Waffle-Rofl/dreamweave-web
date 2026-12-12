@@ -90,22 +90,32 @@ export function maxSurfaces(limits: Limits): number {
 }
 
 /**
- * Block offsets the Blocks UBO holds (8 KB, half the WebGL2 minimum uniform block size). One slot per loaded landblock: Landscape Draw
- * Distance 8 is a 17 x 17 = 289 block grid, so 64 slots (M1-4) could not hold retail's own terrain. Each entry is xyz = block origin minus
- * camera, w = the block's terrain cells per side (8, 4, 2 or 1; the `land` program reads it).
+ * Landblock slots the world holds. Block origins and cells-per-side live in a data texture (BLOCK_TEX_WIDTH wide, MAX_BLOCKS /
+ * BLOCK_TEX_WIDTH rows of RGBA32F; one vertex fetch per vertex), NOT a uniform block: a UBO is only guaranteed 16384 bytes, i.e. 1024 slots,
+ * and the client's largest Landscape Draw Distance (the menu's "Extreme", 25 = a 51 x 51 grid) needs 2601. 2688 = 42 x 64 covers it with
+ * 87 spare slots; it is also 336 rows of 8 blocks for the cell-layer texture (CELL_BLOCKS_PER_ROW), 1024 texels wide, under the WebGL2
+ * minimum MAX_TEXTURE_SIZE of 2048. Landscape Draw Distance 15 ("High") is 961, 8 ("Medium") 289.
  */
-export const MAX_BLOCKS = 512;
+export const MAX_BLOCKS = 2688;
 
-/** Bytes the largest UBO (Blocks) needs; the device must allow at least this. */
-export const BLOCKS_UBO_BYTES = MAX_BLOCKS * 16;
+/** The cell-layer texture packs this many blocks per row (128 texels each): 8 -> 1024 texels wide, MAX_BLOCKS / 8 = 336 rows. */
+export const CELL_BLOCKS_PER_ROW = 8;
+export const CELL_BLOCKS_PER_ROW_LOG2 = 3;
+/** Texels one block's cell layers take in the cell-layer texture (64 cells x 2). */
+export const CELL_TEXELS_PER_BLOCK = 128;
+
+/** Width in texels (= blocks) of one row of the block-offset texture. */
+export const BLOCK_TEX_WIDTH = 64;
+/** Rows of the block-offset texture. */
+export const BLOCK_TEX_ROWS = MAX_BLOCKS / BLOCK_TEX_WIDTH;
 
 /** Throws when `limits` cannot host the package's fixed-size pieces (a device below the WebGL2 minimums). */
 export function assertLimitsUsable(limits: Limits): void {
-  if (limits.maxUniformBlockSize < BLOCKS_UBO_BYTES) throw new Error(`acgl2: MAX_UNIFORM_BLOCK_SIZE ${limits.maxUniformBlockSize} < ${BLOCKS_UBO_BYTES}`);
+  if (limits.maxUniformBlockSize < 256) throw new Error(`acgl2: MAX_UNIFORM_BLOCK_SIZE ${limits.maxUniformBlockSize} < 256 (the Frame block)`);
   if (limits.maxUniformBufferBindings < 2) throw new Error('acgl2: needs 2 uniform buffer bindings');
   if (limits.maxTextureImageUnits < 6) throw new Error('acgl2: needs 6 texture units');
-  if (limits.maxVertexTextureImageUnits < 2) throw new Error('acgl2: needs 2 vertex texture units');
-  if (limits.maxTextureSize < PART_TEXELS) throw new Error('acgl2: MAX_TEXTURE_SIZE too small');
+  if (limits.maxVertexTextureImageUnits < 3) throw new Error('acgl2: needs 3 vertex texture units');
+  if (limits.maxTextureSize < Math.max(PART_TEXELS, 1024)) throw new Error('acgl2: MAX_TEXTURE_SIZE too small');
 }
 
 // ---------------------------------------------------------------------------------------------------- self-check

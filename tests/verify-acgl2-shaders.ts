@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { programSources, MULTIDRAW_MAX_RUN, type ProgramSource } from '../packages/acgl2/src/shaders/index.js';
 import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
-import { MAX_BLOCKS } from '../packages/acgl2/src/gl/Capabilities.js';
+import { BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../packages/acgl2/src/gl/Capabilities.js';
 import { report } from '../tools/acgl2-capture-three-programs.ts';
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -67,23 +67,43 @@ describe('acgl2 shader family structure', () => {
   it('the vertex shaders fetch the part and block offset; land uses the block offset with no part matrix', () => {
     const mesh = byName(base, 'mesh').vertex;
     expect(mesh).toContain('texelFetch(u_parts');
-    expect(mesh).toContain('u_blockOffset[int(meta.x + 0.5)]');
+    expect(mesh).toContain('blockOffset(int(meta.x + 0.5))');
     const land = byName(base, 'land').vertex;
     expect(land).not.toContain('u_parts');
     // land is instanced like mesh/punch: a coalesced run of blocks reads block u_draw.x + gl_InstanceID
     expect(land).toContain('int blk = u_draw.x + gl_InstanceID;');
-    expect(land).toContain('u_blockOffset[blk]');
+    expect(land).toContain('blockOffset(blk)');
     // lighting: the same sum RetailLighting's vertex stage computes; land fixes the ambient scale at 1
     expect(mesh).toContain('u_ambient.rgb * u_ambient.w');
     expect(land).toContain('u_ambient.rgb * 1.0');
   });
 
-  it('the Blocks array size comes from MAX_BLOCKS, in every program that declares the block', () => {
-    for (const p of multi) {
-      expect(p.vertex, p.name).toContain(`vec4 u_blockOffset[${MAX_BLOCKS}];`);
-      // the depth-only punch fragment has no uniforms at all; every other fragment redeclares the block with the same size
-      if (p.fragment.includes('uniform Blocks')) expect(p.fragment, p.name).toContain(`vec4 u_blockOffset[${MAX_BLOCKS}];`);
+  it('the part normal goes through the inverse transpose (a non-uniform part scale lights like three.js), not the plain linear part', () => {
+    for (const n of ['mesh', 'punch']) {
+      const v = byName(multi, n).vertex;
+      expect(v, n).toContain('vec3 ns = nrm / max(sc2, vec3(1e-12));');
+      expect(v, n).toContain('nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));');
+      expect(v, n).not.toContain('dot(r0.xyz, nrm)');
     }
+  });
+
+  it('block offsets come from the u_blocks texture (no Blocks uniform block, no MAX_BLOCKS-sized array), fetched in the vertex stage only', () => {
+    for (const p of multi) {
+      expect(p.vertex, p.name).not.toContain('u_blockOffset');
+      expect(p.fragment, p.name).not.toContain('u_blocks');
+      expect(p.vertex, p.name).not.toContain('uniform Blocks');
+      if (p.vertex.includes('blockOffset(')) {
+        expect(p.vertex, p.name).toContain('uniform sampler2D u_blocks;');
+        expect(p.vertex, p.name).toContain(`texelFetch(u_blocks, ivec2(i & ${BLOCK_TEX_WIDTH - 1}, i >> ${Math.log2(BLOCK_TEX_WIDTH)}), 0)`);
+      }
+    }
+    expect(multi.filter((p) => p.vertex.includes('blockOffset(')).map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'meshMulti', 'punchMulti']);
+  });
+
+  it('the land fragment reads 8 blocks per cell-layer row: x = (block & 7) * 128, row = block >> 3', () => {
+    const f = byName(base, 'land').fragment;
+    expect(f).toContain(`int cellRowX = (v_block & ${CELL_BLOCKS_PER_ROW - 1}) * ${CELL_TEXELS_PER_BLOCK};`);
+    expect(f).toContain(`v_block >> ${CELL_BLOCKS_PER_ROW_LOG2}`);
   });
 
   it('every vertex shader declares invariant gl_Position (a punch and the redraw over it must produce the same depth)', () => {
@@ -114,7 +134,7 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
       expect(i, part).toBeGreaterThan(at);
       at = i;
     }
-    // exactly one transfer function exists (gamma -> linear, for the linear target); no OETF / 0.41666 encode
+    // exactly one transfer function exists (gamma -> linear, for a target three treats as linear); no OETF / 0.41666 encode
     const all = norm(GLSL_COLOR_FUNCS) + path;
     expect(all).not.toContain('sRGBTransferOETF');
     expect(all).not.toContain('0.41666');

@@ -9,6 +9,9 @@ import {
 } from '../../packages/acgl2/src/index.js';
 import { RegionDesc } from '../../packages/dat-parser/src/file-types/RegionDesc.js';
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
+import { CellLandblock } from '../../packages/dat-parser/src/file-types/CellLandblock.js';
+import { TextureDecoder, cellAlphaUVs, makeTerrainSampler, farLodBlock, type RgbaImage } from '../../packages/world-geom/src/index.js';
+import { planBlockLayers } from '../../packages/acgl2/src/world/Terrain.js';
 
 interface WorldData { index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; center: [number, number]; eyeGround: number; targetGround: number; centerGround: number }
 declare global { interface Window { __WORLD_DATA: WorldData } }
@@ -52,6 +55,140 @@ function viewMatrix(eyeW: number[], targetW: number[]): Float64Array {
   return v;
 }
 
+/**
+ * Terrain pixel check: block 0xA9B4 drawn straight down by acgl2 (no objects, light 1, no fog, display-encoded output, so the land
+ * shader's colour is the composited texel itself), compared per CELL with a CPU oracle that composites the same cell from the planner's
+ * layers (`planBlockLayers`, the code the three.js path shares) and the decoded dat images: base terrain, blend overlays with their
+ * alpha maps rotated by `cellAlphaUVs`, then the road. The comparison window is the inner 60% of each cell, the mean RGB of the rendered
+ * pixels vs the mean of the oracle's samples (mip filtering changes texels, not the mean). A wrong layer, alpha-map rotation, packing
+ * or cell index changes a cell's mean; so does culling or winding (nothing is drawn). Returns the per-cell numbers and a PNG
+ * (left: acgl2 crop of the block, middle: oracle cell means, right: |acgl2 cell mean - oracle cell mean| x16).
+ */
+function terrainPixelCheck(a: Acgl2, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, files: Map<number, ArrayBuffer>, region: RegionDesc, blockId: number, objectBlocks: number[]): Record<string, unknown> {
+  const SIZE = 1024;
+  const texMerge = region.terrainInfo.landSurfaces.texMerge!;
+  const lb = CellLandblock.read(new DatReader(files.get(blockId)!));
+  const src = { landblockId: blockId, heights: lb.heights, terrain: lb.terrain, landHeightTable: region.landDefs.landHeightTable };
+  const plan = planBlockLayers(src, farLodBlock('retail', 0, 0), texMerge);
+  const sampler = makeTerrainSampler(blockId, lb, region);
+  const portal = { getFileData: (id: number): ArrayBuffer | null => files.get(id) ?? null, hasFile: (id: number): boolean => files.has(id) };
+  const decoder = new TextureDecoder(portal as never, 4096, null);
+  const imgs = new Map<number, RgbaImage | null>();
+  const img = (id: number): RgbaImage | null => { if (!imgs.has(id)) { let r: RgbaImage | null = null; try { r = decoder.getRGBA(id); } catch { r = null; } imgs.set(id, r); } return imgs.get(id)!; };
+  const texel = (im: RgbaImage, u: number, v: number, out: number[]): void => {
+    // bilinear, repeat
+    const fx = u * im.width - 0.5, fy = v * im.height - 0.5;
+    const x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    for (let c = 0; c < 4; c++) {
+      const g = (x: number, y: number): number => im.data[(((y % im.height) + im.height) % im.height * im.width + (((x % im.width) + im.width) % im.width)) * 4 + c];
+      out[c] = (g(x0, y0) * (1 - tx) + g(x0 + 1, y0) * tx) * (1 - ty) + (g(x0, y0 + 1) * (1 - tx) + g(x0 + 1, y0 + 1) * tx) * ty;
+    }
+  };
+  const t = [0, 0, 0, 0], al = [0, 0, 0, 0];
+  const oracle = (cell: number, fa: number, fb: number, out: number[]): void => {
+    const base = img(plan.baseTex[cell]);
+    if (base) { texel(base, fa, 1 - fb, t); out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; } else { out[0] = out[1] = out[2] = 127.5; }
+    const overlay = (texId: number, alphaId: number, rot: number): void => {
+      const im = img(texId), am = img(alphaId);
+      if (!im || !am) return;
+      const uv = cellAlphaUVs(rot); // SW, SE, NW, NE
+      const u = uv[0] + (uv[2] - uv[0]) * fa + (uv[4] - uv[0]) * fb;
+      const v = uv[1] + (uv[3] - uv[1]) * fa + (uv[5] - uv[1]) * fb;
+      texel(am, u, v, al);
+      const op = 1 - al[3] / 255;
+      texel(im, fa, 1 - fb, t);
+      for (let c = 0; c < 3; c++) out[c] = out[c] * (1 - op) + t[c] * op;
+    };
+    for (let i = 0; i < 3; i++) if (plan.blendMask[cell] & (1 << i)) overlay(plan.blendTex[cell * 3 + i], plan.blendAlpha[cell * 3 + i], plan.blendRot[cell * 3 + i]);
+    if (plan.roadFull[cell]) { const rd = img(plan.roadTex); if (rd) { texel(rd, fa, 1 - fb, t); out[0] = t[0]; out[1] = t[1]; out[2] = t[2]; } }
+    else for (let i = 0; i < 2; i++) if (plan.roadMask[cell] & (1 << i)) overlay(plan.roadTex, plan.roadAlpha[cell * 2 + i], plan.roadRot[cell * 2 + i]);
+  };
+
+  // Render: terrain only, straight down from 600 m, 24 degree field of view, light 1, fog off, display-encoded output.
+  for (const id of objectBlocks) a.setObjectsLoaded(id, false);
+  const bx = (blockId >>> 24) & 0xff, by = (blockId >>> 16) & 0xff;
+  const cx = bx * 192 + 96, cz = by * 192 + 96, top = 600;
+  canvas.width = SIZE; canvas.height = SIZE;
+  const view = new Float64Array([1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, -cx, -cz, -top, 1]); // image right = east, up = north; det -1: the host's mirror
+  const proj = perspective((24 * Math.PI) / 180, 1, 5, 3000);
+  const one = new Float32Array([1, 1, 1]);
+  a.invalidateGlState();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, SIZE, SIZE);
+  gl.clearColor(0, 0, 0, 1);
+  gl.depthMask(true);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  a.beginFrame({
+    view, proj, cameraPos: new Float64Array([cx, top, cz]),
+    env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([0, 0, 0]), ambient: one, objectAmbientScale: 1, fog: null },
+    degMul: 0, outputSrgb: true, frameNo: 100,
+  });
+  a.drawOpaque({ framebuffer: null, width: SIZE, height: SIZE });
+  a.drawAlpha({ framebuffer: null, width: SIZE, height: SIZE });
+  const buf = new Uint8Array(SIZE * SIZE * 4);
+  gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+
+  const project = (x: number, y: number, z: number): [number, number] => {
+    const cxv = x - cx, cyv = z - cz, czv = y - top; // camera space (view above)
+    const f = 1 / Math.tan((12 * Math.PI) / 180);
+    const ndcX = (f * cxv) / -czv, ndcY = (f * cyv) / -czv;
+    return [(ndcX * 0.5 + 0.5) * SIZE, (ndcY * 0.5 + 0.5) * SIZE];
+  };
+  const lo = 0.2, hi = 0.8;
+  const cells: Array<{ cell: number; render: number[]; oracle: number[]; meanAbs: number; maxAbs: number; px: number }> = [];
+  const render = [0, 0, 0], acc = [0, 0, 0], tmp = [0, 0, 0];
+  for (let col = 0; col < 8; col++) {
+    for (let row = 0; row < 8; row++) {
+      const cell = col * 8 + row;
+      const corner = (fa: number, fb: number): [number, number] => {
+        const lx = (col + fa) * 24, ly = (row + fb) * 24;
+        const g = sampler.sample(lx, ly);
+        return project(bx * 192 + lx, g ? g.z : 0, by * 192 + ly);
+      };
+      const cs = [corner(lo, lo), corner(hi, lo), corner(lo, hi), corner(hi, hi)];
+      const x0 = Math.ceil(Math.min(...cs.map((c) => c[0]))), x1 = Math.floor(Math.max(...cs.map((c) => c[0])));
+      const y0 = Math.ceil(Math.min(...cs.map((c) => c[1]))), y1 = Math.floor(Math.max(...cs.map((c) => c[1])));
+      render[0] = render[1] = render[2] = 0;
+      let n = 0;
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = (y * SIZE + x) * 4; render[0] += buf[i]; render[1] += buf[i + 1]; render[2] += buf[i + 2]; n++; }
+      acc[0] = acc[1] = acc[2] = 0;
+      const G = 16;
+      for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { oracle(cell, lo + ((i + 0.5) / G) * (hi - lo), lo + ((j + 0.5) / G) * (hi - lo), tmp); acc[0] += tmp[0]; acc[1] += tmp[1]; acc[2] += tmp[2]; }
+      const r = render.map((v) => v / Math.max(1, n)), o = acc.map((v) => v / (G * G));
+      const d = [Math.abs(r[0] - o[0]), Math.abs(r[1] - o[1]), Math.abs(r[2] - o[2])];
+      cells.push({ cell, render: r.map((v) => +v.toFixed(1)), oracle: o.map((v) => +v.toFixed(1)), meanAbs: (d[0] + d[1] + d[2]) / 3, maxAbs: Math.max(...d), px: n });
+    }
+  }
+  const meanAbs = cells.reduce((s, c) => s + c.meanAbs, 0) / cells.length;
+  const worst = cells.reduce((m, c) => (c.maxAbs > m.maxAbs ? c : m), cells[0]);
+  // Diff image.
+  const out = document.createElement('canvas');
+  out.width = 3 * 512; out.height = 512;
+  const ctx = out.getContext('2d')!;
+  const [bx0, by0] = project(bx * 192, 60, by * 192), [bx1, by1] = project(bx * 192 + 192, 60, by * 192 + 192);
+  const im = ctx.createImageData(512, 512), om = ctx.createImageData(512, 512), dm = ctx.createImageData(512, 512);
+  for (let y = 0; y < 512; y++) {
+    for (let x = 0; x < 512; x++) {
+      const sx = Math.floor(bx0 + ((x + 0.5) / 512) * (bx1 - bx0)), sy = Math.floor(by1 - ((y + 0.5) / 512) * (by1 - by0)); // north up on screen
+      const si = (Math.min(SIZE - 1, Math.max(0, SIZE - 1 - sy)) * SIZE + Math.min(SIZE - 1, Math.max(0, sx))) * 4;
+      const o = (y * 512 + x) * 4;
+      const c = cells[Math.min(7, Math.floor(x / 64)) * 8 + Math.min(7, Math.floor((511 - y) / 64))];
+      for (let k = 0; k < 3; k++) {
+        im.data[o + k] = buf[si + k]; om.data[o + k] = c.oracle[k];
+        dm.data[o + k] = Math.min(255, Math.abs(c.render[k] - c.oracle[k]) * 16); // per-cell mean difference x16
+      }
+      im.data[o + 3] = om.data[o + 3] = dm.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(im, 0, 0); ctx.putImageData(om, 512, 0); ctx.putImageData(dm, 1024, 0);
+  return {
+    cells: cells.length, meanAbsAllCells: +meanAbs.toFixed(2), worstCell: { cell: worst.cell, render: worst.render, oracle: worst.oracle, maxAbs: +worst.maxAbs.toFixed(1) },
+    cellsOver16: cells.filter((c) => c.meanAbs > 16).length, minWindowPixels: Math.min(...cells.map((c) => c.px)),
+    blendCells: Array.from(plan.blendMask).filter((m) => m !== 0).length, roadCells: Array.from(plan.roadMask).filter((m, i) => m !== 0 || plan.roadFull[i] !== 0).length,
+    png: out.toDataURL('image/png'),
+  };
+}
+
 function main(): unknown {
   const out: Record<string, unknown> = {};
   const errors: string[] = [];
@@ -80,16 +217,18 @@ function main(): unknown {
   const [cx, cz] = data.center;
   const target0 = { framebuffer: null, width: W, height: H };
   const clear = [Math.round(0.53 * 255), Math.round(0.8 * 255), Math.round(0.92 * 255)];
-  const pose = (label: string, eye: number[], target: number[]): { label: string; frames: unknown[]; coverage: { drawn: number; lowerHalf: number }; png: string } => {
+  const pose = (label: string, eye: number[], target: number[], degMul = 0): { label: string; frames: unknown[]; coverage: { drawn: number; lowerHalf: number }; png: string } => {
     const frame: FrameInput = {
       view: viewMatrix(eye, target), proj: perspective(Math.PI / 3, W / H, 0.5, 2500), cameraPos: new Float64Array(eye),
       env: {
         sunDir: new Float32Array([0.35, 0.82, 0.45]), sunColor: new Float32Array([1, 0.97, 0.9]), ambient: new Float32Array([0.35, 0.35, 0.4]), objectAmbientScale: 1,
         fog: { color: new Float32Array([0.53, 0.8, 0.92]), near: 300, far: 1800 },
       },
-      degMul: 0, outputSrgb: true, frameNo: 1,
+      degMul, outputSrgb: true, frameNo: 1,
     };
     const frames: unknown[] = [];
+    // Settle the terrain LOD first: a block that only changes level builds a bounded number of meshes per frame (World.LOD_BUILDS_PER_FRAME).
+    for (let f = 0; f < 12; f++) { a.invalidateGlState(); a.beginFrame({ ...frame, frameNo: 100 + f }); a.drawOpaque(target0); a.drawAlpha(target0); }
     for (let f = 0; f < 3; f++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, W, H);
@@ -126,11 +265,20 @@ function main(): unknown {
   out.coverage = ground.coverage;
   out.png = ground.png;
   out.overview = { frames: over.frames, coverage: over.coverage, png: over.png };
+  // The same view with every part forced to its finest level (deg_mul -1) and to its coarsest (deg_mul 1): a darkness that only the coarse one has is a LOD problem.
+  out.overviewFine = { png: pose('overview-fine', [cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20], -1).png };
+  out.overviewCoarse = { png: pose('overview-coarse', [cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20], 1).png };
+  // Last: it unloads the objects and resizes the canvas.
+  const centerBlock = ((((cx / 192) | 0) << 24) | (((cz / 192) | 0) << 16) | 0xffff) >>> 0;
+  const tp = terrainPixelCheck(a, canvas, gl, files, region, centerBlock, data.objectBlocks);
+  err('terrain pixel check');
+  out.terrainPixel = tp;
   out.renderer = (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? String(gl.getParameter(e.UNMASKED_RENDERER_WEBGL)) : 'unknown'; })();
   out.errors = errors;
   out.glError = errors.length;
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
-    && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5;
+    && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
+    && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0;
   return out;
 }
 

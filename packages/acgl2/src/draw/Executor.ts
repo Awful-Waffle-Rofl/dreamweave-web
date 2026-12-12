@@ -90,6 +90,8 @@ export class Executor {
   private readonly multiParts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiCounts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiOffsets = new Int32Array(MULTIDRAW_MAX_RUN);
+  /** The summary `execute` returns: one object reused by every call (valid until the next `execute`), so a frame allocates nothing. */
+  private readonly sum: ExecSummary = { records: 0, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false };
 
   constructor(private readonly cache: GlStateCache, private readonly multiDraw: MultiDrawExt | null, opts?: Partial<ExecOptions>) {
     if (opts) this.opts = { ...this.opts, ...opts };
@@ -137,10 +139,12 @@ export class Executor {
     }
   }
 
+  /** Run a sorted record list. The returned summary is reused: read it before the next `execute` call. */
   execute(list: Int32Array, recordCount: number, ctx: ExecContext): ExecSummary {
     const c = this.cache;
     const gl = c.gl;
-    const sum: ExecSummary = { records: recordCount, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false };
+    const sum = this.sum;
+    sum.records = recordCount; sum.drawCalls = 0; sum.coalescedRuns = 0; sum.multiRuns = 0; sum.multiFallback = false;
     if (recordCount <= 0) return sum;
     const wantMulti = this.opts.multidraw;
     const haveMulti = wantMulti && this.multiDraw != null;

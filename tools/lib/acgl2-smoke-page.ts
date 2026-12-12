@@ -59,6 +59,9 @@ function env(gl: WebGL2RenderingContext, errors: string[], init: Partial<Constru
   return {
     a, err,
     frame(over: Record<string, unknown>, origins: number[], camera: number[]): void {
+      // The host's contract: forget the shadow after anything else touched the context. `update` uploads the block texture through the cache's
+      // texture-unit shadow, and this smoke's raw GL calls between frames move the active unit.
+      a.invalidateGlState();
       a.ubos!.update({ ...FRAME_DEFAULTS, ...over } as never, origins, origins.length / 3, camera);
     },
     /** rows: [pipeline, bucket, part, slot, firstIndex, count]. `pre` runs after the raw clear, before the host's invalidate. */

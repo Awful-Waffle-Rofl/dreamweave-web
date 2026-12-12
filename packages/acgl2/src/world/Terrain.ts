@@ -9,16 +9,18 @@
  *    16-bit texture field to (array layer + 1), 0 = none, in the same bit positions.
  *  - The cell-layer texture is 128 texels (64 cells x 2) wide and one row per block slot, RGBA32UI, uploaded by dirty row.
  */
-import { LandblockMesh, buildLandblockLod, planCellLayers, packCellLayers, PACKED_WORDS_PER_CELL, PACKED_TEXTURE_HIGH, type BlockLod, type CellView, type LandblockData, type LayerTexMerge } from '@ac/world-geom';
+import { LandblockMesh, buildLandblockLod, planCellLayers, packCellLayers, PACKED_WORDS_PER_CELL, PACKED_TEXTURE_HIGH, type BlockLod, type CellLayers, type CellView, type LandblockData, type LayerTexMerge } from '@ac/world-geom';
 import type { TextureDecoder, RgbaImage } from '@ac/world-geom';
 import type { GlStateCache } from '../gl/GlStateCache.js';
-import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import { CELL_BLOCKS_PER_ROW, CELL_TEXELS_PER_BLOCK, MAX_BLOCKS } from '../gl/Capabilities.js';
 import { TEX_UNIT_CELLS } from '../gl/Units.js';
 import type { MeshGeometryInput } from '../gl/MeshArena.js';
 import type { TextureArrays } from '../gl/TextureArrays.js';
 
-export const CELL_TEXELS_PER_ROW = 128;
-const WORDS_PER_BLOCK = CELL_TEXELS_PER_ROW * 4;
+export const CELL_TEXELS_PER_ROW = CELL_TEXELS_PER_BLOCK * CELL_BLOCKS_PER_ROW;
+const WORDS_PER_BLOCK = CELL_TEXELS_PER_BLOCK * 4;
+/** Rows of the cell-layer texture. */
+export const CELL_ROWS = MAX_BLOCKS / CELL_BLOCKS_PER_ROW;
 
 /** The block-LOD-independent source of one landblock. */
 export interface BlockSource {
@@ -36,20 +38,27 @@ export interface TerrainGeometry {
   maxY: number;
 }
 
-/** Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). */
-export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): TerrainGeometry {
+/** A block's geometry arrays and the per-cell inputs of the layer planner, at one LOD. */
+function blockView(src: BlockSource, lod: BlockLod): { positions: Float32Array; normals: Float32Array; uvs: Float32Array; indices: Uint16Array; view: CellView } {
   const data: LandblockData = { heights: src.heights, terrain: src.terrain, landHeightTable: src.landHeightTable, landblockId: src.landblockId };
-  let positions: Float32Array, normals: Float32Array, uvs: Float32Array, indices: Uint16Array;
-  let view: CellView;
   if (lod.sideCells === 8) {
     const m = new LandblockMesh(data, lod.stitch);
-    ({ positions, normals, uvs, indices } = m.geometry);
-    view = { side: 8, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits };
-  } else {
-    const m = buildLandblockLod(data, lod);
-    ({ positions, normals, uvs, indices } = m.geometry);
-    view = { side: lod.sideCells, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits };
+    const { positions, normals, uvs, indices } = m.geometry;
+    return { positions, normals, uvs, indices, view: { side: 8, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits } };
   }
+  const m = buildLandblockLod(data, lod);
+  const { positions, normals, uvs, indices } = m.geometry;
+  return { positions, normals, uvs, indices, view: { side: lod.sideCells, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits } };
+}
+
+/** What `planCellLayers` decides for every cell of a block at a LOD (the planner the three.js path shares; tests and tools read it). */
+export function planBlockLayers(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): CellLayers {
+  return planCellLayers(blockView(src, lod).view, texMerge);
+}
+
+/** Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). */
+export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): TerrainGeometry {
+  const { positions, normals, uvs, indices, view } = blockView(src, lod);
   // Winding: acgl2's meshes are the reversed winding world-geom gives models (back faces culled, the host's view carries the AC -> Y-up
   // mirror), i.e. the right-handed cross product of a ground triangle points DOWN. Terrain index order comes from the three.js
   // path, which draws it double sided and so never needed to agree: wind every triangle that way.
@@ -141,10 +150,13 @@ export class TerrainTextures {
   }
 }
 
-/** The RGBA32UI per-cell layer texture: one row per block slot (unit TEX_UNIT_CELLS). */
+/**
+ * The RGBA32UI per-cell layer texture: CELL_BLOCKS_PER_ROW blocks per texture row (unit TEX_UNIT_CELLS), block slot s at texel x =
+ * (s % 8) * 128, row s >> 3. That is slot-major in `data`, so a slot's words are contiguous and a texture row is 8 slots. Dirty by texture row.
+ */
 export class CellLayerTexture {
   readonly data = new Uint32Array(MAX_BLOCKS * WORDS_PER_BLOCK);
-  private readonly dirty = new Uint8Array(MAX_BLOCKS);
+  private readonly dirty = new Uint8Array(CELL_ROWS);
   private tex: WebGLTexture | null = null;
   private lost = true;
   uploadCalls = 0;
@@ -153,15 +165,15 @@ export class CellLayerTexture {
 
   get texture(): WebGLTexture | null { return this.tex; }
 
-  /** Write a block's packed cells into its row (the rest of the row is cleared). */
-  setRow(row: number, words: Uint32Array): void {
-    const o = row * WORDS_PER_BLOCK;
+  /** Write a block slot's packed cells (the rest of the slot's span is cleared). */
+  setRow(slot: number, words: Uint32Array): void {
+    const o = slot * WORDS_PER_BLOCK;
     this.data.fill(0, o, o + WORDS_PER_BLOCK);
     this.data.set(words.subarray(0, Math.min(words.length, WORDS_PER_BLOCK)), o);
-    this.dirty[row] = 1;
+    this.dirty[slot / CELL_BLOCKS_PER_ROW | 0] = 1;
   }
 
-  clearRow(row: number): void { this.data.fill(0, row * WORDS_PER_BLOCK, (row + 1) * WORDS_PER_BLOCK); this.dirty[row] = 1; }
+  clearRow(slot: number): void { this.data.fill(0, slot * WORDS_PER_BLOCK, (slot + 1) * WORDS_PER_BLOCK); this.dirty[slot / CELL_BLOCKS_PER_ROW | 0] = 1; }
 
   /** The GL texture is gone (context loss): the next flush re-creates it and re-uploads every row. */
   markLost(): void { this.tex = null; this.lost = true; this.dirty.fill(1); }
@@ -172,25 +184,26 @@ export class CellLayerTexture {
       this.cache.unpackDefaults();
       const t = gl.createTexture();
       this.cache.bindTexture2D(TEX_UNIT_CELLS, t);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, MAX_BLOCKS);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, CELL_ROWS);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, MAX_BLOCKS, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, CELL_ROWS, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data);
       this.cache.note(7);
       this.uploadCalls++;
       this.tex = t; this.lost = false; this.dirty.fill(0);
       return;
     }
+    const rowWords = WORDS_PER_BLOCK * CELL_BLOCKS_PER_ROW;
     let r = 0;
     let bound = false;
-    while (r < MAX_BLOCKS) {
+    while (r < CELL_ROWS) {
       if (!this.dirty[r]) { r++; continue; }
       let e = r;
-      while (e < MAX_BLOCKS && this.dirty[e]) e++;
+      while (e < CELL_ROWS && this.dirty[e]) e++;
       if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(TEX_UNIT_CELLS, this.tex); bound = true; }
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, CELL_TEXELS_PER_ROW, e - r, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data.subarray(r * WORDS_PER_BLOCK, e * WORDS_PER_BLOCK));
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, CELL_TEXELS_PER_ROW, e - r, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data.subarray(r * rowWords, e * rowWords));
       this.cache.note();
       this.uploadCalls++;
       this.dirty.fill(0, r, e);

@@ -6,9 +6,10 @@
 import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import {
-  Acgl2, BatchTable, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, REC_INTS, World,
+  Acgl2, BatchTable, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, REC_INTS, World,
   type ChainRec, type FrameInput, type MeshArena, type ModelStore,
 } from '../packages/acgl2/src/index.js';
+import { degradeLevelDerived } from '../packages/world-geom/src/index.js';
 import { windDown } from '../packages/acgl2/src/world/Terrain.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -68,7 +69,7 @@ function addMesh(r: Rig, pipelines: number[], opts: { ordered?: boolean; radius?
 }
 
 function addChain(r: Rig, levels: number[], degrades: ChainRec['degrades'] = null): number {
-  r.chains.push({ gfxId: 0x01000000 + r.chains.length, degrades, levelMesh: Int32Array.from(levels), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: levels.find((l) => l >= 0) ?? 0 });
+  r.chains.push({ gfxId: 0x01000000 + r.chains.length, degrades, levelMesh: Int32Array.from(levels), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: levels.find((l) => l >= 0) ?? 0, key: r.chains.length, refs: 0, dead: false });
   return r.chains.length - 1;
 }
 
@@ -324,6 +325,39 @@ describe('acgl2 world: per-frame cost', () => {
     expect(s.submitMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('the whole frame (beginFrame, drawOpaque, drawAlpha) allocates nothing once warm, and the probe sees an allocation when one is added', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const m = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA], { bucket: 1 });
+    const c = addChain(r, [m]);
+    for (let i = 0; i < 40; i++) r.w.addPart(slot, c, matrix(10 + (i % 8) * 20, 0, 30 + Math.floor(i / 8) * 20), 10 + (i % 8) * 20, 0, 30 + Math.floor(i / 8) * 20);
+    const f = frame([96, 4, 10]);
+    const target = { framebuffer: null, width: 640, height: 480 };
+    const once = (): void => { r.a.beginFrame(f); r.a.drawOpaque(target); r.a.drawAlpha(target); };
+    for (let i = 0; i < 4; i++) once(); // real fake-GL frames: uploads and first binds happen here
+    r.fake.setQuiet(true); // the fake itself then allocates nothing per GL call
+    try {
+      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
+      const measure = (fn: () => void): number => {
+        let d = -1;
+        for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
+        return d;
+      };
+      for (let i = 0; i < 20_000; i++) once(); // JIT warm-up
+      const frames = (n: number, extra?: () => void): void => { for (let i = 0; i < n; i++) { once(); if (extra) extra(); } };
+      const delta = measure(() => frames(20_000));
+      expect(delta).toBeGreaterThanOrEqual(0);
+      expect(delta).toBeLessThan(100_000);
+      // positive control: one small object per frame is visible
+      let keep: unknown = null;
+      const control = measure(() => frames(20_000, () => { keep = { a: r.w.opaqueCount, b: () => keep }; }));
+      void keep;
+      expect(control).toBeGreaterThan(500_000);
+    } finally {
+      r.fake.setQuiet(false);
+    }
+  }, 120_000);
+
   it('drawOpaque before beginFrame is an error, not a silent empty draw', () => {
     const r = rig();
     expect(() => r.a.drawOpaque({ framebuffer: null, width: 1, height: 1 })).toThrow(/acgl2/);
@@ -371,5 +405,78 @@ describe('acgl2 world: context restore', () => {
     const maxIndex = r.a.arena!.indexCapacity;
     for (let i = 0; i < r.w.opaqueCount; i++) expect(r.w.opaqueList[i * REC_INTS + 4] + r.w.opaqueList[i * REC_INTS + 5]).toBeLessThanOrEqual(maxIndex);
     expect(r.a.arena!.meshCount).toBe(1);
+  });
+});
+
+describe('acgl2 world: degrade distance and deg_mul come from the user settings', () => {
+  const lod = (g: number, min: number, ideal: number, max: number) => ({ gfxObjId: g, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max }) as never;
+  function twoLevels(): Rig {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const a0 = addMesh(r, [PIPE_MESH_OPAQUE]), a1 = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE]);
+    const cc = addChain(r, [a0, a1], [lod(1, 0, 20, 20), lod(2, 20, 1e9, 1e9)]);
+    r.w.addPart(slot, cc, matrix(96, 0, 100), 96, 0, 100, 1); // a building part: its own distance decides
+    return r;
+  }
+
+  it('FrameInput.degradeDistance moves the level boundary (default 50)', () => {
+    expect(DEFAULT_DEGRADE_DISTANCE).toBe(50);
+    const cam: [number, number, number] = [96, 0, -40]; // distance 140
+    const r = twoLevels();
+    r.w.cull(frame(cam));
+    expect(r.w.opaqueCount).toBe(2); // 140 - 50 = 90 >= 20: the far level
+    r.w.cull({ ...frame(cam), degradeDistance: 130 });
+    expect(r.w.opaqueCount).toBe(1); // 140 - 130 = 10 < 20: the near level
+    r.w.cull({ ...frame(cam), degradeDistance: 0 });
+    expect(r.w.opaqueCount).toBe(2);
+    r.w.cull({ ...frame(cam), degradeDistance: 50 });
+    expect(r.w.opaqueCount).toBe(2); // 50 is the default
+  });
+
+  it('the object sort distance is the shared degradeLevelDerived (the three.js path), squared, for every deg_mul', () => {
+    for (const p of [-1, -0.6, 0, 0.3, 1]) {
+      const d = degradeLevelDerived(p).objectSortDistance;
+      expect(World.objectDistance2dSq(p), `deg_mul ${p}`).toBe(d * d);
+    }
+  });
+});
+
+describe('acgl2 world: frame stamp and profile switches', () => {
+  it('the frame stamp wraps without double-drawing or losing a part (stamps live in an Int32Array)', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 30 })]);
+    r.w.addPart(slot, c, matrix(96, 0, 120), 96, 0, 120); // a big sphere over four cells: filed four times, drawn once
+    const w = r.w as unknown as { frameStamp: number; stamp: Int32Array };
+    w.frameStamp = STAMP_LIMIT - 2;
+    const seen: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      r.w.cull(frame([96, 0, 60]));
+      seen.push(r.w.stats.partsDrawn);
+      expect(r.w.opaqueCount).toBe(1);
+    }
+    expect(seen).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(w.frameStamp).toBeLessThan(10); // it wrapped
+    for (const v of w.stamp) expect(v).toBeLessThanOrEqual(w.frameStamp);
+  });
+
+  it('cullMs and submitMs are zero while profile is off, and are zeroed when it is switched off', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE])]), matrix(96, 0, 120), 96, 0, 120);
+    const target = { framebuffer: null, width: 64, height: 64 };
+    r.a.beginFrame(frame([96, 0, 60])); r.a.drawOpaque(target); r.a.drawAlpha(target);
+    expect(r.a.stats.cullMs).toBe(0);
+    expect(r.a.stats.submitMs).toBe(0);
+    r.a.profile = true;
+    r.a.beginFrame(frame([96, 0, 60])); r.a.drawOpaque(target); r.a.drawAlpha(target);
+    expect(r.a.stats.cullMs).toBeGreaterThanOrEqual(0);
+    r.w.stats.cullMs = 7; // stand in for a measured value
+    r.a.profile = false;
+    expect(r.a.stats.cullMs).toBe(0);
+    expect(r.a.stats.submitMs).toBe(0);
+    r.a.beginFrame(frame([96, 0, 60])); r.a.drawOpaque(target); r.a.drawAlpha(target);
+    expect(r.a.stats.cullMs).toBe(0);
+    expect(r.a.stats.submitMs).toBe(0);
   });
 });

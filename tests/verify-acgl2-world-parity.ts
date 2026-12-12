@@ -27,7 +27,11 @@ import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 const PARK = { x: 32532, z: 34567 };
 
-interface Inst { gfx: number; level: number; drawn: number; x: number; y: number; z: number; src: string; obj?: number }
+/** `r` = the part's 3x3 linear block (rotation x scale) as the nine column-major elements m[0,1,2,4,5,6,8,9,10]. */
+interface Inst { gfx: number; level: number; drawn: number; x: number; y: number; z: number; r: number[]; src: string; obj?: number }
+const LIN = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+/** Largest orientation difference over which a pair counts as the same placement. */
+const ORIENT_TOL = 1e-5;
 
 const POSES: Array<{ name: string; x: number; z: number; dy: number; degMul: number }> = [
   { name: 'park, deg_mul 0', x: PARK.x, z: PARK.z, dy: 3, degMul: 0 },
@@ -84,7 +88,7 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
           const level = fam.lod ? fam.lod.levels[i] : 0;
           const drawn = fam.lod ? fam.lod.chain.degrades[level].gfxObjId : fam.gfxObjId;
           if (drawn === 0 || drawn === 0xffffffff) continue; // INVALID: drawn as nothing
-          out.push({ gfx: fam.gfxObjId, level, drawn, x: fam.master[i * 16 + 12], y: fam.master[i * 16 + 13], z: fam.master[i * 16 + 14], src: name });
+          out.push({ gfx: fam.gfxObjId, level, drawn, x: fam.master[i * 16 + 12], y: fam.master[i * 16 + 13], z: fam.master[i * 16 + 14], r: LIN.map((k) => fam.master[i * 16 + k]), src: name });
         }
       }
     }
@@ -96,6 +100,7 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
     const lib = a.lib!;
     const out: Inst[] = [];
     const p = new Float64Array(3);
+    const sh = a.parts!.tex.shadow; // 16 floats per part: row-major 3x4 (m0 m4 m8 tx | m1 m5 m9 ty | m2 m6 m10 tz) then the block index
     const dm = Math.fround(degMul);
     const od = World.objectDistance2dSq(dm);
     for (let i = 0; i < w.partLimit; i++) {
@@ -104,7 +109,7 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
       const mi = w.meshOfPart(i, level);
       if (mi < 0) continue;
       w.partWorldPos(i, p);
-      out.push({ gfx: lib.chains[w.chainOf[i]].gfxId, level, drawn: lib.meshes[mi].gfxId, x: p[0], y: p[1], z: p[2], src: (w.flags[i] & 1) ? 'buildings' : (w.flags[i] & 2) ? 'scenery' : 'statics', obj: w.objOf[i] >>> 0 });
+      out.push({ gfx: lib.chains[w.chainOf[i]].gfxId, level, drawn: lib.meshes[mi].gfxId, x: p[0], y: p[1], z: p[2], r: LIN.map((k) => sh[i * 16 + (k & 3) * 4 + (k >> 2)]), src: (w.flags[i] & 1) ? 'buildings' : (w.flags[i] & 2) ? 'scenery' : 'statics', obj: w.objOf[i] >>> 0 });
     }
     return out;
   }
@@ -154,9 +159,17 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
       const t = threeSet(pose.x, y, pose.z, pose.degMul);
       const g = acglSet(pose.x, y, pose.z, pose.degMul);
       const m = match(t, g);
+      let orientMax = 0;
+      const orientBad: string[] = [];
+      for (const [p, q] of m.pairs) {
+        let d = 0;
+        for (let k = 0; k < 9; k++) d = Math.max(d, Math.abs(p.r[k] - q.r[k]));
+        orientMax = Math.max(orientMax, d);
+        if (d > ORIENT_TOL && orientBad.length < 8) orientBad.push(`${p.src} 0x${p.gfx.toString(16)} d=${d.toExponential(2)} three [${p.r.map((v) => v.toFixed(4)).join(',')}] acgl2 [${q.r.map((v) => v.toFixed(4)).join(',')}]`);
+      }
       const levelDiff = m.pairs.filter(([p, q]) => p.level !== q.level || p.drawn !== q.drawn);
       const report = {
-        pose: pose.name, three: t.length, acgl2: g.length, matched: m.pairs.length, threeOnly: m.threeOnly.length, acglOnly: m.acglOnly.length, levelDiff: levelDiff.length,
+        pose: pose.name, orientationMaxDiff: orientMax, three: t.length, acgl2: g.length, matched: m.pairs.length, threeOnly: m.threeOnly.length, acglOnly: m.acglOnly.length, levelDiff: levelDiff.length,
         threeOnlySample: m.threeOnly.slice(0, 8).map((i) => `${i.src} 0x${i.gfx.toString(16)} L${i.level} @${i.x.toFixed(2)},${i.y.toFixed(2)},${i.z.toFixed(2)}`),
         acglOnlySample: m.acglOnly.slice(0, 8).map((i) => `${i.src} obj 0x${i.obj!.toString(16)} gfx 0x${i.gfx.toString(16)} L${i.level} @${i.x.toFixed(2)},${i.y.toFixed(2)},${i.z.toFixed(2)}`),
         acglOnlyByObj: tally(m.acglOnly.map((i) => `${i.src} obj 0x${i.obj!.toString(16)} gfx 0x${i.gfx.toString(16)} L${i.level}`)),
@@ -168,6 +181,9 @@ describe.skipIf(!HAS_DATS)('acgl2 vs three.js: Holtburg 0xA9B4 part sets', () =>
       // No three-only part and no level/mesh disagreement at all.
       expect(m.threeOnly.map((i) => `${i.src} 0x${i.gfx.toString(16)}`)).toEqual([]);
       expect(levelDiff.map(([p, q]) => `${p.src} 0x${p.gfx.toString(16)} three L${p.level} acgl2 L${q.level}`)).toEqual([]);
+      // Orientation and scale (the full 3x3 linear block) of every matched part agree to 1e-5, not just the position.
+      expect(orientBad).toEqual([]);
+      expect(orientMax).toBeLessThanOrEqual(ORIENT_TOL);
       // Every acgl2-only part is class A (a Setup with a default animation).
       const lib = a.lib!;
       const notAnimated = m.acglOnly.filter((i) => { const st = lib.setupOf(i.obj!); return !st || !(st as unknown as { defaultAnimation: number }).defaultAnimation; });

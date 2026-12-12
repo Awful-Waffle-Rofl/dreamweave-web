@@ -16,17 +16,26 @@
  *
  * ---- Not modelled (documented limitations, reported in the PR) -----------------------------------------------------------
  *   billboard degrade modes (the part always draws unrotated), interiors / EnvCells, creatures, day/night.
+ *   ALPHA ORDER: a global back-to-front sort by part sort-centre distance. Retail flushes alpha in insertion order per building (the cell
+ *   walk); that is M4 scope and deliberately not done here.
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { PartMatrices } from '../gl/DataTextures.js';
-import type { FrameUbos } from '../gl/Ubo.js';
+import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import {
   PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
 } from '../draw/Pipelines.js';
-import { selectDegradeLevel, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
+import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
+
+/** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
+export const DEFAULT_DEGRADE_DISTANCE = 50;
+/** The per-frame stamp wraps here (well inside Int32 range). */
+export const STAMP_LIMIT = 0x3fffffff;
+/** Terrain LOD meshes a call to the LOD pick may build for blocks that already draw a mesh (new blocks always build theirs). */
+export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, type BlockLod } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
 import { colLen, mul4 } from './Math4.js';
@@ -50,6 +59,11 @@ export interface ModelStore {
   readonly chains: ReadonlyArray<ChainRec>;
   /** Context restore: re-add every mesh to the fresh arena and rewrite the batch rows' ranges in place. */
   rebuildArena?(arena: MeshArena): void;
+  /** A part of `rec` went live / was freed (ModelLib counts them; a record nobody places is evictable). */
+  retainObject?(rec: ObjectRec): void;
+  releaseObject?(rec: ObjectRec): void;
+  /** Free what no live part references any more (called after parts are freed). */
+  collect?(): void;
 }
 
 export const PART_BUILDING = 1;
@@ -65,6 +79,8 @@ export interface FrameInputLike {
     fog: { color: Float32Array; near: number; far: number } | null;
   };
   degMul: number;
+  /** Render.DegradeDistance (0..100 m, the user's Degrade Distance slider); 50 when omitted. */
+  degradeDistance?: number;
   outputSrgb: boolean;
   timeSec?: number;
 }
@@ -86,6 +102,7 @@ interface BlockTerrain {
   current: { rec: MeshRec; side: number } | null;
 }
 
+const ZERO16 = new Float64Array(16);
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 export class World {
@@ -97,7 +114,7 @@ export class World {
   readonly blockMinY = new Float32Array(MAX_BLOCKS);
   readonly blockMaxY = new Float32Array(MAX_BLOCKS);
   readonly blockHasTerrain = new Uint8Array(MAX_BLOCKS);
-  /** Highest slot in use + 1 (the Blocks UBO count). */
+  /** Highest slot in use + 1 (how many texels of the block-offset texture are live). */
   blockCount = 0;
   private readonly freeSlots: number[] = [];
   private readonly terrain: Array<BlockTerrain | null> = new Array(MAX_BLOCKS).fill(null);
@@ -156,7 +173,9 @@ export class World {
   private readonly sortCounts = new Int32Array(RANKS * KEY_BUCKETS + 1);
 
   /** Time `cull` into `stats.cullMs`. Off by default: reading the clock allocates. */
-  profile = false;
+  private profiling = false;
+  get profile(): boolean { return this.profiling; }
+  set profile(on: boolean) { this.profiling = on; if (!on) this.stats.cullMs = 0; }
   readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0 };
   /** Number of times a list or pool had to grow during a frame (0 in steady state). */
   growEvents = 0;
@@ -306,7 +325,7 @@ export class World {
     this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
     this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1;
-    this.punchOf[i] = punch; this.objOf[i] = this.curObj;
+    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     this.nextInBlock[i] = this.blockPartHead[slot];
     this.blockPartHead[slot] = i;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
@@ -323,14 +342,19 @@ export class World {
     let n = 0;
     const m = this.scratchM;
     this.curObj = rec.objId | 0;
+    this.curRec = rec;
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
-      if (this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1) >= 0) n++;
+      if (this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1) >= 0) { n++; this.store.retainObject?.(rec); }
     }
+    this.curRec = null;
     return n;
   }
   private readonly scratchM = new Float64Array(16);
   private curObj = 0;
+  private curRec: ObjectRec | null = null;
+  /** The object record each live part was placed from (released when the part is freed); null for a bare addPart. */
+  private readonly partRec: Array<ObjectRec | null> = [];
 
   /** Free every part of a block (the terrain stays). */
   clearObjects(slot: number): void {
@@ -339,10 +363,13 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.freeParts.push(i); this.liveParts--;
+      const r = this.partRec[i];
+      if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
       i = nx;
     }
     this.blockPartHead[slot] = -1;
     this.purgeDeadNodes();
+    this.store.collect?.();
   }
 
   /** Drop a block: its terrain, its parts and every cell node pointing at them. */
@@ -501,37 +528,52 @@ export class World {
     this.alDist[this.alN++] = dist;
   }
 
-  /** The viewer's block changed (or terrain was added): re-pick every block's terrain LOD. */
+  /**
+   * The viewer's block changed (or terrain was added): re-pick every block's terrain LOD. A block with no mesh yet always builds one
+   * (it would otherwise be a hole); a block that only CHANGES level builds at most LOD_BUILDS_PER_FRAME new meshes per call and keeps
+   * drawing its previous mesh until the next frame picks it up (`lodPending`), so a block crossing never costs more than a bounded hitch.
+   */
   private updateLods(bx: number, by: number): void {
+    let budget = LOD_BUILDS_PER_FRAME;
+    this.lodPending = false;
     for (let a = 0; a < this.activeCount; a++) {
       const s = this.activeSlots[a];
       if (!this.blockHasTerrain[s]) continue;
       const k = this.blockKey[s];
-      this.applyLod(s, farLodBlock(this.scheme, (k >> 8) - bx, (k & 0xff) - by));
+      const lod = farLodBlock(this.scheme, (k >> 8) - bx, (k & 0xff) - by);
+      const t = this.terrain[s];
+      if (t && t.current && !t.meshes.has(this.lodKey(lod))) {
+        if (budget <= 0) { this.lodPending = true; continue; }
+        budget--;
+      }
+      this.applyLod(s, lod);
     }
   }
+  private lodPending = false;
 
   /**
    * The CPU half of a frame: frustum, cull, LOD pick and list fill. No GL. Returns nothing; `opaqueList/opaqueCount`,
    * `alphaList/alphaCount` and `stats` hold the result.
    */
   cull(f: FrameInputLike): void {
-    const t0 = this.profile ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
+    const t0 = this.profiling ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
     const st = this.stats;
     st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0;
     this.opN = 0; this.tailN = 0; this.alN = 0;
-    this.frameStamp++;
+    if (++this.frameStamp > STAMP_LIMIT) { this.stamp.fill(-1); this.frameStamp = 1; } // wrap-safe: stamps live in an Int32Array
     const stampNow = this.frameStamp;
     this.frustum.setFromViewProj(f.view, f.proj);
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
     const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
-    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
+    if (this.lodDirty || this.lodPending || vbx !== this.viewerBX || vby !== this.viewerBY) {
       this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
       this.updateLods(vbx, vby);
     }
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
-    const objDist2dSq = World.objectDistance2dSq(degMul);
+    if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
+    const objDist2dSq = this.odSq;
+    const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     const fr = this.frustum;
     const lib = this.store;
     const batches = lib.batches;
@@ -563,7 +605,7 @@ export class World {
           st.partsTested++;
           if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
           const chain = chains[this.chainOf[i]];
-          const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq);
+          const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
           const mi = chain.levelMesh[level];
           if (mi < 0) continue;
           const mesh = meshes[mi];
@@ -589,13 +631,15 @@ export class World {
     this.sortAlpha();
     st.records = this.opaqueCount;
     st.alphaRecords = this.alphaCount;
-    if (this.profile) st.cullMs = now() - t0;
+    if (this.profiling) st.cullMs = now() - t0;
   }
 
-  /** Render::object_distance_2dsq for a deg_mul (degradeLevelDerived(degMul).objectSortDistance squared, without its allocation). */
+  private odMul = NaN;
+  private odSq = 625;
+
+  /** Render::object_distance_2dsq for a deg_mul: `degradeLevelDerived(degMul).objectSortDistance` squared (allocates one small object). */
   static objectDistance2dSq(degMul: number): number {
-    const p = degMul < -1 ? -1 : degMul > 1 ? 1 : degMul;
-    const d = p >= 0 ? 25 + 25 * p : 25 + 17 * p;
+    const d = degradeLevelDerived(degMul).objectSortDistance;
     return d * d;
   }
 
@@ -605,7 +649,7 @@ export class World {
    * its land cell's centre when that is beyond MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq,
    * else the part's sort centre, each times 1 / the part's Y scale. A chain without degrade info is always level 0.
    */
-  pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number): number {
+  pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, degradeDistance = DEFAULT_DEGRADE_DISTANCE): number {
     const deg = this.store.chains[this.chainOf[i]].degrades;
     if (!deg) return 0;
     const sc = this.invScale[i];
@@ -630,7 +674,7 @@ export class World {
         }
       }
     }
-    return selectDegradeLevel(deg, dist, 50, degMul);
+    return selectDegradeLevel(deg, dist, degradeDistance, degMul);
   }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
@@ -696,11 +740,15 @@ export class World {
   // ================================================================================================== frame: uniforms
   /** Upload the Frame and Blocks uniforms for a frame (after `cull`). */
   updateUniforms(f: FrameInputLike): void {
-    this.ubos.update({
-      view: f.view, proj: f.proj, sunDir: f.env.sunDir, sunColor: f.env.sunColor, ambient: f.env.ambient,
-      objectAmbientScale: f.env.objectAmbientScale, fog: f.env.fog, outputSrgb: f.outputSrgb, time: f.timeSec ?? 0,
-    }, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
+    const u = this.uboIn;
+    u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = f.env.ambient;
+    u.objectAmbientScale = f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0;
+    this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
+  /** The uniform-buffer input, reused every frame (no per-frame allocation). */
+  private readonly uboIn: FrameUboInput = {
+    view: ZERO16, proj: ZERO16, sunDir: ZERO16, sunColor: ZERO16, ambient: ZERO16, objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
+  };
 
   /** World translation of part `i` (from its matrix row; tests and the parity tool). */
   partWorldPos(i: number, out: Float64Array): Float64Array {
@@ -716,6 +764,8 @@ export class World {
   get partLimit(): number { return this.partTop; }
 
   /** The viewer block the terrain LODs were last picked for (tests). */
+  /** Block slots in use (the capacity is MAX_BLOCKS). */
+  get liveBlocks(): number { return this.activeCount; }
   get viewerBlock(): { x: number; y: number } { return { x: this.viewerBX, y: this.viewerBY }; }
 
   /** Replace the arena after a context restore: every terrain mesh re-adds from its CPU geometry on its next LOD pick. */

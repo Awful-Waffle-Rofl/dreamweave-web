@@ -19,6 +19,7 @@ import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
+import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
 
 interface V3 { x: number; y: number; z: number }
@@ -74,7 +75,49 @@ export class WorldLoader {
 
   get blocks(): ReadonlyMap<number, LoadedBlockInfo> { return this.loaded; }
 
-  /** Load a block's terrain (and its objects when `objects`). Returns null when the block has no file or no slot is free. */
+  /** Block slots the world holds (MAX_BLOCKS). */
+  readonly capacity = MAX_BLOCKS;
+  /** Block requests refused because every slot was taken and the block was no nearer the focus than every loaded one (cumulative). */
+  refused = 0;
+  /** Loaded blocks unloaded to make room for a nearer one (cumulative). */
+  evicted = 0;
+  private focusX = -1;
+  private focusY = -1;
+
+  /**
+   * The block "nearest" is measured from when the world is full (a landblock id, e.g. the player's). Without it the last frame's
+   * camera block is used; before the first frame there is no focus, so a full world refuses (never evicts).
+   */
+  setFocus(landblockId: number): void { this.focusX = (landblockId >>> 24) & 0xff; this.focusY = (landblockId >>> 16) & 0xff; }
+
+  /** Chebyshev distance of block (bx, by) from the focus, ties by squared Euclid: `ring * 1e6 + d2`; -1 when there is no focus. */
+  private focusDistance(bx: number, by: number): number {
+    let fx = this.focusX, fy = this.focusY;
+    if (fx < 0) { const v = this.world.viewerBlock; fx = v.x; fy = v.y; }
+    if (fx < 0 || fx > 0xff || fy < 0 || fy > 0xff) return -1;
+    const dx = bx - fx, dy = by - fy;
+    return Math.max(Math.abs(dx), Math.abs(dy)) * 1e6 + dx * dx + dy * dy;
+  }
+
+  /** The world is full: unload the loaded block farthest from the focus when `id` is nearer than it. Returns the freed slot's new owner slot or -1. */
+  private makeRoom(id: number): number {
+    const want = this.focusDistance((id >>> 24) & 0xff, (id >>> 16) & 0xff);
+    if (want < 0) return -1;
+    let victim = -1, far = -1;
+    for (const k of this.loaded.keys()) {
+      const d = this.focusDistance((k >>> 24) & 0xff, (k >>> 16) & 0xff);
+      if (d > far) { far = d; victim = k; }
+    }
+    if (victim < 0 || want >= far) return -1;
+    this.unloadBlock(victim);
+    this.evicted++;
+    return this.world.addBlock(id);
+  }
+
+  /**
+   * Load a block's terrain (and its objects when `objects`). Returns null when the block has no file, or when every slot is taken and the
+   * block is not nearer the focus than the farthest loaded one (counted in `refused`); a nearer block evicts the farthest (`evicted`).
+   */
   loadBlock(landblockId: number, objects: boolean): LoadedBlockInfo | null {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     const have = this.loaded.get(id);
@@ -83,8 +126,9 @@ export class WorldLoader {
     if (!data) return null;
     let lb: CellLandblock;
     try { lb = CellLandblock.read(new DatReader(data)); } catch { return null; }
-    const slot = this.world.addBlock(id);
-    if (slot < 0) return null;
+    let slot = this.world.addBlock(id);
+    if (slot < 0) slot = this.makeRoom(id);
+    if (slot < 0) { this.refused++; return null; }
     this.world.setBlockTerrain(slot, { landblockId: id, heights: lb.heights, terrain: lb.terrain, landHeightTable: this.src.region.landDefs.landHeightTable });
     const info: LoadedBlockInfo = { landblockId: id, slot, statics: 0, buildings: 0, scenery: 0, parts: 0 };
     this.loaded.set(id, info);
@@ -113,6 +157,7 @@ export class WorldLoader {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     const info = this.loaded.get(id);
     if (!info) return;
+    this.lib.beginLoad();
     const slot = info.slot;
     const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
     const ox = bx * BLOCK_SIZE, oz = by * BLOCK_SIZE;
