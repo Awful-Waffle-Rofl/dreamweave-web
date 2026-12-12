@@ -22,7 +22,7 @@
  */
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from './lib/perf-preflight.ts';
 import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps, type PerfAblateDeps } from './perf-ablate.ts';
-import { readState, buildSteps, buildRungRows, bufferCode, describeCode, type BaseState, type LadderBrowser } from './lib/ladder-lib.ts';
+import { applyRow, bufferCode, buildRungRows, buildSteps, controlShortfall, panelsAddedNothing, readState, revertRow, type BaseState, type LadderBrowser } from './lib/ladder-lib.ts';
 import { installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording, type RecordedFrame } from './lib/perf-frame-recorder.ts';
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError } from './lib/crowd-spawn.ts';
@@ -101,16 +101,18 @@ async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: 
       const rows = buildRungRows(steps, target, base, baseBuffer);
       const row = rows[rows.length - 1];
       applied = row;
-      await row.node?.apply(perfPage);
-      await perfPage.evaluate(row.apply);
-      await perfPage.waitForTimeout(row.settleMs ?? 0);
+      const info = await applyRow(perfPage, row);
       const got = Number(await perfPage.evaluate(row.control.observe));
       const want = opts.target === null ? bufferCode(baseBuffer[0], baseBuffer[1]) : (row.control.expect.kind === 'equals' ? row.control.expect.value : NaN);
       const after = await readEnvironment(perfPage, mode);
       const names = steps.map((x) => x.id);
-      if (got !== want) return { applied: false, steps: names, reason: `control: ${describeCode(got)} but expected ${describeCode(want)}`, after };
-      if (opts.panels.length > 0 && !after.panelsOpen) return { applied: false, steps: names, reason: 'the panels window is not up', after };
-      return { applied: true, steps: names, after };
+      const detail = info.node;
+      // A panels step whose keys opened nothing says what each key did (added, replaced, no visible effect), not only that the window is missing.
+      const nothing = panelsAddedNothing(info.node);
+      if (nothing) return { applied: false, steps: names, reason: nothing, detail, after };
+      if (got !== want) return { applied: false, steps: names, reason: controlShortfall(got, want, opts.panels.length > 0), detail, after };
+      if (opts.panels.length > 0 && !after.panelsOpen) return { applied: false, steps: names, reason: 'the panels window is not up', detail, after };
+      return { applied: true, steps: names, detail, after };
     },
     recordWindow: async (seconds) => {
       if (!installed) { await perfPage.evaluate(installFrameRecorderTask()); installed = true; }
@@ -125,7 +127,7 @@ async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: 
       const problems: string[] = [];
       try { if (installed) await perfPage.evaluate(uninstallFrameRecorderTask()); } catch (e) { log(`[perf-trace] recorder uninstall failed: ${(e as Error).message}`); }
       // The ladder treats a revert that did not take as fatal (RungRevertError): so does this, by answering it as a problem the run records.
-      try { if (applied) { await applied.node?.revert(perfPage); await perfPage.evaluate(applied.revert); } } catch (e) { problems.push(`reverting --target/--panels failed: ${(e as Error).message}`); }
+      try { if (applied) await revertRow(perfPage, applied); } catch (e) { problems.push(`reverting --target/--panels failed: ${(e as Error).message}`); }
       try { if (abl.cleanup && pinned) await abl.cleanup(perfPage, pinned); } catch (e) { problems.push(`scenario cleanup failed: ${(e as Error).message}`); }
       return problems;
     },

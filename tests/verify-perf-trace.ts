@@ -14,11 +14,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { applyPinsJs, loadScenario, parseScenario, scenarioTierRows, type PerfScenario } from '../tools/lib/perf-scenario.ts';
 import { TIER_ROWS } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { GFX_PRESET_ORDER } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  BUCKETS, FRAME_EVENT, classifyCallFrame, formatSummaryMd, identify, parseTraceBuffer, readTraceFile, summarizeTrace, unionIntervals, overlapUs, selfTimes,
+  BUCKETS, FRAME_EVENT, THREE_METHOD_NAMES, classifyCallFrame, formatSummaryMd, identify, parseTraceBuffer, readTraceFile, summarizeTrace, unionIntervals, overlapUs, selfTimes,
   type TraceEvent, type TraceSummary,
 } from '../tools/lib/trace-summary.ts';
 import {
@@ -623,5 +624,77 @@ describe('the run: order, refusals, exit codes, what is written', () => {
     const skip: TraceDeps = { ...deps, runLive: async () => 10 };
     expect((await runTrace(opts(), skip)).exitCode).toBe(10);
     expect(calls).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A real trace of the game (a slice of a perf-trace run, tools/slice-trace.ts): the page has THREE requestAnimationFrame callbacks, so Chrome writes three FireAnimationFrame events per vsync.
+const GAME_SLICE = join(__dirname, 'fixtures', 'trace', 'edge-game-3cb-slice.trace.json.gz');
+
+describe('frames in a real trace of the game: one frame per vsync, not one per rAF callback', () => {
+  const ev = readTraceFile(GAME_SLICE);
+  const s = summarizeTrace(ev, { refreshMs: 16.7 });
+  const top = identify(ev);
+  // The independent count: the FireAnimationFrame events on the renderer main thread, and the distinct BeginMainFrame tasks that contain them.
+  const mainXs = ev.filter((e) => e.ph === 'X' && e.pid === top.rendererMain!.pid && e.tid === top.rendererMain!.tid);
+  const cbs = mainXs.filter((e) => e.name === FRAME_EVENT);
+  const begins = mainXs.filter((e) => e.name === 'ProxyMain::BeginMainFrame');
+  const taskOf = (c: TraceEvent): TraceEvent | undefined => begins.find((b) => b.ts <= c.ts && b.ts + (b.dur as number) >= c.ts + (c.dur as number));
+  const tasks = new Set(cbs.map((c) => taskOf(c)?.ts));
+
+  it('the trace is the shape that broke the one-frame-per-callback reading: about three callbacks per frame', () => {
+    expect(cbs.length).toBeGreaterThan(60);
+    expect(tasks.has(undefined)).toBe(false);
+    expect(cbs.length / tasks.size).toBeGreaterThan(2.5); expect(cbs.length / tasks.size).toBeLessThan(3.5);
+  });
+  it('counts one frame per BeginMainFrame task, with every callback of it summed and no empty windows', () => {
+    expect(s.frames.count).toBe(tasks.size);
+    expect(s.frames.callbackCount).toBe(cbs.length);
+    expect(s.frameRows.every((r) => r.callbacks === 3)).toBe(true);
+    const sumOf = (task: number): number => cbs.filter((c) => taskOf(c)!.ts === task).reduce((a, c) => a + (c.dur as number) / 1000, 0);
+    const byStart = [...tasks].sort((a, b) => (a as number) - (b as number)) as number[];
+    s.frameRows.forEach((r, i) => expect(r.rafMs).toBeCloseTo(sumOf(byStart[i]), 6));
+    expect(Math.min(...s.frameRows.slice(0, -1).map((r) => r.windowMs)), 'no zero-width frame windows').toBeGreaterThan(8);
+    expect(s.perFrame.windowMs!.median).toBeGreaterThan(15); expect(s.perFrame.windowMs!.median).toBeLessThan(45);
+    expect(s.perFrame.mainBusyMs!.median).toBeGreaterThan(5);
+    expect(s.perFrame.gpuMainBusyMs!.median).toBeGreaterThan(1);
+  });
+  it('profile milliseconds per frame are per VSYNC: they add up to the frame window, not a third of it', () => {
+    const med = s.perFrame.jsSampledMs!.median as number;
+    expect(med).toBeGreaterThan(0.6 * s.perFrame.windowMs!.median!); expect(med).toBeLessThan(1.1 * s.perFrame.windowMs!.median!);
+  });
+  it('says what the (program) samples were inside, from trace events that exist on the main thread', () => {
+    expect(s.programUnder.length).toBeGreaterThan(2);
+    const names = new Set(mainXs.map((e) => e.name));
+    for (const u of s.programUnder) if (u.name !== '(no trace event covers the sample)') expect(names.has(u.name), u.name).toBe(true);
+    expect(s.programUnder.reduce((a, u) => a + u.share, 0)).toBeLessThanOrEqual(1.0001);
+    expect(s.programUnder[0].share).toBeGreaterThan(s.programUnder[1].share);
+    expect(formatSummaryMd(s)).toMatch(/\(program\) is [\d.]+ ms\/frame\. What the trace shows the main thread inside/);
+  });
+  it('puts three.js method names found in the bundled chunk in their own bucket, and nothing else there', () => {
+    const named = s.functions.filter((f) => f.bucket === 'threeByName');
+    expect(named.length).toBeGreaterThan(0);
+    for (const f of named) { expect(THREE_METHOD_NAMES.has(f.name.slice(f.name.lastIndexOf('.') + 1))).toBe(true); expect(f.file).toBeNull(); }
+    expect(s.buckets.find((b) => b.bucket === 'threeByName')!.msPerFrame).toBeGreaterThan(0);
+    expect(s.buckets.find((b) => b.bucket === 'three')!.msPerFrame).toBe(0);
+  });
+});
+
+describe('three.js method names by name', () => {
+  const bundle = 'http://127.0.0.1:3290/assets/index-D4FqXx15.js';
+  it('only in a bundle chunk with no source map; a resolved file, a dev-server module or a mangled name stays where it was', () => {
+    expect(classifyCallFrame({ functionName: 'updateMatrixWorld', url: bundle, scriptId: 7 })).toBe('threeByName');
+    expect(classifyCallFrame({ functionName: 'Hoe.renderBufferDirect', url: bundle, scriptId: 7 })).toBe('threeByName');
+    expect(classifyCallFrame({ functionName: 'updateMatrixWorld', url: bundle, scriptId: 7 }, 'src/Own.ts')).toBe('ours');
+    expect(classifyCallFrame({ functionName: 'updateMatrixWorld', url: 'http://localhost:5173/src/Own.ts', scriptId: 7 })).toBe('ours');
+    expect(classifyCallFrame({ functionName: 'updateMatrixWorld', url: 'http://localhost:5173/node_modules/three/build/three.module.js', scriptId: 7 })).toBe('three');
+    expect(classifyCallFrame({ functionName: 'Wd', url: bundle, scriptId: 7 })).toBe('ours');
+    expect(classifyCallFrame({ functionName: 'tick', url: bundle, scriptId: 7 })).toBe('ours');
+  });
+  it('every name is a method of a three.js class in the installed three (or a renderer closure seen in the real trace)', () => {
+    const protos: Array<Record<string, unknown>> = [];
+    for (const v of Object.values(THREE) as unknown[]) if (typeof v === 'function' && (v as { prototype?: unknown }).prototype) protos.push((v as { prototype: Record<string, unknown> }).prototype);
+    const seen = new Set(summarizeTrace(readTraceFile(GAME_SLICE)).functions.map((f) => f.name.slice(f.name.lastIndexOf('.') + 1)));
+    for (const n of THREE_METHOD_NAMES) expect(protos.some((p) => typeof Object.getOwnPropertyDescriptor(p, n)?.value === 'function') || seen.has(n), n).toBe(true);
   });
 });

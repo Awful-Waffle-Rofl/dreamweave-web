@@ -255,6 +255,8 @@ export interface Conditions {
   applied: boolean;
   steps: string[];
   reason?: string;
+  /** What the steps' node hooks answered (the panels step lists, per key, what it added, replaced or did nothing to), for the record. */
+  detail?: unknown;
   /** The environment read after the steps, so the record shows the size and ratio the windows really ran at. */
   after: Environment | null;
 }

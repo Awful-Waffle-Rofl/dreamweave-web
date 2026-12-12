@@ -37,3 +37,18 @@ export function keepEvents(events: TraceEvent[]): TraceEvent[] {
   for (const e of events) if (e.ph === 'M' && e.name === 'thread_name') name.set(`${e.pid}:${e.tid}`, (e.args as { name?: string }).name ?? '');
   return events.filter((e) => e.ph === 'M' || KEPT_THREADS.includes(name.get(`${e.pid}:${e.tid}`) ?? '') || e.name === 'PipelineReporter' || e.name === 'Display::FrameDisplayed' || e.name === 'Profile' || e.name === 'ProfileChunk');
 }
+
+/**
+ * A time slice of a real trace, for a fixture recorded from the game itself (too big to commit whole): keepEvents, then only the events that overlap [fromUs, toUs] (trace clock). The metadata
+ * events are all kept. CPU-profile events are kept from the start: a sample's time is the profile's start plus the running sum of the time deltas of every chunk before it, so dropping early
+ * chunks would move the samples; chunks emitted more than `profileTailUs` after the slice are not needed and are dropped. Nothing is edited or synthesized.
+ */
+export function sliceEvents(events: TraceEvent[], fromUs: number, toUs: number, profileTailUs = 500_000): TraceEvent[] {
+  return keepEvents(events).filter((e) => {
+    if (e.ph === 'M') return true;
+    if (e.name === 'Profile') return true;
+    if (e.name === 'ProfileChunk') return e.ts <= toUs + profileTailUs;
+    const end = e.ts + (typeof e.dur === 'number' ? e.dur : 0);
+    return end >= fromUs && e.ts <= toUs;
+  });
+}

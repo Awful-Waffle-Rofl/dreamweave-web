@@ -141,6 +141,8 @@ export function overlapUs(u: readonly Interval[], a: number, b: number): number 
 }
 
 export const TASK_EVENT = 'ThreadControllerImpl::RunTask';
+/** The main thread's task for one vsync: every requestAnimationFrame callback of the page runs inside one of these (a real trace has one FireAnimationFrame event PER CALLBACK). */
+export const BEGIN_MAIN_FRAME_EVENT = 'ProxyMain::BeginMainFrame';
 
 function xEventsByThread(events: readonly TraceEvent[]): Map<string, TraceEvent[]> {
   const by = new Map<string, TraceEvent[]>();
@@ -184,15 +186,28 @@ export function selfTimes(xs: readonly TraceEvent[]): SelfTime[] {
 
 export interface CallFrame { functionName: string; url?: string; scriptId?: number | string; lineNumber?: number; columnNumber?: number; codeType?: string }
 
-export type Bucket = 'three' | 'ours' | 'otherLib' | 'webgl' | 'nativeApi' | 'program' | 'gc' | 'idle' | 'root';
-export const BUCKETS: readonly Bucket[] = ['three', 'ours', 'otherLib', 'webgl', 'nativeApi', 'program', 'gc'];
+export type Bucket = 'three' | 'threeByName' | 'ours' | 'otherLib' | 'webgl' | 'nativeApi' | 'program' | 'gc' | 'idle' | 'root';
+export const BUCKETS: readonly Bucket[] = ['three', 'threeByName', 'ours', 'otherLib', 'webgl', 'nativeApi', 'program', 'gc'];
 export const BUCKET_TEXT: Record<Bucket, string> = {
-  three: 'three.js', ours: 'our code', otherLib: 'other libraries (node_modules)', webgl: 'WebGL bindings (gl.* called from JS)', nativeApi: 'other browser bindings (no script)',
+  three: 'three.js', threeByName: 'three.js, by method name (minified single chunk: a guess from the name)', ours: 'our code', otherLib: 'other libraries (node_modules)', webgl: 'WebGL bindings (gl.* called from JS)', nativeApi: 'other browser bindings (no script)',
   program: '(program): native code outside any JS frame', gc: 'GC ("(garbage collector)" samples)', idle: '(idle)', root: '(root)',
 };
 
 const THREE_RE = /(?:^|[\\/])three(?:[\\/]|\.(?:core\.|module\.)?m?js|-[A-Za-z0-9_]{6,}\.m?js)/i;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/;
+/** A bundled build's entry chunk: three.js and our code share it, so the url cannot tell them apart. */
+const BUNDLE_RE = /[\\/](?:assets[\\/])?(?:index|main|app|bundle)[-.]?[\w-]*\.m?js/i;
+/**
+ * three.js method names that are distinctive (minification renames classes and free functions, but not the methods of a class, so these keep their names in a bundle). Used ONLY for a frame
+ * in a bundle chunk with no source map, and reported in its own bucket: a method of our own with one of these names would be counted as three.js. tests/verify-perf-trace.ts checks that every
+ * name here is a method of a three class prototype.
+ */
+export const THREE_METHOD_NAMES: ReadonlySet<string> = new Set([
+  // methods of a three.js class prototype (checked against the installed three in the tests)
+  'updateMatrixWorld', 'updateMatrix', 'updateWorldMatrix', 'multiplyMatrices', 'compose', 'decompose', 'applyMatrix4', 'setFromProjectionMatrix', 'intersectsObject', 'intersectsSphere',
+  // assigned in WebGLRenderer's constructor, so not on the prototype: seen with this name in a real trace of the game (tests/fixtures/trace/edge-game-3cb-slice)
+  'renderBufferDirect',
+]);
 
 /** The bucket of a profile frame. `file` is the original source file when a source map resolved one (else the script url is used). */
 export function classifyCallFrame(cf: CallFrame, file?: string | null): Bucket {
@@ -207,6 +222,7 @@ export function classifyCallFrame(cf: CallFrame, file?: string | null): Bucket {
   const where = file ?? url;
   if (THREE_RE.test(where)) return 'three';
   if (NODE_MODULES_RE.test(where)) return 'otherLib';
+  if (!file && BUNDLE_RE.test(where) && THREE_METHOD_NAMES.has(n.slice(n.lastIndexOf('.') + 1))) return 'threeByName';
   return 'ours';
 }
 
@@ -266,8 +282,10 @@ export interface FrameRow {
   /** Window start (us, trace clock) and length (ms). */
   startUs: number;
   windowMs: number;
-  /** The `FireAnimationFrame` callback's own time. */
+  /** The frame's `FireAnimationFrame` callbacks' own time, summed (a page with several requestAnimationFrame users runs several callbacks in one frame). */
   rafMs: number;
+  /** How many `FireAnimationFrame` callbacks ran in this frame. */
+  callbacks: number;
   /** Renderer main thread busy within the window. */
   mainBusyMs: number;
   /** MinorGC + MajorGC within the window. */
@@ -328,12 +346,14 @@ export interface TraceSummary {
   topology: Topology;
   problems: string[];
   frames: {
-    count: number; profiledCount: number; refreshMs: number | null; refreshSource: 'override' | 'derived (p10 of presented gaps)' | 'none';
+    count: number; callbackCount: number; profiledCount: number; refreshMs: number | null; refreshSource: 'override' | 'derived (p10 of presented gaps)' | 'none';
     presentSource: 'PipelineReporter end (main-frame reporter)' | 'Display::FrameDisplayed after the callback (approximate)' | 'none';
     effectiveFps: number | null;
   };
   perFrame: Record<string, Stat | null>;
   buckets: Array<{ bucket: Bucket; text: string; msPerFrame: number; share: number }>;
+  /** The innermost main-thread trace event covering each `(program)` sample, by share of that bucket's time: what the trace shows the thread was inside. */
+  programUnder: Array<{ name: string; msPerFrame: number; share: number }>;
   jsSampledMsPerFrame: number | null;
   functions: FunctionRow[];
   gpu: { main: ThreadReport | null; viz: ThreadReport | null };
@@ -372,7 +392,7 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   };
   const empty = (): TraceSummary => ({
     schema: SUMMARY_SCHEMA, source: opts.source ?? null, events: events.length, traceMs: Number.isFinite(tMin) ? (tMax - tMin) / 1000 : 0, topology, problems: [...topology.problems],
-    frames: { count: 0, profiledCount: 0, refreshMs: null, refreshSource: 'none', presentSource: 'none', effectiveFps: null }, perFrame: {}, buckets: [], jsSampledMsPerFrame: null, functions: [],
+    frames: { count: 0, callbackCount: 0, profiledCount: 0, refreshMs: null, refreshSource: 'none', presentSource: 'none', effectiveFps: null }, perFrame: {}, buckets: [], programUnder: [], jsSampledMsPerFrame: null, functions: [],
     gpu: { main: null, viz: null },
     presentation: { late: 0, partial: 0, dropped: 0, unpresented: 0, presented: 0, lateShare: null, causes: { main: 0, gpu: 0, both: 0, neither: 0 }, pipelineReporterStates: {}, frameDisplayed: null, missed: [] },
     frameRows: [], namesUsed, notes,
@@ -382,9 +402,32 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   if (!main) return empty();
   const by = xEventsByThread(events);
   const mainXs = by.get(`${main.pid}:${main.tid}`) ?? [];
-  const fafs = mainXs.filter((e) => e.name === FRAME_EVENT);
-  use('frame delimiter', [['X', FRAME_EVENT]]);
-  if (fafs.length === 0) { const s = empty(); s.problems.push(`no ${FRAME_EVENT} events on the renderer main thread: no frames to delimit (was the page animating, and devtools.timeline recorded?)`); return s; }
+  const callbacks = mainXs.filter((e) => e.name === FRAME_EVENT);
+  // One FireAnimationFrame event is written per requestAnimationFrame CALLBACK, so a page with three callbacks (the game's loop, the frame recorder, a library) has three per vsync (measured:
+  // a real trace had 662 for 222 frames). A frame is the group of callbacks that ran in the same BeginMainFrame task (else, the same top-level task, else the callback alone).
+  const beginFrames = mainXs.filter((e) => e.name === BEGIN_MAIN_FRAME_EVENT);
+  const beginStarts = beginFrames.map((e) => e.ts);
+  const tasksForGrouping = busyIntervals(mainXs).union;
+  const taskTs = tasksForGrouping.map((t) => t[0]);
+  const groupKey = (cb: TraceEvent): string => {
+    const bi = bsearch(beginStarts, cb.ts) - 1;
+    if (bi >= 0 && beginFrames[bi].ts + (beginFrames[bi].dur as number) >= cb.ts + (cb.dur as number)) return `b${beginFrames[bi].ts}`;
+    const ti = bsearch(taskTs, cb.ts) - 1;
+    if (ti >= 0 && tasksForGrouping[ti][1] >= cb.ts) return `t${tasksForGrouping[ti][0]}`;
+    return `c${cb.ts}`;
+  };
+  const groups: TraceEvent[][] = [];
+  const groupAt = new Map<string, TraceEvent[]>();
+  for (const cb of callbacks) {
+    const k = groupKey(cb);
+    let g = groupAt.get(k);
+    if (!g) { g = []; groupAt.set(k, g); groups.push(g); }
+    g.push(cb);
+  }
+  // A frame, as one event: it starts with its first callback and ends with its last; `callbackMs` is the callbacks' own time summed.
+  const fafs: TraceEvent[] = groups.map((g) => ({ ...g[0], dur: g[g.length - 1].ts + (g[g.length - 1].dur as number) - g[0].ts, args: { callbacks: g.length, callbackMs: g.reduce((a, e) => a + (e.dur as number), 0) / 1000 } }));
+  use('frame delimiter', [['X', FRAME_EVENT], ['X', BEGIN_MAIN_FRAME_EVENT]]);
+  if (callbacks.length === 0) { const s = empty(); s.problems.push(`no ${FRAME_EVENT} events on the renderer main thread: no frames to delimit (was the page animating, and devtools.timeline recorded?)`); return s; }
 
   // Busy time per thread.
   const mainBusy = busyIntervals(mainXs);
@@ -413,7 +456,7 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   use('JS by function (CPU profile)', [['P', 'Profile'], ['P', 'ProfileChunk']]);
   const starts = windows.map((w) => w[0]);
   const rows: FrameRow[] = windows.map(([a, b], i) => ({
-    index: i, startUs: a, windowMs: (b - a) / 1000, rafMs: (fafs[i].dur as number) / 1000,
+    index: i, startUs: a, windowMs: (b - a) / 1000, rafMs: (fafs[i].args as { callbackMs: number }).callbackMs, callbacks: (fafs[i].args as { callbacks: number }).callbacks,
     mainBusyMs: overlapUs(mainBusy.union, a, b) / 1000, gcMs: overlapUs(gcUnion, a, b) / 1000,
     profiled: prof.startUs !== null && a >= prof.startUs, jsMs: {},
     gpuMainBusyMs: overlapUs(gpuBusy.union, a, b) / 1000, vizBusyMs: overlapUs(vizBusy.union, a, b) / 1000,
@@ -425,7 +468,14 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   const profilesInPid = events.filter((e) => e.ph === 'P' && e.name === 'Profile' && e.pid === main.pid).length;
   if (profilesInPid > 1) notes.push(`${profilesInPid} CPU profiles exist in the renderer process (web workers also profile): only chunks whose pid and id match the Profile on CrRendererMain are used, but ids are not known to be unique per process, so check the per-function split against a single-profile trace`);
   if (prof.samples.length === 0) notes.push('no V8 CPU-profile samples on the renderer main thread: the per-function split is empty (was disabled-by-default-v8.cpu_profiler recorded?)');
+  // What the main thread was inside when a `(program)` sample was taken: the innermost trace event (an X event on the main thread) that covers the sample time. This is evidence from the
+  // trace, not an interpretation of what V8 means by (program).
+  const open: TraceEvent[] = [];
+  let nextEvent = 0;
+  const programMs = new Map<string, number>();
   for (const s of prof.samples) {
+    while (nextEvent < mainXs.length && mainXs[nextEvent].ts <= s.t) open.push(mainXs[nextEvent++]);
+    while (open.length > 0 && open[open.length - 1].ts + (open[open.length - 1].dur as number) < s.t) open.pop();
     const fi = bsearch(starts, s.t) - 1;
     if (fi < 0 || s.t >= windows[fi][1] || !rows[fi].profiled) continue;
     const cf = prof.nodes.get(s.node);
@@ -434,6 +484,7 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
     const bucket = classifyCallFrame(cf, file);
     if (bucket === 'idle' || bucket === 'root') continue;
     const ms = s.weightUs / 1000;
+    if (bucket === 'program') { let k = open.length - 1; while (k >= 0 && open[k].ts + (open[k].dur as number) < s.t) k--; const nm = k >= 0 ? open[k].name : '(no trace event covers the sample)'; programMs.set(nm, (programMs.get(nm) ?? 0) + ms); }
     rows[fi].jsMs[bucket] = (rows[fi].jsMs[bucket] ?? 0) + ms;
     bucketMs[bucket] = (bucketMs[bucket] ?? 0) + ms;
     sampledMs += ms;
@@ -445,11 +496,12 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   profiledFrames = rows.filter((r) => r.profiled).length;
   const denom = Math.max(1, profiledFrames);
   const functions = [...fnAcc.values()].sort((a, b) => b.selfMs - a.selfMs).slice(0, opts.topFunctions ?? 40).map((r) => ({ ...r, msPerFrame: r.selfMs / denom, share: sampledMs > 0 ? r.selfMs / sampledMs : 0 }));
+  const programUnder = [...programMs].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, ms]) => ({ name, msPerFrame: ms / denom, share: (bucketMs.program ?? 0) > 0 ? ms / (bucketMs.program ?? 1) : 0 }));
   const buckets = BUCKETS.map((b) => ({ bucket: b, text: BUCKET_TEXT[b], msPerFrame: (bucketMs[b] ?? 0) / denom, share: sampledMs > 0 ? (bucketMs[b] ?? 0) / sampledMs : 0 }));
   // A bundle that holds everything cannot separate three from our code without maps.
   const byUrl = new Map<string, number>();
   for (const r of fnAcc.values()) if (r.url && r.bucket === 'ours' && !r.file) byUrl.set(r.url, (byUrl.get(r.url) ?? 0) + r.selfMs);
-  for (const [u, ms] of byUrl) if (sampledMs > 0 && ms / sampledMs > 0.3 && /[\\/](?:assets[\\/])?(?:index|main|app|bundle)[-.]?[\w-]*\.m?js/i.test(u)) notes.push(`${(100 * ms / sampledMs).toFixed(0)}% of sampled JS is in one script (${u}); if that is a bundle, three.js and our code cannot be told apart there (no source-map resolution is built; trace a dev-server build for the split): the "our code" bucket then includes three.js`);
+  for (const [u, ms] of byUrl) if (sampledMs > 0 && ms / sampledMs > 0.3 && BUNDLE_RE.test(u)) notes.push(`${(100 * ms / sampledMs).toFixed(0)}% of sampled JS is in one script (${u}); if that is a bundle, three.js and our code cannot be told apart there (no source-map resolution is built; trace a dev-server build for the split): the "our code" bucket then includes three.js`);
 
   // Presentation. The compositor frame reporter (`PipelineReporter`, async b/e on the renderer's Compositor thread, `args.frame_reporter` on the begin event) spans one begin-frame to
   // its presentation. Each BeginFrame yields two: a FORKED one (the compositor-only update, always short) and the main-frame one; only the latter carries the main thread's output.
@@ -571,8 +623,8 @@ export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptio
   const spanUs = rows.length > 1 ? windows[windows.length - 1][1] - windows[0][0] : 0;
   return {
     schema: SUMMARY_SCHEMA, source: opts.source ?? null, events: events.length, traceMs: (tMax - tMin) / 1000, topology, problems: [...topology.problems],
-    frames: { count: rows.length, profiledCount: profiledFrames, refreshMs, refreshSource, presentSource, effectiveFps: spanUs > 0 ? (rows.length * 1e6) / spanUs : null },
-    perFrame, buckets, jsSampledMsPerFrame: profiledFrames > 0 ? sampledMs / profiledFrames : null, functions, gpu,
+    frames: { count: rows.length, callbackCount: callbacks.length, profiledCount: profiledFrames, refreshMs, refreshSource, presentSource, effectiveFps: spanUs > 0 ? (rows.length * 1e6) / spanUs : null },
+    perFrame, buckets, programUnder, jsSampledMsPerFrame: profiledFrames > 0 ? sampledMs / profiledFrames : null, functions, gpu,
     presentation: { late, partial, dropped, unpresented, presented, lateShare: rows.length > 0 ? (late + partial + dropped + unpresented) / rows.length : null, causes, pipelineReporterStates: states, frameDisplayed, missed },
     frameRows: rows, namesUsed, notes,
   };
@@ -592,10 +644,10 @@ export function formatSummaryMd(s: TraceSummary): string {
   for (const p of s.problems) L.push(`**PROBLEM: ${p}**`, '');
   if (s.frames.count === 0) return `${L.join('\n')}\n`;
   L.push('## Frames', '');
-  L.push(`${s.frames.count} frames (one per ${FRAME_EVENT}), ${s.frames.profiledCount} inside the CPU profile; effective ${f1(s.frames.effectiveFps, 1)} fps over the trace. Refresh interval ${f1(s.frames.refreshMs)} ms (${s.frames.refreshSource}); presentation from ${s.frames.presentSource}.`, '');
+  L.push(`${s.frames.count} frames (the ${s.frames.callbackCount} ${FRAME_EVENT} callbacks grouped by the ${BEGIN_MAIN_FRAME_EVENT} task that ran them), ${s.frames.profiledCount} inside the CPU profile; effective ${f1(s.frames.effectiveFps, 1)} fps over the trace. Refresh interval ${f1(s.frames.refreshMs)} ms (${s.frames.refreshSource}); presentation from ${s.frames.presentSource}.`, '');
   L.push('| per frame (ms) | median | p95 | mean | max |', '|---|---|---|---|---|');
   const label: Record<string, string> = {
-    windowMs: 'frame window (callback start to next)', rafMs: 'rAF callback', mainBusyMs: 'renderer main thread busy', gcMs: 'GC (MinorGC + MajorGC)',
+    windowMs: 'frame window (callback start to next)', rafMs: 'rAF callbacks (summed)', mainBusyMs: 'renderer main thread busy', gcMs: 'GC (MinorGC + MajorGC)',
     gpuMainBusyMs: 'GPU process main thread busy', vizBusyMs: 'viz compositor thread busy', presentLatencyMs: 'callback start to presented', presentGapMs: 'gap to previous presented frame', jsSampledMs: 'JS profile, non-idle samples',
   };
   for (const [k, v] of Object.entries(s.perFrame)) L.push(`| ${label[k] ?? (k.startsWith('js.') ? `profile: ${BUCKET_TEXT[k.slice(3, -2) as Bucket] ?? k}` : k)} | ${statCell(v)} |`);
@@ -604,6 +656,12 @@ export function formatSummaryMd(s: TraceSummary): string {
   L.push('| bucket | ms/frame | share of sampled JS |', '|---|---|---|');
   for (const b of s.buckets) L.push(`| ${b.text} | ${f1(b.msPerFrame)} | ${f1(100 * b.share, 1)}% |`);
   L.push('', `Sampled non-idle time: ${f1(s.jsSampledMsPerFrame)} ms/frame (the renderer main thread was busy ${f1(s.perFrame.mainBusyMs?.mean)} ms/frame on average; the difference is task time outside any sampled stack, such as style, layout, paint and commit).`, '');
+  const prog = s.buckets.find((b) => b.bucket === 'program');
+  if (s.programUnder.length > 0 && prog && prog.msPerFrame > 0) {
+    L.push('', `(program) is ${f1(prog.msPerFrame)} ms/frame. What the trace shows the main thread inside at those samples (the innermost trace event covering each sample; nothing is inferred beyond that): ${s.programUnder.map((u) => `${u.name} ${f1(100 * u.share, 0)}%`).join(', ')}.`);
+  }
+  const byName = s.buckets.find((b) => b.bucket === 'threeByName');
+  if (byName && byName.msPerFrame > 0) L.push('', `"three.js, by method name" is ${f1(byName.msPerFrame)} ms/frame: frames in a bundled chunk whose function name is one of ${THREE_METHOD_NAMES.size} distinctive three.js method names. A minified bundle also renames three.js's free functions and classes, so three.js time under mangled names is still in "our code".`);
   L.push(`## Top ${s.functions.length} functions by self time`, '');
   L.push('| ms/frame | share | bucket | function | script:line |', '|---|---|---|---|---|');
   for (const f of s.functions) L.push(`| ${f1(f.msPerFrame, 3)} | ${f1(100 * f.share, 1)}% | ${f.bucket} | ${esc(f.name)} | ${esc(f.file ?? (f.url || '(no script)'))}${f.line !== null ? `:${f.line + 1}` : ''} |`);
