@@ -1,0 +1,298 @@
+/**
+ * Playbook v1: the file an ACE exporter writes for the quest-playtest runner (the contract is fixed by the exporter; this module only reads it).
+ *
+ *   { "schema": 1, "guidesSha": "<16 hex>",
+ *     "guides":  { "<guideId>": <the guide JSON exactly as in Content/quest-guides/<id>.json> },
+ *     "dropped": [ { "file": "...", "reason": "..." } ],
+ *     "writers": { "<stamp name lowercased>": [ { "wcid", "trigger", "itemWcid", "itemName" } ] },
+ *     "weenies": { "<wcid>": { "type": <WeenieType number>, "name": "..." | null } }   (not every wcid is present) }
+ *
+ * The guide schema is `Content/quest-guides/README.md` in ACE. This file types and validates the part a planner reads (ids, steps, conditions,
+ * pins, landblock sets, requires, untrackOnLeave, tier). Keys the planner never reads are not checked, because the ACE server is the authority
+ * on the full schema and a playbook only holds guides that already loaded there.
+ *
+ * `parsePlaybook` / `validatePlaybook` are pure. `loadPlaybookFile` is the only function here that touches the disk.
+ */
+import { readFileSync } from 'node:fs';
+
+// ---------------------------------------------------------------------------------------------------------------------------------- types
+
+/** A wcid, or a list of wcids (kill / handIn / talk accept either). */
+export type WcidOrList = number | number[];
+
+/** The closed set of guide conditions (README "Conditions"), as parsed. A leaf has exactly one of these keys (plus its modifiers). */
+export type Condition =
+  | { stamp: string; min?: number }
+  | { stampCount: string; need: number }
+  | { hasItem: number; count?: number }
+  | { allOf: Condition[] }
+  | { anyOf: Condition[] }
+  | { manual: true }
+  | { kill: WcidOrList; need: number }
+  | { enter: string }
+  | { handIn: WcidOrList; npc: WcidOrList }
+  | { talk: WcidOrList }
+  | { allSteps: true };
+
+/** A step location: a placed object by wcid, a set-relative cell, or an absolute cell. */
+export type Pin =
+  | { wcid: number }
+  | { set: string; cell: string; x: number; y: number; z: number }
+  | { cell: string; x: number; y: number; z: number; realm?: number };
+
+export interface GuideStep {
+  id: string;
+  text: string;
+  done: Condition;
+  npc?: number;
+  pin?: Pin;
+  via?: Pin[];
+  optional?: boolean;
+  bypassable?: boolean;
+  guided?: boolean;
+  /** A wrapped step: the inner guide's steps up to and including `through` are its sub-steps. */
+  guide?: { id: string; through: string };
+}
+
+export type GuideTier = 'A' | 'B' | 'C';
+
+export interface Guide {
+  id: string;
+  title: string;
+  tier: GuideTier;
+  giver?: { wcid: number; name?: string } | null;
+  requires: Condition[];
+  landblockSets: Record<string, string[]>;
+  untrackOnLeave?: string | null;
+  realm?: number;
+  steps: GuideStep[];
+  complete: Condition;
+}
+
+export interface Writer {
+  wcid: number;
+  /** The emote trigger kind: `Use`, `Give`, `Refuse`, `Portal`, `Death`, `PickUp`, `Wield`, ... */
+  trigger: string;
+  itemWcid: number | null;
+  itemName: string | null;
+}
+
+export interface WeenieInfo {
+  type: number;
+  /** A display name, or null (the exporter never sends the internal class name, and may not know every wcid). */
+  name: string | null;
+}
+
+export interface Playbook {
+  schema: 1;
+  guidesSha: string;
+  guides: Record<string, Guide>;
+  dropped: Array<{ file: string; reason: string }>;
+  /** Keyed by the stamp name, lowercased. */
+  writers: Record<string, Writer[]>;
+  /** Keyed by the wcid as a decimal string. */
+  weenies: Record<string, WeenieInfo>;
+}
+
+export class PlaybookError extends Error {
+  readonly issues: string[];
+  constructor(issues: string[]) {
+    super(`invalid playbook (${issues.length} problem${issues.length === 1 ? '' : 's'}):\n  - ${issues.join('\n  - ')}`);
+    this.name = 'PlaybookError';
+    this.issues = issues;
+  }
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------- validation
+
+const ID_RE = /^[A-Za-z0-9_-]{1,48}$/;
+const SHA_RE = /^[0-9a-f]{16}$/;
+const MAX_DEPTH = 4;
+const MAX_STEPS = 32;
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0;
+
+function wcidOrList(v: unknown): v is WcidOrList {
+  return isPosInt(v) || (Array.isArray(v) && v.length > 0 && v.every(isPosInt));
+}
+
+/** Validate one condition, appending problems to `out`. `depth` is 1 for a top-level condition (a leaf is depth 1). */
+function checkCondition(c: unknown, path: string, depth: number, out: string[]): void {
+  if (!isObj(c)) { out.push(`${path}: a condition must be an object`); return; }
+  if (depth > MAX_DEPTH) { out.push(`${path}: nested deeper than ${MAX_DEPTH}`); return; }
+  const kinds = ['stamp', 'stampCount', 'hasItem', 'allOf', 'anyOf', 'manual', 'kill', 'enter', 'handIn', 'talk', 'allSteps'].filter((k) => k in c);
+  if (kinds.length !== 1) { out.push(`${path}: a condition has exactly one kind, found ${kinds.length === 0 ? 'none' : kinds.join('+')}`); return; }
+  const kind = kinds[0];
+  switch (kind) {
+    case 'stamp':
+      if (typeof c.stamp !== 'string' || c.stamp === '') out.push(`${path}.stamp: a non-empty string is required`);
+      if ('min' in c && !isPosInt(c.min)) out.push(`${path}.min: a positive integer is required`);
+      return;
+    case 'stampCount':
+      if (typeof c.stampCount !== 'string' || c.stampCount === '') out.push(`${path}.stampCount: a non-empty string is required`);
+      if (!isPosInt(c.need)) out.push(`${path}.need: a positive integer is required`);
+      return;
+    case 'hasItem':
+      if (!isPosInt(c.hasItem)) out.push(`${path}.hasItem: a wcid (positive integer) is required`);
+      if ('count' in c && !isPosInt(c.count)) out.push(`${path}.count: a positive integer is required`);
+      return;
+    case 'allOf':
+    case 'anyOf': {
+      const list = c[kind];
+      if (!Array.isArray(list) || list.length === 0) { out.push(`${path}.${kind}: a non-empty array is required`); return; }
+      list.forEach((child, i) => checkCondition(child, `${path}.${kind}[${i}]`, depth + 1, out));
+      return;
+    }
+    case 'manual':
+      if (c.manual !== true) out.push(`${path}.manual: must be true`);
+      return;
+    case 'kill':
+      if (!wcidOrList(c.kill)) out.push(`${path}.kill: a wcid or a non-empty wcid list is required`);
+      if (!isPosInt(c.need)) out.push(`${path}.need: a positive integer is required`);
+      return;
+    case 'enter':
+      if (typeof c.enter !== 'string' || c.enter === '') out.push(`${path}.enter: a landblockSets key is required`);
+      return;
+    case 'handIn':
+      if (!wcidOrList(c.handIn)) out.push(`${path}.handIn: a wcid or a non-empty wcid list is required`);
+      if (!wcidOrList(c.npc)) out.push(`${path}.npc: a wcid or a non-empty wcid list is required`);
+      return;
+    case 'talk':
+      if (!wcidOrList(c.talk)) out.push(`${path}.talk: a wcid or a non-empty wcid list is required`);
+      return;
+    case 'allSteps':
+      if (c.allSteps !== true) out.push(`${path}.allSteps: must be true`);
+      return;
+  }
+}
+
+function checkPin(p: unknown, path: string, out: string[]): void {
+  if (!isObj(p)) { out.push(`${path}: a location must be an object`); return; }
+  if ('wcid' in p) {
+    if (!isPosInt(p.wcid)) out.push(`${path}.wcid: a positive integer is required`);
+    return;
+  }
+  if (typeof p.cell !== 'string' || p.cell === '') out.push(`${path}.cell: a cell string is required`);
+  for (const k of ['x', 'y', 'z']) if (typeof p[k] !== 'number') out.push(`${path}.${k}: a number is required`);
+  if ('set' in p && typeof p.set !== 'string') out.push(`${path}.set: a string is required`);
+}
+
+function checkGuide(key: string, g: unknown, out: string[]): void {
+  const at = `guides.${key}`;
+  if (!isObj(g)) { out.push(`${at}: a guide must be an object`); return; }
+  if (g.id !== key) out.push(`${at}.id: is ${JSON.stringify(g.id)} but the playbook key is ${JSON.stringify(key)}`);
+  if (typeof g.id !== 'string' || !ID_RE.test(g.id)) out.push(`${at}.id: must match ${ID_RE}`);
+  if (typeof g.title !== 'string') out.push(`${at}.title: a string is required`);
+  if (g.tier !== 'A' && g.tier !== 'B' && g.tier !== 'C') out.push(`${at}.tier: must be A, B or C`);
+  if (g.requires !== undefined) {
+    if (!Array.isArray(g.requires)) out.push(`${at}.requires: an array is required`);
+    else g.requires.forEach((c, i) => checkCondition(c, `${at}.requires[${i}]`, 1, out));
+  }
+  let sets: Obj = {};
+  if (g.landblockSets !== undefined) {
+    if (!isObj(g.landblockSets)) out.push(`${at}.landblockSets: an object of string arrays is required`);
+    else {
+      sets = g.landblockSets;
+      for (const [k, v] of Object.entries(sets)) if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) out.push(`${at}.landblockSets.${k}: an array of strings is required`);
+    }
+  }
+  if (g.untrackOnLeave != null && (typeof g.untrackOnLeave !== 'string' || !(g.untrackOnLeave in sets))) out.push(`${at}.untrackOnLeave: must name a landblockSets key`);
+  if (g.realm !== undefined && !(typeof g.realm === 'number' && Number.isInteger(g.realm) && g.realm >= 0)) out.push(`${at}.realm: a non-negative integer is required`);
+  if (g.giver != null && !(isObj(g.giver) && isPosInt(g.giver.wcid))) out.push(`${at}.giver: needs a wcid`);
+  if (g.complete === undefined) out.push(`${at}.complete: is required`);
+  else checkCondition(g.complete, `${at}.complete`, 1, out);
+
+  if (!Array.isArray(g.steps) || g.steps.length < 1 || g.steps.length > MAX_STEPS) { out.push(`${at}.steps: an array of 1-${MAX_STEPS} steps is required`); return; }
+  const seen = new Set<string>();
+  g.steps.forEach((s, i) => {
+    const sp = `${at}.steps[${i}]`;
+    if (!isObj(s)) { out.push(`${sp}: a step must be an object`); return; }
+    if (typeof s.id !== 'string' || !ID_RE.test(s.id)) out.push(`${sp}.id: must match ${ID_RE}`);
+    else if (seen.has(s.id)) out.push(`${sp}.id: duplicate step id ${JSON.stringify(s.id)}`);
+    else seen.add(s.id);
+    if (typeof s.text !== 'string') out.push(`${sp}.text: a string is required`);
+    if (s.done === undefined) out.push(`${sp}.done: is required`);
+    else checkCondition(s.done, `${sp}.done`, 1, out);
+    if (s.npc !== undefined && !isPosInt(s.npc)) out.push(`${sp}.npc: a wcid is required`);
+    if (s.pin !== undefined) checkPin(s.pin, `${sp}.pin`, out);
+    if (s.via !== undefined) {
+      if (!Array.isArray(s.via)) out.push(`${sp}.via: an array is required`);
+      else s.via.forEach((p, j) => checkPin(p, `${sp}.via[${j}]`, out));
+    }
+    for (const flag of ['optional', 'bypassable', 'guided']) if (s[flag] !== undefined && typeof s[flag] !== 'boolean') out.push(`${sp}.${flag}: a boolean is required`);
+    if (s.guide !== undefined) {
+      if (!isObj(s.guide) || typeof s.guide.id !== 'string' || typeof s.guide.through !== 'string') out.push(`${sp}.guide: needs string id and through`);
+    }
+  });
+}
+
+/** Every problem found in `v` as a playbook, or an empty list. Does not throw. */
+export function playbookIssues(v: unknown): string[] {
+  const out: string[] = [];
+  if (!isObj(v)) return ['the playbook must be a JSON object'];
+  if (v.schema !== 1) out.push(`schema: expected 1, found ${JSON.stringify(v.schema)}`);
+  if (typeof v.guidesSha !== 'string' || !SHA_RE.test(v.guidesSha)) out.push('guidesSha: expected 16 lowercase hex characters');
+
+  if (!isObj(v.guides)) out.push('guides: an object keyed by guide id is required');
+  else for (const [k, g] of Object.entries(v.guides)) checkGuide(k, g, out);
+
+  if (!Array.isArray(v.dropped)) out.push('dropped: an array is required');
+  else v.dropped.forEach((d, i) => {
+    if (!isObj(d) || typeof d.file !== 'string' || typeof d.reason !== 'string') out.push(`dropped[${i}]: needs string file and reason`);
+  });
+
+  if (!isObj(v.writers)) out.push('writers: an object keyed by lowercased stamp name is required');
+  else for (const [stamp, list] of Object.entries(v.writers)) {
+    if (stamp !== stamp.toLowerCase()) out.push(`writers.${stamp}: the key must be lowercase`);
+    if (!Array.isArray(list)) { out.push(`writers.${stamp}: an array is required`); continue; }
+    list.forEach((w, i) => {
+      const wp = `writers.${stamp}[${i}]`;
+      if (!isObj(w)) { out.push(`${wp}: a writer must be an object`); return; }
+      if (!isPosInt(w.wcid)) out.push(`${wp}.wcid: a positive integer is required`);
+      if (typeof w.trigger !== 'string' || w.trigger === '') out.push(`${wp}.trigger: a non-empty string is required`);
+      if (w.itemWcid !== null && w.itemWcid !== undefined && !isPosInt(w.itemWcid)) out.push(`${wp}.itemWcid: a wcid or null is required`);
+      if (w.itemName !== null && w.itemName !== undefined && typeof w.itemName !== 'string') out.push(`${wp}.itemName: a string or null is required`);
+    });
+  }
+
+  if (!isObj(v.weenies)) out.push('weenies: an object keyed by wcid is required');
+  else for (const [wcid, w] of Object.entries(v.weenies)) {
+    if (!/^[1-9][0-9]*$/.test(wcid)) out.push(`weenies.${wcid}: the key must be a decimal wcid`);
+    if (!isObj(w) || typeof w.type !== 'number' || !Number.isInteger(w.type) || (w.name !== null && w.name !== undefined && typeof w.name !== 'string')) out.push(`weenies.${wcid}: needs an integer type and a string or null name`);
+  }
+  return out;
+}
+
+/** Validate `v` and return it typed, with `requires` / `landblockSets` defaults filled and writer item fields normalised to null. Throws PlaybookError. */
+export function validatePlaybook(v: unknown): Playbook {
+  const issues = playbookIssues(v);
+  if (issues.length > 0) throw new PlaybookError(issues);
+  const raw = v as Obj;
+  const guides: Record<string, Guide> = {};
+  for (const [k, g] of Object.entries(raw.guides as Record<string, Obj>)) {
+    guides[k] = { ...(g as unknown as Guide), requires: (g.requires as Condition[] | undefined) ?? [], landblockSets: (g.landblockSets as Record<string, string[]> | undefined) ?? {} };
+  }
+  const writers: Record<string, Writer[]> = {};
+  for (const [k, list] of Object.entries(raw.writers as Record<string, Obj[]>)) {
+    writers[k] = list.map((w) => ({ wcid: w.wcid as number, trigger: w.trigger as string, itemWcid: (w.itemWcid as number | null | undefined) ?? null, itemName: (w.itemName as string | null | undefined) ?? null }));
+  }
+  return { schema: 1, guidesSha: raw.guidesSha as string, guides, dropped: raw.dropped as Playbook['dropped'], writers, weenies: raw.weenies as Playbook['weenies'] };
+}
+
+/** Parse playbook JSON text and validate it. Throws PlaybookError (a JSON syntax error is reported as an issue). */
+export function parsePlaybook(text: string): Playbook {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    throw new PlaybookError([`not valid JSON: ${(e as Error).message}`]);
+  }
+  return validatePlaybook(v);
+}
+
+/** Read and validate a playbook file. The one disk access in this module. */
+export function loadPlaybookFile(path: string): Playbook {
+  return parsePlaybook(readFileSync(path, 'utf8'));
+}

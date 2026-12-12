@@ -1,7 +1,8 @@
 /**
  * Retail's per-surface draw decisions, three-free: D3DPolyRender::SetSurface @ 0059c4d0's blend / alpha-test /
- * depth-write state for a SurfaceType, the delayed list a batch goes to, the alpha-test reference and the
- * textured test. The three.js renderer (MaterialFactory, ModelRenderer) and the acgl2 renderer share this copy.
+ * depth-write state for a SurfaceType, the delayed list a batch goes to, the alpha-test reference, the
+ * textured test and which texture (and palette) a surface asks for. The three.js renderer (MaterialFactory,
+ * ModelRenderer) and the acgl2 renderer share this copy.
  */
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 
@@ -116,4 +117,45 @@ export function surfaceDelayList(type: number): 'none' | 'clip' | 'alpha' {
  */
 export function surfaceIsTextured(surface: { type: number } | null): boolean {
   return !surface || (surface.type & 6) !== 0;
+}
+
+/** Which texture a surface asks the texture manager for: its id, the palette it is decoded with, and whether it is a clip map. */
+export interface SurfaceTextureSource {
+  /** The texture to decode: the surface's own, or its substitute from the ObjDesc's texture changes (one lookup, not a chain). */
+  textureId: number;
+  /**
+   * The palette file to decode an indexed texture with: the override when one is given (0 included: an override of 0 means
+   * "no palette", it does not fall back to the surface's own), else the surface's `origPaletteId`; undefined for none.
+   * Always undefined when `paletteColors` is set.
+   */
+  paletteId: number | undefined;
+  /** A composite palette (an ObjDesc's sub-palettes applied to the base palette) to decode with instead of a palette file. Wins over any palette id. */
+  paletteColors: number[] | undefined;
+  /** Base1ClipMap: the texture is decoded as a clip map (the alpha-tested cut-out path). */
+  isClip: boolean;
+}
+
+/**
+ * MaterialFactory.createMaterialFromSurface's texture choice, three-free. A surface that is not textured (neither Base1Image
+ * nor Base1ClipMap) or carries no texture id asks for no texture (null; it draws its colour value). Otherwise the surface's
+ * texture id is swapped through `textureOverrides` (an ObjDesc's TextureMapChange for this part, old SurfaceTexture id to new),
+ * and the palette is the composite `paletteColors` if given (an empty array counts), else `paletteOverride ?? origPaletteId`
+ * with 0 meaning none.
+ */
+export function surfaceTextureSource(
+  surface: { type: number; origTextureId: number; origPaletteId: number },
+  paletteOverride: number | undefined,
+  textureOverrides: Map<number, number> | undefined,
+  paletteColors: number[] | undefined,
+): SurfaceTextureSource | null {
+  const isClip = (surface.type & SurfaceType.Base1ClipMap) !== 0;
+  const hasTexture = (surface.type & SurfaceType.Base1Image) !== 0 || isClip;
+  if (!hasTexture || !surface.origTextureId) return null;
+  let textureId = surface.origTextureId;
+  if (textureOverrides?.has(textureId)) {
+    textureId = textureOverrides.get(textureId)!;
+  }
+  if (paletteColors) return { textureId, paletteId: undefined, paletteColors, isClip };
+  const paletteId = paletteOverride ?? surface.origPaletteId;
+  return { textureId, paletteId: paletteId || undefined, paletteColors: undefined, isClip };
 }

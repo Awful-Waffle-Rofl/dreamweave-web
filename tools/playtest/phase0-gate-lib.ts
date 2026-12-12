@@ -14,11 +14,16 @@
  * [obs: git show origin/master:Content/quest-guides/UnbiddenDoorHoltburg.json, Content/sql/weenies/1000080 Edda Coleward.sql, 1000084 The Doorwright's Hand.sql]
  * NOT verified live: that Edda's Give emote for 1000084 pays out without the boss stamp (the emote reads unconditional); the live run is the check.
  */
-import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
-import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
+import { describeResult, ShardTimeout } from './shard-control.ts';
+import {
+  DEFAULT_TIMEOUTS, EXIT, expect, makeReachNpc, makeStepRunner, StepFailure,
+  type BuildIdentity, type GateResult, type GateTimeouts, type RunnerPorts, type StepResult,
+} from './runner-core.ts';
+export {
+  ATTACH_CONNECT_TIMEOUT_MS, ATTACH_DIAGNOSTICS_LIMIT_MS, ATTACH_PROBE_JS, collectAttachDiagnostics, DEFAULT_TIMEOUTS, EXIT, isGameTabUrl, redactSecrets, StepFailure,
+  type AgentPort, type BuildIdentity, type DiagPage, type GateResult, type GateTimeouts, type GatePorts, type StepCtx, type StepResult,
+} from './runner-core.ts';
 import { readSchedulerGrant, type GrantDeps } from '../lib/scheduler-grant.ts';
-
-export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, PREFLIGHT_SKIP: 10 } as const;
 
 export interface GateGuide {
   guideId: string;
@@ -40,17 +45,6 @@ export const PHASE0_GUIDE: GateGuide = {
   itemWcid: 1000084,
   itemName: "The Doorwright's Hand",
 };
-
-/** What the page says it is (meta stamps from tools/lib/agent-build.ts and edition-html.mjs, and the runtime switch). */
-export interface BuildIdentity {
-  edition: string | null;
-  agent: string | null;
-  apiExposed: boolean;
-  /** `document.documentElement.dataset.dwAgentApi`. */
-  apiDataset: string | null;
-  /** `typeof window.acDebug.sendChat === 'function'`: the page can send the bot's `@test` lines (dev server, or `?debug` on a URL-overrides build). */
-  canSend: boolean;
-}
 
 /** Run in the page. */
 export const IDENTITY_JS = `(() => {
@@ -227,99 +221,20 @@ export async function bootPage(p: BootPorts, worldMs = 300_000): Promise<{ exit:
   return { exit: EXIT.SETUP, message: `the character did not enter the world within ${Math.round(worldMs / 1000)} s${hint}` };
 }
 
-/** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */
-export interface AgentPort {
-  walkTo(target: string): Promise<{ ok: boolean; text: string }>;
-  use(target: string): Promise<{ ok: boolean; text: string }>;
-  give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
-  /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
-  waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
-}
-
-export interface GatePorts {
-  control: Pick<ShardControl, 'call' | 'until' | 'recentChat'>;
-  agent: AgentPort;
-  readIdentity(): Promise<BuildIdentity>;
-  /** Save a screenshot and the chat tail under the run directory; returns the directory (or null when it could not). */
-  dumpFailure(step: string, detail: string, chat: string[]): Promise<string | null>;
-  log(line: string): void;
-  sleep?(ms: number): Promise<void>;
-  /** Appended to a meta-stamp wrong-build message (`wrongBuildHint`); empty or absent for none. */
-  buildHint?: string;
-}
-
-export interface StepResult { name: string; ok: boolean; detail: string; ms: number }
-export interface GateResult { exit: number; message: string; steps: StepResult[]; dumpDir: string | null }
-
-export class StepFailure extends Error {
-  constructor(readonly name: string, message: string, readonly exit: number = EXIT.STEP_FAILED) { super(message); }
-}
-
-/** A running step's handle: the runner sets `cancelled` when the step times out, and the step records what it last saw in `last`. */
-export interface StepCtx { cancelled: boolean; last: string }
-
-/** Run `run(ctx)`; after `ms` mark it cancelled and reject with the step name and the last thing it recorded. */
-async function within<T>(name: string, ms: number, run: (ctx: StepCtx) => Promise<T>): Promise<T> {
-  const ctx: StepCtx = { cancelled: false, last: '' };
-  let t: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, rej) => {
-    t = setTimeout(() => { ctx.cancelled = true; rej(new StepFailure(name, `step "${name}" timed out after ${ms} ms${ctx.last ? `; last: ${ctx.last.slice(0, 300)}` : ''}`)); }, ms);
-  });
-  try { return await Promise.race([run(ctx), timeout]); } finally { if (t) clearTimeout(t); }
-}
-
-function expect(name: string, r: ShardResult, ...want: ReplyStatus[]): ShardResult {
-  if (!want.includes(r.status)) throw new StepFailure(name, `${name}: wanted ${want.join('/')}, got ${describeResult(r)}`);
-  return r;
-}
-
-export interface GateTimeouts { stepMs: number; eventuallyMs: number }
-export const DEFAULT_TIMEOUTS: GateTimeouts = { stepMs: 90_000, eventuallyMs: 20_000 };
-
 /**
  * The gate. Order: identity -> ping -> reset quests -> goto npc -> walk + use -> assert talk step done -> give item -> assert item ->
  * walk + give -> assert handIn step done. The first failed step stops the run and dumps the chat tail and a screenshot.
  */
-export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to: GateTimeouts = DEFAULT_TIMEOUTS): Promise<GateResult> {
+export async function runGate(p: RunnerPorts, guide: GateGuide = PHASE0_GUIDE, to: GateTimeouts = DEFAULT_TIMEOUTS): Promise<GateResult> {
   const steps: StepResult[] = [];
-  const sleep = p.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const finish = async (exit: number, message: string, dump: { step: string } | null): Promise<GateResult> => {
     const dumpDir = dump ? await p.dumpFailure(dump.step, message, p.control.recentChat(40)).catch(() => null) : null;
     return { exit, message, steps, dumpDir };
   };
 
-  const step = async (name: string, fn: (ctx: StepCtx) => Promise<string>): Promise<void> => {
-    const t0 = Date.now();
-    p.log(`[gate] ${name} ...`);
-    try {
-      const detail = await within(name, to.stepMs, fn);
-      steps.push({ name, ok: true, detail, ms: Date.now() - t0 });
-      p.log(`[gate] ${name} ok: ${detail}`);
-    } catch (e) {
-      const msg = e instanceof StepFailure ? e.message : e instanceof ShardTimeout ? `${name}: ${e.message}` : `${name}: ${(e as Error).message ?? String(e)}`;
-      steps.push({ name, ok: false, detail: msg, ms: Date.now() - t0 });
-      p.log(`[gate] ${name} FAILED: ${msg}`);
-      // A page that cannot send chat is a setup problem, never a quest failure; a ping that nobody answers is too.
-      const exit = e instanceof StepFailure ? e.exit : e instanceof SenderUnavailable || (e instanceof ShardTimeout && name === 'ping') ? EXIT.SETUP : EXIT.STEP_FAILED;
-      throw e instanceof StepFailure ? e : new StepFailure(name, msg, exit);
-    }
-  };
-
-  /** Walk to the NPC and use or give, retrying while the teleport settles and the object list fills. Stops calling the agent once the step is cancelled. */
-  const reachNpc = async (ctx: StepCtx, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> => {
-    for (let i = 0; i < 6; i++) {
-      if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
-      const w = await p.agent.walkTo(guide.npcName);
-      if (w.ok) {
-        if (ctx.cancelled) throw new StepFailure(what, `${what} cancelled`);
-        const a = await act();
-        if (a.ok) return a.text.slice(0, 160);
-        ctx.last = `${what}: ${a.text}`;
-      } else ctx.last = `walk_to: ${w.text}`;
-      await sleep(2000);
-    }
-    throw new StepFailure(what, `${what} did not succeed after 6 tries; last: ${ctx.last.slice(0, 300)}`);
-  };
+  const step = makeStepRunner(p, steps, to);
+  /** Walk to the NPC and use or give (runner-core's makeReachNpc). */
+  const reachNpc = makeReachNpc(p, guide.npcName);
 
   try {
     const idProblem = await (async () => { try { return identityProblem(await p.readIdentity()); } catch (e) { return `could not read the page: ${(e as Error).message}`; } })();
@@ -365,68 +280,4 @@ export async function runGate(p: GatePorts, guide: GateGuide = PHASE0_GUIDE, to:
     return finish(f.exit, f.message, { step: f.name });
   }
   return { exit: EXIT.PASS, message: `PASS: ${guide.guideId} talk step "${guide.talkStep}" and hand-in step "${guide.handInStep}" both done`, steps, dumpDir: null };
-}
-
-/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. */
-export function redactSecrets(text: string): string {
-  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***');
-}
-
-/** The slice of a Playwright page the attach diagnostics use. */
-export interface DiagPage { url(): string; evaluate(js: string): Promise<unknown> }
-
-/** Runs in a page: reports only the origin and path (never the query, which carries the login), whether the agent API is on, and who `self()` names. */
-export const ATTACH_PROBE_JS = '(() => { const a = window.__acAgent; const me = a && a.self && a.self(); return JSON.stringify({ at: location.origin + location.pathname, api: !!a, self: me ? me.name : null }); })()';
-
-/** The daemon's own tab test (a game tab carries ?ace or ?agent); diagnostics list only these from an attached browser, so a user's other tabs stay out. */
-export const isGameTabUrl = (url: string): boolean => {
-  const q = url.split('#')[0]!;
-  const i = q.indexOf('?');
-  return i >= 0 && /(^|&)(ace|agent)(=|&|$)/.test(q.slice(i + 1));
-};
-
-export const ATTACH_DIAGNOSTICS_LIMIT_MS = 20_000;
-export const ATTACH_CONNECT_TIMEOUT_MS = 5_000;
-
-/**
- * What the daemon's tab search would have seen after a failed attach: the gate's own page, the recent page notes, and every game tab the CDP
- * connection lists, each with {@link ATTACH_PROBE_JS}. The whole thing is bounded by `limitMs` (a page that never answers cannot hold the failure
- * report back: what was gathered so far is returned, with a timeout line) and every line passes through {@link redactSecrets}.
- * `listPages` opens the CDP connection (the caller gives it a connect timeout) and returns its pages with a `close`.
- */
-export async function collectAttachDiagnostics(
-  own: DiagPage, notes: string[], listPages: () => Promise<{ pages: DiagPage[]; close: () => Promise<unknown> }>, limitMs = ATTACH_DIAGNOSTICS_LIMIT_MS,
-): Promise<string> {
-  const lines: string[] = [];
-  const probe = (p: DiagPage): Promise<string> => p.evaluate(ATTACH_PROBE_JS).then((v) => String(v), (e: unknown) => `evaluate failed: ${e instanceof Error ? e.message : String(e)}`);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let closer: (() => Promise<unknown>) | undefined;
-  let finished = false;
-  const work = (async () => {
-    lines.push(`[gate] attach diagnostics: the gate's own page: ${await probe(own)}`);
-    lines.push(`[gate] page notes (${notes.length}):`, ...notes.map((n) => `[gate]   ${n}`));
-    const conn = await listPages();
-    closer = conn.close;
-    if (finished) { await conn.close().catch(() => undefined); return; }
-    const tabs = conn.pages.filter((p) => isGameTabUrl(p.url()));
-    lines.push(`[gate] attach diagnostics: the CDP connection lists ${conn.pages.length} page(s), ${tabs.length} game tab(s)`);
-    for (const p of tabs) {
-      let at = '?';
-      try { const u = new URL(p.url()); at = u.origin + u.pathname; } catch { /* keep ? */ }
-      lines.push(`[gate]   tab ${at}: ${await probe(p)}`);
-    }
-  })();
-  const limit = new Promise<'limit'>((r) => { timer = setTimeout(() => r('limit'), limitMs); });
-  try {
-    const outcome = await Promise.race([work.then(() => 'done' as const), limit]);
-    if (outcome === 'limit') lines.push(`[gate] attach diagnostics: gave up after ${Math.round(limitMs / 1000)} s (what is above is all that answered)`);
-  } catch (e) {
-    lines.push(`[gate] attach diagnostics failed: ${e instanceof Error ? e.message : String(e)}`);
-  } finally {
-    finished = true;
-    if (timer) clearTimeout(timer);
-    work.catch(() => undefined);
-    if (closer) void closer().catch(() => undefined);
-  }
-  return redactSecrets(lines.join('\n'));
 }
