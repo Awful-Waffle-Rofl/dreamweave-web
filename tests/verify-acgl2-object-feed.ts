@@ -21,7 +21,7 @@ import { RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type FrameStats } from '../p
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
@@ -97,6 +97,8 @@ class FakeLayer implements Acgl2ObjectTarget {
   readonly throwPose = new Set<number>();
   throwCreate = false;
   creates = 0; removes: number[] = []; hides = 0; poses = 0;
+  /** `setScale` calls, in order. */
+  scaleCalls: Array<[number, number]> = [];
   record = true;
   create(init: { setupId: number; objScale?: number; placement?: number; desc?: unknown }): number {
     if (this.throwCreate) throw new Error('create fault');
@@ -130,6 +132,12 @@ class FakeLayer implements Acgl2ObjectTarget {
     return true;
   }
   isFiled(h: number): boolean { return this.live.has(h) && this.posed.has(h) && !this.unfiled.has(h); }
+  setScale(h: number, s: number): boolean {
+    const o = this.live.get(h);
+    if (!o) return false;
+    o.scale = s; this.scaleCalls.push([h, s]);
+    return true;
+  }
   /** Handles of the objects (not their items) that are posed now. */
   posedHandles(): number[] { return [...this.posed.keys()].filter((h) => !this.attached.has(h)); }
 }
@@ -141,7 +149,12 @@ const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off
 class FakeDresser implements Acgl2ObjectDresser {
   readonly calls: Array<{ h: number; input: FeedAppearance | null }> = [];
   refuse = false; fail = false;
+  /** `set` returns true but `complete(h)` is false for these handles (a partly dressed object); `completeSupported` false drops the method's answer to undefined. */
+  readonly partial = new Set<number>();
+  complete(h: number): boolean { return !this.partial.has(h); }
+  partialAll = false;
   set(h: number, input: FeedAppearance | null): boolean {
+    if (this.partialAll) this.partial.add(h);
     if (this.fail) throw new Error('appearance fault');
     this.calls.push({ h, input });
     return !this.refuse;
@@ -596,7 +609,7 @@ describe('per-part state three honours keeps the whole object on three', () => {
 });
 
 describe('a scale ramp and the cell cache', () => {
-  it('an object whose ObjScale changes every frame is never rebuilt: the ratio rides on the pose (columns scaled, translation not)', () => {
+  it('an object whose ObjScale changes every frame is never rebuilt: the layer is told the new scale (setScale), the pose stays unscaled', () => {
     const a = plain(0x80000080, 0x02000001, ItemType.Creature, 10, 2);
     const r = rig([a]);
     r.run(1);
@@ -607,10 +620,11 @@ describe('a scale ramp and the cell cache', () => {
     expect(r.feed.handleOf(a.guid)).toBe(h);
     const e = r.layer.posed.get(h)!.entry;
     const unit = matrixOf(a.mesh);
-    const k = a.mesh.scale.x / 2;
-    for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) expect(Math.abs(e[i] - unit[i] * k)).toBeLessThan(1e-12);
-    for (const i of [12, 13, 14]) expect(e[i]).toBeCloseTo(unit[i], 12);
-    expect(r.layer.live.get(h)!.scale).toBe(2); // created at the scale it had
+    for (let i = 0; i < 16; i++) expect(Math.abs(e[i] - unit[i]), String(i)).toBeLessThan(1e-12); // the pose carries no scale: the layer multiplies its own
+    expect(r.layer.scaleCalls.length).toBe(30); // once per change
+    expect(r.layer.live.get(h)!.scale).toBe(a.mesh.scale.x);
+    r.run(5);
+    expect(r.layer.scaleCalls.length).toBe(30); // none while it stays
   });
   it('with a cell version the hub is asked once per object per change, not every frame; a version bump asks again, a new cell asks again', () => {
     const a = plain(0x80000090, 0x02000001, ItemType.Creature), b = plain(0x80000091, 0x02000002, ItemType.Creature, 30);
@@ -930,5 +944,122 @@ describe('acgl2 install with the object feed', () => {
     r.install.handle.knobs.objects.skipCreature = false;
     r.frame();
     expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, ...r.a.mesh.children, ...r.b.mesh.children]));
+  });
+});
+
+describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent', () => {
+  const recol = (o: Fed): Fed => { (o as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }]; return o; };
+
+  it('N1: a holder with a held copy that is rescaled after create is not rebuilt: the layer gets setScale for the holder, the copy stays attached', () => {
+    const holder = plain(0x80000110, 0x02000010, ItemType.Creature, 50, 1.5);
+    const item = plain(0x80000111, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    const h = r.feed.handleOf(holder.guid);
+    expect(r.layer.attached.size).toBe(1);
+    const creates = r.layer.creates;
+    holder.mesh.scale.setScalar(3);
+    r.run(3);
+    expect(r.layer.creates).toBe(creates);
+    expect(r.layer.removes).toEqual([]);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.handleOf(holder.guid)).toBe(h);
+    expect(r.layer.scaleCalls).toEqual([[h, 3]]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+  });
+
+  it('N2: a dress that returns true but is incomplete (some surfaces refused) keeps the object on three, backs off, and keeps it once the dress is complete', () => {
+    const a = recol(plain(0x80000120, 0x02000001, ItemType.Creature, 10));
+    const r = rig([a]);
+    r.dresser.partialAll = true;
+    r.run(2);
+    expect(r.feed.handleOf(a.guid)).toBe(-1);
+    expect(r.layer.live.size).toBe(0); // taken back out
+    expect(r.parts().length).toBe(0);  // three still draws it
+    const first = r.dresser.calls.length;
+    r.run(OBJECT_REFUSED_RETRY_FRAMES - 4);
+    expect(r.dresser.calls.length).toBe(first); // backoff: not asked every frame
+    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.feed.handleOf(a.guid)).toBeGreaterThan(0);
+    expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
+  });
+
+  it('N2: a held copy whose dress is incomplete is not attached (the holder stays on three)', () => {
+    const holder = plain(0x80000130, 0x02000010, ItemType.Creature, 50);
+    const item = recol(plain(0x80000131, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.dresser.partialAll = true;
+    r.run(3);
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(r.layer.live.size).toBe(1);
+  });
+
+  it('N3: thirty recoloured objects arriving together are dressed DRESSES_PER_FRAME a frame, stay on three until dressed, and are all drawn by acgl2 afterwards', () => {
+    const objs = Array.from({ length: 30 }, (_, i) => recol(plain(0x80001000 + i, 0x02000001 + (i % 5), ItemType.Creature, 10 + i)));
+    const r = rig(objs);
+    let last = 0, worst = 0;
+    const frames = Math.ceil(30 / DRESSES_PER_FRAME);
+    for (let f = 0; f < frames + 2; f++) {
+      r.run(1);
+      worst = Math.max(worst, r.dresser.calls.length - last); last = r.dresser.calls.length;
+      if (f === 0) { expect(r.layer.live.size).toBe(DRESSES_PER_FRAME); expect(r.parts().length).toBe(DRESSES_PER_FRAME * PARTS); }
+    }
+    expect(worst).toBe(DRESSES_PER_FRAME);
+    expect(r.dresser.calls.length).toBe(30);
+    expect(r.layer.live.size).toBe(30);
+    expect(r.parts().length).toBe(30 * PARTS);
+    expect(r.errors).toEqual([]);
+  });
+
+  it('N3: plain objects are not capped, and the cap is not a backoff (a deferred object is created the next frame)', () => {
+    const plains = Array.from({ length: 12 }, (_, i) => plain(0x80001100 + i, 0x02000001, ItemType.Creature, 10 + i));
+    const rc = recol(plain(0x80001200, 0x02000002, ItemType.Creature, 99));
+    const more = Array.from({ length: DRESSES_PER_FRAME }, (_, i) => recol(plain(0x80001300 + i, 0x02000003, ItemType.Creature, 120 + i)));
+    const r = rig([...plains, rc, ...more]);
+    r.run(1);
+    expect(r.layer.live.size).toBe(12 + DRESSES_PER_FRAME);
+    r.run(1);
+    expect(r.layer.live.size).toBe(12 + 1 + DRESSES_PER_FRAME);
+  });
+
+  it('N5: an ObjDescEvent on a recoloured object (new arrays, new mesh) removes the old handle and dresses the new one exactly once', () => {
+    const a = recol(plain(0x80000140, 0x02000001, ItemType.Creature, 10));
+    const r = rig([a]);
+    r.run(3);
+    const old = r.feed.handleOf(a.guid);
+    expect(r.dresser.calls.map((c) => c.h)).toEqual([old]);
+    (a as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
+    (a as { textureChanges: unknown }).textureChanges = [{ partIndex: 1, oldTexture: 0x05000001, newTexture: 0x05000009 }];
+    (a as { mesh: unknown }).mesh = rootOf('server_80000140', 10, 1, 200);
+    r.run(3);
+    const now = r.feed.handleOf(a.guid);
+    expect(now).not.toBe(old);
+    expect(r.layer.removes).toEqual([old]);
+    expect(r.dresser.calls.map((c) => c.h)).toEqual([old, now]);
+    expect(r.dresser.calls[1].input!.perPartTextureOverrides!.get(1)!.get(0x05000001)).toBe(0x05000009);
+  });
+
+  it('N5: a held item whose palette changes from one set to another (both recoloured, new arrays) is re-dressed', () => {
+    const holder = plain(0x80000150, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000151, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    expect(r.dresser.calls.length).toBe(1);
+    (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000002, offset: 0, length: 4 }];
+    r.run(2);
+    expect(r.dresser.calls.length).toBe(2);
+    expect(r.layer.attached.size).toBe(1);
   });
 });

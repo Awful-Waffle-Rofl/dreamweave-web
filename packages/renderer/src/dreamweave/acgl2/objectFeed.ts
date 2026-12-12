@@ -42,6 +42,8 @@ export const ACGL2_DYNAMIC_PARTS = 4096;
 /** Frames before an object acgl2 refused is asked again; the wait doubles after each refusal up to OBJECT_REFUSED_RETRY_MAX. */
 export const OBJECT_REFUSED_RETRY_FRAMES = 30;
 export const OBJECT_REFUSED_RETRY_MAX = 960;
+/** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
+export const DRESSES_PER_FRAME = 3;
 
 export type ObjectKind = 'player' | 'creature' | 'item' | 'held';
 export const OBJECT_KINDS: readonly ObjectKind[] = ['player', 'creature', 'item', 'held'];
@@ -70,6 +72,8 @@ export interface Acgl2ObjectTarget {
   remove(h: number): boolean;
   /** Whether the object is filed in any cell list now (see `DynamicParts.isFiled`). */
   isFiled(h: number): boolean;
+  /** The object's ObjScale changed after create (a holder rescaled live, a script's scale ramp): the layer multiplies it into the pose and into its held items' chain. */
+  setScale(h: number, objScale: number): boolean;
 }
 
 /** The slice of the host's `ServerObject` the feed reads. */
@@ -81,7 +85,11 @@ export type FeedObject = Pick<ServerObject,
 export interface FeedAppearance { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] }
 
 /** acgl2's appearance layer (`Acgl2.appearance`): false = the handle is dead. */
-export interface Acgl2ObjectDresser { set(h: number, input: FeedAppearance | null): boolean }
+export interface Acgl2ObjectDresser {
+  set(h: number, input: FeedAppearance | null): boolean;
+  /** Whether every (part, surface) change of `h` was bound: `set` returns true for a partly dressed object (the refused parts show the model's own surfaces). Absent = complete. */
+  complete?(h: number): boolean;
+}
 
 export interface ObjectFeedSources {
   /** The host's live server objects by guid (`ServerObjectManager.getAllObjects()`, the map itself: it is walked every frame). */
@@ -111,7 +119,9 @@ class HeldRec {
   ok = false;
   /** The copy was eligible for acgl2 on the last frame (an attach is tried again when it turns eligible, not every frame). */
   wasEligible = false;
-  /** Whether the item carried palette or texture changes when the copy was dressed: a change of that (an ObjDescEvent on a held item) redoes the copy. */
+  /** The item's sub-palette and texture-change arrays the copy was dressed from: a new array (an ObjDescEvent on a held item) redoes the copy. */
+  dressedSub: unknown = null;
+  dressedTex: unknown = null;
   dressedRecoloured = false;
   constructor(readonly node: THREE.Object3D, readonly guid: number) {}
 }
@@ -122,7 +132,7 @@ class ObjRec {
   kind: ObjectKind = 'item';
   /** What the acgl2 object was created from; a change rebuilds it. */
   mesh: THREE.Object3D | null = null;
-  /** The ObjScale the acgl2 object was created with (a later scale rides on the pose). */
+  /** The ObjScale the layer holds for the object (`create`, then `setScale` when the mesh's scale changes). */
   scale = 1;
   placement: number | undefined = undefined;
   setupId = 0;
@@ -198,6 +208,8 @@ export class Acgl2ObjectFeed {
   private removes = 0;
   private faults = 0;
   private refusedNow = 0;
+  /** Recoloured objects dressed this frame (the cap `DRESSES_PER_FRAME` spreads a crowd's texture decodes over frames). */
+  private dressesNow = 0;
   private copiesNow = 0;
   private copiesRefusedNow = 0;
 
@@ -249,7 +261,7 @@ export class Acgl2ObjectFeed {
    */
   update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
     this.drawnN = 0;
-    this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0;
+    this.dressesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0;
     this.frame = frameNo;
     this.knobs = knobs;
     if (!this.target) return;
@@ -306,6 +318,7 @@ export class Acgl2ObjectFeed {
     if (!rec) { rec = new ObjRec(); rec.gen = this.gen; this.recs.set(guid, rec); }
     if (rec.h < 0) {
       if (this.frame < rec.retryAt) { this.refusedNow++; return; }
+      if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; return; } // later frames: the cap is per frame, not a backoff
       if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; return; }
     }
     // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
@@ -320,6 +333,8 @@ export class Acgl2ObjectFeed {
     }
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
+    const sc = scaleOf(mesh.scale.x);
+    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
@@ -434,7 +449,8 @@ export class Acgl2ObjectFeed {
         // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
         const item = this.sources.objects().get(guid);
         const eligible = this.heldEligible(item, node);
-        if (eligible && hr.ok && recoloured(item!) !== hr.dressedRecoloured) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
+        if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
+        if (eligible && !hr.wasEligible && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; complete = false; continue; } // dressed on a later frame
         if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
         else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
         hr.wasEligible = eligible;
@@ -459,7 +475,10 @@ export class Acgl2ObjectFeed {
     if (!recoloured(obj) || this.dresser === null || !this.sources.appearanceOf) return true;
     try {
       const input = this.sources.appearanceOf(obj);
-      return input === null ? true : this.dresser.set(h, input);
+      if (input === null) return true;
+      this.dressesNow++;
+      // `set` is true for a partly dressed object too: refused pairs show the model's own surfaces, and three's parts would be hidden. Only a complete dress is kept.
+      return this.dresser.set(h, input) && (this.dresser.complete === undefined || this.dresser.complete(h));
     } catch (err) { this.faults++; this.onError('appearance', err); return false; }
   }
 
@@ -474,7 +493,7 @@ export class Acgl2ObjectFeed {
   /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
   private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D, item: FeedObject): void {
     hr.ok = false;
-    hr.dressedRecoloured = recoloured(item);
+    hr.dressedSub = item.subPalettes; hr.dressedTex = item.textureChanges; hr.dressedRecoloured = recoloured(item);
     const loc = wieldedLocationOf(node.name);
     if (loc < 0) return;
     const placement = node.userData[WIELDED_PLACEMENT_KEY];
@@ -494,8 +513,9 @@ export class Acgl2ObjectFeed {
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
 
   /**
-   * The object's env cell as the host stamped it on the root, as an INT32 (the full id's bits), or 0 outdoors. An int32 is returned and cached untagged: the full id
-   * is above 2^31 for every interior, and a double returned from this method is boxed (16 B) on every call. Measured: 16 B per indoor object per frame before.
+   * The object's env cell as the host stamped it on the root, as an INT32 (the full id's bits), or 0 outdoors. The id is cached per object, so the hub is asked only when
+   * the cell or the hub's loaded set changes. The indoor allocation (16 B per object per frame, tests/verify-acgl2-object-feed-alloc.ts) is measured AFTER this and is
+   * not attributed: the int32 return and the cache did not remove it, and a bare read of the host's `objCellId` costs nothing.
    */
   private cellOf(mesh: THREE.Object3D): number {
     const id = mesh.userData.objCellId;
@@ -505,14 +525,13 @@ export class Acgl2ObjectFeed {
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
   private writeEntry(mesh: THREE.Object3D, rec: ObjRec): void {
     const p = mesh.position, q = mesh.quaternion, m = this.entry;
-    // The layer multiplies the ObjScale the object was CREATED with into the pose; a later scale (a script's scale ramp) rides on the pose as the ratio, so it never rebuilds.
-    const k = scaleOf(mesh.scale.x) / rec.scale;
+    // The layer multiplies its own ObjScale into the pose (and uses it as the holder's chain scale for held items); `setScale` keeps it current, so a rescale never rebuilds.
     const x = q.x, y = q.y, z = q.z, w = q.w;
     const x2 = x + x, y2 = y + y, z2 = z + z;
     const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
-    m[0] = (1 - (yy + zz)) * k; m[1] = (xy + wz) * k; m[2] = (xz - wy) * k; m[3] = 0;
-    m[4] = (xy - wz) * k; m[5] = (1 - (xx + zz)) * k; m[6] = (yz + wx) * k; m[7] = 0;
-    m[8] = (xz + wy) * k; m[9] = (yz - wx) * k; m[10] = (1 - (xx + yy)) * k; m[11] = 0;
+    m[0] = 1 - (yy + zz); m[1] = xy + wz; m[2] = xz - wy; m[3] = 0;
+    m[4] = xy - wz; m[5] = 1 - (xx + zz); m[6] = yz + wx; m[7] = 0;
+    m[8] = xz + wy; m[9] = yz - wx; m[10] = 1 - (xx + yy); m[11] = 0;
     m[12] = p.x; m[13] = p.y; m[14] = p.z; m[15] = 1;
   }
 }

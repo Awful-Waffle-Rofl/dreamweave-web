@@ -1,7 +1,8 @@
 /**
  * acgl2 host: what the server-object feed's `update` allocates per frame, measured on its own (the driver writes poses from precomputed arrays, so no
  * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
- * ceilings per object per frame and a positive control. Variants isolate the cell lookup (ids above 2^31), the animation frames, and held copies.
+ * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31; 16 B per object per frame, unattributed)
+ * and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
@@ -23,20 +24,33 @@ class NullTarget implements Acgl2ObjectTarget {
   hide(): boolean { return true; }
   remove(): boolean { return true; }
   isFiled(): boolean { return true; }
+  setScale(): boolean { return true; }
 }
 
-function build(variant: 'outdoor' | 'cells' | 'frames'): { step(): void; read(): number; drawn(): number } {
+function build(variant: 'outdoor' | 'cells' | 'frames' | 'held'): { step(): void; read(): number; drawn(): number } {
   const world = new Map<number, FeedObject>();
   const meshes: THREE.Group[] = [];
   for (let i = 0; i < N; i++) {
     const g = new THREE.Group();
     for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
     if (variant === 'cells') g.userData.objCellId = (0xa9b40100 + i) >>> 0;
+    if (variant === 'held' && i % 10 === 0) { // 8 holders, each with one held copy under part_1: the per-frame re-check of the copy (item lookup, eligibility, lights, recolouring)
+      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x90000000 + i;
+      g.children[1].add(copy);
+    }
     meshes.push(g);
     world.set(0x80000100 + i, {
       guid: 0x80000100 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
     } as unknown as FeedObject);
+  }
+  if (variant === 'held') {
+    for (let i = 0; i < N; i += 10) {
+      world.set(0x90000000 + i, {
+        guid: 0x90000000 + i, setupId: 0x02000100, itemType: ItemType.MeleeWeapon, objectDescFlags: 0, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+        wielderId: 0x80000100 + i, placement: undefined, translucency: 0, physics: { scale: 1 },
+      } as unknown as FeedObject);
+    }
   }
   const fr: FeedFrame[] = [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
   const frames = new Map<number, FeedFrame[]>();
@@ -67,14 +81,14 @@ describe('server-object feed: bytes per update, isolated', () => {
   it('prints the worst young-generation growth per object per frame for outdoor, indoor and animated objects, and a positive control', () => {
     const out: string[] = [];
     const per: Record<string, number> = {};
-    for (const v of ['frames', 'outdoor', 'cells'] as const) {
+    for (const v of ['frames', 'outdoor', 'cells', 'held'] as const) {
       const r = build(v);
-      expect(r.drawn()).toBe(N * PARTS);
+      expect(r.drawn()).toBe(N * PARTS); // held: every holder is drawn too, so every copy was attached
       const a = worst(() => r.step());
       per[v] = a / (N * FRAMES);
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
-    // What reading the host's `userData.objCellId` costs on its own (a number above 2^31 is a heap number): the indoor variant's extra bytes are this, not the feed's own writes.
+    // A bare read of the host's `userData.objCellId` in this loop: ~0, so the indoor variant's 16 B is NOT the read (refuted; the source is not attributed).
     const cellRead = build('cells');
     const readOnly = worst(() => { cellRead.read(); });
     out.push(`bare read of objCellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
@@ -85,7 +99,7 @@ describe('server-object feed: bytes per update, isolated', () => {
     console.log('ALLOC ' + out.join(' | ') + ` | control ${control}`);
     expect(controlGrowth()).toBeGreaterThan(250_000);
     expect(control).toBeGreaterThan(800_000);
-    // Ceiling: under one boxed number (16 B) per object per frame; measured 0.07 to 0.09 B outdoors and animated, and 16 B indoors before the cell id was kept as an int32.
-    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(v === 'cells' ? 24 : 8); // an indoor object costs the 16 B heap-number read of the host's cell id (measured above)
+    // Ceilings (not zero): 8 B outdoors, animated and with held copies (measured 0.07 to 0.09 B); 24 B indoors against a measured 16 B that is still unattributed.
+    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(v === 'cells' ? 24 : 8);
   });
 });
