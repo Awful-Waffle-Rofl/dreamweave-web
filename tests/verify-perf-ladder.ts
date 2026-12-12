@@ -18,7 +18,7 @@ import { judgeControl, type Ablation } from '../tools/lib/ablations.ts';
 import { BrowserCtl, CtlError, ctlEnv, launchRefusal, type CtlEnv, type CtlReply, type LaunchSpec } from '../tools/lib/browser-ctl.ts';
 import {
   ARM_FLOOR_SPREADS, applyRow, controlShortfall, revertRow, PIN_RATIO_JS, READ_STATE_JS, RungRevertError, UNPIN_RATIO_JS, analyzeLadder, armDefs, armOfObserved, blankRefusal, bufferCode, buildRungRows, buildSteps, compareAllArms, compareLaunchArms,
-  controlObserveJs, describeCode, formatLadderMd, hiddenSliceRefusal, panelsAddedNothing, parseArms, parseTarget, pinRefusal, planLaunches, refreshFromIntervals, scheduleFailureReason, summarizeArm,
+  controlObserveJs, describeCode, formatLadderMd, hiddenSliceRefusal, panelsAddedNothing, panelsReplacedBase, parseArms, parseTarget, pinRefusal, planLaunches, refreshFromIntervals, scheduleFailureReason, summarizeArm,
   stepsNotApplicable, worldRefusal,
   type BaseState, type LadderBrowser, type LaunchResult, type PageState, type Target,
 } from '../tools/lib/ladder-lib.ts';
@@ -353,6 +353,25 @@ describe('rungs are cumulative rows whose hooks set and restore the browser', ()
     expect(fb.calls.filter((c) => c.startsWith('press'))).toEqual(['press F12', 'press F12']);
     expect(w.st.panelIds).toEqual(['P_F12']);
     expect(panelsAddedNothing(node)).toMatch(/no panel key opened anything.*1 key\(s\) closed a panel that was open at base/);
+  });
+
+  it('a key that REPLACES a panel open at base is refused at the apply, with the key and the panel named (a key press cannot put it back)', async () => {
+    const w = fakeWindow({ panels: true, panelIds: ['P_F12'] });
+    const fb = fakeBrowser(w, 'headless', { onePanel: true });
+    const base = baseOf(w);
+    const rows = buildRungRows(buildSteps({ browser: fb.api, target: TARGET, base, panelKeys: ['F8'] }), TARGET, base, [1568, 775]);
+    const { node } = await applyRow(w.page, rows[2]);
+    expect(w.st.panelIds).toEqual(['P_F8']); // F8 replaced the base panel
+    expect(panelsAddedNothing(node), 'it is an opening, so the "nothing opened" refusal does not fire').toBeNull();
+    expect(panelsReplacedBase(node)).toMatch(/^key F8 replaced a panel that was open at base \(P_F12\); a key press cannot put it back/);
+    // The positive control: the same key with nothing open at base replaces nothing.
+    const w2 = fakeWindow(); const fb2 = fakeBrowser(w2, 'headless', { onePanel: true }); const base2 = baseOf(w2);
+    const rows2 = buildRungRows(buildSteps({ browser: fb2.api, target: TARGET, base: base2, panelKeys: ['F8'] }), TARGET, base2, [1568, 775]);
+    expect(panelsReplacedBase((await applyRow(w2.page, rows2[2])).node)).toBeNull();
+    // Keys opened one after the other in an empty window replace each other, not a base panel: not refused.
+    const w3 = fakeWindow(); const fb3 = fakeBrowser(w3, 'headless', { onePanel: true }); const base3 = baseOf(w3);
+    const rows3 = buildRungRows(buildSteps({ browser: fb3.api, target: TARGET, base: base3, panelKeys: ['F12', 'F8'] }), TARGET, base3, [1568, 775]);
+    expect(panelsReplacedBase((await applyRow(w3.page, rows3[2])).node)).toBeNull();
   });
 
   it('reverting in the runner\'s order (page task, then node hook) restores a headless target; the other order fails on the pinned renderer ratio', async () => {

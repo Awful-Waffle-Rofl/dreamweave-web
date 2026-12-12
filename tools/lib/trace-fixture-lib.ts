@@ -8,6 +8,7 @@
  *   - those long frames therefore take the main thread past one vsync, and the frame after one is a catch-up frame run straight after it.
  */
 import type { TraceEvent } from './trace-summary.ts';
+import { redactDeep } from './trace-redact.ts';
 
 export const FIXTURE_NAME = 'chromium-raf-webgl';
 export const HITCH_EVERY = 10;
@@ -41,7 +42,8 @@ export function keepEvents(events: TraceEvent[]): TraceEvent[] {
 /**
  * A time slice of a real trace, for a fixture recorded from the game itself (too big to commit whole): keepEvents, then only the events that overlap [fromUs, toUs] (trace clock). The metadata
  * events are all kept. CPU-profile events are kept from the start: a sample's time is the profile's start plus the running sum of the time deltas of every chunk before it, so dropping early
- * chunks would move the samples; chunks emitted more than `profileTailUs` after the slice are not needed and are dropped. Nothing is edited or synthesized.
+ * chunks would move the samples; chunks emitted more than `profileTailUs` after the slice are not needed and are dropped. Every string is REDACTED (trace-redact.ts: credential query parameters
+ * such as the lab login in the game's page URL); nothing else is edited or synthesized.
  */
 export function sliceEvents(events: TraceEvent[], fromUs: number, toUs: number, profileTailUs = 500_000): TraceEvent[] {
   return keepEvents(events).filter((e) => {
@@ -50,5 +52,5 @@ export function sliceEvents(events: TraceEvent[], fromUs: number, toUs: number, 
     if (e.name === 'ProfileChunk') return e.ts <= toUs + profileTailUs;
     const end = e.ts + (typeof e.dur === 'number' ? e.dur : 0);
     return end >= fromUs && e.ts <= toUs;
-  });
+  }).map((e) => redactDeep(e));
 }

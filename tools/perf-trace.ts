@@ -22,7 +22,7 @@
  */
 import { EXIT_PREFLIGHT_ERROR, EXIT_PREFLIGHT_SKIP, idleOverrideProblem } from './lib/perf-preflight.ts';
 import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps, type PerfAblateDeps } from './perf-ablate.ts';
-import { applyRow, bufferCode, buildRungRows, buildSteps, controlShortfall, panelsAddedNothing, readState, revertRow, type BaseState, type LadderBrowser } from './lib/ladder-lib.ts';
+import { applyRow, bufferCode, buildRungRows, buildSteps, controlShortfall, panelsAddedNothing, panelsReplacedBase, readState, revertRow, type BaseState, type LadderBrowser } from './lib/ladder-lib.ts';
 import { installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecording, type RecordedFrame } from './lib/perf-frame-recorder.ts';
 import { formatRenderer, readRenderer } from './lib/perf-renderer.ts';
 import { CrowdSpawnError } from './lib/crowd-spawn.ts';
@@ -108,7 +108,7 @@ async function openRealSession(scenario: PerfScenario, opts: TraceOptions, abl: 
       const names = steps.map((x) => x.id);
       const detail = info.node;
       // A panels step whose keys opened nothing says what each key did (added, replaced, no visible effect), not only that the window is missing.
-      const nothing = panelsAddedNothing(info.node);
+      const nothing = panelsAddedNothing(info.node) ?? panelsReplacedBase(info.node);
       if (nothing) return { applied: false, steps: names, reason: nothing, detail, after };
       if (got !== want) return { applied: false, steps: names, reason: controlShortfall(got, want, opts.panels.length > 0), detail, after };
       if (opts.panels.length > 0 && !after.panelsOpen) return { applied: false, steps: names, reason: 'the panels window is not up', detail, after };

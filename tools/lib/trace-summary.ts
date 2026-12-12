@@ -31,6 +31,7 @@
  * Not modelled: GPU hardware time (a driver query, not a trace event: tools/lib/perf-frame-recorder.ts `gpuMs` is that), and any causal link from a main-thread frame to the
  * GPU-process work that drew it. GPU-process time is attributed to the frame whose wall-clock window holds it, which is a time split, not a cause.
  */
+import { redactDeep, redactText } from './trace-redact.ts';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { median } from './perf-stats.ts';
@@ -203,8 +204,8 @@ const BUNDLE_RE = /[\\/](?:assets[\\/])?(?:index|main|app|bundle)[-.]?[\w-]*\.m?
  * name here is a method of a three class prototype.
  */
 export const THREE_METHOD_NAMES: ReadonlySet<string> = new Set([
-  // methods of a three.js class prototype (checked against the installed three in the tests)
-  'updateMatrixWorld', 'updateMatrix', 'updateWorldMatrix', 'multiplyMatrices', 'compose', 'decompose', 'applyMatrix4', 'setFromProjectionMatrix', 'intersectsObject', 'intersectsSphere',
+  // methods of a three.js class prototype (checked against the installed three in the tests). Plain names that our own code could also define (compose, decompose, updateMatrix) are left out: nothing guards the other direction.
+  'updateMatrixWorld', 'updateWorldMatrix', 'multiplyMatrices', 'applyMatrix4', 'setFromProjectionMatrix', 'intersectsObject', 'intersectsSphere',
   // assigned in WebGLRenderer's constructor, so not on the prototype: seen with this name in a real trace of the game (tests/fixtures/trace/edge-game-3cb-slice)
   'renderBufferDirect',
 ]);
@@ -376,6 +377,11 @@ function bsearch(a: readonly number[], x: number): number { let lo = 0, hi = a.l
 
 /** Build every number the summary holds from a parsed trace. */
 export function summarizeTrace(events: readonly TraceEvent[], opts: SummaryOptions = {}): TraceSummary {
+  // Every string in the answer is redacted (credential query parameters in the page and script urls a trace holds): the summary is shared, the raw trace is local lab output.
+  return redactDeep(summarizeTraceRaw(events, opts));
+}
+
+function summarizeTraceRaw(events: readonly TraceEvent[], opts: SummaryOptions = {}): TraceSummary {
   const topology = identify(events);
   const notes: string[] = [];
   const nameCounts = new Map<string, number>();
@@ -642,7 +648,7 @@ export function formatSummaryMd(s: TraceSummary): string {
   L.push(`# Trace summary${s.source ? `: ${s.source}` : ''}`, '');
   L.push(`${s.events} events over ${f1(s.traceMs, 0)} ms. Renderer main: ${s.topology.rendererMain ? `pid ${s.topology.rendererMain.pid}` : 'NOT FOUND'}; GPU process main: ${s.topology.gpuMain ? `pid ${s.topology.gpuMain.pid}` : 'NOT FOUND'}; viz thread: ${s.topology.viz ? 'found' : 'not found'}.`, '');
   for (const p of s.problems) L.push(`**PROBLEM: ${p}**`, '');
-  if (s.frames.count === 0) return `${L.join('\n')}\n`;
+  if (s.frames.count === 0) return redactText(`${L.join('\n')}\n`);
   L.push('## Frames', '');
   L.push(`${s.frames.count} frames (the ${s.frames.callbackCount} ${FRAME_EVENT} callbacks grouped by the ${BEGIN_MAIN_FRAME_EVENT} task that ran them), ${s.frames.profiledCount} inside the CPU profile; effective ${f1(s.frames.effectiveFps, 1)} fps over the trace. Refresh interval ${f1(s.frames.refreshMs)} ms (${s.frames.refreshSource}); presentation from ${s.frames.presentSource}.`, '');
   L.push('| per frame (ms) | median | p95 | mean | max |', '|---|---|---|---|---|');
@@ -691,5 +697,5 @@ export function formatSummaryMd(s: TraceSummary): string {
   L.push('Every measure above reads only these events; a count of 0 means this trace did not carry the event and the measure it feeds is empty.', '');
   for (const n of s.namesUsed) L.push(`- ${n.measure}: ${Object.entries(n.found).map(([k, v]) => `${k} x${v}`).join(', ')}`);
   if (s.notes.length > 0) { L.push('', '## Notes', ''); for (const n of s.notes) L.push(`- ${n}`); }
-  return `${L.join('\n')}\n`;
+  return redactText(`${L.join('\n')}\n`);
 }

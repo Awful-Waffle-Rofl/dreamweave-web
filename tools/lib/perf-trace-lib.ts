@@ -22,6 +22,7 @@ import { SLOW_FRAME_FACTOR, metricSeries, sliceFrameRate, usableIntervals } from
 import { parseTarget, targetText, type Target } from './ladder-lib.ts';
 import type { PerfScenario, PinReport } from './perf-scenario.ts';
 import type { PreflightResult } from './perf-preflight.ts';
+import { redactDeep } from './trace-redact.ts';
 import { formatSummaryMd, identify, readTraceFile, summarizeTrace, type TraceEvent, type TraceSummary } from './trace-summary.ts';
 
 export const TRACE_RUN_SCHEMA = 1;
@@ -186,13 +187,15 @@ export interface TraceHandle {
 
 /** The trace buffer asked for: recordAsMuchAsPossible keeps the whole window up to this size (the default mode stops when the buffer fills and loses the END of the window). */
 export const TRACE_BUFFER_KB = 400_000;
+/** How often the browser reports the buffer fill: the last report can predate the end of the window by this much, so the figure is "at least". */
+export const TRACE_BUFFER_REPORT_MS = 100;
 
 /** Start a browser-level trace of every process. The completion listener is registered BEFORE Tracing.start, so the event cannot be missed. */
 export async function startTrace(cdp: TraceCdp, categories: readonly string[] = TRACE_CATEGORIES): Promise<TraceHandle> {
   const complete = new Promise<{ stream?: string; dataLossOccurred?: boolean }>((res) => { cdp.once('Tracing.tracingComplete', (p) => res({ stream: p.stream as string | undefined, dataLossOccurred: p.dataLossOccurred as boolean | undefined })); });
   let peak: number | null = null;
   cdp.on?.('Tracing.bufferUsage', (p) => { const v = typeof p.percentFull === 'number' ? p.percentFull * 100 : null;  /* percentFull is a fraction, 0..1 */ if (v !== null) peak = peak === null ? v : Math.max(peak, v); });
-  await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: 500, traceConfig: { recordMode: 'recordAsMuchAsPossible', traceBufferSizeInKb: TRACE_BUFFER_KB, includedCategories: [...categories] } });
+  await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: TRACE_BUFFER_REPORT_MS, traceConfig: { recordMode: 'recordAsMuchAsPossible', traceBufferSizeInKb: TRACE_BUFFER_KB, includedCategories: [...categories] } });
   return { complete, bufferPercentFull: () => peak };
 }
 
@@ -318,6 +321,7 @@ export const TRACE_WARMUP_MS = 250;
 export interface TraceOutcome { run: TraceRun | null; exitCode: number }
 
 const NOTES = [
+  'The "rAF callbacks (summed)" figure in the summary includes the frame recorder\'s own requestAnimationFrame callback (it runs in the same frame in both windows), so it is a little higher than the game\'s loop alone.',
   'The traced window runs with tracing on: the trace categories (v8 CPU profiler sampling, devtools.timeline, gpu, viz, cc) cost main-thread and GPU-process time, so the traced numbers are higher than the untraced ones; tracingOverhead is traced minus untraced and the untraced window is the one to quote as the cost of the scene.',
   'GPU-process time in the summary is the GPU process main and viz threads, split by the wall-clock window of each renderer frame; it is a time split, not a causal link, and it is not GPU hardware time (the frame recorder\'s gpuMs, a driver timer query, is that).',
   'The per-function split needs a build whose function names survive: a minified bundle without source maps names functions with mangled identifiers and cannot separate three.js from our code (trace a dev-server build for the split).',
@@ -393,7 +397,7 @@ async function traceBody(opts: TraceOptions, deps: TraceDeps, scenario: PerfScen
     const percentFull = handle.bufferPercentFull();
     run.trace = { file: 'trace.json.gz', bytes: stopped.bytes, dataLossOccurred: stopped.dataLossOccurred, bufferPercentFull: percentFull, problem: null };
     run.pinsHeldAtEnd = await session.pinsHeldAtEnd();
-    if (percentFull !== null && percentFull >= 90) run.notes.push(`the trace buffer reached ${percentFull.toFixed(0)}% full: the end of the window may be cut; shorten --seconds`);
+    if (percentFull !== null && percentFull >= 90) run.notes.push(`the trace buffer reached at least ${percentFull.toFixed(0)}% full: the end of the window may be cut; shorten --seconds`);
     if (stopped.dataLossOccurred) run.notes.push('the browser reported that the trace buffer overflowed (dataLossOccurred): events are missing, so the per-frame figures are incomplete; shorten --seconds');
     // Parse the trace ONCE; a trace too big or too broken to parse is a refusal that keeps the file and says how to summarize it later.
     let summary: TraceSummary;
@@ -423,7 +427,7 @@ function headline(s: TraceSummary): NonNullable<TraceRun['summary']> {
 
 function writeRun(dir: string, run: TraceRun): void {
   for (const f of ['trace.json.gz', 'summary.json', 'summary.md']) { const p = join(dir, f); if (existsSync(p)) run.files[f] = statSync(p).size; }
-  writeFileSync(join(dir, 'trace-run.json'), JSON.stringify(run, null, 2) + '\n');
+  writeFileSync(join(dir, 'trace-run.json'), JSON.stringify(redactDeep(run), null, 2) + '\n');
 }
 
 /** The lines the CLI prints at the end. */

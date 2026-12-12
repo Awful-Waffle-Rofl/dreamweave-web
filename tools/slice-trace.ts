@@ -3,7 +3,7 @@
  *
  *   npx tsx tools/slice-trace.ts --in <trace.json[.gz]> --from-ms <n> --to-ms <n> --name <fixture name> [--out tests/fixtures/trace] [--source <text>]
  *
- * Times are ms after the trace's first event. What is kept is `sliceEvents` (tools/lib/trace-fixture-lib.ts): nothing is edited or synthesized. Offline: no browser, no game.
+ * Times are ms after the trace's first event. What is kept is `sliceEvents` (tools/lib/trace-fixture-lib.ts): credential query parameters in any string are REDACTED (trace-redact.ts), nothing else is edited or synthesized. Offline: no browser, no game.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -26,7 +26,7 @@ export function main(argv: string[]): number {
   writeFileSync(join(out, `${name}.trace.json.gz`), bytes);
   const s = summarizeTrace(kept);
   writeFileSync(join(out, `${name}.meta.json`), JSON.stringify({
-    name, kind: 'slice of a real trace', generatedBy: 'tools/slice-trace.ts (sliceEvents in tools/lib/trace-fixture-lib.ts)', source: arg(argv, '--source') ?? 'a perf-trace run of the game',
+    name, kind: 'slice of a real trace, redacted (credential query parameters), otherwise unedited', generatedBy: 'tools/slice-trace.ts (sliceEvents in tools/lib/trace-fixture-lib.ts)', source: arg(argv, '--source') ?? 'a perf-trace run of the game',
     sliceMs: [from, to], originalEvents: events.length, keptEvents: kept.length, bytesGzip: bytes.length, frames: s.frames.count, callbacks: s.frames.callbackCount,
   }, null, 2) + '\n');
   console.log(`kept ${kept.length} of ${events.length} events, ${bytes.length} bytes gzip, ${s.frames.count} frames (${s.frames.callbackCount} callbacks)`);

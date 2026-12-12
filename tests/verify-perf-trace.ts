@@ -9,10 +9,10 @@
  * Where a test needs a trace the real one does not contain (a dropped frame, one late frame, a trace with no GPU process), it changes ONE value of the real events (a timestamp, a
  * state string, the metadata) and says so; the shapes are still Chrome's own.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { applyPinsJs, loadScenario, parseScenario, scenarioTierRows, type PerfScenario } from '../tools/lib/perf-scenario.ts';
@@ -23,10 +23,12 @@ import {
   type TraceEvent, type TraceSummary,
 } from '../tools/lib/trace-summary.ts';
 import {
-  TRACE_BUFFER_KB, TRACE_CATEGORIES, TraceRefusal, formatTraceRun, parseTraceArgs, runTrace, startTrace, stopTraceToFile, traceProblem, tracingOverhead, windowMetrics, withPreset,
+  TRACE_BUFFER_KB, TRACE_BUFFER_REPORT_MS, TRACE_CATEGORIES, TraceRefusal, formatTraceRun, parseTraceArgs, runTrace, startTrace, stopTraceToFile, traceProblem, tracingOverhead, windowMetrics, withPreset,
   type Conditions, type Environment, type TraceCdp, type TraceDeps, type TraceOptions, type TraceSession,
 } from '../tools/lib/perf-trace-lib.ts';
 import { main as summaryMain, parseSummaryArgs } from '../tools/perf-trace-summary.ts';
+import { REDACTED, leakProblems, redactDeep, redactText } from '../tools/lib/trace-redact.ts';
+import { sliceEvents } from '../tools/lib/trace-fixture-lib.ts';
 import { isWebGlApiName } from '../tools/lib/webgl-api-names.ts';
 import { FIXTURE_NAME, HITCH_EVERY } from '../tools/lib/trace-fixture-lib.ts';
 import type { RecordedFrame } from '../tools/lib/perf-frame-recorder.ts';
@@ -443,7 +445,7 @@ describe('recording the trace over CDP', () => {
     const h = await startTrace(cdp);
     const start = cdp.calls.find((c) => c.method === 'Tracing.start')!;
     expect(cdp.calls.findIndex((c) => c.method === 'once:Tracing.tracingComplete')).toBeLessThan(cdp.calls.findIndex((c) => c.method === 'Tracing.start'));
-    expect(start.params).toMatchObject({ transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: 500 });
+    expect(start.params).toMatchObject({ transferMode: 'ReturnAsStream', streamCompression: 'gzip', bufferUsageReportingInterval: TRACE_BUFFER_REPORT_MS });
     expect((start.params!.traceConfig as Record<string, unknown>)).toMatchObject({ recordMode: 'recordAsMuchAsPossible', traceBufferSizeInKb: TRACE_BUFFER_KB });
     expect(TRACE_BUFFER_KB).toBeGreaterThanOrEqual(200_000);
     expect((start.params!.traceConfig as { includedCategories: string[] }).includedCategories).toEqual([...TRACE_CATEGORIES]);
@@ -567,6 +569,16 @@ describe('the run: order, refusals, exit codes, what is written', () => {
     expect(b.exitCode).toBe(0); expect(b.run!.trace!.dataLossOccurred).toBe(true); expect(b.run!.notes.join(' ')).toMatch(/dataLossOccurred/);
   });
 
+  it('trace-run.json never echoes a credential parameter, whichever string it arrived in', async () => {
+    const o = opts({ label: 'redact' });
+    const { run } = await runTrace(o, build({ env: { userAgent: 'UA https://h/?account=acct1&password=pw-one&cb=1' } }).deps);
+    const text = readFileSync(join(o.runsDir, 'redact', 'trace-run.json'), 'utf8');
+    expect(text).toContain(`account=${REDACTED}&password=${REDACTED}&cb=1`);
+    expect(leakProblems(text)).toEqual([]);
+    expect(run!.environment!.userAgent, 'the in-memory record is the raw one; only what is written is redacted').toContain('pw-one');
+    for (const f of ['summary.json', 'summary.md']) expect(leakProblems(readFileSync(join(o.runsDir, 'redact', f), 'utf8')), f).toEqual([]);
+  });
+
   it('a browser that cannot trace is a stated refusal (exit 3, in trace-run.json), not a crash, and nothing was recorded', async () => {
     const o = opts({ label: 'noses' }); const { deps, calls } = build({ openRefusal: 'tracing needs a Browser-level CDP session (persistent profile)' });
     const { run, exitCode } = await runTrace(o, deps);
@@ -614,7 +626,7 @@ describe('the run: order, refusals, exit codes, what is written', () => {
     expect(a.run!.notes.join(' ')).not.toMatch(/% full/);
     const b = await runTrace(opts({ label: 'buf-hi' }), build({ usage: [93, 95] }).deps);
     expect(b.run!.trace!.bufferPercentFull).toBeCloseTo(95, 9);
-    expect(b.run!.notes.join(' ')).toMatch(/95% full/);
+    expect(b.run!.notes.join(' ')).toMatch(/at least 95% full/);
   });
 
   it('an unknown scenario is a usage error before the lock; a preflight skip passes its code through without opening a browser', async () => {
@@ -696,5 +708,61 @@ describe('three.js method names by name', () => {
     for (const v of Object.values(THREE) as unknown[]) if (typeof v === 'function' && (v as { prototype?: unknown }).prototype) protos.push((v as { prototype: Record<string, unknown> }).prototype);
     const seen = new Set(summarizeTrace(readTraceFile(GAME_SLICE)).functions.map((f) => f.name.slice(f.name.lastIndexOf('.') + 1)));
     for (const n of THREE_METHOD_NAMES) expect(protos.some((p) => typeof Object.getOwnPropertyDescriptor(p, n)?.value === 'function') || seen.has(n), n).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Nothing private in a committed trace, or in what the tool writes to be shared.
+describe('redaction: no credentials, home paths or private addresses in fixtures or in the tool\'s shared outputs', () => {
+  const dir = join(__dirname, 'fixtures', 'trace');
+  const textOf = (f: string): string => (f.endsWith('.gz') ? gunzipSync(readFileSync(join(dir, f))).toString('utf8') : readFileSync(join(dir, f), 'utf8'));
+
+  it('every committed trace fixture (and its meta) is free of credential parameters, home paths and non-loopback IPv4 addresses', () => {
+    const files = readdirSync(dir).filter((f) => /\.(trace\.json\.gz|trace\.json|meta\.json|json)$/.test(f));
+    expect(files.length).toBeGreaterThanOrEqual(4);
+    for (const f of files) expect(leakProblems(textOf(f)), f).toEqual([]);
+  });
+
+  it('the detector finds what it is for (positive controls), and lets loopback, versions and REDACTED values pass', () => {
+    expect(leakProblems('ws://127.0.0.1:9100/?account=acct1&password=Secret1&cb=x')).toEqual(['account=acct1...', 'password=Secret1...']);
+    expect(leakProblems('https://x/c?client-id=NO_AUTH&apikey=0ded60c75e44')).toEqual(['apikey=0ded60c75e44...']);
+    // Built from pieces so this file itself holds no home-path literal (the push scan reads added lines).
+    const H = '/ho' + 'me/', U = '/Us' + 'ers/', W = 'C:' + '\\' + 'Us' + 'ers' + '\\';
+    expect(leakProblems(`x ${H}someone/repos/y`)).toHaveLength(1);
+    expect(leakProblems(`x ${U}someone/y`)).toHaveLength(1);
+    expect(leakProblems(`${W}someone\\y`)).toHaveLength(1);
+    expect(leakProblems(`{"p":"${W.replace(/\\/g, '\\\\')}someone\\\\y"}`)).toHaveLength(1);
+    const A = '192.' + '168.7.9', B = '10.' + '1.2.3';
+    expect(leakProblems(`connect ${A}:22 and ${B}`)).toEqual([`IPv4 ${A}`, `IPv4 ${B}`]);
+    expect(leakProblems('ws://127.0.0.1:3290/ HeadlessChrome/158.0.0.0 Edg/158.0.0.0 v148.0.7778.96 account=REDACTED&password=REDACTED&token=')).toEqual([]);
+  });
+
+  it('redactText replaces the VALUE of credential parameters only, in urls inside any string; redactDeep walks arrays and objects and keeps numbers', () => {
+    expect(redactText('http://h/?x=1&account=acct1&password=pw-one&cb=perf&diag=1')).toBe(`http://h/?x=1&account=${REDACTED}&password=${REDACTED}&cb=perf&diag=1`);
+    expect(redactText('a?apikey=abc-123&client-id=NO_AUTH&Token=zzz#frag')).toBe(`a?apikey=${REDACTED}&client-id=NO_AUTH&Token=${REDACTED}#frag`);
+    expect(redactDeep({ a: ['?password=p', 3, null, { u: '&account=x"' }], n: 5 })).toEqual({ a: [`?password=${REDACTED}`, 3, null, { u: `&account=${REDACTED}"` }], n: 5 });
+  });
+
+  it('sliceEvents redacts every string of the events it keeps, and keeps the rest of the event as it was', () => {
+    const base = real().find((e) => e.ph === 'X' && e.name === 'FireAnimationFrame')!;
+    const leaky: TraceEvent = { ...base, args: { data: { url: 'ws://127.0.0.1:1/?account=acct1&password=pw&cb=1', n: 7 } }, name: base.name };
+    const out = sliceEvents([...real(), leaky], 0, Number.MAX_SAFE_INTEGER);
+    const hit = out.find((e) => JSON.stringify(e.args ?? {}).includes('cb=1'))!;
+    expect(hit.args).toEqual({ data: { url: `ws://127.0.0.1:1/?account=${REDACTED}&password=${REDACTED}&cb=1`, n: 7 } });
+    expect(hit.ts).toBe(base.ts);
+    expect(leakProblems(JSON.stringify(out))).toEqual([]);
+  });
+
+  it('what the tool writes to be shared (summary.json, summary.md, trace-run.json) holds no credential even when the trace did: a trace whose profile names a url with them', () => {
+    const ev = clone(real());
+    const node = ev.find((e) => e.name === 'ProfileChunk')!;
+    const nodes = (node.args as { data: { cpuProfile: { nodes: Array<{ callFrame: { url: string } }> } } }).data.cpuProfile.nodes;
+    const leaky = 'ws://127.0.0.1:3290/index-A1b2C3d4.js?account=acct1&password=pw-one';
+    for (const n of nodes) n.callFrame.url = n.callFrame.url === '' ? '' : leaky;
+    const s = summarizeTrace(ev);
+    const text = JSON.stringify(s) + formatSummaryMd(s);
+    expect(text).toContain('index-A1b2C3d4.js?account=REDACTED&password=REDACTED');
+    expect(leakProblems(text)).toEqual([]);
+    expect(text).not.toContain('pw-one');
   });
 });

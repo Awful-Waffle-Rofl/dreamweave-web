@@ -560,6 +560,22 @@ export function panelsAddedNothing(apply: unknown): string | null {
   return `no panel key opened anything (panels already open at base: ${(p.panelsAtBase ?? []).join(', ') || 'none'}; ${(p.restoredAtOnce ?? []).length} key(s) closed a panel that was open at base and were pressed back; ${(p.noEffect ?? []).length} key(s) had no visible effect): this rung would measure the rung before it`;
 }
 
+/**
+ * A panels rung whose key REPLACED a panel that was open at base cannot be put back: the panels window shows one panel at a time, and pressing the new panel's key again closes the window
+ * instead of returning to the base panel (unless that panel returns to the previous one). The reason to refuse that rung at its apply, from the node apply's answer; null when no key did.
+ */
+export function panelsReplacedBase(apply: unknown): string | null {
+  const steps = (apply as { steps?: Array<{ step?: string; added?: Array<{ key?: string; replaced?: string[] }>; panelsAtBase?: string[] }> } | null | undefined)?.steps;
+  const p = steps?.find((s) => s.step === 'panels');
+  if (!p || !Array.isArray(p.added)) return null;
+  const base = new Set(p.panelsAtBase ?? []);
+  for (const a of p.added) {
+    const hit = (a.replaced ?? []).filter((id) => base.has(id));
+    if (hit.length > 0) return `key ${a.key} replaced a panel that was open at base (${hit.join(', ')}); a key press cannot put it back, so the revert would leave the browser changed. Close that panel before the run, or name only keys that open beside nothing`;
+  }
+  return null;
+}
+
 export interface LadderAnalysis {
   refreshMs: number;
   slowThresholdMs: number;
@@ -601,7 +617,7 @@ export function analyzeLadder(
   for (const [idx, row] of rows.entries()) {
     const steps = row.name.split('+') as StepId[];
     const mine = records.filter((r) => r.step.ablation === row.name);
-    const nothingOpened = panelsAddedNothing(mine[0]?.nodeInfo?.apply);
+    const nothingOpened = panelsAddedNothing(mine[0]?.nodeInfo?.apply) ?? panelsReplacedBase(mine[0]?.nodeInfo?.apply);
     const refusal = refused[row.name] ?? (nothingOpened ? { reason: nothingOpened } : undefined);
     if (refusal) { rungs.push({ name: row.name, steps, refused: true, reason: refusal.reason ?? 'refused' }); continue; }
     const paired = mine.map((r) => prevOf.get(r) as SliceRecord);
