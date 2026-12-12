@@ -155,6 +155,34 @@ describe('GameFilesClient: the job does not wait for persist()', () => {
     }
   });
 
+  it('an instant persist() on a live worker never sends a record ahead of the job (it would make the job busy)', async () => {
+    const { client, workers } = harness(async () => true);
+    const first = client.start({ source: 'mega', consent: true });
+    await tick();
+    workers[0].emit({ type: 'result', id: workers[0].jobId(), result: { ok: false, status: 'error', error: 'network', perFile: [], state: null } });
+    await first; // the worker stays alive: a retry goes to the same one
+    const second = client.start({ source: 'mega', consent: true });
+    await tick();
+    await tick();
+    expect(workers).toHaveLength(1);
+    expect(workers[0].posted.map((m) => m.type)).toEqual(['start-mega', 'start-mega']);
+    workers[0].emit({ type: 'result', id: (workers[0].posted[1] as { id: number }).id, result: DONE(true) });
+    await second;
+    expect(recorded(workers[0])).toHaveLength(0); // both jobs carried the answer themselves
+  });
+
+  it('a mid-job answer beats a different value the result already holds', async () => {
+    const d = deferredPersist();
+    const { client, workers } = harness(d.persist);
+    const job = client.start({ source: 'mega', consent: true });
+    await tick();
+    d.resolve(false); // the browser now refuses, while the saved value from an earlier session says true
+    await tick();
+    workers[0].emit({ type: 'result', id: workers[0].jobId(), result: DONE(true) });
+    expect((await job).state?.storagePersisted).toBe(false);
+    expect(recorded(workers[0])).toEqual([expect.objectContaining({ value: false })]);
+  });
+
   it('a persist() that rejects or throws counts as "unknown" and blocks nothing', async () => {
     for (const persist of [() => Promise.reject(new Error('denied')), () => { throw new Error('no storage'); }] as Array<() => Promise<boolean | null>>) {
       const { client, workers } = harness(persist);

@@ -189,12 +189,14 @@ export class GameFilesClient {
     // otherwise recorded in state.json and handed to onStoragePersisted when it comes.
     const epoch = this.stopEpoch;
     let answer: { value: boolean | null } | null = null;
+    /** Set once this call's job is about to be posted: an answer that came earlier rides the job, and a record sent ahead of it could make the job "busy". */
+    let jobPosted = false;
     const asked = this.askPersist().then((value) => {
       answer = { value };
       this.knownPersisted = value; // a fact about this browser, kept even if this call was stopped
       if (epoch !== this.stopEpoch) return; // stopped or disposed meanwhile: nothing to update
       for (const cb of [...this.persistListeners]) { try { cb(value); } catch { /* listener bug */ } }
-      if (this.jobsRunning === 0) this.recordPersisted(value);
+      if (jobPosted && this.jobsRunning === 0) this.recordPersisted(value);
     });
     // A one-tick head start, not a wait: an answer that comes at once (Chrome, Edge) goes out with the job and lands in the
     // job's own state write. Anything slower is overlaid / recorded later. A stop during the tick ends the call as before.
@@ -204,6 +206,7 @@ export class GameFilesClient {
       return { ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null };
     }
     const storagePersisted: boolean | null = (answer as { value: boolean | null } | null)?.value ?? this.knownPersisted ?? null;
+    jobPosted = true;
     this.jobsRunning++;
     let result: AcquisitionResult | LocalImportResult;
     try {
@@ -217,9 +220,11 @@ export class GameFilesClient {
     const settled = answer as { value: boolean | null } | null;
     if (settled && epoch === this.stopEpoch) {
       // The answer came before the job ended: the result carries it, as it did when the job waited for it.
-      // The worker's state holds the "unknown" this call sent; a value already there (never, from this worker) is kept.
-      if (result.state && result.state.storagePersisted === null) result = { ...result, state: { ...result.state, storagePersisted: settled.value } };
-      if (this.jobsRunning === 0) this.recordPersisted(settled.value);
+      // A non-null answer is the freshest word of the browser, so it beats whatever the job's state held (a saved value
+      // from an earlier session, or the "unknown" this call sent). null ("no such API") overlays nothing.
+      if (result.state && settled.value !== null) result = { ...result, state: { ...result.state, storagePersisted: settled.value } };
+      // A job that went out carrying this very answer wrote it itself.
+      if (this.jobsRunning === 0 && settled.value !== storagePersisted) this.recordPersisted(settled.value);
     }
     // A refusal because a job is already running must not overwrite that job's live status.
     if (!result.busy) this._status = result.status;
