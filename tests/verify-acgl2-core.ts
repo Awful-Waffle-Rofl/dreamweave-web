@@ -144,7 +144,7 @@ describe('acgl2 Acgl2 constructor', () => {
     expect(a.health).toEqual({ ok: true });
     expect(a.finishPrograms()).toBeNull();
     const expected = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).length;
-    expect(expected).toBe(4); // land, mesh, punch, cell
+    expect(expected).toBe(5); // land, mesh, punch, cell, particle
     // the self-check owns one program; the family adds `expected`
     const links = fake.log.map((c, i) => [c.name, i] as const).filter(([n]) => n === 'linkProgram').map(([, i]) => i);
     expect(links.length).toBe(1 + expected);
@@ -172,10 +172,10 @@ describe('acgl2 Acgl2 constructor', () => {
   it('the gl_DrawID variants compile only when multidraw is on AND the extension exists (lazily, once)', () => {
     const off = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl });
     expect(off.finishPrograms()).toBeNull();
-    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'punch']); // extension present, switch off: no extra compile
+    expect(Array.from(off.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'particle', 'punch']); // extension present, switch off: no extra compile
     const on = new Acgl2({ gl: createFakeGl({ extensions: ['WEBGL_multi_draw'] }).gl, executor: { multidraw: true } });
     expect(on.finishPrograms()).toBeNull();
-    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    expect(Array.from(on.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti']);
     // switching it on later compiles them then, rebuilds the table, and a second switch compiles nothing more
     const fake = createFakeGl({ extensions: ['WEBGL_multi_draw'] });
     const late = new Acgl2({ gl: fake.gl });
@@ -184,7 +184,7 @@ describe('acgl2 Acgl2 constructor', () => {
     late.setExecutorOptions({ multidraw: true });
     expect(late.finishPrograms()).toBeNull();
     expect(fake.count('linkProgram')).toBe(links + 3);
-    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'punch', 'punchMulti']);
+    expect(Array.from(late.programs!.programs.keys()).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti']);
     expect(late.standardPipelines()![0].programMulti?.name).toBe('meshMulti');
     late.setExecutorOptions({ multidraw: false }); late.setExecutorOptions({ multidraw: true });
     expect(fake.count('linkProgram')).toBe(links + 3);
@@ -192,7 +192,7 @@ describe('acgl2 Acgl2 constructor', () => {
     const none = createFakeGl();
     const n = new Acgl2({ gl: none.gl, executor: { multidraw: true } });
     n.finishPrograms();
-    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'punch']);
+    expect(Array.from(n.programs!.programs.keys()).sort()).toEqual(['cell', 'land', 'mesh', 'particle', 'punch']);
   });
 
   it('PIPE_CELL is the cell program in the opaque pass with the standard opaque state (LESS, depth write, cull back, no blend); its multi variant follows multidraw', () => {
