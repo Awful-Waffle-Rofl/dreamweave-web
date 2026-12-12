@@ -44,6 +44,7 @@ import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
 import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
 import type { LayerTexMerge } from '@ac/world-geom';
+import { DynamicParts, type SurfaceRemap } from './DynamicParts.js';
 
 export const CELL_SIZE = 24;
 export const BLOCK_SIZE = 192;
@@ -86,6 +87,11 @@ export const PART_CELL_MESH = 8;
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
 interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number }
+
+export interface WorldOptions {
+  /** Part rows reserved for the dynamic band (rows 0..n-1 of the part-matrix texture; static parts start at n). 0 = no dynamic parts (the default here). */
+  dynamicParts?: number;
+}
 
 export interface FrameInputLike {
   view: Float64Array;
@@ -156,6 +162,9 @@ export class World {
   objOf!: Int32Array;
   flags!: Uint8Array; alive!: Uint8Array;
   private partTop = 0;
+  /** Rows [0, dynCap) are the dynamic band; `dyn` manages them (null when the band is empty). */
+  readonly dynCap: number;
+  readonly dyn: DynamicParts | null;
   private freeParts: number[] = [];
   liveParts = 0;
 
@@ -231,8 +240,17 @@ export class World {
     private readonly parts: PartMatrices,
     private ubos: FrameUbos,
     public store: ModelStore,
+    opts: WorldOptions = {},
   ) {
-    this.growParts(4096);
+    const want = opts.dynamicParts ?? 0;
+    if (typeof want !== 'number' || !Number.isFinite(want) || want < 0) throw new RangeError(`acgl2: dynamicParts must be a finite number >= 0 (got ${String(want)})`);
+    const band = Math.floor(want);
+    this.dynCap = band;
+    let cap0 = 4096;
+    while (cap0 < band * 2) cap0 *= 2;
+    this.growParts(cap0);
+    this.partTop = band; // static parts take rows from the end of the dynamic band (see DynamicParts.ts)
+    this.dyn = band > 0 ? new DynamicParts(this, this.parts, band) : null;
     for (let s = MAX_BLOCKS - 1; s >= 0; s--) this.freeSlots.push(s);
   }
 
@@ -265,6 +283,7 @@ export class World {
     if (slot + 1 > this.blockCount) this.blockCount = slot + 1;
     this.rebuildActive();
     this.lodDirty = true;
+    this.dyn?.blocksChanged(); // a dynamic part reaching into the new block is filed there at the next cull
     return slot;
   }
 
@@ -438,14 +457,19 @@ export class World {
     if (slot < 0) return;
     this.clearObjects(slot);
     this.dropTerrain(slot);
-    // Free this block's own cell lists (nodes of parts owned by neighbours too).
+    this.freeBlockLists(slot);
+    if (this.cellPins[slot] > 0) { this.cellOnly[slot] = 1; this.lodDirty = true; return; }
+    this.freeSlot(slot);
+  }
+
+  /** Free a block's own cell lists (nodes of parts owned by neighbours too); dynamic parts forget them first (their nodes are freed here). */
+  private freeBlockLists(slot: number): void {
+    this.dyn?.blockLists(slot);
     for (let c = 0; c < CELLS_PER_BLOCK; c++) {
       let n = this.head[slot * CELLS_PER_BLOCK + c];
       while (n >= 0) { const nx = this.nodeNext[n]; this.freeNode(n); n = nx; }
       this.head[slot * CELLS_PER_BLOCK + c] = -1;
     }
-    if (this.cellPins[slot] > 0) { this.cellOnly[slot] = 1; this.lodDirty = true; return; }
-    this.freeSlot(slot);
   }
 
   private freeSlot(slot: number): void {
@@ -645,7 +669,7 @@ export class World {
     }
     this.cellEntries.delete(id);
     const slot = e.slot;
-    if (--this.cellPins[slot] === 0 && this.cellOnly[slot] === 1 && this.blockKey[slot] >= 0) this.freeSlot(slot);
+    if (--this.cellPins[slot] === 0 && this.cellOnly[slot] === 1 && this.blockKey[slot] >= 0) { this.freeBlockLists(slot); this.freeSlot(slot); } // a dynamic part may have been filed in the terrain-less block's grid lists
     this.store.collect?.();
     return true;
   }
@@ -676,6 +700,14 @@ export class World {
     this.stamp[i] = this.frameStamp;
     return true;
   }
+
+  /**
+   * THE entry point every list walker calls for a part it is about to draw, after `claimPart(i)` returned true and the frustum and level tests
+   * passed: marks a dynamic part's object in `dyn.drawnLastFrame` and returns the object's surface remap (null when it has none, and for every
+   * static part). The 24 m grid walk in `cull` does this inline; the env-cell walk must call it. Order: `dyn.beginFrame()` before any walk,
+   * `dyn.endFrame()` after all of them (grid and cells), or a bit set by a late walk is lost.
+   */
+  markDrawn(i: number): SurfaceRemap | null { return i < this.dynCap ? this.dyn!.partDrawn(i) : null; }
 
   // ----------------------------------------------------------------------------------------------- the cell frame (M2, A2.5)
   /** Which cells draw this frame and how (`setCellDraw`, called by `Acgl2.setCellFrame`): the ids are COPIED, the host reuses its sets. */
@@ -745,6 +777,92 @@ export class World {
     for (let n = this.head[slot * CELLS_PER_BLOCK + cell]; n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
     return out;
   }
+
+  // ================================================================================================ dynamic-part filing
+  // The primitives DynamicParts.ts files a moving part with. They use the same 24 m grid, node pool and loaded-block test as `fileSphere`.
+
+  /**
+   * The cell lists (`slot * 64 + cell`) part `i`'s bounding sphere touches among the LOADED blocks, written to `out` in the order `fileSphere` would
+   * file them. Returns how many there are, which can exceed `out.length` (only the first `out.length` are written: grow and call again).
+   */
+  dynTouchedCells(i: number, out: Int32Array): number {
+    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i];
+    const x0 = Math.floor((cx - r) / CELL_SIZE), x1 = Math.floor((cx + r) / CELL_SIZE);
+    const z0 = Math.floor((cz - r) / CELL_SIZE), z1 = Math.floor((cz + r) / CELL_SIZE);
+    const r2 = r * r;
+    let n = 0;
+    for (let gx = x0; gx <= x1; gx++) {
+      const bx = gx >> 3;
+      if (bx < 0 || bx > 255) continue;
+      const rx = gx * CELL_SIZE;
+      const ddx = cx < rx ? rx - cx : cx > rx + CELL_SIZE ? cx - rx - CELL_SIZE : 0;
+      for (let gz = z0; gz <= z1; gz++) {
+        const by = gz >> 3;
+        if (by < 0 || by > 255) continue;
+        const rz = gz * CELL_SIZE;
+        const ddz = cz < rz ? rz - cz : cz > rz + CELL_SIZE ? cz - rz - CELL_SIZE : 0;
+        if (ddx * ddx + ddz * ddz > r2) continue;
+        const slot = this.slotByKey[bx << 8 | by];
+        if (slot < 0) continue;
+        if (n < out.length) out[n] = slot * CELLS_PER_BLOCK + (gx & 7) * 8 + (gz & 7);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Slot of the loaded block containing world point (x, z), or -1. */
+  dynBlockSlotAt(x: number, z: number): number {
+    const bx = Math.floor(x / BLOCK_SIZE), by = Math.floor(z / BLOCK_SIZE);
+    if (!(bx >= 0 && bx <= 255 && by >= 0 && by <= 255)) return -1; // written so NaN fails it too
+    return this.slotByKey[bx << 8 | by];
+  }
+
+  /** File part `i` in cell list `h` (`slot * 64 + cell`). */
+  dynLink(h: number, i: number): void {
+    const n = this.allocNode();
+    this.nodePart[n] = i; this.nodeNext[n] = this.head[h]; this.head[h] = n;
+  }
+
+  /** Remove part `i`'s node from cell list `h`; false when it was not there. */
+  dynUnlink(h: number, i: number): boolean {
+    let prev = -1;
+    for (let n = this.head[h]; n >= 0; prev = n, n = this.nodeNext[n]) {
+      if (this.nodePart[n] !== i) continue;
+      if (prev < 0) this.head[h] = this.nodeNext[n]; else this.nodeNext[prev] = this.nodeNext[n];
+      this.freeNode(n);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * File dynamic part `i` in env cell `cellId`'s list (the lists A2.2's `addCellPart` fills, keyed as `cellId | 0`). The cell need not be open: the
+   * node waits in its list, and `removeCell` only frees nodes of dead parts, so a dynamic part survives its cell closing and reopening.
+   */
+  dynLinkCell(cellId: number, i: number): void {
+    const n = this.allocNode();
+    const key = cellId | 0;
+    this.nodePart[n] = i; this.nodeNext[n] = this.cellLists.get(key) ?? -1;
+    this.cellLists.set(key, n);
+  }
+
+  /** Remove part `i`'s node from env cell `cellId`'s list; false when it was not there. */
+  dynUnlinkCell(cellId: number, i: number): boolean {
+    const key = cellId | 0;
+    let prev = -1;
+    for (let n = this.cellLists.get(key) ?? -1; n >= 0; prev = n, n = this.nodeNext[n]) {
+      if (this.nodePart[n] !== i) continue;
+      // An emptied list keeps its key (head -1): deleting and re-adding keys as an object walks between cells would churn the Map's table, an allocation per rehash.
+      if (prev < 0) this.cellLists.set(key, this.nodeNext[n]); else this.nodeNext[prev] = this.nodeNext[n];
+      this.freeNode(n);
+      return true;
+    }
+    return false;
+  }
+
+  /** Cell lists in a block (`dynTouchedCells`' `h` values are `slot * CELLS_PER_BLOCK + cell`). */
+  static readonly CELLS_PER_BLOCK = CELLS_PER_BLOCK;
 
   // ===================================================================================================== frame: cull
   private growOp(): void {
@@ -919,11 +1037,14 @@ export class World {
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
+    const dyn = this.dyn;
+    if (dyn !== null) dyn.beginFrame();
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
     if (this.landscapeDraws) this.cullLandscape(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
     if (this.cellFrameOn && this.cellDrawN > 0) this.cullCells(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
     this.sortOpaque();
     this.sortAlpha();
+    if (dyn !== null) dyn.endFrame(); // after BOTH walks: a bit a walk set is published here
     st.records = this.opaqueCount;
     st.alphaRecords = this.alphaCount;
     if (this.profiling) st.cullMs = now() - t0;
@@ -966,18 +1087,21 @@ export class World {
           if (mi < 0) continue;
           const mesh = meshes[mi];
           st.partsDrawn++;
+          const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one)
           const ordered = mesh.ordered;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
           let dsq = -1;
           for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
             const p = batches.pipeline[b];
+            let bk = batches.bucket[b], sl = batches.slot[b];
+            if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
             if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
-              if (ordered) this.pushTail(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
-              else this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+              if (ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
+              else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
             } else {
               if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
-              this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+              this.pushAlpha(p, bk, i, sl, batches.first[b], batches.count[b], dsq);
             }
           }
         }
@@ -1010,8 +1134,7 @@ export class World {
         if (mi < 0) continue;
         const mesh = meshes[mi];
         st.partsDrawn++;
-        // HOOK (A3.0, #462, acgl2-dynparts): the dynamic-part band's contract for an env-cell list walk is `claimPart(i)` for the draw-once stamp (this stamp check) and, for a
-        // band row (`i < dyn.cap`), `dyn.partDrawn(i)` here, once the part is known to draw. Not on acgl2 yet: whichever of #459 and #462 lands second wires the call.
+        const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];
@@ -1019,10 +1142,12 @@ export class World {
         let dsq = -1;
         for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
           const p = CELL_PIPELINE_OF[batches.pipeline[b]];
-          if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+          let bk = batches.bucket[b], sl = batches.slot[b];
+          if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+          if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
           else {
             if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
-            this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+            this.pushAlpha(p, bk, i, sl, batches.first[b], batches.count[b], dsq);
           }
         }
       }
