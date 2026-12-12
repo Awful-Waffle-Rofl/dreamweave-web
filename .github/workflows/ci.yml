@@ -20,7 +20,7 @@ name: CI
 # push with `node tools/ci-path-filter-lib.mjs <files>`).
 on:
   push:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
@@ -40,7 +40,7 @@ on:
       - '!LICENSE'
       - '!.gitignore'
   pull_request:
-    branches: [main]
+    branches: [main, acgl2]
     paths:
       - '**'
       - '!**.md'
@@ -121,6 +121,12 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
+
+      # @ac/acgl2 stays free of three.js and @ac/renderer: the compile graph of its tsconfig is checked.
+      - name: acgl2 boundary check and selftest
+        run: |
+          npx tsx tools/check-acgl2-boundary.selftest.ts
+          npx tsx tools/check-acgl2-boundary.ts
 
   test:
     name: test (${{ matrix.shard }})
