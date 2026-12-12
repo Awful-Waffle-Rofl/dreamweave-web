@@ -15,8 +15,9 @@
  *                         is as `setObjectPose`. Then every attached item is recomposed from the holder's part and posed in the same cells.
  *                         LIFETIME: `cells` is copied (a host may reuse one scratch array for every object). `frames` is NOT: the layer keeps the
  *                         reference, because `attach` and the recomposition of the holder's items read the holder part's frame from it, so it must be a
- *                         per-object array that stays valid and unchanged until that object's next `setPose` (`AnimationPlayer.getPartTransforms()` of
- *                         that object is). A host that animates from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
+ *                         per-object array (`AnimationPlayer.getPartTransforms()` of that object is). The owner may rewrite it in place between two poses
+ *                         (pose blend does), so the layer reads it only inside `setPose` / `attach` and keeps nothing derived from it. A host that animates
+ *                         from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
  *   objects.attach(holder, item, location, placement?)
  *                         `item` becomes a child of `holder` at the holder Setup's holding location `location` (the ParentLocation of the ParentEvent /
  *                         CreateObject). `placement` is the item's own placement frame (the ParentEvent's, `SetPlacementFrame`); omitted keeps the
@@ -255,6 +256,20 @@ export class ServerObjects {
   }
 
   isLive(h: number): boolean { return this.lookup(h) !== null; }
+
+  /**
+   * The object's ObjScale changed after create (the host rescales a holder live): the layer multiplies THIS scale into the pose and uses it as the holder's chain scale for
+   * the items it holds, so they are re-posed correctly by the next `setPose`. A bad scale is 1, as at create. False for a dead handle.
+   */
+  setScale(h: number, objScale: number): boolean {
+    const o = this.lookup(h);
+    if (o === null) return false;
+    o.scale = Number.isFinite(objScale) && objScale > 0 ? objScale : 1;
+    return true;
+  }
+
+  /** Whether any part of the object is filed in a cell list now (`DynamicParts.isFiled`): false for a dead handle, an unposed or hidden object, one that touches nothing loaded. An attached item reports its own filing. */
+  isFiled(h: number): boolean { return this.lookup(h) !== null && this.dyn.isFiled(h); }
 
   /** The ObjDesc the object was created with (null: none), for A3.1. */
   descOf(h: number): ObjDesc | null { return this.lookup(h)?.desc ?? null; }

@@ -200,6 +200,7 @@ import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamwea
 import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
+import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
 import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
 import { skyFrameSource } from './dreamweave/acgl2/skySource.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
@@ -2738,6 +2739,7 @@ async function main() {
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   const acgl2CellHub = acgl2Page ? new Acgl2CellFeedHub((where, err) => console.warn(`[acgl2] cell feed ${where} failed`, err)) : null;
   const acgl2IndoorClips = new Map<number, ClipRect>();
+  const NO_SERVER_OBJECTS: ReadonlyMap<number, never> = new Map<number, never>();
   const acgl2PortedMeshes = new Set<THREE.Object3D>();
   // Terrain loads and unloads reach the feed as the data loads (the hub replays them when acgl2 is first built).
   if (acgl2Hub) terrainRenderer.setLandblockObserver(landblockObserverFor(acgl2Hub));
@@ -24466,6 +24468,18 @@ async function main() {
         }),
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
         viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
+      },
+      // The server-object feed (M3, A3.3): creatures, NPCs, players, ground items and held items are posed into acgl2 from the objects three runs (the animation
+      // player's own part frames, the root's place and cell), and only the ones acgl2 drew lose their part nodes in three's main pass. `serverObjectManager` is read
+      // fresh each call: it is built after this block, at login.
+      objects: {
+        feed: new Acgl2ObjectFeed({
+          objects: () => serverObjectManager?.getAllObjects() ?? NO_SERVER_OBJECTS,
+          frames: (guid) => serverObjectManager?.partFramesOf(guid) ?? null,
+          cellHeld: (id) => acgl2CellHub.holds(id),
+          cellVersion: () => acgl2CellHub.version,
+          appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
+        }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err)),
       },
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.

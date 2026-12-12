@@ -167,9 +167,12 @@ export function hasLightingOn(physicsState: number): boolean {
   return (physicsState & PhysicsState.LightingOn) !== 0;
 }
 
+/** The answer for an owner with no lights: one shared array, so a per-frame caller (the acgl2 object feed) allocates nothing. */
+const NO_LIGHTS: readonly THREE.PointLight[] = Object.freeze([]) as readonly THREE.PointLight[];
+
 /** The PointLights currently attached to `root` as its object lights. */
 export function objectLightsOf(root: THREE.Object3D): readonly THREE.PointLight[] {
-  return objectLights.get(root) ?? [];
+  return objectLights.get(root) ?? NO_LIGHTS;
 }
 
 /**

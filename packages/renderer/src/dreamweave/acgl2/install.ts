@@ -5,6 +5,7 @@ import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js'
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
+import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -35,6 +36,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setCellFrame?(frame: CellFrame): void;
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
+  /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it and three keeps drawing every server object). */
+  readonly serverObjects?: Acgl2ObjectTarget | null;
+  /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
+  readonly appearance?: Acgl2ObjectDresser | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -98,6 +103,11 @@ export interface Acgl2InstallDeps {
      */
     viewerLight?(out: Float64Array): boolean;
   };
+  /**
+   * The server-object feed (A3.3): `feed` is attached to the instance's `serverObjects`, updated every frame BEFORE acgl2's `beginFrame` (after the cell feed),
+   * and its drawn objects' part nodes are hidden from three's main pass (`feed.drawables`). Absent: three draws every server object, and no dynamic band is reserved.
+   */
+  objects?: { feed: Acgl2ObjectFeed };
   /** Builds the Acgl2 (a dynamic import of @ac/acgl2 in main.ts, so a deployed bundle carries none of it); resolves once. */
   load(): Promise<Acgl2Factory>;
   now?: () => number;
@@ -128,6 +138,10 @@ export interface Acgl2Info {
   worldFeed: 'none' | 'attached';
   /** The env-cell feed: attached to acgl2 (cells draw there, in every view) or not (three draws every cell). */
   cellFeed: 'none' | 'attached';
+  /** The server-object feed: attached to acgl2's object layer (drawn objects move off three) or not. */
+  objectFeed: 'none' | 'attached';
+  /** The feed's books (zeros while detached). */
+  objects: ObjectFeedCounts | null;
   /** True between `webglcontextlost` and a successful restore: three draws everything meanwhile. */
   contextLost: boolean;
   feed: Acgl2FeedHub['counts'];
@@ -167,7 +181,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const { host, hub } = deps;
   const now = deps.now ?? (() => performance.now());
   const log = deps.log ?? ((msg: string, err?: unknown) => { console.warn(msg, err ?? ''); });
-  const handle = createAcgl2Handle();
+  const handle = createAcgl2Handle(deps.search);
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
@@ -181,6 +195,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let failure: string | null = null;
   let feedState: Acgl2Info['worldFeed'] = 'none';
   let cellState: Acgl2Info['cellFeed'] = 'none';
+  let objectState: Acgl2Info['objectFeed'] = 'none';
+  let objectFrameNo = 0;
   let cellFrameNo = 0;
   const hidden: THREE.Object3D[] = [];
   const viewerOut = new Float64Array(8);
@@ -194,6 +210,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.cells?.hub.detach();
     cellState = 'none';
   };
+  // The object feed goes away: its books are dropped without calling the dead (or switched-off) instance.
+  const detachObjects = (): void => {
+    deps.objects?.feed.detach();
+    objectState = 'none';
+  };
   const fail = (reason: string, err?: unknown): void => {
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
@@ -206,6 +227,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
     detachCells();
+    detachObjects();
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -220,7 +242,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!renderer) { fail('no WebGL renderer'); return false; }
     let a: Acgl2Instance;
     try {
-      a = factory({ gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search) } });
+      a = factory({
+        gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search) },
+        ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
+      });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
       return false;
@@ -253,7 +278,17 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.cells.hub.attach(cellFeed); // the next update loads every cell the host holds then
       cellState = 'attached';
     }
+    attachObjects(a);
     return true;
+  };
+
+  /** Attach the object feed to the instance's object layer (null when it has none: three then draws every server object). Safe to call again. */
+  const attachObjects = (a: Acgl2Instance): void => {
+    if (!deps.objects || objectState === 'attached') return;
+    const layer = a.serverObjects;
+    if (!layer) return;
+    deps.objects.feed.attach(layer, a.appearance ?? null);
+    objectState = 'attached';
   };
 
   /** Whether acgl2 draws the frame now (the hook's own test, minus the per-frame focus work): what the caster exclusion must agree with. */
@@ -314,13 +349,23 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         const on = deps.cells.viewerLight(viewerOut), v = viewerOut;
         a.setViewerLight(on, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
       }
-      // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
-      if (ported !== NO_ROOTS) {
-        hidden.length = 0;
-        for (const o of ported) hidden.push(o);
-        if (deps.cells.hub.lastFrameTaken) deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
-        ported = hidden;
+    }
+    // The server objects: posed into acgl2 now (before beginFrame), and only the ones it drew are hidden from three. Only with the world fed (an object acgl2
+    // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
+    let objectsDrawn = false;
+    if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
+      try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); objectsDrawn = true; } catch (err) {
+        log('[acgl2] object feed update threw', err);
+        try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }
       }
+    }
+    // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
+    if (ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn)) {
+      hidden.length = 0;
+      for (const o of ported) hidden.push(o);
+      if (cellState === 'attached' && deps.cells && deps.cells.hub.lastFrameTaken) deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
+      if (objectsDrawn) deps.objects!.feed.drawables(hidden);
+      ported = hidden;
     }
     try {
       const res = drawAcgl2Frame({
@@ -354,6 +399,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
       releaseExclusion();
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
+      try { deps.objects?.feed.release(); } catch (err) { log('[acgl2] object feed release threw', err); } // frames stop: its objects are taken back out (the next enable builds them again)
       return false;
     }
     wanted = true;
@@ -403,7 +449,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
-      healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, contextLost, feed: hub.counts,
+      healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, objectFeed: objectState, objects: deps.objects ? deps.objects.feed.counts : null, contextLost, feed: hub.counts,
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
     }),
     dispose() {
@@ -413,6 +459,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       canvas?.removeEventListener('webglcontextrestored', onRestored);
       hub.detach();
       deps.cells?.hub.detach();
+      deps.objects?.feed.detach();
       try { instance?.dispose(); } catch { /* tearing down */ }
       instance = null;
       const bag = deps.debugBag();
