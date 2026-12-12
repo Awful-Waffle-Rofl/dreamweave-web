@@ -59,7 +59,7 @@ class Layer implements Acgl2ObjectTarget {
   attach(_holder: number, item: number): boolean { this.attached.add(item); return true; }
   detach(item: number): boolean { return this.attached.delete(item); }
   hide(h: number): boolean { this.hides++; this.posed.delete(h); return true; }
-  remove(h: number): boolean { this.live.delete(h); this.posed.delete(h); return true; }
+  remove(h: number): boolean { this.live.delete(h); this.posed.delete(h); this.attached.delete(h); return true; }
   isFiled(h: number): boolean { return this.posed.has(h); }
   setScale(): boolean { return true; }
   setPhysicsState(): boolean { return true; }
@@ -493,7 +493,7 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     const res = allocPerFrame(a.step, opts);
     console.log(`A47_ALLOC faded-steady ${res.bytesPerFrame.toFixed(2)} B/frame`);
     expect(a.counting.writes).toBeLessThanOrEqual(3);
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8); // ceiling to be set from the measurement
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8); // measured 0.00 B/frame on node 22 (it was 64 with the double read)
   });
 
   it('a blink and a fade both changing every frame: the two costs add', () => {
@@ -501,7 +501,7 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     const res = allocPerFrame(a.step, opts);
     console.log(`A47_ALLOC both ${res.bytesPerFrame.toFixed(2)} B/frame`);
     expect(a.counting.writes).toBeGreaterThan(1500);
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(128);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(48);
   });
 
   it('positive control: a step that allocates a scratch array every frame reads above 100 B per frame', () => {
