@@ -346,6 +346,15 @@ with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
   and a run that is still not in the state exits 8 without measuring. `--require god` deliberately LEAVES the character
   in god mode and owes no `@ungod` (it writes no god-owed marker; owner ruling 2026-12-09). Other tools' god / ungod
   behaviour is not ours to block.
+- A live tool that does not enter the world through `enterWorld` (`tools/lib/game-session.ts`) owes its two side jobs
+  itself: launch the browser through `openSession` so the persistent profile and its lock apply, and call
+  `importDreamWeaveFilesIfRequested` after the first page load. Without the import a fresh profile sits on the
+  first-run screen until the tool times out [rec dreamweave-web #424 review, finding F1].
+- The sim manager's page (`AC_BASE` under a grant) is a PLAYER build. A tool that needs the agent test build
+  (`ACJS_AGENT_TEST_BUILD=1`, see `docs/agent-play.md`) is submitted with `--no-page` and serves its own page; with the
+  manager's page it sees `acjs-agent=off` [rec 2026-12-12 sim dry run of tools/playtest/phase0-gate.ts, exit 3].
+  Sim stacks have no game server of their own: they all talk to the owner's local ACE, so a run that needs new server
+  code waits for the owner's server to be rebuilt.
 
 ## Shell
 
