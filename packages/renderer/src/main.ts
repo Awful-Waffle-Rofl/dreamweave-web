@@ -152,6 +152,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+import { localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -681,7 +682,7 @@ let radarDungeonReset: (() => void) | null = null;
 /** DreamWeave's Dungeon 3D View (dreamweave/dungeon3d), built once the HUD exists; null outside the edition. */
 let dungeon3d: Dungeon3DController | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
-import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
+import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { CellGate, GatedEventQueue, PrefetchStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
@@ -1874,6 +1875,21 @@ async function main() {
     noteWholeCache(interrogations);
     preworldReporter?.bootStage('patch_download');
   }
+  // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
+  // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
+  if (!streamed && localStreamApplies({
+    search: window.location.search, flags: { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD },
+    hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
+  })) {
+    streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
+      readWhole: (role) => loadEraDat(eraDatPlan.sources[role], role === 'local' ? 'language.dat' : `${role}.dat`),
+      onPortal: (db) => { try { if (!datSplashBuilt && patchPlan.splash) initDatSplash(new TextureManager(db), db); } catch { /* the boot's own splash step below retries */ } },
+      onFailed: (err) => { try { raiseClientNotice(gameUI, CN.datStreamFailed, { text: patchFailureText(err) }); } catch { /* before the UI exists: console only */ } },
+      signal: patchAbort?.signal,
+    });
+    streamingDats = worldStreamingDats = streamed;
+    exposeDebugGlobal('__datStream', streamed);
+  }
   if (patchCancelled) throw patchAbortError();
   const patchExpectedBytes = interrogations.reduce((sum, i) => sum + (i.source === 'network' ? Math.max(i.size, 0) : 0), 0);
   // DDD_PatchtimeBegin carries the byte total; nothing to download is
@@ -2027,7 +2043,7 @@ async function main() {
   // BUG.ac1999-slow-login-ddd-push — the server's login push prepared ahead (the world set's
   // `serverSeeds`), applied where nothing is stored, so a first visit reports the server's iteration.
   const ac1999SeedFor = (url: string): Ac1999SeedSource | undefined =>
-    ac1999SeedSource(streamed1999World ? worldStreamingDats?.store : null, serverIdFromUrl(url));
+    ac1999SeedSource(streamed1999World ? worldStreamingDats?.store as DatStore | undefined : null, serverIdFromUrl(url));
   if (ac1999World && pendingEraLogin) {
     const n = await ac1999World.restore(datCacheStore, ac1999ServerKey(pendingEraLogin.connectUrl), ac1999SeedFor(pendingEraLogin.connectUrl));
     if (n) console.log(`[AC:1999] ${n} stored server DAT patch file(s) applied`);
