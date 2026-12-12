@@ -454,7 +454,7 @@ describe('appearance: review hardening (A3.1 review of #476)', () => {
     expect(r.lib.overrideStats.inUse).toBe(0);
     // pump with nothing queued: no allocation per call
     for (let i = 0; i < 20000; i++) r.app.pump();
-    expect(youngGrowth(() => { r.app.pump(); }, 30000)).toBeLessThan(100_000); // one array per call would be 30000 x 16 bytes or more
+    expect(youngGrowth(() => { r.app.pump(); }, 30000, 5000)).toBeLessThan(100_000); // the measuring itself costs about 2.5 KB a window; one array per call would add 30000 x 16 bytes or more
     expect(controlGrowth()).toBeGreaterThan(250_000);
   });
 });
