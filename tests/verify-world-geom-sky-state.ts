@@ -307,6 +307,26 @@ describe('@ac/world-geom skyState - the pure functions vs the pre-extraction ren
     expect(EMU_MS.map((ms) => aceEmuTicksNow(ms))).toEqual(EMU_TICKS_GOLDEN);
   });
 
+  it('skyTickSchedule keeps the old boundary rules: a tick is due at equality, the light tick only strictly after', () => {
+    // The old update(): `nextTick <= tickClock` opens the tick; inside it `nextLightTick < tickClock` opens the light tick.
+    const due = { tick: false, light: false };
+    const sched = { nextTick: 1.6, nextLightTick: 1.6 };
+    expect({ ...skyTickSchedule(sched, 1.6, 0.8, 15, due) }).toEqual({ tick: true, light: false });
+    expect(sched).toEqual({ nextTick: 2.4000000000000004, nextLightTick: 1.6 });
+    expect({ ...skyTickSchedule(sched, 2.4000000000000004, 0.8, 15, due) }).toEqual({ tick: true, light: true });
+    expect(sched.nextLightTick).toBe(15 + 2.4000000000000004);
+    expect({ ...skyTickSchedule(sched, 2.5, 0.8, 15, due) }).toEqual({ tick: false, light: false });
+  });
+
+  it('skyObjectDrawState: the base sky never takes a translucency and always draws; others fade and stop at 1', () => {
+    const out = { emissive: 0, diffuse: 0, opacity: 0, visible: false };
+    expect({ ...skyObjectDrawState({ luminosity: 0.5, diffuse: null, translucency: 0.5 }, true, 0.2, out) }).toEqual({ emissive: 0.5, diffuse: 1, opacity: 1, visible: true });
+    expect({ ...skyObjectDrawState({ luminosity: 0.5, diffuse: null, translucency: 1 }, true, 0.2, out) }).toEqual({ emissive: 0.5, diffuse: 1, opacity: 1, visible: true });
+    expect({ ...skyObjectDrawState({ luminosity: null, diffuse: 0.7, translucency: 0.5 }, false, 0.2, out) }).toEqual({ emissive: 0.2, diffuse: 0.7, opacity: 0.5, visible: true });
+    expect({ ...skyObjectDrawState({ luminosity: null, diffuse: null, translucency: 1 }, false, 0.2, out) }).toEqual({ emissive: 0.2, diffuse: 1, opacity: 0, visible: false });
+    expect(skyObjectDrawState({ luminosity: null, diffuse: null, translucency: null }, false, 0.2, out)).toEqual({ emissive: 0.2, diffuse: 1, opacity: 1, visible: true });
+  });
+
   it('positive controls: the pinned day grids reach every group and a negative-hash day', () => {
     expect(new Set(DAY_GROUP_INDEX_GOLDEN['20']).size).toBe(20);
     expect(new Set(DAY_GROUP_INDEX_GOLDEN['3']).size).toBe(3);
