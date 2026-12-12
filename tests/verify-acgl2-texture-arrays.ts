@@ -92,11 +92,11 @@ describe('acgl2 TextureArrays', () => {
     expect(names.indexOf('pixelStorei')).toBeGreaterThanOrEqual(0);
     expect(names.indexOf('pixelStorei')).toBeLessThan(names.indexOf('texSubImage3D'));
     expect(r.fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY && !u.premultiply)).toBe(true);
-    // a second flush with nothing pending issues no pixel-store calls (the shadow holds)
+    // a second flush re-issues only the three host-mutable pixel-store values (the other six hold in the shadow)
     const again = r.fake.log.length;
     r.arrays.acquire('b', { width: 8, height: 8 }, img(8, 8));
     r.arrays.flush();
-    expect(r.fake.count('pixelStorei', again)).toBe(0);
+    expect(r.fake.count('pixelStorei', again)).toBe(3);
   });
 
   it('a later image uploads its one layer without re-creating the texture', () => {

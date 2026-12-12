@@ -9,7 +9,7 @@
  *   vec4  ambient         [24..27]  rgb = scene ambient colour (the LANDSCAPE value, ambient_color * ambient_level); w = objectAmbientScale
  *                                   (objects multiply the ambient by it, the landscape by 1: RetailLighting.ts retailObjectAmbientScale)
  *   vec4  fogColor        [28..31]  rgb = fog colour as retail holds it (gamma space, mixed in gamma space; NOT three's linear-converted uniform); w = 1 when fog is on
- *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target is the sRGB canvas: the gamma-space result is written as-is; 0 = three's linear target: decoded to linear once), w = time (s)
+ *   vec4  fogParams       [32..35]  x = near, y = far (view-space depth), z = outputSrgb (1 = the target stores display-encoded values, i.e. the canvas OR the 8-bit RGBA8 scene target: the gamma-space result is written as-is; 0 = only a linear HalfFloat HDR target: decoded to linear once), w = time (s)
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (binding 1), vec4 offset[MAX_BLOCKS], 1024 bytes ---------------------------------------------------------------

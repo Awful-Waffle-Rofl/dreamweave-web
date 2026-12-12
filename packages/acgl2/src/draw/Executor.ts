@@ -85,15 +85,21 @@ export interface ExecSummary {
 interface ProgramLast { part: number; slot: number; pass: number }
 
 export class Executor {
-  options: ExecOptions = { coalesce: false, multidraw: false };
+  private opts: ExecOptions = { coalesce: false, multidraw: false };
   private readonly last = new Map<LinkedProgram, ProgramLast>();
   private readonly multiParts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiCounts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiOffsets = new Int32Array(MULTIDRAW_MAX_RUN);
 
   constructor(private readonly cache: GlStateCache, private readonly multiDraw: MultiDrawExt | null, opts?: Partial<ExecOptions>) {
-    if (opts) this.options = { ...this.options, ...opts };
+    if (opts) this.opts = { ...this.opts, ...opts };
   }
+
+  /** The current switches (read-only view). Change them with `setOptions`; hosts go through `Acgl2.setExecutorOptions`, which also compiles the multi programs. */
+  get options(): Readonly<ExecOptions> { return this.opts; }
+
+  /** Merge switches. Does NOT build the gl_DrawID programs: use `Acgl2.setExecutorOptions` for that. */
+  setOptions(o: Partial<ExecOptions>): void { this.opts = { ...this.opts, ...o }; }
 
   /** Forget the per-program uniform shadow (call with GlStateCache.invalidate()). */
   reset(): void { this.last.clear(); }
@@ -136,7 +142,7 @@ export class Executor {
     const gl = c.gl;
     const sum: ExecSummary = { records: recordCount, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false };
     if (recordCount <= 0) return sum;
-    const wantMulti = this.options.multidraw;
+    const wantMulti = this.opts.multidraw;
     const haveMulti = wantMulti && this.multiDraw != null;
     if (wantMulti && !haveMulti) sum.multiFallback = true;
     c.bindVertexArray(ctx.vao);
@@ -188,7 +194,7 @@ export class Executor {
       const first = list[o + REC_FIRST_INDEX];
       const count = list[o + REC_COUNT];
       let run = 1;
-      if (this.options.coalesce) {
+      if (this.opts.coalesce) {
         while (i + run < recordCount) {
           const q = (i + run) * REC_INTS;
           if (list[q + REC_PIPELINE] !== plIndex || list[q + REC_BUCKET] !== bucket || list[q + REC_SURFACE] !== slot

@@ -52,6 +52,7 @@ export interface FrameInput {
     fog: { color: Float32Array; near: number; far: number } | null;
   };
   degMul: number;
+  /** true = the target stores display-encoded values (canvas, or the 8-bit RGBA8 scene target); false = a linear HalfFloat HDR target only. */
   outputSrgb: boolean;
   frameNo: number;
 }
@@ -178,7 +179,7 @@ export class Acgl2 {
    * from `standardPipelines()` does not gain the multi programs.
    */
   setExecutorOptions(o: Partial<ExecOptions>): void {
-    this.executor.options = { ...this.executor.options, ...o };
+    this.executor.setOptions(o);
     if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
       this.multiBuilt = true;
       this.programs.compile(multiProgramSources(this.shaderParams));

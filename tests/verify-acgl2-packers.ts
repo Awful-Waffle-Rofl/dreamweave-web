@@ -259,11 +259,11 @@ describe('acgl2 data textures', () => {
     const names = r.fake.names(mark);
     expect(names.indexOf('pixelStorei')).toBeLessThan(names.indexOf('texSubImage2D'));
     expect(r.fake.textures.flatMap((t) => t.uploads).every((u) => !u.flipY)).toBe(true);
-    // and a later row-run upload does not repeat them
+    // and a later row-run upload re-issues only the three host-mutable ones
     r.parts.set(1, ID, [0, 0, 0], 0);
     const again = r.fake.log.length;
     r.parts.flush();
-    expect(r.fake.count('pixelStorei', again)).toBe(0);
+    expect(r.fake.count('pixelStorei', again)).toBe(3);
     expect(r.fake.count('texSubImage2D', again)).toBe(1);
   });
 

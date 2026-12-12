@@ -34,8 +34,8 @@ This is the GL core (M1-4). The world model (M1-5) and the host bridge (M1-6) bu
 
 Retail's D3D9 fixed-function pipeline works in gamma space, and so does acgl2: textures are RGBA8 sampled with no sRGB decode,
 mips are averaged in gamma space, the vertex light and `texel * light` are gamma-space, fog is mixed in the same space, and the
-result is written as-is to the sRGB canvas. Only when the target is three's linear render target is the finished colour decoded
-once at the end (`Frame.fogParams.z = 0`). Sun, ambient and fog colours in the Frame block are retail's raw values.
+result is written as-is to any target that stores display-encoded values (the canvas, or the 8-bit RGBA8 scene target). Only a
+linear HalfFloat HDR target takes the finished colour decoded once at the end (`Frame.fogParams.z = 0`). Sun, ambient and fog colours in the Frame block are retail's raw values.
 
 Fog is retail's `FOGVERTEXMODE=LINEAR`: the VERTEX stage computes `(depth - near) / (far - near)` clamped, the fragment stage mixes
 it. D3D interpolates that factor in screen space; the varying carries `vec2(f * w, w)` so the divide in the fragment stage recovers

@@ -316,16 +316,28 @@ export class GlStateCache {
     this.stats.glCalls++;
   }
 
+  /** gl.pixelStorei always issued (the shadow is refreshed but never consulted). */
+  private pixelStoreDirect(pname: number, value: number | boolean): void {
+    this.gl.pixelStorei(pname, value as number);
+    this.pixelStore.set(pname, value);
+    this.stats.glCalls++;
+  }
+
   /**
    * Put every UNPACK_* parameter an upload depends on into the state our uploads assume: no flip, no premultiply, no colour
    * space conversion, tightly packed (alignment 4 is the default and right for the RGBA / RGBA32F rows uploaded), no row length,
    * image height or skip. Call before every texSubImage*: three.js sets FLIP_Y / PREMULTIPLY per texture and never restores them.
+   *
+   * The three values three.js itself changes between our passes (FLIP_Y, PREMULTIPLY, COLORSPACE_CONVERSION) are issued directly
+   * every call and bypass the shadow: if the host forgot `invalidateGlState()` after three uploaded a texture, a shadow hit would
+   * skip the call and the upload would silently flip or premultiply (INVALID_OPERATION for texSubImage3D). Uploads only happen
+   * when something is dirty, so three calls per upload cost nothing measurable. The other six keep the shadow.
    */
   unpackDefaults(): void {
     const gl = this.gl;
-    this.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    this.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    this.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    this.pixelStoreDirect(gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.pixelStoreDirect(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    this.pixelStoreDirect(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     this.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     this.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
     this.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);

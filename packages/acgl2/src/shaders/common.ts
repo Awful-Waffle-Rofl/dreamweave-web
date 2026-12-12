@@ -5,8 +5,9 @@
  * Retail's D3D9 fixed-function pipeline does everything in gamma space: textures are plain 8-bit (no sRGB decode on read, mips
  * averaged in gamma space), the vertex light is a gamma-space colour, the stage-0 modulate is `texel * light`, and the result
  * goes straight to the back buffer. So here: textures are RGBA8, `c = texel * clamp(light + emissive)`, fog is mixed in the same
- * space, and the result is written as-is when the target is the sRGB canvas (Frame.fogParams.z = 1). Only when the target is
- * three's LINEAR render target is the finished colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
+ * space, and the result is written as-is when the target stores display-encoded values (Frame.fogParams.z = 1): the canvas, or the 8-bit
+ * RGBA8 scene target, which holds display-encoded bytes (GfxPipeline.ts). Only a LINEAR HalfFloat HDR target takes the finished
+ * colour decoded to linear ONCE at the end (z = 0). Sun, ambient and fog colours
  * in the Frame block are therefore retail's raw gamma-space values, not three's converted uniforms.
  *
  * What three.js does instead (kept for reference, NOT used): `tools/acgl2-capture-three-programs.ts` prints it. With sRGB output

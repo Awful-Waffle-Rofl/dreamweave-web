@@ -218,6 +218,16 @@ describe('acgl2 Executor: coalesce on the land pipeline', () => {
 });
 
 describe('acgl2 Executor: multidraw (opt-in)', () => {
+  it('options are read through a getter and merged by setOptions (no public field to assign around setExecutorOptions)', () => {
+    const r = rig({ multiExt: true });
+    expect(r.exec.options).toEqual({ coalesce: false, multidraw: false });
+    r.exec.setOptions({ multidraw: true });
+    expect(r.exec.options).toEqual({ coalesce: false, multidraw: true });
+    r.exec.setOptions({ coalesce: true });
+    expect(r.exec.options).toEqual({ coalesce: true, multidraw: true });
+    expect(Object.getOwnPropertyDescriptor(r.exec, 'options')).toBeUndefined(); // an accessor on the prototype, not an own data field
+  });
+
   const rows = [[0, 0, 4, 1, 0, 30], [0, 0, 9, 1, 30, 60], [0, 0, 2, 1, 90, 12], [0, 0, 7, 2, 90, 12]];
 
   it('with the extension: runs sharing pipeline/bucket/surface become one multi-draw each, with a part table', () => {

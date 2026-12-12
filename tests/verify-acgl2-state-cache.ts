@@ -159,12 +159,31 @@ describe('acgl2 GlStateCache unpackDefaults', () => {
       [g.UNPACK_ALIGNMENT, 4], [g.UNPACK_ROW_LENGTH, 0], [g.UNPACK_IMAGE_HEIGHT, 0], [g.UNPACK_SKIP_PIXELS, 0], [g.UNPACK_SKIP_ROWS, 0],
       [g.UNPACK_SKIP_IMAGES, 0],
     ]);
+    // the second time only the three host-mutable values are re-issued; the six shadowed ones are not
     const n = r.fake.log.length;
     r.cache.unpackDefaults();
-    expect(r.fake.log.length).toBe(n);
+    const again = r.fake.log.slice(n).filter((c) => c.name === 'pixelStorei').map((c) => c.args[0]);
+    expect(r.fake.log.length).toBe(n + 3);
+    expect(again).toEqual([g.UNPACK_FLIP_Y_WEBGL, g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, g.UNPACK_COLORSPACE_CONVERSION_WEBGL]);
     r.cache.invalidate();
     r.cache.unpackDefaults();
-    expect(r.fake.log.length).toBe(n + 9);
+    expect(r.fake.log.length).toBe(n + 3 + 9);
     expect(r.cache.stats.glCalls).toBe(r.fake.log.length);
+  });
+
+  it('re-issues FLIP_Y / PREMULTIPLY / COLORSPACE even when its shadow says they are already default (host skipped invalidate)', () => {
+    const r = rig();
+    const g = r.fake.gl;
+    r.cache.unpackDefaults();
+    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); // raw call behind the cache: what three does before its own upload
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    g.pixelStorei(g.UNPACK_COLORSPACE_CONVERSION_WEBGL, g.BROWSER_DEFAULT_WEBGL);
+    const n = r.fake.log.length;
+    r.cache.unpackDefaults();
+    const sent = r.fake.log.slice(n).filter((c) => c.name === 'pixelStorei').map((c) => [c.args[0], c.args[1]]);
+    expect(sent).toEqual([[g.UNPACK_FLIP_Y_WEBGL, false], [g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false], [g.UNPACK_COLORSPACE_CONVERSION_WEBGL, g.NONE]]);
+    expect(r.cache.stats.glCalls).toBe(9 + 3); // the three raw calls above are not the cache's
+    expect(g.getParameter(g.UNPACK_FLIP_Y_WEBGL)).toBe(false);
+    expect(g.getParameter(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(false);
   });
 });
