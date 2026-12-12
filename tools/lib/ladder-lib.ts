@@ -326,27 +326,35 @@ export function buildSteps(ctx: StepContext): RungStep[] {
       node: {
         apply: async (page) => {
           opened = [];
-          const added: Array<{ key: string; panels: string[] }> = []; const restoredAtOnce: Array<{ key: string; panels: string[] }> = []; const noEffect: string[] = [];
+          const added: Array<{ key: string; panels: string[]; replaced: string[] }> = []; const restoredAtOnce: Array<{ key: string; panels: string[] }> = []; const noEffect: string[] = [];
           for (const k of keys) {
             const before = await readState(page);
             await browser.press(k); await browser.wait(600);
             const after = await readState(page);
             const gained = after.panelIds.filter((id) => !before.panelIds.includes(id));
             const lost = before.panelIds.filter((id) => !after.panelIds.includes(id));
-            if (lost.length > 0) {
-              // The key closed a panel that was already open: put it back at once, it is part of the base.
+            // The panels window shows ONE panel at a time (PanelsWindow.ts setPanelsWindowPanelVisibility: opening a panel makes it current and hides the one before), so a key that
+            // opens a panel while another is up both gains and loses ids: that is an opening, not a closing. Only a key that LOST ids and gained none closed something (a panel the base
+            // had open): it is pressed back at once, it is part of the base.
+            if (lost.length > 0 && gained.length === 0) {
               await browser.press(k); await browser.wait(600);
               restoredAtOnce.push({ key: k, panels: lost });
-            } else if (gained.length > 0 || (!before.panelsOpen && after.panelsOpen)) { opened.push(k); added.push({ key: k, panels: gained }); }
+            } else if (gained.length > 0 || (!before.panelsOpen && after.panelsOpen)) { opened.push(k); added.push({ key: k, panels: gained, replaced: lost }); }
             else noEffect.push(k);
           }
           return { panelsAtBase: [...base.panelIds], panelsOpenAtBase: base.panelsOpen, added, restoredAtOnce, noEffect, alreadyOpen: base.panelsOpen };
         },
-        revert: async () => {
-          const pressed: string[] = [];
-          for (const k of [...opened].reverse()) { await browser.press(k); await browser.wait(250); pressed.push(k); }
+        revert: async (page) => {
+          // Press back what the apply opened, newest first, but only while the panels window is not already as it was at base: a key is a TOGGLE, so pressing the first-opened key after the
+          // last one closed the window (the panels window shows one panel at a time) would OPEN its panel again and leave the browser changed.
+          const pressed: string[] = []; const skipped: string[] = [];
+          for (const k of [...opened].reverse()) {
+            const st = await readState(page);
+            if (st.panelsOpen === base.panelsOpen && sameIds(st.panelIds, base.panelIds)) { skipped.push(k); continue; }
+            await browser.press(k); await browser.wait(250); pressed.push(k);
+          }
           opened = [];
-          return { pressed, panelsAtBase: [...base.panelIds] };
+          return { pressed, skipped, panelsAtBase: [...base.panelIds] };
         },
       },
     });
@@ -381,6 +389,32 @@ export function controlObserveJs(wantPanels: boolean): string {
     if (pe) { const b = pe.getBoundingClientRect(); const cs = getComputedStyle(pe); up = b.width > 0 && b.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; }
     return gl.drawingBufferWidth * ${BUFFER_CODE_BASE} + gl.drawingBufferHeight + (${wantPanels ? 'true' : 'false'} && !up ? ${PANELS_MISSING_CODE} : 0);
   })()`;
+}
+
+/** What the control read against what the row needs, in words: the read says whether the panels window was up, the need says it must be (a bare pair of buffer sizes read as the same thing twice). */
+export function controlShortfall(got: number, want: number, wantPanels: boolean): string {
+  const wanted = describeCode(want);
+  return `the control read ${describeCode(got)}; the row needs ${wanted}${wantPanels ? ', panels window up' : ''}`;
+}
+
+/** Apply a row the way the ablation runner does (perf-ablate-lib runSlice): the node hook first (window or emulation), then the page task, then the settle wait, then the page task again (it is idempotent). */
+export async function applyRow(page: PerfPage, row: Ablation): Promise<{ node: unknown; page: unknown }> {
+  const node = row.node ? await row.node.apply(page) : undefined;
+  const first = await page.evaluate(row.apply);
+  await page.waitForTimeout(row.settleMs ?? 0);
+  await page.evaluate(row.apply);
+  return { node, page: first };
+}
+
+/**
+ * Revert a row the way the runner does: the PAGE task first, then the node hook, whose own check compares the browser with the base and throws RungRevertError when it is not back. The other
+ * order checks the base while the page task (the renderer's pinned pixel ratio) is still in force, and refuses a revert that was about to succeed (first live perf-trace run: 'renderer pixel
+ * ratio 1.5 after revert, base was 1').
+ */
+export async function revertRow(page: PerfPage, row: Ablation): Promise<{ page: unknown; node: unknown }> {
+  const pageInfo = await page.evaluate(row.revert);
+  const node = row.node ? await row.node.revert(page) : undefined;
+  return { page: pageInfo, node };
 }
 
 /** The names of the cumulative rows, one per step: `canvas`, `canvas+dpr`, `canvas+dpr+panels`. */
@@ -526,6 +560,22 @@ export function panelsAddedNothing(apply: unknown): string | null {
   return `no panel key opened anything (panels already open at base: ${(p.panelsAtBase ?? []).join(', ') || 'none'}; ${(p.restoredAtOnce ?? []).length} key(s) closed a panel that was open at base and were pressed back; ${(p.noEffect ?? []).length} key(s) had no visible effect): this rung would measure the rung before it`;
 }
 
+/**
+ * A panels rung whose key REPLACED a panel that was open at base cannot be put back: the panels window shows one panel at a time, and pressing the new panel's key again closes the window
+ * instead of returning to the base panel (unless that panel returns to the previous one). The reason to refuse that rung at its apply, from the node apply's answer; null when no key did.
+ */
+export function panelsReplacedBase(apply: unknown): string | null {
+  const steps = (apply as { steps?: Array<{ step?: string; added?: Array<{ key?: string; replaced?: string[] }>; panelsAtBase?: string[] }> } | null | undefined)?.steps;
+  const p = steps?.find((s) => s.step === 'panels');
+  if (!p || !Array.isArray(p.added)) return null;
+  const base = new Set(p.panelsAtBase ?? []);
+  for (const a of p.added) {
+    const hit = (a.replaced ?? []).filter((id) => base.has(id));
+    if (hit.length > 0) return `key ${a.key} replaced a panel that was open at base (${hit.join(', ')}); a key press cannot put it back, so the revert would leave the browser changed. Close that panel before the run, or name only keys that open beside nothing`;
+  }
+  return null;
+}
+
 export interface LadderAnalysis {
   refreshMs: number;
   slowThresholdMs: number;
@@ -567,7 +617,7 @@ export function analyzeLadder(
   for (const [idx, row] of rows.entries()) {
     const steps = row.name.split('+') as StepId[];
     const mine = records.filter((r) => r.step.ablation === row.name);
-    const nothingOpened = panelsAddedNothing(mine[0]?.nodeInfo?.apply);
+    const nothingOpened = panelsAddedNothing(mine[0]?.nodeInfo?.apply) ?? panelsReplacedBase(mine[0]?.nodeInfo?.apply);
     const refusal = refused[row.name] ?? (nothingOpened ? { reason: nothingOpened } : undefined);
     if (refusal) { rungs.push({ name: row.name, steps, refused: true, reason: refusal.reason ?? 'refused' }); continue; }
     const paired = mine.map((r) => prevOf.get(r) as SliceRecord);

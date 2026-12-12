@@ -1,0 +1,15 @@
+{
+  "name": "edge-game-3cb-slice",
+  "kind": "slice of a real trace, redacted (credential query parameters), otherwise unedited",
+  "generatedBy": "tools/slice-trace.ts (sliceEvents in tools/lib/trace-fixture-lib.ts)",
+  "source": "a perf-trace run of the game's Eastham scene (headless Edge 158 on a Windows RTX 4060 lab machine, target 1890x1060 at DPR 1.5, preset low), cut by tools/slice-trace.ts",
+  "sliceMs": [
+    1500,
+    2300
+  ],
+  "originalEvents": 314874,
+  "keptEvents": 32120,
+  "bytesGzip": 563667,
+  "frames": 34,
+  "callbacks": 102
+}

@@ -17,8 +17,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { judgeControl, type Ablation } from '../tools/lib/ablations.ts';
 import { BrowserCtl, CtlError, ctlEnv, launchRefusal, type CtlEnv, type CtlReply, type LaunchSpec } from '../tools/lib/browser-ctl.ts';
 import {
-  ARM_FLOOR_SPREADS, PIN_RATIO_JS, READ_STATE_JS, RungRevertError, UNPIN_RATIO_JS, analyzeLadder, armDefs, armOfObserved, blankRefusal, bufferCode, buildRungRows, buildSteps, compareAllArms, compareLaunchArms,
-  controlObserveJs, describeCode, formatLadderMd, hiddenSliceRefusal, panelsAddedNothing, parseArms, parseTarget, pinRefusal, planLaunches, refreshFromIntervals, scheduleFailureReason, summarizeArm,
+  ARM_FLOOR_SPREADS, applyRow, controlShortfall, revertRow, PIN_RATIO_JS, READ_STATE_JS, RungRevertError, UNPIN_RATIO_JS, analyzeLadder, armDefs, armOfObserved, blankRefusal, bufferCode, buildRungRows, buildSteps, compareAllArms, compareLaunchArms,
+  controlObserveJs, describeCode, formatLadderMd, hiddenSliceRefusal, panelsAddedNothing, panelsReplacedBase, parseArms, parseTarget, pinRefusal, planLaunches, refreshFromIntervals, scheduleFailureReason, summarizeArm,
   stepsNotApplicable, worldRefusal,
   type BaseState, type LadderBrowser, type LaunchResult, type PageState, type Target,
 } from '../tools/lib/ladder-lib.ts';
@@ -211,6 +211,8 @@ interface FakeBrowserOptions {
   /** Only the first N viewport overrides take effect; later ones are ignored (a revert that does not take). */
   ignoreSetsAfter?: number;
   stuckPanels?: boolean;
+  /** The panels window shows ONE panel at a time (PanelsWindow.ts): a key opens its panel in place of the current one, and the current panel's own key closes the window. */
+  onePanel?: boolean;
   /** A headless clear of the metrics override lands on the browser's default window (1256x708, DPR 1), as measured live. */
   clearResetsToDefaultWindow?: boolean;
 }
@@ -240,7 +242,7 @@ function fakeBrowser(w: ReturnType<typeof fakeWindow>, mode: 'headless' | 'heade
     press: async (k) => {
       calls.push(`press ${k}`);
       if (over.stuckPanels) return;
-      if (open.has(k)) open.delete(k); else open.add(k);
+      if (over.onePanel) { const was = open.has(k); open.clear(); if (!was) open.add(k); } else if (open.has(k)) open.delete(k); else open.add(k);
       w.st.panels = open.size > 0; w.st.panelIds = [...open].map((x) => `P_${x}`).sort();
     },
     wait: async () => undefined,
@@ -318,6 +320,81 @@ describe('rungs are cumulative rows whose hooks set and restore the browser', ()
     const rev = (await row.node!.revert(w.page)) as { mismatched: string[] };
     expect(w.st.inner).toEqual([1568, 775]);
     expect(rev.mismatched).toEqual([]);
+  });
+
+  it('panel keys on a window that shows one panel at a time: the second key REPLACES the first (an opening, not a closing), and the revert presses only while the window differs from base', async () => {
+    // First live perf-trace run: --panels F12,F8 ended with no panels window. F8 replaced the inventory, the step read the lost panel as "a key closed a base panel", pressed F8 again (closing the
+    // window), and the revert then pressed F12, which opened the inventory again ("the panels window is still up after revert").
+    const w = fakeWindow();
+    const fb = fakeBrowser(w, 'headless', { onePanel: true });
+    const base = baseOf(w);
+    const rows = buildRungRows(buildSteps({ browser: fb.api, target: TARGET, base, panelKeys: ['F12', 'F8'] }), TARGET, base, [1568, 775]);
+    const full = rows[2];
+    const { node } = await applyRow(w.page, full);
+    expect(w.st.panels, 'the panels window is up with the last key\'s panel').toBe(true);
+    expect(w.st.panelIds).toEqual(['P_F8']);
+    const step = (node as { steps: Array<{ step: string; added: Array<{ key: string; replaced: string[] }>; noEffect: string[]; restoredAtOnce: unknown[] }> }).steps.find((x) => x.step === 'panels')!;
+    expect(step.added.map((a) => a.key)).toEqual(['F12', 'F8']);
+    expect(step.added[1].replaced).toEqual(['P_F12']);
+    expect(step.restoredAtOnce).toEqual([]); expect(step.noEffect).toEqual([]);
+    expect(w.run<number>(full.control.observe), 'the control sees the panels window up').toBe(bufferCode(2835, 1590));
+    const out = await revertRow(w.page, full);
+    expect((out.node as { mismatched: string[] }).mismatched).toEqual([]);
+    expect(w.st.panels).toBe(false); expect(w.st.panelIds).toEqual([]);
+    expect(fb.calls.filter((c) => c.startsWith('press'))).toEqual(['press F12', 'press F8', 'press F8']); // F12 is NOT pressed back: the window was already closed
+  });
+
+  it('a key that only closes a panel the base had open is pressed back at once and counted as no opening', async () => {
+    const w = fakeWindow({ panels: true, panelIds: ['P_F12'] });
+    const fb = fakeBrowser(w, 'headless', { onePanel: true });
+    const base = baseOf(w);
+    const rows = buildRungRows(buildSteps({ browser: fb.api, target: TARGET, base, panelKeys: ['F12'] }), TARGET, base, [1568, 775]);
+    const { node } = await applyRow(w.page, rows[2]);
+    expect(fb.calls.filter((c) => c.startsWith('press'))).toEqual(['press F12', 'press F12']);
+    expect(w.st.panelIds).toEqual(['P_F12']);
+    expect(panelsAddedNothing(node)).toMatch(/no panel key opened anything.*1 key\(s\) closed a panel that was open at base/);
+  });
+
+  it('a key that REPLACES a panel open at base is refused at the apply, with the key and the panel named (a key press cannot put it back)', async () => {
+    const w = fakeWindow({ panels: true, panelIds: ['P_F12'] });
+    const fb = fakeBrowser(w, 'headless', { onePanel: true });
+    const base = baseOf(w);
+    const rows = buildRungRows(buildSteps({ browser: fb.api, target: TARGET, base, panelKeys: ['F8'] }), TARGET, base, [1568, 775]);
+    const { node } = await applyRow(w.page, rows[2]);
+    expect(w.st.panelIds).toEqual(['P_F8']); // F8 replaced the base panel
+    expect(panelsAddedNothing(node), 'it is an opening, so the "nothing opened" refusal does not fire').toBeNull();
+    expect(panelsReplacedBase(node)).toMatch(/^key F8 replaced a panel that was open at base \(P_F12\); a key press cannot put it back/);
+    // The positive control: the same key with nothing open at base replaces nothing.
+    const w2 = fakeWindow(); const fb2 = fakeBrowser(w2, 'headless', { onePanel: true }); const base2 = baseOf(w2);
+    const rows2 = buildRungRows(buildSteps({ browser: fb2.api, target: TARGET, base: base2, panelKeys: ['F8'] }), TARGET, base2, [1568, 775]);
+    expect(panelsReplacedBase((await applyRow(w2.page, rows2[2])).node)).toBeNull();
+    // Keys opened one after the other in an empty window replace each other, not a base panel: not refused.
+    const w3 = fakeWindow(); const fb3 = fakeBrowser(w3, 'headless', { onePanel: true }); const base3 = baseOf(w3);
+    const rows3 = buildRungRows(buildSteps({ browser: fb3.api, target: TARGET, base: base3, panelKeys: ['F12', 'F8'] }), TARGET, base3, [1568, 775]);
+    expect(panelsReplacedBase((await applyRow(w3.page, rows3[2])).node)).toBeNull();
+  });
+
+  it('reverting in the runner\'s order (page task, then node hook) restores a headless target; the other order fails on the pinned renderer ratio', async () => {
+    const mk = async () => {
+      const w = fakeWindow(); const fb = fakeBrowser(w, 'headless'); const base = baseOf(w);
+      const rows = buildRungRows(buildSteps({ browser: fb.api, target: TARGET, base, panelKeys: [] }), TARGET, base, [1568, 775]);
+      await applyRow(w.page, rows[1]);
+      return { w, row: rows[1] };
+    };
+    const a = await mk();
+    expect(a.w.st.ratio).toBe(1.5);
+    await revertRow(a.w.page, a.row);
+    expect(a.w.st.ratio).toBe(1); expect(a.w.run<PageState>(READ_STATE_JS).buffer).toEqual([1568, 775]); expect(a.w.st.dpr).toBe(1);
+    const b = await mk();
+    const err = await b.row.node!.revert(b.w.page).then(() => null, (e: unknown) => e as RungRevertError); // the node hook alone, with the pin still in force
+    expect(err).toBeInstanceOf(RungRevertError);
+    expect(err!.message).toMatch(/renderer pixel ratio 1\.5 after revert, base was 1/);
+  });
+
+  it('the control shortfall reads once: what the control saw, then what the row needs', () => {
+    const t = controlShortfall(bufferCode(2835, 1590) + 1e10, bufferCode(2835, 1590), true);
+    expect(t).toBe('the control read drawing buffer 2835x1590, panels window NOT up; the row needs drawing buffer 2835x1590, panels window up');
+    expect(controlShortfall(bufferCode(1890, 1060), bufferCode(2835, 1590), false)).toBe('the control read drawing buffer 1890x1060; the row needs drawing buffer 2835x1590');
   });
 
   it('a revert that leaves the browser changed THROWS (it is fatal to the launch, not a refused row), naming what is still different', async () => {
@@ -415,7 +492,7 @@ describe('rungs are cumulative rows whose hooks set and restore the browser', ()
     const applied = (await rows[2].node!.apply(w.page)) as { steps: Array<{ step: string; added?: Array<{ key: string; panels: string[] }>; panelsAtBase?: string[] }> };
     const p = applied.steps.find((s) => s.step === 'panels')!;
     expect(p.panelsAtBase).toEqual(['P_F9']);
-    expect(p.added).toEqual([{ key: 'F12', panels: ['P_F12'] }, { key: 'F8', panels: ['P_F8'] }]);
+    expect(p.added).toEqual([{ key: 'F12', panels: ['P_F12'], replaced: [] }, { key: 'F8', panels: ['P_F8'], replaced: [] }]);
     expect(w.st.panelIds).toEqual(['P_F12', 'P_F8', 'P_F9']);
     const reverted = (await rows[2].node!.revert(w.page)) as { mismatched: string[] };
     expect(reverted.mismatched).toEqual([]);
