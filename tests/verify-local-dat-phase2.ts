@@ -23,9 +23,9 @@ import {
 import { buildLocalDatDirectory } from '../packages/renderer/src/dreamweave/localDats/directory.js';
 import { createMapIconSource } from '../packages/renderer/src/dreamweave/map/mapIcons.js';
 import { datIndexFileName, type IndexCacheDir } from '../packages/renderer/src/dreamweave/localDats/indexCache.js';
-import { localStreamingDats, openLocalStreamingDats, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
+import { localStreamingDats, openLocalStreamingDats, streamingDatsOptionsFor, type PortalPrefetchReport } from '../packages/renderer/src/dreamweave/localDats/open.js';
 import { createLocalChainReader } from '../packages/renderer/src/dreamweave/localDats/reader.js';
-import { PORTAL_SPACE_IDS, UI_FONT_ID, planPortalRoots, readSplashSubset, terrainRootIds } from '../packages/renderer/src/dreamweave/localDats/roots.js';
+import { PORTAL_SPACE_IDS, UI_FONT_ID, chargenFigureRootIds, planPortalRoots, readSplashSubset, terrainRootIds } from '../packages/renderer/src/dreamweave/localDats/roots.js';
 import { LocalDatStore } from '../packages/renderer/src/dreamweave/localDats/store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDirEntry } from '../packages/renderer/src/dreamweave/localDats/types.js';
 import type { DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
@@ -230,6 +230,12 @@ describe('openLocalStreamingDats with a ranged portal (fakes)', () => {
     expect(r.sd.store.isResident('portal', WAVE_NOT_A_ROOT)).toBe(false);
     expect(r.reports).toHaveLength(1);
     expect(r.reports[0].files).toBeGreaterThanOrEqual(3);
+    // Every byte the prefetch brought in is pinned (one-shot consumers read them long after the boot; the LRU never takes them).
+    expect(r.reports[0].bytes).toBeGreaterThan(0);
+    // The three non-eager portal roots (title image, house icon, preload art: 24 B each) are the pinned bytes; the fake's
+    // ranged language file (20 B, read by the layout walk) is not a root of the portal prefetch.
+    expect(r.reports[0].pinnedBytes).toBe(3 * 24);
+    expect((r.sd.store as LocalDatStore).stats.pinnedBytes).toBe(3 * 24);
     expect(r.sd.portal.getFileData(TEXTURE_NOT_A_ROOT)).toBeNull(); // a miss ...
     await r.sd.store.ensure([fileKey('portal', TEXTURE_NOT_A_ROOT)]);
     expect(r.sd.portal.getFileData(TEXTURE_NOT_A_ROOT)).not.toBeNull(); // ... then there
@@ -627,6 +633,8 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
   it('the prefetch report: what it named, what it made resident, how long it took', () => {
     console.log(`[phase2] prefetch: ${report.roots} roots (splash ${report.splashRoots}, pre-world ${report.preworldRoots}, world ${report.worldRoots}) -> ${report.files} files, ${report.bytes} B, ${report.ms} ms`);
     expect(report.problems).toEqual([]);
+    console.log(`[phase2] pinned ${report.pinnedBytes} B of ${report.bytes} B prefetched`);
+    expect(report.pinnedBytes).toBe(report.bytes); // all of it is pinned
     expect(report.files).toBeGreaterThan(500);
     expect(report.bytes).toBeGreaterThan(5e6);
     expect(report.bytes).toBeLessThan(200e6); // well under the 256 MB resident cap, so nothing it fetched is dropped at once
@@ -675,6 +683,44 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(noDatMissSince(epoch2)).toBe(false);
   }, 300_000);
 
+  it('the chargen preview figures (the human base figures, hosted worldCore) are resident and pinned after the open', async () => {
+    const roots = chargenFigureRootIds(sd.portal);
+    expect(roots.length).toBeGreaterThan(20);
+    for (const id of roots) expect(sd.closure.isClosed(fileKey('portal', id)), `figure root 0x${id.toString(16)}`).toBe(true);
+    // WorldSplit.ts: "an NPC read 0x01001860 / 0x01001864 at the login": the base figures' GfxObjs.
+    for (const id of [0x01001860, 0x01001864]) if (dir.has(id)) expect(sd.store.isResident('portal', id), `0x${id.toString(16)}`).toBe(true);
+    // THE RUNTIME: CharacterModelBuilder builds the default figure of each human heritage and sex with no streamed miss.
+    const buildFigures = async (db: typeof sd.portal): Promise<void> => {
+      const { TextureManager } = await import('../packages/renderer/src/models/TextureManager.js');
+      const { MaterialFactory } = await import('../packages/renderer/src/models/MaterialFactory.js');
+      const { ModelRenderer } = await import('../packages/renderer/src/models/ModelRenderer.js');
+      const { SetupModelRenderer } = await import('../packages/renderer/src/models/SetupModelRenderer.js');
+      const { DegradeLod } = await import('../packages/renderer/src/models/DegradeLod.js');
+      const { ClothingRenderer } = await import('../packages/renderer/src/models/ClothingRenderer.js');
+      const { AppearanceManager } = await import('../packages/renderer/src/models/AppearanceManager.js');
+      const { CharacterModelBuilder } = await import('../packages/renderer/src/models/CharacterModelBuilder.js');
+      const textureManager = new TextureManager(db, 2048, 4096, null);
+      const materialFactory = new MaterialFactory(db, textureManager);
+      const modelRenderer = new ModelRenderer(db, materialFactory);
+      const setupModelRenderer = new SetupModelRenderer(db, modelRenderer);
+      setupModelRenderer.setDegradeLod(new DegradeLod(db));
+      const clothingRenderer = new ClothingRenderer(db, setupModelRenderer, modelRenderer, materialFactory);
+      const builder = new CharacterModelBuilder(db, setupModelRenderer, clothingRenderer, new AppearanceManager(db));
+      const appearance = { hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0 };
+      for (const heritage of [1, 2, 3]) for (const gender of [1, 2]) builder.buildCharacterModel(heritage, gender, appearance as never);
+    };
+    const epoch = datMissEpoch();
+    await buildFigures(sd.portal);
+    expect(noDatMissSince(epoch)).toBe(true);
+    // The positive control: the same builds over a store that never prefetched DO miss.
+    const bare = await LocalDatStore.open({
+      ranged: { portal: { directory: dir, reader: createLocalChainReader(adapter.file, dir.header), eager: eagerIds(dir, LOCAL_DAT_PHASE_2.portal.eager), grouping: 'file' } },
+    });
+    const epoch2 = datMissEpoch();
+    await buildFigures(bare.db('portal'));
+    expect(noDatMissSince(epoch2)).toBe(false);
+  }, 300_000);
+
   it('the independent derivation (tools/lib/world-split regionTerrainLeaves) is a subset of what the prefetch made resident', async () => {
     const { regionTerrainLeaves } = await import('../tools/lib/world-split.js');
     const leaves = regionTerrainLeaves((id) => sd.portal.getFileData(id));
@@ -706,6 +752,11 @@ describe.skipIf(!HAVE_DATS)('phase 2 over the real portal.dat', () => {
     expect(reports).toEqual([]);
     expect(onPortalArg).toBe(sd1.portal); // the whole, parsed portal, as before
     expect(sd1.uiArtRoots()).toEqual([]);
+    expect((sd1.store.stats as { pinnedBytes?: number }).pinnedBytes).toBe(0);
+    // Phase 1 is exact: the live wantsHighRes is wired only for a ranged portal.
+    const live = (): boolean => true;
+    expect(streamingDatsOptionsFor({ wantsHighRes: live }, false)).toEqual({ wantsHighRes: undefined, portalRanged: false });
+    expect(streamingDatsOptionsFor({ wantsHighRes: live }, true)).toEqual({ wantsHighRes: live, portalRanged: true });
   });
 
   it('SOUNDS: Waves are not eager; SoundPlayer\'s fetchMissing (store.request, Critical: main.ts) makes a first play load', async () => {

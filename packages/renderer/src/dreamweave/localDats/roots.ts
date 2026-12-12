@@ -13,6 +13,10 @@
  * reads the network and nothing writes: it names ids of the player's own portal.dat.
  */
 import { DatReader } from '@ac/dat-parser/DatReader.js';
+import { CharacterGenerator } from '@ac/dat-parser/file-types/CharacterGenerator.js';
+import { ClothingTable } from '@ac/dat-parser/file-types/ClothingTable.js';
+import { PaletteSet } from '@ac/dat-parser/file-types/PaletteSet.js';
+import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { parseMasterProperty, setMasterPropertyTypes } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
@@ -21,6 +25,7 @@ import { layoutArtIds, skyObjectRoots } from '../../dat/streaming/DatClosure.js'
 import { type FileKey, fileKey, splitFileKey } from '../../dat/streaming/DatStore.js';
 import { PREWORLD_LAYOUTS } from '../../dat/streaming/StreamingDats.js';
 import { CHARGEN_LAYOUTS, inWorldLayoutIds } from '../../dat/streaming/WorldSplit.js';
+import { type ChargenPrefetchSources, chargenAppearanceIds, chargenBaseIds } from '../../models/ChargenPrefetch.js';
 import { regionDetailSurfaces } from '../../models/DetailTexturing.js';
 import { PATCH_SPLASH_DAT_FILES, patchSplashDependencies } from '../../ui/PatchScreen.js';
 import { MAP_HOUSE_ICON_MEDIA } from '../../ui/MapMarkers.js';
@@ -86,6 +91,41 @@ export function splashRootIds(portal: Pick<PortalRootSources['portal'], 'getFile
   return [...out];
 }
 
+/**
+ * The chargen preview's human base figures: for the three human heritages (1 Aluvian, 2 Gharu'ndim, 3 Sho) and both
+ * sexes, the figure before any choice (`chargenBaseIds`) and the default appearance's build (`chargenAppearanceIds`:
+ * hair, eyes, nose, mouth, clothing). The hosted set keeps these in worldCore (WorldSplit.ts: "the human base figures
+ * every human in the world is built from"), so they are resident from the boot; here they are textures and GfxObjs the
+ * closure walk reaches from these roots. Reads the CharGen 0x0E000002, PaletteSets and ClothingTables, all eager types.
+ */
+export function chargenFigureRootIds(portal: Pick<PortalRootSources['portal'], 'getFileData'>): number[] {
+  const data = portal.getFileData(0x0e000002);
+  if (!data) return [];
+  const charGen = new CharacterGenerator(new DatReader(data));
+  const src: ChargenPrefetchSources = {
+    loadPaletteSet: (id) => { const d = portal.getFileData(id); return d ? new PaletteSet(new DatReader(d)) : null; },
+    loadClothingTable: (id) => { const d = portal.getFileData(id); return d ? new ClothingTable(new DatReader(d)) : null; },
+    setupParts: (id) => { const d = portal.getFileData(id); return d ? new SetupModel(new DatReader(d)).parts : null; },
+  };
+  const appearance = {
+    hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0, headgearStyle: 0, headgearColor: 0,
+    shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0,
+  } as unknown as Parameters<typeof chargenAppearanceIds>[1];
+  const out = new Set<number>();
+  for (const heritage of HUMAN_HERITAGES) {
+    for (const gender of [1, 2]) {
+      const sex = charGen.heritageGroups.get(heritage)?.genders.get(gender);
+      if (!sex) continue;
+      for (const id of chargenBaseIds(sex, src, heritage)) out.add(id);
+      for (const id of chargenAppearanceIds(sex, appearance, src)) out.add(id);
+    }
+  }
+  return [...out];
+}
+
+/** Aluvian, Gharu'ndim, Sho: the heritages whose figures every human in the world is built from. */
+const HUMAN_HERITAGES: readonly number[] = [1, 2, 3];
+
 /** The terrain materials' textures: terrain, detail, corner and side alpha maps and road maps, and the three detail surfaces. */
 export function terrainRootIds(portal: Pick<PortalRootSources['portal'], 'getFileData'>): number[] {
   const region = portal.getFileData(0x13000000);
@@ -132,6 +172,7 @@ export function planPortalRoots(src: PortalRootSources, onProblem: (group: strin
     ...group('sky', () => skyRootIds(src.portal), [] as number[]),
     ...PORTAL_SPACE_IDS,
     ...group('cursors', () => cursorRootIds(src.portal), [] as number[]),
+    ...group('chargen figures', () => chargenFigureRootIds(src.portal), [] as number[]),
     UI_FONT_ID,
     MAP_HOUSE_ICON_MEDIA,
     ...group('GameUI preload', () => [...(src.preloadTextureIds?.() ?? [])], [] as number[]),

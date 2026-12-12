@@ -4492,10 +4492,6 @@ export class GameUI {
   }
 
   /**
-   * Load specific chargen UI textures by their known DAT file IDs.
-   * These IDs come from the LayoutDesc files (0x21000038-0x2100004c).
-   */
-  /**
    * The preload art's ids: what loadChargenTextures loads into `uiTextures`. Static so the local dat streaming prefetch
    * (dreamweave/localDats/roots.ts) makes the same files resident before this runs.
    */
@@ -4750,6 +4746,10 @@ export class GameUI {
     ];
   }
 
+  /**
+   * Load specific chargen UI textures by their known DAT file IDs.
+   * These IDs come from the LayoutDesc files (0x21000038-0x2100004c).
+   */
   private loadChargenTextures(): void {
     const tm = this.uiTextureManager;
     if (!tm) return;

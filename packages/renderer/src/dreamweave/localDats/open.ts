@@ -295,8 +295,8 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     // The front door's Move to a folder / Remove browser copy run in this tab: it closes the store before them (session.ts).
     registerLocalFilesSession({ close: async () => { store.close(); await lock?.released; } });
     scheduleIndexSaves(store, toSave, deps.indexRoot);
-    const sd = localStreamingDats(store, t0, { wantsHighRes: opts.wantsHighRes, portalRanged: ranged.portal !== undefined });
-    if (ranged.portal && phase.portal.prefetchRoots) opts.onPrefetch?.(await prefetchPortalRoots(sd, opts));
+    const sd = localStreamingDats(store, t0, streamingDatsOptionsFor(opts, ranged.portal !== undefined));
+    if (ranged.portal && phase.portal.prefetchRoots) opts.onPrefetch?.(await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys)));
     return sd;
   } catch (e) {
     held?.release();
@@ -327,6 +327,14 @@ export function exposeMissUnresolved(store: Pick<LocalDatStore, 'unresolvedMissK
   return target === undefined ? exposeDebugGlobal('__missUnresolved', read) : exposeDebugGlobal('__missUnresolved', read, target);
 }
 
+/**
+ * What `localStreamingDats` is given for this open. Phase 1 stays exactly as it was: the live `wantsHighRes` is wired
+ * only when the portal is ranged (phase 2), where the closure walk reads texture levels that are not resident yet.
+ */
+export function streamingDatsOptionsFor(opts: Pick<OpenLocalStreamingOptions, 'wantsHighRes'>, portalRanged: boolean): LocalStreamingDatsOptions {
+  return { wantsHighRes: portalRanged ? opts.wantsHighRes : undefined, portalRanged };
+}
+
 export interface LocalStreamingDatsOptions {
   /** The boot's own answer to "is the highres level wanted" until main.ts wires `setWantsHighRes`. */
   wantsHighRes?: (() => boolean) | undefined;
@@ -346,6 +354,8 @@ export interface PortalPrefetchReport {
   worldRoots: number;
   files: number;
   bytes: number;
+  /** The store's pinned bytes after the prefetch (`LocalDatStore.stats.pinnedBytes`; 0 for a store that cannot pin). */
+  pinnedBytes: number;
   ms: number;
   /** A group that could not be planned or an ensure that failed; the boot goes on and those files stream on first miss. */
   problems: string[];
@@ -355,7 +365,9 @@ export interface PortalPrefetchReport {
  * Phase 2: make resident every portal file the pre-world code reads synchronously (roots.ts), then return. A problem is
  * logged and never fails the boot: what is missing streams on its first miss, through the hooks the hosted set already has.
  */
-export async function prefetchPortalRoots(sd: StreamingDats, opts: Pick<OpenLocalStreamingOptions, 'preloadTextureIds'>): Promise<PortalPrefetchReport> {
+export async function prefetchPortalRoots(
+  sd: StreamingDats, opts: Pick<OpenLocalStreamingOptions, 'preloadTextureIds'>, pin: (keys: Iterable<FileKey>) => void = () => undefined,
+): Promise<PortalPrefetchReport> {
   const t0 = performance.now();
   const problems: string[] = [];
   const plan = planPortalRoots(
@@ -364,8 +376,13 @@ export async function prefetchPortalRoots(sd: StreamingDats, opts: Pick<OpenLoca
   );
   const keys = planKeys(plan);
   const before = { files: sd.store.stats.cacheObjects, bytes: sd.store.stats.cacheBytes };
+  // Pinned: these are one-shot consumers' inputs (pre-world screens, chargen after a logout, a terrain rebuild on a settings
+  // toggle) that read them synchronously long after the boot and re-ensure nothing, so the LRU must never take them.
+  // The roots are pinned first (so nothing lands unpinned), then every file the walk reached.
+  pin(keys);
   try {
-    await sd.closure.ensure(keys, FetchPriority.Critical);
+    const walked = await sd.closure.ensure(keys, FetchPriority.Prefetch); // the hosted set's prefetch priority for these
+    pin(walked.keys);
   } catch (e) {
     problems.push(`ensure: ${(e as Error)?.message ?? e}`);
     console.warn('[AC:LocalDats] prefetch: a read failed; the files not resident stream on first use', e);
@@ -373,9 +390,10 @@ export async function prefetchPortalRoots(sd: StreamingDats, opts: Pick<OpenLoca
   const report: PortalPrefetchReport = {
     roots: keys.length, splashRoots: plan.splash.length, preworldRoots: plan.preworld.length, worldRoots: plan.world.length,
     files: sd.store.stats.cacheObjects - before.files, bytes: sd.store.stats.cacheBytes - before.bytes,
+    pinnedBytes: (sd.store.stats as { pinnedBytes?: number }).pinnedBytes ?? 0,
     ms: Math.round(performance.now() - t0), problems,
   };
-  console.log(`[AC:LocalDats] portal prefetch: ${report.roots} roots (splash ${report.splashRoots}, pre-world ${report.preworldRoots}, world ${report.worldRoots}) -> ${report.files} files, ${report.bytes} B in ${report.ms} ms${problems.length ? `; ${problems.length} problem(s)` : ''}`);
+  console.log(`[AC:LocalDats] portal prefetch: ${report.roots} roots (splash ${report.splashRoots}, pre-world ${report.preworldRoots}, world ${report.worldRoots}) -> ${report.files} files, ${report.bytes} B (${report.pinnedBytes} B pinned) in ${report.ms} ms${problems.length ? `; ${problems.length} problem(s)` : ''}`);
   return report;
 }
 
