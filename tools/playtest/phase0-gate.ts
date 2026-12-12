@@ -38,6 +38,21 @@ import {
 } from './phase0-gate-lib.ts';
 import { acDebugSender, DEFAULT_COMMAND, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
+/** What the daemon's tab search sees over CDP (contexts, pages, the agent API, the self name) and what the gate's own page says, for a failed attach. */
+async function daemonAttachDiagnostics(cdp: string, own: Page, notes: string[]): Promise<string> {
+  const probe = '(() => { const a = window.__acAgent; const me = a && a.self && a.self(); return JSON.stringify({ url: location.href, api: !!a, self: me ? me.name : null }); })()';
+  const lines: string[] = [`[gate] attach diagnostics: the gate's own page: ${await own.evaluate(probe).catch((e: Error) => `evaluate failed: ${e.message}`)}`];
+  lines.push(`[gate] page notes (${notes.length}):`, ...notes.map((n) => `[gate]   ${n}`));
+  const { chromium } = await import('playwright');
+  const browser = await chromium.connectOverCDP(cdp);
+  try {
+    const ctxs = browser.contexts();
+    lines.push(`[gate] attach diagnostics: connectOverCDP(${cdp}) sees ${ctxs.length} context(s)`);
+    for (const [ci, c] of ctxs.entries()) for (const p of c.pages()) lines.push(`[gate]   context ${ci} page ${p.url().replace(/(password=)[^&]*/, '$1***')}: ${await p.evaluate(probe).catch((e: Error) => `evaluate failed: ${e.message}`)}`);
+  } finally { await browser.close().catch(() => undefined); }
+  return lines.join('\n');
+}
+
 /** Overall run ceiling, seconds: a warm run (Vite up, files imported) takes a few minutes; 20 min leaves room for a slow login and a cold Vite. A FIRST run on a fresh profile imports about 1.8 GB and needs more (--run-timeout-s 3600). */
 export const DEFAULT_RUN_TIMEOUT_S = 1200;
 
@@ -106,7 +121,9 @@ async function main(): Promise<number> {
         const port = await freePort(args.port);
         const vite = spawn('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
           cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
-          env: { ...process.env, ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', ACJS_VITE_NO_RELOAD: '1', NODE_OPTIONS: '--max-old-space-size=2048' },
+          // No ACJS_VITE_NO_RELOAD here: its inert /@vite/client stand-in never imports /@vite/env, the module that turns Vite's dev `define`s into globals,
+          // so __DW_AGENT__ is undefined in the page, DW_AGENT_BUILD is false and window.__acAgent never appears (a TEST build's meta stamps still say "on").
+          env: { ...process.env, ACJS_AGENT_TEST_BUILD: '1', VITE_ACJS_EDITION: 'dreamweave', NODE_OPTIONS: '--max-old-space-size=2048' },
         });
         children.push(vite);
         const base = `http://localhost:${port}/`;
@@ -124,6 +141,11 @@ async function main(): Promise<number> {
       const s = await openSession(args.attach ? { attach: args.attach, timeoutMs: 120_000 } : { extraArgs: [`--remote-debugging-port=${devtoolsPort}`], timeoutMs: 120_000 });
       session = s;
       const page = s.page;
+      // Page errors and agent lines, kept for a failed daemon attach (see daemonAttachDiagnostics).
+      const pageNotes: string[] = [];
+      const note = (t: string): void => { pageNotes.push(t.slice(0, 400)); if (pageNotes.length > 60) pageNotes.shift(); };
+      page.on('console', (m) => { const t = m.text(); if (m.type() === 'error' || /\[AC:Agent\]|agent/i.test(t)) note(`console.${m.type()}: ${t}`); });
+      page.on('pageerror', (e) => note(`pageerror: ${e.message}`));
       const readIdentity = (): Promise<BuildIdentity> => readIdentityOf(page);
 
       if (args.dryRun) {
@@ -155,7 +177,11 @@ async function main(): Promise<number> {
 
       if (expiredAt('starting the daemon')) return EXIT.SETUP;
       // 4. The ac-agent daemon attaches to this tab (an attached daemon never logs in).
-      const { info } = await startDaemon({ profile: args.profile, attach: cdp, attachCharacter: character, timeoutMs: 120_000 });
+      const { info } = await startDaemon({ profile: args.profile, attach: cdp, attachCharacter: character, timeoutMs: 120_000 }).catch(async (e: unknown) => {
+        // The daemon's log stays on the machine that ran the job; say here what its tab search would have seen.
+        console.error(await daemonAttachDiagnostics(cdp, page, pageNotes).catch((d: unknown) => `(attach diagnostics failed: ${d instanceof Error ? d.message : String(d)})`));
+        throw e;
+      });
       if (expiredAt('running the gate')) return EXIT.SETUP;
       const chatLog = info.logFile.replace(/\.log$/, '.chat.log');
       const chat: ChatSource = args.chatSource === 'page' ? new PageConsoleChatSource(page) : new FileChatTail(chatLog);

@@ -42,7 +42,7 @@ through `tools/ac-agent` on the TEST build, and uses ACE's `/test` commands (Waf
   nothing and the gate exits 2.
 - **A sim run must pass `--no-page`.** Without it the manager serves its own page (a player build, `AC_BASE` set), the gate uses that page and exits 3
   ("acjs-agent is off"). With `--no-page` the gate serves this worktree as the TEST build itself.
-  Exit 3 on a wrong meta stamp under a sim grant says so. The line (`--character` must name a character on `simb01` that has Developer access on the local shard; verify with `@test ping`):
+  Exit 3 on a wrong meta stamp under a sim grant says so. The line (`--character` must name a character on `simb01` that has Developer access on the local shard, spelled as the client shows it: a Developer or Admin character carries a leading `+`, so `Simb One` is `+Simb One`, and the daemon's tab match is exact; verify with `@test ping`. The ACE build also needs `Content/quest-guides` in its content folder, or `ping` says `guides=0` and `reset-quests` answers `ERR unknownguide`; a local Debug build does not copy that folder to its output, so copy it under `bin/.../Content/quest-guides` and restart, or point the shard's `content_folder` at the repo `Content`):
   `sim submit --class batch --no-page --account simb01 --budget 60m --source worktree:<abs worktree path> --repo dreamweave-web --label phase0-gate -- npx tsx tools/playtest/phase0-gate.ts --character "<name>" --run-timeout-s 3500`,
   then `sim wait <job>` as a background command with an outer `timeout -k 30 <max-wait + budget + 2m>`. Add `--dry-run` (and use `--accounts 0 --no-staff` in place of `--account`, and drop
   `--character`) to check only the build identity: it needs no ACE and no account.
