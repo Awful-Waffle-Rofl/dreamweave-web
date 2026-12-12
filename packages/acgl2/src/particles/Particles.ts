@@ -1,0 +1,698 @@
+/**
+ * Particles (A4.4): the retail particle emitters, drawn by acgl2.
+ *
+ * Retail model (decomp build 11.4186; every address below was read in the decomp, see README "Particles"):
+ *  - An emitter belongs to a physics object (`CPhysicsObj::create_particle_emitter` @ 0050f360 -> `ParticleManager::CreateParticleEmitter` @ 0051b6c0) and
+ *    is parented to the object, or to one of its parts, at the hook's offset (`ParticleEmitter::SetParenting` @ 0051c190). Its particles are the
+ *    `CPhysicsPart`s of a private particle object, `max_particles` of them, each made from the info's `hw_gfxobj_id` (`ParticleEmitter::SetInfo` @ 0051ce90):
+ *    the emitter's cap is the DAT's `max_particles`, there is no other limit.
+ *  - Every physics update calls `ParticleManager::UpdateParticles` @ 0051b800 -> `ParticleEmitter::UpdateParticles` @ 0051d180: each live particle is updated and
+ *    killed at the end of its lifespan, then at most one is emitted. `CPhysicsObj::update_object` @ 00515d10 feeds it the object's elapsed time: below 0.0002 s
+ *    nothing runs (the time carries), above 2 s the object skips the update, a long gap is run in MAX_QUANTUM (0.2 s) chunks and a final remainder of MIN_QUANTUM
+ *    (1/30 s) or less carries to the next update. `update(dt)` here applies the same rule once for all emitters.
+ *  - A particle is drawn through the ordinary part path (`CPhysicsPart::Draw` @ 0050d7a0 -> `D3DPolyRender::RenderMeshSubset` @ 0059ca10) at the position, rotation,
+ *    `gfxobj_scale` and translucency `Particle::Update` @ 0051c290 gave its part. The degrade chain of the GfxObj (`GfxObjDegradeInfo::get_degrade` @ 0051e4b0)
+ *    picks the level (an INVALID level draws nothing) and the level's mode re-orients the part (`calc_draw_frame` @ 0050dfa0: billboard, about an axis).
+ *    Translucent, additive and clip-map batches are delayed into the alpha lists (`DrawMesh` @ 0059d4a0), the rest draw with the opaque pass.
+ *  - `CPhysicsObj::ShouldDrawParticles` @ 0050fe60: nothing is simulated-and-drawn while the emitter object is farther than the emitter's degrade distance
+ *    (`GfxObjDegradeInfo::get_max_degrade_distance` @ 0051e2d0 via `CPhysicsPart::GetMaxDegradeDistance` @ 0050d510, 100 m without a chain).
+ *
+ * The simulation is `@ac/world-geom` ParticleEmitterSim (shared with the three.js renderer, pinned by its golden test); this file is the host seam and the draw.
+ *
+ * Host call order, per frame: pose the parents (dynamic objects), `particles.update(dt)`, then `beginFrame(frame)` as usual: it lays the live particles out as
+ * instances for the camera. `drawOpaque` runs the opaque and clip batches after the world's opaque list, `drawAlpha` the alpha batches after the world's alpha
+ * list (the particle alpha list is sorted by emitter distance, far first, and by particle distance within an emitter when its blend is not additive).
+ *
+ * Seam for the host feed (A3.3): `start(info, parent, partIndex, offset)` with the parent a dynamic-object handle (`partIndex` = the object's part row), a static
+ * part, or `{ matrix }` the host keeps current; `stop(h)` is the StopParticle hook, `destroy(h)` the DestroyParticle hook / the owner going away.
+ *
+ * No per-frame allocation once the emitters exist: the instance staging, the draw records and the per-emitter scratch are typed arrays sized at start / by capacity.
+ */
+import {
+  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, landCellViewerDistanceInto, selectDegradeLevel, type ParticleVec3,
+} from '@ac/world-geom';
+import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
+import { DatReader } from '@ac/dat-parser/DatReader.js';
+import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
+import type { GlStateCache } from '../gl/GlStateCache.js';
+import type { MeshArena } from '../gl/MeshArena.js';
+import type { TextureArrays } from '../gl/TextureArrays.js';
+import type { PartMatrices, SurfaceRecords } from '../gl/DataTextures.js';
+import type { FrameUbos } from '../gl/Ubo.js';
+import type { ProgramSet } from '../gl/ProgramSet.js';
+import type { Executor, ExecPipeline } from '../draw/Executor.js';
+import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
+import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT } from '../draw/Pipelines.js';
+import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
+import type { World } from '../world/World.js';
+import { decomposeInto } from '../world/Billboard.js';
+import { ParticleEmitter, newParentFrame, type ParentFrame, type ParentReader } from './ParticleEmitter.js';
+
+/** `CPhysicsObj::update_object` @ 00515d10's constants (.rdata `MAX_QUANTUM` = 0.2, `MIN_QUANTUM` = 1/30; the 0.0002 and 2.0 are immediates in the function). */
+export const PARTICLE_MAX_QUANTUM = 0.2;
+export const PARTICLE_MIN_QUANTUM = 1 / 30;
+export const PARTICLE_MIN_DELTA = 0.0002;
+export const PARTICLE_MAX_DELTA = 2;
+
+/** Instances the staging buffer holds (36 B each). Past it the emitter's particles are dropped and counted: nothing throws. */
+export const DEFAULT_INSTANCE_CAPACITY = 16384;
+/** Floats per instance: position (camera-relative) xyz + scale, rotation xyzw, opacity. */
+export const INSTANCE_FLOATS = 9;
+const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
+const LOC_POS_SCALE = 4;
+const LOC_QUAT = 5;
+const LOC_ALPHA = 6;
+const FLT_MAX = 3.4028234663852886e38;
+
+/** What the host passes to `start` as the parent: a dynamic-object handle, a static part row, a live world matrix, or nothing (the emitter rides no parent). */
+export type ParticleParent = number | { staticPart: number } | { matrix: ArrayLike<number> };
+
+export interface ParticleStartOptions {
+  /** The random stream (default Math.random). Tests pass a seeded one. */
+  rng?: () => number;
+  /** The emitter's object is in an outdoor land cell (default true): `RenderDeviceD3D::UpdateObjCell` then hands it the land cell's 2-D viewer distance beyond 50 m. Pass false for a parent in an env cell. */
+  inLandCell?: boolean;
+}
+
+/** The structural slice of `Acgl2` this module reads (no import of index.ts). */
+export interface ParticleHost {
+  readonly gl: WebGL2RenderingContext;
+  readonly cache: GlStateCache;
+  readonly executor: Executor;
+  readonly arena: MeshArena | null;
+  readonly textures: TextureArrays | null;
+  readonly surfaces: SurfaceRecords | null;
+  readonly parts: PartMatrices | null;
+  readonly ubos: FrameUbos | null;
+  readonly programs: ProgramSet | null;
+  readonly lib: ModelLib | null;
+  readonly world: World | null;
+  standardPipelines(): readonly ExecPipeline[] | null;
+}
+
+/** The slice of the host's `FrameInput` the layout reads. */
+export interface ParticleFrameInput {
+  cameraPos: ArrayLike<number>;
+  degMul: number;
+  degradeDistance?: number;
+}
+
+export interface ParticleStats {
+  /** Emitters alive, and the live particles across them. */
+  emitters: number;
+  particles: number;
+  /** Instances written for this frame's draw, draw records built, and emitters left out because they were degraded out. */
+  instances: number;
+  records: number;
+  degradedOut: number;
+  /** Cumulative instances that did not fit the staging buffer, and emitters `start` refused (no drawable HW GfxObj). */
+  dropped: number;
+  refused: number;
+}
+
+interface Model {
+  gfxId: number;
+  rec: ObjectRec;
+  chain: number;
+  /** The distinct arena meshes of the chain's levels (INVALID levels left out), and per level the index into that list (-1 = draws nothing). */
+  meshes: Int32Array;
+  levelSlot: Int32Array;
+  /** GfxObjDegradeInfo::get_max_degrade_distance. */
+  maxDegradeDistance: number;
+  users: number;
+}
+
+interface Slot {
+  h: number;
+  emitter: ParticleEmitter;
+  model: Model;
+  fades: boolean;
+  inLandCell: boolean;
+  /** Per particle scratch (capacity max_particles): the distinct-mesh slot (-1 = not drawn), the sort key and the draw rotation. */
+  slot: Int8Array;
+  key: Float32Array;
+  quat: Float32Array;
+  order: Uint32Array;
+  count: Int32Array;
+  fill: Int32Array;
+  base: Int32Array;
+}
+
+const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
+
+/** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
+function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
+function isOpaquePass(p: number): boolean { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP; }
+/** Additive blends commute: their particles need no depth order. */
+function commutes(p: number): boolean { return p === PIPE_MESH_ALPHA_ADD || p === PIPE_MESH_ADD_ONE || p === PIPE_MESH_INVALPHA_ADD; }
+
+export class Particles {
+  readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, dropped: 0, refused: 0 };
+  private readonly slots: Slot[] = [];
+  private readonly byHandle = new Map<number, Slot>();
+  private readonly models = new Map<number, Model>();
+  private readonly infos = new Map<number, ParticleEmitterInfo | null>();
+  private nextHandle = 1;
+  /** Seconds the host has given `update` that no step has consumed yet (the remainder `update_object` carries). */
+  private pending = 0;
+
+  // The viewer of the last `beginFrame` (the camera): ShouldDrawParticles reads it one frame late for the update, the layout reads the current one.
+  private readonly viewer = v3();
+  private viewerKnown = false;
+  private degradeDistance = 50;
+  private degMul = 0;
+  private particleDistance2dSq = 16;
+
+  // Instances and draw records.
+  private readonly capacity: number;
+  private readonly inst: Float32Array;
+  private used = 0;
+  private recCap = 256;
+  private recPipe = new Int32Array(this.recCap);
+  private recBucket = new Int32Array(this.recCap);
+  private recSlot = new Int32Array(this.recCap);
+  private recFirst = new Int32Array(this.recCap);
+  private recCount = new Int32Array(this.recCap);
+  private recInst = new Int32Array(this.recCap);
+  private recN = new Int32Array(this.recCap);
+  private recKey = new Float64Array(this.recCap);
+  private recN_ = 0;
+  private opaqueN = 0;
+  private alphaN = 0;
+  private opaqueIdx = new Uint32Array(this.recCap);
+  private alphaIdx = new Uint32Array(this.recCap);
+
+  // GL.
+  private vao: WebGLVertexArrayObject | null = null;
+  private ibuf: WebGLBuffer | null = null;
+  private linkedV: WebGLBuffer | null = null;
+  private linkedI: WebGLBuffer | null = null;
+  private uploaded = false;
+  private pipes: ExecPipeline[] | null = null;
+  private pipesSrc: readonly ExecPipeline[] | null = null;
+
+  // Scratch.
+  private readonly tmpAc: ParticleVec3 = { x: 0, y: 0, z: 0 };
+  private readonly emitterPos = v3();
+  private readonly headingSrc = v3();
+  private readonly srcPos = v3();
+  private readonly partPos = v3();
+  private readonly baseQ = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly drawQ = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly mat = new Float64Array(16);
+  private readonly decPos = new Float64Array(3);
+  private readonly decScale = new Float64Array(3);
+  private readonly decQ = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly zero: ParticleVec3 = { x: 0, y: 0, z: 0 };
+
+  constructor(private readonly host: ParticleHost, private readonly portal: Pick<DatFileSource, 'getFileData'>, capacity = DEFAULT_INSTANCE_CAPACITY) {
+    this.capacity = capacity;
+    this.inst = new Float32Array(capacity * INSTANCE_FLOATS);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ emitters
+
+  /** The ParticleEmitterInfo (0x32xxxxxx) of `id`, or null; parsed once. */
+  infoOf(id: number): ParticleEmitterInfo | null {
+    let info = this.infos.get(id);
+    if (info !== undefined) return info;
+    try {
+      const d = this.portal.getFileData(id);
+      info = d ? new ParticleEmitterInfo(new DatReader(d)) : null;
+    } catch { info = null; }
+    this.infos.set(id, info);
+    return info;
+  }
+
+  private modelFor(info: ParticleEmitterInfo): Model | null {
+    const lib = this.host.lib;
+    if (!lib) return null;
+    // ParticleEmitter::SetInfo @ 0051ce90: no HW GfxObj, no emitter (the software gfxobj_id is never drawn).
+    const gfxId = info.hwGfxObjId >>> 0;
+    if (gfxId === 0 || gfxId === 0xffffffff) return null;
+    let m = this.models.get(gfxId);
+    if (m) return m;
+    const rec = lib.objectFor(gfxId, false);
+    if (!rec || rec.parts.length === 0) return null;
+    lib.retainObject(rec);
+    const chain = rec.parts[0].chain;
+    const c = lib.chains[chain];
+    const distinct: number[] = [];
+    const levelSlot = new Int32Array(c.levelMesh.length).fill(-1);
+    for (let l = 0; l < c.levelMesh.length; l++) {
+      const mesh = c.levelMesh[l];
+      if (mesh < 0) continue;
+      let k = distinct.indexOf(mesh);
+      if (k < 0) { k = distinct.length; distinct.push(mesh); }
+      levelSlot[l] = k;
+    }
+    // get_max_degrade_distance @ 0051e2d0: the second-to-last level's max_dist with 3 or more levels, else the first's; FLT_MAX is "never"; 100 m with no chain.
+    const dg = c.degrades;
+    let maxDist = 100;
+    if (dg && dg.length > 0) {
+      const d = dg.length > 2 ? dg[dg.length - 2].maxDist : dg[0].maxDist;
+      maxDist = d >= FLT_MAX ? Infinity : d;
+    }
+    m = { gfxId, rec, chain, meshes: Int32Array.from(distinct), levelSlot, maxDegradeDistance: maxDist, users: 0 };
+    this.models.set(gfxId, m);
+    return m;
+  }
+
+  /**
+   * Start an emitter (`CPhysicsObj::create_particle_emitter`): `emitterInfo` is the 0x32xxxxxx id or a parsed info, `parent` the object or part the emitter rides
+   * (a dynamic-object handle with `partIndex` = the object's part row; `{ staticPart }` a World part row; `{ matrix }` a column-major world matrix the host
+   * keeps current), `offset` the hook's offset in AC axes in the parent's frame. Returns the emitter handle, or 0 when the info or its HW GfxObj is missing (retail
+   * creates no emitter then) or no drawable part exists. The initial burst (`InitEnd` @ 0051d400) happens here.
+   */
+  start(emitterInfo: number | ParticleEmitterInfo, parent: ParticleParent | null, partIndex = -1, offset: ParticleVec3 | null = null, opts: ParticleStartOptions = {}): number {
+    const info = typeof emitterInfo === 'number' ? this.infoOf(emitterInfo) : emitterInfo;
+    if (!info) { this.stats.refused++; return 0; }
+    const model = this.modelFor(info);
+    if (!model) { this.stats.refused++; return 0; }
+    const reader = parent === null ? null : this.readerFor(parent, partIndex);
+    if (parent !== null && !reader) { this.stats.refused++; return 0; }
+    const emitter = new ParticleEmitter(info, opts.rng ?? Math.random, parent === null ? null : (offset ?? this.zero), reader);
+    emitter.start();
+    model.users++;
+    const cap = Math.max(info.maxParticles, 1);
+    const nm = model.meshes.length;
+    const s: Slot = {
+      h: this.nextHandle++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: opts.inLandCell ?? true,
+      slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
+      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
+    };
+    this.slots.push(s);
+    this.byHandle.set(s.h, s);
+    return s.h;
+  }
+
+  /** The StopParticle hook (`ParticleManager::StopParticleEmitter` @ 0051b7b0): no new particles, the live ones play out. */
+  stop(h: number): boolean {
+    const s = this.byHandle.get(h);
+    if (!s) return false;
+    s.emitter.stop();
+    return true;
+  }
+
+  /** The DestroyParticle hook / the owner went away (`ParticleManager::DestroyParticleEmitter` @ 0051b770): the emitter and its particles vanish at once. */
+  destroy(h: number): boolean {
+    const s = this.byHandle.get(h);
+    if (!s) return false;
+    this.remove(s);
+    return true;
+  }
+
+  /** The emitter (tests, diagnostics). */
+  emitterOf(h: number): ParticleEmitter | undefined { return this.byHandle.get(h)?.emitter; }
+
+  private remove(s: Slot): void {
+    const i = this.slots.indexOf(s);
+    if (i >= 0) { this.slots[i] = this.slots[this.slots.length - 1]; this.slots.pop(); }
+    this.byHandle.delete(s.h);
+    if (--s.model.users === 0) {
+      this.models.delete(s.model.gfxId);
+      this.host.lib?.releaseObject(s.model.rec);
+    }
+  }
+
+  /** Remove every emitter (the owner's teardown). */
+  clear(): void {
+    while (this.slots.length > 0) this.remove(this.slots[this.slots.length - 1]);
+  }
+
+  private readerFor(parent: ParticleParent, partIndex: number): ParentReader | null {
+    const w = this.host.world, pm = this.host.parts;
+    const M = new Float64Array(16);
+    const pos = new Float64Array(3), sc = new Float64Array(3);
+    const q = { x: 0, y: 0, z: 0, w: 1 };
+    const out = (f: ParentFrame): boolean => {
+      decomposeInto(M, pos, q, sc);
+      f.pos[0] = pos[0]; f.pos[1] = pos[1]; f.pos[2] = pos[2];
+      f.quat[0] = q.x; f.quat[1] = q.y; f.quat[2] = q.z; f.quat[3] = q.w;
+      f.cell[0] = 0; f.cell[1] = 0; f.cell[2] = 0;
+      return true;
+    };
+    if (typeof parent === 'number') {
+      const dyn = w?.dyn;
+      if (!dyn || !dyn.isLive(parent)) return null;
+      const k = partIndex < 0 ? 0 : partIndex;
+      return (f) => dyn.partWorldInto(parent, k, M) && out(f);
+    }
+    if ('staticPart' in parent) {
+      const i = parent.staticPart;
+      if (!w || !pm || !(i >= 0 && i < w.partLimit)) return null;
+      const wp = new Float64Array(3);
+      return (f) => {
+        if (i >= w.partLimit) return false;
+        const sh = pm.tex.shadow;
+        const o = pm.tex.itemOffset(i);
+        M[0] = sh[o]; M[1] = sh[o + 4]; M[2] = sh[o + 8]; M[3] = 0;
+        M[4] = sh[o + 1]; M[5] = sh[o + 5]; M[6] = sh[o + 9]; M[7] = 0;
+        M[8] = sh[o + 2]; M[9] = sh[o + 6]; M[10] = sh[o + 10]; M[11] = 0;
+        w.partWorldPos(i, wp);
+        M[12] = wp[0]; M[13] = wp[1]; M[14] = wp[2]; M[15] = 1;
+        return out(f);
+      };
+    }
+    const src = parent.matrix;
+    return (f) => { for (let c = 0; c < 16; c++) M[c] = src[c]; return out(f); };
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ update
+
+  /**
+   * One frame's update for every emitter, the way `CPhysicsObj::update_object` @ 00515d10 hands its elapsed time to `ParticleManager::UpdateParticles`:
+   * a total under 0.0002 s waits (it carries), one over 2 s is dropped, a long one is run in 0.2 s chunks and a remainder of 1/30 s or less carries on. Call it
+   * after the parents were posed and before `beginFrame`. Finished emitters (stopped, every particle dead) are removed.
+   */
+  update(dt: number): void {
+    if (!(dt > 0)) return;
+    let d = this.pending + dt;
+    if (d < PARTICLE_MIN_DELTA) { this.pending = d; return; }
+    if (d > PARTICLE_MAX_DELTA) { this.pending = 0; return; }
+    if (d > PARTICLE_MAX_QUANTUM) {
+      do { this.step(PARTICLE_MAX_QUANTUM); d -= PARTICLE_MAX_QUANTUM; } while (d > PARTICLE_MAX_QUANTUM);
+      if (d <= PARTICLE_MIN_QUANTUM) { this.pending = d; return; }
+    }
+    this.step(d);
+    this.pending = 0;
+  }
+
+  /** One `UpdateObjectInternal` tick of `dt` seconds for every emitter. */
+  step(dt: number): void {
+    const list = this.slots;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = list[i];
+      const e = s.emitter;
+      e.prepare(dt);
+      e.finish(dt, this.shouldDraw(s));
+      if (e.isDone) this.remove(s);
+    }
+  }
+
+  /** CPhysicsObj::ShouldDrawParticles @ 0050fe60, its distance half (the in-view half is not modelled: README "Particles"): the emitter object within the emitter's degrade distance. */
+  private shouldDraw(s: Slot): boolean {
+    if (!this.viewerKnown) return true;
+    const ep = this.emitterPositionOf(s, this.emitterPos);
+    const viewer = this.viewer;
+    let cyPt = Math.hypot(ep.x - viewer.x, ep.y - viewer.y, ep.z - viewer.z);
+    if (s.inLandCell) {
+      const cellDist = landCellViewerDistanceInto(ep, viewer, this.headingSrc);
+      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) cyPt = cellDist;
+    }
+    return cyPt <= s.model.maxDegradeDistance;
+  }
+
+  /** The particle object's position in render axes: the emitter origin (parent frame o hook offset), or the origin of a bare emitter. */
+  private emitterPositionOf(s: Slot, out: { x: number; y: number; z: number }): { x: number; y: number; z: number } {
+    const sim = s.emitter.sim;
+    if (!sim.hasParent) { out.x = 0; out.y = 0; out.z = 0; return out; }
+    const o = sim.emitterOriginInto(this.tmpAc);
+    out.x = o.x; out.y = o.z; out.z = o.y; // AC (z up) -> render (y up)
+    return out;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ layout
+
+  private growRecords(): void {
+    const n = this.recCap * 2;
+    const g32 = (a: Int32Array): Int32Array => { const b = new Int32Array(n); b.set(a); return b; };
+    this.recPipe = g32(this.recPipe); this.recBucket = g32(this.recBucket); this.recSlot = g32(this.recSlot); this.recFirst = g32(this.recFirst);
+    this.recCount = g32(this.recCount); this.recInst = g32(this.recInst); this.recN = g32(this.recN);
+    const k = new Float64Array(n); k.set(this.recKey); this.recKey = k;
+    this.opaqueIdx = new Uint32Array(n); this.alphaIdx = new Uint32Array(n);
+    this.recCap = n;
+  }
+
+  /**
+   * Lay the live particles out as this frame's instances and draw records, for the camera of `f`: per particle the degrade level (distance rules of
+   * `UpdateViewerDistance` @ 0050e030: per particle within `particle_distance`, the emitter's or its land cell's beyond), the level's re-orientation, the
+   * INVALID cut; per (emitter, level mesh) one instance run. Call it from `beginFrame` after the camera is known.
+   */
+  beginFrame(f: ParticleFrameInput): void {
+    const cam = f.cameraPos;
+    this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
+    this.viewerKnown = true;
+    this.degradeDistance = f.degradeDistance ?? 50;
+    if (f.degMul !== this.degMul || this.particleDistance2dSq === 16) {
+      this.degMul = f.degMul;
+      const pd = degradeLevelDerived(f.degMul).particleSortDistance;
+      this.particleDistance2dSq = pd * pd;
+    }
+    this.used = 0; this.recN_ = 0; this.opaqueN = 0; this.alphaN = 0; this.uploaded = false;
+    const st = this.stats;
+    st.emitters = this.slots.length; st.particles = 0; st.instances = 0; st.degradedOut = 0;
+    const lib = this.host.lib;
+    if (!lib) return;
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      st.particles += s.emitter.sim.particles.length;
+      if (!s.emitter.drawn) { st.degradedOut++; continue; }
+      this.layoutEmitter(s, lib);
+    }
+    st.instances = this.used;
+    st.records = this.recN_;
+    this.sortRecords();
+  }
+
+  private layoutEmitter(s: Slot, lib: ModelLib): void {
+    const sim = s.emitter.sim;
+    const n = sim.particles.length;
+    if (n === 0) return;
+    const model = s.model;
+    const chain = lib.chains[model.chain];
+    const dg = chain.degrades && chain.degrades.length > 0 ? chain.degrades : null;
+    const viewer = this.viewer;
+    const emitter = this.emitterPositionOf(s, this.emitterPos);
+    // UpdateViewerDistance's shared distance: beyond the particle distance (2-D) every particle takes the emitter's (or its land cell's) distance and heading.
+    let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
+    let sharedDist = 0;
+    const heading = this.headingSrc;
+    const emitterDist = Math.hypot(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
+    const dx = emitter.x - viewer.x, dz = emitter.z - viewer.z;
+    const cellDist = s.inLandCell ? landCellViewerDistanceInto(emitter, viewer, heading) : 0;
+    let cyPt = emitterDist;
+    if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { shared = 2; sharedDist = cellDist; cyPt = cellDist; }
+    else if (dx * dx + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }
+    if (cyPt > model.maxDegradeDistance) return; // ShouldDrawParticles
+    const nm = model.meshes.length;
+    s.count.fill(0);
+    const hasSort = chain.sortX !== 0 || chain.sortY !== 0 || chain.sortZ !== 0;
+    const base = this.baseQ, dq = this.drawQ, src = this.srcPos;
+    const pos = sim.positions, scl = sim.scales, alp = sim.alphas, quats = sim.quats;
+    for (let i = 0; i < n; i++) {
+      s.slot[i] = -1;
+      if (alp[i] <= 0) continue; // SetTranslucency(1): the part's no-draw bit
+      const sc = scl[i];
+      base.x = quats[i * 4]; base.y = quats[i * 4 + 1]; base.z = quats[i * 4 + 2]; base.w = quats[i * 4 + 3];
+      const px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2];
+      let level = 0;
+      let drawQ = base;
+      if (dg) {
+        let sx = heading.x, sy = heading.y, sz = heading.z;
+        let dist = sharedDist;
+        if (shared === 0) {
+          sx = px; sy = py; sz = pz;
+          if (hasSort) { // the part's sort centre: the level-0 GfxObj's, scaled, turned by the part frame
+            const vx = chain.sortX * sc, vy = chain.sortY * sc, vz = chain.sortZ * sc;
+            const qx = base.x, qy = base.y, qz = base.z, qw = base.w;
+            const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+            sx += vx + qw * tx + qy * tz - qz * ty; sy += vy + qw * ty + qz * tx - qx * tz; sz += vz + qw * tz + qx * ty - qy * tx;
+          }
+          dist = Math.hypot(sx - viewer.x, sy - viewer.y, sz - viewer.z);
+        }
+        level = selectDegradeLevel(dg, sc > 0 ? dist / sc : dist, this.degradeDistance, this.degMul);
+        const mode = dg[level].degradeMode;
+        if (isBillboardMode(mode)) { src.x = sx; src.y = sy; src.z = sz; billboardRotationInto(mode, base, src, viewer, dq); drawQ = dq; }
+      }
+      const k = model.levelSlot[level];
+      if (k < 0) continue; // INVALID_DID at this distance: nothing drawn
+      s.slot[i] = k;
+      s.count[k]++;
+      s.key[i] = Math.hypot(px - viewer.x, py - viewer.y, pz - viewer.z);
+      const o = i * 4;
+      s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
+    }
+    // One instance run per distinct mesh.
+    const inst = this.inst, cam = viewer;
+    for (let k = 0; k < nm; k++) {
+      const c = s.count[k];
+      s.fill[k] = 0;
+      if (c === 0) { s.base[k] = -1; continue; }
+      if (this.used + c > this.capacity) { this.stats.dropped += c; s.base[k] = -1; s.count[k] = 0; continue; }
+      s.base[k] = this.used;
+      this.used += c;
+    }
+    for (let k = 0; k < nm; k++) {
+      const c = s.count[k];
+      if (c === 0) continue;
+      const mesh = lib.meshes[model.meshes[k]];
+      let sorted = false;
+      for (let r = mesh.batchStart; r < mesh.batchEnd && !sorted; r++) {
+        const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
+        if (!isOpaquePass(p) && !commutes(p)) sorted = true;
+      }
+      // The particles of this mesh, far first when their blend is order dependent (retail sorts every part of the alpha list by viewer distance).
+      let m = 0;
+      for (let i = 0; i < n; i++) if (s.slot[i] === k) s.order[m++] = i;
+      if (sorted) this.sortByKey(s.order, m, s.key);
+      let o = s.base[k] * INSTANCE_FLOATS;
+      for (let j = 0; j < m; j++) {
+        const i = s.order[j];
+        inst[o] = pos[i * 3] - cam.x; inst[o + 1] = pos[i * 3 + 1] - cam.y; inst[o + 2] = pos[i * 3 + 2] - cam.z; inst[o + 3] = scl[i];
+        inst[o + 4] = s.quat[i * 4]; inst[o + 5] = s.quat[i * 4 + 1]; inst[o + 6] = s.quat[i * 4 + 2]; inst[o + 7] = s.quat[i * 4 + 3];
+        inst[o + 8] = alp[i];
+        o += INSTANCE_FLOATS;
+      }
+      for (let r = mesh.batchStart; r < mesh.batchEnd; r++) {
+        if (lib.batches.count[r] === 0) continue;
+        if (this.recN_ === this.recCap) this.growRecords();
+        const q = this.recN_++;
+        const p = s.fades ? fadedPipeline(lib.batches.pipeline[r]) : lib.batches.pipeline[r];
+        this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
+        this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
+        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = emitterDist;
+        if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
+      }
+    }
+  }
+
+  /** `order[0 .. n)` (particle indices) sorted by `key` descending (far first), stable, in place: a shell sort over a typed array, no allocation. */
+  private sortByKey(order: Uint32Array, n: number, key: Float32Array): void {
+    for (let gap = n >> 1; gap > 0; gap >>= 1) {
+      for (let i = gap; i < n; i++) {
+        const v = order[i], kv = key[v];
+        let j = i;
+        while (j >= gap && key[order[j - gap]] < kv) { order[j] = order[j - gap]; j -= gap; }
+        order[j] = v;
+      }
+    }
+  }
+
+  /** The alpha records far to near by emitter distance; ties keep their creation order (an insertion sort is stable and the lists are short). */
+  private sortRecords(): void {
+    const idx = this.alphaIdx, key = this.recKey;
+    for (let i = 1; i < this.alphaN; i++) {
+      const v = idx[i], kv = key[v];
+      let j = i - 1;
+      while (j >= 0 && key[idx[j]] < kv) { idx[j + 1] = idx[j]; j--; }
+      idx[j + 1] = v;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ GL
+
+  /** The live frame's instance data, for tests: `count` instances of 9 floats from the start (valid until the next `beginFrame`). */
+  get instanceData(): Float32Array { return this.inst; }
+  get instanceCount(): number { return this.used; }
+  /** A record of this frame: the pass (0 opaque + clip, 1 alpha list) and index within it. For tests. */
+  recordInfo(pass: 0 | 1, i: number): { pipeline: number; bucket: number; slot: number; first: number; count: number; instFirst: number; instCount: number } {
+    const q = pass === 0 ? this.opaqueIdx[i] : this.alphaIdx[i];
+    return { pipeline: this.recPipe[q], bucket: this.recBucket[q], slot: this.recSlot[q], first: this.recFirst[q], count: this.recCount[q], instFirst: this.recInst[q], instCount: this.recN[q] };
+  }
+  recordCount(pass: 0 | 1): number { return pass === 0 ? this.opaqueN : this.alphaN; }
+
+  /** Context loss: every GL object here is gone (the CPU records stay). Call after the host's own restore. */
+  contextLost(): void {
+    this.vao = null; this.ibuf = null; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false;
+  }
+
+  dispose(): void {
+    const gl = this.host.gl;
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    if (this.ibuf) gl.deleteBuffer(this.ibuf);
+    this.contextLost();
+    this.clear();
+  }
+
+  /** The particle program's pipelines: the standard mesh pipelines with the `particle` program (same blend and depth state, same `pass`). */
+  private pipelines(): readonly ExecPipeline[] | null {
+    const std = this.host.standardPipelines();
+    const prog = this.host.programs?.programs.get('particle');
+    if (!std || !prog) return null;
+    if (this.pipes && this.pipesSrc === std) return this.pipes;
+    const out: ExecPipeline[] = [];
+    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined };
+    this.pipes = out; this.pipesSrc = std;
+    return out;
+  }
+
+  /** Create the VAO and the instance buffer on first use and re-link the arena's buffers into the VAO whenever the arena replaced them (growth, context restore). */
+  private link(): boolean {
+    const h = this.host, gl = h.gl, cache = h.cache, arena = h.arena;
+    if (!arena || !arena.vertexBuffer || !arena.indexBuffer) return false;
+    let fresh = false;
+    if (!this.vao) { this.vao = gl.createVertexArray(); cache.note(); fresh = true; }
+    if (!this.ibuf) {
+      this.ibuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this.capacity * INSTANCE_BYTES, gl.DYNAMIC_DRAW);
+      cache.note(3);
+      fresh = true;
+    }
+    if (!fresh && this.linkedV === arena.vertexBuffer && this.linkedI === arena.indexBuffer) return true;
+    cache.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, arena.indexBuffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, arena.vertexBuffer);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
+    for (const loc of [LOC_POS_SCALE, LOC_QUAT, LOC_ALPHA]) { gl.enableVertexAttribArray(loc); gl.vertexAttribDivisor(loc, 1); }
+    cache.note(14);
+    this.linkedV = arena.vertexBuffer; this.linkedI = arena.indexBuffer;
+    return true;
+  }
+
+  private bindInstances(first: number): void {
+    const gl = this.host.gl;
+    const o = first * INSTANCE_BYTES;
+    gl.vertexAttribPointer(LOC_POS_SCALE, 4, gl.FLOAT, false, INSTANCE_BYTES, o);
+    gl.vertexAttribPointer(LOC_QUAT, 4, gl.FLOAT, false, INSTANCE_BYTES, o + 16);
+    gl.vertexAttribPointer(LOC_ALPHA, 1, gl.FLOAT, false, INSTANCE_BYTES, o + 32);
+    this.host.cache.note(3);
+  }
+
+  /** Draw this frame's records of one pass: 0 = opaque + clip (after the world's opaque list), 1 = the alpha list (after the world's). Needs the world's uniforms bound (call after `drawOpaque` / `drawAlpha`). */
+  draw(pass: 0 | 1): number {
+    const n = pass === 0 ? this.opaqueN : this.alphaN;
+    if (n === 0) return 0;
+    const h = this.host;
+    const gl = h.gl, cache = h.cache;
+    const pl = this.pipelines();
+    if (!pl || !h.arena || !h.textures || !h.surfaces || !h.parts || !h.ubos || !this.link()) return 0;
+    h.arena.upload(cache);
+    h.textures.flush();
+    h.surfaces.flush();
+    cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
+    h.ubos.bind();
+    cache.bindVertexArray(this.vao);
+    if (!this.uploaded) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.used * INSTANCE_FLOATS);
+      cache.note(2);
+      this.uploaded = true;
+    } else gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
+    const idx = pass === 0 ? this.opaqueIdx : this.alphaIdx;
+    // Opaque pass: opaque before clip (retail's clip list is flushed after the scene); the lists are small, so a selection pass per pipeline.
+    let curPl = -1, curBucket = -2, curSlot = -1, curInst = -1, drawn = 0;
+    for (let w = 0; w < (pass === 0 ? 2 : 1); w++) {
+      const only = w === 0 ? PIPE_MESH_OPAQUE : PIPE_MESH_CLIP;
+      for (let i = 0; i < n; i++) {
+        const q = idx[i];
+        const p = this.recPipe[q];
+        if (pass === 0 && p !== only) continue;
+        const exec = pl[p];
+        if (p !== curPl) { h.executor.applyPipeline(exec); curPl = p; curSlot = -1; }
+        const bucket = this.recBucket[q];
+        if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures.texture(bucket)); curBucket = bucket; }
+        const slot = this.recSlot[q];
+        if (slot !== curSlot) { cache.uniform2i(exec.program.uDraw, 0, slot); curSlot = slot; }
+        if (this.recInst[q] !== curInst) { this.bindInstances(this.recInst[q]); curInst = this.recInst[q]; }
+        cache.drawElementsInstanced(gl.TRIANGLES, this.recCount[q], gl.UNSIGNED_INT, this.recFirst[q] * 4, this.recN[q]);
+        drawn++;
+      }
+    }
+    return drawn;
+  }
+}

@@ -21,6 +21,7 @@ import { World, type ModelStore } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { ServerObjects } from './world/ServerObjects.js';
+import { Particles } from './particles/Particles.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -51,6 +52,8 @@ export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry,
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
+export * from './particles/Particles.js';
+export { ParticleEmitter, newParentFrame, type ParentFrame, type ParentReader } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
 
@@ -249,6 +252,8 @@ export class Acgl2 {
   readonly cellLoader: CellLoader | null = null;
   /** The server-object build layer over the dynamic band (A3.2): null until `attachDats`, and null when the band is off (`dynamicParts` 0). */
   readonly serverObjects: ServerObjects | null = null;
+  /** The particle emitters (A4.4): `start` / `stop` / `update(dt)`; drawn by `drawOpaque` / `drawAlpha`. Null until `attachDats`. */
+  readonly particles: Particles | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -359,7 +364,7 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader' | 'serverObjects']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles']: Acgl2[K] };
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -380,6 +385,7 @@ export class Acgl2 {
     this.cellLib!.bake = this.cellBake;
     mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!, undefined, this.cellLightStore);
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib) : null;
+    mutable.particles = new Particles(this, dats.portal);
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -649,6 +655,7 @@ export class Acgl2 {
     this.prepareCells(f);
     w.cull(f);
     w.updateUniforms(f);
+    this.particles?.beginFrame(f);
     this.lastFrame = f;
     this.frameBegun = true;
   }
@@ -722,6 +729,7 @@ export class Acgl2 {
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
+    this.particles?.draw(0);
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
@@ -729,6 +737,7 @@ export class Acgl2 {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     this.runWorldList(w.alphaList, w.alphaCount, t);
+    this.particles?.draw(1);
   }
 
   /**
@@ -753,6 +762,7 @@ export class Acgl2 {
     this.surfaces.tex.contextLost();
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();
+    this.particles?.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -801,6 +811,7 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.particles?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
     this.parts?.dispose();

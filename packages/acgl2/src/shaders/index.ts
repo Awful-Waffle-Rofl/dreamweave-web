@@ -2,12 +2,13 @@ import type { ShaderParams } from './common.js';
 import { cellFragment, cellVertex } from './cell.js';
 import { landFragment, landVertex } from './land.js';
 import { meshFragment, meshVertex } from './mesh.js';
+import { particleFragment, particleVertex } from './particle.js';
 import { punchFragment, punchVertex } from './punch.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'particle' | 'meshMulti' | 'punchMulti' | 'cellMulti';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -23,6 +24,7 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'mesh', vertex: meshVertex(base), fragment: meshFragment(base) },
     { name: 'punch', vertex: punchVertex(base), fragment: punchFragment() },
     { name: 'cell', vertex: cellVertex(base), fragment: cellFragment(base) },
+    { name: 'particle', vertex: particleVertex(base), fragment: particleFragment(base) },
   ];
   if (p.multiDraw) out.push(...multiProgramSources(p));
   return out;
