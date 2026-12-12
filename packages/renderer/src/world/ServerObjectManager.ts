@@ -23,7 +23,7 @@ import {
 import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { DegradeLod } from '../models/DegradeLod.js';
-import { subPaletteScale } from '../models/AppearanceOverrides.js';
+import { buildAppearanceOverrides, subPaletteScale } from '../models/AppearanceOverrides.js';
 import { createObjectAnimFrame, heldCopiesUnder, heldCopyGuidAt, rescaleHeldCopiesForHolder, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
@@ -1042,9 +1042,19 @@ export class ServerObjectManager {
     return this.animatedObjects.get(guid);
   }
   /**
+   * The object's palette and texture changes in the shape acgl2's `appearance.set` takes (the same conversion three's mesh build uses), or null for none.
+   * Called once per acgl2 create, not per frame.
+   */
+  appearanceOf(obj: Pick<ServerObject, 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges'>): { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] } | null {
+    const ov = buildAppearanceOverrides(obj, (id) => this.appearanceManager.loadPaletteColors(id));
+    if (!ov.perPartTextureOverrides && !ov.paletteColors) return null;
+    return { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors };
+  }
+
+  /**
    * The part frames the object's animation player holds now (AC axes, model-local; what `applyPartTransforms` writes onto the part nodes), indexed by Setup
    * part index: the motion table's sequence, else the Setup's DefaultAnimation loop, else null (the parts stand at their placement). The array is the
-   * player's own cache, valid until its next step: read it, never keep it. The acgl2 object feed poses its parts from this instead of re-playing the animation.
+   * player's own cache, rewritten in place by its next step (or by three's own read): read it, keep it only until the next pose. The acgl2 object feed poses its parts from this instead of re-playing the animation.
    */
   partFramesOf(guid: number): readonly Frame[] | null {
     const a = this.animatedObjects.get(guid);

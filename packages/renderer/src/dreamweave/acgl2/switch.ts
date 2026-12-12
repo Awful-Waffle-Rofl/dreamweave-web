@@ -16,8 +16,8 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 /**
  * The server-object feed's switches (objectFeed.ts). `?acgl2objects=0` (also `off`, `false`, `no`) turns the whole feed off: acgl2 draws no server object and three draws them all;
  * `?acgl2skip=creature,player,item,held` leaves the named kinds on three (a creature is any non-player Creature, an item is everything else in the world, held is
- * what a creature carries); `?acgl2recolour=1` makes acgl2 draw objects that carry palette or texture changes too, in their base colours (a measurement switch:
- * until the A3.1 appearance layer lands those objects would look wrong, so they stay on three by default). All of them are also `__ac.acgl2.knobs.objects`, read every frame.
+ * what a creature carries); `?acgl2recolour=0` is the kill switch for the appearance layer (A3.1): objects that carry palette or texture changes
+ * then stay on three (default on: acgl2 dresses them through `acgl2.appearance`). All of them are also `__ac.acgl2.knobs.objects`, read every frame.
  */
 export interface Acgl2ObjectKnobs {
   off: boolean;
@@ -32,6 +32,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const q = new URLSearchParams(search);
   const flag = (v: string | null): boolean => v !== null && /^(1|true|on|yes)$/i.test(v.trim());
   const objects = q.get('acgl2objects');
+  const recolourParam = q.get('acgl2recolour');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -39,7 +40,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipCreature: skip.has('creature'),
     skipItem: skip.has('item'),
     skipHeld: skip.has('held'),
-    recolour: flag(q.get('acgl2recolour')),
+    recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
   };
 }
 

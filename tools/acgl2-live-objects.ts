@@ -4,8 +4,8 @@
  *
  *   off          acgl2 off: three draws everything.
  *   nofeed       acgl2 on, `knobs.objects.off = true`: acgl2 draws the world, three draws every object (the state before the feed).
- *   feed         acgl2 on, the feed on: the objects acgl2 takes are drawn by acgl2, the rest stay on three.
- *   recolour     acgl2 on, the feed on, `knobs.objects.recolour = true`: also the recoloured objects (NPCs), in their base colours (A3.1 owns the look).
+ *   feed         acgl2 on, the feed on: the objects acgl2 takes are drawn by acgl2 (recoloured ones dressed by the appearance layer), the rest stay on three.
+ *   norecolour   acgl2 on, the feed on, `knobs.objects.recolour = false` (the kill switch): recoloured objects (NPCs) stay on three.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-objects.ts [--scenario a9b4-census] [--label acgl2-objects] [--runs-dir runs-acgl2]
  *     [--settle-ms 8000] [--rounds 5] [--frames 24]
@@ -23,7 +23,7 @@ import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 
-export const ARMS = ['off', 'nofeed', 'feed', 'recolour'] as const;
+export const ARMS = ['off', 'nofeed', 'feed', 'norecolour'] as const;
 export type Arm = typeof ARMS[number];
 
 /** Page task: put the page in an arm. acgl2 builds lazily on the first enable: the caller waits for `acgl2Info().built` before the first call with an acgl2 arm. */
@@ -33,7 +33,7 @@ const setArmJs = (arm: Arm): string => `(() => {
   d.setAcgl2(true);
   if (!k || !k.objects) return false;
   k.objects.off = '${arm}' === 'nofeed';
-  k.objects.recolour = '${arm}' === 'recolour';
+  k.objects.recolour = '${arm}' !== 'norecolour';
   return true;
 })()`;
 
@@ -176,7 +176,7 @@ export async function main(argv: string[]): Promise<number> {
       out.knobsHaveObjects = await page.evaluate(`!!(window.__ac.acgl2.knobs && window.__ac.acgl2.knobs.objects)`);
       if (out.knobsHaveObjects !== true) { log('[acgl2-objects] this build has no object feed'); writeFileSync(join(dir, 'acgl2-objects.json'), JSON.stringify(out, null, 2) + '\n'); return 3; }
       type Run = { ms: number[]; three: { calls: number; triangles: number } | null; acgl2Draws: number | null; acgl2Parts: number | null; objects: unknown; objectFeed: unknown };
-      const runs: Record<Arm, Run[]> = { off: [], nofeed: [], feed: [], recolour: [] };
+      const runs: Record<Arm, Run[]> = { off: [], nofeed: [], feed: [], norecolour: [] };
       // Interleaved blocks: every round runs every arm once, so a swing in the machine's load lands on all of them.
       for (let r = 0; r < rounds; r++) {
         for (const arm of ARMS) {

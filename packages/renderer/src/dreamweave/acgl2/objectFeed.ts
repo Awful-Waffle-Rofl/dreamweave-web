@@ -77,6 +77,12 @@ export type FeedObject = Pick<ServerObject,
   'guid' | 'setupId' | 'itemType' | 'objectDescFlags' | 'mesh' | 'basePalette' | 'subPalettes' | 'textureChanges' | 'animPartChanges' |
   'wielderId' | 'placement' | 'translucency' | 'lostCell' | 'outOfWorld' | 'lightingCopies' | 'physics'>;
 
+/** What the feed gives `appearance.set`: the converted ObjDesc (renderer `buildAppearanceOverrides`, minus the part changes, which `create` takes). */
+export interface FeedAppearance { perPartTextureOverrides?: Map<number, Map<number, number>>; paletteColors?: number[] }
+
+/** acgl2's appearance layer (`Acgl2.appearance`): false = the handle is dead. */
+export interface Acgl2ObjectDresser { set(h: number, input: FeedAppearance | null): boolean }
+
 export interface ObjectFeedSources {
   /** The host's live server objects by guid (`ServerObjectManager.getAllObjects()`, the map itself: it is walked every frame). */
   objects(): ReadonlyMap<number, FeedObject>;
@@ -86,6 +92,8 @@ export interface ObjectFeedSources {
   cellHeld?(cellId: number): boolean;
   /** A counter that changes whenever `cellHeld` answers could change (the cell hub's load / unload). With it the feed asks `cellHeld` once per object per change, not every frame (the full cell id is above 2^31 and boxes when passed). Absent: asked every frame. */
   cellVersion?(): number;
+  /** The object's palette and texture changes in the shape `appearance.set` takes (null: none). Called once per create, never per frame. Absent: recoloured objects stay on three. */
+  appearanceOf?(obj: FeedObject): FeedAppearance | null;
 }
 
 export interface ObjectFeedCounts {
@@ -176,7 +184,8 @@ export class Acgl2ObjectFeed {
   private readonly recs = new Map<number, ObjRec>();
   private frame = 0;
   private gen = 0;
-  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false };
+  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+  private dresser: Acgl2ObjectDresser | null = null;
   /** The records posed and filed this update, in walk order (the host hides their parts). */
   /** The records drawn this frame: `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
   private readonly drawnRecs: ObjRec[] = [];
@@ -193,9 +202,10 @@ export class Acgl2ObjectFeed {
   constructor(private readonly sources: ObjectFeedSources, private readonly onError: (where: string, err: unknown) => void = () => {}) {}
 
   /** Start feeding `target`. A second attach replaces the first; the next `update` creates every object the host has then. */
-  attach(target: Acgl2ObjectTarget): void {
+  attach(target: Acgl2ObjectTarget, dresser: Acgl2ObjectDresser | null = null): void {
     if (this.target !== null && this.target !== target) this.forgetAll();
     this.target = target;
+    this.dresser = dresser;
   }
 
   /** Stop feeding and drop the books WITHOUT calling the target (it is gone or failed). */
@@ -327,7 +337,7 @@ export class Acgl2ObjectFeed {
   private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D): boolean {
     const k = this.knobs;
     if (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem) return false;
-    if (!k.recolour && recoloured(obj)) return false;
+    if (recoloured(obj) && !this.canDress(k)) return false;
     if (partStateOf(mesh)) return false;
     if ((obj.translucency ?? 0) > 0) return false;
     const live = mesh.userData[TRANSLUCENCY_KEY];
@@ -355,6 +365,7 @@ export class Acgl2ObjectFeed {
       rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
       return false;
     }
+    if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
     rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
@@ -436,10 +447,23 @@ export class Acgl2ObjectFeed {
     return complete;
   }
 
+  /** Whether a recoloured object can go to acgl2: the kill switch is on its default, the appearance layer is there and the host can convert the ObjDesc. */
+  private canDress(k: Acgl2ObjectKnobs): boolean { return k.recolour && this.dresser !== null && this.sources.appearanceOf !== undefined; }
+
+  /** Dress a just-created object with its palette and texture changes. False (the caller removes the object: it stays on three) when the layer refuses or throws. */
+  private dress(t: Acgl2ObjectTarget, h: number, obj: FeedObject): boolean {
+    void t;
+    if (!recoloured(obj) || this.dresser === null || !this.sources.appearanceOf) return true;
+    try {
+      const input = this.sources.appearanceOf(obj);
+      return input === null ? true : this.dresser.set(h, input);
+    } catch (err) { this.faults++; this.onError('appearance', err); return false; }
+  }
+
   /** Whether acgl2 may draw this held copy as it is (otherwise the holder stays on three, which draws the copy under the holder's part). */
   private heldEligible(item: FeedObject | undefined, node: THREE.Object3D): boolean {
     if (!item || this.knobs.skipHeld) return false;
-    if (!this.knobs.recolour && recoloured(item)) return false;
+    if (recoloured(item) && !this.canDress(this.knobs)) return false;
     if ((item.translucency ?? 0) > 0 || item.lightingCopies) return false;
     return objectLightsOf(node).length === 0;
   }
@@ -457,7 +481,7 @@ export class Acgl2ObjectFeed {
       h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item });
       if (h >= 0) {
         hr.h = h;
-        if (t.attach(rec.h, h, loc, place)) hr.ok = true;
+        if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }

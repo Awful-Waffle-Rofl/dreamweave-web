@@ -21,12 +21,13 @@ import { RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type FrameStats } from '../p
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
+import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
@@ -134,24 +135,37 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true, ...over });
+
+/** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
+class FakeDresser implements Acgl2ObjectDresser {
+  readonly calls: Array<{ h: number; input: FeedAppearance | null }> = [];
+  refuse = false; fail = false;
+  set(h: number, input: FeedAppearance | null): boolean {
+    if (this.fail) throw new Error('appearance fault');
+    this.calls.push({ h, input });
+    return !this.refuse;
+  }
+}
+const PALETTE = Array.from({ length: 8 }, (_, i) => 0xff000000 + i * 0x010101);
 
 interface Rig {
   feed: Acgl2ObjectFeed; layer: FakeLayer; world: Map<number, FeedObject>; errors: string[];
   frames: Map<number, FeedFrame[]>; heldCells: Set<number> | null;
   /** When non-null the source reports it as `cellVersion` (bump it with every change of `heldCells`); `cellCalls` counts the `cellHeld` calls. */
   cellVer: number | null; cellCalls: number;
+  dresser: FakeDresser;
   run(n?: number, knobs?: Acgl2ObjectKnobs): void;
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
   const errors: string[] = [];
   const r: Rig = {
-    world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(),
+    world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(), dresser: new FakeDresser(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
     parts() { const out: THREE.Object3D[] = []; r.feed.drawables(out); return out; },
@@ -162,9 +176,10 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     frames: (g) => frames.get(g) ?? null,
     cellHeld: cellHeldOverride ?? ((id) => { r.cellCalls++; return r.heldCells === null || r.heldCells.has(id); }),
     cellVersion: () => r.cellVer ?? -1,
+    appearanceOf: (o) => { const ov = buildAppearanceOverrides(o as never, () => PALETTE); return ov.perPartTextureOverrides || ov.paletteColors ? { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors } : null; },
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
-  r.feed.attach(r.layer);
+  r.feed.attach(r.layer, opts.dress === false ? null : r.dresser);
   return r;
 }
 
@@ -188,14 +203,15 @@ describe('the dynamic band the host asks for', () => {
 });
 
 describe('the switches', () => {
-  it('parse from the URL: the whole feed off, per-kind opt-outs, the recolour measurement switch', () => {
-    expect(objectKnobsFromSearch('')).toEqual(KNOBS());
+  it('parse from the URL: the whole feed off, per-kind opt-outs, the appearance kill switch', () => {
+    expect(objectKnobsFromSearch('')).toEqual(KNOBS()); // the appearance layer is on by default
     expect(objectKnobsFromSearch('?acgl2=1&acgl2objects=0').off).toBe(true);
     expect(objectKnobsFromSearch('?acgl2objects=off').off).toBe(true);
     expect(objectKnobsFromSearch('?acgl2objects=1').off).toBe(false);
     expect(objectKnobsFromSearch('?acgl2skip=creature,held')).toEqual(KNOBS({ skipCreature: true, skipHeld: true }));
     expect(objectKnobsFromSearch('?acgl2skip=Player, item')).toEqual(KNOBS({ skipPlayer: true, skipItem: true }));
     expect(objectKnobsFromSearch('?acgl2recolour=1').recolour).toBe(true);
+    expect(objectKnobsFromSearch('?acgl2recolour=0').recolour).toBe(false); // the kill switch
   });
   it('kinds: a Player flag is a player, a Creature item type a creature, everything else an item', () => {
     expect(kindOf({ itemType: ItemType.Creature, objectDescFlags: ObjectDescriptionFlag.Player })).toBe('player');
@@ -227,11 +243,11 @@ describe('the recorded session', () => {
     expect(withMesh.some((o) => !recoloured(o))).toBe(true);
   });
 
-  it('by default only the objects acgl2 can draw as they are are created: each once, posed every frame with the root\'s place, the player\'s frames and the cell; the recoloured ones are never touched', () => {
+  it('with the appearance kill switch (?acgl2recolour=0) only the objects acgl2 can draw as they are are created: each once, posed every frame with the root\'s place, the player\'s frames and the cell; the recoloured ones are never touched', () => {
     const r = rig(objs);
     const fr: FeedFrame[] = [{ origin: { x: 0, y: 0, z: 0.5 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
     for (const o of withMesh) r.frames.set(o.guid, fr);
-    r.run(5);
+    r.run(5, KNOBS({ recolour: false }));
     const plainOnes = withMesh.filter((o) => !recoloured(o));
     expect(r.layer.creates).toBe(plainOnes.length);
     expect(r.layer.live.size).toBe(plainOnes.length);
@@ -257,6 +273,50 @@ describe('the recorded session', () => {
     expect(new Set(hide)).toEqual(new Set(plainOnes.flatMap((o) => o.mesh.children)));
   });
 
+  it('by default the recoloured NPCs are taken too and dressed: each recoloured object gets exactly one appearance.set with the converted texture overrides and palette; plain ones none', () => {
+    const r = rig(objs);
+    r.run(4);
+    expect(r.errors).toEqual([]);
+    const recol = withMesh.filter((o) => recoloured(o));
+    expect(recol.length).toBeGreaterThan(10);
+    for (const o of withMesh) expect(r.feed.handleOf(o.guid), o.guid.toString(16)).toBeGreaterThan(0);
+    expect(r.layer.live.size).toBe(withMesh.length);
+    expect(r.dresser.calls.length).toBe(recol.length);
+    for (const o of recol) {
+      const h = r.feed.handleOf(o.guid);
+      const calls = r.dresser.calls.filter((c) => c.h === h);
+      expect(calls.length).toBe(1);
+      const want = buildAppearanceOverrides(o as never, () => PALETTE);
+      expect(calls[0].input!.perPartTextureOverrides).toEqual(want.perPartTextureOverrides);
+      expect(calls[0].input!.paletteColors).toEqual(want.paletteColors);
+      expect(o.textureChanges.length > 0 || o.subPalettes.length > 0).toBe(true);
+      // the overrides really are the object's: every (part, old) -> new of its texture changes is in the map
+      for (const tc of o.textureChanges) expect(calls[0].input!.perPartTextureOverrides!.get(tc.partIndex)!.get(tc.oldTexture)).toBe(tc.newTexture);
+    }
+    expect(r.dresser.calls.some((c) => c.input?.paletteColors !== undefined)).toBe(true);
+    expect(r.dresser.calls.some((c) => c.input?.perPartTextureOverrides !== undefined)).toBe(true);
+  });
+  it('a dress that is refused or throws leaves that object on three (removed from acgl2, asked again on the backoff); no appearance layer means recoloured objects stay on three', () => {
+    const recol = withMesh.filter((o) => recoloured(o));
+    const a = recol[0], b = recol[1], plainOne = withMesh.find((o) => !recoloured(o))!;
+    const r = rig([a, b, plainOne]);
+    r.dresser.refuse = true;
+    r.run(2);
+    expect(r.feed.handleOf(a.guid)).toBe(-1);
+    expect(r.layer.live.size).toBe(1); // only the plain one; the refused creates were taken back out
+    expect(new Set(r.parts())).toEqual(new Set(plainOne.mesh.children));
+    r.dresser.refuse = false; r.dresser.fail = true;
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.errors.some((e) => e === 'appearance: appearance fault')).toBe(true);
+    expect(r.feed.handleOf(a.guid)).toBe(-1);
+    r.dresser.fail = false;
+    r.run(130);
+    expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children, ...plainOne.mesh.children]));
+    const bare = rig([a, plainOne], undefined, { dress: false });
+    bare.run(3);
+    expect(bare.layer.live.size).toBe(1);
+    expect(bare.dresser.calls.length).toBe(0);
+  });
   it('with the recolour switch every object with a mesh is created exactly once; the wielded spear is attached to its holder at ParentLocation 1 with its own scale; the holder is drawn with it', () => {
     const r = rig(objs);
     const holder = withMesh.find((o) => o.guid === held[0].wielderId)!;
@@ -486,14 +546,16 @@ describe('held copies are re-evaluated every frame', () => {
     initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
     r.run(1); gone(r, holder);
   });
-  it('the recolour switch flipped live: a recoloured held item is three\'s by default and acgl2\'s with it, and back', () => {
+  it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
     (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 1, newTexture: 2 }];
-    r.run(1); gone(r, holder);
-    r.run(1, KNOBS({ recolour: true }));
+    r.run(1); // dressed and kept
     expect(r.layer.attached.size).toBe(1);
+    expect(r.dresser.calls.length).toBe(1);
+    r.run(1, KNOBS({ recolour: false })); gone(r, holder); // the kill switch flipped live
     r.run(1, KNOBS());
-    gone(r, holder);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.dresser.calls.length).toBe(2);
   });
   it('a refused attach is not retried every frame, only when the copy turns eligible again', () => {
     const { holder, item, r } = attached();
@@ -602,13 +664,12 @@ describe('what stays on three on purpose', () => {
     r.run(1); // and on again: built afresh
     expect(r.layer.live.size).toBe(3);
   });
-  it('a recoloured object, a translucent one (server value or live fade) and the selected one (a highlight copy) are three\'s; they come back the frame they stop being those', () => {
-    const rc = plain(0x80000040, 0x02000004, ItemType.Creature, 10), tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), sel = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
-    (rc as { subPalettes: unknown }).subPalettes = [{ paletteId: 1, offset: 0, length: 1 }];
-    (tr as { translucency: number }).translucency = 0.5;
+  it('a translucent object (server value or live fade) and the selected one (a highlight copy) are three\'s; they come back the frame they stop being those', () => {
+    const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), sel = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
+        (tr as { translucency: number }).translucency = 0.5;
     tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3;
     (sel as { lightingCopies: unknown }).lightingCopies = {};
-    const r = rig([rc, tr, tf, sel]);
+    const r = rig([tr, tf, sel]);
     r.run(2);
     expect(r.parts().length).toBe(0);
     expect(r.layer.live.size).toBe(0);

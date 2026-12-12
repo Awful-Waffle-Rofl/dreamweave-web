@@ -5,7 +5,7 @@ import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js'
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
-import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
+import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -38,6 +38,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it and three keeps drawing every server object). */
   readonly serverObjects?: Acgl2ObjectTarget | null;
+  /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
+  readonly appearance?: Acgl2ObjectDresser | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -280,7 +282,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!deps.objects || objectState === 'attached') return;
     const layer = a.serverObjects;
     if (!layer) return;
-    deps.objects.feed.attach(layer);
+    deps.objects.feed.attach(layer, a.appearance ?? null);
     objectState = 'attached';
   };
 
