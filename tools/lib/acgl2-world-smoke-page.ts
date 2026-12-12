@@ -316,6 +316,37 @@ function main(): unknown {
     }
     return +(differ / (W * H)).toFixed(4);
   };
+  // The texture LOD bias reaches the TERRAIN program (its colour arrays are sampled with textureGrad, so the bias scales the gradients): the same ground view with
+  // mipBias +4 against 0, over the lower quarter of the frame (ground only). A land shader that ignored Frame.mipBias would read 0 here.
+  const biasDiff = (eye: number[], target: number[]): number => {
+    const frame: FrameInput = {
+      view: viewMatrix(eye, target), proj: perspective(Math.PI / 3, W / H, 0.5, 2500), cameraPos: new Float64Array(eye),
+      env: { sunDir: new Float32Array([0.35, 0.82, 0.45]), sunColor: new Float32Array([1, 0.97, 0.9]), ambient: new Float32Array([0.35, 0.35, 0.4]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1,
+    };
+    const shot = (over: Partial<FrameInput>): Uint8Array => {
+      for (let f = 0; f < 2; f++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, W, H);
+        gl.clearColor(0.53, 0.8, 0.92, 1);
+        gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState();
+        a.beginFrame({ ...frame, ...over, frameNo: 300 + f });
+        a.drawOpaque(target0);
+        a.drawAlpha(target0);
+      }
+      const px = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return px;
+    };
+    const base = shot({}), biased = shot({ mipBias: 4 });
+    let sum = 0, n = 0;
+    for (let y = 0; y < H / 4; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; sum += Math.abs(base[i] - biased[i]) + Math.abs(base[i + 1] - biased[i + 1]) + Math.abs(base[i + 2] - biased[i + 2]); n += 3; }
+    return +(sum / n).toFixed(3);
+  };
+  out.terrainBiasDiff = biasDiff([cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]);
+  err('terrain mip bias');
   const facing = { ground: cullOffShare([cx - 10, data.eyeGround + 6, cz - 70], [cx, data.targetGround + 3, cz + 40]), overview: cullOffShare([cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20]) };
   err('model facing');
   out.modelFacing = facing;
@@ -339,6 +370,7 @@ function main(): unknown {
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
     && facing.ground < 0.05 && facing.overview < 0.01
+    && (out.terrainBiasDiff as number) > 0.5
     && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
   return out;
 }

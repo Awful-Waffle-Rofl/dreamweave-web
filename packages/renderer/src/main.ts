@@ -195,7 +195,7 @@ import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
 import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
-import { acgl2OptionSources } from './dreamweave/acgl2/optionSources.js';
+import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { createAcgl2CellDrawables, createAcgl2Roots } from './dreamweave/acgl2/roots.js';
@@ -24398,9 +24398,12 @@ async function main() {
         buildingMeshes: () => pooledBuildingMeshes,
         portedMeshes: () => acgl2PortedMeshes,
       }),
-      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.bias, degradeDistance: () => degradeLod.effectiveDegradeDistance, landscapeTexScale: () => textureSamplerPrefs.landscapeMergedSize() / 512, anisotropy: () => textureSamplerPrefs.effectiveAnisotropy(),
-        // The other retail graphics rows (dreamweave/acgl2/optionSources.ts): read live each frame.
-        ...acgl2OptionSources({ textures: textureSamplerPrefs, detail: detailTexturing, farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true }) },
+      // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
+      sources: acgl2FrameSources({
+        sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
+        degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
+        farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
+      }),
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
       // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world
       // (those dats are not in the format acgl2 decodes).

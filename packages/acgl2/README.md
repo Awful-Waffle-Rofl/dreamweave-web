@@ -40,7 +40,9 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
    and `setObjectsLoaded(id, bool)` as the ring moves. `loadBlock` returns false when the block has no file OR the world is full (see
    Capacity); never ignore it.
 3. Every frame: `renderer.resetState()`, `invalidateGlState()`, `beginFrame(frame)` (view, proj, camera, `degMul`, the user's
-   `degradeDistance` (Render.DegradeDistance, 50 when omitted), sun / ambient / fog), `drawOpaque(target)` (terrain, portal punch, opaque
+   `degradeDistance` (Render.DegradeDistance, 50 when omitted), sun / ambient / fog, and the graphics option rows: `landscapeTexScale`, `anisotropy`,
+   `mipFilter`, `mipBias`, `environmentTextureShift`, `farLodScheme`, plus the carried `buildingDetailTextures`, `landscapeDetailTextures`, `multiPassAlpha`:
+   see "Graphics options" below; every one is read each frame, so an option change needs no reload), `drawOpaque(target)` (terrain, portal punch, opaque
    and clip objects), the host draws what it still owns (sky, creatures, particles), `drawAlpha(target)`, `renderer.resetState()`.
 4. `stats` is a snapshot object built per read (read it once per frame, not per draw). `profile = true` times the cull and the submission
    into `cullMs` / `submitMs` (clock reads allocate, so they are off by default and both read 0 while off). `beginFrame`, `drawOpaque`
@@ -122,6 +124,43 @@ The `cell` program reads the BAKED static light from the vertex colour; `world/C
 - **Executor.** `execute(list, count, ctx, first)` runs records `[first, count)`: the indoor view's two segments.
 
 The viewer light (`setViewerLight`, retail `SmartBox::viewer_light`: white, intensity 2.25, falloff 10, 2 m above the player, in the player's cell) is the one dynamic light fed: it lights the drawn cells' geometry (their own one-light set) and rides as the last entry of every stab-object set (the nearest 7 pooled lights come first). Limitations: other dynamic lights (spell and projectile lights) are not fed (only DAT static lights and the viewer light); the landscape's alpha draws in the alpha pass, after the indoor view's depth clear (in mode 1 the landscape alpha and the cell alpha share one sorted alpha list, so a translucent landscape object hidden behind a hill but seen through a portal may draw over terrain it should be occluded by; whether retail draws landscape alpha before its depth clear is [?], unchecked against the decomp: look at a doorway halo in a twin before changing it); animated stabs are not filed (three keeps drawing them); a stab lit per cell rather than per object; three's shadow pass still sees the cell geometry; the indoor view's three-drawn objects share one main pass instead of three's per-cell passes.
+
+## Graphics options (A4.9): every retail option row and where it lands
+
+The retail options panel (`gmConfigUI::InitOptions @ 0049e400`) writes `Render::m_RenderPrefs`, and `Render::UpdateFromPreferences @ 0054d850` applies a change the
+moment it happens (no restart); dreamweave-web keeps the same rows in `GameUI.optionsSettings` (`ui/OptionsStrings.ts` lists them, `dreamweave/gfx/qualityTiers.ts`
+writes them for the Classic / Low / Medium / High tiers, so a tier reaches acgl2 only through the rows below). The host answers each row live every frame
+(`dreamweave/acgl2/frameInput.ts` + `optionSources.ts`, read from the same objects three.js consumes), so an option change shows on the next frame with no
+reload and no per-frame allocation. `tests/verify-acgl2-options.ts` drives every "consumed" row from the real option class to what `Acgl2` holds.
+
+| Row (options key) | Retail meaning | three.js consumer | acgl2 |
+| --- | --- | --- | --- |
+| Landscape Draw Distance (`landscapeDrawDistance`, menu 3 5 8 11 15 25) | grid radius R: `SmartBox::set_mid_radius @ 00453180` -> `LScape::SetMidRadius @ 00504c00` (`mid_width = 2R + 1`, R <= 0 refused) | `TerrainManager.setLoadRadius` + `LandblockObjectStreamer.setLoadRadius` (main.ts `applyLandscapeDrawDistance`, which also takes the adaptive step-down) | CONSUMED through the block feed, not a frame field: the terrain observer reports the blocks the radius loads and drops (`loadBlock` / `unloadBlock`), the objects signal the ring. 25 is 2601 blocks, inside `MAX_BLOCKS`. |
+| Landscape Texture Detail (`landscapeTextureDetail`) | merged per-cell terrain texture size `base_tex_size >> ImageShift[scale]` (`Render::UpdateFromPreferences`, `ImgTex::fLandTextureScale`) | `TextureSamplerPrefs` crops the terrain textures and repeats them `M / 512` per cell | CONSUMED: `FrameInput.landscapeTexScale` (`landscapeMergedSize() / 512`) -> `Frame.sunDir.w`. |
+| Environment Texture Detail (`environmentTextureDetail`) | object, building and env-cell textures are allocated at `size >> scale`, floored at `min_tex_size` (`ImgTex::CreateD3DTexture @ 0053edb0`; `fClipmapTextureScale` / `fRGBATextureScale`); Very High keeps the HiFi dat's level | `TextureSamplerPrefs` re-images every registered environment texture at `shiftFor('environment')` | CONSUMED: `FrameInput.environmentTextureShift` -> `TEXTURE_BASE_LEVEL` of the model / surface arrays (see below). Very High's highres level is NOT read by acgl2: it draws High's. |
+| Texture Filtering (`textureFiltering`: Bilinear 0, Trilinear 1, Sharp 2, Anisotropic 3) | `RenderDeviceD3D::SetSamplerFilterMode @ 005a3350`: Bilinear demotes the mip filter to POINT, Anisotropic sets the device's anisotropic filter; Sharp adds a -1.4 mip LOD bias (`RenderDeviceD3D::BeginScene @ 0059fc80`) | min / mag filter + `anisotropy` on every registered texture, the shared `acMipBias` uniform | CONSUMED: `FrameInput.mipFilter` (`'nearest'` for Bilinear, `'none'` for the 1999 era's mip-less sampler), `mipBias` (-1.4 for Sharp, in `Frame.sunColor.w`, added to every colour sample; the terrain's alpha maps are not biased), `anisotropy`. All texture arrays. |
+| Degrade Distance (`degradeDistance`, 0..100) | `Render::s_rDegradeDistance`: `GfxObjDegradeInfo::get_degrade @ 0051e4b0` treats a part nearer than it as distance 0 (best level) | `DegradeLod.effectiveDegradeDistance` (0 in an era without the shift) | CONSUMED: `FrameInput.degradeDistance` -> `World.pickLevel`. |
+| Adaptive Degrade (`adaptiveDegrade`) and its Bias slider (`adaptiveDegradeBias`, -1..1) | `Render::auto_update_deg_mul` on: `get_degrade` uses `deg_mul`, the frame-rate controller's value; off: `s_rUserSuppliedDegradeBias`, the slider | `DegradeLod.bias` | CONSUMED: `FrameInput.degMul` (also the object sort distance and the static light budget). |
+| Environment Detail Textures (`buildingDetailTextures`) | the building and env-cell detail pass: `SmartBox::SetDetailTexturing @ 00451df0` -> `LScape::SetDetailTexturing @ 00506b40` | `DetailTexturing.setEnabled` (one shared uniform) | PENDING (A4.6): carried as `FrameInput.buildingDetailTextures`, recorded in `Acgl2.options`; acgl2 draws no detail pass yet. |
+| Landscape Detail Textures (`landscapeDetailTextures`, AC1999 only, webac#23) | the 1999 client's landscape detail pass | `DetailTexturing.setLandscapeEnabled` | PENDING (A4.6) and not applicable while acgl2 is built only on the ToD / EoL region: carried as `FrameInput.landscapeDetailTextures`. |
+| Multiple Pass Alpha (`multiPassAlpha`) | `D3DPolyRender::DrawMesh @ 0059d4a0` sends alpha-flagged meshes to the delayed alpha list only when it is on (its default comes from the overall quality presets: `Render::SetOverallGraphicsQuality @ 0054b020` sets it off for the three lower presets and on for the two higher) | none: the row is stored and ignored | PENDING (M4, alpha order): carried as `FrameInput.multiPassAlpha`, recorded in `Acgl2.options`. |
+| Distant Terrain Detail (`farTerrainDetail`, a DreamWeave tier row; not retail) | which far-terrain LOD bands the landscape is meshed with (retail / medium / high, `world-geom` `farLod.ts`) | `TerrainRenderer.setFarLodScheme`, through the Classic rule | CONSUMED: `FrameInput.farLodScheme` (`TerrainRenderer.farLodSchemeInForce`) -> `World` re-plans every block's level when it changes; cached meshes are reused. |
+| Screen Brightness (`screenBrightness`) | the swap-chain gamma ramp, `RenderDeviceD3D::SetGamma @ 005a0b70`, over the whole back buffer | a CSS `brightness()` filter on the page body (`ScreenGamma.ts`) | NOT APPLICABLE: the filter sits over the canvas, whatever drew into it. |
+| Field of View (`fieldOfView`) | `SmartBox::SetDefaultFov` | the camera projection | CONSUMED with no field of its own: `FrameInput.proj` is the camera's projection. |
+| Resolution, Full Screen, Sync with Refresh Rate | display mode and present interval (`Device::ChangePresentation`) | the canvas size and the browser | NOT APPLICABLE (the target size is the host's: `DrawTarget`). |
+| Quality tiers (Classic / Low / Medium / High) and the Enhanced effects (water, shadows, haze, sky layers, post) | the tiers write the rows above (`TIER_ROWS`); the effects are DreamWeave additions | `dreamweave/gfx` | The tier rows arrive as the rows above. The effects are three's (acgl2 draws no shadows, water or post; see Host contract). |
+| Chat / sound / camera / input rows | not world rendering | - | NOT APPLICABLE. |
+
+**Environment Texture Detail is a base mip level, not a re-upload.** Retail shrinks the texture (`size >> scale`) and rebuilds every texture on a change
+(`FlushGraphicsResources`). The arrays already hold the whole mip chain averaged in gamma space, as `D3DXFilterTexture` makes it, so showing level `s` as the
+top level (`TEXTURE_BASE_LEVEL`, both for minification and for the blur when magnified) is the same picture as the shrunk texture: one `texParameteri` per
+bucket when the row changes, nothing when it holds. The retail floor is kept per bucket (`bucketBaseLevel`: no side below 8 px; a texture with one side
+already at the floor is not shifted, where retail would still shrink the other side). A mip BIAS would not do: a bias only moves the level a minified texture
+picks, and the shrunk texture also blurs when magnified (the level cannot go below the new top level). The terrain arrays are not shifted (the terrain's detail is Landscape Texture Detail).
+
+**What is not wired, and why.** Sharp's bias is not applied to the terrain's alpha maps (the blend edge is a mask, and a biased mask would move the edge;
+whether retail biases the alpha stage's sampler too is not checked [?]). `degradeLod.disabled` (Map View's `DisableDegrades`) and `forceLevel` are debug / mode switches,
+not rows, and are not sent. The Enhanced anisotropy boost is part of `anisotropy` (the host reads `effectiveAnisotropy`).
 
 ## Known limitations (M1)
 

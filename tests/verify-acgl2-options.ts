@@ -18,7 +18,7 @@ import {
 } from '../packages/acgl2/src/index.js';
 import { FRAME_BYTES, FRAME_OFFSET } from '../packages/acgl2/src/gl/Ubo.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.js';
-import { acgl2OptionSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
+import { acgl2FrameSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
 import { Acgl2FeedHub, landblockObserverFor, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
@@ -53,11 +53,13 @@ function hostRig(): HostRig {
   const camera = new THREE.PerspectiveCamera(60, 1.5, 0.5, 2000);
   camera.updateMatrixWorld();
   const sun = new THREE.DirectionalLight();
+  // The host's own source set, built from the real classes: what main.ts passes (acgl2FrameSources) is what is tested.
   const builder = new FrameInputBuilder({
-    scene: new THREE.Scene(), camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1,
-    degMul: () => degrade.bias, degradeDistance: () => degrade.effectiveDegradeDistance,
-    landscapeTexScale: () => prefs.landscapeMergedSize() / 512, anisotropy: () => prefs.effectiveAnisotropy(),
-    ...acgl2OptionSources({ textures: prefs, detail, farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha }),
+    scene: new THREE.Scene(), camera,
+    ...acgl2FrameSources({
+      sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail,
+      farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
+    }),
   });
   return { fake, a, prefs, degrade, detail, state, build: () => builder.build(true) };
 }

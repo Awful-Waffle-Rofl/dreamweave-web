@@ -115,6 +115,7 @@ async function main(): Promise<number> {
   for (const [i, f] of (over?.frames ?? []).entries()) console.log(`overview frame ${i + 1}: ${JSON.stringify(f)}`);
   console.log(`overview coverage: ${JSON.stringify(over?.coverage)}`);
   console.log(`model facing (share of pixels that differ with culling off; right winding: ground < 0.05, overview < 0.01): ${JSON.stringify(res.modelFacing)}`);
+  console.log(`terrain mip bias (mean abs channel difference of the ground rows, mipBias +4 against 0; the land program reads Frame.mipBias: > 0.5): ${res.terrainBiasDiff}`);
   console.log(`terrain pixel check: ${JSON.stringify(tp)}`);
   console.log(`GL errors: ${(res.errors as string[]).length === 0 ? 'none' : (res.errors as string[]).join('; ')}`);
   console.log(res.allOk ? 'PASS' : 'FAIL');

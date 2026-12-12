@@ -1,6 +1,8 @@
 import type { MipFilter } from '@ac/acgl2';
 import type { FarLodScheme } from '@ac/world-geom';
+import type { DegradeLod } from '../../models/DegradeLod.js';
 import type { TextureSamplerPrefs } from '../../models/TextureSamplerPrefs.js';
+import type { FrameInputSources } from './frameInput.js';
 
 /**
  * The retail graphics option rows that reach acgl2, as the per-frame answers `FrameInputBuilder` reads. Each is READ LIVE every frame (an option
@@ -48,5 +50,30 @@ export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
     buildingDetailTextures: () => d.detail.isEnabled,
     landscapeDetailTextures: () => d.detail.isLandscapeEnabled,
     multiPassAlpha: () => d.multiPassAlpha(),
+  };
+}
+
+/** Everything the frame sources read: the live world objects (main.ts passes its own; the tests pass real instances of the same classes). */
+export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
+  sun: FrameInputSources['sun'];
+  ambient: FrameInputSources['ambient'];
+  objectAmbientScale(): number;
+  degrade: Pick<DegradeLod, 'bias' | 'effectiveDegradeDistance'>;
+  textures: OptionSourceDeps['textures'] & Pick<TextureSamplerPrefs, 'landscapeMergedSize' | 'effectiveAnisotropy'>;
+}
+
+/**
+ * The host's complete `FrameInputSources` (minus the scene and camera `installAcgl2` adds): the four rows acgl2 read from the start (Adaptive Degrade, Degrade
+ * Distance, Landscape Texture Detail, the anisotropy of Texture Filtering) and the option rows above, in ONE place so a row cannot be left out of main.ts
+ * without a type error, and so a test can build the same sources from the real classes.
+ */
+export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, 'scene' | 'camera'> {
+  return {
+    sun: d.sun, ambient: d.ambient, objectAmbientScale: d.objectAmbientScale,
+    degMul: () => d.degrade.bias,
+    degradeDistance: () => d.degrade.effectiveDegradeDistance,
+    landscapeTexScale: () => d.textures.landscapeMergedSize() / 512,
+    anisotropy: () => d.textures.effectiveAnisotropy(),
+    ...acgl2OptionSources(d),
   };
 }
