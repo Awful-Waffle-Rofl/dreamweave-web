@@ -8,7 +8,7 @@
  * Each row (a preset at a draw distance) gets a fresh world; each heading one warm-up and one measured frame.
  *
  *   npx tsx tools/draw-census.ts [0xXXYY] [--headings 12] [--preset all|classic|low|medium|high] [--ldd N]
- *       [--no-server-objects] [--object-batch] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>]
+ *       [--no-server-objects] [--object-batch] [--far-lod] [--no-doorway-flood] [--check | --update-baseline] [--label L] [--calibrate <live.json>] [--acgl2]
  *
  *   0xXXYY             spot (default 0xA9B4, measure-perf's Holtburg park spot; another block parks at its centre)
  *   --headings N       camera headings, evenly spaced from yaw 0 (default 12, the ratchet's 30-degree sectors)
@@ -53,10 +53,17 @@
  *                      An entry granted at a gap over max(25% of its live, 10 draws), or whose live value the
  *                      run no longer matches within the bucket tolerance, is refused and fails the calibration
  *   --no-write         with --calibrate: verify only, never write the calibration record
+ *   --acgl2            also run what @ac/acgl2 (the three-free renderer) draws for each row: after the three.js row is measured, its streamed landblocks are loaded into an Acgl2
+ *                      over the recording fake context (tests/_harness/acgl2FakeGl.ts) and one frame is run per heading at the camera the three.js census used. Prints draws, GL calls,
+ *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws next to the three.js draws, and writes
+ *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result ONLY, against
+ *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are untouched; check those with the plain --check). Excludes --calibrate.
+ *                      The two are NOT like-for-like (three sums every pass, acgl2 is one scene pass and one record per batch; acgl2 places no server objects): the not-modeled list is printed with the run.
+ *                      Blocks load nearest-first; a row that requests more than the world's MAX_BLOCKS drops the farthest and is refused by --check / --update-baseline
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
- * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch;
- * 4 --calibrate outside tolerance; 5 a budget refusal (spot inside a cell).
+ * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch (with --acgl2, also a row that dropped blocks);
+ * 4 --calibrate outside tolerance; 5 a budget refusal (spot inside a cell); 6 --acgl2 --update-baseline refused because a row dropped blocks.
  * Determinism: two runs on one commit write byte-identical JSON apart from `label` and `generatedAt`.
  */
 import { execFileSync } from 'node:child_process';
@@ -70,6 +77,8 @@ import {
   compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
   type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
+// The acgl2 lib (and with it any acgl2 module) is imported only when --acgl2 runs, so the three.js census never depends on acgl2 code.
+import type { Acgl2CensusResult, Acgl2RowResult } from './lib/draw-census-acgl2-lib.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(REPO, 'verification', 'perf', 'draw-census');
@@ -100,23 +109,25 @@ let censusFarLod = false;
 let censusDoorwayPlanes = true;
 /** The far-interior rule's state for the rows (default on; `--no-far-interior` and a plain `--calibrate` turn it off): set by run() before the rows. */
 let censusFarInterior = true;
+/** `--acgl2`: set by run() before the rows. */
+let censusAcgl2 = false;
 
 export type { LiveRecording } from './lib/draw-census-lib.js';
 
 interface Args {
   spot: number; headings: number; frames: number | null; presets: CensusPreset[]; ldd: number; serverObjects: boolean;
   pos: { x: number; y: number } | null;
-  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null;
+  check: boolean; updateBaseline: boolean; label: string | null; calibrate: string | null; noWrite: boolean; objectBatch: boolean; farLod: boolean; doorwayFlood: boolean | null; terrainCull: boolean | null; doorwayPlanes: boolean | null; overlayArray: boolean | null; farInterior: boolean | null; acgl2: boolean;
 }
 
 function usage(msg: string): never {
   console.error(`[draw-census] ${msg}`);
-  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--no-doorway-flood] [--check|--update-baseline] [--label L] [--calibrate live.json [--no-write]]');
+  console.error('usage: npx tsx tools/draw-census.ts [0xXXYY] [--headings N] [--preset all|classic|low|medium|high] [--ldd N] [--no-server-objects] [--no-doorway-flood] [--check|--update-baseline] [--label L] [--acgl2] [--calibrate live.json [--no-write]]');
   process.exit(2);
 }
 
 export function parseArgs(argv: string[]): Args {
-  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null };
+  const a: Args = { spot: 0xa9b4, headings: 12, frames: null, presets: [...CENSUS_PRESETS], ldd: RATCHET_LDD, serverObjects: true, pos: null, check: false, updateBaseline: false, label: null, calibrate: null, noWrite: false, objectBatch: false, farLod: false, doorwayFlood: null, terrainCull: null, doorwayPlanes: null, overlayArray: null, farInterior: null, acgl2: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined) usage(`${k} needs a value`); return v; };
@@ -139,6 +150,7 @@ export function parseArgs(argv: string[]): Args {
     else if (k === '--no-doorway-planes') a.doorwayPlanes = false;
     else if (k === '--far-interior') a.farInterior = true;
     else if (k === '--no-far-interior') a.farInterior = false;
+    else if (k === '--acgl2') a.acgl2 = true;
     else if (k === '--check') a.check = true;
     else if (k === '--update-baseline') a.updateBaseline = true;
     else if (k === '--label') { a.label = val(); if (!/^[A-Za-z0-9_.-]+$/.test(a.label)) usage('--label: letters, digits, _ . - only'); }
@@ -149,6 +161,7 @@ export function parseArgs(argv: string[]): Args {
   if (a.check && a.updateBaseline) usage('--check and --update-baseline exclude each other');
   if (a.pos && (a.check || a.updateBaseline || a.calibrate)) usage('--pos excludes --check, --update-baseline and --calibrate (their baselines are parked at the spot centre)');
   if (a.calibrate && (a.check || a.updateBaseline)) usage('--calibrate runs alone');
+  if (a.acgl2 && a.calibrate) usage('--acgl2 has no live recording to calibrate against: it cannot be combined with --calibrate');
   if (a.noWrite && !a.calibrate) usage('--no-write applies to --calibrate only');
   if (a.objectBatch && (a.check || a.updateBaseline || a.calibrate)) usage('--object-batch changes the counts by design: it cannot be combined with --check, --update-baseline or --calibrate');
   if (a.farLod && (a.check || a.updateBaseline)) usage('--far-lod changes the counts by design: it cannot be combined with --check or --update-baseline');
@@ -226,7 +239,7 @@ function datIdentity(path: string): DatIdentity {
   } finally { closeSync(fd); }
 }
 
-interface RowRun { row: RowResult; feetY: number; gaps: string[] }
+interface RowRun { row: RowResult; feetY: number; gaps: string[]; acgl2: Acgl2RowResult | null }
 let datsCache: import('./lib/draw-census/world.js').Dats | null = null;
 
 /**
@@ -288,20 +301,24 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     const step = (): void => { clock.advance(FRAME_MS); frameStep(world, st, FRAME_MS / 1000); world.sceneManager.render(); afterDraw(world); };
     for (let i = 0; i < SETTLE_FRAMES; i++) step();
     const out: HeadingResult[] = [];
+    const poses: import('./lib/draw-census/acgl2.js').CapturedPose[] = [];
+    const { capturePose, runAcgl2Row } = censusAcgl2 ? await import('./lib/draw-census/acgl2.js') : ({} as Partial<typeof import('./lib/draw-census/acgl2.js')>);
     const n = recorded ? recorded.length : headings;
     for (let k = 0; k < n; k++) {
       const rec = recorded?.[k];
       const yaw = rec ? rec.yaw : headingYaw(k, headings);
       placeCamera(world, rec ? { kind: 'recorded', x: spot.x, z: spot.z, feetY, matrixWorld: rec.matrixWorld, projectionMatrix: rec.projectionMatrix } : { kind: 'rig', x: spot.x, z: spot.z, yaw }, feetY);
       const fc = await measureFrame(world.renderer, step, frames);
+      if (capturePose) poses.push(capturePose(world, k, yaw));
       // Per heading: with server objects the walk changes with the heading (env-cell objects follow their cells).
       out.push({ heading: rec ? rec.heading : k, yaw: Math.round(yaw * 1e6) / 1e6, sector: headingSector(yaw), ...fc, matrixWalk: matrixWalkVisits(world.sceneManager.scene) });
     }
     const gaps = effectGaps(spec.id, gfx.effects, gfx.info());
     const totals = rowTotals(out);
+    const acgl2 = runAcgl2Row ? runAcgl2Row(world, spec, poses, DEG_MUL, config.degradeDistance, totals.meanPasses) : null;
     return {
       row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, config, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) },
-      feetY, gaps,
+      feetY, gaps, acgl2,
     };
   } finally {
     gfx?.installation.uninstall();
@@ -333,6 +350,7 @@ async function main(): Promise<number> {
 async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> {
   censusObjectBatch = args.objectBatch;
   censusFarLod = args.farLod;
+  censusAcgl2 = args.acgl2;
   // An unset flood follows the edition's default (on); a calibration run defaults it off, the committed recording being of a page that predates the default.
   censusDoorwayFlood = args.doorwayFlood ?? !args.calibrate;
   // The terrain pools cull against the frustum by default (dreamweave/perf/terrainCull.ts); a calibration run defaults it off, the committed recording being of a page that predates it.
@@ -373,6 +391,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     specs = live ? [calibrationRowSpec(live)] : censusRows(args.presets, (p) => TIER_ROWS[p].landscapeDrawDistance as number, args.ldd);
   } catch (err) { console.error(`[draw-census] ${(err as Error).message}`); return 2; }
   const rows: RowResult[] = [];
+  const acgl2Rows: Acgl2RowResult[] = [];
   const gaps: string[] = [];
   let feetY = 0;
   for (const spec of specs) {
@@ -385,6 +404,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
       if (/inside interior cell/.test(msg)) { console.error(`[draw-census] ${msg}`); return 5; }
       throw err;
     }
+    if (rr.acgl2) acgl2Rows.push(rr.acgl2);
     rows.push(rr.row); feetY = rr.feetY; gaps.push(...rr.gaps);
     console.error(`[draw-census] ${spec.id}: ${Math.round(realNow() - tr)} ms, rss ${Math.round(process.memoryUsage().rss / 1048576)} MB`);
   }
@@ -407,6 +427,45 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   if (result.calibration?.warn) log(`[draw-census] WARNING ${result.calibration.warn}`);
   for (const n of calibrationNotes(result.calibration, rows)) log(`[draw-census] NOTE ${n}`);
   log(`[draw-census] wrote ${outPath.slice(REPO.length + 1)} in ${Math.round(realNow() - t0)} ms`);
+
+  if (args.acgl2) {
+    const { ACGL2_CENSUS_SCHEMA, ACGL2_NOT_MODELED, acgl2CheckExitCode, acgl2DroppedRows, acgl2Table, compareAcgl2Census, formatAcgl2Ratchet } = await import('./lib/draw-census-acgl2-lib.js');
+    const a2: Acgl2CensusResult = {
+      schema: ACGL2_CENSUS_SCHEMA, tool: 'draw-census-acgl2', label: `${result.label}-acgl2`, generatedAt: result.generatedAt, commit, dats: result.dats, spot: result.spot,
+      degMul: DEG_MUL, headingCount: args.headings, notModeled: [...ACGL2_NOT_MODELED], rows: acgl2Rows,
+    };
+    const a2Path = join(OUT_DIR, `${a2.label}.json`);
+    writeFileSync(a2Path, JSON.stringify(a2, null, 1) + '\n');
+    for (const r of acgl2Rows) {
+      const three = rows.find((x) => x.id === r.id)!;
+      log(acgl2Table(r, three.headings.map((h) => h.draws), three.totals.meanDraws) + '\n');
+    }
+    log(`[draw-census] acgl2: ${acgl2Rows.map((r) => `${r.id} mean ${r.totals.meanDraws} (three ${rows.find((x) => x.id === r.id)!.totals.meanDraws})`).join('; ')}`);
+    log(`[draw-census] wrote ${a2Path.slice(REPO.length + 1)}`);
+    for (const n of ACGL2_NOT_MODELED) log(`[draw-census] NOT MODELED ${n}`);
+    const dropped = acgl2DroppedRows(acgl2Rows);
+    for (const d of dropped) log(`[draw-census] WARNING TRUNCATED ${d}: the row is a partial world, its counts are not comparable`);
+    if (args.check || args.updateBaseline) log(`[draw-census] NOTE three.js baseline NOT checked/updated (--acgl2 acts on baseline-${fixtureBase(args.spot)}-acgl2.json only; run the plain --check for the three.js baseline)`);
+    if (args.updateBaseline && dropped.length) { console.error('[draw-census] refusing --update-baseline: a row dropped blocks (acgl2 MAX_BLOCKS), so its counts would pin a partial world'); return 6; }
+    const a2Base = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}-acgl2.json`);
+    if (args.updateBaseline) {
+      mkdirSync(FIXTURE_DIR, { recursive: true });
+      writeFileSync(a2Base, JSON.stringify({ ...a2, label: 'baseline', generatedAt: '' }, null, 1) + '\n');
+      log(`[draw-census] wrote ${a2Base.slice(REPO.length + 1)}`);
+    }
+    if (args.check) {
+      if (!existsSync(a2Base)) { console.error(`[draw-census] no baseline ${a2Base.slice(REPO.length + 1)}: run --update-baseline --acgl2 first`); return 3; }
+      const cmp = compareAcgl2Census(JSON.parse(readFileSync(a2Base, 'utf8')) as Acgl2CensusResult, a2);
+      const text = formatAcgl2Ratchet(cmp);
+      if (text) log(text);
+      if (cmp.verdict === 'same' && !cmp.mismatch.length) log('[draw-census] check --acgl2: identical to baseline');
+      else if (acgl2CheckExitCode(cmp) === 0) log('[draw-census] check --acgl2: improved, run --update-baseline --acgl2');
+      else log(`[draw-census] check --acgl2 FAILED: ${cmp.rises.length} rise(s)${cmp.mismatch.length ? ', setup mismatch' : ''}`);
+      return acgl2CheckExitCode(cmp);
+    }
+    // The three.js baselines are not touched by an --acgl2 run (check them with the plain --check).
+    return 0;
+  }
 
   const baselinePath = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}${censusDoorwayFlood ? '' : '-floodoff'}.json`);
   if (live) {
