@@ -10,7 +10,8 @@ import type * as THREE from 'three';
  * - `unloadBlock(fileId)`: the terrain went away (and with it the block's objects).
  */
 export interface Acgl2WorldFeed {
-  loadBlock(fileId: number, withObjects: boolean): void;
+  /** False when the block was not loaded (no file, or the world is full and the block is not nearer than the farthest loaded one). */
+  loadBlock(fileId: number, withObjects: boolean): boolean;
   setObjectsLoaded(fileId: number, on: boolean): void;
   unloadBlock(fileId: number): void;
 }
@@ -42,39 +43,49 @@ export class Acgl2FeedHub {
   private target: Acgl2WorldFeed | null = null;
   private readonly terrain = new Set<number>();
   private readonly objects = new Set<number>();
+  /** Blocks whose last loadBlock the target refused (terrain missing in acgl2 until a later request succeeds or the block unloads). */
+  private readonly refusedIds = new Set<number>();
 
   constructor(private readonly onError: (where: string, err: unknown) => void = () => {}) {}
 
   /** Replay everything loaded so far into `target`, then forward live. A second attach replaces the target (no second replay of the old one). */
   attach(target: Acgl2WorldFeed): void {
     this.target = target;
-    for (const id of this.terrain) this.guard('replay', () => target.loadBlock(id, this.objects.has(id)));
+    for (const id of this.terrain) this.guard('replay', () => this.request(id));
   }
 
   detach(): void { this.target = null; }
 
   get attached(): boolean { return this.target !== null; }
   /** Loaded terrain blocks / blocks with their objects shown, for the debug report and tests. */
-  get counts(): { landblocks: number; objects: number } {
+  get counts(): { landblocks: number; objects: number; refused: number } {
     let objects = 0;
     for (const id of this.objects) if (this.terrain.has(id)) objects++;
-    return { landblocks: this.terrain.size, objects };
+    return { landblocks: this.terrain.size, objects, refused: this.refusedIds.size };
   }
 
   terrainLoaded(fileId: number): void {
     this.terrain.add(fileId);
-    this.guard('loadBlock', () => this.target?.loadBlock(fileId, this.objects.has(fileId)));
+    this.guard('loadBlock', () => this.request(fileId));
   }
 
   terrainUnloaded(fileId: number): void {
     this.terrain.delete(fileId);
+    this.refusedIds.delete(fileId);
     this.guard('unloadBlock', () => this.target?.unloadBlock(fileId));
   }
 
   objectsShown(fileId: number, on: boolean): void {
     if (on) this.objects.add(fileId); else this.objects.delete(fileId);
     if (!this.terrain.has(fileId)) return;
-    this.guard('setObjectsLoaded', () => this.target?.setObjectsLoaded(fileId, on));
+    this.guard('setObjectsLoaded', () => { if (this.refusedIds.has(fileId) || !this.target) { this.request(fileId); return; } this.target.setObjectsLoaded(fileId, on); });
+  }
+
+  /** Ask the target to load a block with its current object state and record whether it took it. */
+  private request(fileId: number): void {
+    const t = this.target;
+    if (!t) return;
+    if (t.loadBlock(fileId, this.objects.has(fileId))) this.refusedIds.delete(fileId); else this.refusedIds.add(fileId);
   }
 
   private guard(where: string, fn: () => void): void {

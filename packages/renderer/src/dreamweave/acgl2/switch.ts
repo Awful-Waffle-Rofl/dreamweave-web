@@ -16,6 +16,11 @@ export interface Acgl2HandleStats {
   partsDrawn: number;
   cullMs: number;
   submitMs: number;
+  /** World capacity (acgl2 landblock slots): in use now / total, and the cumulative requests refused or evicted for lack of a slot (non-zero = terrain is missing). */
+  blocksLoaded: number;
+  blocksCapacity: number;
+  blocksRefused: number;
+  blocksEvicted: number;
 }
 
 /** `window.__ac.acgl2`. Present (even while off) on a page that can draw with acgl2, absent on one that cannot. */
@@ -27,10 +32,10 @@ export interface Acgl2Handle {
   stats: Acgl2HandleStats;
 }
 
-export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs'] as const;
+export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
 
 export function zeroStats(): Acgl2HandleStats {
-  return { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 };
+  return { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0, blocksLoaded: 0, blocksCapacity: 0, blocksRefused: 0, blocksEvicted: 0 };
 }
 
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */

@@ -19,6 +19,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** Attach the client dats once, after `finishPrograms()`. */
   attachDats(dats: Acgl2Dats): unknown;
   loadBlock(landblockId: number, objects: boolean): boolean;
+  /** Which landblock "nearest" is measured from when the world is full (optional: older cores lack it). */
+  setFocus?(landblockId: number): void;
   unloadBlock(landblockId: number): void;
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
@@ -103,7 +105,7 @@ export function feedOf(a: Acgl2Instance): Acgl2WorldFeed | null {
   const missing = FEED_METHODS.filter((m) => typeof (a as unknown as Record<string, unknown>)[m] !== 'function');
   if (missing.length > 0) return null;
   return {
-    loadBlock: (id, withObjects) => { a.loadBlock(id, withObjects); },
+    loadBlock: (id, withObjects) => a.loadBlock(id, withObjects),
     setObjectsLoaded: (id, on) => a.setObjectsLoaded(id, on),
     unloadBlock: (id) => a.unloadBlock(id),
   };
@@ -135,6 +137,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let feedState: Acgl2Info['worldFeed'] = 'none';
   let disposed = false;
   let contextLost = false;
+  let lastFocus = -1;
 
   const fail = (reason: string, err?: unknown): void => {
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
@@ -203,6 +206,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       copyStats(handle.stats, ZERO_STATS);
       plain();
       return;
+    }
+    // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
+    if (a.setFocus) {
+      const e = camera.matrixWorld.elements;
+      const id = (((Math.floor(e[12] / 192) & 0xff) << 24) | ((Math.floor(e[14] / 192) & 0xff) << 16) | 0xffff) >>> 0;
+      if (id !== lastFocus) { lastFocus = id; try { a.setFocus(id); } catch (err) { log('[acgl2] setFocus threw', err); } }
     }
     try {
       const res = drawAcgl2Frame({

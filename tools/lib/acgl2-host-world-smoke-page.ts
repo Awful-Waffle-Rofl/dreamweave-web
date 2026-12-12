@@ -178,7 +178,7 @@ async function main(): Promise<unknown> {
       veil: () => scene.children.find((c) => c.name === 'dw_veil') ?? null,
       appendTerrainMeshes: () => {}, buildingMeshes: () => [], portedMeshes: () => portedDecoys,
     }),
-    sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0 },
+    sources: { sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 },
     dats: () => ({ cell: src, portal: src, region } as never),
     outdoors: () => true,
     load: () => Promise.resolve((init) => { core = new Acgl2(init); return core as never; }),
@@ -216,7 +216,7 @@ async function main(): Promise<unknown> {
   out.world = { liveParts: a.world!.liveParts, nodes: a.world!.nodeCount, meshes: a.lib!.meshes.length, blocks: data.blocks.length };
 
   // ---- matrices: the host's conversion against the world model's documented convention ----------------------------------------
-  const probe = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0 }).build(true);
+  const probe = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 }).build(true);
   const handView = viewMatrix(eye, target), handProj = perspective(Math.PI / 3, W / H, 0.5, 2500);
   let dv = 0, dp = 0;
   for (let i = 0; i < 16; i++) { dv = Math.max(dv, Math.abs(probe.view[i] - handView[i])); dp = Math.max(dp, Math.abs(probe.proj[i] - handProj[i])); }
@@ -244,7 +244,7 @@ async function main(): Promise<unknown> {
   const frameB: FrameInput = {
     view: handView, proj: handProj, cameraPos: new Float64Array(eye),
     env: { sunDir: env.sunDir, sunColor: env.sunColor, ambient: env.ambient, objectAmbientScale: 1, fog: env.fog },
-    degMul: 0, outputSrgb: true, frameNo: 99,
+    degMul: 0, degradeDistance: 50, outputSrgb: true, frameNo: 99,
   };
   renderer.resetState();
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H);
@@ -366,6 +366,7 @@ async function main(): Promise<unknown> {
     hostEqualsWorldModelConvention: vb.differingPixels === 0 && dv < 1e-4 && dp < 1e-5,
     terrainPlacementMatchesThree: tv.threeTerrainPixels > 10000 && tv.missingFraction < 0.02,
     offAgainIdentical: out.offAgainIdentical === true,
+    blockCountersReachStats: (() => { const st = out.stats as { blocksLoaded: number; blocksCapacity: number; blocksRefused: number; blocksEvicted: number }; return st.blocksLoaded === data.blocks.length && st.blocksCapacity === 2688 && st.blocksRefused === 0 && st.blocksEvicted === 0; })(),
     targetsAgree: (rtResults as Array<{ meanAbsDiffVsCanvas?: number; decoyPixels?: number; error?: string }>).every((r) => r.error !== undefined || (r.meanAbsDiffVsCanvas! < 4 && r.decoyPixels === 0)),
   };
   out.allOk = Object.values(out.checks as Record<string, boolean>).every(Boolean);

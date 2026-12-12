@@ -12,6 +12,8 @@ export interface FrameInputSources {
   objectAmbientScale(): number;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
+  /** Render.DegradeDistance in metres, as the pools select degrade levels with it (DegradeLod.effectiveDegradeDistance). */
+  degradeDistance(): number;
 }
 
 const M = new THREE.Matrix4();
@@ -88,6 +90,7 @@ export class FrameInputBuilder {
     } else env.fog = null;
 
     this.out.degMul = this.src.degMul();
+    this.out.degradeDistance = this.src.degradeDistance();
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;

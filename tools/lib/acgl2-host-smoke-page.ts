@@ -139,7 +139,7 @@ try {
     drawOpaque: (t) => stampRect(gl, t, [0, 16, 32, 48], RED),
     drawAlpha: (t) => stampRect(gl, t, [0, 0, 64, 16], GREEN),
   };
-  const builder = new FrameInputBuilder({ scene, camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0 });
+  const builder = new FrameInputBuilder({ scene, camera, sun: w.sun, ambient: w.ambient, objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50 });
   const emptyScene = new THREE.Scene();
   const frame = (): void => {
     drawAcgl2Frame({

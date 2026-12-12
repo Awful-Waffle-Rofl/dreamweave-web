@@ -42,7 +42,7 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     drawAlpha: (t) => { log.push(`drawAlpha(${t.width}x${t.height} fb=${t.framebuffer ? 'rt' : 'null'} visible=${state()})`); if (opts.throwIn === 'drawAlpha') throw new Error('boom drawAlpha'); },
     invalidateGlState: () => { log.push('invalidateGlState'); },
   };
-  const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5 });
+  const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37 });
   const run = () => drawAcgl2Frame({
     renderer, scene, camera, acgl2,
     sky: [sky, skyGroup], ported: [terrain, building, punch],
@@ -200,7 +200,7 @@ describe('FrameInputBuilder', () => {
     camera.updateMatrixWorld();
     const sun = new THREE.DirectionalLight(); sun.position.set(0, 200, 0); sun.color.setRGB(0.5, 0.25, 1); sun.intensity = 0.8;
     const ambient = new THREE.AmbientLight(); ambient.color.setRGB(0.2, 0.4, 0.6); ambient.intensity = 0.5;
-    const b = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25 });
+    const b = new FrameInputBuilder({ scene, camera, sun, ambient, objectAmbientScale: () => 1.5, degMul: () => -0.25, degradeDistance: () => 37 });
     return { scene, camera, sun, ambient, b };
   }
 
@@ -241,6 +241,7 @@ describe('FrameInputBuilder', () => {
     expect(Array.from(f.env.ambient)).toEqual([0.2 * 0.5, 0.4 * 0.5, 0.6 * 0.5].map(Math.fround));
     expect(f.env.objectAmbientScale).toBe(1.5);
     expect(f.degMul).toBe(-0.25);
+    expect(f.degradeDistance).toBe(37); // Render.DegradeDistance, as the pools select with it
   });
 
   it('fog is read back as the raw bytes SkyboxRenderer stored through sRGB, and is null when the scene has none', () => {
