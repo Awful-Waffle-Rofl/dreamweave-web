@@ -545,7 +545,21 @@ export class TextureSamplerPrefs {
    * rule (AC1999's bilinear), else the Config page's filtering (the device cap for Anisotropic) or the device cap under the Enhanced
    * boost. A second renderer that samples the same textures (acgl2) reads this instead of re-deriving the rule.
    */
-  effectiveAnisotropy(): number { return this.effectiveFilters().anisotropy; }
+  effectiveAnisotropy(): number {
+    // `effectiveFilters().anisotropy` without building the filter objects: the second renderer reads this every frame.
+    if (this.fixed) return this.fixed.anisotropy;
+    const own = this.filtering === TEXTURE_FILTERING.ANISOTROPIC ? Math.max(1, Math.floor(this.maxAnisotropy)) : 1;
+    return this.anisoBoost && own < this.maxAnisotropy ? this.maxAnisotropy : own;
+  }
+
+  /**
+   * The mip filter every registered world texture is sampled with right now (`effectiveFilters().minFilter` as acgl2's three names): Bilinear demotes the mip
+   * filter to POINT ('nearest'), the 1999 era's fixed sampler has no mips ('none'), every other choice keeps linear mips. Allocation-free: acgl2 reads it every frame.
+   */
+  effectiveMipFilter(): 'linear' | 'nearest' | 'none' {
+    if (this.fixed) return this.fixed.minFilter === THREE.LinearFilter ? 'none' : this.fixed.minFilter === THREE.LinearMipmapNearestFilter ? 'nearest' : 'linear';
+    return this.filtering === TEXTURE_FILTERING.BILINEAR ? 'nearest' : 'linear';
+  }
 
   /** Whether client_highres.dat is mounted (the HiFi DAT ShouldDropHighDetail looks for). */
   get highResMounted(): boolean { return this.hiFiMounted; }
