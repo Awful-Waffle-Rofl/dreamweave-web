@@ -128,14 +128,24 @@ describe('a Hidden holder no-draws only its direct held copies (set_hidden @ 005
     expect(drawn(sword)).toBe(false);
   });
 
-  it('a copy that was hidden by something else is not un-hidden by Hidden clearing', () => {
+  it('a copy hidden for another reason is left alone by a holder that was never Hidden', () => {
     const { som, holder, hold } = rig();
-    const part = holder.mesh!.getObjectByName('part_0')!;
-    const sword = hold(holder.mesh!, part, SWORD, 5);
+    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
     som.updateInteriorVisibility(() => undefined);
-    sword.visible = false; // e.g. a viewer fade
+    sword.visible = false; // e.g. a script's NoDraw hook
+    som.updateInteriorVisibility(() => undefined);
     som.updateInteriorVisibility(() => undefined);
     expect(sword.visible).toBe(false);
+  });
+
+  it('retail clears every child\'s no-draw when Hidden clears, whatever hid it (set_hidden(0) @ 00514c60)', () => {
+    const { som, holder, hold } = rig();
+    const sword = hold(holder.mesh!, holder.mesh!.getObjectByName('part_0')!, SWORD, 5);
+    sword.visible = false; // hidden by something else first
+    som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
+    expect(sword.visible).toBe(false);
+    som.setPhysicsState(HOLDER, 0, 2);
+    expect(sword.visible).toBe(true);
   });
 });
 
@@ -195,6 +205,23 @@ describe('a Hidden object is frozen (UpdatePositionInternal @ 00512c30 skips CPa
     som.updateAnimations(1 / 30);
     expect(update).not.toHaveBeenCalled();
 
+    som.setPhysicsState(HOLDER, 0, 2);
+    som.updateAnimations(1 / 30);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Setup DefaultAnimation loop is frozen too, and resumes when the bit clears', () => {
+    const { som, holder } = rig(0);
+    const update = vi.fn();
+    (som as unknown as { defaultAnims: Map<number, unknown> }).defaultAnims.set(HOLDER, {
+      player: { update, getPartTransforms: () => [] }, mesh: holder.mesh, parts: [],
+    });
+    som.updateAnimations(1 / 30);
+    expect(update).toHaveBeenCalledTimes(1);
+    update.mockClear();
+    som.setPhysicsState(HOLDER, PhysicsState.Hidden, 1);
+    som.updateAnimations(1 / 30);
+    expect(update).not.toHaveBeenCalled();
     som.setPhysicsState(HOLDER, 0, 2);
     som.updateAnimations(1 / 30);
     expect(update).toHaveBeenCalledTimes(1);

@@ -309,7 +309,7 @@ export class DatLightBudget {
 
   /**
    * ObjectLightSink.lightParent — object lights hang off a carrier at the
-   * scene root, so a Hidden / NoDraw object keeps them
+   * scene root, so a NoDraw (or Hidden) object keeps them
    * (BUG.hidden-object-lights-leave-pool).
    */
   get lightParent(): THREE.Object3D {

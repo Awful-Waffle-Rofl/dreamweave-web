@@ -36,6 +36,9 @@ export function directHeldCopies(root: THREE.Object3D): THREE.Object3D[] {
 
 /**
  * Bring the held copies of one object in line with its Hidden bit: hidden while it is set, drawn again when it clears.
+ * The clear is UNCONDITIONAL, as retail's: `set_hidden(0)` @ 00514c60 clears the NoDraw state and `SetNoDrawInternal(0)` of
+ * every child whatever hid it (a copy a script's NoDraw hook had hidden is drawn again too). On a holder that was never
+ * Hidden this module touches no copy.
  * Idempotent, two reads for an object that never was Hidden. Call it whenever the state, the copies or the frame change
  * (ServerObjectManager does, every frame): a copy attached while the holder is Hidden (set_parent @ 00515a90) is hidden
  * on the next call.
@@ -45,19 +48,17 @@ export function syncHeldCopiesForHidden(root: THREE.Object3D, hidden: boolean): 
   const active = ud[HIDDEN_DRAW_ACTIVE_KEY] === true;
   if (!hidden && !active) return;
   if (typeof root.traverse !== 'function') return; // a bare stand-in node (a test double) holds no copies
-  let any = false;
   for (const c of directHeldCopies(root)) {
     if (hidden) {
       c.visible = false;
       c.userData[HELD_HIDDEN_BY_HOLDER_KEY] = true;
-      any = true;
-    } else if (c.userData[HELD_HIDDEN_BY_HOLDER_KEY] === true) {
+    } else {
       c.visible = true;
       delete c.userData[HELD_HIDDEN_BY_HOLDER_KEY];
     }
   }
   if (hidden) ud[HIDDEN_DRAW_ACTIVE_KEY] = true;
-  else if (!any) delete ud[HIDDEN_DRAW_ACTIVE_KEY];
+  else delete ud[HIDDEN_DRAW_ACTIVE_KEY];
 }
 
 /** Whether a raycast hit lies under a held copy a Hidden holder hid (retail's select pass cannot find a no-draw part: CPhysicsPart::Draw @ 0050d7a0). */
