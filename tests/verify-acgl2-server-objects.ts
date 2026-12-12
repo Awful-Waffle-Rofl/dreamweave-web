@@ -18,7 +18,7 @@ import { PIPE_MESH_OPAQUE, REC_INTS, ServerObjects, type ObjDesc, type ObjectRec
 import { attachHeldChild } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { addChain, addMesh, blockId, frame as camera, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
-import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
+import { allocPerFrame, describeAlloc } from './_harness/allocProbe.ts';
 
 const EPS = 1e-9;
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -734,7 +734,7 @@ describe('server objects: noDegrade (A5.4, CPhysicsPart::UpdateViewerDistance @ 
       let keep: unknown = null;
       const control = allocPerFrame(() => { once(); keep = { a: t, b: () => keep }; }, {});
       void keep;
-      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+      expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(48); // an object plus a closure: 96 measured
     } finally {
       w.r.fake.setQuiet(false);
     }
