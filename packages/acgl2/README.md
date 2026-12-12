@@ -26,6 +26,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
 | `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (11 pipelines: land, punch, opaque, clip, the alpha blend variants, and `PIPE_CELL`). |
 | `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
+| `world/Billboard.ts` | Part-pose helpers for the billboard degrade modes (matrix decompose and compose, `Matrix4.decompose` / `compose` arithmetic, allocation free). The rotation is `@ac/world-geom` `billboardRotationInto`. |
 | `world/DynamicParts.ts` | Dynamic parts (A3.0): server objects the host animates and poses per frame. A contiguous band of part rows, `setObjectPose` (object x part composed on the CPU), cell filing that re-files only when the touched-cell set changes, a per-object surface remap applied at list fill, a drawn-last-frame bitmap. See "Dynamic parts" below. |
 | `world/Appearance.ts` | Appearance -> surfaces (A3.1): an ObjDesc's per-part texture changes and composite palette become per-object surface slots and shared texture layers, and the object's `SurfaceRemap`. See "Appearance" below. |
 | `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture the arrays refused (decoded, but no room) is never cached as missing: its binding keeps the magenta layer and is retried on the next load, but only after a layer was actually freed since the last try; a texture that cannot be decoded at all falls to a solid colour for good and is never retried. |
@@ -156,10 +157,37 @@ Creatures, players and items are posed by the HOST (AnimationPlayer / MotionMana
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
   (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
   order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
-- Billboard degrade modes draw the part unrotated; Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
+- Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
+- Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
+  still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
   placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
   (the interior pass of M1-6 is its consumer).
 - A texture refused while the arrays are full leaves that surface on the magenta missing layer until the next load retries it.
+
+## Billboard parts
+
+A part whose degrade chain has a billboard level (`degrade_mode` 2 Billboard, 3/4/5 AroundX/Y/Z) is registered at load (`World.addPart`, outdoor parts only) in a
+billboard list that keeps its world matrix, its decomposition (position, quaternion, scale) and a flag for "the row holds a re-oriented pose". Each `cull`, before the
+cell walk, `orientBillboards` walks THAT list (cost in proportion to billboard parts, not to all parts): a part inside the view picks its level exactly as the walk
+will (`pickLevel`), and when the level is a billboard mode its matrix row is rewritten from `billboardRotationInto` (CPhysicsPart::calc_draw_frame) with the
+camera position, keeping the part's position and scale (`compose(position, billboard rotation, scale)`, the three.js scenery pool's arithmetic). The viewer heading
+comes from where the level pick measured its distance: the land cell's centre at the viewer's height beyond 50 m, else the object origin beyond the object sort
+distance, else the part's sort centre. When the level is a plain one again the row gets the part's own matrix back (bit-identical to its placement). A part
+outside the view is left alone and posed the first frame it is back in view. A part whose pose was written at the current camera position for the same level and
+heading source is skipped, so a still or turning-only camera writes no rows (a move rewrites every in-view billboard part: the heading changes with the position).
+
+The composition is retail's: `CPhysicsPart::calc_draw_frame @ 0050dfa0` replaces only the part's draw FRAME (rotation, no scale) and `CPhysicsPart::Draw @ 0050d7a0`
+hands the part's `gfxobj_scale` to `Render::SetObjectScale @ 0050d430`; `PrimD3DRender::CalcObjectMatrixInternal @ 0059b830` then scales each LOCAL axis of the draw
+frame's rotation by it, so the drawn matrix is `T * R_billboard * S`. The three.js scenery pool (`SceneryInstancePool.orientRow`) composes the same way. three's
+`DegradeLod` holder composes `part x R(inverse part rotation x billboard rotation)`, which is the same only for a uniform scale (or one that commutes with the rotation);
+for an anisotropic Setup part it differs from retail, and `tests/verify-acgl2-billboard.ts` pins that divergence.
+
+The row write is `PartMatrices.setPose` (the pose texels only; light set, translucency and luminosity are carried over), which marks the part's row dirty without
+allocating, so it coalesces with every other row write into the frame's one `flush()` (contiguous dirty rows are one `texSubImage2D`). A billboard part's cull
+sphere is centred on the part origin with radius (|mesh centre| + mesh radius) x max scale over every level, so the part stays inside it whatever way it faces.
+`tests/verify-acgl2-billboard.ts` (dat-free) pins hand-derived golden matrices, parity with the three.js arithmetic over a camera grid, restore, lifecycle, row
+coalescing and zero per-frame allocation; `tests/verify-acgl2-billboard-dat.ts` compares real Holtburg Setups against three's `DegradeLod` holder and the
+scenery pool's arithmetic within 1e-5.
 
 ## Checks
 
