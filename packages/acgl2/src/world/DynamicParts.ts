@@ -4,10 +4,13 @@
  *
  * ---- Contract --------------------------------------------------------------------------------------------------------------
  *   h = world.dyn.addObject(rec)                  an `ObjectRec` (ModelLib.objectFor) -> a handle (>= 0), or -1 when the band is full
- *   world.dyn.setObjectPose(h, entry, frames?)    entry = the object's world matrix (column-major f64, Y-up, block origin included, the same
+ *   world.dyn.setObjectPose(h, entry, frames?, cells?, nCells?)  entry = the object's world matrix (column-major f64, Y-up, block origin included, the same
  *                                                 `entry` `World.addObject` takes); frames = the animation pose, indexed by SETUP part index
  *                                                 (`AnimationPlayer.getPartTransforms()` as it is: AC axes `{ origin, orientation }`), or
  *                                                 omitted / null for the rest pose. A part whose frame is missing takes its rest pose.
+ *                                                 cells = the ENV CELL ids the object is in (full ids, `0xXXYYCCCC`; the first `nCells` of the
+ *                                                 array, default all): with at least one it is filed in those cells' part lists (the lists
+ *                                                 `World.addCellPart` fills) and NOT in the 24 m grid; omitted / empty = outdoors, the grid.
  *   world.dyn.hideObject(h)                       unfile it (it draws nothing until the next `setObjectPose`)
  *   world.dyn.removeObject(h)                     free its rows, its cell nodes and its model references
  *   world.dyn.setRemap(h, remap | null)           per-object surface remap, applied at draw-list fill (A3.1 builds the remaps)
@@ -24,8 +27,10 @@
  * A posed part is filed in the 24 m cell lists its bounding sphere touches (the same circle-vs-square test as a static part), and re-filed only
  * when that set changes: moving inside the same set writes the matrix row and nothing else. A pose identical to the last one writes nothing at
  * all (no row write, so no upload). Block loads and unloads change which lists exist: they mark the band stale and the next `cull` re-files every
- * posed part (and re-binds a row whose block slot was freed or re-used). Env-cell lists (A2.2) join the touched-list set when they land on this
- * branch; the target list is the `h` value `World.dynTouchedCells` writes, so adding another kind of list is one more producer there.
+ * posed part (and re-binds a row whose block slot was freed or re-used). Indoors the host names the cells (`cells`) and the object is filed in
+ * exactly those lists, compared with the filed set the same way, so a change of cell set re-files even when the matrix did not change. The walk
+ * over a cell's list (`World.cellListHead` / `claimPart`, A2.5) reaches a dynamic row like any other; a band row (`i < dyn.cap`) goes through
+ * `dyn.partDrawn(i)` for its drawn bit and remap, as `World.cull` does for the grid.
  *
  * ---- Not modelled ----------------------------------------------------------------------------------------------------------
  * Hidden parts, per-part translucency / lighting (`PartMatrices.setLighting` on the part row works), shadows, particles. A remap changes a batch's
@@ -121,6 +126,9 @@ export class DynamicParts {
   private readonly worldM: Float64Array;
   private readonly filed: Array<Int32Array | null>;
   private readonly filedN: Int32Array;
+  /** The env cell ids each part is filed in (`id | 0`), when it was posed with `cells`. */
+  private readonly envFiled: Array<Int32Array | null>;
+  private readonly envN: Int32Array;
   /** Free extents of the band, ascending: [start0, len0, start1, len1, ...]. */
   private freeExt: number[];
 
@@ -144,6 +152,8 @@ export class DynamicParts {
     this.worldM = new Float64Array(cap * 16);
     this.filed = new Array<Int32Array | null>(cap).fill(null);
     this.filedN = new Int32Array(cap);
+    this.envFiled = new Array<Int32Array | null>(cap).fill(null);
+    this.envN = new Int32Array(cap);
     this.freeExt = [0, cap];
     this.words = (cap + 31) >> 5;
     this.cur = new Uint32Array(this.words);
@@ -166,7 +176,7 @@ export class DynamicParts {
     this.objFirst[h] = first; this.objCount[h] = n; this.objLive[h] = 1; this.objRec[h] = rec; this.objRemap[h] = null;
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
-      this.partObj[i] = h; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0;
+      this.partObj[i] = h; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
@@ -241,8 +251,9 @@ export class DynamicParts {
    * part's is the library's `local`. Returns false for a handle that is not live. Allocates nothing once the band's records have reached their
    * working size (a part whose sphere touches more cells than it ever has grows its record once).
    */
-  setObjectPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<PoseFrame | null | undefined> | null): boolean {
+  setObjectPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<PoseFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean {
     if (!this.isLive(h)) return false;
+    const nc = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
     const rec = this.objRec[h]!, first = this.objFirst[h], n = this.objCount[h];
     const m = this.scratchM, wm = this.worldM;
     const ox = entry[12], oy = entry[13], oz = entry[14];
@@ -254,13 +265,13 @@ export class DynamicParts {
         if (f) local = acFrameMatrixInto(this.scratchL, f.origin, f.orientation, part.scale);
       }
       mul4(m, entry, local);
-      let same = this.posedRow[i] === 1;
+      let same = this.posedRow[i] === 1 && this.envSame(i, cells ?? null, nc);
       const o = i * 16;
       if (same) for (let c = 0; c < 16; c++) if (wm[o + c] !== m[c]) { same = false; break; }
       const w = this.w;
       w.ox[i] = ox; w.oy[i] = oy; w.oz[i] = oz;
       if (same) {
-        // The matrix is unchanged, so the sphere and the cell set are too (a block change re-files at the next cull): nothing to write.
+        // The matrix and the env cell set are unchanged, so the sphere and the filing are too (a block change re-files at the next cull): nothing to write.
         this.acc.skipped++;
         continue;
       }
@@ -268,7 +279,7 @@ export class DynamicParts {
       this.placeSphere(i, m);
       this.posedRow[i] = 1;
       this.acc.posed++;
-      this.refile(i, true);
+      this.refile(i, true, cells ?? null, nc);
     }
     return true;
   }
@@ -302,17 +313,19 @@ export class DynamicParts {
    * row only when its block slot changed). The touched-list set is compared with the filed one: lists that dropped out are unlinked, new ones
    * linked, the rest untouched.
    */
-  private refile(i: number, writeRow: boolean): void {
+  private refile(i: number, writeRow: boolean, cells: ArrayLike<number> | null, nc: number): void {
     const w = this.w;
     const rad = w.rad[i];
     let n = 0;
     if (Number.isFinite(rad) && rad <= MAX_DYNAMIC_RADIUS && Number.isFinite(w.cx[i]) && Number.isFinite(w.cz[i])) {
-      n = w.dynTouchedCells(i, this.hScratch);
-      if (n > this.hScratch.length) {
-        let cap = this.hScratch.length;
-        while (cap < n) cap *= 2;
-        this.hScratch = new Int32Array(cap);
+      if (nc === 0) { // outdoors: the 24 m grid. Indoors the object lives in its cells' lists only.
         n = w.dynTouchedCells(i, this.hScratch);
+        if (n > this.hScratch.length) {
+          let cap = this.hScratch.length;
+          while (cap < n) cap *= 2;
+          this.hScratch = new Int32Array(cap);
+          n = w.dynTouchedCells(i, this.hScratch);
+        }
       }
     } else { this.stats.rejected++; this.posedRow[i] = 0; this.unfile(i); return; }
     const hs = this.hScratch;
@@ -330,13 +343,34 @@ export class DynamicParts {
       for (let a = 0; a < oldN; a++) if (old![a] === h) { had = true; break; }
       if (!had) { w.dynLink(h, i); this.stats.filedNodes++; changed = true; }
     }
-    if (changed) this.acc.refiles++;
     let rec = old;
     if (rec === null || rec.length < n) { rec = new Int32Array(Math.max(8, 1 << (32 - Math.clz32(Math.max(1, n) - 1)))); this.filed[i] = rec; }
     for (let b = 0; b < n; b++) rec[b] = hs[b];
     this.filedN[i] = n;
-    // The row's block: the loaded block holding the sphere centre, else the first block the part is filed in; none = nothing draws it, no row needed yet.
+    // The same diff for the env cell lists (keyed `id | 0`); a stale refresh passes the part's own record, which compares equal to itself.
+    const eold = this.envFiled[i], eoldN = this.envN[i];
+    for (let a = 0; a < eoldN; a++) {
+      const id = eold![a];
+      let keep = false;
+      for (let b = 0; b < nc; b++) if ((cells![b] | 0) === id) { keep = true; break; }
+      if (!keep) { w.dynUnlinkCell(id, i); this.stats.filedNodes--; changed = true; }
+    }
+    for (let b = 0; b < nc; b++) {
+      const id = cells![b] | 0;
+      let had = false;
+      for (let a = 0; a < eoldN; a++) if (eold![a] === id) { had = true; break; }
+      if (!had) { w.dynLinkCell(id, i); this.stats.filedNodes++; changed = true; }
+    }
+    if (cells !== eold) { // a refresh hands back the record itself: nothing to rewrite
+      let erec = eold;
+      if (nc > 0 && (erec === null || erec.length < nc)) { erec = new Int32Array(Math.max(4, 1 << (32 - Math.clz32(nc - 1)))); this.envFiled[i] = erec; }
+      for (let b = 0; b < nc; b++) erec![b] = cells![b] | 0;
+      this.envN[i] = nc;
+    }
+    if (changed) this.acc.refiles++;
+    // The row's block: the loaded block holding the sphere centre, else the first block the part is filed in (indoors: the first cell's landblock); none = nothing draws it, no row needed yet.
     let slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
+    if (slot < 0 && nc > 0) slot = w.slotOf(this.envFiled[i]![0]);
     if (slot < 0 && n > 0) slot = hs[0] / LISTS_PER_BLOCK | 0;
     if (slot < 0) { this.rowSlot[i] = -1; return; }
     if (writeRow || slot !== this.rowSlot[i]) {
@@ -349,10 +383,26 @@ export class DynamicParts {
     }
   }
 
+  /** True when part `i` is already filed in exactly the env cells `cells[0..nc)` (nc = 0: filed in none). */
+  private envSame(i: number, cells: ArrayLike<number> | null, nc: number): boolean {
+    if (this.envN[i] !== nc) return false;
+    const rec = this.envFiled[i];
+    for (let b = 0; b < nc; b++) {
+      let found = false;
+      const id = cells![b] | 0;
+      for (let a = 0; a < nc; a++) if (rec![a] === id) { found = true; break; }
+      if (!found) return false;
+    }
+    return true;
+  }
+
   private unfile(i: number): void {
     const old = this.filed[i], n = this.filedN[i];
     for (let a = 0; a < n; a++) { this.w.dynUnlink(old![a], i); this.stats.filedNodes--; }
     this.filedN[i] = 0;
+    const eold = this.envFiled[i], en = this.envN[i];
+    for (let a = 0; a < en; a++) { this.w.dynUnlinkCell(eold![a], i); this.stats.filedNodes--; }
+    this.envN[i] = 0;
   }
 
   // ========================================================================================== block changes
@@ -384,7 +434,7 @@ export class DynamicParts {
     for (let h = 0; h < this.objTop; h++) {
       if (!this.objLive[h]) continue;
       const first = this.objFirst[h], n = this.objCount[h];
-      for (let k = 0; k < n; k++) if (this.posedRow[first + k] === 1) this.refile(first + k, false);
+      for (let k = 0; k < n; k++) if (this.posedRow[first + k] === 1) this.refile(first + k, false, this.envFiled[first + k], this.envN[first + k]);
     }
   }
 
@@ -417,6 +467,13 @@ export class DynamicParts {
     if (!this.isLive(h)) return false;
     this.objRemap[h] = remap;
     return true;
+  }
+
+  /** The env cell ids part row `i` is filed in (tests), as `id | 0`. */
+  filedCells(i: number, out: number[] = []): number[] {
+    const rec = this.envFiled[i];
+    for (let a = 0; a < this.envN[i]; a++) out.push(rec![a]);
+    return out;
   }
 
   /** The cell lists part row `i` is filed in (tests): `slot * 64 + cell` values. */

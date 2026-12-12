@@ -415,6 +415,123 @@ describe('dynamic parts: the frame', () => {
   });
 });
 
+/** A full env cell id in landblock (bx, by): `0xXXYYCCCC`. */
+const cellId = (bx: number, by: number, c: number): number => ((bx << 24) | (by << 16) | c) >>> 0;
+
+describe('dynamic parts: env cell filing', () => {
+  it('an object posed with cells is filed in exactly those cell lists and not in the grid; the same cells and matrix write nothing, a new cell set re-files without a new matrix', () => {
+    const r = rig();
+    const slot = r.w.addBlock(blockId(1, 2));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
+    const h = r.w.dyn!.addObject(makeRec(80, [c, c]));
+    const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
+    const A = cellId(1, 2, 0x0105), B = cellId(1, 2, 0x0106), C = cellId(1, 2, 0x0107);
+    const at = matrix(1 * 192 + 30, 5, 2 * 192 + 30);
+    expect(r.w.dyn!.setObjectPose(h, at, null, [A, B])).toBe(true);
+    for (let k = 0; k < 2; k++) {
+      const i = o.first + k;
+      expect(r.w.cellListParts(A)).toContain(i);
+      expect(r.w.cellListParts(B)).toContain(i);
+      expect(r.w.cellListParts(C)).not.toContain(i);
+      expect(actualLists(r, i)).toEqual([]); // the 24 m grid holds nothing of it
+      expect(r.w.dyn!.filedLists(i)).toEqual([]);
+      expect(r.w.dyn!.filedCells(i).sort()).toEqual([A | 0, B | 0].sort());
+      expect(r.w.blockOf[i]).toBe(slot); // the row is bound to the cells' landblock
+    }
+    expect(r.w.dyn!.stats.filedNodes).toBe(4);
+    // identical pose and cells (in another order): nothing happens
+    r.w.dyn!.setObjectPose(h, at, null, [B, A]);
+    expect(r.w.dyn!.stats.posed).toBe(0);
+    r.w.dyn!.beginFrame();
+    expect(r.w.dyn!.stats.posed).toBe(2);
+    r.w.dyn!.endFrame();
+    r.w.dyn!.setObjectPose(h, at, null, [B, A]);
+    r.w.dyn!.beginFrame();
+    expect(r.w.dyn!.stats).toMatchObject({ posed: 0, skipped: 2, refiles: 0 });
+    r.w.dyn!.endFrame();
+    // the same matrix in other cells: the filing follows, the old cell loses it
+    r.w.dyn!.setObjectPose(h, at, null, [B, C]);
+    r.w.dyn!.beginFrame();
+    expect(r.w.dyn!.stats.refiles).toBe(2);
+    r.w.dyn!.endFrame();
+    for (let k = 0; k < 2; k++) {
+      expect(r.w.cellListParts(A)).not.toContain(o.first + k);
+      expect(r.w.cellListParts(B)).toContain(o.first + k);
+      expect(r.w.cellListParts(C)).toContain(o.first + k);
+    }
+    expect(r.w.dyn!.stats.filedNodes).toBe(4);
+  });
+
+  it('indoors then outdoors then indoors: the grid and the cell lists hand the object over without a stray node, and removing the object frees every node', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
+    const nodes0 = r.w.nodeCount;
+    const h = r.w.dyn!.addObject(makeRec(81, [c]));
+    const A = cellId(0, 0, 0x0101);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]);
+    expect(r.w.nodeCount).toBe(nodes0 + 1);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50)); // out the door: same matrix, no cells
+    expect(r.w.cellListParts(A)).toEqual([]);
+    expect(r.w.cellListHead(A)).toBe(-1); // the emptied list is gone, not an empty entry
+    expect(actualLists(r, 0).length).toBeGreaterThan(0);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A], 1);
+    expect(actualLists(r, 0)).toEqual([]);
+    expect(r.w.nodeCount).toBe(nodes0 + 1);
+    // nCells caps the list: a second id past it is ignored
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A, cellId(0, 0, 0x0102)], 1);
+    expect(r.w.cellListParts(cellId(0, 0, 0x0102))).toEqual([]);
+    r.w.dyn!.hideObject(h);
+    expect(r.w.nodeCount).toBe(nodes0);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]);
+    r.w.dyn!.removeObject(h);
+    expect(r.w.nodeCount).toBe(nodes0);
+    expect(r.w.cellListHead(A)).toBe(-1);
+  });
+
+  it('a dynamic part in a cell survives the cell closing and reopening (removeCell frees only dead parts), and is claimed once per frame when it sits in two lists', () => {
+    const r = rig();
+    const slot = r.w.ensureCellBlock(blockId(3, 3));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 1 })]);
+    const A = cellId(3, 3, 0x0100), B = cellId(3, 3, 0x0101);
+    expect(r.w.openCell(A, slot)).toBe(true);
+    const stat = r.w.addCellPart(A, c, matrix(3 * 192 + 5, 0, 3 * 192 + 5), 3 * 192 + 5, 0, 3 * 192 + 5);
+    const h = r.w.dyn!.addObject(makeRec(82, [c]));
+    r.w.dyn!.setObjectPose(h, matrix(3 * 192 + 6, 0, 3 * 192 + 6), null, [A, B]);
+    const i = 0;
+    expect(r.w.cellListParts(A).sort()).toEqual([i, stat].sort());
+    r.w.cull(frame([3 * 192 + 6, 5, 3 * 192 - 30]));
+    // walk both lists the way the cell path does: the dynamic row is found twice and claimed once
+    let claimed = 0;
+    for (const id of [A, B]) for (let n = r.w.cellListHead(id); n >= 0; n = r.w.nodeNextAt(n)) if (r.w.nodePartAt(n) === i && r.w.claimPart(i)) claimed++;
+    expect(claimed).toBe(1);
+    expect(r.w.removeCell(A)).toBe(true);
+    expect(r.w.cellListParts(A)).toEqual([i]); // the static stab is gone, the dynamic node stays
+    expect(r.w.dyn!.stats.filedNodes).toBe(2);
+    expect(r.w.openCell(A, r.w.ensureCellBlock(blockId(3, 3)))).toBe(true);
+    expect(r.w.cellListParts(A)).toEqual([i]);
+    r.w.cull(frame([3 * 192 + 6, 5, 3 * 192 - 30])); // the cell-only block went with the cell and came back: the row is bound to the new slot
+    expect(r.w.blockOf[i]).toBe(r.w.slotOf(A));
+  });
+
+  it('survives a block unload and reload with its cell filing untouched (the cell lists are not the grid)', () => {
+    const r = rig();
+    r.w.addBlock(blockId(0, 0));
+    const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
+    const h = r.w.dyn!.addObject(makeRec(83, [c]));
+    const A = cellId(0, 0, 0x0103);
+    r.w.dyn!.setObjectPose(h, matrix(50, 0, 50), null, [A]);
+    r.w.removeBlock(blockId(0, 0));
+    r.w.cull(frame([50, 5, -30]));
+    expect(r.w.cellListParts(A)).toEqual([0]);
+    expect(r.w.dyn!.filedCells(0)).toEqual([A | 0]);
+    const slot = r.w.addBlock(blockId(0, 0));
+    r.w.cull(frame([50, 5, -30]));
+    expect(r.w.blockOf[0]).toBe(slot); // the row is re-bound to the reloaded block
+    expect(r.w.cellListParts(A)).toEqual([0]);
+  });
+});
+
 describe('dynamic parts: upload stats', () => {
   it('100 moving objects of 5 parts dirty 2 adjacent rows of the part texture: one upload run; the same count of movers scattered through the texture takes one run each', () => {
     const r = rig();
@@ -490,6 +607,7 @@ describe('dynamic parts: no allocation per frame', () => {
     entry[0] = entry[5] = entry[10] = entry[15] = 1;
     let t = 0;
     const f = frame([288, 30, -120]);
+    const cellsA = new Uint32Array([cellId(1, 0, 0x0105), cellId(1, 0, 0x0106)]), cellsB = new Uint32Array([cellId(2, 0, 0x0107)]);
     const once = (): void => {
       t++;
       for (let k = 0; k < hs.length; k++) {
@@ -497,7 +615,7 @@ describe('dynamic parts: no allocation per frame', () => {
         const a = t * 0.01 + k;
         const fr = frames[k & 3];
         fr.orientation.z = Math.sin(a) * 0.3; fr.orientation.w = Math.sqrt(1 - fr.orientation.z * fr.orientation.z);
-        r.w.dyn!.setObjectPose(hs[k], entry, k & 1 ? frames : null);
+        r.w.dyn!.setObjectPose(hs[k], entry, k & 1 ? frames : null, k % 5 === 0 ? (t & 64 ? cellsA : cellsB) : null); // every fifth object is indoors, and changes cells every 64 frames
       }
       r.a.beginFrame(f); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
     };

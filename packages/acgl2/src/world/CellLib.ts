@@ -140,7 +140,7 @@ export class CellLib {
     const id = cellId >>> 0;
     const have = this.cells.get(id);
     if (have) { have.refs++; return have; }
-    const built = this.readCell(id);
+    const built = this.read(id);
     if (!built) return null;
     return this.acquireBuilt(id, built.cellStruct, built.source);
   }
@@ -231,7 +231,8 @@ export class CellLib {
 
   // ------------------------------------------------------------------------------------------------------------------ internals
 
-  private readCell(id: number): { cellStruct: CellStruct; source: CellSource } | null {
+  /** Parse a cell's EnvCell and its Environment structure from the dats (nothing is built or counted): null when either is missing. */
+  read(id: number): { cellStruct: CellStruct; source: EnvCell } | null {
     let ec: EnvCell;
     try {
       const d = this.dats.cell.getFileData(id);
