@@ -26,6 +26,7 @@ beforeAll(() => {
   // Stands in for a snapshot's vite.config.ts: a function config, as the repo's is.
   writeFileSync(join(tmp, 'vite.config.ts'),
     `export default () => ({ root: ${JSON.stringify(tmp)}, logLevel: 'silent', publicDir: false,\n` +
+    `  define: { __DW_AGENT__: 'true' },\n` +
     `  server: { host: '127.0.0.1', port: 0, watch: null }, optimizeDeps: { noDiscovery: true, include: [] } });\n`);
   writeFileSync(join(tmp, 'vite.hmr-off-only.mjs'),
     "import base from './vite.config.ts';\nexport default async (env) => { const c = await base(env); return { ...c, server: { ...c.server, hmr: false } }; };\n");
@@ -95,6 +96,8 @@ describe('no-reload dev server: /@vite/client opens no socket', () => {
     const env = await fetch(`http://127.0.0.1:${port}/@vite/env`);
     expect(env.ok).toBe(true);
     const js = await env.text();
+    expect(js).toContain('"__DW_AGENT__": true');
+    expect(js).not.toContain('__DEFINES__');
     expect(js).toContain('globalThis');
     expect(js).not.toMatch(/WebSocket|location\.reload/);
   });
@@ -139,7 +142,9 @@ describe('no-reload dev server: /@vite/client opens no socket', () => {
     g.document = { createElement: mk, head: { appendChild: (e: never) => head.push(e), removeChild: (e: never) => head.splice(head.indexOf(e), 1) } };
     try {
       // A data: module cannot resolve '/@vite/env' (the browser's Vite path), so the import line is dropped here; its presence is pinned above.
-      const mod = await import(`data:text/javascript,${encodeURIComponent(NO_RELOAD_CLIENT_SOURCE.replace(/^import '\/@vite\/env';\n/m, ''))}`);
+      const stripped = NO_RELOAD_CLIENT_SOURCE.replace(/^import '\/@vite\/env';\n/m, '');
+      expect(stripped).not.toContain('/@vite/env');
+      const mod = await import(`data:text/javascript,${encodeURIComponent(stripped)}`);
       mod.updateStyle('/a.css', 'a{}');
       mod.updateStyle('/b.css', 'b{}');
       expect(head.map((s) => [s.attrs['data-vite-dev-id'], s.textContent])).toEqual([['/a.css', 'a{}'], ['/b.css', 'b{}']]);
