@@ -5,13 +5,16 @@
  * `Render::pick_ray @ 0054b610` builds the ray from it. The find itself happens while the scene DRAWS: `CPhysicsPart::Draw @ 0050d7a0` sets
  * `check_curr_object` for the parts of an object that has an id, and `RenderDeviceD3D::DrawMesh @ 005a0860` hands such a part to
  * `Render::GfxObjUnderSelectionRay @ 0054c740`, which tests the DRAWN degrade level's drawing sphere and then (when `check_curr_object_polys` is set) its
- * polygons, and keeps the nearest hit. So a pick sees exactly: parts that were drawn (a part past the frustum, without a mesh at its level or fully
+ * polygons (inside a part the FIRST polygon in list order that hits, `CPolygon::polygon_hits_ray @ 005395e0` culling only a SidesType 0 back face), and keeps
+ * the nearest of those across parts. So a pick sees exactly: parts that were drawn (a part past the frustum, without a mesh at its level or fully
  * translucent never reaches DrawMesh), at the level they were drawn at, of objects that have an id. A static without an id never occludes.
  *
  * acgl2 does the same query after the fact. `World.visitPart` records the level of every dynamic part it draws (`DynamicParts.noteDrawnLevel`, cleared
  * each `beginFrame`); this walks the band's live objects and runs the carved three-free triangle test (`@ac/world-geom` pickGeom, the arithmetic of
  * three's `Mesh.raycast`) on the CPU geometry of that level's mesh with the part's world matrix as last posed. The nearest part wins; the first part
  * wins a tie (a strict `<`, as `nearestPartHit` does). A held item is its own band object, so a hit on it answers the ITEM's handle, never its holder's.
+ * Inside a part the nearest triangle wins and a SidesType 2 polygon is front-only, as in three's raycast; retail differs on both only for a ray that crosses a part
+ * twice or meets a SidesType 2 face from behind (README "Picking", Not modelled).
  *
  * Triangles. The mesh's index buffer is stored in acgl2's winding (two indices swapped from world-geom's, see `ModelLib.addMesh`); the test needs the
  * order three tests, so `buildPickGeometry` swaps them back, and splits the triangles by facing: a SidesType 1 polygon (`doubleSided`) is tested from

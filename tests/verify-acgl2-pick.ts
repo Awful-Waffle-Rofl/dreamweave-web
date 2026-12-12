@@ -163,7 +163,9 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     const s = scene();
     const m = quadMesh(s, 1, false);
     defineOne(s, 0x02000040, 40, [m]);
-    const zs = [100, 110, 120];
+    // The nearest quad is never the LAST one the walk tests, from either side (slot order = creation order): a walk that let the last front-only hit win
+    // instead of the nearest would answer the z = 110 quad.
+    const zs = [100, 120, 110];
     const hs = zs.map((z) => place(s, 0x02000040, 96, 1.5, z));
     drawFrame(s);
     const fromFront = s.so.pick(ray([96, 1.5, -20]));
@@ -171,7 +173,7 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     const rv = dir === 1 ? ray([96, 1.5, -20]) : ray([96, 1.5, 150], [0, 0, -1]);
     const hit = s.so.pick(rv)!;
     expect(hit).not.toBeNull();
-    expect(hit.handle).toBe(dir === 1 ? hs[0] : hs[2]);
+    expect(hit.handle).toBe(dir === 1 ? hs[0] : hs[1]);
     expect(hit.distance).toBeCloseTo(dir === 1 ? 120 : 30, 9);
   });
 
