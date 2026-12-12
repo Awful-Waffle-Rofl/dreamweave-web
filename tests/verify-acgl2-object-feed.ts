@@ -16,14 +16,18 @@ import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
-import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
-import { RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
+import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
-  type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type ObjectFeedSources,
+  type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+import { SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
+import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
+import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
@@ -153,7 +157,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -182,7 +186,7 @@ interface Rig {
   parts(): THREE.Object3D[];
 }
 
-function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean } = {}): Rig {
+function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean, opts: { dress?: boolean; player?: () => FeedPlayer | null } = {}): Rig {
   const world = new Map<number, FeedObject>();
   for (const o of objs) world.set(o.guid, o);
   const frames = new Map<number, FeedFrame[]>();
@@ -200,6 +204,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
     cellHeld: cellHeldOverride ?? ((id) => { r.cellCalls++; return r.heldCells === null || r.heldCells.has(id); }),
     cellVersion: () => r.cellVer ?? -1,
     appearanceOf: (o) => { const ov = buildAppearanceOverrides(o as never, () => PALETTE); return ov.perPartTextureOverrides || ov.paletteColors ? { perPartTextureOverrides: ov.perPartTextureOverrides, paletteColors: ov.paletteColors } : null; },
+    ...(opts.player ? { player: opts.player } : {}),
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
   r.feed.attach(r.layer, opts.dress === false ? null : r.dresser);
@@ -1219,5 +1224,350 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     r.run(2);
     expect(r.dresser.calls.length).toBe(2);
     expect(r.layer.attached.size).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- the local player (A4.7b)
+
+describe('the local player (A4.7b)', () => {
+  const GUID = 0x50000001;
+  const PLAYER_SETUP = 0x02000001;
+  const NO_APP: NonNullable<SelfWorld['app']> = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
+  interface SelfWorld {
+    model: THREE.Group | null; guid: number | null;
+    app: { basePalette: number; subPalettes: Array<{ paletteId: number; offset: number; length: number }>; textureChanges: Array<{ partIndex: number; oldTexture: number; newTexture: number }>; animPartChanges: Array<{ partIndex: number; partId: number }> } | null;
+    placement: number | undefined; ps: number; frames: FeedFrame[] | null; cell: number; visuals: Map<number, SelfHeldVisual>;
+  }
+  const FR = (z: number): FeedFrame[] => [{ origin: { x: 0, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }];
+
+  function selfRig(opts: { dress?: boolean } = {}) {
+    const w: SelfWorld = { model: rootOf('player_model', 100, 1, 200), guid: GUID, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
+    const src = new SelfFeedSource({
+      guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
+      frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
+    });
+    const r = rig([], undefined, { player: src.read, dress: opts.dress });
+    return { r, w, src };
+  }
+  /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
+  function addCopy(w: SelfWorld, guid: number, loc = 3): THREE.Group {
+    const copy = new THREE.Group(); copy.name = `wielded_${loc}`; copy.userData.wieldedGuid = guid;
+    w.model!.getObjectByName('part_1')!.add(copy);
+    w.visuals.set(guid, { setupId: 0x02000011, objScale: 1.25, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] });
+    return copy;
+  }
+  const tWrites = (r: Rig, h: number): number[] => r.layer.matCalls.filter((c) => c[0] === 't' && c[1] === h).map((c) => c[3]);
+
+  it('is created once, posed every frame from the frames the source gives THAT frame (never kept), at the model\'s place, and is no object of the world walk', () => {
+    const { r, w } = selfRig();
+    const f1 = FR(0.5), f2 = FR(0.75);
+    w.frames = f1; r.run(1);
+    const h = r.feed.handleOf(GUID);
+    expect(h).toBeGreaterThan(0);
+    expect(r.layer.live.get(h)!.setupId).toBe(PLAYER_SETUP);
+    expect(r.layer.posed.get(h)!.frames).toBe(f1);
+    w.frames = f2; w.model!.position.x = 140; r.run(1);
+    const p = r.layer.posed.get(h)!;
+    expect(p.frames).toBe(f2); // this frame's array, not the first one
+    expect(p.entry[12]).toBe(140);
+    w.frames = null; r.run(1);
+    expect(r.layer.posed.get(h)!.frames).toBe(null); // rest pose
+    w.frames = f1; r.run(30);
+    expect(r.layer.creates).toBe(1);
+    expect(r.layer.poses).toBe(33);
+    expect(r.layer.removes).toEqual([]);
+    expect(r.world.size).toBe(0); // the world walk never met it
+    expect(r.feed.isDrawn(GUID)).toBe(true);
+    expect(new Set(r.parts())).toEqual(new Set(w.model!.children)); // three stops drawing exactly its parts
+    expect(r.feed.counts).toMatchObject({ tracked: 1, held: 1, drawn: 1, refused: 0 });
+    expect(r.errors).toEqual([]);
+  });
+
+  it('is removed when the source answers null (logout, no guid, no appearance), and made again for the next character', () => {
+    const { r, w } = selfRig();
+    r.run(3);
+    const h = r.feed.handleOf(GUID);
+    const model = w.model!;
+    w.model = null; r.run(2);
+    expect(r.layer.removes).toEqual([h]);
+    expect(r.layer.live.size).toBe(0);
+    expect(r.feed.handleOf(GUID)).toBe(-1);
+    expect(r.parts()).toEqual([]);
+    expect(r.feed.counts.tracked).toBe(0);
+    w.model = rootOf('player_model_2', 10, 1, 20); r.run(2);
+    expect(r.layer.creates).toBe(2);
+    expect(r.feed.isDrawn(GUID)).toBe(true);
+    expect(r.parts()).toEqual(w.model!.children.filter((c) => c.visible));
+    void model;
+    for (const gone of [(x: SelfWorld) => { x.guid = null; }, (x: SelfWorld) => { x.app = null; }]) {
+      const s = selfRig(); s.r.run(2); gone(s.w); s.r.run(2);
+      expect(s.r.layer.live.size).toBe(0);
+      expect(s.r.parts()).toEqual([]);
+    }
+  });
+
+  it('is rebuilt when its appearance changes (a new part-change array, a new model after a re-sent CreateObject, a new Setup), and not when nothing did', () => {
+    const { r, w } = selfRig();
+    r.run(5);
+    expect(r.layer.creates).toBe(1);
+    const h0 = r.feed.handleOf(GUID);
+    w.app = { ...w.app!, animPartChanges: [{ partIndex: 1, partId: 0x01000100 }] }; r.run(2); // armor changed in place (ObjDescEvent)
+    const h1 = r.feed.handleOf(GUID);
+    expect(h1).not.toBe(h0);
+    expect(r.layer.removes).toEqual([h0]);
+    expect(r.layer.creates).toBe(2);
+    w.model = rootOf('player_model_3', 5, 1, 5); r.run(2); // a new CPhysicsObj
+    expect(r.layer.removes).toEqual([h0, h1]);
+    expect(r.layer.creates).toBe(3);
+    expect(r.feed.isDrawn(GUID)).toBe(true);
+  });
+
+  it('a recoloured player is dressed with its converted palette once; the appearance kill switch (?acgl2recolour=0) leaves it on three', () => {
+    const { r, w } = selfRig();
+    w.app = { basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000001, offset: 0, length: 4 }], textureChanges: [], animPartChanges: [] };
+    r.run(4);
+    expect(r.dresser.calls.length).toBe(1);
+    expect(r.dresser.calls[0].h).toBe(r.feed.handleOf(GUID));
+    expect(r.dresser.calls[0].input!.paletteColors).toBeDefined();
+    expect(r.feed.isDrawn(GUID)).toBe(true);
+    const k = selfRig(); k.w.app = { basePalette: 0x04000001, subPalettes: [{ paletteId: 0x04000001, offset: 0, length: 4 }], textureChanges: [], animPartChanges: [] };
+    k.r.run(3, KNOBS({ recolour: false }));
+    expect(k.r.layer.creates).toBe(0);
+    expect(k.r.parts()).toEqual([]);
+  });
+
+  it('the viewer fade: t = 0 / 0.5 / 1 is written as opaque (nothing) / PART_FADED / PART_UNDRAWN, only when it changes, and a full fade is not an unfile', () => {
+    const { r, w } = selfRig();
+    const model = w.model!;
+    r.run(3);
+    const h = r.feed.handleOf(GUID);
+    expect(tWrites(r, h)).toEqual([]); // opaque: the layer's default stands
+    expect(fadeBitsOf(0)).toBe(0);
+    applyViewerFade(model, cameraPlayerTranslucency(false, 0.325)); // retail: 0.5 at 0.325 m from the pivot
+    r.run(6);
+    expect(tWrites(r, h).length).toBe(1);
+    expect(tWrites(r, h)[0]).toBeCloseTo(0.5, 12);
+    expect(fadeBitsOf(tWrites(r, h)[0])).toBe(PART_FADED);
+    expect(model.visible).toBe(true);
+    applyViewerFade(model, cameraPlayerTranslucency(true, 3)); // first person / in the head: 1
+    r.run(6);
+    expect(model.visible).toBe(false); // three's own answer
+    expect(r.feed.isDrawn(GUID)).toBe(true); // acgl2 keeps it filed and draws it as translucency 1
+    expect(r.layer.hides).toBe(0);
+    expect(tWrites(r, h).length).toBe(2);
+    expect(fadeBitsOf(tWrites(r, h)[1])).toBe(PART_UNDRAWN);
+    applyViewerFade(model, 0); r.run(6);
+    expect(tWrites(r, h)).toEqual([tWrites(r, h)[0], 1, 0]);
+    expect(model.visible).toBe(true);
+    expect(r.layer.creates).toBe(1);
+  });
+
+  it('the viewer fade is the player\'s only: another creature in the world is untouched by it', () => {
+    const { r, w } = selfRig();
+    const other = plain(0x80000077, 0x02000020, ItemType.Creature, 70);
+    r.world.set(other.guid, other);
+    r.run(2);
+    applyViewerFade(w.model!, 0.5); r.run(3);
+    expect(tWrites(r, r.feed.handleOf(other.guid))).toEqual([]);
+    expect(tWrites(r, r.feed.handleOf(GUID))).toEqual([0.5]);
+  });
+
+  it('selection on self: the blink reaches acgl2 as luminosity and diffuse on the player\'s handle, only on a change, and restores', () => {
+    const { r, src } = selfRig();
+    r.run(2);
+    const h = r.feed.handleOf(GUID);
+    const mats = () => r.layer.matCalls.filter((c) => c[1] === h && c[0] !== 't');
+    expect(mats()).toEqual([]);
+    src.setLevels(LIGHT_HIGH); r.run(4);
+    expect(mats()).toEqual([['l', h, -1, 0.99], ['d', h, -1, 1]]);
+    src.setLevels(LIGHT_LOW); r.run(3);
+    expect(mats().slice(2)).toEqual([['l', h, -1, 0], ['d', h, -1, 0.35]]);
+    src.setLevels(null); r.run(3);
+    expect(mats().slice(4)).toEqual([['l', h, -1, -1], ['d', h, -1, 1]]);
+    expect(mats().length).toBe(6);
+  });
+
+  describe('held items', () => {
+    it('a held copy goes through the existing attach path: created once at its ParentLocation with the item\'s scale, attached to the player, fading and blinking with the player', () => {
+      const { r, w, src } = selfRig();
+      addCopy(w, 0x80000011);
+      r.run(4);
+      const h = r.feed.handleOf(GUID);
+      expect(r.layer.creates).toBe(2);
+      const [[itemH, att]] = [...r.layer.attached.entries()];
+      expect(att).toEqual({ holder: h, location: 3, placement: undefined });
+      expect(r.layer.live.get(itemH)!.scale).toBe(1.25);
+      expect(r.layer.live.get(itemH)!.setupId).toBe(0x02000011);
+      expect(r.feed.counts).toMatchObject({ copies: 1, copiesRefused: 0 });
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      applyViewerFade(w.model!, 0.5); r.run(2); // SetTranslucencyHierarchical fades the children too
+      expect(tWrites(r, itemH)).toEqual([0.5]);
+      expect(tWrites(r, h)).toEqual([0.5]);
+      src.setHeldLevels(0x80000011, LIGHT_HIGH); r.run(2);
+      expect(r.layer.matCalls.filter((c) => c[1] === itemH && c[0] !== 't')).toEqual([['l', itemH, -1, 0.99], ['d', itemH, -1, 1]]);
+      expect(r.layer.matCalls.filter((c) => c[1] === h && c[0] !== 't')).toEqual([]); // the player itself did not blink
+      r.run(5);
+      expect(r.layer.creates).toBe(2);
+    });
+
+    it('the same refusals as any holder keep the player on three: a copy with a light (a held torch), a translucent item, the held opt-out, an item the host has no desc for', () => {
+      for (const how of ['light', 'translucent', 'skip', 'unknown'] as const) {
+        const { r, w } = selfRig();
+        const copy = addCopy(w, 0x80000011);
+        if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
+        if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
+        if (how === 'unknown') w.visuals.delete(0x80000011);
+        r.run(3, KNOBS({ skipHeld: how === 'skip' }));
+        expect(r.feed.isDrawn(GUID), how).toBe(false);
+        expect(r.parts(), how).toEqual([]);
+        expect(r.layer.posedHandles(), how).toEqual([]);
+        applyViewerFade(w.model!, 0.5); r.run(2, KNOBS({ skipHeld: how === 'skip' })); // three runs the fade then, on its own
+        expect(r.parts(), how).toEqual([]);
+      }
+      // the control: the same copy, plain, is drawn
+      const { r, w } = selfRig(); addCopy(w, 0x80000011);
+      r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+    });
+
+    it('the copy leaving the hand removes it from acgl2 and the player goes on; an item whose desc is replaced is made again', () => {
+      const { r, w } = selfRig();
+      const copy = addCopy(w, 0x80000011);
+      r.run(2);
+      expect(r.layer.attached.size).toBe(1);
+      copy.parent!.remove(copy);
+      r.run(2);
+      expect(r.layer.attached.size).toBe(0);
+      expect(r.layer.live.size).toBe(1);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+    });
+  });
+
+  describe('the kill switches', () => {
+    it('?acgl2skip=self: the player is never created, three keeps drawing it; flipped live it is taken out and back; the kind knob for other players does not reach it', () => {
+      expect(objectKnobsFromSearch('?acgl2skip=self')).toEqual(KNOBS({ skipSelf: true }));
+      const { r, w } = selfRig();
+      r.run(2, KNOBS({ skipSelf: true }));
+      expect(r.layer.creates).toBe(0);
+      expect(r.parts()).toEqual([]);
+      r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      const h = r.feed.handleOf(GUID);
+      r.run(2, KNOBS({ skipSelf: true }));
+      expect(r.layer.removes).toEqual([h]);
+      expect(r.parts()).toEqual([]);
+      r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      expect(r.layer.creates).toBe(2);
+      r.run(2, KNOBS({ skipPlayer: true })); // other players only
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      expect(new Set(r.parts())).toEqual(new Set(w.model!.children));
+    });
+
+    it('skipSelf does not take another player out of acgl2, and skipPlayer does not take the local one', () => {
+      const { r } = selfRig();
+      const other = plain(0x50000099, 0x02000020, ItemType.Creature, 70);
+      (other as { objectDescFlags: number }).objectDescFlags = ObjectDescriptionFlag.Player;
+      r.world.set(other.guid, other);
+      r.run(2, KNOBS({ skipSelf: true }));
+      expect(r.feed.isDrawn(other.guid)).toBe(true);
+      expect(r.feed.isDrawn(GUID)).toBe(false);
+      r.run(2, KNOBS({ skipPlayer: true }));
+      expect(r.feed.isDrawn(other.guid)).toBe(false);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+    });
+
+    it('the whole-feed switch (?acgl2objects=0) takes the player out too, and a player source that is absent leaves it on three', () => {
+      const { r } = selfRig();
+      r.run(2);
+      r.run(2, KNOBS({ off: true }));
+      expect(r.layer.live.size).toBe(0);
+      expect(r.parts()).toEqual([]);
+      const none = rig([plain(0x80000001, 0x02000002, ItemType.Creature)]);
+      none.run(2);
+      expect(none.feed.handleOf(GUID)).toBe(-1);
+    });
+  });
+
+  describe('where it stands', () => {
+    it('an env cell comes from the source (the model carries no objCellId), is filed in it, and an indoor player in a cell acgl2 does not hold stays on three', () => {
+      const { r, w } = selfRig();
+      expect(w.model!.userData.objCellId).toBeUndefined();
+      w.cell = 0xa9b40155 | 0;
+      r.heldCells = new Set([0xa9b40155]);
+      r.run(2);
+      expect(r.layer.posed.get(r.feed.handleOf(GUID))!.cells).toEqual([0xa9b40155 | 0]);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      r.heldCells = new Set();
+      r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(false);
+      expect(r.parts()).toEqual([]);
+      w.cell = 0xa9b4ffff | 0; // a landblock-form id is outdoors, not an env cell
+      r.run(2);
+      expect(r.layer.posed.get(r.feed.handleOf(GUID))!.cells).toEqual([]);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+    });
+
+    it('NoDraw is not drawn; Hidden-only is (retail freezes it but draws it), its translucency 1 included', () => {
+      const { r, w } = selfRig();
+      r.run(2);
+      w.ps = PhysicsState.NoDraw; r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(false);
+      w.ps = PhysicsState.Hidden; r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      applyViewerFade(w.model!, 1); r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      expect(fadeBitsOf(tWrites(r, r.feed.handleOf(GUID)).at(-1)!)).toBe(PART_UNDRAWN);
+    });
+  });
+
+  describe('the paperdoll', () => {
+    it('draws a clone made with the viewer fade lifted: the clone is not the feed\'s (its parts are never hidden), and the lift writes nothing to acgl2', () => {
+      for (const t of [0.5, 1]) {
+        const { r, w } = selfRig();
+        const model = w.model!;
+        applyViewerFade(model, t); r.run(3);
+        const h = r.feed.handleOf(GUID);
+        const writes = r.layer.matCalls.length;
+        let clone!: THREE.Group;
+        withoutViewerFade(model, () => { clone = model.clone(true); });
+        expect(clone.visible, `t=${t}`).toBe(true); // the doll is blank when the camera's fade rides along (Coldeve 2026-10-10)
+        expect(clone.children.every((c) => c.visible)).toBe(true);
+        expect(model.visible).toBe(t < 1); // lifted and put back
+        r.run(3);
+        expect(r.layer.matCalls.length, `t=${t}`).toBe(writes); // no flicker through acgl2 either: the same level was back before the next frame
+        expect(r.feed.handleOf(GUID)).toBe(h);
+        const hide = new Set(r.parts());
+        for (const c of clone.children) expect(hide.has(c)).toBe(false);
+        expect(r.feed.isDrawn(GUID)).toBe(true);
+      }
+    });
+  });
+
+  describe('SelfFeedSource', () => {
+    it('hands the same two objects every call (nothing allocated), reads null without a model, a guid or an appearance, and keeps selection levels told before the item existed', () => {
+      const { w, src } = selfRig();
+      const a = src.read()!, b = src.read()!;
+      expect(a).toBe(b);
+      expect(a.obj).toBe(b.obj);
+      expect(a.guid).toBe(GUID);
+      expect(a.obj.mesh).toBe(w.model);
+      expect(a.obj.objectDescFlags & ObjectDescriptionFlag.Player).not.toBe(0);
+      expect(a.cell).toBe(0);
+      src.setHeldLevels(0x80000011, LIGHT_HIGH);
+      addCopy(w, 0x80000011);
+      const item = a.heldItem(0x80000011)!;
+      expect(item.lightLevels).toBe(LIGHT_HIGH);
+      expect(a.heldItem(0x80000011)).toBe(item); // one slice per desc
+      const v2 = { ...w.visuals.get(0x80000011)! };
+      w.visuals.set(0x80000011, v2);
+      expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item: made again
+      expect(a.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_HIGH);
+      expect(a.heldItem(0x80000012)).toBeUndefined();
+      src.setLevels(LIGHT_LOW); expect(a.obj.lightLevels).toBe(LIGHT_LOW);
+      src.reset();
+      expect(a.obj.lightLevels).toBeUndefined();
+      w.model = null; expect(src.read()).toBeNull();
+    });
   });
 });

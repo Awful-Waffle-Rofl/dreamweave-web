@@ -9,9 +9,13 @@ import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { SelfFeedSource } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
+import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { LIGHT_HIGH } from '../packages/renderer/src/world/SelectionLighting.ts';
 
 const N = 80, PARTS = 6, FRAMES = 1500;
-const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false };
+const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: false };
 
 /** A target that accepts everything and keeps nothing per call (no map writes: its own cost must not be in the window). */
 class NullTarget implements Acgl2ObjectTarget {
@@ -112,5 +116,60 @@ describe('server-object feed: bytes per update, isolated', () => {
     expect(control).toBeGreaterThan(800_000);
     // Ceiling (not zero): 8 B per object per frame for every variant (measured 0.04 to 0.09 B).
     for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(8);
+  });
+});
+
+/**
+ * The local player (A4.7b): the source's `read` and the feed's self path, with `allocPerFrame` (README "Allocation rules"). The player moves and swaps between two
+ * frame arrays every frame (its animation player's own arrays), carries one held copy and an indoor cell id above 2^31; the viewer fade and the selection are
+ * steady (a change costs a boxed argument at its write, which `verify-acgl2-object-state.ts` measures). The controls: a source that allocates a FeedPlayer per
+ * call, and the probe's own positive control, must both read above the bound.
+ */
+describe('the local player: bytes per update (allocPerFrame)', () => {
+  function arm(allocatingSource: boolean, fade: number, indoor: boolean) {
+    const model = new THREE.Group();
+    for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; model.add(part); }
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = 0x80000011;
+    model.children[1].add(copy);
+    const fr = (z: number): FeedFrame[] => [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
+    const arrays = [fr(0), fr(0.1)];
+    const visual = { setupId: 0x02000011, objScale: 1, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
+    const app = { basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [] };
+    let n = 0;
+    const src = new SelfFeedSource({
+      guid: () => 0x50000001, model: () => model, setupId: () => 0x02000001, appearance: () => app, placement: () => undefined, physicsState: () => 0,
+      frames: () => arrays[n & 1], cell: () => (indoor ? 0xa9b40155 | 0 : 0), heldVisual: () => visual,
+    });
+    src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);
+    if (fade > 0) applyViewerFade(model, fade);
+    const read = allocatingSource ? (): ReturnType<typeof src.read> => { const p = src.read(); return p ? { ...p } : p; } : src.read;
+    const feed = new Acgl2ObjectFeed({ objects: () => new Map(), frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});
+    feed.attach(new NullTarget());
+    const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
+    const sink: THREE.Object3D[] = [];
+    const step = (): void => { n++; model.position.x = xs[n & 63]; feed.update(n, K); };
+    for (let i = 0; i < 6; i++) step();
+    sink.length = 0; feed.drawables(sink);
+    return { step, drawn: sink.length };
+  }
+  const opts = { frames: 1000, windows: 8, warmup: 30000 };
+
+  for (const [name, fade, indoor] of [['outdoor, opaque', 0, false], ['outdoor, fade steady at 0.5', 0.5, false], ['indoor (cell id above 2^31)', 0, true]] as const) {
+    it(`${name}: the player, its animation arrays swapping every frame and one held copy, allocate nothing once warm`, () => {
+      const a = arm(false, fade, indoor);
+      expect(a.drawn).toBe(PARTS); // it is drawn, the copy attached: the zero is not an idle loop's
+      const res = allocPerFrame(a.step, opts);
+      console.log(`A47B_ALLOC ${name} ${res.bytesPerFrame.toFixed(2)} B/frame, floor ${res.noiseFloor.toFixed(2)}`);
+      expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    });
+  }
+
+  it('positive controls: a source that builds a FeedPlayer per call reads above the bound, and so does the probe\'s own control', () => {
+    const a = arm(true, 0, false);
+    const res = allocPerFrame(a.step, opts);
+    console.log(`A47B_ALLOC allocating source ${res.bytesPerFrame.toFixed(2)} B/frame`);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(20);
+    const control = positiveControl({ frames: 1000, windows: 8, warmup: 2000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(100);
   });
 });

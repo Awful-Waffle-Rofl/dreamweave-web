@@ -545,7 +545,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     const o = obj(0x80000501, 0x02000001);
     world.set(o.guid, o);
     const feed = feedOf(r, world);
-    for (let f = 1; f <= 3; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    for (let f = 1; f <= 3; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true });
     const one = r.app.stats.held;
     expect(one).toBeGreaterThan(0);
     expect(r.app.stats.objects).toBe(1);
@@ -553,12 +553,12 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     expect(first).toBeGreaterThanOrEqual(0);
     const next = { ...o, mesh: obj(o.guid, o.setupId).mesh, subPalettes: [{ paletteId: 0x04000003, offset: 0, length: 4 }] } as FeedObject;
     world.set(o.guid, next);
-    for (let f = 4; f <= 6; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    for (let f = 4; f <= 6; f++) feed.update(f, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true });
     expect(feed.handleOf(o.guid)).not.toBe(first);
     expect(r.app.stats.objects).toBe(1); // the old object's appearance was released with its handle
     expect(r.app.stats.held).toBe(one);
     world.clear();
-    feed.update(7, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true });
+    feed.update(7, { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true });
     expect(r.app.stats.objects).toBe(0);
     expect(r.app.stats.held).toBe(0);
   });
@@ -571,7 +571,7 @@ describe('appearance: the A3.3 object feed driving the real AppearanceLib', () =
     const objs = [0x80000511, 0x80000512, 0x80000513].map((g, i) => obj(g, 0x02000001 + i));
     for (const o of objs) world.set(o.guid, o);
     const feed = feedOf(r, world);
-    const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+    const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
     for (let f = 1; f <= 4; f++) feed.update(f, knobs);
     expect(feed.handleOf(objs[0].guid)).toBeGreaterThanOrEqual(0);
     expect(feed.handleOf(objs[1].guid)).toBeGreaterThanOrEqual(0);
