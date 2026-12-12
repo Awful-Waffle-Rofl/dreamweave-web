@@ -76,6 +76,7 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 - Does the core DRAW the right pixels on a real WebGL2 context (SwiftShader): `npx tsx tools/acgl2-gl-smoke.ts`. Both browser
   checks need a browser, so they run on the main PC, not through the sim queue.
 - The world on a real context (SwiftShader), with a per-cell and per-quadrant terrain pixel check against a CPU composite of the same layers (diff image written; the quadrants make a wrong alpha-map rotation fail): `npx tsx tools/acgl2-world-smoke.ts`.
+- The same view with culling on and off (the pipelines' `cullBack` cleared): a model wound the right way draws nearly the same either way, one wound inside out does not (ground 0.0135 vs 0.2499 of pixels differing); the smoke fails past 0.05 / 0.01. Reverting the `ModelLib.addMesh` swap makes it FAIL.
 - What three.js generates for the colour output and fog: `npx tsx tools/acgl2-capture-three-programs.ts`.
 
 ## Colour and fog: retail, not three.js
@@ -94,6 +95,19 @@ per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
 the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
 programs produce the same depth.
+
+## Winding contract (mirrored view, CCW front)
+
+- The host's frame carries the CORE.18 mirror in `view` (`diag(-1,1,1,1) * V`) and a plain perspective `proj`. Seen on screen that is the same
+  mirrored image three.js draws, and three.js flips ITS front face to CW for the mirrored camera (`scene/WorldMirror.ts`
+  `installMirrorAwareCulling`). acgl2 keeps `frontFace(CCW)` and `cullFace(BACK)` in every pipeline (`Executor.ts`, `Pipelines.ts`), so every
+  index order it uploads must be the OPPOSITE of the one world-geom's `buildGfxObjGeometry` produces (world-geom's order is right for an
+  unmirrored right-handed view).
+- Models: `ModelLib.addMesh` swaps two indices per triangle; `MeshArena` and its double-sided reversed copies take that order as given.
+  Terrain: `Terrain.ts` `windDown` winds each ground triangle so its right-handed cross product points down, the same order.
+- A mesh in the wrong order is not obviously broken: it draws inside out (the near side culled, the far side's inner faces showing). Tests
+  that pin it: `verify-acgl2-world-parity.ts` (a software projection of every model mesh through this frame transform, and the oriented
+  triangle sets against what three.js's pools draw) and the culling-on/off check in `tools/acgl2-world-smoke.ts`.
 
 ## Host contract (the context is shared with three.js)
 

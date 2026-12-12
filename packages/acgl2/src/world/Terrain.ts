@@ -59,8 +59,8 @@ export function planBlockLayers(src: BlockSource, lod: BlockLod, texMerge: Layer
 /** Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). */
 export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): TerrainGeometry {
   const { positions, normals, uvs, indices, view } = blockView(src, lod);
-  // Winding: acgl2's meshes are the reversed winding world-geom gives models (back faces culled, the host's view carries the AC -> Y-up
-  // mirror), i.e. the right-handed cross product of a ground triangle points DOWN. Terrain index order comes from the three.js
+  // Winding: the same order `ModelLib.addMesh` gives models (world-geom's, two indices swapped; back faces culled, the host's view
+  // carries the AC -> Y-up mirror), i.e. the right-handed cross product of a ground triangle points DOWN. Terrain index order comes from the three.js
   // path, which draws it double sided and so never needed to agree: wind every triangle that way.
   windDown(positions, indices);
   const plan = planCellLayers(view, texMerge);
