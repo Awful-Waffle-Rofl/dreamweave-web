@@ -253,11 +253,16 @@ async function twinBody(
     const repeatDiff = (s.cmp.repeat?.n ?? 0) > 0;
     if (s.ok && (switchDiff || repeatDiff)) {
       const arms = new Set<Arm>(['ALL', 'OFF']);
-      for (const [k, a, b] of COMPARISONS) if ((s.cmp[k]?.n ?? 0) > 0 && k !== 'injVsOff') { arms.add(a); arms.add(b); await save(i, `diff-${k}`, diffPngTask(a, b)); }
+      for (const [k, a, b] of COMPARISONS) if ((s.cmp[k]?.n ?? 0) > 0 && k !== 'injVsOff' && k !== 'acgl2VsOff') { arms.add(a); arms.add(b); await save(i, `diff-${k}`, diffPngTask(a, b)); }
       for (const a of arms) await save(i, a, armPngTask(a));
     } else if (s.ok && opts.saveEvery > 0 && i % opts.saveEvery === 0) {
       for (const a of ['ALL', 'OFF'] as const) await save(i, a, armPngTask(a));
       await save(i, 'diff-allVsOff', diffPngTask('ALL', 'OFF'));
+    }
+    // Report only (acgl2VsOff is not a switch comparison): the PNGs are written whenever the two renderers differ, and the verdict and the exit code do not change.
+    if (s.ok && (s.cmp.acgl2VsOff?.n ?? 0) > 0) {
+      await save(i, 'diff-acgl2VsOff', diffPngTask('ACGL2', 'OFF'));
+      for (const a of ['ACGL2', 'OFF'] as const) await save(i, a, armPngTask(a));
     }
     if (s.ok && !savedControl && s.injected && (s.cmp.injVsOff?.n ?? 0) >= INJ_MIN_PIXELS) {
       savedControl = true;

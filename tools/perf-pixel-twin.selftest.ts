@@ -9,7 +9,7 @@
  */
 import vm from 'node:vm';
 import {
-  COMPARE_JS, FINISH_INSTALL_JS, INJ_MIN_PIXELS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS, armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask,
+  COMPARE_JS, COMPARISONS, FINISH_INSTALL_JS, INJ_MIN_PIXELS, REPORT_ONLY_COMPARISONS, SWITCH_COMPARISONS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS, armPngTask, diffPngTask, formatSampleRow, judgeRun, judgeSample, sampleTwinTask,
   type PixelDiff, type SampleResult,
 } from './lib/pixel-twin-lib.ts';
 import { DEFAULT_WARM, parseArgs, startSweepTask, withTimeOfDay } from './perf-pixel-twin.ts';
@@ -39,7 +39,8 @@ type Bug = 'none' | 'offscreen-hides' | 'walk-shifts' | 'cut-recolours' | 'drift
 interface Creature { guid: number; name: string; itemType: number; mesh: { visible: boolean; parent: { visible: boolean; parent: null }; matrixWorld: { elements: number[] } }; rect: [number, number, number, number] }
 
 const W = 128, H = 64;
-function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
+/** `acgl2`: the page has the acgl2 contract; `'differs'` makes the acgl2 frame differ from the three.js one by one pixel (two renderers are not byte twins), `'same'` draws it identically. */
+function fakePage(bug: Bug, opts: { behind?: boolean; acgl2?: 'differs' | 'same' } = {}) {
   const root = { visible: true, parent: null };
   const mk = (guid: number, wx: number, rect: [number, number, number, number]): Creature => ({
     guid, name: `c${guid}`, itemType: 0x10, rect,
@@ -53,6 +54,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const counters = { walks: 0, skipped: 0, evaluated: 0, clip: 0, plain: 0, bounded: 0, frozen: 0 };
   const on = (k: 'walk' | 'off' | 'lod' | 'cut' | 'fill' | 'pcull' | 'pfrz'): boolean => sw[k] ?? true;
   const raf: Array<(t: number) => void> = [];
+  const acgl2 = { enabled: false, frameMs: 0, stats: { draws: 0, glCalls: 0 } };
   let drawn = 0;
   let M: Math = Math;
   let clock = 1000;
@@ -71,6 +73,8 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
       for (let i = 0; i < fb.length; i += 4) { fb[i] = 10; fb[i + 1] = 20; fb[i + 2] = 30; fb[i + 3] = 255; }
       fb[Math.floor(R * W * H) * 4] = 200;           // a particle: identical only under a replayed random stream
       fb[1] = Math.floor(t) & 255;                   // a time uniform: identical only under a stopped clock
+      if (acgl2.enabled && opts.acgl2 === 'differs') fb[13] = 77;   // acgl2 shades one pixel differently from three.js
+      if (acgl2.enabled) { acgl2.stats.draws = 9; acgl2.stats.glCalls = 30; acgl2.frameMs = 1.5; }
       if (bug === 'drift') fb[5] = drawn & 255;       // state that moves with every draw: the repeat control must catch it
       fb[9] = Math.floor(sm.camera.position.v[0] * 1e9) & 255; // a camera-dependent pixel: identical only under a still (or pinned) camera
       for (const c of creatures) {
@@ -113,6 +117,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
     setParticleCull: (v?: boolean | null) => { if (v !== undefined) sw.pcull = v; const r = { on: on('pcull'), override: sw.pcull, bounded: counters.bounded, emitters: 5 }; counters.bounded = 0; return r; },
     setParticleViewFreeze: (v?: boolean | null) => { if (v !== undefined) sw.pfrz = v; const r = { on: on('pfrz'), override: sw.pfrz, frozenView: counters.frozen, frozenDistance: 0, updates: 5, emitters: 5 }; counters.frozen = 0; return r; },
     setPlayerYaw: () => 0,
+    ...(opts.acgl2 ? { setAcgl2: (v: boolean) => { acgl2.enabled = !!v; if (!v) { acgl2.stats.draws = 0; acgl2.stats.glCalls = 0; acgl2.frameMs = 0; } return acgl2.enabled; } } : {}),
   };
   // __ac.gfxDebug.set('fillerSkip') / info().lights.fillerSkipEnabled and __ac.datLightBudget.fillerSkippedCount (13 fillers while the skip is on).
   const gfxDebug = {
@@ -124,7 +129,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   const realRaf = (cb: (t: number) => void): number => { raf.push(cb); return raf.length; };
   Object.assign(g, {
     performance: perf, acDebug, requestAnimationFrame: realRaf,
-    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null, gfxDebug, datLightBudget },
+    __ac: { sceneManager: sm, serverObjectManager: { getAllObjects: () => objects }, playerModel: null, gfxDebug, datLightBudget, ...(opts.acgl2 ? { acgl2 } : {}) },
   });
   g.window = g;
   const ctx = vm.createContext(g);
@@ -137,7 +142,7 @@ function fakePage(bug: Bug, opts: { behind?: boolean } = {}) {
   return { g, ctx, run, frames, raf, sw, sm, animate, realRaf, perf, creatures, M: () => M };
 }
 
-function installed(bug: Bug, opts: { behind?: boolean } = {}) {
+function installed(bug: Bug, opts: { behind?: boolean; acgl2?: 'differs' | 'same' } = {}) {
   const p = fakePage(bug, opts);
   const renderBefore = p.sm.render;
   const i = p.run<{ ok: boolean }>(INSTALL_TWIN_JS);
@@ -381,6 +386,32 @@ const rect = (c: Creature): [number, number, number, number] => [c.rect[0], H - 
   const p = fakePage('none');
   const s = p.run<SampleResult>(task);
   check('a sample without the install refuses (no loop handle)', !s.ok && /installTwinTask first/.test(s.why ?? '') && judgeSample(s).verdict === 'untrusted');
+}
+
+// ---- the ACGL2 arm: report only -----------------------------------------------------------------------------------------------
+{
+  check('acgl2VsOff is a declared comparison but NOT in SWITCH_COMPARISONS (two renderers are not claimed byte-identical)',
+    COMPARISONS.some(([k, a, b]) => k === 'acgl2VsOff' && a === 'ACGL2' && b === 'OFF') && !(SWITCH_COMPARISONS as string[]).includes('acgl2VsOff') && (REPORT_ONLY_COMPARISONS as string[]).includes('acgl2VsOff'));
+  const none = installed('none');
+  const s0 = none.run<SampleResult>(task);
+  check('a page without the acgl2 contract runs with no ACGL2 arm and no acgl2VsOff, and stays identical (not a fault)',
+    s0.ok && s0.acgl2Available === false && s0.arms.ACGL2 === undefined && s0.cmp.acgl2VsOff === undefined && judgeSample(s0).verdict === 'identical', JSON.stringify({ why: s0.why, j: judgeSample(s0) }));
+  const same = installed('none', { acgl2: 'same' });
+  const s1 = same.run<SampleResult>(task);
+  check('with the contract and an identical acgl2 frame: the arm is present, acgl2VsOff is 0, the arm reads on and drew, every other arm reads acgl2 off',
+    s1.ok && s1.acgl2Available === true && s1.cmp.acgl2VsOff?.n === 0 && s1.arms.ACGL2?.acgl2On === true && (s1.arms.ACGL2?.acgl2Draws ?? 0) > 0
+      && ['ALL', 'OFF', 'WALK', 'INJ', 'ALL2'].every((a) => s1.arms[a as 'ALL']?.acgl2On === false) && judgeSample(s1).verdict === 'identical', JSON.stringify({ why: s1.why, cmp: s1.cmp, a: s1.arms.ACGL2 }));
+  const diff = installed('none', { acgl2: 'differs' });
+  const s2 = diff.run<SampleResult>(task);
+  const j2 = judgeSample(s2);
+  check('an acgl2 frame that differs is REPORTED (count, max delta) in acgl2VsOff only, and changes neither the verdict nor the exit code',
+    s2.cmp.acgl2VsOff?.n === 1 && s2.cmp.acgl2VsOff.maxD > 0 && SWITCH_COMPARISONS.every((k) => s2.cmp[k]!.n === 0) && j2.verdict === 'identical'
+      && judgeRun([s2]).exitCode === 0 && /acgl2 \(report only\) 1px/.test(formatSampleRow(0, 0, s2)), JSON.stringify({ cmp: s2.cmp, j2, row: formatSampleRow(0, 0, s2) }));
+  check('the page ends with acgl2 as it began (off), and the twin put the switch back', (diff.g.__ac as { acgl2: { enabled: boolean } }).acgl2.enabled === false);
+  const on = installed('none', { acgl2: 'same' });
+  (on.g.__ac as { acgl2: { enabled: boolean } }).acgl2.enabled = true;
+  on.run<SampleResult>(task);
+  check('a page that had acgl2 ON (?acgl2=1) gets it back on after the sample', (on.g.__ac as { acgl2: { enabled: boolean } }).acgl2.enabled === true);
 }
 
 // ---- the other page tasks parse -------------------------------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 import { runInNewContext } from 'node:vm';
 import { FRAME_PHASES, ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.ts';
-import { AP_COST_KEYS, COST_KEYS, CONTEXT_KEYS, EXTRA_COST_KEYS, ROUTINE_COST_KEYS, costOf, gpuSplitSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecorderOptions, type FrameRecording } from './lib/perf-frame-recorder.ts';
+import { ACGL2_KEY, AP_COST_KEYS, COST_KEYS, CONTEXT_KEYS, EXTRA_COST_KEYS, ROUTINE_COST_KEYS, costOf, gpuSplitSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecorderOptions, type FrameRecording } from './lib/perf-frame-recorder.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown): void => {
@@ -239,6 +239,28 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const plain = fakePage(); plain.run(installFrameRecorderTask()); plain.run(`window.__ac.framePhases.begin()`); plain.frame(); plain.frame();
   const pr = plain.run(readFrameRecorderTask()) as FrameRecording;
   eq('phase0: a page with no routineMs and no apSpans carries no extra key', pr.frames.every((f) => EXTRA_COST_KEYS.every((k) => !(k in f.cost))), true);
+}
+
+// acgl2: `render.acgl2` is __ac.acgl2.frameMs (its own CPU time, outside renderer.render), present only when the page has the contract; its counts ride in context, never in cost.
+{
+  const a = fakePage();
+  (a.win.__ac as Record<string, unknown>).acgl2 = { enabled: true, frameMs: 0, stats: { draws: 0, glCalls: 0 } };
+  const g2 = (a.win.__ac as { acgl2: { frameMs: number; stats: { draws: number; glCalls: number } } }).acgl2;
+  a.run(installFrameRecorderTask()); a.run(`window.__ac.framePhases.begin()`);
+  for (let i = 0; i < 3; i++) { g2.frameMs = 2.5 + i; g2.stats.draws = 40 + i; g2.stats.glCalls = 100 + i; a.frame(); }
+  const ar = a.run(readFrameRecorderTask()) as FrameRecording;
+  eq('acgl2: every frame carries render.acgl2 as the page reported it (the value at the cut)', ar.frames.slice(0, 2).map((f) => f.cost[ACGL2_KEY]), [2.5, 3.5]);
+  eq('acgl2: render.acgl2 is a number on every frame and costOf accepts it', ar.frames.every((f) => typeof f.cost[ACGL2_KEY] === 'number') && Object.keys(costOf(ar.frames[0])).includes(ACGL2_KEY), true);
+  eq('acgl2: the draw and GL-call counts are context (acgl2Draws, acgl2GlCalls), never cost', [typeof ar.frames[1].context.acgl2Draws, typeof ar.frames[1].context.acgl2GlCalls, 'acgl2Draws' in ar.frames[1].cost, 'acgl2GlCalls' in ar.frames[1].cost], ['number', 'number', false, false]);
+  eq('acgl2: the exact values of one frame (a frame is cut at the next begin: frame 1 read 3.5 / 41 / 101)', [ar.frames[1].cost[ACGL2_KEY], ar.frames[1].context.acgl2Draws, ar.frames[1].context.acgl2GlCalls], [3.5, 41, 101]);
+  eq('acgl2: the keys are declared (CONTEXT_KEYS) and meanCost averages over the frames that carry it', [(CONTEXT_KEYS as readonly string[]).includes('acgl2Draws'), (CONTEXT_KEYS as readonly string[]).includes('acgl2GlCalls'), meanCost(ar.frames, ACGL2_KEY)], [true, true, ar.frames.reduce((x, f) => x + (f.cost[ACGL2_KEY] as number), 0) / ar.frames.length]);
+  const none = fakePage(); none.run(installFrameRecorderTask()); none.run(`window.__ac.framePhases.begin()`); none.frame(); none.frame();
+  const nr = none.run(readFrameRecorderTask()) as FrameRecording;
+  eq('acgl2: a page without __ac.acgl2 omits the key and the counts (never 0)', nr.frames.every((f) => !(ACGL2_KEY in f.cost) && !('acgl2Draws' in f.context) && !('acgl2GlCalls' in f.context)), true);
+  eq('acgl2: meanCost of the absent key is null, not 0', meanCost(nr.frames, ACGL2_KEY), null);
+  const bad = fakePage(); (bad.win.__ac as Record<string, unknown>).acgl2 = { enabled: true, frameMs: Number.NaN, stats: {} };
+  bad.run(installFrameRecorderTask()); bad.run(`window.__ac.framePhases.begin()`); bad.frame(); bad.frame();
+  eq('acgl2: a non-finite frameMs is omitted rather than recorded', (bad.run(readFrameRecorderTask()) as FrameRecording).frames.every((f) => !(ACGL2_KEY in f.cost)), true);
 }
 
 // gpuSplit: timestamp stamps along the frame (T0, S0, S1, F, E) become pre / shadow / gap / main; absent, never 0, when unmeasured.

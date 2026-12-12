@@ -205,7 +205,9 @@ describe('controls', () => {
       // Both shadow-pass ablations observe the caster pass, which only runs with `shadows` (FULL_WORLD is a world with no pass: night, interior).
       const w = forAblation(a, SHADOW_ROW_NAMES.includes(a.name) ? { ...FULL_WORLD, shadowCasters: true } : a.name === 'shadows.off' || a.name === 'objects.cullcasters-off' || a.name === 'shadows+lights.off' ? { ...FULL_WORLD, shadows: true } : FULL_WORLD);
       const base = (await w.page.evaluate(a.control.observe)) as number;
-      expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
+      // A row that SETS a condition (expect 'equals') is read in the other state in base: it must not already read as the wanted value there, or the control would pass by itself.
+      if (a.control.expect.kind === 'equals') expect(base, `${a.name} base quantity must not already be the wanted condition`).not.toBe(a.control.expect.value);
+      else expect(base, `${a.name} base quantity`).toBeGreaterThan(0);
       await w.page.evaluate(a.apply);
       const abl = (await w.page.evaluate(a.control.observe)) as number;
       expect(judgeControl(a.control.expect, [base], [abl]).ok, `${a.name}: base ${base} ablated ${abl}`).toBe(true);
@@ -215,6 +217,57 @@ describe('controls', () => {
       expect(Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(w.som), 'updateAnimations')).toBe(true);
     });
   }
+  describe('renderer.acgl2 control', () => {
+    const row = ablationByName('renderer.acgl2');
+    it('is in the catalog and says its delta is acgl2 minus three', () => {
+      expect(ABLATION_NAMES).toContain('renderer.acgl2');
+      expect(row.describe).toMatch(/acgl2 MINUS three/);
+      expect(row.describe).toMatch(/negative = acgl2 cheaper/);
+      expect(ablationAddsWork('renderer.acgl2')).toBe(false);
+    });
+    it('apply turns acgl2 on through acDebug.setAcgl2(true), revert turns it off, and the control reads 1 only while it draws', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(false);
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+      await w.page.evaluate(row.apply);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(true);
+      expect(await w.page.evaluate(row.control.observe)).toBe(1);
+      await w.page.evaluate(row.revert);
+      expect(await w.page.evaluate('window.__ac.acgl2.enabled')).toBe(false);
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+    });
+    it('FAILS LOUDLY when window.acDebug.setAcgl2 is missing (a build without acgl2): apply and the control both throw', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, acgl2: false });
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/setAcgl2 is missing/);
+      await expect(w.page.evaluate(row.apply)).rejects.toThrow(/setAcgl2 is missing/);
+      await expect(w.page.evaluate(row.revert)).rejects.toThrow(/setAcgl2 is missing/);
+    });
+    it('FAILS LOUDLY when window.__ac.acgl2 (or its stats) is missing although setAcgl2 exists', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      await w.page.evaluate('delete window.__ac.acgl2.stats');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/__ac\.acgl2 \(with \.stats\) is missing/);
+      await w.page.evaluate('delete window.__ac.acgl2');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/__ac\.acgl2 \(with \.stats\) is missing/);
+    });
+    it('FAILS when, after apply, acgl2 is on but stats.draws is not above 0: the control reads 0 and judgeControl refuses', async () => {
+      const w = createFakeWorld({ ...FULL_WORLD, acgl2: { noDraws: true } });
+      await w.page.evaluate(row.apply);
+      const abl = (await w.page.evaluate(row.control.observe)) as number;
+      expect(abl).toBe(0);
+      expect(judgeControl(row.control.expect, [0], [abl]).ok).toBe(false);
+    });
+    it('FAILS when stats.draws is not a number', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      await w.page.evaluate(row.apply);
+      await w.page.evaluate('Object.defineProperty(window.__ac.acgl2.stats, "draws", { get: () => "9", set: () => undefined })');
+      await expect(w.page.evaluate(row.control.observe)).rejects.toThrow(/draws is not a number/);
+    });
+    it('FAILS when draws are above 0 but acgl2 is not enabled (stale stats from a run that was switched off)', async () => {
+      const w = createFakeWorld(FULL_WORLD);
+      await w.page.evaluate('window.__ac.acgl2.stats.draws = 50');
+      expect(await w.page.evaluate(row.control.observe)).toBe(0);
+    });
+  });
   it('the draw observer agrees with an independent host-side count', async () => {
     const w = createFakeWorld(FULL_WORLD);
     expect(await w.page.evaluate(ablationByName('scenery.hidden').control.observe)).toBe(w.drawsByPrefix('sceneryinst_', 3));

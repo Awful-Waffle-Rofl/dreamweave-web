@@ -37,7 +37,7 @@
  */
 import { comparable, DEFAULT_MIN_ABS, type Fingerprint } from './population.ts';
 import { profileDiff } from './perf-profile-lib.ts';
-import { EXTRA_COST_KEYS, GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
+import { ACGL2_KEY, EXTRA_COST_KEYS, GPU_KEY, type RecordedFrame } from './perf-frame-recorder.ts';
 import { metricSeries } from './perf-ablate-lib.ts';
 import type { PerfScenario } from './perf-scenario.ts';
 import {
@@ -159,13 +159,16 @@ export type SessionRunner = (req: SessionRequest) => Promise<SessionRun>;
 
 /** The per-frame series of a recording: work (primary), and every cost key. The only place frames become numbers for stats. */
 export function seriesOfFrames(frames: readonly RecordedFrame[]): { workFrames: number[]; phases: Record<string, number[]> } {
-  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY && !EXTRA_COST_KEYS.includes(k));
+  const keys = Object.keys(frames[0]?.cost ?? {}).filter((k) => k !== 'rafIntervalMs' && k !== 'frameIntervalMs' && k !== GPU_KEY && k !== ACGL2_KEY && !EXTRA_COST_KEYS.includes(k));
   const phases: Record<string, number[]> = {};
   for (const k of keys) phases[k] = metricSeries(frames, k);
   // gpuMs is the one OPTIONAL cost key: a frame whose timer result has not landed (the last frames of a window) or was disjoint carries none, and whichever frames
   // do carry it are not necessarily the first. Its series is over the frames that have it (absent entirely when none does), never padded with 0.
   const gpu = frames.filter((f) => typeof f.cost[GPU_KEY] === 'number');
   if (gpu.length) phases[GPU_KEY] = metricSeries(gpu, GPU_KEY);
+  // render.acgl2 is optional the same way (a page without acgl2 omits it): its series is over the frames that carry it, absent when none does.
+  const acgl2 = frames.filter((f) => typeof f.cost[ACGL2_KEY] === 'number');
+  if (acgl2.length) phases[ACGL2_KEY] = metricSeries(acgl2, ACGL2_KEY);
   return { workFrames: metricSeries(frames, 'work'), phases };
 }
 
@@ -537,6 +540,8 @@ export async function runAb(cfg: AbConfig, deps: AbDeps): Promise<{ result: AbRe
     const phases: Record<string, PhaseDelta> = {};
     for (const k of Object.keys(base[0].scenarios[name].phases)) {
       if (k === 'rafIntervalMs' || k === 'frameIntervalMs') continue;
+      // An optional key (gpuMs, render.acgl2) one arm's session lacks has no delta to take.
+      if (cand.slice(0, n).some((r) => r.scenarios[name].phases[k] === undefined) || base.slice(0, n).some((r) => r.scenarios[name].phases[k] === undefined)) continue;
       const dd = diffOfMedians(base.slice(0, n).map((r) => r.scenarios[name].phases[k]), cand.slice(0, n).map((r) => r.scenarios[name].phases[k]), { seed: cfg.seed, iters: cfg.bootIters });
       phases[k] = { deltaMs: dd.deltaMs, ci95: dd.ci95 };
     }
