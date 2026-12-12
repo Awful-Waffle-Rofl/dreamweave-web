@@ -75,6 +75,19 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       if (o?.position) blocks.add((o.position.landblock & 0xffff0000) >>> 0);
     }
     for (const b of blocks) a.world!.addBlock(b);
+    // Pose three's part nodes from the animation player's own frames, as `ServerObjectManager.update` does every frame (the nodes are at the rest placement until it runs, and the
+    // feed hands acgl2 the player's frames): both sides then stand in one pose. The node keeps its Setup scale; only position and rotation come from the frame.
+    for (const o of som.getAllObjects().values()) {
+      const frames = o.mesh ? som.partFramesOf(o.guid) : null;
+      if (!o.mesh || !frames) continue;
+      for (const n of o.mesh.children) {
+        if (!n.name.startsWith('part_')) continue;
+        const f = frames[Number(n.name.slice(5))];
+        if (!f) continue;
+        n.position.set(f.origin.x, f.origin.z, f.origin.y);
+        n.quaternion.set(-f.orientation.x, -f.orientation.z, -f.orientation.y, f.orientation.w);
+      }
+    }
     world.sceneManager.scene.updateMatrixWorld(true);
     feed = new Acgl2ObjectFeed({
       objects: () => som.getAllObjects(),
