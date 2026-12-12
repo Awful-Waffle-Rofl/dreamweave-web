@@ -1,7 +1,7 @@
 /**
  * acgl2 host: what the server-object feed's `update` allocates per frame, measured on its own (the driver writes poses from precomputed arrays, so no
  * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
- * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31; 16 B per object per frame, unattributed)
+ * ceilings per object per frame and a positive control. Variants: outdoor, animation frames, indoor (cell ids above 2^31; 16 B per object per frame, attributed to the number above 2^31 by the probes below)
  * and held copies (8 of 80 holders carry one: the per-frame re-evaluation of each copy).
  */
 import * as THREE from 'three';
@@ -88,7 +88,7 @@ describe('server-object feed: bytes per update, isolated', () => {
       per[v] = a / (N * FRAMES);
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
-    // A bare read of the host's `userData.objCellId` in this loop: ~0, so the indoor variant's 16 B is NOT the read (refuted; the source is not attributed).
+    // A bare read of the host's `userData.objCellId` in this loop costs ~0; the indoor 16 B is a number above 2^31 inside the feed's own load (the below-2^31 probes below read ~0).
     const cellRead = build('cells');
     const readOnly = worst(() => { cellRead.read(); });
     out.push(`bare read of objCellId ${readOnly} (${(readOnly / (N * FRAMES)).toFixed(2)} B/object/frame)`);
