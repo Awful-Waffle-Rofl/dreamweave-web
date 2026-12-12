@@ -160,6 +160,7 @@ import { installEnhancedGraphics, GFX_DEBUG_TOOLS } from './dreamweave/gfx/insta
 import type { GfxController } from './dreamweave/gfx/contract.js';
 import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
 import { createLandHeights } from './dreamweave/gfx/horizon/landHeights.js';
+import { veilRootIn } from './dreamweave/gfx/sky/index.js';
 import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
@@ -193,8 +194,9 @@ import { applyOpaqueProgramSort, setOpaqueProgramSort, opaqueProgramSortOn } fro
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodDistance, animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
 import { installObjectBatch, objectBatchOn, type ObjectBatchRegistry } from './dreamweave/perf/objectBatch/index.js';
-import { Acgl2FeedHub, landblockObserverFor, teeBlockPool } from './dreamweave/acgl2/feed.js';
+import { Acgl2FeedHub, landblockObserverFor, teeObjectsSignal } from './dreamweave/acgl2/feed.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
+import { createAcgl2Roots } from './dreamweave/acgl2/roots.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -2860,10 +2862,11 @@ async function main() {
     setTerrainVisible: v => terrainRenderer.setLandscapeVisible(v),
     instancer: sceneryInstancer,
     buildingInstancer,
-    // Debug builds: every block add / remove is also told to acgl2's world feed (dreamweave/acgl2/feed.ts); otherwise the pools as they were.
-    sceneryPool: acgl2Hub ? teeBlockPool(sceneryPool, 'scenery', acgl2Hub) : sceneryPool,
-    staticsPool: acgl2Hub ? teeBlockPool(staticsPool, 'static', acgl2Hub) : staticsPool,
-    buildingsPool: acgl2Hub ? teeBlockPool(buildingsPool, 'building', acgl2Hub) : buildingsPool,
+    // Debug builds: a block's objects being shown / hidden is also told to acgl2's world feed (dreamweave/acgl2/feed.ts; it loads the
+    // objects from the dats itself). The three pools of a block are added and removed together, so the statics pool stands for all.
+    sceneryPool,
+    staticsPool: acgl2Hub ? teeObjectsSignal(staticsPool, acgl2Hub) : staticsPool,
+    buildingsPool,
     envCells: envCellRenderer,
     setupModels: setupModelRenderer,
     models: modelRenderer,
@@ -24378,25 +24381,29 @@ async function main() {
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), debug builds only, default OFF: `?acgl2=1` or `acDebug.setAcgl2(bool)` draws outdoor
   // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   if (DW_DIAG_BUILD && acgl2Hub) {
-    const skyRoots: THREE.Object3D[] = [];
-    const portedRoots: THREE.Object3D[] = [];
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: window.location.search, debugBag: debugBag(), hub: acgl2Hub,
-      roots: {
-        sky: () => { skyRoots.length = 0; skyRoots.push(skybox.skyObject); if (skybox.skyObjectsGroup) skyRoots.push(skybox.skyObjectsGroup); return skyRoots; },
-        ported: () => {
-          portedRoots.length = 0;
-          for (const m of terrainRenderer.poolMeshes()) portedRoots.push(m);
-          for (const m of pooledBuildingMeshes) portedRoots.push(m);
-          for (const m of acgl2PortedMeshes) portedRoots.push(m);
-          return portedRoots;
-        },
-      },
-      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.controller.degMul },
+      host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub,
+      setVisible: setVisibleQuiet,
+      // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
+      // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).
+      roots: createAcgl2Roots({
+        skyObject: () => skybox.skyObject,
+        skyObjectsGroup: () => skybox.skyObjectsGroup ?? null,
+        veil: () => veilRootIn(sceneManager.scene),
+        appendTerrainMeshes: (out) => terrainRenderer.appendPoolMeshes(out),
+        buildingMeshes: () => pooledBuildingMeshes,
+        portedMeshes: () => acgl2PortedMeshes,
+      }),
+      sources: { sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale, degMul: () => degradeLod.bias },
+      // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
+      // when the portal is shared, as the world's TextureManager gets it). Null until the region parsed, or on a pre-ToD / 1999 era world
+      // (those dats are not in the format acgl2 decodes).
+      dats: () => (regionDesc && !ac1999World
+        ? { cell: cellDb, portal: worldPortalDb, region: regionDesc, highRes: sharedPortal ? highResDb : null }
+        : null),
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
-      // Classic only for now: the Enhanced pipeline (frameHook) adds sky layers (Veil, cloud detail) that draw with depthTest off and so
-      // belong in the pre-pass, which the host does not know them for yet; until they are listed as sky roots the whole frame stays three's.
-      outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible && sceneManager.frameHook === null,
+      // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
+      outdoors: () => !sceneManager.indoorView && landblockObjects.landscapeVisible,
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;

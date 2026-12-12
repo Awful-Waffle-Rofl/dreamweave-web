@@ -1,23 +1,26 @@
 import type * as THREE from 'three';
-import type { PlacedObject, StaticKind } from '@ac/acgl2';
 
 /**
- * The calls the host makes into acgl2's world model (M1-5). acgl2 owns the real method names; this is the narrow seam the
- * renderer codes against until they land (a fake in tests, an adapter over `Acgl2` in install.ts).
+ * The calls the host makes into acgl2's world model. acgl2 reads statics, buildings and scenery from the client dats ITSELF, so
+ * the host feeds it only WHICH landblocks are loaded and which of them have their objects shown:
  *
- * - `loadLandblock` / `unloadLandblock`: a terrain landblock's heights became loaded / went away (the file id, 0xXXYYFFFF, as
- *   TerrainManager.update reports it). Fired when the DATA loads, which for a deferred arrival is before three's own visuals.
- * - `setStatics` / `clearStatics`: the objects one block shows through the static, building and scenery pools (the same
- *   `blockKey` the streamer hands the pools, and the same world matrices, f64, the renderer's Y-up space).
+ * - `loadBlock(fileId, withObjects)`: a terrain landblock's data loaded (the file id, 0xXXYYFFFF, as TerrainManager.update
+ *   reports it); `withObjects` when its objects are already shown too.
+ * - `setObjectsLoaded(fileId, on)`: the block's objects moved in or out of the object ring (its terrain stays).
+ * - `unloadBlock(fileId)`: the terrain went away (and with it the block's objects).
  */
 export interface Acgl2WorldFeed {
-  loadLandblock(fileId: number): void;
-  unloadLandblock(fileId: number): void;
-  setStatics(blockKey: number, kind: StaticKind, objects: readonly PlacedObject[]): void;
-  clearStatics(blockKey: number, kind: StaticKind): void;
+  loadBlock(fileId: number, withObjects: boolean): void;
+  setObjectsLoaded(fileId: number, on: boolean): void;
+  unloadBlock(fileId: number): void;
 }
 
-/** The slice of the streamer's BlockInstancePool the tee decorates (world/LandblockObjectStreamer.ts). */
+/** The streamer's block key ((bx << 8) | by) as the landblock file id (0xXXYYFFFF). */
+export function fileIdOfBlockKey(blockKey: number): number {
+  return ((((blockKey >> 8) & 0xff) << 24) | ((blockKey & 0xff) << 16) | 0xffff) >>> 0;
+}
+
+/** The slice of the streamer's BlockInstancePool the objects signal decorates (world/LandblockObjectStreamer.ts). */
 export interface BlockPoolLike {
   addBlock(blockKey: number, entries: { objId: number; matrix: THREE.Matrix4 }[]): void;
   removeBlock(blockKey: number): void;
@@ -26,55 +29,52 @@ export interface BlockPoolLike {
 
 /**
  * Records what the world has loaded and forwards it to acgl2 once there is an acgl2 to forward to. acgl2 is built lazily (first
- * enable), long after the first landblocks streamed in, so the hub keeps the current set and REPLAYS it on `attach`. Memory:
- * one 128-byte matrix per placed object, only on pages that installed the hub (debug builds). A target that throws is reported
- * through `onError` and never reaches the caller: the feed is acgl2's problem, never the page's.
+ * enable), long after the first landblocks streamed in, so the hub keeps the current state and REPLAYS it on `attach`. Memory:
+ * two small sets, only on pages that installed the hub (debug builds). A target that throws is reported through `onError` and
+ * never reaches the caller: the feed is acgl2's problem, never the page's.
+ *
+ * State model: a block is LOADED while its terrain is, and has OBJECTS while the streamer shows its object pools. The target is told
+ * `loadBlock(id, objects)` when the terrain arrives (with whatever the object state is then), `setObjectsLoaded` only for blocks the
+ * target already has terrain for, and `unloadBlock` when the terrain goes. An objects signal for a block with no terrain yet is
+ * remembered and applied when the terrain loads.
  */
-export class Acgl2FeedHub implements Acgl2WorldFeed {
+export class Acgl2FeedHub {
   private target: Acgl2WorldFeed | null = null;
-  private readonly landblocks = new Set<number>();
-  private readonly statics = new Map<StaticKind, Map<number, PlacedObject[]>>();
+  private readonly terrain = new Set<number>();
+  private readonly objects = new Set<number>();
 
   constructor(private readonly onError: (where: string, err: unknown) => void = () => {}) {}
 
   /** Replay everything loaded so far into `target`, then forward live. A second attach replaces the target (no second replay of the old one). */
   attach(target: Acgl2WorldFeed): void {
     this.target = target;
-    this.guard('replay', () => {
-      for (const id of this.landblocks) target.loadLandblock(id);
-      for (const [kind, blocks] of this.statics) for (const [key, objs] of blocks) target.setStatics(key, kind, objs);
-    });
+    for (const id of this.terrain) this.guard('replay', () => target.loadBlock(id, this.objects.has(id)));
   }
 
   detach(): void { this.target = null; }
 
   get attached(): boolean { return this.target !== null; }
-  /** Loaded landblock ids / per-kind block counts, for the debug report and tests. */
-  get counts(): { landblocks: number; scenery: number; static: number; building: number } {
-    const n = (k: StaticKind): number => this.statics.get(k)?.size ?? 0;
-    return { landblocks: this.landblocks.size, scenery: n('scenery'), static: n('static'), building: n('building') };
+  /** Loaded terrain blocks / blocks with their objects shown, for the debug report and tests. */
+  get counts(): { landblocks: number; objects: number } {
+    let objects = 0;
+    for (const id of this.objects) if (this.terrain.has(id)) objects++;
+    return { landblocks: this.terrain.size, objects };
   }
 
-  loadLandblock(fileId: number): void {
-    this.landblocks.add(fileId);
-    this.guard('loadLandblock', () => this.target?.loadLandblock(fileId));
+  terrainLoaded(fileId: number): void {
+    this.terrain.add(fileId);
+    this.guard('loadBlock', () => this.target?.loadBlock(fileId, this.objects.has(fileId)));
   }
 
-  unloadLandblock(fileId: number): void {
-    this.landblocks.delete(fileId);
-    this.guard('unloadLandblock', () => this.target?.unloadLandblock(fileId));
+  terrainUnloaded(fileId: number): void {
+    this.terrain.delete(fileId);
+    this.guard('unloadBlock', () => this.target?.unloadBlock(fileId));
   }
 
-  setStatics(blockKey: number, kind: StaticKind, objects: readonly PlacedObject[]): void {
-    let blocks = this.statics.get(kind);
-    if (!blocks) this.statics.set(kind, blocks = new Map());
-    blocks.set(blockKey, objects as PlacedObject[]);
-    this.guard(`setStatics(${kind})`, () => this.target?.setStatics(blockKey, kind, objects));
-  }
-
-  clearStatics(blockKey: number, kind: StaticKind): void {
-    this.statics.get(kind)?.delete(blockKey);
-    this.guard(`clearStatics(${kind})`, () => this.target?.clearStatics(blockKey, kind));
+  objectsShown(fileId: number, on: boolean): void {
+    if (on) this.objects.add(fileId); else this.objects.delete(fileId);
+    if (!this.terrain.has(fileId)) return;
+    this.guard('setObjectsLoaded', () => this.target?.setObjectsLoaded(fileId, on));
   }
 
   private guard(where: string, fn: () => void): void {
@@ -83,26 +83,14 @@ export class Acgl2FeedHub implements Acgl2WorldFeed {
 }
 
 /**
- * Decorate a block pool so every add / remove is also told to the feed. The real pool runs FIRST, so a throwing feed never
- * leaves three's own world half-built. `entries` are the renderer's world matrices (f64, Y-up), copied out here because the
- * pool owns and reuses its own arrays.
+ * Decorate the STATICS pool so its add / remove (a block's objects shown / hidden) also tell the hub. The real pool runs FIRST, so a
+ * throwing hub never leaves three's own world half-built. The three object pools of a block (statics, buildings, scenery) are added
+ * and removed together by the streamer, so one of them stands for all.
  */
-export function teeBlockPool(pool: BlockPoolLike, kind: StaticKind, feed: Acgl2WorldFeed): BlockPoolLike {
+export function teeObjectsSignal(pool: BlockPoolLike, hub: Acgl2FeedHub): BlockPoolLike {
   return {
-    addBlock(blockKey, entries) {
-      pool.addBlock(blockKey, entries);
-      const objects: PlacedObject[] = new Array(entries.length);
-      for (let i = 0; i < entries.length; i++) {
-        const m = new Float64Array(16);
-        entries[i].matrix.toArray(m as unknown as number[]);
-        objects[i] = { objId: entries[i].objId, m };
-      }
-      feed.setStatics(blockKey, kind, objects);
-    },
-    removeBlock(blockKey) {
-      pool.removeBlock(blockKey);
-      feed.clearStatics(blockKey, kind);
-    },
+    addBlock(blockKey, entries) { pool.addBlock(blockKey, entries); hub.objectsShown(fileIdOfBlockKey(blockKey), true); },
+    removeBlock(blockKey) { pool.removeBlock(blockKey); hub.objectsShown(fileIdOfBlockKey(blockKey), false); },
     setVisible(visible) { pool.setVisible(visible); },
   };
 }
@@ -110,9 +98,9 @@ export function teeBlockPool(pool: BlockPoolLike, kind: StaticKind, feed: Acgl2W
 /** What TerrainRenderer reports after TerrainManager.update (terrain/TerrainRenderer.ts `setLandblockObserver`). */
 export type LandblockObserver = (loaded: readonly number[], unloaded: readonly number[]) => void;
 
-export function landblockObserverFor(feed: Acgl2WorldFeed): LandblockObserver {
+export function landblockObserverFor(hub: Acgl2FeedHub): LandblockObserver {
   return (loaded, unloaded) => {
-    for (const id of unloaded) feed.unloadLandblock(id);
-    for (const id of loaded) feed.loadLandblock(id);
+    for (const id of unloaded) hub.terrainUnloaded(id);
+    for (const id of loaded) hub.terrainLoaded(id);
   };
 }

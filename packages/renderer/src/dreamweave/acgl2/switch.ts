@@ -33,6 +33,9 @@ export function zeroStats(): Acgl2HandleStats {
   return { draws: 0, glCalls: 0, programSwitches: 0, textureBinds: 0, triangles: 0, partsTested: 0, partsDrawn: 0, cullMs: 0, submitMs: 0 };
 }
 
+/** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
+export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
+
 export function createAcgl2Handle(): Acgl2Handle {
   return { enabled: false, frameMs: 0, stats: zeroStats() };
 }

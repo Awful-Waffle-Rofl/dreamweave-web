@@ -36,6 +36,12 @@ export interface Acgl2FrameDeps {
   /** An empty scene, drawn to resolve a multisampled target after acgl2's last pass (see step f). */
   emptyScene: THREE.Scene;
   now(): number;
+  /**
+   * How a hide is undone (default `o.visible = v`). main.ts passes HiddenSubtreeMatrixSkip's `setVisibleQuiet`: the plain setter of a
+   * hooked top-level child force-walks its whole subtree on show, which two hide/show rounds per frame would turn into two extra
+   * full-scene matrix walks; the quiet setter leaves the subtree marked stale and the next scene walk catches it up once.
+   */
+  setVisible?(o: THREE.Object3D, v: boolean): void;
 }
 
 export type Acgl2Phase = 'beginFrame' | 'drawOpaque' | 'drawAlpha';
@@ -54,10 +60,20 @@ export interface Acgl2FrameResult {
 }
 
 const SIZE = new THREE.Vector2();
+// Scratch for the hides of one call (frames do not nest, and the lists are emptied before the call returns).
+const HIDDEN: THREE.Object3D[] = [];
+const plainSetVisible = (o: THREE.Object3D, v: boolean): void => { o.visible = v; };
 
-/** Whether the target stores display-encoded values: true for the canvas and the 8-bit RGBA8 scene target, false only for linear HalfFloat. */
+/**
+ * Whether the target stores display-encoded values, which is exactly when three itself would encode into it: the canvas, or an XR-flagged
+ * target tagged sRGB (three's `outputColorSpace` rule: only the canvas and `isXRRenderTarget` targets get the output encode). The Enhanced
+ * scene target is such a target in BOTH its forms, 8-bit and HalfFloat (GfxPipeline.ensureTargets: sRGB tag + isXRRenderTarget, because
+ * the sky and fog programs are authored against the canvas encoding), so it is display-encoded whatever its storage type. Any other
+ * target (an ordinary render target) is linear.
+ */
 export function targetIsDisplayEncoded(rt: THREE.WebGLRenderTarget | null): boolean {
-  return !(rt && rt.texture.type === THREE.HalfFloatType);
+  if (!rt) return true;
+  return (rt as unknown as { isXRRenderTarget?: boolean }).isXRRenderTarget === true && rt.texture.colorSpace === THREE.SRGBColorSpace;
 }
 
 /**
@@ -90,16 +106,17 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
 
   const prevAutoClear = renderer.autoClear;
   const prevAutoReset = renderer.info.autoReset;
-  const hidden: THREE.Object3D[] = [];
-  const hiddenWas: boolean[] = [];
+  const setVisible = d.setVisible ?? plainSetVisible;
+  const hidden = HIDDEN;
+  hidden.length = 0;
   const hide = (o: THREE.Object3D): void => {
     if (!o.visible) return;
-    hidden.push(o); hiddenWas.push(true);
+    hidden.push(o);
     o.visible = false;
   };
   const unhide = (): void => {
-    for (let i = hidden.length - 1; i >= 0; i--) hidden[i].visible = hiddenWas[i];
-    hidden.length = 0; hiddenWas.length = 0;
+    for (let i = hidden.length - 1; i >= 0; i--) setVisible(hidden[i], true);
+    hidden.length = 0;
   };
   const resetTo = (): void => { renderer.resetState(); renderer.setRenderTarget(rt); };
 

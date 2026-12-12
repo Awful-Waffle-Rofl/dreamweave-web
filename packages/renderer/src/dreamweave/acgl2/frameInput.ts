@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { FrameInput } from '@ac/acgl2';
+import { isMirroredCamera } from '../../scene/WorldMirror.js';
 
 /** What the frame input reads from the world (SkyboxRenderer owns the lights; the scene owns the fog). */
 export interface FrameInputSources {
@@ -25,8 +26,14 @@ const RAW = { r: 0, g: 0, b: 0 };
  *   - fog = scene.fog read back through sRGB (SkyboxRenderer stores the raw bytes as an sRGB colour, setSrgbFromRaw), or null when
  *     the scene has none (the SceneManager stashes it for sealed interiors and with distance fog off).
  * `view` and `cameraPos` come from the camera's world matrix in f64 (a Float32 camera position loses metres far from the origin).
- * `proj` is camera.projectionMatrix AS IS: it carries the CORE.18 world mirror (clip x negated, scene/WorldMirror.ts), so acgl2
- * must treat winding as three does under a mirrored camera.
+ *
+ * THE MIRROR. The renderer draws through the CORE.18 world mirror: `camera.projectionMatrix` carries a clip-x reflection
+ * (scene/WorldMirror.ts mirrorCameraX) so Dereth is not its own east-west mirror image. acgl2's contract is the other split: the f64
+ * `view` carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective, and its meshes are wound for
+ * that (back faces culled). This builder converts: view = diag(-1,1,1,1) * (camera view) (row 0 negated) and proj = the camera
+ * projection with its clip reflection taken back out (row 0 negated again). proj * view is then the same clip transform three draws
+ * with (exactly, for a symmetric frustum - the renderer sets no view offset), so placement and winding agree with three's frame.
+ * A camera that does NOT carry the mirror has nothing to convert and `mirrored` is false: the host keeps such a frame on three.
  */
 export class FrameInputBuilder {
   private readonly view = new Float64Array(16);
@@ -50,12 +57,18 @@ export class FrameInputBuilder {
     };
   }
 
+  /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness. */
+  get mirrored(): boolean { return isMirroredCamera(this.src.camera); }
+
   build(outputSrgb: boolean): FrameInput {
     const { camera, scene, sun, ambient } = this.src;
     if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
     M.copy(camera.matrixWorld).invert();
     M.toArray(this.view as unknown as number[]);
     this.proj.set(camera.projectionMatrix.elements);
+    // Move the mirror from proj to view (column-major: row 0 is elements 0, 4, 8, 12).
+    const v = this.view, p = this.proj;
+    for (let c = 0; c < 4; c++) { v[c * 4] = -v[c * 4]; p[c * 4] = -p[c * 4]; }
     const e = camera.matrixWorld.elements;
     this.cameraPos[0] = e[12]; this.cameraPos[1] = e[13]; this.cameraPos[2] = e[14];
 

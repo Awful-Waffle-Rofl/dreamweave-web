@@ -53,6 +53,23 @@ them, and `renderer.resetState()` after constructing `Acgl2`. The executor and t
 behind and our cache owns (frontFace, depth func, alpha-to-coverage, stencil test, the UNPACK_* pixel-store values), so a missed
 reset cannot flip the world inside out or fail an upload; framebuffer, viewport, scissor box and bound buffers are the host's.
 
+`resetState()` rebinds the CANVAS framebuffer and resets the viewport, so a host that draws into a render target must re-set that target
+(`renderer.setRenderTarget(rt)`) after every `resetState()` and hand `drawOpaque` / `drawAlpha` the framebuffer and size it has bound.
+The stencil buffer is the host's too: acgl2 draws with the target's own depth/stencil attachment, and the host's autoClear / clear is
+what empties it.
+
+**The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the
+meshes are wound for that and the executor's front face is fixed (CCW, back faces culled). A host whose camera carries the mirror in
+its projection instead (dreamweave-web's CORE.18 `mirrorCameraX` puts a clip-x reflection into `camera.projectionMatrix`) converts:
+view = diag(-1,1,1,1) * (camera view), proj = the projection with that reflection taken out again. `proj * view` is then the same clip
+transform the host's own renderer draws with, which `tools/acgl2-host-world-smoke.ts` proves pixel-for-pixel (the host frame equals the
+world model driven by its own convention, and its terrain covers the same pixels as three drawing the same terrain from the mirrored
+camera). A host camera WITHOUT the mirror is not a case acgl2 supports; the dreamweave-web host keeps such a frame on three.
+
+**Output encoding.** `FrameInput.outputSrgb` is true when the target stores display-encoded values: the canvas, and the dreamweave-web
+Enhanced scene target in both its 8-bit and its HalfFloat form (it is sRGB-tagged and XR-flagged so three encodes into it); false only
+for an ordinary linear target.
+
 ## Rules the code follows because a real driver enforces them
 
 - A buffer ever bound to a non-element target can never be bound to `ELEMENT_ARRAY_BUFFER`: the arena's index buffer is created

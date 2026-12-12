@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { Acgl2FrameError, drawAcgl2Frame, targetIsDisplayEncoded, type Acgl2FrameApi, type FrameRenderer } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 
 type Ev = string;
@@ -130,15 +131,26 @@ describe('acgl2 host frame order', () => {
     expect(b.log.some((e) => e.startsWith('render(empty'))).toBe(false);
   });
 
-  it('outputSrgb is false only for a linear HalfFloat target', () => {
+  it('outputSrgb follows three\'s own output encode: the canvas and the sRGB-tagged XR scene target (8-bit or HalfFloat) are display-encoded, an ordinary target is linear', () => {
+    const xr = (type: THREE.TextureDataType): THREE.WebGLRenderTarget => {
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type });
+      rt.texture.colorSpace = THREE.SRGBColorSpace;
+      (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+      return rt;
+    };
     expect(targetIsDisplayEncoded(null)).toBe(true);
-    expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4))).toBe(true);
-    const rt8 = new THREE.WebGLRenderTarget(4, 4, { type: THREE.UnsignedByteType });
-    expect(targetIsDisplayEncoded(rt8)).toBe(true);
+    expect(targetIsDisplayEncoded(xr(THREE.UnsignedByteType))).toBe(true);
+    expect(targetIsDisplayEncoded(xr(THREE.HalfFloatType))).toBe(true); // GfxPipeline's HDR scene target: still display-encoded
+    expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4))).toBe(false);
     expect(targetIsDisplayEncoded(new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }))).toBe(false);
-    const hdr = rig({ rt: new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType }) });
+    const tagged = new THREE.WebGLRenderTarget(4, 4); tagged.texture.colorSpace = THREE.SRGBColorSpace; // sRGB tag without the XR flag: three does not encode
+    expect(targetIsDisplayEncoded(tagged)).toBe(false);
+    const hdr = rig({ rt: xr(THREE.HalfFloatType) });
     hdr.run();
-    expect(hdr.log).toContain('beginFrame(srgb=false)');
+    expect(hdr.log).toContain('beginFrame(srgb=true)');
+    const linear = rig({ rt: new THREE.WebGLRenderTarget(8, 8, { type: THREE.HalfFloatType }) });
+    linear.run();
+    expect(linear.log).toContain('beginFrame(srgb=false)');
   });
 
   it.each(['beginFrame', 'drawOpaque', 'drawAlpha'] as const)('restores every hide, autoClear and info flag, resets three and re-sets the target when %s throws', (where) => {
@@ -192,15 +204,33 @@ describe('FrameInputBuilder', () => {
     return { scene, camera, sun, ambient, b };
   }
 
-  it('view and camera position are f64 from the camera world matrix; proj is the camera projection as is', () => {
+  it('the mirror moves from proj to view: proj is the plain perspective, view has eye-x negated, and proj * view is three\'s own clip transform', () => {
     const { camera, b } = world();
+    mirrorCameraX(camera);
+    camera.updateProjectionMatrix();
+    expect(b.mirrored).toBe(true);
     const f = b.build(true);
     expect(f.cameraPos[0]).toBe(123456.789); // a Float32 would read 123456.7890625
     expect(f.cameraPos[2]).toBe(-98765.4321);
     expect(f.view).toBeInstanceOf(Float64Array);
     const inv = new THREE.Matrix4().copy(camera.matrixWorld).invert().toArray();
-    for (let i = 0; i < 16; i++) expect(f.view[i]).toBe(inv[i]);
-    for (let i = 0; i < 16; i++) expect(f.proj[i]).toBe(Math.fround(camera.projectionMatrix.elements[i]));
+    for (let i = 0; i < 16; i++) expect(f.view[i]).toBe(i % 4 === 0 ? -inv[i] : inv[i]);
+    const plain = new THREE.PerspectiveCamera(60, 2, 0.1, 4000).projectionMatrix.elements;
+    for (let i = 0; i < 16; i++) expect(f.proj[i]).toBeCloseTo(Math.fround(plain[i]), 6); // (a negated zero reads -0)
+    // The clip position of points around the camera, camera-relative so f32 precision is not the subject, equals three's.
+    const three = new THREE.Matrix4().copy(camera.projectionMatrix).multiply(new THREE.Matrix4().copy(camera.matrixWorld).invert());
+    const mine = new THREE.Matrix4().fromArray(Array.from(f.proj)).multiply(new THREE.Matrix4().fromArray(Array.from(f.view)));
+    for (const d of [[0, 0, -10], [5, 1, -20], [-7, 2, 3], [100, -3, 40], [-2, 9, -300]]) {
+      const w = new THREE.Vector3(camera.position.x + d[0], camera.position.y + d[1], camera.position.z + d[2]);
+      const c1 = new THREE.Vector4(w.x, w.y, w.z, 1).applyMatrix4(three);
+      const c2 = new THREE.Vector4(w.x, w.y, w.z, 1).applyMatrix4(mine);
+      for (const k of ['x', 'y', 'z', 'w'] as const) expect(c2[k]).toBeCloseTo(c1[k], 2);
+    }
+  });
+
+  it('an unmirrored camera reports mirrored = false (the host keeps such a frame on three)', () => {
+    const { b } = world();
+    expect(b.mirrored).toBe(false);
   });
 
   it('sun, ambient and the object ambient scale are the retail values the lights carry', () => {

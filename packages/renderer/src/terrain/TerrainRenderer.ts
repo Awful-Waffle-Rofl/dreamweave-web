@@ -1306,6 +1306,12 @@ export class TerrainRenderer {
     return [...this.basePool.meshes, ...this.overlayPool.meshes];
   }
 
+  /** `poolMeshes()` appended to `out` with no intermediate array (DreamWeave acgl2: read every frame for the hide list). */
+  appendPoolMeshes(out: THREE.Object3D[]): void {
+    for (const m of this.basePool.meshes) out.push(m);
+    for (const m of this.overlayPool.meshes) out.push(m);
+  }
+
   /**
    * Bumps whenever the set of pool meshes (poolMeshes, by identity and order) differs from the last time it was
    * read; a geometry rebuilt in place does not count. Lazy: each read walks both pools' mesh lists (one array per pool,
@@ -1331,7 +1337,12 @@ export class TerrainRenderer {
    * Remove all terrain meshes from the scene.
    */
   clear(): void {
-    if (this.landblockObserver && this.meshes.size > 0) this.landblockObserver([], [...this.meshes.keys()]);
+    // Every landblock whose DATA is loaded (the set update() reported), not just the ones whose visuals were built: a deferred arrival has
+    // the former without the latter. Taken before terrainManager.clear() empties it.
+    if (this.landblockObserver) {
+      const ids = [...this.terrainManager.getLoadedMeshes().keys()];
+      if (ids.length > 0) this.landblockObserver([], ids);
+    }
     this.deferredVisuals.clear();
     this.deferredFlush = false;
     for (const mesh of this.meshes.values()) mesh.geometry.dispose();
