@@ -110,7 +110,7 @@ function lbMesh(opts: { roadMasks?: Map<number, number>; cornerTypes?: Map<numbe
   for (const [c, m] of opts.roadMasks ?? []) cellRoadMasks[c] = m;
   for (const [c, t] of opts.cornerTypes ?? []) for (let k = 0; k < 4; k++) cellCornerTerrainTypes[c * 4 + k] = t[k];
   return {
-    geometry: { positions }, cellRoadMasks, cellCornerTerrainTypes, cellCornerRoadBits: new Array(256).fill(0),
+    geometry: { positions }, cellTerrainTypes: new Array(64).fill(1), cellRoadMasks, cellCornerTerrainTypes, cellCornerRoadBits: new Array(256).fill(0),
   } as unknown as LandblockMesh;
 }
 
