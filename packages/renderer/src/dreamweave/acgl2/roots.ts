@@ -52,6 +52,8 @@ export function createAcgl2Roots(src: Acgl2RootSources): Acgl2Roots {
 export interface Acgl2CellDrawableSources {
   surface(blockKey: number, index: number): THREE.Object3D | undefined;
   dungeon(cellId: number): THREE.Object3D | undefined;
+  /** Whether acgl2 holds the cell (the feed hub took its load): a cell it refused stays on three. Absent: every drawn cell counts. */
+  holds?(cellId: number): boolean;
 }
 
 /** Push every visible Mesh under `o` (the object itself included). Lights are not Meshes, so a DAT light riding the subtree is left alone. */
@@ -66,13 +68,14 @@ function pushMeshes(o: THREE.Object3D, out: THREE.Object3D[]): void {
  *     non-animated stabs; an animated stab is never in a pool);
  *   - the meshes inside a per-object stab group (a non-animated stab the instancer had no model for), found by walking it, because the group itself carries
  *     the stab's DAT lights. A group tagged with a default animation is NOT touched: acgl2 does not file animated stabs, three keeps drawing them.
- * Anchors (lights, script emitters) and animated stabs are left visible. A cell with no group contributes nothing.
+ * Anchors (lights, script emitters) and animated stabs are left visible. A cell with no group, or one acgl2 does not hold (`holds`), contributes nothing.
  */
 export function createAcgl2CellDrawables(src: Acgl2CellDrawableSources): (frame: { readonly drawn: { readonly ids: ArrayLike<number>; readonly count: number } }, out: THREE.Object3D[]) => void {
   return (frame, out) => {
     const { ids, count } = frame.drawn;
     for (let i = 0; i < count; i++) {
       const id = ids[i];
+      if (src.holds && !src.holds(id)) continue;
       const group = src.dungeon(id) ?? src.surface(id >>> 16, id & 0xffff);
       if (!group) continue;
       const kids = group.children;

@@ -4,7 +4,7 @@
  * full is not cached as missing for good.
  */
 import { existsSync } from 'node:fs';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Acgl2, MAX_BLOCKS, ModelLib, type Acgl2Dats, type FrameInput } from '../packages/acgl2/src/index.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -27,6 +27,9 @@ function topDown(x: number, z: number, height: number): FrameInput {
     degMul: 0, outputSrgb: true, frameNo: 1,
   };
 }
+
+// The tests take 30 s and more on a loaded sim box (the eviction test measured 31 s against vitest's 30 s default).
+vi.setConfig({ testTimeout: 120_000 });
 
 describe.skipIf(!HAS_DATS)('acgl2 world lifecycle (Holtburg dats)', () => {
   let dats: Acgl2Dats;

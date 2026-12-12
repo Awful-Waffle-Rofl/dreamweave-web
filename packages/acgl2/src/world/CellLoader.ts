@@ -151,15 +151,11 @@ export class CellLoader {
       if (!stab.id) continue;
       const info = this.stabInfo(stab.id);
       if (!info) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
-      if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
-      if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
-      const orec = this.lib.objectFor(stab.id, false);
-      if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
+      // A stab's DAT lights join the cell's pool whether or not acgl2 files the stab: an animated or scripted stab stays on three, but its LightInfo still counts in the
+      // cell's light pool there (and a stab with no drawable geometry can still carry a light), so the bake and the objects must see it too.
       const sm = acFrameMatrix(stab.frame.origin, stab.frame.orientation, null);
       sm[12] += ox; sm[14] += oz;
-      const spill = this.spillOf(id, stab, info, data);
-      const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
-      if (n > 0 && info.lights.length > 0) {
+      if (info.lights.length > 0) {
         // The object frame applied to each LightInfo offset (render axes): the world position of a static light.
         for (let k = 0; k + CELL_LIGHT_FLOATS <= info.lights.length; k += CELL_LIGHT_FLOATS) {
           const lx = info.lights[k], ly = info.lights[k + 1], lz = info.lights[k + 2];
@@ -167,6 +163,12 @@ export class CellLoader {
             info.lights[k + 3], info.lights[k + 4], info.lights[k + 5], info.lights[k + 6], info.lights[k + 7]);
         }
       }
+      if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
+      if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
+      const orec = this.lib.objectFor(stab.id, false);
+      if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
+      const spill = this.spillOf(id, stab, info, data);
+      const n = this.world.addCellObject(id, orec, sm, PART_CELL, spill);
       if (n > 0) {
         entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;

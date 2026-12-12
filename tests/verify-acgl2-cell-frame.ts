@@ -29,9 +29,12 @@ type Box = { minX: number; minY: number; minZ: number; maxX: number; maxY: numbe
 const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): Box => ({ minX: x0, minY: y0, minZ: z0, maxX: x1, maxY: y1, maxZ: z1 });
 const LAMP_ID = 0x02000005;
 /** Stab models: a 1 m cube, and a lamp (a cube whose Setup carries one white LightInfo, intensity 1, falloff 10, 1 m above its origin). */
-const MODELS: Record<number, { gfx: number; box: Box; lit: boolean }> = {
+const ANIM_LAMP_ID = 0x02000006;
+const MODELS: Record<number, { gfx: number; box: Box; lit: boolean; anim?: number }> = {
   0x02000002: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: false },
   [LAMP_ID]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: true },
+  /** A brazier with a default animation: acgl2 does not file it (three keeps drawing it), but its light still belongs to the cell's pool. */
+  [ANIM_LAMP_ID]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: true, anim: 5 },
 };
 const frameAt = (x: number, y: number, z: number) => ({ origin: { x, y, z }, orientation: Q_ID });
 type V = { origin: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; uvs: Array<{ u: number; v: number }> };
@@ -71,7 +74,7 @@ class StubLib extends ModelLib {
     const m = MODELS[id];
     if (!m) return null as never;
     return {
-      defaultAnimation: 0, defaultScript: 0, parts: [m.gfx], defaultScale: [], parentIndex: [],
+      defaultAnimation: m.anim ?? 0, defaultScript: 0, parts: [m.gfx], defaultScale: [], parentIndex: [],
       placementFrames: new Map([[0, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: Q_ID }] }]]),
       lights: m.lit ? new Map([[0, { color: 0xffffffff, intensity: 1, falloff: 10, coneAngle: 0, viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: Q_ID } }]]) : new Map(),
     } as never;
@@ -366,7 +369,7 @@ describe('acgl2 cell frame: lighting', () => {
     expect(r.a.staticLights.count).toBe(1);
     expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
     expect(r.a.lightTable.lightCount).toBe(1);
-    expect(r.a.lightTable.setsInUse).toBe(2); // one per drawn cell
+    expect(r.a.lightTable.setsInUse).toBe(1); // A and B pick the same lights (A's lamp): they share ONE set
     const sh = r.a.parts!.tex.shadow;
     for (const id of [CELL_A, CELL_B]) {
       for (const i of r.w.cellOwnedParts(id)) {
@@ -422,6 +425,45 @@ describe('acgl2 cell frame: lighting', () => {
     r.a.beginFrame(frameInput(CAM));
     expect(t.lightCount).toBe(1);
     expect(setOf(sh[meshOf(CELL_A) * 16 + 13])).toEqual([0]);
+  });
+
+  it('250 drawn cells that pick the same lights share light sets: no set is dropped, and the cell geometry of the last cell still gets the viewer light set', () => {
+    const cells = dungeon();
+    const ids: number[] = [];
+    for (let i = 0; i < 250; i++) {
+      const id = 0xa9b40200 + i;
+      ids.push(id);
+      const o = { x: 20 + (i % 20) * 5, y: 20 + Math.floor(i / 20) * 5, z: 0 };
+      cells.set(id, cellData(o, 0xffff, i < 4 ? [{ id: LAMP_ID, frame: frameAt(o.x + 2, o.y + 2, 1) }] : []));
+    }
+    const r = rig(cells);
+    for (const id of ids) r.cl.loadCell(id);
+    const frame = cellFrame(2, false, ids, ids);
+    for (const set of [frame.drawn, frame.pool]) { set.ids = new Uint32Array(300); set.set(ids); }
+    r.a.setCellFrame(frame);
+    r.a.setViewerLight(true, OX + 50, 1.5, OZ + 50, 1, 1, 1, 2.25, 10);
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.lightTable.stats.droppedSets).toBe(0);
+    expect(r.a.stats.cellSetsDropped).toBe(0);
+    expect(r.a.cellStats.cells).toBe(250);
+    expect(r.a.stats.cellsDrawn).toBe(250);
+    expect(r.a.lightTable.setsInUse).toBeLessThanOrEqual(4); // the viewer set, and the few distinct (4 lamps + viewer) sets
+    const sh = r.a.parts!.tex.shadow;
+    const last = r.w.cellOwnedParts(ids[249]).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(sh[last * 16 + 13]).toBeGreaterThanOrEqual(0);
+  });
+
+  it('the lights of an animated stab join the cell\'s pool although acgl2 does not file the stab (three keeps drawing it)', () => {
+    const cells = new Map<number, CellData>([[CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: ANIM_LAMP_ID, frame: frameAt(12, 12, 1) }])]]);
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    const stabs = r.cl.stabsOf(CELL_A)!;
+    expect(stabs.filed).toEqual([]);
+    expect(stabs.unfiled.map((u) => u.reason)).toEqual(['animated']);
+    r.a.setCellFrame(cellFrame(2, false, [CELL_A], [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.a.staticLights.count).toBe(1);
+    expect(Array.from(r.a.staticLights.data.subarray(0, 8))).toEqual([OX + 12, 2, OZ + 12, 1, 1, 1, 1, 10]);
   });
 
   it('a pool count change rebakes the cell and the new colours reach the GPU vertex buffer; an unchanged count does not rebake', () => {

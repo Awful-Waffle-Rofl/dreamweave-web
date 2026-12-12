@@ -183,6 +183,12 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let contextLost = false;
   let lastFocus = -1;
 
+  // The cell feed goes away: the instance forgets its last cell frame and viewer light (it would draw them again if it were ever asked to), and the hub stops feeding.
+  const detachCells = (): void => {
+    try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); }
+    deps.cells?.hub.detach();
+    cellState = 'none';
+  };
   const fail = (reason: string, err?: unknown): void => {
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
@@ -194,8 +200,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     releaseExclusion();
     // A failed instance must not keep receiving the feed or holding GPU memory ('failure' is sticky: it is never retried).
     hub.detach();
-    deps.cells?.hub.detach();
-    cellState = 'none';
+    detachCells();
     const dead = instance;
     instance = null;
     feedState = 'none';
@@ -303,10 +308,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         const on = deps.cells.viewerLight(viewerOut), v = viewerOut;
         a.setViewerLight(on, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
       }
+      // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
       if (ported !== NO_ROOTS) {
         hidden.length = 0;
         for (const o of ported) hidden.push(o);
-        deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
+        if (deps.cells.hub.lastFrameTaken) deps.cells.drawables(deps.cells.hub.lastFrame, hidden);
         ported = hidden;
       }
     }
@@ -340,6 +346,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       copyStats(handle.stats, ZERO_STATS);
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
       releaseExclusion();
+      try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
       return false;
     }
     wanted = true;

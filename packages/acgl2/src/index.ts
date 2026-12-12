@@ -10,7 +10,7 @@ import { MeshArena, type MeshArenaOptions } from './gl/MeshArena.js';
 import { TextureArrays, type FilterSpace, type TextureArraysOptions } from './gl/TextureArrays.js';
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
-import { LightTable, LightUbo } from './gl/Lights.js';
+import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
@@ -68,6 +68,8 @@ export interface FrameStats {
   /** Env cells drawn this frame (the host's `CellFrame.drawn`), and the static lights pooled for them. */
   cellsDrawn?: number;
   cellLights?: number;
+  /** Light sets refused this frame because the table was full (MAX_LIGHT_SETS); an object of such a cell gets no lights. */
+  cellSetsDropped?: number;
 }
 
 export interface FrameInput {
@@ -371,6 +373,9 @@ export class Acgl2 {
   private readonly viewerLight = new Float64Array(8);
   private viewerLightOn = false;
   private readonly viewerPick = new Int32Array(1);
+  /** The sets of this frame by content (the light indices of a set, sorted): an open-addressing table over `setSig` so cells that pick the same lights share one set. */
+  private readonly setHash = new Int32Array(512);
+  private readonly setSig = new Int32Array(MAX_LIGHT_SETS * 9);
   private readonly sealedAmbient = Float32Array.from(SEALED_CELL_AMBIENT);
   private lastDegMul = NaN;
   private maxStatic = 40;
@@ -463,6 +468,35 @@ export class Acgl2 {
   }
 
   /**
+   * A light set with these `n` light indices (sorted in place), reusing a set of this frame with the same content: adjacent cells nearly always pick the same lights, and
+   * the table holds only MAX_LIGHT_SETS (192), which a dungeon view of 200+ drawn cells would otherwise exceed. -1 when the table is full. Allocation-free.
+   */
+  private setFor(pick: Int32Array, n: number): number {
+    for (let i = 1; i < n; i++) { const v = pick[i]; let j = i - 1; while (j >= 0 && pick[j] > v) { pick[j + 1] = pick[j]; j--; } pick[j + 1] = v; }
+    let h = n;
+    for (let i = 0; i < n; i++) h = (Math.imul(h, 31) + pick[i]) | 0;
+    const hash = this.setHash, sig = this.setSig;
+    let slot = h & 511;
+    for (let e = hash[slot]; e !== 0; e = hash[slot]) {
+      const base = (e - 1) * 9;
+      if (sig[base] === n) {
+        let same = true;
+        for (let i = 0; i < n; i++) if (sig[base + 1 + i] !== pick[i]) { same = false; break; }
+        if (same) return e - 1;
+      }
+      slot = (slot + 1) & 511;
+    }
+    const set = this.lightTable.addSet(pick, n);
+    if (set >= 0) {
+      const base = set * 9;
+      sig[base] = n;
+      for (let i = 0; i < n; i++) sig[base + 1 + i] = pick[i];
+      hash[slot] = set + 1;
+    }
+    return set;
+  }
+
+  /**
    * Per frame, after the camera is known and before the cull: the dungeon ambient, the pooled static lights (nearest `max_static_lights` of the cells in the pool),
    * the rebake of cells whose pool count changed, and the Lights block (the pool as static lights, one set per drawn cell for the cell's objects).
    */
@@ -490,11 +524,12 @@ export class Acgl2 {
     this.cellsDrawnN = nd;
     // The viewer light: one dynamic light, in a set of its own for the cell geometry and as the last entry of every object set (after the nearest 7 static lights).
     let vi = -1;
+    this.setHash.fill(0);
     w.cellMeshLightSet = -1; // the set tables restart every beginFrame
     if (this.viewerLightOn) {
       const v = this.viewerLight;
       vi = t.addLight(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], false);
-      if (vi >= 0) { this.viewerPick[0] = vi; w.cellMeshLightSet = t.addSet(this.viewerPick, 1); }
+      if (vi >= 0) { this.viewerPick[0] = vi; w.cellMeshLightSet = this.setFor(this.viewerPick, 1); }
     }
     if (nl > 0 || vi >= 0) {
       const cap = vi >= 0 ? 7 : 8;
@@ -514,7 +549,7 @@ export class Acgl2 {
           pd[j] = dist; pick[j] = li;
         }
         if (vi >= 0) pick[np++] = vi;
-        w.setDrawnCellLightSet(k, np > 0 ? t.addSet(pick, np) : -1);
+        w.setDrawnCellLightSet(k, np > 0 ? this.setFor(pick, np) : -1);
       }
     }
     this.updateLights();
@@ -688,6 +723,7 @@ export class Acgl2 {
       blocksEvicted: this.loader?.evicted ?? 0,
       cellsDrawn: this.cellsDrawnN,
       cellLights: this.staticLights.count,
+      cellSetsDropped: this.lightTable.stats.droppedSets,
     };
   }
 

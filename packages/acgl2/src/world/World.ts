@@ -1002,6 +1002,8 @@ export class World {
         if (mi < 0) continue;
         const mesh = meshes[mi];
         st.partsDrawn++;
+        // HOOK (A3.0, #462, acgl2-dynparts): the dynamic-part band's contract for an env-cell list walk is `claimPart(i)` for the draw-once stamp (this stamp check) and, for a
+        // band row (`i < dyn.cap`), `dyn.partDrawn(i)` here, once the part is known to draw. Not on acgl2 yet: whichever of #459 and #462 lands second wires the call.
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];

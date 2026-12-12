@@ -565,8 +565,8 @@ import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnected
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
-import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame } from './effects/ViewerLight.js';
-import { RETAIL_LIGHT_RANGE_ADJUST, currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive, viewerLightForFrame, viewerLightToAcgl2 } from './effects/ViewerLight.js';
+import { currentObjectAmbientScale, enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -24423,14 +24423,10 @@ async function main() {
         drawables: createAcgl2CellDrawables({
           surface: (blockKey, index) => landblockObjects.surfaceCellRegistry.get(blockKey)?.meshes.get(index),
           dungeon: (id) => dungeonRenderer.cellGroups.get(id),
+          holds: (id) => acgl2CellHub.holds(id),
         }),
         // The retail viewer light (SmartBox::set_viewer): three's scene light, read as it stands this frame (visible by the player's cell, intensity / range as the slider set them).
-        viewerLight: (out) => {
-          const p = viewerLight.position, c = viewerLight.color;
-          out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = c.r; out[4] = c.g; out[5] = c.b;
-          out[6] = viewerLight.intensity; out[7] = viewerLight.distance / RETAIL_LIGHT_RANGE_ADJUST;
-          return viewerLight.visible;
-        },
+        viewerLight: (out) => viewerLightToAcgl2(viewerLight, out),
       },
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.
       // Classic and Enhanced both: the Enhanced pipeline's own frame hook wraps this draw, and its sky layers are listed as sky roots above.
