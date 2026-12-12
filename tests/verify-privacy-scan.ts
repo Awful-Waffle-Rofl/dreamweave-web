@@ -13,7 +13,9 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { scanLayerA, scanLayerB, loadLayerB, scanDiffStream } from '../tools/privacy-scan-lib.mjs';
+import { gzipSync } from 'node:zlib';
+import { scanLayerA, scanLayerB, loadLayerB, scanDiffStream, scanCredentials, CRED_NAMES, CRED_KEY_KINDS } from '../tools/privacy-scan-lib.mjs';
+import { redactText, SECRET_NAMES } from '../tools/lib/trace-redact';
 
 const ROOT = resolve(__dirname, '..');
 const SCAN = join(ROOT, 'tools', 'privacy-scan.mjs');
@@ -624,16 +626,16 @@ describe('what the diff shows: binary files and odd line endings', () => {
 });
 
 describe('Layer B errors block (exit 2) and never show the pattern', () => {
-  const SECRET = 'zebra-secret-pattern';
+  const PATTERN_SENTINEL = 'zebra-secret-pattern';
   function run(extra: Record<string, string>) {
-    branchWith('feat', { 'ops.md': `note ${SECRET}-text quux\n` });
+    branchWith('feat', { 'ops.md': `note ${PATTERN_SENTINEL}-text quux\n` });
     return pushBranch('feat', extra);
   }
   it('an unreadable patterns file', () => {
     if (process.getuid?.() === 0) return; // root reads mode 000
-    writeFileSync(patterns, `${SECRET}\n`, { mode: 0o000 });
+    writeFileSync(patterns, `${PATTERN_SENTINEL}\n`, { mode: 0o000 });
     const r = run({ DREAMWEAVE_PRIVATE_PATTERNS: patterns });
-    expect([r.code, r.err.includes('cannot be read'), r.err.includes(SECRET)]).toEqual([2, true, false]);
+    expect([r.code, r.err.includes('cannot be read'), r.err.includes(PATTERN_SENTINEL)]).toEqual([2, true, false]);
   });
   it('a directory where the file should be', () => {
     mkdirSync(patterns);
@@ -644,11 +646,11 @@ describe('Layer B errors block (exit 2) and never show the pattern', () => {
     expect([r.code, r.err.includes('does not exist')]).toEqual([2, true]);
   });
   it('an invalid pattern, a pattern that matches the empty string, and a zero-width pattern', () => {
-    branchWith('feat', { 'ops.md': `note ${SECRET}-text quux\n` });
-    for (const [body, want] of [[`(${SECRET}\n`, 'line 1 is not a valid'], [`${SECRET}|\n`, 'line 1 matches the empty string'], [`# c\n(?=${SECRET})\n`, 'line 2 matches zero-width']] as const) {
+    branchWith('feat', { 'ops.md': `note ${PATTERN_SENTINEL}-text quux\n` });
+    for (const [body, want] of [[`(${PATTERN_SENTINEL}\n`, 'line 1 is not a valid'], [`${PATTERN_SENTINEL}|\n`, 'line 1 matches the empty string'], [`# c\n(?=${PATTERN_SENTINEL})\n`, 'line 2 matches zero-width']] as const) {
       writeFileSync(patterns, body);
       const r = pushBranch('feat', { DREAMWEAVE_PRIVATE_PATTERNS: patterns });
-      expect([body, r.code, r.err.includes(want), r.err.includes(SECRET)]).toEqual([body, 2, true, false]);
+      expect([body, r.code, r.err.includes(want), r.err.includes(PATTERN_SENTINEL)]).toEqual([body, 2, true, false]);
     }
   });
   it('translates \\< and \\> to word edges, so the pattern means what an ERE user wrote', () => {
@@ -908,6 +910,243 @@ describe('the diff parser', () => {
   });
 });
 
+describe('credentials: a value written next to a credential name', () => {
+  // Names and values are assembled so no line of this file holds a credential-shaped literal.
+  const PW = ['pass', 'word'].join('');
+  const VAL = ['Zq', '7', 'mK', '2xa'].join('');
+  const kv = (name: string, value: string) => `${name}=${value}`;
+  const kinds = (l: string) => scanCredentials(l).map((h) => h.kind);
+
+  it('flags the old leak shape: a game URL carrying an account and a password', () => {
+    const url = `http://localhost:3000/?ace&bridge=ws://localhost:9090&account=lab1&${kv(PW, VAL)}&cb=1`;
+    expect(kinds(url)).toEqual(['credential']);
+  });
+  it('flags query and JSON shapes for every credential name', () => {
+    for (const name of [PW, 'pass' + 'wd', 'p' + 'wd', 'sec' + 'ret', 'tok' + 'en', 'api' + 'key', 'api_' + 'key', 'auth', 'auth_token', 'Access-Key']) {
+      expect([name, kinds(`GET /x?${kv(name, VAL)}&cb=1`)]).toEqual([name, ['credential']]);
+      expect([name, kinds(`{"${name}": "${VAL}"}`)]).toEqual([name, ['credential']]);
+    }
+  });
+  it('never prints the whole value', () => {
+    const [h] = scanCredentials(kv(PW, VAL));
+    expect(h!.text).not.toContain(VAL);
+    expect(h!.text.startsWith(`${PW}=`)).toBe(true);
+  });
+  it('passes REDACTED, empty values, placeholders and shapes that are not credentials', () => {
+    const ok = [
+      kv(PW, 'REDACTED'), kv(PW, ''), `x?${PW}=&y=1`, kv(PW, '<' + PW + '>'), kv(PW, '***'), kv(PW, 'xxxx'), kv(PW, '${ENV_VALUE}'), kv(PW, '$PW_VAR'),
+      `{"${PW}": "REDACTED"}`, `{"${PW}": ""}`, `{"${PW}": "<your-value>"}`, `{"${PW}": "…"}`,
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36',
+      `const ${PW}: string = input.value;`, `type = x ? '${PW}' : 'text'`, 'PASS=FAIL', 'cacheKey=acRetailLighting:object', '"art_key": "placeholder-mage"',
+    ];
+    for (const l of ok) expect([l, kinds(l)]).toEqual([l, []]);
+  });
+  it('honours the allow marker for the exact name=value, in file content only', () => {
+    const l = `// ${kv(PW, VAL)} privacy-scan: allow ${kv(PW, VAL)}`;
+    expect(scanCredentials(l)).toEqual([]);
+    expect(scanCredentials(l, { waiver: false }).map((h) => h.kind)).toContain('credential');
+    expect(kinds(`${kv(PW, VAL)} privacy-scan: allow`)).toEqual(['credential']);
+  });
+  // The scanner's own list (CRED_NAMES, CRED_KEY_KINDS) and trace-redact's (SECRET_NAMES) are both exported, and each
+  // is driven through the other, so a name added to either side without the other turns this red.
+  const scannerNames = [...CRED_NAMES, ...CRED_KEY_KINDS.flatMap((k) => [`${k}_key`, `${k}key`])];
+  it('every name the scanner flags is redacted by trace-redact', () => {
+    for (const name of scannerNames) {
+      expect([name, 'scanner', kinds(`?${kv(name, VAL)}`).length]).toEqual([name, 'scanner', 1]);
+      expect([name, 'redact', redactText(`?${kv(name, VAL)}`)]).toEqual([name, 'redact', `?${name}=REDACTED`]);
+    }
+  });
+  // A bare `key` (cacheKey, art_key) and a bare `pass` (PASS=FAIL) are credentials to trace-redact and deliberately not to the scanner.
+  const SCANNER_EXCLUDES = new Set(['apikey', 'pass']);
+  it('every credential name trace-redact redacts is flagged by the scanner', () => {
+    for (const n of SECRET_NAMES.filter((x) => x.credential)) {
+      expect([n.sample, 'redact', redactText(`?${kv(n.sample, VAL)}`)]).toEqual([n.sample, 'redact', `?${n.sample}=REDACTED`]);
+      if (n.sample === 'apikey') { expect(kinds(`?${kv('api' + 'key', VAL)}`)).toEqual(['credential']); continue; }
+      expect([n.sample, 'scanner', kinds(`?${kv(n.sample, VAL)}`).length]).toEqual([n.sample, 'scanner', 1]);
+    }
+    expect(SCANNER_EXCLUDES.has('pass')).toBe(true);
+  });
+  it('flags the wider shapes: spaced and colon separators, Bearer, URL-encoded, escaped JSON, prefixed names, 1-char values', () => {
+    const shapes = [
+      `DB_${PW.toUpperCase()}=${VAL}`, `MYSQL_P${'WD'}=${VAL}`, `GITHUB_${'TOKEN'}=${VAL}`, `access_${'token'}=${VAL}`, `refresh_${'token'}: ${VAL}`,
+      `{"id_${'token'}":"${VAL}"}`, `{"client_${'secret'}":"${VAL}"}`, `{"${PW}_hash":"${VAL}"}`,
+      `${PW}: ${VAL}`, `${PW} = ${VAL}`, `Authorization: Bearer ${VAL}`, `Authorization: Basic ${VAL}`,
+      `x?${PW}%3D${VAL}`, `x%26${PW}%3D${VAL}`, `\u0026${PW}=${VAL}`, `a=1&${PW}=${VAL}&b=2`,
+      `{"body":"{\"${PW}\":\"${VAL}\"}"}`, `{"${PW}":"it's ${VAL}"}`, `{"${PW}":"a\\b${VAL}"}`, `{"${PW}":"say \"${VAL}\""}`,
+      kv(PW, 'x'), kv(PW, 'ab'), `{${PW}: "${VAL}"}`, `{"${PW}":1234567}`, `{"${PW}" : "${VAL}"}`,
+    ];
+    for (const l of shapes) expect([l, kinds(l)]).toEqual([l, ['credential']]);
+  });
+  it('stays quiet on code that only mentions the names, and on client string-table ids', () => {
+    for (const l of [`${PW}: string;`, `const ${PW}: string = x;`, `token = getToken()`, 'this.auth.token', 'const author = 1;', 'tokens=5', `${PW} = input.value;`, `{ ${'token'}: 'ID_CharacterInfo_Foo' }`, `"SyncToken": "abc:1234"`]) {
+      expect([l, kinds(l)]).toEqual([l, []]);
+    }
+  });
+  it('prints only the name for a value under 8 characters, and 3 characters of a longer one', () => {
+    expect(scanCredentials(kv(PW, 'pw1'))[0]!.text).toBe(`${PW}=...`);
+    expect(scanCredentials(kv(PW, 'sevench'))[0]!.text).toBe(`${PW}=...`);
+    expect(scanCredentials(kv(PW, VAL))[0]!.text).toBe(`${PW}=${VAL.slice(0, 3)}...`);
+  });
+  it('the allow marker waives query and JSON shapes alike (name=value, or the quoted JSON spelling), and not the marker text itself', () => {
+    for (const l of [
+      `x?${kv(PW, VAL)} // privacy-scan: allow ${kv(PW, VAL)}`,
+      `{"${PW}":"${VAL}"} // privacy-scan: allow ${kv(PW, VAL)}`,
+      `{"${PW}": "${VAL}"} // privacy-scan: allow "${PW}":"${VAL}"`,
+    ]) expect([l, kinds(l)]).toEqual([l, []]);
+    const other = `{"${PW}":"${VAL}"} // privacy-scan: allow ${kv(PW, 'different')}`;
+    expect(kinds(other)).toEqual(['credential']);
+  });
+  it('a letters-only value after a spaced separator is a credential in a data file, and not in code', () => {
+    const word = ['sword', 'fish'].join('');
+    const lines = [`${PW}: ${word}`, `db_${PW} = ${word}`, `${PW}:  ${word}`];
+    for (const f of ['notes.md', 'deploy/app.yml', 'a.yaml', 'x.json', 'x.jsonc', '.env', '.env.example', 'prod.env', 'db.ini', 'a.toml', 'n.txt', 'a.conf', 'a.cfg', 'tools/classicace/Config.js', 'fixtures/t.json.gz (gzip)']) {
+      for (const l of lines) expect([f, l, scanCredentials(l, { file: f }).length]).toEqual([f, l, 1]);
+    }
+    for (const f of ['src/a.ts', 'tests/a.test.ts', 'tools/x.mjs', 'src/Settings.ts', undefined]) {
+      for (const l of lines) expect([f, l, scanCredentials(l, f ? { file: f } : {}).length]).toEqual([f, l, 0]);
+    }
+    // type words and placeholders stay clean even in a data file
+    for (const l of [`${PW}: string`, `${PW}: REDACTED`, `${PW}: <your-value>`, `${PW}:`]) expect([l, scanCredentials(l, { file: 'a.md' }).length]).toEqual([l, 0]);
+  });
+  it('ID_ (upper case) is a client string-table id; id_ is not, and sync_token is exempt only at a word or camel boundary', () => {
+    const tk = 'tok' + 'en';
+    expect(kinds(`?${tk}=ID_Zq7mK2xQ`)).toEqual([]);
+    expect(kinds(`?${tk}=id_Zq7mK2xQ`)).toEqual(['credential']);
+    for (const ok of [`"SyncToken": "abc:1234"`, `{"sync_${tk}":"v1"}`, `chromeSyncToken=abc12`]) expect([ok, kinds(ok)]).toEqual([ok, []]);
+    for (const bad of [`{"async_${tk}":"v1"}`, `{"resync_${tk}":"v1"}`, `async${'Token'}=abc12`]) expect([bad, kinds(bad)]).toEqual([bad, ['credential']]);
+    for (const n of ['auth_cookie', 'authentication', 'auth-cookie']) expect([n, kinds(`${n}=abc12`)]).toEqual([n, ['credential']]);
+    expect(kinds('author=abc12')).toEqual([]);
+  });
+  it('a GitHub Actions id-token permission (write, read, none) in a workflow file is not a credential; any other value or file is', () => {
+    const id = 'id-' + 'tok' + 'en';
+    const wf = '.github/workflows/ci.yml';
+    for (const v of ['write', 'read', 'none']) expect([v, scanCredentials(`    ${id}: ${v}`, { file: wf }).length]).toEqual([v, 0]);
+    const random = 'Zq7mK2xaQ9rT4vB8nL3c'; // 20 characters
+    expect(random).toHaveLength(20);
+    expect(scanCredentials(`    ${id}: ${random}`, { file: wf }).length).toBe(1);
+    expect(scanCredentials(`    ${id}: "${random}"`, { file: wf }).length).toBe(1);
+    expect(scanCredentials(`    ${id}: write`, { file: 'notes.md' }).length).toBe(1); // only workflow YAML is exempt
+    expect(scanCredentials(`    ${id}: Write`, { file: wf }).length).toBe(1);
+  });
+  it('the regex is built from CRED_NAMES: every name is flagged bare and with a prefix (one source, no name only in the regex)', () => {
+    for (const n of CRED_NAMES) {
+      const name = n.replace(/_/g, '-');
+      expect([n, kinds(`${name}=${VAL}`)]).toEqual([n, ['credential']]);
+      expect([n, kinds(`X_${n}=${VAL}`)]).toEqual([n, ['credential']]);
+    }
+  });
+  it('applies to .json files in a PR, in CI mode (they are text, so the line scan sees them)', () => {
+    branchWith('feat', { 'fixtures/run.json': `{"url": "http://h/?${kv(PW, VAL)}&cb=1"}\n` });
+    const r = spawnSync('node', [SCAN, '--base', 'origin/main', '--head', 'feat', '--layer-a-only', '--repo', work], { encoding: 'utf8', env: envFor() });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('fixtures/run.json:1: [credential]');
+    expect(r.stderr).not.toContain(VAL);
+  });
+});
+
+describe('gzip files are unpacked and scanned', () => {
+  const PW = ['pass', 'word'].join('');
+  const VAL = ['Zq', '7', 'mK', '2xa'].join('');
+  const gz = (text: string) => gzipSync(Buffer.from(text));
+  function writeBin(rel: string, body: Buffer) {
+    mkdirSync(join(work, rel, '..'), { recursive: true });
+    writeFileSync(join(work, rel), body);
+  }
+  function ciScan(head = 'feat', extra: Record<string, string> = {}) {
+    return spawnSync('node', [SCAN, '--base', 'origin/main', '--head', head, '--layer-a-only', '--repo', work], { encoding: 'utf8', env: envFor(extra) });
+  }
+  function featWithGz(rel: string, text: string) {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    writeBin(rel, gz(text));
+    commit(work, 'add gz');
+  }
+
+  it('flags a credential inside a .gz (the leak shape of the trace fixture), naming file and line', () => {
+    featWithGz('fixtures/trace.json.gz', `{"a": 1}\n{"url": "http://h/?account=lab1&${PW}=${VAL}&cb=1"}\n`);
+    const r = ciScan();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('fixtures/trace.json.gz (gzip):2: [credential]');
+    expect(r.stderr).not.toContain(VAL);
+    expect(r.stderr).toContain('write REDACTED');
+    expect(r.stderr).not.toContain('jdoe');
+  });
+  it('flags a home path inside a MODIFIED .gz with the ordinary Layer A rules', () => {
+    git(work, 'checkout', '-q', '-b', 'seed', 'main');
+    writeBin('fixtures/a.gz', gz('clean\n'));
+    commit(work, 'seed gz');
+    git(work, 'push', '-q', 'origin', 'seed:main');
+    git(work, 'fetch', '-q', 'origin');
+    git(work, 'checkout', '-q', '-b', 'feat2', 'seed');
+    writeBin('fixtures/a.gz', gz(`at ${unixHome(USER_A)}\n`));
+    commit(work, 'modify gz');
+    const r = ciScan('feat2');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('fixtures/a.gz (gzip):1: [home path]');
+  });
+  it('a value added in one commit and removed in the next is still found in the gz', () => {
+    featWithGz('fixtures/t.gz', `?${PW}=${VAL}\n`);
+    writeBin('fixtures/t.gz', gz('clean\n'));
+    commit(work, 'scrub');
+    const r = ciScan();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('[credential]');
+  });
+  it('passes a clean gz, and a gz whose credentials are REDACTED', () => {
+    featWithGz('fixtures/ok.gz', `{"url": "http://h/?account=REDACTED&${PW}=REDACTED&cb=1", "ua": "Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0"}\n`);
+    const r = ciScan();
+    expect([r.status, r.stderr]).toEqual([0, '']);
+  });
+  it('over the size cap is a finding, not a silent pass', () => {
+    featWithGz('fixtures/big.gz', 'a'.repeat(5000) + '\n');
+    const r = ciScan('feat', { DREAMWEAVE_PRIVACY_GZ_MAX_BYTES: '1000' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('fixtures/big.gz (gzip)');
+    expect(r.stderr).toContain('[gzip]');
+    expect(r.stderr).toContain('cap');
+    expect(r.stderr).toContain('slice-trace.ts redacts');
+    expect(r.stderr).not.toContain('jdoe');
+  });
+  it('a gzip inside a gzip is unpacked and scanned; four levels deep is a finding', () => {
+    featWithGz('fixtures/two.gz', 'clean\n');
+    writeBin('fixtures/two.gz', gzipSync(gz(`?${PW}=${VAL}\n`)));
+    commit(work, 'double');
+    const r = ciScan();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('fixtures/two.gz (gzip):1: [credential]');
+    git(work, 'checkout', '-q', '-b', 'deep', 'main');
+    writeBin('fixtures/four.gz', gzipSync(gzipSync(gzipSync(gz('clean\n')))));
+    commit(work, 'deep');
+    const d = ciScan('deep');
+    expect(d.status).toBe(1);
+    expect(d.stderr).toContain('nested more than 3 levels');
+  });
+  it('detects gzip by its magic bytes, whatever the file is called', () => {
+    for (const name of ['fixtures/t.gzip', 'fixtures/t.bin', 'fixtures/noext']) {
+      git(work, 'checkout', '-q', '-B', 'feat', 'main');
+      writeBin(name, gz(`?${PW}=${VAL}\n`));
+      commit(work, `renamed ${name}`);
+      const r = ciScan();
+      expect([name, r.status]).toEqual([name, 1]);
+      expect(r.stderr).toContain(`${name} (gzip):1: [credential]`);
+    }
+  });
+  it('a file named .gz that is not gzip is a finding too', () => {
+    git(work, 'checkout', '-q', '-b', 'feat', 'main');
+    writeBin('fixtures/fake.gz', Buffer.from('not a gzip stream at all\n'));
+    commit(work, 'fake');
+    const r = ciScan();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('[gzip]');
+    expect(r.stderr).toContain('LFS pointer');
+  });
+  it('--history scans gzip contents and credentials too', () => {
+    featWithGz('fixtures/h.gz', `?${PW}=${VAL}\n`);
+    const r = spawnSync('node', [SCAN, '--history', '5', '--rev', 'feat', '--repo', work], { encoding: 'utf8', env: envFor() });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('fixtures/h.gz (gzip):1 [A:credential]');
+  });
+});
+
 describe('the guard keeps its own files clean', () => {
   it('Layer A finds nothing in the scan, its tests, the hook, the CI workflow or the docs section', () => {
     const files = ['tools/privacy-scan.mjs', 'tools/privacy-scan-lib.mjs', 'tools/privacy-scan-lib.d.mts', 'tests/verify-privacy-scan.ts', 'tools/githooks/pre-push', '.github/workflows/privacy-scan.yml'];
@@ -915,7 +1154,7 @@ describe('the guard keeps its own files clean', () => {
       const p = join(ROOT, f);
       if (!existsSync(p)) continue;
       const hits: string[] = [];
-      readFileSync(p, 'utf8').split('\n').forEach((l, i) => { for (const h of scanLayerA(l)) hits.push(`${f}:${i + 1} ${h.kind}`); });
+      readFileSync(p, 'utf8').split('\n').forEach((l, i) => { for (const h of [...scanLayerA(l), ...scanCredentials(l)]) hits.push(`${f}:${i + 1} ${h.kind}`); });
       expect([f, hits]).toEqual([f, []]);
     }
   });

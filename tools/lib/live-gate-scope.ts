@@ -129,7 +129,7 @@ export const PATH_RULES: ReadonlyArray<readonly [glob: string, areas: readonly A
   ['packages/renderer/src/player/**', ['movement']], ['packages/renderer/src/world/**', ['movement']],
   ['packages/renderer/src/controllers/MoveToManager.ts', ['movement']], ['packages/renderer/src/controllers/StopCompletely.ts', ['movement']],
   ['packages/renderer/src/input/**', ['movement', 'panels']], ['packages/renderer/src/scene/**', ['movement']],
-  ['packages/renderer/src/terrain/**', ['movement']], ['packages/renderer/src/effects/**', ['movement', 'magic']],
+  ['packages/renderer/src/terrain/**', ['movement']], ['packages/world-geom/**', ['movement']], ['packages/renderer/src/effects/**', ['movement', 'magic']],
   ['packages/renderer/src/optimization/**', ['movement']],
 
   // Combat.
