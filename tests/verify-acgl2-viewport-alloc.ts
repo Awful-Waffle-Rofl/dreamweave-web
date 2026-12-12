@@ -30,7 +30,7 @@ describe('a second viewport allocates nothing per frame', () => {
     };
     v.r.fake.setQuiet(true);
     try {
-      for (let i = 0; i < 4000; i++) once(); // JIT warm-up, and the lists reach their size
+      for (let i = 0; i < 30000; i++) once(); // JIT warm-up (the compiler's own garbage must be done before the probe), and the lists reach their size
       const delta = youngGrowth(once, 8000);
       expect(delta).toBeGreaterThanOrEqual(0);
       expect(delta).toBeLessThan(100_000);
