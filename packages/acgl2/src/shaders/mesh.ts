@@ -9,7 +9,7 @@
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import {
-  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -18,10 +18,12 @@ export function meshVertex(p: ShaderParams): string {
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
-${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}out vec2 v_uv;
+${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
+flat out float v_dt;
+out vec2 v_duv;
 void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
@@ -31,6 +33,9 @@ void main() {
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
   v_slot = u_draw.y;
+  float dt = detailTiling();
+  v_dt = dt;
+  v_duv = a_uv * dt;
 }
 `;
 }
@@ -43,8 +48,11 @@ in vec2 v_uv;
 in vec3 v_light;
 in vec2 v_fog;
 flat in int v_slot;
+flat in float v_dt;
+in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}${GLSL_DETAIL_FRAGMENT}void main() {
+  vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
@@ -52,7 +60,10 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}void main() {
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha);
+  vec3 rgb;
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, s0.w, v_fog, additive, textureGrad(u_detail, v_duv, dduvx, dduvy), s0.z, u_pass);
+  else rgb = retailColor(texel.rgb, v_light, s0.w, v_fog, additive);
+  o_color = vec4(rgb, alpha);
 }
 `;
 }

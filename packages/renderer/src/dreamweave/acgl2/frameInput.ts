@@ -110,7 +110,7 @@ export class FrameInputBuilder {
     this.out.mipBias = src.mipBias ? src.mipBias() : 0;
     this.out.environmentTextureShift = src.environmentTextureShift ? src.environmentTextureShift() : 0;
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
-    this.out.buildingDetailTextures = src.buildingDetailTextures ? src.buildingDetailTextures() : true;
+    this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
     this.out.outputSrgb = outputSrgb;

@@ -387,23 +387,35 @@ describe('Distant Terrain Detail and the carried rows reach acgl2', () => {
     }
   });
 
-  it('Environment Detail Textures, Landscape Detail Textures and Multiple Pass Alpha are carried into Acgl2.options each frame (their effect is a later step)', () => {
+  it('Environment Detail Textures drives acgl2\'s building and env-cell detail (the Frame block\'s tilings); Landscape Detail Textures and Multiple Pass Alpha are carried into Acgl2.options', () => {
     const r = hostRig();
+    const img = { width: 8, height: 8, data: new Uint8Array(8 * 8 * 4).fill(120) };
+    r.a.detail!.set('building', { gid: 0x5001787, tiling: 3 }, img);
+    r.a.detail!.set('environment', { gid: 0x5001788, tiling: 5 }, img);
+    const tilings = (): number[] => { const f = frameFloats(r); return [f[FRAME_OFFSET.detailBuilding], f[FRAME_OFFSET.detailEnvironment]]; };
     r.a.beginFrame(r.build());
-    expect(r.a.options).toEqual({ buildingDetailTextures: true, landscapeDetailTextures: false, multiPassAlpha: false }); // a fresh DetailTexturing: the building pass on, the 1999 landscape box off
-    r.detail.setEnabled(false);
+    expect(r.build().detailTexturing).toBe(true); // a fresh DetailTexturing: the option is on (the EoL default)
+    expect(tilings()).toEqual([3, 5]);
+    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: false }); // the 1999 landscape box is off
+    r.detail.setEnabled(false); // the option off, live: both tilings drop to 0 in the Frame block
     r.state.multiPassAlpha = true;
     r.a.beginFrame(r.build());
-    expect(r.a.options).toEqual({ buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: true });
+    expect(r.build().detailTexturing).toBe(false);
+    expect(tilings()).toEqual([0, 0]);
+    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: true });
+    r.detail.setEnabled(true);
+    r.a.beginFrame(r.build());
+    expect(tilings()).toEqual([3, 5]);
     r.detail.setLandscapeRule({ fadeMinZ: 0, fadeMaxZ: 1 });
     r.detail.setLandscapeEnabled(true);
     r.a.beginFrame(r.build());
-    expect(r.a.options.landscapeDetailTextures).toBe(true);
+    expect(r.a.options.landscapeDetailTextures).toBe(true); // carried only: acgl2 draws no landscape detail (retail's pass is off in the EoL client)
     // omitted fields are the field defaults (a host that sends none: the tools' smoke pages)
     const bare: FrameInput = { ...r.build() };
-    delete bare.buildingDetailTextures; delete bare.landscapeDetailTextures; delete bare.multiPassAlpha; delete bare.mipFilter; delete bare.mipBias; delete bare.environmentTextureShift; delete bare.farLodScheme;
+    delete bare.detailTexturing; delete bare.landscapeDetailTextures; delete bare.multiPassAlpha; delete bare.mipFilter; delete bare.mipBias; delete bare.environmentTextureShift; delete bare.farLodScheme;
     r.a.beginFrame(bare);
-    expect(r.a.options).toEqual({ buildingDetailTextures: true, landscapeDetailTextures: true, multiPassAlpha: false });
+    expect(r.a.options).toEqual({ landscapeDetailTextures: true, multiPassAlpha: false });
+    expect(tilings()).toEqual([0, 0]); // an omitted detailTexturing draws what acgl2 drew before the option existed
     expect(r.a.textures!.mipFilter).toBe('linear');
     expect(r.a.textures!.baseShift).toBe(0);
     expect(r.a.world!.farLodScheme).toBe('retail');

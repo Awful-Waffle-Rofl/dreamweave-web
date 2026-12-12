@@ -83,6 +83,12 @@ export const EXPERIMENTS: readonly Experiment[] = [
   // The viewer light off on BOTH sides (the host reads three's light, so one override switches it for three and for acgl2): the gap that is left is not the viewer light.
   { name: 'off-noviewer', acgl2: false, apply: `(() => { window.__ac.viewerLightOverride = false; })()`, revert: `(() => { window.__ac.viewerLightOverride = null; })()` },
   { name: 'on-noviewer', acgl2: true, apply: `(() => { window.__ac.viewerLightOverride = false; })()`, revert: `(() => { window.__ac.viewerLightOverride = null; })()` },
+  // A4.6: the "Environment Detail Textures" option forced each way on the page (it drives three's building / environment detail variants AND acgl2's detail path),
+  // then put back. Compare `<arm>-detail` with `<arm>-nodetail` for what the option does, and `off-*` with `on-*` for acgl2 against three at the same option.
+  { name: 'off-detail', acgl2: false, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(true); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
+  { name: 'off-nodetail', acgl2: false, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(false); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
+  { name: 'on-detail', acgl2: true, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(true); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
+  { name: 'on-nodetail', acgl2: true, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(false); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
   { name: 'on-allObjects', acgl2: true, apply: `(() => window.__ac.acgl2.forceAllObjects())()`, revert: NO_OP },
 ];
 

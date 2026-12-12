@@ -21,11 +21,13 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
 | `gl/DataTextures.ts` | RGBA32F part-matrix texture and surface-record texture (layouts documented in the file), row-coalesced dirty uploads, pure packers. |
 | `gl/Lights.ts` | The std140 `Lights` block (binding 1, 14352 B): 256 point lights (camera-relative position, range = falloff x 1.5, colour x intensity, static flag) and 192 light sets of 8 indices, the CPU `LightTable` that fills it each frame and the `LightUbo` that uploads the used part. Limits and what happens past them are in the file header: nothing throws, extras are dropped and counted. |
 | `gl/Ubo.ts` | The std140 `Frame` block, and the block-offset texture (RGBA32F, one texel per landblock slot: origin minus camera, cells per side): pure packers and the two per-frame GPU objects. |
+| `gl/DetailTextures.ts` | The two detail images (building = terrain_desc list index 1, environment = index 2; A4.6) as mipped REPEAT textures on units 7 and 8, one GL texture when both name the same image, plus the tiling each kind reads. `tiling = 0` is off. See "Detail textures" below. |
 | `gl/ProgramSet.ts` | Compiles and links the whole family at init, polls `COMPLETION_STATUS_KHR`, never relinks. |
 | `shaders/` | GLSL ES 3.00 sources for `land`, `mesh`, `punch`, `cell` (+ `gl_DrawID` variants, compiled only when multidraw is switched on). RETAIL's colour model, not three's: gamma-space `texel * light`, per-vertex linear fog (see `common.ts`). |
 | `draw/Executor.ts` | Runs a pre-built `Int32Array` draw list through the state cache, setting blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil, cull, colour mask and polygon offset explicitly per pipeline; opt-in `coalesce` and `multidraw`. |
 | `draw/Pipelines.ts` | The standard program + fixed-function state table a draw list indexes (11 pipelines: land, punch, opaque, clip, the alpha blend variants, and `PIPE_CELL`). |
 | `world/World.ts` | Loaded landblocks (`MAX_BLOCKS` slots), their parts in struct-of-arrays storage filed into 24 m cells (a sphere on a corner is in 4 cells, drawn once by a per-frame stamp), and the per-frame cull (f64 frustum -> block -> cell -> part), retail degrade level (`selectDegradeLevel`, the user's `degMul` and `degradeDistance`) and draw-list fill: opaque + clip counting-sorted by pipeline rank then texture bucket, `batchOrdered` meshes in an ordered tail, alpha back to front by part distance. |
+| `world/Billboard.ts` | Part-pose helpers for the billboard degrade modes (matrix decompose and compose, `Matrix4.decompose` / `compose` arithmetic, allocation free). The rotation is `@ac/world-geom` `billboardRotationInto`. |
 | `world/DynamicParts.ts` | Dynamic parts (A3.0): server objects the host animates and poses per frame. A contiguous band of part rows, `setObjectPose` (object x part composed on the CPU), cell filing that re-files only when the touched-cell set changes, a per-object surface remap applied at list fill, a drawn-last-frame bitmap. See "Dynamic parts" below. |
 | `world/ModelLib.ts` | Dat GfxObj / Setup / Surface -> arena meshes, degrade chains, surface records and texture-array layers, once, refcounted: a mesh, chain, surface slot or layer is freed when no live part references it (idle objects are kept up to `IDLE_OBJECT_LIMIT` for reuse, everything idle when the arrays refuse a texture). A texture the arrays refused (decoded, but no room) is never cached as missing: its binding keeps the magenta layer and is retried on the next load, but only after a layer was actually freed since the last try; a texture that cannot be decoded at all falls to a solid colour for good and is never retried. |
 | `world/CellLib.ts` | Env cells (A2.1): `buildCellGeometryData` -> one arena mesh + one-level chain per cell through `ModelLib.addCellObject` (same refcounted surface path), the cell frame as one `acFrameMatrix`, and the outside-portal punch mesh (`retailPortalPunchDrawn`). `acquire` / `release` per placement. Filed into the World by `CellLoader` (A2.2); not drawn yet. |
@@ -183,10 +185,37 @@ not rows, and are not sent. The Enhanced anisotropy boost is part of `anisotropy
 - Alpha order is a GLOBAL back-to-front sort by each part's sort-centre distance. Retail flushes alpha in insertion order per building
   (the cell walk); that order is M4 scope and is not implemented. Two translucent parts whose sort-centre order differs from the retail
   order can blend the wrong way round (a large translucent part with a near centre in front of a small one).
-- Billboard degrade modes draw the part unrotated; Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
+- Dynamic-band parts (A3.0, `DynamicParts`) whose chain has a billboard level are not modelled: they never go through `World.addPart`, so they draw unrotated.
+- Billboard degrade modes (2-5) re-orient OUTDOOR parts toward the viewer every frame (see "Billboard parts" below); an env-cell part's billboard level
+  still draws unrotated, and a billboard part's alpha sort uses its un-rotated sort centre. Setups with a default animation (a few scenery pairs at Holtburg) draw at the Resting
   placement; no interiors / EnvCells, creatures, particles, or day / night. `PIPE_MESH_OPAQUE_LEQUAL` has no producer in the world list
   (the interior pass of M1-6 is its consumer).
 - A texture refused while the arrays are full leaves that surface on the magenta missing layer until the next load retries it.
+
+## Billboard parts
+
+A part whose degrade chain has a billboard level (`degrade_mode` 2 Billboard, 3/4/5 AroundX/Y/Z) is registered at load (`World.addPart`, outdoor parts only) in a
+billboard list that keeps its world matrix, its decomposition (position, quaternion, scale) and a flag for "the row holds a re-oriented pose". Each `cull`, before the
+cell walk, `orientBillboards` walks THAT list (cost in proportion to billboard parts, not to all parts): a part inside the view picks its level exactly as the walk
+will (`pickLevel`), and when the level is a billboard mode its matrix row is rewritten from `billboardRotationInto` (CPhysicsPart::calc_draw_frame) with the
+camera position, keeping the part's position and scale (`compose(position, billboard rotation, scale)`, the three.js scenery pool's arithmetic). The viewer heading
+comes from where the level pick measured its distance: the land cell's centre at the viewer's height beyond 50 m, else the object origin beyond the object sort
+distance, else the part's sort centre. When the level is a plain one again the row gets the part's own matrix back (bit-identical to its placement). A part
+outside the view is left alone and posed the first frame it is back in view. A part whose pose was written at the current camera position for the same level and
+heading source is skipped, so a still or turning-only camera writes no rows (a move rewrites every in-view billboard part: the heading changes with the position).
+
+The composition is retail's: `CPhysicsPart::calc_draw_frame @ 0050dfa0` replaces only the part's draw FRAME (rotation, no scale) and `CPhysicsPart::Draw @ 0050d7a0`
+hands the part's `gfxobj_scale` to `Render::SetObjectScale @ 0050d430`; `PrimD3DRender::CalcObjectMatrixInternal @ 0059b830` then scales each LOCAL axis of the draw
+frame's rotation by it, so the drawn matrix is `T * R_billboard * S`. The three.js scenery pool (`SceneryInstancePool.orientRow`) composes the same way. three's
+`DegradeLod` holder composes `part x R(inverse part rotation x billboard rotation)`, which is the same only for a uniform scale (or one that commutes with the rotation);
+for an anisotropic Setup part it differs from retail, and `tests/verify-acgl2-billboard.ts` pins that divergence.
+
+The row write is `PartMatrices.setPose` (the pose texels only; light set, translucency and luminosity are carried over), which marks the part's row dirty without
+allocating, so it coalesces with every other row write into the frame's one `flush()` (contiguous dirty rows are one `texSubImage2D`). A billboard part's cull
+sphere is centred on the part origin with radius (|mesh centre| + mesh radius) x max scale over every level, so the part stays inside it whatever way it faces.
+`tests/verify-acgl2-billboard.ts` (dat-free) pins hand-derived golden matrices, parity with the three.js arithmetic over a camera grid, restore, lifecycle, row
+coalescing and zero per-frame allocation; `tests/verify-acgl2-billboard-dat.ts` compares real Holtburg Setups against three's `DegradeLod` holder and the
+scenery pool's arithmetic within 1e-5.
 
 ## Checks
 
@@ -214,6 +243,48 @@ per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and
 Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
 the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
 programs produce the same depth.
+
+## Detail textures (A4.6): buildings and env cells only
+
+Retail facts (decomp build 11.4186, cited as `Name @ addr`):
+
+- **Landscape detail is off in the end-of-retail client.** `SmartBox::SetDetailTexturing @ 00451df0` passes the preference to
+  `LScape::SetDetailTexturing @ 00506b40` as (landscape, building, environment, object = 0), and `Render::UpdateFromPreferences @ 0054d850`
+  forces the landscape flag false. So only buildings and env cells get detail. The dat does name a landscape detail texture (terrain_desc list
+  index 0) and the three.js path has a 1999-era landscape pass behind its own checkbox; acgl2 implements neither (retail wins).
+- **One option row** drives both: "Environment Detail Textures" (`Render.BuildingDetailTextures`, `m_RenderPrefs.EnvironmentDetailTextures`).
+- **Where the id comes from:** the region's `terrainDesc[i].terrainTex.detailTexGID` / `detailTexTiling`; `LScape::SetDetailTexturing` reads list
+  index 1 for buildings and 2 for environment, `GenerateDetailSurface @ 00506230` builds the surface (an invalid id gives none).
+- **Which surfaces:** `RenderDeviceD3D::DrawBuilding @ 0059f2a0` (building parts) and `DrawEnvCell @ 0059f170` (the cell structure only) set
+  `Render::curr_detail_surface` with blend DESTCOLOR / INVSRCALPHA; `DrawPartCell @ 005a07a0` clears it, so statics, scenery, objects and cell
+  stabs get none.
+- **How:** `D3DPolyRender::RenderMeshSubset @ 0059ca10` draws every subset a second time through `ACRender::SetDetailSurfaceInternal @ 006b6280`
+  (detail image, WRAP, trilinear, blend 9 / 6, depth LESSEQUAL), texture coordinate set 1 = set 0 x tiling (`SetDetailTiling @ 0059c150`),
+  stage-0 ops from `SetSurface @ 0059c4d0` (MODULATE with the lit diffuse). Equation, in gamma space:
+  `out = detail.rgb * L * dst + dst * (1 - detail.a)`, L the lit vertex colour, dst what the first draw wrote. No distance fade
+  (`ACRender::get_alpha_for_z @ 006b6230`, 10 m to 50 m, is only on the immediate-mode paths).
+- **Not in three's version** (`DetailTexturing.ts`, which clamps `texel * L * (1 + detail * L - alpha)` and ignores both): the fixed-function fog
+  applies to the second draw's source colour too (so fogged pixels are modulated by the fogged detail), and an alpha-tested (clip) subset keeps
+  its alpha test for the second draw, against the DETAIL alpha. acgl2 follows retail on both ([drv] from the state set-up above; not compared
+  against a retail frame).
+
+Does retail's second draw actually run? (resolved statically from the decomp, after a review asked; no live probing): yes. `RenderMeshSubset` gates it on
+`MeshBuffer.detailTilingFactorSet` != 0, and the field looks write-once-by-itself in the Ghidra body, but `ConstructMesh @ 0059dfa0` stores its tiling
+argument there as its last store (0059e982), 1.0 for a GfxObj (`CGfxObj::InitLoad @ 005346b0`) and 3.0 for an env cell (`CEnvCell::UnPack @ 0052d470`);
+`copyVert @ 0059c080` fills UV set 1 with the same factor x UV and `SetDetailTiling @ 0059c150` rescales it to the current tiling. The single-pass branch is
+dead (`trysinglepass @ 008ed064` is a never-written .bss static), so every detailed subset takes the DESTCOLOR two-pass route modelled here. `use_built_mesh`
+is 1 whenever the client runs (`DBCache::IsRunTime()`) and the build succeeded; the poly-list route of `DrawEnvCell` (a single-pass BLENDCURRENTALPHA lerp,
+a different equation) is only the fallback for a failed build and is not modelled. Landscape is never re-enabled: every caller of
+`LScape::SetDetailTexturing` passes 0 for it (`ResetDetailTexturing @ 00453070`, `LScape::ChangeRegion @ 00506cb0`) or the forced-false preference. Fog:
+the second draw leaves D3DRS_FOGENABLE as `SetSurface` set it for the base draw (`SetFFFogAlphaDisabled @ 005a2f30` is SetRenderState 28), so the detail
+source is fogged like the base colour [drv from D3D9 semantics, not compared against a retail frame].
+
+How acgl2 does it, with no extra draw call: the `mesh` and `cell` programs take a second texture sample in the same fragment. A building shell
+part carries `PART_DETAIL_BUILDING` (512) in part-meta y (outside the light-set ranges, which the mesh program ignores); the cell program tells the
+cell structure from a stab by the light-set range already in that texel. The Frame block grew to 160 B: `u_detailTiling` (x building, y
+environment, 0 = off) is the scale and the enable flag at once, set from `FrameInput.detailTexturing` (omitted = off). The sampler `u_detail` is
+unit 7 (mesh) or 8 (cell). The land and punch programs have no detail path. The alpha pass is not detailed: retail modulates the framebuffer
+after a translucent blend, which a per-fragment fold cannot reproduce (known difference). Detail UV is raw UV x tiling (no scroll, no mip bias).
 
 ## Winding contract (mirrored view, CCW front)
 

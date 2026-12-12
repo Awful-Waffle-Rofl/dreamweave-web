@@ -12,7 +12,8 @@ import type { FrameInputSources } from './frameInput.js';
  *   Texture Filtering  -> mipFilter, mipBias (and `anisotropy` in frameInput's sources): the sampler state of every texture array.
  *   Environment Texture Detail -> environmentTextureShift: the model / surface arrays' base mip level.
  *   Distant Terrain Detail (DreamWeave tier row) -> farLodScheme: the landscape blocks' LOD bands.
- *   Environment Detail Textures / Landscape Detail Textures, Multiple Pass Alpha -> carried, not drawn yet (A4.6 / M4).
+ *   Environment Detail Textures -> detailTexturing: the building and env-cell detail pass (A4.6).
+ *   Landscape Detail Textures (1999 only), Multiple Pass Alpha -> carried, not drawn (retail's landscape pass is off in the EoL client; M4).
  * Landscape Draw Distance, Degrade Distance, Adaptive Degrade (+ Bias), Landscape Texture Detail and Screen Brightness reach acgl2 elsewhere
  * (the block feed, `degradeDistance` / `degMul`, `landscapeTexScale`, the page's frame filter); the README table says how.
  */
@@ -25,9 +26,13 @@ export interface OptionSources {
   environmentTextureShift(): number;
   /** The far-terrain LOD scheme in force (the Distant Terrain Detail row through the Classic rule: TerrainRenderer.farLodSchemeInForce). */
   farLodScheme(): FarLodScheme;
-  /** Render.EnvironmentDetailTextures (DetailTexturing.isEnabled). PENDING in acgl2. */
-  buildingDetailTextures(): boolean;
-  /** The 1999 Landscape Detail Textures box (DetailTexturing.isLandscapeEnabled). PENDING in acgl2. */
+  /**
+   * The "Environment Detail Textures" option (`DetailTexturing.isEnabled`: Render.BuildingDetailTextures, `SmartBox::SetDetailTexturing @ 00451df0`, default on in
+   * the EoL client). acgl2 draws the region's building and env-cell detail texture with it (A4.6), the same switch that drives three's building / environment
+   * detail variants. ONE flag for both kinds, as in retail.
+   */
+  detailTexturing(): boolean;
+  /** The 1999 Landscape Detail Textures box (DetailTexturing.isLandscapeEnabled). Carried, not drawn. */
   landscapeDetailTextures(): boolean;
   /** Render.MultiPassAlpha. PENDING in acgl2. */
   multiPassAlpha(): boolean;
@@ -47,7 +52,7 @@ export function acgl2OptionSources(d: OptionSourceDeps): OptionSources {
     mipBias: () => d.textures.mipLodBias,
     environmentTextureShift: () => d.textures.shiftFor('environment'),
     farLodScheme: () => d.farLodScheme(),
-    buildingDetailTextures: () => d.detail.isEnabled,
+    detailTexturing: () => d.detail.isEnabled,
     landscapeDetailTextures: () => d.detail.isLandscapeEnabled,
     multiPassAlpha: () => d.multiPassAlpha(),
   };
