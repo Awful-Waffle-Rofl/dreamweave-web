@@ -28,12 +28,11 @@ export class ParticleSplitter {
   /** Full scans since the last `prepare` (diagnostics and tests: the degenerate frame must read 0). */
   scans = 0;
 
-  /** Extrema for the list range `[lo, count)` (default the whole list): a later `split` must start at `from >= lo`. */
-  prepare(wk: Float32Array, count: number, lo = 0): void {
+  prepare(wk: Float32Array, count: number): void {
     if (this.sufMin.length < count + 1) { const n = Math.max(count + 1, this.sufMin.length * 2); this.sufMin = new Float32Array(n); this.sufMax = new Float32Array(n); }
     const mn = this.sufMin, mx = this.sufMax;
     mn[count] = Infinity; mx[count] = -Infinity;
-    for (let j = count - 1; j >= lo; j--) {
+    for (let j = count - 1; j >= 0; j--) {
       const v = wk[j];
       mn[j] = v < mn[j + 1] ? v : mn[j + 1];
       mx[j] = v > mx[j + 1] ? v : mx[j + 1];

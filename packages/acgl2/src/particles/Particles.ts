@@ -29,7 +29,7 @@
  * No per-frame allocation once the emitters exist: the instance staging, the draw records and the per-emitter scratch are typed arrays sized at start / by capacity.
  */
 import {
-  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevel, type ParticleVec3,
+  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevelIn, type ParticleVec3,
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -192,7 +192,6 @@ function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: numb
 }
 
 /** Euclidean length. Not `Math.hypot`: V8 does not inline it, and the boxed result it returns allocates per call (measured by tests/verify-acgl2-particles-alloc.ts). */
-function len3(x: number, y: number, z: number): number { return Math.sqrt(x * x + y * y + z * z); }
 
 /** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
 function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
@@ -214,6 +213,8 @@ export class Particles {
   private readonly viewer = v3();
   private viewerKnown = false;
   private degradeDistance = 50;
+  /** `selectDegradeLevelIn`'s inputs: [distance, degrade distance, bias]. Written per frame / per particle; never a call argument (a computed double passed to a call V8 does not inline is boxed). */
+  private readonly lvl = new Float64Array(3);
   private degMul = 0;
   private degMulKnown = false;
   private particleDistance2dSq = 16;
@@ -541,6 +542,7 @@ export class Particles {
     this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
     this.viewerKnown = true;
     this.degradeDistance = f.degradeDistance ?? 50;
+    this.lvl[1] = this.degradeDistance; this.lvl[2] = f.degMul;
     if (f.degMul !== this.degMul || !this.degMulKnown) {
       this.degMul = f.degMul;
       this.degMulKnown = true;
@@ -576,8 +578,9 @@ export class Particles {
     let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
     let sharedDist = 0;
     const heading = this.headingSrc;
-    const emitterDist = len3(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
-    const dx = emitter.x - viewer.x, dz = emitter.z - viewer.z;
+    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules")
+    const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
+    const dx = ex;
     let cellDist = 0;
     if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
     let cyPt = emitterDist;
@@ -608,9 +611,11 @@ export class Particles {
             const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
             sx += vx + qw * tx + qy * tz - qz * ty; sy += vy + qw * ty + qz * tx - qx * tz; sz += vz + qw * tz + qx * ty - qy * tx;
           }
-          dist = len3(sx - viewer.x, sy - viewer.y, sz - viewer.z);
+          const lx = sx - viewer.x, ly = sy - viewer.y, lz = sz - viewer.z;
+          dist = Math.sqrt(lx * lx + ly * ly + lz * lz);
         }
-        level = selectDegradeLevel(dg, sc > 0 ? dist / sc : dist, this.degradeDistance, this.degMul);
+        this.lvl[0] = sc > 0 ? dist / sc : dist;
+        level = selectDegradeLevelIn(dg, this.lvl);
         const mode = dg[level].degradeMode;
         if (isBillboardMode(mode)) { src.x = sx; src.y = sy; src.z = sz; billboardRotationInto(mode, base, src, viewer, dq); drawQ = dq; }
       }
@@ -618,7 +623,8 @@ export class Particles {
       if (k < 0) continue; // INVALID_DID at this distance: nothing drawn
       s.slot[i] = k;
       s.count[k]++;
-      s.key[i] = len3(px - viewer.x, py - viewer.y, pz - viewer.z);
+      const kx = px - viewer.x, ky = py - viewer.y, kz = pz - viewer.z;
+      s.key[i] = Math.sqrt(kx * kx + ky * ky + kz * kz);
       const o = i * 4;
       s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
     }

@@ -976,7 +976,7 @@ export class Acgl2 {
     if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx, lo); return; }
     const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey, lands = ps.alphaLand;
     const sp = this.splitter;
-    sp.prepare(wk, count, lo);
+    sp.prepare(wk, count);
     let from = lo;
     let r = 0;
     for (;;) {
