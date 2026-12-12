@@ -233,12 +233,12 @@ describe('hidden -> visible through the real ServerObjectManager visibility pass
     expect(picked.some((i, n) => atA[n].join() !== GOLDEN_B.slice(i * 3, i * 3 + 3).join())).toBe(true);
   });
 
-  it('a Hidden physics state also gates: set_state hides the mesh and the next updateParts skips it', () => {
+  it('a NoDraw physics state also gates: set_state hides the mesh and the next updateParts skips it', () => {
     const s = buildScene();
     const som = makeSOM();
     som.getAllObjects().set(900, serverObject(900, s.roots[3], 0));
     s.lod.updateParts(VIEWER_A, s.scene);
-    som.setPhysicsState(900, 0x4000); // PhysicsState.Hidden
+    som.setPhysicsState(900, 0x20); // PhysicsState.NoDraw (a Hidden-only root is drawn)
     expect(s.roots[3].visible).toBe(false);
     s.lod.updateParts(VIEWER_B, s.scene);
     expect(s.lod.lastUpdate.skippedHidden).toBe(PARTS_PER_OBJECT);
