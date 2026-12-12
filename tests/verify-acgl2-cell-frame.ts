@@ -293,24 +293,33 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     const zero = { x: 0, y: 0, z: 0 };
     expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
     expect(p.start(info, { matrix: at(OX + 13, OZ - 12) }, -1, zero, { inLandCell: false })).toBeGreaterThan(0);
+    // Each instanced draw is named by the byte offset of its instance run (location 4, set just before it): the land-cell emitter started first, so its two
+    // instances sit at 0, the env-cell emitter's at 2 x 36 B. The WHICH matters, not only the count.
     const seq = (f: CellFrameInput): string[] => {
       r.a.setCellFrame(f);
       r.a.invalidateGlState();
       r.a.beginFrame(frameInput(CAM));
       const from = r.fake.log.length;
       r.a.drawOpaque(TARGET);
-      return r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'drawElementsInstanced' || c.name === 'clear').map((c) => c.name);
+      const out: string[] = [];
+      let off = -1;
+      for (const c of r.fake.since(from)) {
+        if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+        else if (c.name === 'drawElementsInstanced') out.push(`inst@${off}`);
+        else if (c.name === 'drawElements' || c.name === 'clear') out.push(c.name);
+      }
+      return out;
     };
     const indoor = seq(cellFrame(1, true, [CELL_A]));
     expect(p.recordCount(0)).toBe(2); // one record per emitter
     const clear = indoor.indexOf('clear');
     expect(clear).toBeGreaterThan(0);
-    expect(indoor.slice(0, clear).filter((n) => n === 'drawElementsInstanced')).toHaveLength(1); // the land-cell emitter, with the landscape
-    expect(indoor.slice(clear + 1).filter((n) => n === 'drawElementsInstanced')).toHaveLength(1); // the env-cell emitter, after the cells
-    expect(indoor[indoor.length - 1]).toBe('drawElementsInstanced');
+    expect(indoor.slice(0, clear).filter((n) => n.startsWith('inst'))).toEqual(['inst@0']); // the land-cell emitter, with the landscape
+    expect(indoor.slice(clear + 1).filter((n) => n.startsWith('inst'))).toEqual(['inst@72']); // the env-cell emitter, after the cells
+    expect(indoor[indoor.length - 1]).toBe('inst@72');
     const outdoors = seq(cellFrame(0, true, [CELL_A]));
     expect(outdoors).not.toContain('clear');
-    expect(outdoors.filter((n) => n === 'drawElementsInstanced')).toHaveLength(2);
+    expect(outdoors.filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@72']);
   });
 
   it('setCellFrame copies the ids: the host reuses its sets, and a later mutation of them changes nothing already handed over', () => {
