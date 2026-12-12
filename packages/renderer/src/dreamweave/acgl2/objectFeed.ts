@@ -303,7 +303,7 @@ export class Acgl2ObjectFeed {
     if (cell !== 0 && this.sources.cellHeld) {
       // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
       const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
-      if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); // the id is made unsigned only on a miss: it boxes rec.cellId = cell; rec.cellVer = ver; }
+      if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); rec.cellId = cell; rec.cellVer = ver; } // unsigned only on a miss: it boxes
       if (!rec.cellOk) { this.unfile(rec); return; }
     }
     let nCells = 0;
