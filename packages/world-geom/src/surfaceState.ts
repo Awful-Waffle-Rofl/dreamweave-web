@@ -1,7 +1,8 @@
 /**
  * Retail's per-surface draw decisions, three-free: D3DPolyRender::SetSurface @ 0059c4d0's blend / alpha-test /
  * depth-write state for a SurfaceType, the delayed list a batch goes to, the alpha-test reference, the
- * textured test and which texture (and palette) a surface asks for. The three.js renderer (MaterialFactory, ModelRenderer) and the acgl2 renderer share this copy.
+ * textured test and which texture (and palette) a surface asks for. The three.js renderer (MaterialFactory,
+ * ModelRenderer) and the acgl2 renderer share this copy.
  */
 import { SurfaceType } from '@ac/dat-parser/file-types/Surface.js';
 

@@ -40,7 +40,7 @@ export interface ResolvedSetupPart {
   texOverrides: Map<number, number> | undefined;
   /** True when the part is dormant: recorded, not built. */
   elided: boolean;
-  /** The part's degrade chain (null: none, or no degrade system given). */
+  /** The part's degrade chain (null: none, or no degrade system given). The three.js renderer ignores it (DegradeLod.attachPart resolves its own); it is here for the acgl2 consumer. */
   chain: DegradeChain | null;
   /** The placement frame (AC axes, model-local; identity when the Setup has none for this part). */
   frame: Frame;
