@@ -37,6 +37,8 @@ const d: [number, number, number] = [0, 0, 0];
 const a: [number, number, number] = [0, 0, 0];
 const x: [number, number, number] = [0, 0, 0];
 const y: [number, number, number] = [0, 0, 0];
+// The three basis columns of the axis modes, rewritten per call (a per-call array would allocate every frame for every axis-locked part).
+const cols: (readonly number[])[] = [a, x, y];
 
 /** Vector3.normalize(): multiplyScalar(1 / (length || 1)). */
 function normalize(v: [number, number, number]): void {
@@ -133,7 +135,7 @@ export function billboardRotationInto(
   }
   const slots = AXIS_SLOTS[mode];
   if (!slots) return copyQuat(out, worldRotation);
-  const [axisSlot, targetSlot, thirdSlot] = slots;
+  const axisSlot = slots[0], targetSlot = slots[1], thirdSlot = slots[2];
   // a = unit axis along the chosen local axis, rotated by worldRotation (Vector3.applyQuaternion)
   const vx = axisSlot === 0 ? 1 : 0, vy = axisSlot === 1 ? 1 : 0, vz = axisSlot === 2 ? 1 : 0;
   const qx = worldRotation.x, qy = worldRotation.y, qz = worldRotation.z, qw = worldRotation.w;
@@ -150,7 +152,6 @@ export function billboardRotationInto(
   if (x[0] * x[0] + x[1] * x[1] + x[2] * x[2] < 1e-10) return copyQuat(out, worldRotation);
   normalize(x);
   cross(y, a, x);
-  const cols: (readonly number[])[] = [];
   cols[axisSlot] = a; cols[targetSlot] = x; cols[thirdSlot] = y;
   return basisToQuat(out, cols[0], cols[1], cols[2]);
 }
