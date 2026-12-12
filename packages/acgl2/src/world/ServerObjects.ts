@@ -1,0 +1,324 @@
+/**
+ * Server objects (A3.2): the object-build layer over the dynamic band (A3.0). The host hands it what a CreateObject carries - the Setup, the
+ * ObjScale, the placement the object poses at, the ObjDesc - and gets back a handle it poses per frame; held items (a wielded weapon, a shield, a
+ * torch) are attached to a holder's holding location and follow its parts.
+ *
+ * ---- Contract --------------------------------------------------------------------------------------------------------------
+ *   h = objects.create({ setupId, objScale?, placement?, desc? })
+ *                         The object's parts are `@ac/world-geom` `resolveSetupParts` (C3.2) for the Setup at `placement` (a PLACEMENT key: the host's
+ *                         rule, `serverObjectPlacement` in the renderer; default Resting) with the ObjDesc's AnimPartChanges as the replacement GfxObj of
+ *                         each part. The record is built once per distinct (Setup, placement, changes) and shared (ModelLib.objectForParts); a part with
+ *                         no geometry has no row. -1 when the Setup does not read, no part has geometry, or the band has no contiguous run.
+ *   objects.setPose(h, entry, frames?, cells?, nCells?)
+ *                         `world.dyn.setObjectPose` with ObjScale applied: `entry` is the object's world matrix WITHOUT its ObjScale (rotation and
+ *                         translation, Y-up, block origin included); the layer multiplies the scale in, as three.js's `group.scale` does. Everything else
+ *                         is as `setObjectPose`. Then every attached item is recomposed from the holder's part and posed in the same cells.
+ *                         LIFETIME: `cells` is copied (a host may reuse one scratch array for every object). `frames` is NOT: the layer keeps the
+ *                         reference, because `attach` and the recomposition of the holder's items read the holder part's frame from it, so it must be a
+ *                         per-object array that stays valid and unchanged until that object's next `setPose` (`AnimationPlayer.getPartTransforms()` of
+ *                         that object is). A host that animates from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
+ *   objects.attach(holder, item, location, placement?)
+ *                         `item` becomes a child of `holder` at the holder Setup's holding location `location` (the ParentLocation of the ParentEvent /
+ *                         CreateObject). `placement` is the item's own placement frame (the ParentEvent's, `SetPlacementFrame`); omitted keeps the
+ *                         placement it was created with. The item is posed with its holder from then on (it cannot be posed by `setPose`), and at once when
+ *                         the holder is already posed. Retail parents a child to the creature, never to another child, so an attached item cannot hold items.
+ *   objects.detach(item)  the item is its own object again: it draws nothing until `setPose` places it.
+ *   objects.hide(h)       unfile the object and the items it holds; the next `setPose` of the holder brings them back. An attached item is hidden by detaching it.
+ *   objects.remove(h)     free the object. The items it holds are removed with it: each is the holder's own COPY of the item (the world object of a
+ *                         wielded item stays with the host), and retail destroys a holder's children with it. Removing an attached item detaches it first.
+ *
+ * ---- Held items ------------------------------------------------------------------------------------------------------------
+ * The matrix of a held item is `@ac/world-geom` `heldItemMatrixInto` (C3.4): the holder part's world matrix (holder entry with ObjScale x the part's
+ * current frame with its Setup scale) x the holding location frame x the item's own scale, with the scale chain divided back out (retail does not scale a
+ * child by its holder; the three.js client hangs the copy under the scaled part node and cancels the chain, `cancelHolderScale`). The chain scale is
+ * `holder ObjScale x the part's Setup scale`, in AC axes. The item's parts are then `heldRoot x the item part's placement frame`, which is exactly what
+ * the band composes for an object posed with `entry = heldRoot`.
+ *
+ * ---- Seam for appearance (A3.1) --------------------------------------------------------------------------------------------
+ * Only AnimPartChanges are applied here. `desc` is kept whole (`descOf(h)`) and `onObjDesc(h, desc, rec)` is called after every create that carries
+ * one: the palette and texture changes become a `SurfaceRemap` there (`world.dyn.setRemap(h, remap)`). Nothing here reads a texture or a palette.
+ *
+ * ---- Not modelled ----------------------------------------------------------------------------------------------------------
+ * An ObjDescEvent that changes the part set (remove and create again), a held item with animated parts of its own, an item held by an item.
+ *
+ * Allocation: `setPose` (with and without attached items) allocates nothing once the band's records are at their working size.
+ */
+import {
+  PLACEMENT_RESTING, acFrameMatrixInto, heldItemMatrixInto, mul4Into, resolveSetupParts,
+  type AcFrameVec3, type HeldHoldFrame, type ResolvedSetupPart, type SetupPartsSource,
+} from '@ac/world-geom';
+import type { DynamicParts, PoseFrame } from './DynamicParts.js';
+import type { ObjectRec } from './ModelLib.js';
+
+/** What a CreateObject / ObjDescEvent says about an object's look. Structural: `CreateObjectData` and the renderer's `ItemVisualDesc` are assignable. */
+export interface ObjDesc {
+  /** AnimPartChange: the Setup part index to its replacement GfxObj. Applied here. */
+  readonly animPartChanges?: ReadonlyArray<{ readonly partIndex: number; readonly partId: number }>;
+  /** TextureMapChange: carried for A3.1, not read here. */
+  readonly textureChanges?: ReadonlyArray<{ readonly partIndex: number; readonly oldTexture: number; readonly newTexture: number }>;
+  /** The base palette and the sub-palette overlays: carried for A3.1, not read here. */
+  readonly basePalette?: number;
+  readonly subPalettes?: ReadonlyArray<{ readonly paletteId: number; readonly offset: number; readonly length: number }>;
+}
+
+export interface ServerObjectInit {
+  /** The Setup (0x02xxxxxx); a bare GfxObj (0x01xxxxxx) draws as one part with no holding locations and no part changes. */
+  setupId: number;
+  /** PhysicsDesc ObjScale; absent, zero or not finite = 1. */
+  objScale?: number;
+  /** The placement key the object's parts are built at (missing keys fall back to Default, as `placementFrameOf` does). Default Resting. */
+  placement?: number;
+  desc?: ObjDesc | null;
+}
+
+/** What the layer needs of the model library (`ModelLib` implements it; tests give a hand-built one). */
+export interface ServerObjectLib {
+  setupOf(objId: number): SetupPartsSource | null;
+  objectFor(objId: number, building: boolean): ObjectRec | null;
+  objectForParts(objId: number, variantKey: string | null, parts: readonly ResolvedSetupPart[]): ObjectRec | null;
+}
+
+export interface ServerObjectStats {
+  /** Live objects, and how many of them are attached to a holder. */
+  objects: number;
+  attached: number;
+}
+
+type HoldingLocation = { readonly partId: number; readonly frame: HeldHoldFrame };
+
+class ServerObj {
+  h = -1;
+  setupId = 0;
+  setup: SetupPartsSource | null = null;
+  scale = 1;
+  placement = PLACEMENT_RESTING;
+  desc: ObjDesc | null = null;
+  /** Every part of the Setup at its placement (indexed by Setup part index), including the ones with no geometry. */
+  resolved: ResolvedSetupPart[] = [];
+  rec!: ObjectRec;
+  /** The object's world matrix with its ObjScale applied, as last posed (a held item's: the held root). */
+  readonly entryS = new Float64Array(16);
+  posed = false;
+  /** The caller's `frames` of the last pose, by reference (see the header: it must stay valid until the next `setPose`). */
+  lastFrames: ArrayLike<PoseFrame | null | undefined> | null = null;
+  /** The env cell ids of the last pose, COPIED (`id | 0`) into a buffer this object owns, so a host that reuses one scratch array across objects cannot move the items. */
+  lastCells: Int32Array | null = null;
+  lastN = 0;
+  holder: ServerObj | null = null;
+  hold: HoldingLocation | null = null;
+  holdKey = 0;
+  /** An attached item's own placement frames when the ParentEvent named one (else null: the record's). */
+  restFrames: ArrayLike<PoseFrame> | null = null;
+  readonly held: ServerObj[] = [];
+}
+
+const NO_OBJ: ServerObj | null = null;
+
+export class ServerObjects {
+  /** A3.1's hook (see the header). Null by default. */
+  onObjDesc: ((h: number, desc: ObjDesc, rec: ObjectRec) => void) | null = null;
+
+  private readonly objs: Array<ServerObj | null>;
+  private readonly setups = new Map<number, { setup: SetupPartsSource; refs: number }>();
+  private nObjects = 0;
+  private nAttached = 0;
+  // scratch, so a pose allocates nothing
+  private readonly partLocal = new Float64Array(16);
+  private readonly partWorld = new Float64Array(16);
+  private readonly chain: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 };
+
+  constructor(private readonly dyn: DynamicParts, private readonly lib: ServerObjectLib) {
+    this.objs = new Array<ServerObj | null>(dyn.cap).fill(NO_OBJ);
+  }
+
+  get stats(): ServerObjectStats { return { objects: this.nObjects, attached: this.nAttached }; }
+
+  // ==================================================================================================================== build
+  create(init: ServerObjectInit): number {
+    const objId = init.setupId >>> 0;
+    const placement = init.placement ?? PLACEMENT_RESTING;
+    const desc = init.desc ?? null;
+    let setup: SetupPartsSource | null = null;
+    let resolved: ResolvedSetupPart[] = [];
+    let rec: ObjectRec | null;
+    if (((objId >>> 24) & 0xff) === 0x02) {
+      setup = this.acquireSetup(objId);
+      if (!setup) return -1;
+      const changes = effectiveChanges(setup, desc);
+      resolved = resolveSetupParts(setup, placement, { partChanges: changes ?? undefined });
+      rec = this.lib.objectForParts(objId, variantKeyOf(placement, changes), resolved);
+    } else {
+      rec = this.lib.objectFor(objId, false);
+    }
+    const h = rec ? this.dyn.addObject(rec) : -1;
+    if (!rec || h < 0) { if (setup) this.releaseSetup(objId); return -1; }
+    const o = new ServerObj();
+    o.h = h; o.setupId = objId; o.setup = setup; o.placement = placement; o.desc = desc; o.resolved = resolved; o.rec = rec;
+    o.scale = init.objScale !== undefined && Number.isFinite(init.objScale) && init.objScale > 0 ? init.objScale : 1;
+    this.objs[h % this.dyn.cap] = o;
+    this.nObjects++;
+    if (desc && this.onObjDesc) {
+      try { this.onObjDesc(h, desc, rec); } catch (e) { this.remove(h); throw e; } // the caller never gets the handle: no orphan
+    }
+    return h;
+  }
+
+  isLive(h: number): boolean { return this.lookup(h) !== null; }
+
+  /** The ObjDesc the object was created with (null: none), for A3.1. */
+  descOf(h: number): ObjDesc | null { return this.lookup(h)?.desc ?? null; }
+
+  /** The model record the object draws (its parts' chains and local frames), or null for a dead handle. */
+  recOf(h: number): ObjectRec | null { return this.lookup(h)?.rec ?? null; }
+
+  /** Every part of the object's Setup as resolved at create (indexed by Setup part index; includes parts with no geometry), or null for a dead handle. */
+  resolvedOf(h: number): readonly ResolvedSetupPart[] | null { return this.lookup(h)?.resolved ?? null; }
+
+  /** The holder of an attached item, or -1. */
+  holderOf(h: number): number { return this.lookup(h)?.holder?.h ?? -1; }
+
+  /** The handles attached to `h`, appended to `out`. */
+  itemsOf(h: number, out: number[] = []): number[] {
+    const o = this.lookup(h);
+    if (o) for (let k = 0; k < o.held.length; k++) out.push(o.held[k].h);
+    return out;
+  }
+
+  // ===================================================================================================================== pose
+  /** Place and pose object `h`, then every item it holds. False for a dead handle or an attached item (its holder poses it). */
+  setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<PoseFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean {
+    const o = this.lookup(h);
+    if (o === null || o.holder !== null) return false;
+    const e = o.entryS, s = o.scale;
+    if (s === 1) for (let c = 0; c < 16; c++) e[c] = entry[c];
+    else {
+      for (let c = 0; c < 12; c++) e[c] = entry[c] * s; // entry x diag(s, s, s): the columns of the rotation scaled, as three's compose does
+      e[12] = entry[12]; e[13] = entry[13]; e[14] = entry[14]; e[15] = entry[15];
+    }
+    o.lastFrames = frames ?? null;
+    const nc = cells ? (nCells === undefined ? cells.length : Math.min(nCells, cells.length)) : 0;
+    if (nc > 0) {
+      let buf = o.lastCells;
+      if (buf === null || buf.length < nc) { buf = new Int32Array(Math.max(4, 1 << (32 - Math.clz32(nc - 1)))); o.lastCells = buf; } // grows once, doubling
+      for (let k = 0; k < nc; k++) buf[k] = cells![k] | 0;
+    }
+    o.lastN = nc;
+    const ok = this.dyn.setObjectPose(o.h, e, frames, nc > 0 ? o.lastCells : null, nc);
+    o.posed = ok;
+    if (ok) for (let k = 0; k < o.held.length; k++) this.poseItem(o.held[k]);
+    return ok;
+  }
+
+  /** Recompose and pose one attached item from its holder's current pose. */
+  private poseItem(it: ServerObj): void {
+    const holder = it.holder!, hold = it.hold!;
+    const part = holder.resolved[hold.partId];
+    if (part === undefined) { this.dyn.hideObject(it.h); it.posed = false; return; }
+    const f = holder.lastFrames ? holder.lastFrames[hold.partId] : null;
+    const frame = f ? f : part.frame;
+    acFrameMatrixInto(this.partLocal, frame.origin, frame.orientation, part.scale);
+    mul4Into(this.partWorld, holder.entryS, this.partLocal);
+    const c = this.chain, ps = part.scale, hs = holder.scale;
+    c.x = hs * (ps ? ps.x : 1); c.y = hs * (ps ? ps.y : 1); c.z = hs * (ps ? ps.z : 1);
+    heldItemMatrixInto(it.entryS, this.partWorld, hold.frame, it.scale, c as AcFrameVec3);
+    it.posed = this.dyn.setObjectPose(it.h, it.entryS, it.restFrames, holder.lastN > 0 ? holder.lastCells : null, holder.lastN);
+  }
+
+  // ================================================================================================================ attachments
+  attach(holderH: number, itemH: number, location: number, placement?: number): boolean {
+    const holder = this.lookup(holderH), item = this.lookup(itemH);
+    if (holder === null || item === null || holder === item || holder.holder !== null || item.held.length > 0) return false;
+    const hold = holder.setup?.holdingLocations.get(location);
+    if (!hold) return false;
+    if (item.holder !== null) this.unlink(item); // set_parent takes the child off its previous holder
+    item.holder = holder; item.hold = hold; item.holdKey = location;
+    item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
+    holder.held.push(item);
+    this.nAttached++;
+    if (holder.posed) this.poseItem(item); else { this.dyn.hideObject(item.h); item.posed = false; }
+    return true;
+  }
+
+  detach(itemH: number): boolean {
+    const item = this.lookup(itemH);
+    if (item === null || item.holder === null) return false;
+    this.unlink(item);
+    this.dyn.hideObject(item.h);
+    item.posed = false;
+    return true;
+  }
+
+  private unlink(item: ServerObj): void {
+    const holder = item.holder!;
+    const k = holder.held.indexOf(item);
+    if (k >= 0) holder.held.splice(k, 1);
+    item.holder = null; item.hold = null; item.restFrames = null;
+    this.nAttached--;
+  }
+
+  // ================================================================================================================== lifetime
+  hide(h: number): boolean {
+    const o = this.lookup(h);
+    if (o === null || o.holder !== null) return false;
+    this.dyn.hideObject(o.h); o.posed = false;
+    for (let k = 0; k < o.held.length; k++) { this.dyn.hideObject(o.held[k].h); o.held[k].posed = false; }
+    return true;
+  }
+
+  remove(h: number): boolean {
+    const o = this.lookup(h);
+    if (o === null) return false;
+    if (o.holder !== null) this.unlink(o);
+    while (o.held.length > 0) this.remove(o.held[o.held.length - 1].h);
+    this.dyn.removeObject(o.h);
+    this.objs[o.h % this.dyn.cap] = NO_OBJ;
+    this.nObjects--;
+    if (o.setup) this.releaseSetup(o.setupId);
+    return true;
+  }
+
+  private lookup(h: number): ServerObj | null {
+    const o = this.objs[h % this.dyn.cap];
+    return o !== undefined && o !== null && o.h === h && this.dyn.isLive(h) ? o : null;
+  }
+
+  private acquireSetup(id: number): SetupPartsSource | null {
+    const have = this.setups.get(id);
+    if (have) { have.refs++; return have.setup; }
+    const setup = this.lib.setupOf(id);
+    if (!setup) return null;
+    this.setups.set(id, { setup, refs: 1 });
+    return setup;
+  }
+
+  private releaseSetup(id: number): void {
+    const have = this.setups.get(id);
+    if (have && --have.refs === 0) this.setups.delete(id);
+  }
+}
+
+/**
+ * The AnimPartChanges that change something: a known part index whose replacement GfxObj differs from the Setup's own. Null when none. A part named
+ * twice takes its LAST change (the three.js path builds a Map in list order, and the recorded ACE session names a part twice), and only then is
+ * a replacement equal to the Setup's own dropped.
+ */
+function effectiveChanges(setup: SetupPartsSource, desc: ObjDesc | null): Map<number, number> | null {
+  const list = desc?.animPartChanges;
+  if (!list || list.length === 0) return null;
+  const last = new Map<number, number>();
+  for (const c of list) last.set(c.partIndex, c.partId >>> 0);
+  let out: Map<number, number> | null = null;
+  for (const [idx, gfx] of last) {
+    if (!(idx >= 0 && idx < setup.parts.length) || gfx === (setup.parts[idx] >>> 0)) continue;
+    (out ??= new Map()).set(idx, gfx);
+  }
+  return out;
+}
+
+/** The record cache key of a (placement, changes) pair, or null for the shared Resting record. */
+function variantKeyOf(placement: number, changes: Map<number, number> | null): string | null {
+  if (placement === PLACEMENT_RESTING && changes === null) return null;
+  const parts: string[] = [];
+  if (changes) for (const idx of [...changes.keys()].sort((a, b) => a - b)) parts.push(`${idx}:${changes.get(idx)!.toString(16)}`);
+  return `p${placement}|${parts.join(',')}`;
+}
