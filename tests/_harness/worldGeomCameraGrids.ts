@@ -15,7 +15,7 @@ import { RetailCameraRig, type RigInput } from '../../packages/renderer/src/scen
 import { SceneManager } from '../../packages/renderer/src/scene/SceneManager.js';
 import { canon, digestOf } from './worldGeomGolden.js';
 
-export interface PoseCase { name: string; position: [number, number, number]; quaternion: [number, number, number, number] }
+export interface PoseCase { name: string; position: [number, number, number]; quaternion: [number, number, number, number]; scale?: [number, number, number] }
 
 const quatOf = (pitch: number, yaw: number): [number, number, number, number] => {
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
@@ -47,6 +47,11 @@ export function poseCases(): PoseCase[] {
     { name: 'identity', position: [0, 0, 0], quaternion: [0, 0, 0, 1] },
     { name: 'yaw pi, near origin', position: [0.001, 1.6, -0.002], quaternion: quatOf(0.02, Math.PI) },
     { name: 'a quaternion off unit length', position: [5, 6, 7], quaternion: [0.1, 0.2, 0.3, 0.9] },
+    // A scaled camera object (three decomposes the world matrix: scale off one rebuilds the view at unit scale; a negative
+    // determinant flips the x scale first).
+    { name: 'mirrored scale (-1, 1, 1)', position: [12.5, 3.25, -7.75], quaternion: quatOf(0.4, 1.3), scale: [-1, 1, 1] },
+    { name: 'mirrored scale (1, 1, -2) and pitch', position: [-3, 40, 9], quaternion: quatOf(-0.9, 5.1), scale: [1, 1, -2] },
+    { name: 'scale 2', position: [1, 2, 3], quaternion: quatOf(0.2, 0.5), scale: [2, 2, 2] },
     { name: 'large coordinates', position: [180000.5, 2000.25, -150000.75], quaternion: quatOf(-0.3, 4.4) },
   ];
 }
@@ -101,6 +106,7 @@ export function oldPoseGolden(p: PoseCase, withValues: boolean): PoseGolden {
   const sm = new SceneManager();
   sm.camera.position.set(...p.position);
   sm.camera.quaternion.set(...p.quaternion);
+  if (p.scale) sm.camera.scale.set(...p.scale);
   sm.camera.updateMatrixWorld(true);
   const g: PoseGolden = { view: digestOf(sm.camera.matrixWorldInverse.elements), world: digestOf(sm.camera.matrixWorld.elements) };
   if (withValues) g.viewValues = Array.from(sm.camera.matrixWorldInverse.elements);

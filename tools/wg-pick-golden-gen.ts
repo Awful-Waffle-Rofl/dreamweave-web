@@ -54,8 +54,11 @@ export const REAL_PICK_GOLDEN: PickSceneGolden | null = ${JSON.stringify(real, n
 `;
 if (check) {
   const have = existsSync(OUT) ? readFileSync(OUT, 'utf8') : '';
-  if (have !== text) { console.error(haveDats ? 'golden values DIFFER' : 'golden values DIFFER (no dats: the real scene was not rebuilt)'); process.exit(haveDats ? 1 : 0); }
-  console.log('golden values match');
+  // The synthetic block is compared on every machine; the real block only when the dats are here to rebuild it.
+  const synthOf = (t: string): string => t.slice(t.indexOf('export const SYNTH_PICK_GOLDEN'), t.indexOf('export const REAL_PICK_GOLDEN'));
+  if (have !== text && haveDats) { console.error('golden values DIFFER'); process.exit(1); }
+  if (synthOf(have) !== synthOf(text)) { console.error('synthetic golden values DIFFER'); process.exit(1); }
+  console.log(haveDats ? 'golden values match' : 'synthetic golden values match (no dats: the real scene was not checked)');
 } else {
   writeFileSync(OUT, text);
   console.log(`wrote ${OUT}: synthetic ${synth.objects} objects ${synth.rays} rays ${synth.picks} picks ${synth.selfHits} self hits; real ${real ? `${real.objects} objects ${real.rays} rays ${real.picks} picks ${real.selfHits} self hits` : 'skipped (no dats)'}`);

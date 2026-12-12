@@ -110,31 +110,36 @@ export function invert4Into<T extends { [i: number]: number }>(out: T, m: ArrayL
   return out;
 }
 
-/** A camera pose: position and a quaternion (x, y, z, w), as the three.js camera holds them (unit scale). */
+/**
+ * A camera pose: position and a quaternion (x, y, z, w), as the three.js camera holds them. `scale` is the camera object's own
+ * scale (default 1, 1, 1; the shipped camera never has one): the view matrix leaves it out, as Camera.updateMatrixWorld does.
+ */
 export interface CameraPose {
   position: { x: number; y: number; z: number };
   quaternion: { x: number; y: number; z: number; w: number };
+  scale?: { x: number; y: number; z: number };
 }
 
-/** `out` = the camera's world matrix (Matrix4.compose of position and quaternion at unit scale). */
+/** `out` = the camera's world matrix (Matrix4.compose of position, quaternion and scale). */
 export function cameraWorldMatrixInto<T extends { [i: number]: number }>(out: T, pose: CameraPose): T {
   const { x, y, z, w } = pose.quaternion;
   const x2 = x + x, y2 = y + y, z2 = z + z;
   const xx = x * x2, xy = x * y2, xz = x * z2;
   const yy = y * y2, yz = y * z2, zz = z * z2;
   const wx = w * x2, wy = w * y2, wz = w * z2;
-  // The unit scale is multiplied in, as compose does with scale (1, 1, 1): it never changes a value, but keeps three's -0 handling.
-  out[0] = (1 - (yy + zz)) * 1;
-  out[1] = (xy + wz) * 1;
-  out[2] = (xz - wy) * 1;
+  // The scale is multiplied in as compose does, also at (1, 1, 1): it never changes a value, but keeps three's -0 handling.
+  const sx = pose.scale ? pose.scale.x : 1, sy = pose.scale ? pose.scale.y : 1, sz = pose.scale ? pose.scale.z : 1;
+  out[0] = (1 - (yy + zz)) * sx;
+  out[1] = (xy + wz) * sx;
+  out[2] = (xz - wy) * sx;
   out[3] = 0;
-  out[4] = (xy - wz) * 1;
-  out[5] = (1 - (xx + zz)) * 1;
-  out[6] = (yz + wx) * 1;
+  out[4] = (xy - wz) * sy;
+  out[5] = (1 - (xx + zz)) * sy;
+  out[6] = (yz + wx) * sy;
   out[7] = 0;
-  out[8] = (xz + wy) * 1;
-  out[9] = (yz - wx) * 1;
-  out[10] = (1 - (xx + yy)) * 1;
+  out[8] = (xz + wy) * sz;
+  out[9] = (yz - wx) * sz;
+  out[10] = (1 - (xx + yy)) * sz;
   out[11] = 0;
   out[12] = pose.position.x;
   out[13] = pose.position.y;

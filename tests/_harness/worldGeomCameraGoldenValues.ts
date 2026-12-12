@@ -2929,6 +2929,18 @@ export const POSE_GOLDEN: Record<string, PoseGoldenValue> = {
   "view": "32b2d71e24342a2b4aa99acd8a78549c",
   "world": "d5eae9f1c27a0a7578c942c6ab4c74b7"
  },
+ "mirrored scale (-1, 1, 1)": {
+  "view": "db0d4fdd01622727b1d125228074e627",
+  "world": "30387a6b9e07c24439f1fd8e2bde72af"
+ },
+ "mirrored scale (1, 1, -2) and pitch": {
+  "view": "7a1270f0c6a02a803f3207ed8d8263ba",
+  "world": "fab7e0fb7f19c6eb7d0660f093b75c79"
+ },
+ "scale 2": {
+  "view": "64432f80780142318c68f18f38df0cdf",
+  "world": "95a140b389155d256762f0c187ac5b06"
+ },
  "large coordinates": {
   "view": "fcbaddde0d3028222b685f762ac880aa",
   "world": "284574d48d91c89cb63a9afa69466a2c"

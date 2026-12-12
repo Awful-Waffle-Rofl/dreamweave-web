@@ -13,7 +13,7 @@
  *
  * Synthetic scene (always runs): boxes, tetrahedra, single and double sided quads, scaled and rotated roots, nested held copies
  * (known and unknown to the manager), a hidden object, UI-hidden objects and a UI-hidden held item, the player's own model,
- * about 1600 rays. Real scene (needs the dats): 43 portal.dat Setups with held items, about 1600 rays.
+ * about 1650 rays, including BackSide meshes, mirrored and skewed roots, degenerate triangles and geometry with a computed boundingBox. Real scene (needs the dats): 43 portal.dat Setups with held items, about 1600 rays.
  */
 import { describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -66,6 +66,8 @@ describe('@ac/world-geom pick - synthetic scene vs the pre-extraction three.js p
     // The known held copies (the sword, the dart on it, the UI-hidden one's holder) resolve to the item.
     expect(picked.has(0x80000f01)).toBe(true);
     expect(lines.some(([, l]) => /alone:[0-9.e+-]+\/2147487521/.test(l))).toBe(true); // the player's own sword (0x80000f21)
+    // The wider geometry: BackSide meshes, mirrored and skewed roots, degenerate triangles, boxed geometry are all found.
+    for (let g = 0x80000300; g <= 0x80000306; g++) expect(picked.has(g), g.toString(16)).toBe(true);
     // UI-hidden objects are never returned.
     expect(picked.has(0x80000100 + 13)).toBe(false);
     expect(picked.has(0x80000100 + 14)).toBe(false);

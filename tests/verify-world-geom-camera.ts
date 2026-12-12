@@ -115,12 +115,12 @@ describe('@ac/world-geom cameraMatrices - view matrix vs the pre-extraction came
 
   it('pins every pose (the golden table is complete)', () => {
     expect(poses.map((p) => p.name).sort()).toEqual(Object.keys(POSE_GOLDEN).sort());
-    expect(poses.length).toBe(11);
+    expect(poses.length).toBe(14);
   });
 
   it('cameraWorldMatrixInto and cameraViewMatrixInto equal the old matrixWorld and matrixWorldInverse, bit for bit, on every pose', () => {
     for (const p of poses) {
-      const pose = { position: { x: p.position[0], y: p.position[1], z: p.position[2] }, quaternion: { x: p.quaternion[0], y: p.quaternion[1], z: p.quaternion[2], w: p.quaternion[3] } };
+      const pose = { position: { x: p.position[0], y: p.position[1], z: p.position[2] }, quaternion: { x: p.quaternion[0], y: p.quaternion[1], z: p.quaternion[2], w: p.quaternion[3] }, ...(p.scale ? { scale: { x: p.scale[0], y: p.scale[1], z: p.scale[2] } } : {}) };
       const want = POSE_GOLDEN[p.name];
       expect(digestOf(cameraWorldMatrixInto(new Float64Array(16), pose)), `${p.name} world`).toBe(want.world);
       const view = cameraViewMatrixInto(new Float64Array(16), pose);

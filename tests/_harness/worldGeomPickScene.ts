@@ -81,7 +81,7 @@ function createData(guid: number, extra: Partial<CreateObjectData> = {}): Create
   } as unknown as CreateObjectData;
 }
 
-interface Placed { guid: number; model: THREE.Object3D; pos: [number, number, number]; yaw: number; scale: number; hidden?: boolean; uiHidden?: boolean }
+interface Placed { guid: number; model: THREE.Object3D; pos: [number, number, number]; yaw: number; scale: number; scale3?: [number, number, number]; hidden?: boolean; uiHidden?: boolean }
 interface HeldSpec { holder: number; guid: number; known: boolean }
 
 /** Build the manager for placed models: every model becomes a server object, held copies are attached by the caller. */
@@ -98,7 +98,7 @@ function assemble(name: string, placed: Placed[], self: THREE.Object3D, selfPos:
     const root = som.getObject(p.guid)!.mesh!;
     root.position.set(...p.pos);
     root.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yaw);
-    root.scale.setScalar(p.scale);
+    if (p.scale3) root.scale.set(...p.scale3); else root.scale.setScalar(p.scale);
     root.visible = !p.hidden;
     root.updateMatrixWorld(true);
     objects.push({ guid: p.guid, root });
@@ -147,6 +147,23 @@ function sphereAt(x: number, y: number, z: number, r: number): THREE.Mesh {
   return m;
 }
 
+
+/** A mesh with three's own bounding box computed, so Mesh.raycast runs its local box test (the pure side gets it as `box`). */
+function boxed(m: THREE.Mesh): THREE.Mesh { m.geometry.computeBoundingBox(); return m; }
+
+/** A triangle soup with degenerate members: a zero-area triangle (two equal corners), a collinear one, a repeated index, and two real triangles. */
+function degenerateMesh(side: THREE.Side): THREE.Mesh {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+    -1, 0, 0, 1, 0, 0, 0, 1.2, 0,          // 0-2: a real triangle
+    0.5, 0.2, 0, 0.5, 0.2, 0, 0.9, 0.7, 0, // 3-5: zero area (corners 3 and 4 equal)
+    -0.9, 0.1, 0, 0, 0.1, 0, 0.9, 0.1, 0,  // 6-8: collinear
+    0, 0.3, 0.2, 0.7, 0.3, 0.2, 0.3, 1.0, 0.2, // 9-11: a second real triangle, in front
+  ]), 3));
+  g.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 1, 2, 2, 2]), 1));
+  return new THREE.Mesh(g, mat(side));
+}
+
 function syntheticModel(i: number, rnd: () => number): THREE.Group {
   const root = new THREE.Group();
   const kind = i % 5;
@@ -187,6 +204,28 @@ export function buildSyntheticScene(): PickScene {
       hidden: i === 7, uiHidden: i === 13 || i === 14,
     });
   }
+
+  // Wider geometry for the three-equality proof: BackSide meshes, mirrored and non-uniformly scaled roots, degenerate
+  // triangles, and meshes whose geometry has a computed boundingBox (Mesh.raycast's local box test).
+  const backQuad = quad(THREE.BackSide, 1.2, 1.2); backQuad.position.y = 1.2;
+  const backBox = boxed(boxAt(0, 1.0, 0, 1.4, THREE.BackSide));
+  const mirror1 = new THREE.Group(); mirror1.add(part('part_0', boxed(tetraAt(0, 1, 0, 0.8)), boxAt(0.9, 0.5, 0, 0.5)));
+  const mirror2 = new THREE.Group(); mirror2.add(part('part_0', quad(THREE.FrontSide, 1, 1), quad(THREE.DoubleSide, 0.6, 0.6)));
+  (mirror2.children[0].children[0] as THREE.Mesh).position.set(0, 1, 0.3);
+  (mirror2.children[0].children[1] as THREE.Mesh).position.set(0.4, 1.6, -0.2);
+  const skew = new THREE.Group(); skew.add(part('part_0', boxed(boxAt(0, 1, 0, 1)), boxed(sphereAt(0.9, 1.6, 0, 0.5))));
+  const degen = new THREE.Group(); degen.add(part('part_0', degenerateMesh(THREE.FrontSide), (() => { const m = degenerateMesh(THREE.DoubleSide); m.position.set(0, 0, -0.5); return m; })()));
+  const back2 = new THREE.Group(); back2.add(part('part_0', boxed(tetraAt(0, 1, 0, 1)), (() => { const m = boxed(tetraAt(0, 1, 0, 0.5)); (m.material as THREE.Material).side = THREE.BackSide; return m; })()));
+  const wide: Array<[number, THREE.Object3D, [number, number, number], number, [number, number, number]?]> = [
+    [0x80000300, (() => { const g = new THREE.Group(); g.add(part('part_0', backQuad)); return g; })(), [22, 0, 2], 0.5],
+    [0x80000301, (() => { const g = new THREE.Group(); g.add(part('part_0', backBox)); return g; })(), [22, 0, 6], 1.9],
+    [0x80000302, mirror1, [22, 0, 10], 0.2, [-1, 1, 1]],
+    [0x80000303, mirror2, [22, 0, 14], 1.1, [1, 1, -1.3]],
+    [0x80000304, skew, [22, 0, 18], 0.7, [1.5, 0.6, 1.2]],
+    [0x80000305, degen, [26, 0, 4], 2.4],
+    [0x80000306, back2, [26, 0, 8], 0.9, [-0.8, 1.2, 1]],
+  ];
+  for (const [guid, model, pos, yaw, scale3] of wide) placed.push({ guid, model, pos, yaw, scale: 1, scale3 });
   // A holder with a held sword copy known to the manager, one unknown, and a nested copy.
   const holder = new THREE.Group();
   const hp = part('part_0', boxAt(0, 1, 0, 1));
