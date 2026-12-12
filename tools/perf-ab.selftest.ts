@@ -106,6 +106,11 @@ const rig = makeRig();
   const s = seriesOfFrames(f);
   check('seriesOfFrames: work is the phases summed, one value per frame, in the plausible range', s.workFrames.length === FRAMES && s.workFrames.every((v) => v > 5 && v < 40), `median ${median(s.workFrames).toFixed(2)} ms over ${s.workFrames.length} frames`);
   check('seriesOfFrames: the render split is in the phases and the vsync intervals are not', 'render.matrix' in s.phases && 'render.submit' in s.phases && !('rafIntervalMs' in s.phases) && !('frameIntervalMs' in s.phases));
+  // render.acgl2 is optional the same way (a page without acgl2 omits it): the series is over the frames that carry it, and is absent when none does.
+  const withAcgl2 = f.map((fr, i) => (i % 2 === 0 ? { ...fr, cost: { ...fr.cost, 'render.acgl2': 1.5 + i } } : fr));
+  const sa = seriesOfFrames(withAcgl2);
+  check('seriesOfFrames: render.acgl2 is a series over the frames that have it (not padded with 0), is not summed into work, and is absent on a page without acgl2',
+    sa.phases['render.acgl2']?.length === Math.ceil(FRAMES / 2) && sa.phases['render.acgl2'].every((v) => v >= 1.5) && JSON.stringify(sa.workFrames) === JSON.stringify(s.workFrames) && !('render.acgl2' in s.phases));
   // F1: gpuMs is optional per frame. A real timer lands on most frames but not the last few of a window (still in flight at read time): frame 0 has it, the end does not.
   const withGpu = (idx: ReadonlySet<number>): typeof f => f.map((fr, i) => (idx.has(i) ? { ...fr, cost: { ...fr.cost, gpuMs: 3 + i } } : fr));
   const lead = new Set(Array.from({ length: FRAMES - 3 }, (_, i) => i));        // present on all but the last 3 frames
