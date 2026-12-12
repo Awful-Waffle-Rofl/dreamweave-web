@@ -303,11 +303,11 @@ export class Acgl2ObjectFeed {
     if (cell !== 0 && this.sources.cellHeld) {
       // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
       const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
-      if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); rec.cellId = cell; rec.cellVer = ver; }
+      if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); // the id is made unsigned only on a miss: it boxes rec.cellId = cell; rec.cellVer = ver; }
       if (!rec.cellOk) { this.unfile(rec); return; }
     }
     let nCells = 0;
-    if (cell !== 0) { this.cellBuf[0] = cell | 0; nCells = 1; }
+    if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
@@ -465,10 +465,13 @@ export class Acgl2ObjectFeed {
 
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
 
-  /** The object's env cell (full id) as the host stamped it on the root, or 0 outdoors. */
+  /**
+   * The object's env cell as the host stamped it on the root, as an INT32 (the full id's bits), or 0 outdoors. An int32 is returned and cached untagged: the full id
+   * is above 2^31 for every interior, and a double returned from this method is boxed (16 B) on every call. Measured: 16 B per indoor object per frame before.
+   */
   private cellOf(mesh: THREE.Object3D): number {
     const id = mesh.userData.objCellId;
-    return typeof id === 'number' && isEnvCell(id) ? id : 0;
+    return typeof id === 'number' && isEnvCell(id) ? id | 0 : 0;
   }
 
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */

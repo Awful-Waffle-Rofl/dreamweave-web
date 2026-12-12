@@ -74,13 +74,13 @@ describe('server-object feed: bytes per update, isolated', () => {
       out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
     }
     const c = build('outdoor');
-    let keep: Float64Array | null = null;
-    const control = worst(() => { c.step(); keep = new Float64Array(128); });
+    let keep: number[] | null = null;
+    const control = worst(() => { c.step(); keep = new Array<number>(128).fill(1.5); });
     void keep;
     console.log('ALLOC ' + out.join(' | ') + ` | control ${control}`);
     expect(controlGrowth()).toBeGreaterThan(250_000);
     expect(control).toBeGreaterThan(800_000);
-    // Loose ceilings: they pin "not hundreds of bytes per object", not zero. Tighten when the number is attributed.
-    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(64);
+    // Ceiling: under one boxed number (16 B) per object per frame; measured 0.07 to 0.09 B outdoors and animated, and 16 B indoors before the cell id was kept as an int32.
+    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(8);
   });
 });
