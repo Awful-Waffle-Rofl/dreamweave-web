@@ -25,7 +25,7 @@ import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import {
   TextureDecoder, buildGfxObjGeometry, getPartPlacements, acFrameMatrix, surfaceDrawState, surfaceDelayList, surfaceIsTextured,
-  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, type RgbaImage,
+  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, type RgbaImage,
 } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../gl/MeshArena.js';
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
@@ -107,6 +107,8 @@ export interface ChainRec {
   key: number;
   refs: number;
   dead: boolean;
+  /** `ModelLib.chainSlots` memo: the distinct surface slots of every level mesh (the levels are fixed once the chain is built). */
+  slotsMemo?: number[];
 }
 
 export interface ObjectPart {
@@ -133,11 +135,29 @@ export interface ObjectRec {
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
-type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean; triedAt: number };
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
 
 /** `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). */
 type Acquired = { h: LayerHandle; paletted: boolean } | typeof REFUSED | null;
 const REFUSED = Symbol('refused');
+
+/**
+ * A surface slot whose texture an ObjDesc changed (A3.1): its own row of the surface-record texture and the texture layer it samples. Reference counted by
+ * the objects (`SurfaceRemap` pairs) that use it; at zero it waits in the grace LRU (`overrideGraceLimit`) before its layer and slot are released.
+ */
+export interface OverrideBinding {
+  /** `surfaceId * 2 + clamp` of the surface, then `|` and the image id: one binding per (surface, wrap, resolved image). */
+  readonly key: string;
+  readonly slot: number;
+  readonly bucket: number;
+  /** The image id the layer is held under (what `releaseImage` gives back). */
+  readonly imageId: string;
+  refs: number;
+}
+/** `overrideFor` outcome: the texture arrays are full even after the grace list was flushed. */
+export const OVERRIDE_REFUSED = Symbol('override-refused');
+/** Override bindings kept after their last user is gone, so a creature that comes back quickly does not decode again. */
+export const OVERRIDE_GRACE_LIMIT = 64;
 
 /** Idle object records kept for reuse before the oldest are evicted (a block crossing reuses most of them). */
 export const IDLE_OBJECT_LIMIT = 256;
@@ -171,6 +191,12 @@ export class ModelLib {
   /** Object records no live part uses, oldest first. */
   private readonly idle = new Set<ObjectRec>();
   private pressure = false;
+  /** Override bindings (A3.1) by key, all of them: in use (refs > 0) or in grace (refs 0). */
+  private readonly overrides = new Map<string, OverrideBinding>();
+  /** The override bindings nobody uses, oldest first (a Map keeps insertion order; reviving one deletes and re-adds it). */
+  private readonly overrideGrace = new Map<string, OverrideBinding>();
+  /** How many unused override bindings are kept (each holds a texture layer). 0 releases at once. */
+  overrideGraceLimit = OVERRIDE_GRACE_LIMIT;
 
   constructor(
     private readonly src: ModelSources,
@@ -271,7 +297,7 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded, triedAt: this.textures.layersFreed };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
@@ -335,6 +361,109 @@ export class ModelLib {
     this.surfaceBindings.delete(b.key);
     this.bindingBySlot.delete(slot);
     this.freeSlots.push(slot);
+  }
+
+  // ------------------------------------------------------------------------------------------------------ overrides (A3.1)
+
+  /**
+   * The distinct surface slots a part chain draws with, over every level mesh (a degrade level lists the same surfaces as level 0, and a
+   * (surface, wrap) pair has one slot library-wide, so a remap keyed by these slots reaches every level). Memoized on the chain.
+   */
+  chainSlots(chain: number): readonly number[] {
+    const c = this.chains[chain];
+    if (!c || c.dead) return [];
+    if (c.slotsMemo) return c.slotsMemo;
+    const out: number[] = [];
+    for (let i = 0; i < c.levelMesh.length; i++) {
+      const mi = c.levelMesh[i];
+      if (mi < 0) continue;
+      for (const sl of this.meshes[mi].slots) if (!out.includes(sl)) out.push(sl);
+    }
+    c.slotsMemo = out;
+    return out;
+  }
+
+  /** The surface a slot belongs to (null: the slot is not a live surface binding). */
+  slotSurface(slot: number): { surfaceId: number; clamp: boolean; surface: Surface | null; imageId: string } | null {
+    const b = this.bindingBySlot.get(slot);
+    return b ? { surfaceId: Math.floor(b.key / 2), clamp: (b.key & 1) === 1, surface: b.surf, imageId: b.imageId } : null;
+  }
+
+  /**
+   * The binding that draws surface slot `fromSlot` for an object whose ObjDesc changes its textures: `surfaceTextureSource` (world-geom, the choice
+   * three.js's MaterialFactory makes) names the texture and palette, the image id is `t:<texture>:<palette>:<clip>:<clamp>` where the palette is the
+   * composite's content hash (`paletteHash`, world-geom `hashPaletteColors`, computed once per ObjDesc by the caller) or the palette file id (0 = none),
+   * and the layer is the one every object asking for the same image shares. The returned binding holds a reference: give it back with `releaseOverride`.
+   * Null = nothing to change (the surface draws no texture, or the change resolves to the image the surface already has). An undecodable texture
+   * falls to the surface's solid colour, as `surfaceBinding` does. `OVERRIDE_REFUSED` = the arrays are full (the grace list was flushed first).
+   */
+  overrideFor(fromSlot: number, texOverrides: Map<number, number> | undefined, paletteColors: number[] | undefined, paletteHash: string): OverrideBinding | null | typeof OVERRIDE_REFUSED {
+    const b = this.bindingBySlot.get(fromSlot);
+    const s = b?.surf;
+    if (!b || !s) return null;
+    const src = surfaceTextureSource(s, undefined, texOverrides, paletteColors);
+    if (!src) return null;
+    const clamp = (b.key & 1) === 1;
+    const pal = src.paletteColors ? paletteHash : String(src.paletteId ?? 0);
+    const imageId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${clamp ? 1 : 0}`;
+    if (imageId === b.imageId) return null;
+    const key = `${b.key}|${imageId}`;
+    const have = this.overrides.get(key);
+    if (have) {
+      if (have.refs++ === 0) this.overrideGrace.delete(key);
+      return have;
+    }
+    const decode = (): RgbaImage | null => {
+      try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; }
+    };
+    let r = this.acquire(imageId, decode, clamp);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, clamp);
+    if (r === REFUSED) return OVERRIDE_REFUSED;
+    let layer: LayerHandle, held: string, paletted = false;
+    if (r) { layer = r.h; held = imageId; paletted = r.paletted; } else {
+      // Undecodable: the surface's solid colour for good, as surfaceBinding falls back.
+      const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
+      const sc = this.solidAcquire(s.colorValue ? s.colorValue & 0xffffff : unlit ? 0xffffff : 0xcccccc) ?? this.missingAcquire();
+      if (!sc) return OVERRIDE_REFUSED;
+      layer = sc.h; held = sc.id;
+    }
+    const slot = this.freeSlots.pop() ?? this.nextSlot++;
+    this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
+    delete this.slotBucket[slot];
+    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, refs: 1 };
+    this.overrides.set(key, ob);
+    return ob;
+  }
+
+  /** Give back a reference taken by `overrideFor`. At zero the binding waits in the grace list; past `overrideGraceLimit` the oldest unused ones go. */
+  releaseOverride(ob: OverrideBinding): void {
+    if (ob.refs <= 0) return;
+    if (--ob.refs > 0) return;
+    this.overrideGrace.set(ob.key, ob);
+    this.trimGrace(this.overrideGraceLimit);
+  }
+
+  private trimGrace(limit: number): number {
+    let freed = 0;
+    while (this.overrideGrace.size > limit) {
+      const [key, ob] = this.overrideGrace.entries().next().value as [string, OverrideBinding];
+      this.overrideGrace.delete(key);
+      this.overrides.delete(key);
+      this.releaseImage(ob.imageId);
+      this.freeSlots.push(ob.slot);
+      freed++;
+    }
+    return freed;
+  }
+
+  /** Release every unused override binding now (the arrays refused a texture). Returns how many went. */
+  flushGrace(): number { return this.trimGrace(0); }
+
+  /** Texture layers freed so far (never decreases): a refused override can only start to succeed after this changes. */
+  get layersFreed(): number { return this.textures.layersFreed; }
+
+  get overrideStats(): { bindings: number; inUse: number; grace: number } {
+    return { bindings: this.overrides.size, inUse: this.overrides.size - this.overrideGrace.size, grace: this.overrideGrace.size };
   }
 
   // ---------------------------------------------------------------------------------------------------------------- meshes

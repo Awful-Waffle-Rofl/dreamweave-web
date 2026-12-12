@@ -1080,6 +1080,7 @@ export class World {
           const mesh = meshes[mi];
           st.partsDrawn++;
           const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one)
+          const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
           const ordered = mesh.ordered;
           const pun = this.punchOf[i];
           if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
@@ -1087,7 +1088,7 @@ export class World {
           for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
             const p = batches.pipeline[b];
             let bk = batches.bucket[b], sl = batches.slot[b];
-            if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+            if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
             if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
               if (ordered) this.pushTail(p, bk, i, sl, batches.first[b], batches.count[b]);
               else this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
@@ -1127,6 +1128,7 @@ export class World {
         const mesh = meshes[mi];
         st.partsDrawn++;
         const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
+        const ord = rm !== null ? this.dyn!.ordinalOf(i) : -1;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
         this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
         const pun = this.punchOf[i];
@@ -1135,7 +1137,7 @@ export class World {
         for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
           const p = CELL_PIPELINE_OF[batches.pipeline[b]];
           let bk = batches.bucket[b], sl = batches.slot[b];
-          if (rm !== null) { const j = rm.find(sl); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
+          if (rm !== null) { const j = rm.findAt(sl, ord); if (j >= 0) { sl = rm.toSlot[j]; bk = rm.toBucket[j]; } } // a dynamic object's surface remap
           if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, bk, i, sl, batches.first[b], batches.count[b]);
           else {
             if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
