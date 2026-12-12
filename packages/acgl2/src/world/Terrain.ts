@@ -1,0 +1,202 @@
+/**
+ * Terrain model: one arena mesh per landblock at its retail LOD, one row of per-cell layer words per block, and the two texture
+ * arrays (terrain colour, alpha maps) the `land` program composites from (see shaders/land.ts for the composite and its order).
+ *
+ *  - Geometry and the per-cell inputs come from @ac/world-geom: `LandblockMesh` at 8 cells per side, `buildLandblockLod` below that
+ *    (retail seams by `dir`, or the Enhanced `stitch` plan), exactly the builders the three.js TerrainRenderer uses.
+ *  - What each cell layers is `planCellLayers` (the three.js path's own decision code); `packCellLayers` packs it as 2 x RGBA32UI per
+ *    cell. The packer stores dat texture ids (0x0500xxxx, low 16 bits); a GPU path needs array layers, so `remapLayers` rewrites every
+ *    16-bit texture field to (array layer + 1), 0 = none, in the same bit positions.
+ *  - The cell-layer texture is 128 texels (64 cells x 2) wide and one row per block slot, RGBA32UI, uploaded by dirty row.
+ */
+import { LandblockMesh, buildLandblockLod, planCellLayers, packCellLayers, PACKED_WORDS_PER_CELL, PACKED_TEXTURE_HIGH, type BlockLod, type CellView, type LandblockData, type LayerTexMerge } from '@ac/world-geom';
+import type { TextureDecoder, RgbaImage } from '@ac/world-geom';
+import type { GlStateCache } from '../gl/GlStateCache.js';
+import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import { TEX_UNIT_CELLS } from '../gl/Units.js';
+import type { MeshGeometryInput } from '../gl/MeshArena.js';
+import type { TextureArrays } from '../gl/TextureArrays.js';
+
+export const CELL_TEXELS_PER_ROW = 128;
+const WORDS_PER_BLOCK = CELL_TEXELS_PER_ROW * 4;
+
+/** The block-LOD-independent source of one landblock. */
+export interface BlockSource {
+  landblockId: number;
+  heights: number[];
+  terrain: number[];
+  landHeightTable?: Float32Array;
+}
+
+export interface TerrainGeometry {
+  side: number;
+  geom: MeshGeometryInput;
+  words: Uint32Array;
+  minY: number;
+  maxY: number;
+}
+
+/** Build one block's geometry and packed layer words (layer ids still dat ids; call `remapLayers`). */
+export function buildTerrainGeometry(src: BlockSource, lod: BlockLod, texMerge: LayerTexMerge): TerrainGeometry {
+  const data: LandblockData = { heights: src.heights, terrain: src.terrain, landHeightTable: src.landHeightTable, landblockId: src.landblockId };
+  let positions: Float32Array, normals: Float32Array, uvs: Float32Array, indices: Uint16Array;
+  let view: CellView;
+  if (lod.sideCells === 8) {
+    const m = new LandblockMesh(data, lod.stitch);
+    ({ positions, normals, uvs, indices } = m.geometry);
+    view = { side: 8, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits };
+  } else {
+    const m = buildLandblockLod(data, lod);
+    ({ positions, normals, uvs, indices } = m.geometry);
+    view = { side: lod.sideCells, positions, cellTerrainTypes: m.cellTerrainTypes, cellRoadMasks: m.cellRoadMasks, cellCornerTerrainTypes: m.cellCornerTerrainTypes, cellCornerRoadBits: m.cellCornerRoadBits };
+  }
+  // Winding: acgl2's meshes are the reversed winding world-geom gives models (back faces culled, the host's view carries the AC -> Y-up
+  // mirror), i.e. the right-handed cross product of a ground triangle points DOWN. Terrain index order comes from the three.js
+  // path, which draws it double sided and so never needed to agree: wind every triangle that way.
+  windDown(positions, indices);
+  const plan = planCellLayers(view, texMerge);
+  const words = packCellLayers(plan);
+  let minY = Infinity, maxY = -Infinity;
+  for (let i = 1; i < positions.length; i += 3) { if (positions[i] < minY) minY = positions[i]; if (positions[i] > maxY) maxY = positions[i]; }
+  return {
+    side: lod.sideCells,
+    geom: { positions, normals, uvs, indices, surfaceIndices: new Uint8Array(indices.length / 3) },
+    words, minY, maxY,
+  };
+}
+
+/**
+ * Make every ground triangle's right-handed normal point DOWN (cross.y < 0): swap two indices of each triangle that points up. The
+ * terrain is a heightfield, so "down" is a per-triangle fact; the three.js index order mixes both windings (it draws double sided).
+ */
+export function windDown(positions: Float32Array, indices: Uint16Array): void {
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const a = indices[t] * 3, b = indices[t + 1] * 3, c = indices[t + 2] * 3;
+    const ux = positions[b] - positions[a], uz = positions[b + 2] - positions[a + 2];
+    const vx = positions[c] - positions[a], vz = positions[c + 2] - positions[a + 2];
+    const ny = uz * vx - ux * vz;
+    if (ny > 0) { const tmp = indices[t + 1]; indices[t + 1] = indices[t + 2]; indices[t + 2] = tmp; }
+  }
+}
+
+/** Replace every 16-bit texture id field of packed cells by (layer + 1) from the given id -> layer maps (0 when unknown). */
+export function remapLayers(words: Uint32Array, cells: number, terrain: ReadonlyMap<number, number>, alpha: ReadonlyMap<number, number>): void {
+  const map = (low: number, m: ReadonlyMap<number, number>): number => (low === 0 ? 0 : (m.get(((PACKED_TEXTURE_HIGH << 16) | low) >>> 0) ?? 0) + 0);
+  const lo = (w: number): number => w & 0xffff, hi = (w: number): number => w >>> 16;
+  for (let c = 0; c < cells; c++) {
+    const o = c * PACKED_WORDS_PER_CELL;
+    words[o + 1] = (map(lo(words[o + 1]), terrain) | (map(hi(words[o + 1]), terrain) << 16)) >>> 0;
+    words[o + 2] = (map(lo(words[o + 2]), terrain) | (map(hi(words[o + 2]), terrain) << 16)) >>> 0;
+    // w3: low = base terrain texture; the high half (blend types) stays.
+    words[o + 3] = ((words[o + 3] & 0xffff0000) | map(lo(words[o + 3]), terrain)) >>> 0;
+    words[o + 4] = (map(lo(words[o + 4]), alpha) | (map(hi(words[o + 4]), alpha) << 16)) >>> 0;
+    words[o + 5] = (map(lo(words[o + 5]), alpha) | (map(hi(words[o + 5]), alpha) << 16)) >>> 0;
+    words[o + 6] = map(lo(words[o + 6]), alpha) >>> 0;
+  }
+}
+
+/** Nearest-neighbour resample (terrain and alpha-map arrays are one bucket each, so every image must share a size). */
+export function resizeNearest(img: RgbaImage, w: number, h: number): RgbaImage {
+  if (img.width === w && img.height === h) return img;
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(img.height - 1, Math.floor((y * img.height) / h));
+    for (let x = 0; x < w; x++) {
+      const sx = Math.min(img.width - 1, Math.floor((x * img.width) / w));
+      const s = (sy * img.width + sx) * 4, d = (y * w + x) * 4;
+      out[d] = img.data[s]; out[d + 1] = img.data[s + 1]; out[d + 2] = img.data[s + 2]; out[d + 3] = img.data[s + 3];
+    }
+  }
+  return { data: out, width: w, height: h };
+}
+
+/** The terrain and alpha-map layers of a region: texture id -> array layer + 1. */
+export class TerrainTextures {
+  readonly terrainLayer = new Map<number, number>();
+  readonly alphaLayer = new Map<number, number>();
+  /** Images whose size was not the array's (resampled), for the report. */
+  resized = 0;
+  private size = [0, 0];
+  private asize = [0, 0];
+
+  constructor(readonly terrain: TextureArrays, readonly alpha: TextureArrays, private readonly decoder: TextureDecoder) {}
+
+  private add(arr: TextureArrays, map: Map<number, number>, id: number, size: number[], clamp: boolean): void {
+    if (map.has(id) || id === 0) return;
+    let img: RgbaImage | null = null;
+    try { img = this.decoder.getRGBA(id); } catch { img = null; }
+    if (!img) return;
+    if (size[0] === 0) { size[0] = img.width; size[1] = img.height; }
+    if (img.width !== size[0] || img.height !== size[1]) { img = resizeNearest(img, size[0], size[1]); this.resized++; }
+    const h = arr.acquire(`${clamp ? 'a' : 't'}:${id}`, { width: img.width, height: img.height, wrap: clamp ? 'clamp' : 'repeat' }, img.data);
+    if (h) map.set(id, h.layer + 1);
+  }
+
+  /** Load every terrain texture and every alpha map the region's TexMerge names. */
+  load(texMerge: LayerTexMerge): void {
+    for (const d of texMerge.terrainDesc) this.add(this.terrain, this.terrainLayer, d.terrainTex.texGID, this.size, false);
+    for (const m of texMerge.cornerTerrainMaps) this.add(this.alpha, this.alphaLayer, m.texGID, this.asize, true);
+    for (const m of texMerge.sideTerrainMaps) this.add(this.alpha, this.alphaLayer, m.texGID, this.asize, true);
+    for (const m of texMerge.roadMaps) this.add(this.alpha, this.alphaLayer, m.roadTexGID, this.asize, true);
+  }
+}
+
+/** The RGBA32UI per-cell layer texture: one row per block slot (unit TEX_UNIT_CELLS). */
+export class CellLayerTexture {
+  readonly data = new Uint32Array(MAX_BLOCKS * WORDS_PER_BLOCK);
+  private readonly dirty = new Uint8Array(MAX_BLOCKS);
+  private tex: WebGLTexture | null = null;
+  private lost = true;
+  uploadCalls = 0;
+
+  constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache) {}
+
+  get texture(): WebGLTexture | null { return this.tex; }
+
+  /** Write a block's packed cells into its row (the rest of the row is cleared). */
+  setRow(row: number, words: Uint32Array): void {
+    const o = row * WORDS_PER_BLOCK;
+    this.data.fill(0, o, o + WORDS_PER_BLOCK);
+    this.data.set(words.subarray(0, Math.min(words.length, WORDS_PER_BLOCK)), o);
+    this.dirty[row] = 1;
+  }
+
+  clearRow(row: number): void { this.data.fill(0, row * WORDS_PER_BLOCK, (row + 1) * WORDS_PER_BLOCK); this.dirty[row] = 1; }
+
+  /** The GL texture is gone (context loss): the next flush re-creates it and re-uploads every row. */
+  markLost(): void { this.tex = null; this.lost = true; this.dirty.fill(1); }
+
+  flush(): void {
+    const gl = this.gl;
+    if (this.lost || !this.tex) {
+      this.cache.unpackDefaults();
+      const t = gl.createTexture();
+      this.cache.bindTexture2D(TEX_UNIT_CELLS, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, MAX_BLOCKS);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, MAX_BLOCKS, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data);
+      this.cache.note(7);
+      this.uploadCalls++;
+      this.tex = t; this.lost = false; this.dirty.fill(0);
+      return;
+    }
+    let r = 0;
+    let bound = false;
+    while (r < MAX_BLOCKS) {
+      if (!this.dirty[r]) { r++; continue; }
+      let e = r;
+      while (e < MAX_BLOCKS && this.dirty[e]) e++;
+      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(TEX_UNIT_CELLS, this.tex); bound = true; }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, CELL_TEXELS_PER_ROW, e - r, gl.RGBA_INTEGER, gl.UNSIGNED_INT, this.data.subarray(r * WORDS_PER_BLOCK, e * WORDS_PER_BLOCK));
+      this.cache.note();
+      this.uploadCalls++;
+      this.dirty.fill(0, r, e);
+      r = e;
+    }
+  }
+
+  dispose(): void { if (this.tex) this.gl.deleteTexture(this.tex); this.tex = null; }
+}

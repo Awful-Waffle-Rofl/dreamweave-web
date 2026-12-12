@@ -1,0 +1,739 @@
+/**
+ * The world model: loaded landblocks, their parts filed into 24 m outdoor cells, and the per-frame cull / level pick / list fill.
+ *
+ * ---- Storage (no per-part objects anywhere in the frame path) -------------------------------------------------------------
+ * Parts live column-wise in typed arrays (`PartStore`); a part's index IS its row in the PartMatrices texture. Cell filing is a
+ * per-block 64-cell array of singly linked lists over node pools (`head[slot * 64 + cell]`, `nodePart`, `nodeNext`). A part is
+ * filed into EVERY cell its bounding sphere touches (a sphere on a cell corner is in 4 cells), in every loaded block it reaches, so a
+ * part that straddles a block edge is found from either side; a per-frame stamp makes it draw once.
+ *
+ * ---- Frame ---------------------------------------------------------------------------------------------------------------
+ *   beginFrame(f): f64 frustum from view/proj -> for each loaded block: sphere test -> its 64 cells: sphere test -> each filed part:
+ *   stamp, sphere test, retail's degrade level (selectDegradeLevel, same distance rules as the three.js SceneryInstancePool) ->
+ *   the level mesh's batches become draw records: opaque + clip into the opaque list (counting-sorted by pipeline rank then texture
+ *   bucket; ordered meshes keep their surface order in a tail), alpha into the alpha list (back to front by part distance).
+ *   Per-frame work allocates nothing once the lists have reached their working size (they double when a frame overflows them).
+ *
+ * ---- Not modelled (documented limitations, reported in the PR) -----------------------------------------------------------
+ *   billboard degrade modes (the part always draws unrotated), interiors / EnvCells, creatures, day/night.
+ */
+import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import type { GlStateCache } from '../gl/GlStateCache.js';
+import type { PartMatrices } from '../gl/DataTextures.js';
+import type { FrameUbos } from '../gl/Ubo.js';
+import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
+import { REC_INTS } from '../draw/Executor.js';
+import {
+  PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
+} from '../draw/Pipelines.js';
+import { selectDegradeLevel, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
+import { farLodBlock, type BlockLod } from '@ac/world-geom';
+import { Frustum } from './Frustum.js';
+import { colLen, mul4 } from './Math4.js';
+import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
+import type { BatchTable, ChainRec, MeshEntry, ObjectRec } from './ModelLib.js';
+import type { LayerTexMerge } from '@ac/world-geom';
+
+export const CELL_SIZE = 24;
+export const BLOCK_SIZE = 192;
+const CELLS_PER_BLOCK = 64;
+/** Vertical slack added to a cell's sphere: tall objects hang over a cell whose terrain is low. */
+const OBJECT_HEIGHT_PAD = 128;
+const KEY_BUCKETS = 1024;
+/** Opaque-list rank of each pipeline (LAND first, then the punch, opaque, the LEQUAL redraw, clip). */
+const RANKS = 5;
+
+/** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
+export interface ModelStore {
+  readonly batches: BatchTable;
+  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'>>;
+  readonly chains: ReadonlyArray<ChainRec>;
+  /** Context restore: re-add every mesh to the fresh arena and rewrite the batch rows' ranges in place. */
+  rebuildArena?(arena: MeshArena): void;
+}
+
+export const PART_BUILDING = 1;
+/** Marks a generated scenery part (informational: diagnostics and tests read it; drawing does not). */
+export const PART_SCENERY = 2;
+
+export interface FrameInputLike {
+  view: Float64Array;
+  proj: Float32Array;
+  cameraPos: Float64Array;
+  env: {
+    sunDir: Float32Array; sunColor: Float32Array; ambient: Float32Array; objectAmbientScale: number;
+    fog: { color: Float32Array; near: number; far: number } | null;
+  };
+  degMul: number;
+  outputSrgb: boolean;
+  timeSec?: number;
+}
+
+export interface WorldStats {
+  partsTested: number;
+  partsDrawn: number;
+  cullMs: number;
+  blocksDrawn: number;
+  cellsWalked: number;
+  records: number;
+  alphaRecords: number;
+}
+
+interface BlockTerrain {
+  src: BlockSource;
+  /** lod key (side * 16 + dir) -> mesh. */
+  meshes: Map<number, { rec: MeshRec; words: Uint32Array; minY: number; maxY: number; side: number }>;
+  current: { rec: MeshRec; side: number } | null;
+}
+
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+export class World {
+  // ------------------------------------------------------------------------------------------------------ blocks
+  readonly slotByKey = new Int16Array(65536).fill(-1);
+  readonly blockKey = new Int32Array(MAX_BLOCKS).fill(-1);
+  readonly blockOrigins = new Float64Array(MAX_BLOCKS * 3);
+  readonly blockSide = new Float32Array(MAX_BLOCKS);
+  readonly blockMinY = new Float32Array(MAX_BLOCKS);
+  readonly blockMaxY = new Float32Array(MAX_BLOCKS);
+  readonly blockHasTerrain = new Uint8Array(MAX_BLOCKS);
+  /** Highest slot in use + 1 (the Blocks UBO count). */
+  blockCount = 0;
+  private readonly freeSlots: number[] = [];
+  private readonly terrain: Array<BlockTerrain | null> = new Array(MAX_BLOCKS).fill(null);
+  private readonly blockPartHead = new Int32Array(MAX_BLOCKS).fill(-1);
+
+  // ---------------------------------------------------------------------------------------------------- part store
+  private cap = 0;
+  cx!: Float64Array; cy!: Float64Array; cz!: Float64Array;
+  sx!: Float64Array; sy!: Float64Array; sz!: Float64Array;
+  ox!: Float64Array; oy!: Float64Array; oz!: Float64Array;
+  rad!: Float32Array; invScale!: Float32Array;
+  chainOf!: Int32Array; blockOf!: Int32Array; stamp!: Int32Array; nextInBlock!: Int32Array; punchOf!: Int32Array;
+  /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
+  objOf!: Int32Array;
+  flags!: Uint8Array; alive!: Uint8Array;
+  private partTop = 0;
+  private freeParts: number[] = [];
+  liveParts = 0;
+
+  // ------------------------------------------------------------------------------------------------- cell filing
+  private readonly head = new Int32Array(MAX_BLOCKS * CELLS_PER_BLOCK).fill(-1);
+  private nodePart = new Int32Array(1 << 14);
+  private nodeNext = new Int32Array(1 << 14);
+  private nodeTop = 0;
+  private freeNodes: number[] = [];
+  nodeCount = 0;
+
+  // ---------------------------------------------------------------------------------------------------- punch meshes
+  private punchFirst: number[] = [];
+  private punchCount: number[] = [];
+
+  // ------------------------------------------------------------------------------------------------------- frame
+  private readonly frustum = new Frustum();
+  private frameStamp = 0;
+  private viewerBX = -9999;
+  private viewerBY = -9999;
+  private lodDirty = true;
+  private readonly activeSlots = new Int32Array(MAX_BLOCKS);
+  private activeCount = 0;
+  private scheme: 'retail' = 'retail';
+
+  /** Draw lists. `opaqueList` = sorted records then the ordered tail; the executor reads `opaqueCount` records. */
+  opaqueList = new Int32Array(REC_INTS * 4096);
+  opaqueCount = 0;
+  alphaList = new Int32Array(REC_INTS * 1024);
+  alphaCount = 0;
+  private opRec = new Int32Array(REC_INTS * 4096);
+  private opKey = new Int32Array(4096);
+  private opN = 0;
+  private tailRec = new Int32Array(REC_INTS * 256);
+  private tailN = 0;
+  private alRec = new Int32Array(REC_INTS * 1024);
+  private alDist = new Float64Array(1024);
+  private alOrder = new Int32Array(1024);
+  private alN = 0;
+  private readonly sortCounts = new Int32Array(RANKS * KEY_BUCKETS + 1);
+
+  /** Time `cull` into `stats.cullMs`. Off by default: reading the clock allocates. */
+  profile = false;
+  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0 };
+  /** Number of times a list or pool had to grow during a frame (0 in steady state). */
+  growEvents = 0;
+
+  /** Terrain textures + cell-layer texture (set by `setTerrainTextures`). */
+  terrainTex: TerrainTextures | null = null;
+  cellTex: CellLayerTexture | null = null;
+  private texMerge: LayerTexMerge | null = null;
+
+  constructor(
+    private readonly cache: GlStateCache,
+    private arena: MeshArena,
+    private readonly parts: PartMatrices,
+    private ubos: FrameUbos,
+    public store: ModelStore,
+  ) {
+    this.growParts(4096);
+    for (let s = MAX_BLOCKS - 1; s >= 0; s--) this.freeSlots.push(s);
+  }
+
+  // =========================================================================================================== terrain
+  setTerrainTextures(tex: TerrainTextures, cells: CellLayerTexture, texMerge: LayerTexMerge): void {
+    this.terrainTex = tex; this.cellTex = cells; this.texMerge = texMerge;
+  }
+
+  /** Slot of a landblock id (0xXXYYFFFF or any id with the block bytes on top), or -1. */
+  slotOf(landblockId: number): number {
+    return this.slotByKey[((landblockId >>> 24) & 0xff) << 8 | ((landblockId >>> 16) & 0xff)];
+  }
+
+  /** Reserve a slot for a block (idempotent). Returns -1 when all MAX_BLOCKS slots are in use. */
+  addBlock(landblockId: number): number {
+    const bx = (landblockId >>> 24) & 0xff, by = (landblockId >>> 16) & 0xff;
+    const key = bx << 8 | by;
+    const have = this.slotByKey[key];
+    if (have >= 0) return have;
+    const slot = this.freeSlots.pop();
+    if (slot === undefined) return -1;
+    this.slotByKey[key] = slot;
+    this.blockKey[slot] = key;
+    this.blockOrigins[slot * 3] = bx * BLOCK_SIZE; this.blockOrigins[slot * 3 + 1] = 0; this.blockOrigins[slot * 3 + 2] = by * BLOCK_SIZE;
+    this.blockSide[slot] = 8;
+    this.blockMinY[slot] = 0; this.blockMaxY[slot] = 0;
+    this.blockHasTerrain[slot] = 0;
+    this.blockPartHead[slot] = -1;
+    this.head.fill(-1, slot * CELLS_PER_BLOCK, (slot + 1) * CELLS_PER_BLOCK);
+    if (slot + 1 > this.blockCount) this.blockCount = slot + 1;
+    this.rebuildActive();
+    this.lodDirty = true;
+    return slot;
+  }
+
+  private rebuildActive(): void {
+    let n = 0;
+    for (let s = 0; s < this.blockCount; s++) if (this.blockKey[s] >= 0) this.activeSlots[n++] = s;
+    this.activeCount = n;
+  }
+
+  /** Attach terrain data to a block (building the LOD mesh lazily at first draw). */
+  setBlockTerrain(slot: number, src: BlockSource): void {
+    this.dropTerrain(slot);
+    this.terrain[slot] = { src, meshes: new Map(), current: null };
+    this.blockHasTerrain[slot] = 1;
+    this.lodDirty = true;
+    // Height range from the full-resolution heights (the cull sphere); the LOD meshes keep the same extremes (they sample it).
+    const t = src.landHeightTable;
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < src.heights.length; i++) { const h = t ? t[src.heights[i]] : src.heights[i] * 2; if (h < mn) mn = h; if (h > mx) mx = h; }
+    this.blockMinY[slot] = Number.isFinite(mn) ? mn : 0; this.blockMaxY[slot] = Number.isFinite(mx) ? mx : 0;
+  }
+
+  private dropTerrain(slot: number): void {
+    const t = this.terrain[slot];
+    if (!t) return;
+    for (const m of t.meshes.values()) this.arena.remove(m.rec.id);
+    this.terrain[slot] = null;
+    this.blockHasTerrain[slot] = 0;
+    this.cellTex?.clearRow(slot);
+  }
+
+  private lodKey(l: BlockLod): number { return l.sideCells * 16 + (l.dir as number); }
+
+  /** Build (once) and select the mesh a block draws at `lod`; writes the block's cell-layer row. */
+  private applyLod(slot: number, lod: BlockLod): void {
+    const t = this.terrain[slot];
+    if (!t || !this.texMerge || !this.terrainTex || !this.cellTex) return;
+    const key = this.lodKey(lod);
+    let m = t.meshes.get(key);
+    if (!m) {
+      const g = buildTerrainGeometry(t.src, lod, this.texMerge);
+      const rec = this.arena.add(g.geom, () => ({ slot: 0, list: 'opaque' }));
+      remapLayers(g.words, g.side * g.side, this.terrainTex.terrainLayer, this.terrainTex.alphaLayer);
+      m = { rec, words: g.words, minY: g.minY, maxY: g.maxY, side: g.side };
+      t.meshes.set(key, m);
+    }
+    t.current = { rec: m.rec, side: m.side };
+    this.blockSide[slot] = m.side;
+    this.cellTex.setRow(slot, m.words);
+  }
+
+  /** The current terrain mesh of a block (tests, the smoke tool). */
+  terrainMesh(slot: number): { rec: MeshRec; side: number } | null { return this.terrain[slot]?.current ?? null; }
+
+  // ===================================================================================================== part storage
+  private growParts(cap: number): void {
+    const f64 = (a: Float64Array | undefined): Float64Array => { const n = new Float64Array(cap); if (a) n.set(a); return n; };
+    const f32 = (a: Float32Array | undefined): Float32Array => { const n = new Float32Array(cap); if (a) n.set(a); return n; };
+    const i32 = (a: Int32Array | undefined): Int32Array => { const n = new Int32Array(cap); if (a) n.set(a); return n; };
+    const u8 = (a: Uint8Array | undefined): Uint8Array => { const n = new Uint8Array(cap); if (a) n.set(a); return n; };
+    this.cx = f64(this.cx); this.cy = f64(this.cy); this.cz = f64(this.cz);
+    this.sx = f64(this.sx); this.sy = f64(this.sy); this.sz = f64(this.sz);
+    this.ox = f64(this.ox); this.oy = f64(this.oy); this.oz = f64(this.oz);
+    this.rad = f32(this.rad); this.invScale = f32(this.invScale);
+    this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
+    this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
+    this.flags = u8(this.flags); this.alive = u8(this.alive);
+    this.cap = cap;
+  }
+
+  /** Register a punch mesh (arena range, indices both windings) and get its id for `addPart`'s `punch` argument. */
+  addPunchMesh(first: number, count: number): number {
+    this.punchFirst.push(first); this.punchCount.push(count);
+    return this.punchFirst.length - 1;
+  }
+
+  /**
+   * Add one part: `m` is its column-major world matrix (f64, world = AC (x, y, z) -> (x, z, y), block-origin included), `origin` the owning
+   * object's origin (world; the degrade distance rule reads it), `chain` an index of the store's chains.
+   * Returns the part index (its PartMatrices row), or -1 when the block has no slot or the chain is invalid.
+   */
+  addPart(slot: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags = 0, punch = -1): number {
+    const c = this.store.chains[chain];
+    if (!c || this.blockKey[slot] < 0) return -1;
+    const mesh = this.store.meshes[c.boundsMesh];
+    let i: number;
+    if (this.freeParts.length > 0) i = this.freeParts.pop()!;
+    else { if (this.partTop === this.cap) this.growParts(this.cap * 2); i = this.partTop++; }
+    const sx = colLen(m, 0), sy = colLen(m, 1), sz = colLen(m, 2);
+    // Bounding sphere: the mesh's local sphere through the matrix.
+    this.cx[i] = m[0] * mesh.cx + m[4] * mesh.cy + m[8] * mesh.cz + m[12];
+    this.cy[i] = m[1] * mesh.cx + m[5] * mesh.cy + m[9] * mesh.cz + m[13];
+    this.cz[i] = m[2] * mesh.cx + m[6] * mesh.cy + m[10] * mesh.cz + m[14];
+    this.rad[i] = mesh.radius * Math.max(sx, sy, sz);
+    this.sx[i] = m[0] * c.sortX + m[4] * c.sortY + m[8] * c.sortZ + m[12];
+    this.sy[i] = m[1] * c.sortX + m[5] * c.sortY + m[9] * c.sortZ + m[13];
+    this.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
+    this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
+    this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
+    this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1;
+    this.punchOf[i] = punch; this.objOf[i] = this.curObj;
+    this.nextInBlock[i] = this.blockPartHead[slot];
+    this.blockPartHead[slot] = i;
+    this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
+    this.liveParts++;
+    this.fileSphere(i, -1);
+    return i;
+  }
+
+  /**
+   * Add every part of an object (`rec` from ModelLib.objectFor) at `entry` (column-major world matrix). The object origin used by the
+   * degrade rule is the entry matrix translation.
+   */
+  addObject(slot: number, rec: ObjectRec, entry: ArrayLike<number>, flags = 0, punchOf?: (gfxId: number) => number): number {
+    let n = 0;
+    const m = this.scratchM;
+    this.curObj = rec.objId | 0;
+    for (const p of rec.parts) {
+      mul4(m, entry, p.local);
+      if (this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1) >= 0) n++;
+    }
+    return n;
+  }
+  private readonly scratchM = new Float64Array(16);
+  private curObj = 0;
+
+  /** Free every part of a block (the terrain stays). */
+  clearObjects(slot: number): void {
+    let i = this.blockPartHead[slot];
+    if (i < 0) return;
+    while (i >= 0) {
+      const nx = this.nextInBlock[i];
+      this.alive[i] = 0; this.freeParts.push(i); this.liveParts--;
+      i = nx;
+    }
+    this.blockPartHead[slot] = -1;
+    this.purgeDeadNodes();
+  }
+
+  /** Drop a block: its terrain, its parts and every cell node pointing at them. */
+  removeBlock(landblockId: number): void {
+    const slot = this.slotOf(landblockId);
+    if (slot < 0) return;
+    this.clearObjects(slot);
+    this.dropTerrain(slot);
+    // Free this block's own cell lists (nodes of parts owned by neighbours too).
+    for (let c = 0; c < CELLS_PER_BLOCK; c++) {
+      let n = this.head[slot * CELLS_PER_BLOCK + c];
+      while (n >= 0) { const nx = this.nodeNext[n]; this.freeNode(n); n = nx; }
+      this.head[slot * CELLS_PER_BLOCK + c] = -1;
+    }
+    this.slotByKey[this.blockKey[slot]] = -1;
+    this.blockKey[slot] = -1;
+    this.freeSlots.push(slot);
+    this.freeSlots.sort((a, b) => b - a);
+    while (this.blockCount > 0 && this.blockKey[this.blockCount - 1] < 0) this.blockCount--;
+    this.rebuildActive();
+  }
+
+  /** Re-file every part of every loaded block (after the neighbour set changed: a block loaded next to existing ones). */
+  private refileNeighbours(slot: number): void {
+    const bx = this.blockKey[slot] >> 8, by = this.blockKey[slot] & 0xff;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const x = bx + dx, y = by + dy;
+        if (x < 0 || x > 255 || y < 0 || y > 255) continue;
+        const ns = this.slotByKey[x << 8 | y];
+        if (ns < 0) continue;
+        for (let i = this.blockPartHead[ns]; i >= 0; i = this.nextInBlock[i]) this.fileSphere(i, slot);
+      }
+    }
+  }
+
+  /** Call after a block's slot exists and its neighbours may hold parts that reach into it (a block loaded late). */
+  finishBlock(slot: number): void { this.refileNeighbours(slot); }
+
+  // ===================================================================================================== cell filing
+  private allocNode(): number {
+    let n: number;
+    if (this.freeNodes.length > 0) n = this.freeNodes.pop()!;
+    else {
+      if (this.nodeTop === this.nodePart.length) {
+        const np = new Int32Array(this.nodeTop * 2); np.set(this.nodePart); this.nodePart = np;
+        const nn = new Int32Array(this.nodeTop * 2); nn.set(this.nodeNext); this.nodeNext = nn;
+      }
+      n = this.nodeTop++;
+    }
+    this.nodeCount++;
+    return n;
+  }
+  private freeNode(n: number): void { this.freeNodes.push(n); this.nodeCount--; }
+
+  /** File part `i` into every loaded cell its sphere touches (only cells of block `only` when >= 0). */
+  private fileSphere(i: number, only: number): void {
+    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i];
+    const x0 = Math.floor((cx - r) / CELL_SIZE), x1 = Math.floor((cx + r) / CELL_SIZE);
+    const z0 = Math.floor((cz - r) / CELL_SIZE), z1 = Math.floor((cz + r) / CELL_SIZE);
+    const r2 = r * r;
+    for (let gx = x0; gx <= x1; gx++) {
+      const bx = gx >> 3;
+      if (bx < 0 || bx > 255) continue;
+      const rx = gx * CELL_SIZE;
+      const ddx = cx < rx ? rx - cx : cx > rx + CELL_SIZE ? cx - rx - CELL_SIZE : 0;
+      for (let gz = z0; gz <= z1; gz++) {
+        const by = gz >> 3;
+        if (by < 0 || by > 255) continue;
+        const rz = gz * CELL_SIZE;
+        const ddz = cz < rz ? rz - cz : cz > rz + CELL_SIZE ? cz - rz - CELL_SIZE : 0;
+        if (ddx * ddx + ddz * ddz > r2) continue;
+        const slot = this.slotByKey[bx << 8 | by];
+        if (slot < 0 || (only >= 0 && slot !== only)) continue;
+        const h = slot * CELLS_PER_BLOCK + (gx & 7) * 8 + (gz & 7);
+        const n = this.allocNode();
+        this.nodePart[n] = i; this.nodeNext[n] = this.head[h]; this.head[h] = n;
+      }
+    }
+  }
+
+  /** Drop cell nodes whose part has been freed (one pass over every live block's cells). */
+  private purgeDeadNodes(): void {
+    for (let a = 0; a < this.activeCount; a++) {
+      const s = this.activeSlots[a];
+      for (let c = 0; c < CELLS_PER_BLOCK; c++) {
+        const h = s * CELLS_PER_BLOCK + c;
+        let prev = -1;
+        let n = this.head[h];
+        while (n >= 0) {
+          const nx = this.nodeNext[n];
+          if (this.alive[this.nodePart[n]] === 0) {
+            if (prev < 0) this.head[h] = nx; else this.nodeNext[prev] = nx;
+            this.freeNode(n);
+          } else prev = n;
+          n = nx;
+        }
+      }
+    }
+  }
+
+  /** Part indices filed in one cell (tests). */
+  cellParts(slot: number, cell: number, out: number[] = []): number[] {
+    for (let n = this.head[slot * CELLS_PER_BLOCK + cell]; n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
+    return out;
+  }
+
+  // ===================================================================================================== frame: cull
+  private growOp(): void {
+    this.growEvents++;
+    const cap = this.opKey.length * 2;
+    const r = new Int32Array(cap * REC_INTS); r.set(this.opRec); this.opRec = r;
+    const k = new Int32Array(cap); k.set(this.opKey); this.opKey = k;
+  }
+  private growTail(): void {
+    this.growEvents++;
+    const r = new Int32Array(this.tailRec.length * 2); r.set(this.tailRec); this.tailRec = r;
+  }
+  private growAlpha(): void {
+    this.growEvents++;
+    const cap = this.alDist.length * 2;
+    const r = new Int32Array(cap * REC_INTS); r.set(this.alRec); this.alRec = r;
+    const d = new Float64Array(cap); d.set(this.alDist); this.alDist = d;
+    this.alOrder = new Int32Array(cap);
+  }
+
+  private rankOf(pipeline: number): number {
+    switch (pipeline) {
+      case PIPE_LAND: return 0;
+      case PIPE_PUNCH: return 1;
+      case PIPE_MESH_OPAQUE: return 2;
+      case PIPE_MESH_OPAQUE_LEQUAL: return 3;
+      default: return 4; // PIPE_MESH_CLIP
+    }
+  }
+
+  private pushOp(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
+    if (this.opN === this.opKey.length) this.growOp();
+    const o = this.opN * REC_INTS;
+    const r = this.opRec;
+    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
+    this.opKey[this.opN++] = this.rankOf(pipeline) * KEY_BUCKETS + (bucket >= KEY_BUCKETS - 1 ? KEY_BUCKETS - 1 : bucket + 1);
+  }
+  private pushTail(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
+    if ((this.tailN + 1) * REC_INTS > this.tailRec.length) this.growTail();
+    const o = this.tailN++ * REC_INTS;
+    const r = this.tailRec;
+    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
+  }
+  private pushAlpha(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number, dist: number): void {
+    if (this.alN === this.alDist.length) this.growAlpha();
+    const o = this.alN * REC_INTS;
+    const r = this.alRec;
+    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
+    this.alDist[this.alN++] = dist;
+  }
+
+  /** The viewer's block changed (or terrain was added): re-pick every block's terrain LOD. */
+  private updateLods(bx: number, by: number): void {
+    for (let a = 0; a < this.activeCount; a++) {
+      const s = this.activeSlots[a];
+      if (!this.blockHasTerrain[s]) continue;
+      const k = this.blockKey[s];
+      this.applyLod(s, farLodBlock(this.scheme, (k >> 8) - bx, (k & 0xff) - by));
+    }
+  }
+
+  /**
+   * The CPU half of a frame: frustum, cull, LOD pick and list fill. No GL. Returns nothing; `opaqueList/opaqueCount`,
+   * `alphaList/alphaCount` and `stats` hold the result.
+   */
+  cull(f: FrameInputLike): void {
+    const t0 = this.profile ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
+    const st = this.stats;
+    st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0;
+    this.opN = 0; this.tailN = 0; this.alN = 0;
+    this.frameStamp++;
+    const stampNow = this.frameStamp;
+    this.frustum.setFromViewProj(f.view, f.proj);
+    const cam = f.cameraPos;
+    const camX = cam[0], camY = cam[1], camZ = cam[2];
+    const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
+      this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
+      this.updateLods(vbx, vby);
+    }
+    const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
+    const objDist2dSq = World.objectDistance2dSq(degMul);
+    const fr = this.frustum;
+    const lib = this.store;
+    const batches = lib.batches;
+    const meshes = lib.meshes;
+    const chains = lib.chains;
+
+    for (let a = 0; a < this.activeCount; a++) {
+      const slot = this.activeSlots[a];
+      const bx0 = this.blockOrigins[slot * 3], bz0 = this.blockOrigins[slot * 3 + 2];
+      const minY = this.blockMinY[slot], maxY = this.blockMaxY[slot];
+      const midY = (minY + maxY) * 0.5;
+      const halfH = (maxY - minY) * 0.5;
+      const blockR = Math.sqrt(2 * 96 * 96 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
+      if (!fr.sphereVisible(bx0 + 96, midY, bz0 + 96, blockR)) continue;
+      st.blocksDrawn++;
+      const tr = this.terrain[slot];
+      if (tr && tr.current) this.pushOp(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount);
+      const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
+      for (let c = 0; c < CELLS_PER_BLOCK; c++) {
+        let n = this.head[slot * CELLS_PER_BLOCK + c];
+        if (n < 0) continue;
+        const ccx = bx0 + (c >> 3) * CELL_SIZE + 12, ccz = bz0 + (c & 7) * CELL_SIZE + 12;
+        if (!fr.sphereVisible(ccx, midY, ccz, cellR)) continue;
+        st.cellsWalked++;
+        for (; n >= 0; n = this.nodeNext[n]) {
+          const i = this.nodePart[n];
+          if (this.stamp[i] === stampNow) continue;
+          this.stamp[i] = stampNow;
+          st.partsTested++;
+          if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
+          const chain = chains[this.chainOf[i]];
+          const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq);
+          const mi = chain.levelMesh[level];
+          if (mi < 0) continue;
+          const mesh = meshes[mi];
+          st.partsDrawn++;
+          const ordered = mesh.ordered;
+          const pun = this.punchOf[i];
+          if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
+          let dsq = -1;
+          for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
+            const p = batches.pipeline[b];
+            if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
+              if (ordered) this.pushTail(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+              else this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
+            } else {
+              if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
+              this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+            }
+          }
+        }
+      }
+    }
+    this.sortOpaque();
+    this.sortAlpha();
+    st.records = this.opaqueCount;
+    st.alphaRecords = this.alphaCount;
+    if (this.profile) st.cullMs = now() - t0;
+  }
+
+  /** Render::object_distance_2dsq for a deg_mul (degradeLevelDerived(degMul).objectSortDistance squared, without its allocation). */
+  static objectDistance2dSq(degMul: number): number {
+    const p = degMul < -1 ? -1 : degMul > 1 ? 1 : degMul;
+    const d = p >= 0 ? 25 + 25 * p : 25 + 17 * p;
+    return d * d;
+  }
+
+  /**
+   * The degrade level of part `i` for a viewer: retail GfxObjDegradeInfo::get_degrade over the distance the three.js
+   * SceneryInstancePool.selectLevel measures: a building part its own sort-centre distance; any other part the viewer's 2-D distance to
+   * its land cell's centre when that is beyond MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq,
+   * else the part's sort centre, each times 1 / the part's Y scale. A chain without degrade info is always level 0.
+   */
+  pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number): number {
+    const deg = this.store.chains[this.chainOf[i]].degrades;
+    if (!deg) return 0;
+    const sc = this.invScale[i];
+    let dist: number;
+    if (this.flags[i] & PART_BUILDING) {
+      const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ;
+      dist = Math.sqrt(dx * dx + dy * dy + dz * dz) * sc;
+    } else {
+      const ox = this.ox[i], oz = this.oz[i];
+      const lcx = (Math.floor(ox / CELL_SIZE) + 0.5) * CELL_SIZE, lcz = (Math.floor(oz / CELL_SIZE) + 0.5) * CELL_SIZE;
+      const cdx = lcx - camX, cdz = lcz - camZ;
+      const cellDist = Math.sqrt(cdx * cdx + cdz * cdz);
+      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) dist = cellDist * sc;
+      else {
+        const odx = ox - camX, odz = oz - camZ;
+        if (odx * odx + odz * odz >= objDist2dSq) {
+          const dy = this.oy[i] - camY;
+          dist = Math.sqrt(odx * odx + dy * dy + odz * odz) * sc;
+        } else {
+          const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ;
+          dist = Math.sqrt(dx * dx + dy * dy + dz * dz) * sc;
+        }
+      }
+    }
+    return selectDegradeLevel(deg, dist, 50, degMul);
+  }
+
+  /** The mesh part `i` draws at `level` (-1: nothing). */
+  meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
+
+  /** Counting sort of the opaque records by (pipeline rank, bucket); stable. The ordered tail follows. */
+  private sortOpaque(): void {
+    const n = this.opN, tail = this.tailN;
+    const total = n + tail;
+    if (this.opaqueList.length < total * REC_INTS) { this.growEvents++; this.opaqueList = new Int32Array(Math.max(total * REC_INTS, this.opaqueList.length * 2)); }
+    const counts = this.sortCounts;
+    counts.fill(0);
+    const keys = this.opKey;
+    for (let i = 0; i < n; i++) counts[keys[i] + 1]++;
+    for (let k = 1; k < counts.length; k++) counts[k] += counts[k - 1];
+    const src = this.opRec, dst = this.opaqueList;
+    for (let i = 0; i < n; i++) {
+      const to = counts[keys[i]]++ * REC_INTS;
+      const from = i * REC_INTS;
+      dst[to] = src[from]; dst[to + 1] = src[from + 1]; dst[to + 2] = src[from + 2];
+      dst[to + 3] = src[from + 3]; dst[to + 4] = src[from + 4]; dst[to + 5] = src[from + 5];
+    }
+    const base = n * REC_INTS;
+    const t = this.tailRec;
+    for (let i = 0, e = tail * REC_INTS; i < e; i++) dst[base + i] = t[i];
+    this.opaqueCount = total;
+  }
+
+  /** `a` is drawn BEFORE `b`: farther first; equal distance keeps insertion order. */
+  private alLt(a: number, b: number): boolean {
+    const d = this.alDist;
+    return d[a] > d[b] || (d[a] === d[b] && a < b);
+  }
+
+  private alSift(start: number, end: number): void {
+    const ord = this.alOrder;
+    let root = start;
+    for (;;) {
+      let child = root * 2 + 1;
+      if (child >= end) return;
+      if (child + 1 < end && this.alLt(ord[child], ord[child + 1])) child++;
+      if (this.alLt(ord[root], ord[child])) { const t = ord[root]; ord[root] = ord[child]; ord[child] = t; root = child; } else return;
+    }
+  }
+
+  /** Back-to-front by part distance (heap sort over an index array: no allocation; ties keep insertion order). */
+  private sortAlpha(): void {
+    const n = this.alN;
+    if (this.alphaList.length < n * REC_INTS) { this.growEvents++; this.alphaList = new Int32Array(Math.max(n * REC_INTS, this.alphaList.length * 2)); }
+    const ord = this.alOrder;
+    for (let i = 0; i < n; i++) ord[i] = i;
+    for (let st = (n >> 1) - 1; st >= 0; st--) this.alSift(st, n);
+    for (let e = n - 1; e > 0; e--) { const t = ord[0]; ord[0] = ord[e]; ord[e] = t; this.alSift(0, e); }
+    const src = this.alRec, dst = this.alphaList;
+    for (let i = 0; i < n; i++) {
+      const from = ord[i] * REC_INTS, to = i * REC_INTS;
+      dst[to] = src[from]; dst[to + 1] = src[from + 1]; dst[to + 2] = src[from + 2];
+      dst[to + 3] = src[from + 3]; dst[to + 4] = src[from + 4]; dst[to + 5] = src[from + 5];
+    }
+    this.alphaCount = n;
+  }
+
+  // ================================================================================================== frame: uniforms
+  /** Upload the Frame and Blocks uniforms for a frame (after `cull`). */
+  updateUniforms(f: FrameInputLike): void {
+    this.ubos.update({
+      view: f.view, proj: f.proj, sunDir: f.env.sunDir, sunColor: f.env.sunColor, ambient: f.env.ambient,
+      objectAmbientScale: f.env.objectAmbientScale, fog: f.env.fog, outputSrgb: f.outputSrgb, time: f.timeSec ?? 0,
+    }, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
+  }
+
+  /** World translation of part `i` (from its matrix row; tests and the parity tool). */
+  partWorldPos(i: number, out: Float64Array): Float64Array {
+    const sh = this.parts.tex.shadow;
+    const slot = this.blockOf[i];
+    out[0] = sh[i * 16 + 3] + this.blockOrigins[slot * 3];
+    out[1] = sh[i * 16 + 7] + this.blockOrigins[slot * 3 + 1];
+    out[2] = sh[i * 16 + 11] + this.blockOrigins[slot * 3 + 2];
+    return out;
+  }
+
+  /** Highest part index in use + 1 (iterate 0..partTop and test `alive`). */
+  get partLimit(): number { return this.partTop; }
+
+  /** The viewer block the terrain LODs were last picked for (tests). */
+  get viewerBlock(): { x: number; y: number } { return { x: this.viewerBX, y: this.viewerBY }; }
+
+  /** Replace the arena after a context restore: every terrain mesh re-adds from its CPU geometry on its next LOD pick. */
+  rebuildArena(arena: MeshArena): void {
+    this.arena = arena;
+    this.store.rebuildArena?.(arena);
+    for (let s = 0; s < this.blockCount; s++) {
+      const t = this.terrain[s];
+      if (t) { t.meshes.clear(); t.current = null; }
+    }
+    this.lodDirty = true;
+    if (this.cellTex) this.cellTex.markLost();
+  }
+
+  /** Re-point a punch mesh at a new arena range (context restore: the loader re-adds its geometry). */
+  setPunchMesh(id: number, first: number, count: number): void { this.punchFirst[id] = first; this.punchCount[id] = count; }
+
+  /** The Frame / Blocks uniform buffers were re-created (context restore). */
+  rebuildUbos(ubos: FrameUbos): void { this.ubos = ubos; }
+}
+
