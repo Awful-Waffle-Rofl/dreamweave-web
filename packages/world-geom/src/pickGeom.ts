@@ -1,0 +1,268 @@
+/**
+ * Three-free object picking: a ray against part bounding spheres and GfxObj triangles, nearest wins, with the rules
+ * PickOcclusion applies to the player's own model. Extracted for the acgl2 renderer (M6), which has no scene graph to hand to
+ * three's Raycaster: it describes its drawn parts as plain `PickPart` records and calls `pickParts`.
+ *
+ * The three.js client keeps raycasting its meshes (BatchedMesh proxies, layers, degrade levels and held copies hang off the
+ * scene graph there); this is the same computation, not a replacement for it. It reproduces `Mesh.raycast` of three r186
+ * operation for operation, so for the same inputs its distances are three's own, bit for bit:
+ *   1. the part's bounding sphere (the geometry's, computed from all of its positions when none is given) moved to world
+ *      space (centre through the matrix, radius times the largest column scale);
+ *   2. the ray recast to `near`; a ray whose start is outside the sphere must meet it within far - near;
+ *   3. the ray moved into the part's local space (inverse matrix), and tested against the local bounding box when there is one;
+ *   4. every triangle (watertight test), front-face culled for a FrontSide part, back-face culled for BackSide, both faces for
+ *      DoubleSide; a hit is mapped back to world space and its distance is measured from the ORIGINAL ray origin and kept
+ *      only inside [near, far].
+ * `pickParts` then takes the nearest hit over the parts in the order given; the first part wins a tie, as the three.js
+ * pick does (a stable sort inside an object, a strict `<` across objects). Hidden parts are not skipped by three, so the
+ * caller leaves out exactly what three's raycast would not visit (a hidden ROOT, a part off the ray's layers).
+ *
+ * Not modelled (the shipped meshes use none): material arrays with geometry groups, draw ranges, morph targets, skinning,
+ * instancing.
+ */
+import { invert4Into } from './cameraMatrices.js';
+
+/** three's Side values. */
+export const PICK_FRONT_SIDE = 0;
+export const PICK_BACK_SIDE = 1;
+export const PICK_DOUBLE_SIDE = 2;
+
+export interface PickVec3 { x: number; y: number; z: number }
+
+/** A ray as three's Raycaster holds it: `direction` is unit length; `near` and `far` bound the hit distance (far may be Infinity). */
+export interface PickRay { origin: PickVec3; direction: PickVec3; near: number; far: number }
+
+export interface PickSphere { x: number; y: number; z: number; r: number }
+export interface PickBox { min: PickVec3; max: PickVec3 }
+
+/** One drawn part (a three.js Mesh, or its acgl2 equivalent). */
+export interface PickPart {
+  /** What a hit on this part resolves to: the object's id, or a held copy's item id (unknown held items resolve to the holder). */
+  id: number;
+  /** The part's local-to-world matrix, column-major (three's `matrixWorld.elements`). */
+  world: ArrayLike<number>;
+  /** Vertex positions, xyz triples. */
+  positions: ArrayLike<number>;
+  /** Triangle vertex indices; null for a non-indexed part (consecutive triples). */
+  indices: ArrayLike<number> | null;
+  /** PICK_FRONT_SIDE, PICK_BACK_SIDE or PICK_DOUBLE_SIDE. */
+  side: number;
+  /** The geometry's local bounding sphere; absent: computed from `positions` once and stored here, as three does. */
+  sphere?: PickSphere | null;
+  /** The geometry's local bounding box when it has one (three tests it only when it exists); absent: not tested. */
+  box?: PickBox | null;
+  /** The resolved object is UI-hidden: when it is the nearest hit nothing is found (retail 004e5ad0). */
+  uiHidden?: boolean;
+}
+
+export interface PickHit { id: number; distance: number; part: number }
+
+/** BufferGeometry.computeBoundingSphere: the bounding box's centre, then the farthest vertex from it. */
+export function computePickSphere(positions: ArrayLike<number>): PickSphere {
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const n = Math.floor(positions.length / 3);
+  for (let i = 0; i < n; i++) {
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+  let maxRadiusSq = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = cx - positions[i * 3], dy = cy - positions[i * 3 + 1], dz = cz - positions[i * 3 + 2];
+    maxRadiusSq = Math.max(maxRadiusSq, dx * dx + dy * dy + dz * dz);
+  }
+  return { x: cx, y: cy, z: cz, r: Math.sqrt(maxRadiusSq) };
+}
+
+// Scratch, module-owned: a pick allocates nothing per part.
+const inv = new Float64Array(16);
+// World-space ray after recast (ox..), local-space ray (lx..).
+let rox = 0, roy = 0, roz = 0;
+let lox = 0, loy = 0, loz = 0, ldx = 0, ldy = 0, ldz = 0;
+// Intersection point (triangle test result), local space.
+let hx = 0, hy = 0, hz = 0;
+
+/** Ray.intersectTriangle: sets hx/hy/hz and returns true on a hit. The ray is the local one (lox.. ldx..). */
+function triangle(ax: number, ay: number, az: number, bx_: number, by_: number, bz_: number, cx_: number, cy_: number, cz_: number, backfaceCulling: boolean): boolean {
+  const dx = ldx, dy = ldy, dz = ldz;
+  const aox = ax - lox, aoy = ay - loy, aoz = az - loz;
+  const box = bx_ - lox, boy = by_ - loy, boz = bz_ - loz;
+  const cox = cx_ - lox, coy = cy_ - loy, coz = cz_ - loz;
+  const adx = Math.abs(dx), ady = Math.abs(dy), adz = Math.abs(dz);
+  let dkx: number, dky: number, dkz: number;
+  let akx: number, aky: number, akz: number, bkx: number, bky: number, bkz: number, ckx: number, cky: number, ckz: number;
+  if (adx >= ady && adx >= adz) {
+    dkz = dx; akz = aox; bkz = box; ckz = cox;
+    if (dx >= 0) { dkx = dy; dky = dz; akx = aoy; aky = aoz; bkx = boy; bky = boz; ckx = coy; cky = coz; }
+    else { dkx = dz; dky = dy; akx = aoz; aky = aoy; bkx = boz; bky = boy; ckx = coz; cky = coy; }
+  } else if (ady >= adz) {
+    dkz = dy; akz = aoy; bkz = boy; ckz = coy;
+    if (dy >= 0) { dkx = dz; dky = dx; akx = aoz; aky = aox; bkx = boz; bky = box; ckx = coz; cky = cox; }
+    else { dkx = dx; dky = dz; akx = aox; aky = aoz; bkx = box; bky = boz; ckx = cox; cky = coz; }
+  } else {
+    dkz = dz; akz = aoz; bkz = boz; ckz = coz;
+    if (dz >= 0) { dkx = dx; dky = dy; akx = aox; aky = aoy; bkx = box; bky = boy; ckx = cox; cky = coy; }
+    else { dkx = dy; dky = dx; akx = aoy; aky = aox; bkx = boy; bky = box; ckx = coy; cky = cox; }
+  }
+  if (dkz === 0) return false;
+  const sx = dkx / dkz, sy = dky / dkz, sz = 1 / dkz;
+  const px = akx - sx * akz, py = aky - sy * akz;
+  const qx = bkx - sx * bkz, qy = bky - sy * bkz;
+  const rx = ckx - sx * ckz, ry = cky - sy * ckz;
+  const u = rx * qy - ry * qx;
+  const v = px * ry - py * rx;
+  const w = qx * py - qy * px;
+  if (backfaceCulling) {
+    if (u < 0 || v < 0 || w < 0) return false;
+  } else if ((u < 0 || v < 0 || w < 0) && (u > 0 || v > 0 || w > 0)) return false;
+  const det = u + v + w;
+  if (det === 0) return false;
+  const tScaled = sz * (u * akz + v * bkz + w * ckz);
+  if (det > 0 ? tScaled < 0 : tScaled > 0) return false;
+  const t = tScaled / det;
+  hx = lox + dx * t; hy = loy + dy * t; hz = loz + dz * t;
+  return true;
+}
+
+/** Ray.intersectsBox on the local ray. */
+function meetsBox(box: PickBox): boolean {
+  let tmin: number, tmax: number, tymin: number, tymax: number, tzmin: number, tzmax: number;
+  const invdirx = 1 / ldx, invdiry = 1 / ldy, invdirz = 1 / ldz;
+  if (invdirx >= 0) { tmin = (box.min.x - lox) * invdirx; tmax = (box.max.x - lox) * invdirx; }
+  else { tmin = (box.max.x - lox) * invdirx; tmax = (box.min.x - lox) * invdirx; }
+  if (invdiry >= 0) { tymin = (box.min.y - loy) * invdiry; tymax = (box.max.y - loy) * invdiry; }
+  else { tymin = (box.max.y - loy) * invdiry; tymax = (box.min.y - loy) * invdiry; }
+  if (tmin > tymax || tymin > tmax) return false;
+  if (tymin > tmin || isNaN(tmin)) tmin = tymin;
+  if (tymax < tmax || isNaN(tmax)) tmax = tymax;
+  if (invdirz >= 0) { tzmin = (box.min.z - loz) * invdirz; tzmax = (box.max.z - loz) * invdirz; }
+  else { tzmin = (box.max.z - loz) * invdirz; tzmax = (box.min.z - loz) * invdirz; }
+  if (tmin > tzmax || tzmin > tmax) return false;
+  if (tzmin > tmin || tmin !== tmin) tmin = tzmin;
+  if (tzmax < tmax || tmax !== tmax) tmax = tzmax;
+  return !(tmax < 0);
+}
+
+/**
+ * The nearest hit distance of `ray` on one part, or Infinity (three's `Mesh.raycast` then the minimum of its intersections).
+ * Distances are in world space, measured from the ray's own origin.
+ */
+export function rayPartDistance(ray: PickRay, part: PickPart): number {
+  const e = part.world;
+  const positions = part.positions;
+  if (part.sphere == null) part.sphere = computePickSphere(positions);
+  const sp = part.sphere;
+  // Sphere.applyMatrix4: centre through the matrix (with three's w divide), radius times the largest column scale.
+  const w0 = 1 / (e[3] * sp.x + e[7] * sp.y + e[11] * sp.z + e[15]);
+  const scx = (e[0] * sp.x + e[4] * sp.y + e[8] * sp.z + e[12]) * w0;
+  const scy = (e[1] * sp.x + e[5] * sp.y + e[9] * sp.z + e[13]) * w0;
+  const scz = (e[2] * sp.x + e[6] * sp.y + e[10] * sp.z + e[14]) * w0;
+  const sxq = e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
+  const syq = e[4] * e[4] + e[5] * e[5] + e[6] * e[6];
+  const szq = e[8] * e[8] + e[9] * e[9] + e[10] * e[10];
+  const sr = sp.r * Math.sqrt(Math.max(sxq, syq, szq));
+  const dir = ray.direction, org = ray.origin;
+  // Ray.recast(near): origin + direction * near.
+  rox = org.x + dir.x * ray.near; roy = org.y + dir.y * ray.near; roz = org.z + dir.z * ray.near;
+  {
+    const dx = rox - scx, dy = roy - scy, dz = roz - scz;
+    if (!(dx * dx + dy * dy + dz * dz <= sr * sr)) {
+      // Ray.intersectSphere on the recast ray.
+      if (sr < 0) return Infinity;
+      const vx = scx - rox, vy = scy - roy, vz = scz - roz;
+      const tca = vx * dir.x + vy * dir.y + vz * dir.z;
+      const d2 = (vx * vx + vy * vy + vz * vz) - tca * tca;
+      const radius2 = sr * sr;
+      if (d2 > radius2) return Infinity;
+      const thc = Math.sqrt(radius2 - d2);
+      const t0 = tca - thc, t1 = tca + thc;
+      if (t1 < 0) return Infinity;
+      const t = t0 < 0 ? t1 : t0;
+      const hitx = rox + dir.x * t, hity = roy + dir.y * t, hitz = roz + dir.z * t;
+      const ddx = rox - hitx, ddy = roy - hity, ddz = roz - hitz;
+      if (ddx * ddx + ddy * ddy + ddz * ddz > (ray.far - ray.near) ** 2) return Infinity;
+    }
+  }
+  // The ray in the part's local space: origin through the inverse (w divide), direction transformed and normalised.
+  invert4Into(inv, e);
+  {
+    const x = org.x, y = org.y, z = org.z;
+    const w = 1 / (inv[3] * x + inv[7] * y + inv[11] * z + inv[15]);
+    lox = (inv[0] * x + inv[4] * y + inv[8] * z + inv[12]) * w;
+    loy = (inv[1] * x + inv[5] * y + inv[9] * z + inv[13]) * w;
+    loz = (inv[2] * x + inv[6] * y + inv[10] * z + inv[14]) * w;
+    const tx = dir.x, ty = dir.y, tz = dir.z;
+    const ax = inv[0] * tx + inv[4] * ty + inv[8] * tz;
+    const ay = inv[1] * tx + inv[5] * ty + inv[9] * tz;
+    const az = inv[2] * tx + inv[6] * ty + inv[10] * tz;
+    const k = 1 / (Math.sqrt(ax * ax + ay * ay + az * az) || 1);
+    ldx = ax * k; ldy = ay * k; ldz = az * k;
+  }
+  if (part.box != null && !meetsBox(part.box)) return Infinity;
+
+  const indices = part.indices;
+  const triangles = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
+  const backfaceCulling = part.side === PICK_FRONT_SIDE;
+  const flip = part.side === PICK_BACK_SIDE;
+  const near = ray.near, far = ray.far;
+  let best = Infinity;
+  for (let t = 0; t < triangles; t++) {
+    const a = indices ? indices[t * 3] : t * 3, b = indices ? indices[t * 3 + 1] : t * 3 + 1, c = indices ? indices[t * 3 + 2] : t * 3 + 2;
+    const ia = a * 3, ib = b * 3, ic = c * 3;
+    // BackSide tests the triangle reversed, with culling on.
+    const hit = flip
+      ? triangle(positions[ic], positions[ic + 1], positions[ic + 2], positions[ib], positions[ib + 1], positions[ib + 2], positions[ia], positions[ia + 1], positions[ia + 2], true)
+      : triangle(positions[ia], positions[ia + 1], positions[ia + 2], positions[ib], positions[ib + 1], positions[ib + 2], positions[ic], positions[ic + 1], positions[ic + 2], backfaceCulling);
+    if (!hit) continue;
+    // Vector3.applyMatrix4 of the local hit point, then the distance from the world ray origin.
+    const w = 1 / (e[3] * hx + e[7] * hy + e[11] * hz + e[15]);
+    const wx = (e[0] * hx + e[4] * hy + e[8] * hz + e[12]) * w;
+    const wy = (e[1] * hx + e[5] * hy + e[9] * hz + e[13]) * w;
+    const wz = (e[2] * hx + e[6] * hy + e[10] * hz + e[14]) * w;
+    const ex = org.x - wx, ey = org.y - wy, ez = org.z - wz;
+    const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
+    if (distance < near || distance > far) continue;
+    if (distance < best) best = distance;
+  }
+  return best;
+}
+
+/** The nearest hit over `parts` in the order given (the first wins a tie), or null. UI-hidden is NOT applied (see pickParts). */
+export function nearestPartHit(ray: PickRay, parts: ArrayLike<PickPart>): PickHit | null {
+  let best = Infinity, which = -1;
+  for (let i = 0; i < parts.length; i++) {
+    const d = rayPartDistance(ray, parts[i]);
+    if (d < best) { best = d; which = i; }
+  }
+  return which < 0 ? null : { id: parts[which].id, distance: best, part: which };
+}
+
+/**
+ * ServerObjectManager.pickAtScreenPos without the scene graph: the nearest part under the ray, its resolved id and the hit
+ * distance; null when nothing is hit, or when the nearest resolves to a UI-hidden object (retail's mouse-over treats it as
+ * nothing found, it does not fall through to what is behind it).
+ */
+export function pickParts(ray: PickRay, parts: ArrayLike<PickPart>): PickHit | null {
+  const hit = nearestPartHit(ray, parts);
+  if (!hit || parts[hit.part].uiHidden) return null;
+  return hit;
+}
+
+/**
+ * PickOcclusion.selfHitUnderRay's decision: the player's own model, hit at `selfDistance`, is the find unless an object was
+ * hit nearer (`targetDistance`; undefined = none, the player wins). The model is drawn only in third person: the caller
+ * passes no parts for an invisible one.
+ */
+export function selfWinsPick(selfDistance: number, targetDistance: number | undefined): boolean {
+  return targetDistance === undefined || selfDistance < targetDistance;
+}
+
+/** PickOcclusion.occluderIsNearer's decision: the occluder is hit, the target is hit, and the occluder is strictly nearer. */
+export function occluderNearer(occluderDistance: number | undefined, targetDistance: number | undefined): boolean {
+  return occluderDistance !== undefined && targetDistance !== undefined && occluderDistance < targetDistance;
+}
