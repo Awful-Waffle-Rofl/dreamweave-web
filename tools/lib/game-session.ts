@@ -195,7 +195,8 @@ function claimOnGoto(page: Page, browser: Browser, attached: boolean): void {
   const goto = page.goto.bind(page);
   page.goto = (async (url: string, options?: Parameters<Page['goto']>[1]) => {
     await claimAccountOrExit({ url }, browser, attached);
-    return goto(url, options);
+    // The tips-off decision rides on the navigation, never on the claim above (which read the raw URL).
+    return goto(navigationUrl(url), options);
   }) as Page['goto'];
 }
 
@@ -259,6 +260,26 @@ const TIPS_ON_RE = /^(1|on|true|yes)$/i;
 export function withToolTipsOff(url: string, params: Array<[string, string]>, env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
   if (params.some(([k]) => k === 'tips') || /[?&]tips=/.test(url) || TIPS_ON_RE.test((env.AC_TIPS ?? '').trim())) return params;
   return [...params, ['tips', '0']];
+}
+
+/**
+ * The URL a tool actually navigates to: `url` with the tools' `tips=0` decision applied (withToolTipsOff), idempotent, and `url`
+ * untouched when it already names `tips` or `AC_TIPS` opts out. enterWorld / enterCharSelect take a caller's own URL (often one
+ * the tool assembled by hand), so the decision is made here, on the way to `page.goto`, and ONLY there: the account claim and
+ * accountOf keep reading the raw URL the caller gave. A deployed player page ignores the param (dev / agent builds only), so a
+ * tool pointed at one (tools/live-drive.ts is) is not harmed by it and needs no exclusion.
+ */
+export function finalPageUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  return withParams(url, withToolTipsOff(url, [], env));
+}
+
+/**
+ * What `page.goto` is handed for `url` on a page from openSession: a URL that names an account is a game page (a tool's own
+ * hand-built URL included) and gets finalPageUrl; any other URL (a launcher page, an about: page, a download) is passed as given.
+ * The account claim reads the raw URL, before this.
+ */
+export function navigationUrl(url: string, env: NodeJS.ProcessEnv = process.env): string {
+  return accountOf(url) ? finalPageUrl(url, env) : url;
 }
 
 /** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
@@ -1017,7 +1038,8 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   });
   const makeCharacter = characterToCreate(opts.role, opts.createCharacter, accountOf(url));
   if (makeCharacter !== undefined && opts.createCharacter === undefined) opts = { ...opts, createCharacter: makeCharacter };
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const pageUrl = finalPageUrl(url); // what the page loads (and reloads): the raw `url` above stays the claim's and the account's
+  await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
   let onPoll = opts.onPoll ?? (opts.createCharacter ? createCharacterIfNeeded(opts.createCharacter) : undefined);
@@ -1044,7 +1066,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
     if (inner) await inner(p);
   };
   const ok = await waitForWorld(page, {
-    ...opts, url, onPoll,
+    ...opts, url: pageUrl, onPoll,
     ...(opts.launcher ? { reloadEveryMs: 0 } : {}),
   });
   if (!ok) {
@@ -1055,7 +1077,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   const ms = Date.now() - t0;
   if (opts.needsStaff) await assertStaffAccount(page, opts.launcher?.account ?? accountOf(url) ?? '', browser);
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
-  return { browser, page, url, ms, profileMode };
+  return { browser, page, url: pageUrl, ms, profileMode };
 }
 
 /** Launch with autoenter=false and wait for character select. */
@@ -1064,14 +1086,15 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   const claim = await claimAccountOrExit({ url });
   const { browser, page } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  const pageUrl = finalPageUrl(url);
+  await page.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 90_000 });
   await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
-  if (!(await waitForCharSelect(page, { ...opts, url }))) {
+  if (!(await waitForCharSelect(page, { ...opts, url: pageUrl }))) {
     await browser.close().catch(() => {});
     throw new Error(`character select never appeared (${redactSecrets(url)})`);
   }
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
-  return { browser, page, url };
+  return { browser, page, url: pageUrl };
 }
 
 // ── Front door driver (perf-login-hitch --door) ─────────────────────────────

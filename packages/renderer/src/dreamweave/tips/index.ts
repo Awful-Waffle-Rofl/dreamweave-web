@@ -153,6 +153,9 @@ export class TipsHost {
 
   setDisabled(disabled: boolean): void {
     this.engine.setDisabled(disabled, this.deps.now());
+    // Under the `?tips=0` override the engine already reads disabled, so a "tips off" is no change to it and nothing is saved: write it,
+    // as the same click does with no host (setTipsEnabled). "Tips on" is a real change and the engine saves it.
+    if (disabled && this.deps.forceDisabled) saveTipsState(this.deps.storage, this.engine.snapshot());
     if (!this.noticeShowing) this.hideCard(); // the notice ignores the tips switch
     this.pump();
   }
@@ -243,6 +246,11 @@ function tipsUrlOff(): boolean {
   try {
     return tipsOffByUrl(window.location.search, { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD });
   } catch { return false; }
+}
+
+/** The `?tips=0` override is on for this page (honoured build, param present, not ended by an explicit "tips on"). */
+export function tipsUrlOverrideActive(): boolean {
+  return tipsUrlOff();
 }
 
 function defaultDeps(): TipsHostDeps | null {

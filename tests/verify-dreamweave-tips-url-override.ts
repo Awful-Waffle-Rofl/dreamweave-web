@@ -13,8 +13,13 @@ import { loadDomWindow } from './_harness/dom.js';
 import { tipsOffByUrl } from '../packages/renderer/src/dreamweave/tips/urlOverride.js';
 import { WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
-import { notify, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
-import { doorUrl, gameUrl, withParams, withToolTipsOff } from '../tools/lib/game-session.ts';
+import { configureTips, notify, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled, tipsUrlOverrideActive } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { createSlowPromptDriver, slowPromptArmed } from '../packages/renderer/src/dreamweave/gfx/slowPrompt.js';
+import { DOWN_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
+import { SLOW_CHECK } from '../packages/renderer/src/dreamweave/gfx/slowCheck.js';
+import { accountOf } from '../tools/lib/account-lock.ts';
+import { agentPageUrl } from '../tools/ac-agent/daemon.ts';
+import { doorUrl, finalPageUrl, gameUrl, navigationUrl, withParams, withToolTipsOff } from '../tools/lib/game-session.ts';
 
 afterEach(() => {
   resetTipsHost();
@@ -214,5 +219,166 @@ describe('the live tools send tips=0 by default', () => {
     expect(withToolTipsOff(u, [['tips', '1']], {})).toEqual([['tips', '1']]);
     expect(withToolTipsOff(`${u}&tips=1`, [], {})).toEqual([]);
     expect(withToolTipsOff(u, [], { AC_TIPS: '1' })).toEqual([]);
+  });
+});
+
+// -- tools that pass their own URL (enterWorld / enterCharSelect / page.goto) ------------------------------------------
+
+describe('finalPageUrl / navigationUrl: the URL a tool navigates to', () => {
+  const hand = 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=probe';
+  const tipsOf = (u: string): string[] => new URL(u).searchParams.getAll('tips');
+
+  it('a hand-built URL gets tips=0 appended, and nothing else moves', () => {
+    expect(finalPageUrl(hand, {})).toBe(`${hand}&tips=0`);
+    expect(navigationUrl(hand, {})).toBe(`${hand}&tips=0`);
+  });
+
+  it('is idempotent: a second pass (enterWorld, then the page.goto wrapper) changes nothing', () => {
+    const once = finalPageUrl(hand, {});
+    expect(finalPageUrl(once, {})).toBe(once);
+    expect(navigationUrl(once, {})).toBe(once);
+    expect(tipsOf(navigationUrl(finalPageUrl(hand, {}), {}))).toEqual(['0']);
+  });
+
+  it('a URL that already names tips is untouched; so is any URL under AC_TIPS=1', () => {
+    expect(finalPageUrl(`${hand}&tips=1`, {})).toBe(`${hand}&tips=1`);
+    expect(finalPageUrl(`${hand}&tips=0`, {})).toBe(`${hand}&tips=0`);
+    for (const v of ['1', 'on', 'true', 'yes']) expect(finalPageUrl(hand, { AC_TIPS: v }), v).toBe(hand);
+  });
+
+  it('the account is read from the raw URL as before: tips=0 never changes who the claim sees', () => {
+    expect(accountOf(finalPageUrl(hand, {}))).toBe(accountOf(hand));
+    expect(accountOf(hand)).toBe('testacjs');
+  });
+
+  it('page.goto of a URL that names no account (a launcher page, about:blank) is passed through unchanged', () => {
+    for (const u of ['about:blank', 'http://localhost:3000/', 'http://localhost:3000/?frontDoor=1&bridge=ws://x']) expect(navigationUrl(u, {}), u).toBe(u);
+  });
+});
+
+// -- the ac-agent daemon's own URL ---------------------------------------------------------------------------------------
+
+describe('agentPageUrl (the daemon assembles its own page URL)', () => {
+  const base = { base: 'http://localhost:3139/', bridge: 'ws://localhost:9090', account: 'agentacjs', eraId: null as string | null };
+  const q = (u: string, k: string): string[] => new URL(u).searchParams.getAll(k);
+
+  it('default: the agent page with tips=0 last', () => {
+    const u = agentPageUrl({ ...base, env: {} });
+    expect(u).toBe('http://localhost:3139/?ace&agent&bridge=ws://localhost:9090&account=agentacjs&password=agentacjs&tips=0');
+  });
+
+  it('the era and the extra query come before tips=0', () => {
+    const u = agentPageUrl({ ...base, eraId: 'ac1999-retail', extraQuery: 'datSet=abc', env: {} });
+    expect(u).toBe('http://localhost:3139/?ace&agent&bridge=ws://localhost:9090&account=agentacjs&password=agentacjs&era=ac1999-retail&datSet=abc&tips=0');
+  });
+
+  it('AC_TIPS=1 keeps the tips on (no tips param)', () => {
+    expect(q(agentPageUrl({ ...base, env: { AC_TIPS: '1' } }), 'tips')).toEqual([]);
+  });
+
+  it('AC_EXTRA_QUERY=tips=1 wins: tips=1 once, no tips=0', () => {
+    expect(q(agentPageUrl({ ...base, extraQuery: 'tips=1', env: {} }), 'tips')).toEqual(['1']);
+  });
+
+  it('a base that already carries a query joins with & and still gets tips=0 once', () => {
+    const u = agentPageUrl({ ...base, base: 'http://localhost:3139/?datSet=prod', env: {} });
+    expect(u.startsWith('http://localhost:3139/?datSet=prod&ace&agent&bridge=')).toBe(true);
+    expect(q(u, 'tips')).toEqual(['0']);
+    expect(q(u, 'datSet')).toEqual(['prod']);
+  });
+});
+
+// -- an explicit "tips off" under the override ---------------------------------------------------------------------------
+
+describe('under ?tips=0, an explicit tips switch persists the same with or without a host', () => {
+  const stored = { v: 1, disabled: false, seen: ['welcome', 'camera'] };
+
+  it('no host: "tips off" writes disabled:true and keeps seen (the baseline)', async () => {
+    const p = await page('?tips=0', stored);
+    setTipsEnabled(false);
+    expect(JSON.parse(p.store.get(TIPS_STORE_KEY)!)).toEqual({ v: 1, disabled: true, seen: ['welcome', 'camera'] });
+  });
+
+  it('a live host (made by notify): "tips off" writes the same thing', async () => {
+    const p = await page('?tips=0', stored);
+    notify({ type: 'worldEntered' });
+    expect(p.writes).toEqual([]);
+    setTipsEnabled(false);
+    expect(JSON.parse(p.store.get(TIPS_STORE_KEY)!)).toEqual({ v: 1, disabled: true, seen: ['welcome', 'camera'] });
+    expect(tipsEnabled()).toBe(false);
+  });
+
+  it('a live host: "tips on" is written, the engine is enabled, and a later "tips off" is written again', async () => {
+    const p = await page('?tips=0', stored);
+    notify({ type: 'worldEntered' });
+    setTipsEnabled(true);
+    expect(JSON.parse(p.store.get(TIPS_STORE_KEY)!)).toMatchObject({ disabled: false });
+    expect(tipsEnabled()).toBe(true);
+    setTipsEnabled(false);
+    expect(JSON.parse(p.store.get(TIPS_STORE_KEY)!)).toMatchObject({ disabled: true });
+  });
+
+  it('a host built with forceDisabled directly (configureTips): the card checkbox path, setDisabled(true), persists', async () => {
+    resetTipsHost();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
+    const store = new Map<string, string>([[TIPS_STORE_KEY, JSON.stringify(stored)]]);
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
+    const host = configureTips({
+      doc: win.document, storage: () => storage, now: () => 0, forceDisabled: true,
+      timers: { setInterval: () => 1, clearInterval: () => {}, raf: () => 1, caf: () => {} },
+    });
+    expect(host.engine.isDisabled).toBe(true);
+    expect(JSON.parse(store.get(TIPS_STORE_KEY)!)).toEqual(stored);
+    host.setDisabled(true);
+    expect(JSON.parse(store.get(TIPS_STORE_KEY)!)).toEqual({ v: 1, disabled: true, seen: ['welcome', 'camera'] });
+  });
+});
+
+// -- the slow-machine notice -------------------------------------------------------------------------------------------------
+
+describe('the slow-machine prompt under ?tips=0', () => {
+  it('slowPromptArmed: armed only when not shown, not Classic, not software GPU and the override is off', () => {
+    const open = { shown: false, chosen: 'low' as const, softwareGpu: false, tipsOverride: false };
+    expect(slowPromptArmed(open)).toBe(true);
+    expect(slowPromptArmed({ ...open, tipsOverride: true })).toBe(false);
+    expect(slowPromptArmed({ ...open, shown: true })).toBe(false);
+    expect(slowPromptArmed({ ...open, chosen: 'classic' })).toBe(false);
+    expect(slowPromptArmed({ ...open, softwareGpu: true })).toBe(false);
+  });
+
+  /** A driver whose machine is slow enough to fire, armed the way main.ts arms it. */
+  function slowDriver(tipsOverride: boolean, forced: boolean) {
+    const runs: boolean[] = [];
+    const d = createSlowPromptDriver({
+      armed: slowPromptArmed({ shown: false, chosen: 'low', softwareGpu: false, tipsOverride }), forced,
+      sample: () => ({ windowMedianMs: DOWN_MS + 10, ratioAtFloor: true, activePreset: 'low' }),
+      clear: () => true, chosen: () => 'low',
+      start: (f) => { runs.push(f); return () => true; },
+      postChat: () => {}, storage: () => null,
+    });
+    for (let i = 0; i < SLOW_CHECK.settleMs / 1000 + SLOW_CHECK.sustainMs / 1000 + 20; i++) d.onFrame(1000, true);
+    return runs;
+  }
+
+  it('positive control: a slow machine without the override gets the prompt', () => {
+    expect(slowDriver(false, false)).toEqual([false]);
+  });
+  it('a slow machine with the override never gets it', () => {
+    expect(slowDriver(true, false)).toEqual([]);
+  });
+  it('?gfxSlowPrompt=1 still forces it under the override', () => {
+    expect(slowDriver(true, true)).toEqual([true]);
+  });
+
+  it('tipsUrlOverrideActive (what main.ts passes): true under ?tips=0 in a dev build, false without it, false in the player build', async () => {
+    await page('?ace&tips=0');
+    expect(tipsUrlOverrideActive()).toBe(true);
+    await page('?ace');
+    expect(tipsUrlOverrideActive()).toBe(false);
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_ACJS_URL_OVERRIDES', '');
+    await page('?ace&tips=0');
+    expect(tipsUrlOverrideActive()).toBe(false);
   });
 });
