@@ -13,9 +13,8 @@
  *                       allocating nothing, on every frame where it did not).
  *
  * What the per-vertex term IS is `@ac/world-geom` lightingMath's `retailStaticPointLight` (the same equation the three.js env-cell shader evaluates:
- * range = falloff * 1.3, wrapped N.L, linear window, 1/d^2 beyond a metre, capped at the light's colour). The loop below repeats it in-line with the same
- * operations in the same order (so the result is bit-identical to summing `retailStaticPointLight` calls, which tests/verify-acgl2-cell-bake.ts pins) because
- * calling it would allocate three arrays per vertex per light; the constants are world-geom's, not copies.
+ * range = falloff * 1.3, wrapped N.L, linear window, 1/d^2 beyond a metre, capped at the light's colour). The loop calls its allocation-free twin
+ * `retailStaticPointLightInto` (which `retailStaticPointLight` itself is built on, so there is one copy of the equation) with reused scratch arrays.
  *
  * AMBIENT. The `cell` program adds `Frame.ambient` itself (`clamp(baked + ambient + dynamic)`), and retail's world ambient is likewise render state, not part
  * of the burned colour. So the default bake carries NO ambient: pass none when the Frame block holds the ambient (the normal case), or the baked colour
@@ -32,9 +31,7 @@
  * Scope: POINT lights only (DAT LightInfo type 0), like the rest of the acgl2 light model. Retail's static directional lights (type 1) are not baked; a host must
  * not put one in the pool.
  */
-import {
-  DUNGEON_LIGHT_MINIMUM, RETAIL_LIGHT_POINT_RANGE, RETAIL_STATIC_LIGHT_FACTOR,
-} from '@ac/world-geom';
+import { DUNGEON_LIGHT_MINIMUM, retailStaticPointLightInto } from '@ac/world-geom';
 import { packVertexColor } from '../gl/MeshArena.js';
 
 /** Words per light in the pool: x, y, z, r, g, b, intensity, falloff. */
@@ -42,7 +39,11 @@ export const STATIC_LIGHT_STRIDE = 8;
 /** `burnedInStaticLights` keeps the count in 7 bits; the pool never holds more. (The host's cap is 40..60: `Render::max_static_lights`.) */
 export const MAX_STATIC_LIGHTS = 127;
 
-/** A sealed cell's world ambient: white * `DUNGEON_LIGHT_MINIMUM` (`SetWorldAmbientLight(DUNGEON_LIGHT_MINIMUM, 0xffffffff)`, lightingMath). */
+/**
+ * A sealed cell's world ambient: white * `DUNGEON_LIGHT_MINIMUM` (`SetWorldAmbientLight(DUNGEON_LIGHT_MINIMUM, 0xffffffff)`, lightingMath). It stays here and is
+ * not a world-geom export: world-geom owns the scalar and the white colour constant (`DUNGEON_AMBIENT_COLOR`); this triple is only the packaging acgl2's `ambient`
+ * option takes, and nothing outside acgl2 needs it.
+ */
 export const SEALED_CELL_AMBIENT: readonly [number, number, number] = Object.freeze([DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM, DUNGEON_LIGHT_MINIMUM] as [number, number, number]);
 
 /**
@@ -61,11 +62,13 @@ export class StaticLightPool {
 
   /**
    * One static point light: position (world, f64), `r g b` the raw DAT colour bytes / 255 (NOT multiplied by the intensity), `intensity`, `falloff` (the
-   * LightInfo value; the bake's range is falloff * 1.3). Returns its index, or -1 (counted in `refused`) when the pool is full or a value is not finite.
+   * LightInfo value; the bake's range is falloff * 1.3). Returns its index, or -1 (counted in `refused`) when the pool is full, a value is not finite, or the
+   * colour, intensity or falloff is negative (a negative term would subtract light from the cell; DAT data carries none).
    */
   add(x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): number {
     if (this.n >= MAX_STATIC_LIGHTS || !(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) && Number.isFinite(r) && Number.isFinite(g)
-      && Number.isFinite(b) && Number.isFinite(intensity) && Number.isFinite(falloff))) { this.refused++; return -1; }
+      && Number.isFinite(b) && Number.isFinite(intensity) && Number.isFinite(falloff))
+      || r < 0 || g < 0 || b < 0 || intensity < 0 || falloff < 0) { this.refused++; return -1; }
     const o = this.n * STATIC_LIGHT_STRIDE;
     const d = this.data;
     d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = r; d[o + 4] = g; d[o + 5] = b; d[o + 6] = intensity; d[o + 7] = falloff;
@@ -136,23 +139,18 @@ export function bakeCellColors(src: CellBakeSource, pool: StaticLightPool, out?:
     for (let k = 3; k < STATIC_LIGHT_STRIDE; k++) loc[s + k] = pd[s + k];
   }
 
-  const twoLpr = 2 * RETAIL_LIGHT_POINT_RANGE;
+  // Scratch for the per-light call: views into `loc` per light (made once per bake), one vertex, one normal, one term.
+  const lpos: Float64Array[] = [], lcol: Float64Array[] = [];
+  for (let i = 0; i < nl; i++) { const s = i * STATIC_LIGHT_STRIDE; lpos.push(loc.subarray(s, s + 3)); lcol.push(loc.subarray(s + 3, s + 6)); }
+  const vtx = new Float64Array(3), nv = new Float64Array(3), term = new Float64Array(3);
   for (let v = 0; v < vc; v++) {
-    const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
-    const nx = sgn * nrm[v * 3], ny = sgn * nrm[v * 3 + 1], nz = sgn * nrm[v * 3 + 2];
+    vtx[0] = pos[v * 3]; vtx[1] = pos[v * 3 + 1]; vtx[2] = pos[v * 3 + 2];
+    nv[0] = sgn * nrm[v * 3]; nv[1] = sgn * nrm[v * 3 + 1]; nv[2] = sgn * nrm[v * 3 + 2];
     let r = 0, g = 0, b = 0;
     for (let i = 0; i < nl; i++) {
       const s = i * STATIC_LIGHT_STRIDE;
-      const dx = loc[s] - px, dy = loc[s + 1] - py, dz = loc[s + 2] - pz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      const d = Math.sqrt(d2);
-      const range = loc[s + 7] * RETAIL_STATIC_LIGHT_FACTOR;
-      if (!(d < range) || d <= 0) continue;
-      const wrap = ((nx * dx + ny * dy + nz * dz) / d + (twoLpr - 1)) / twoLpr;
-      if (!(wrap > 0)) continue;
-      const f = (1 - d / range) * loc[s + 6] * wrap / (d2 > 1 ? d2 : 1);
-      const cr = loc[s + 3], cg = loc[s + 4], cb = loc[s + 5];
-      r += Math.min(cr, f * cr); g += Math.min(cg, f * cg); b += Math.min(cb, f * cb);
+      retailStaticPointLightInto(vtx, nv, lpos[i], lcol[i], loc[s + 6], loc[s + 7], term);
+      r += term[0]; g += term[1]; b += term[2];
     }
     r += ar; g += ag; b += ab;
     res[v] = packVertexColor(
@@ -168,7 +166,7 @@ export function bakeCellColors(src: CellBakeSource, pool: StaticLightPool, out?:
 export interface CellBakeResult {
   /** Lit with N: one word per base vertex. */
   colors: Uint32Array;
-  /** Lit with -N, for the reversed copy of a double-sided triangle; null unless the cell was baked with `back: true`. */
+  /** Lit with -N, for the reversed copy of a double-sided triangle; null only when the cell was baked with `back: false`. */
   backColors: Uint32Array | null;
   /** `pool.count` when baked (retail's `burnedInStaticLights & 0x7f`). */
   bakedCount: number;
@@ -177,7 +175,11 @@ export interface CellBakeResult {
 export interface CellBakeEntryOptions {
   /** See `BakeOptions.ambient`. The cache keeps its own copy. */
   ambient?: ArrayLike<number> | null;
-  /** Also bake `backColors` (the cell has a double-sided surface). Default false. */
+  /**
+   * Bake `backColors` (lit with -N) too. DEFAULT TRUE: a cell mesh with a double-sided surface gets reversed copies, retail lights those with -N, and a missing back
+   * bake would silently light them with the front's colour. Pass `false` only for a cell known to have no double-sided triangle (it saves half the bake time);
+   * `MeshArena` refuses a recolorable mesh with reversed copies and no `backColors`, so the mistake is loud there too.
+   */
   back?: boolean;
 }
 
@@ -201,18 +203,26 @@ export interface CellBakeStats {
  * Baked colours per cell, rebaked when the pooled static count changes.
  *
  *   const cache = new CellBakeCache(pool);
- *   const r = cache.bake(cellKey, source, { back: hasDoubleSided });   // at load: feed r.colors / r.backColors to MeshArena.add(..., { recolorable: true })
+ *   const r = cache.bake(cellKey, source);   // at load: feed r.colors / r.backColors to MeshArena.add(..., { recolorable: true })
  *   // every frame, after the host refilled `pool`:
- *   cache.update((key, res) => arena.updateColors(meshOf(key), res.colors, res.backColors ?? undefined), 4);
+ *   cache.update((key, res) => arena.updateColors(meshOf(key), res.colors, res.backColors ?? undefined));
  *
- * `update` costs one comparison on a frame where `pool.count` has not moved since the last full pass, and allocates nothing then or when it rebakes (the
- * result arrays are rewritten in place; the per-call scratch of `bakeCellColors` is the one small allocation, per rebaked cell and face). With `maxCells` it spreads a big
- * pool change over several frames; a cell not yet rebaked keeps its old, still valid, colours until its turn.
+ * `update` costs one comparison on a frame where every cell is already baked at `pool.count`, and allocates nothing then or when it rebakes (the result arrays
+ * are rewritten in place; the per-call scratch of `bakeCellColors` is the one small allocation, per rebaked cell and face). It rebakes at most `maxCells`
+ * (default `DEFAULT_MAX_CELLS_PER_UPDATE`) per call, so a pool change spreads over several frames; a cell not yet rebaked keeps its old, still valid, colours until its
+ * turn. Every cell whose own `bakedCount` differs from `pool.count` is rebaked, whatever order the counts came in (retail compares per mesh).
  */
+/** Cells `CellBakeCache.update` rebakes per call unless told otherwise: bounds the frame-time cost of one pool-count change (a bake is O(vertices x lights)). */
+export const DEFAULT_MAX_CELLS_PER_UPDATE = 8;
+
 export class CellBakeCache {
   private readonly entries = new Map<number, Entry>();
-  /** The pool count at which the last full `update` pass finished with nothing stale; -1 = unknown. */
-  private settledCount = -1;
+  /**
+   * The one count every held cell is known to be baked at, or -1 when that is not known (cells at different counts, a partial pass, an invalidation). It is only
+   * the zero-work shortcut of `update`: it is set when a full pass ends and when the first cell is baked, kept by `bake` while the new cell agrees with it, and
+   * dropped to -1 the moment any cell may disagree, so it can never hide a stale cell.
+   */
+  private uniformCount = -1;
   readonly stats: CellBakeStats = { bakes: 0, rebakes: 0, cells: 0 };
 
   constructor(readonly pool: StaticLightPool) {}
@@ -230,12 +240,18 @@ export class CellBakeCache {
     return !e || e.result.bakedCount !== this.pool.count;
   }
 
-  /** Bake (or re-bake with a new source) the cell now and remember it. Returns the live result object: its arrays are rewritten by later rebakes. */
+  /**
+   * Bake (or re-bake with a new source) the cell now and remember it. Returns the live result object, which is the SAME object for a key already held: its arrays
+   * are rewritten in place when the vertex count and `back` are unchanged, and replaced (the object stays) when either changed, so re-read `.colors` and
+   * `.backColors` after every `bake` rather than keeping the old arrays.
+   */
   bake(key: number, src: CellBakeSource, opts: CellBakeEntryOptions = {}): CellBakeResult {
     const vc = (src.positions.length / 3) | 0;
+    const back = opts.back !== false;
     const old = this.entries.get(key);
-    const reuse = old && old.result.colors.length === vc && (old.result.backColors !== null) === !!opts.back;
-    const result: CellBakeResult = reuse ? old!.result : { colors: new Uint32Array(vc), backColors: opts.back ? new Uint32Array(vc) : null, bakedCount: -1 };
+    const result: CellBakeResult = old ? old.result : { colors: new Uint32Array(vc), backColors: back ? new Uint32Array(vc) : null, bakedCount: -1 };
+    if (result.colors.length !== vc) result.colors = new Uint32Array(vc);
+    if (back) { if (!result.backColors || result.backColors.length !== vc) result.backColors = new Uint32Array(vc); } else result.backColors = null;
     const entry: Entry = {
       src: {
         positions: src.positions,
@@ -249,6 +265,8 @@ export class CellBakeCache {
     if (!old) this.stats.cells++;
     this.entries.set(key, entry);
     this.run(entry);
+    if (this.entries.size === 1) this.uniformCount = result.bakedCount;
+    else if (this.uniformCount !== result.bakedCount) this.uniformCount = -1;
     return result;
   }
 
@@ -262,27 +280,27 @@ export class CellBakeCache {
   /** Mark every cell stale (a light's colour or position changed without the count moving, a context rebuild): the next `update` rebakes them all. */
   invalidateAll(): void {
     for (const e of this.entries.values()) e.result.bakedCount = -1;
-    this.settledCount = -1;
+    this.uniformCount = -1;
   }
 
   /**
    * Rebake every cell whose `bakedCount` differs from `pool.count`, calling `onRebaked(key, result)` after each so the caller can push the colours to the arena.
-   * At most `maxCells` per call (default all); returns how many it rebaked. Nothing happens, and nothing is allocated, when the pool count equals the one the
-   * last completed pass settled at.
+   * At most `maxCells` per call (default `DEFAULT_MAX_CELLS_PER_UPDATE`; pass `Infinity` to rebake them all at once); returns how many it rebaked. Nothing
+   * happens, and nothing is allocated, when every cell is already baked at the pool's count.
    */
-  update(onRebaked: (key: number, result: CellBakeResult) => void, maxCells = Infinity): number {
+  update(onRebaked: (key: number, result: CellBakeResult) => void, maxCells = DEFAULT_MAX_CELLS_PER_UPDATE): number {
     const count = this.pool.count;
-    if (count === this.settledCount) return 0;
+    if (count === this.uniformCount) return 0;
     let done = 0;
     for (const [key, e] of this.entries) {
       if (e.result.bakedCount === count) continue;
-      if (done >= maxCells) return done; // not settled: the next call continues
+      if (done >= maxCells) { this.uniformCount = -1; return done; } // cells are left at the old count: the next call continues
       this.run(e);
       this.stats.rebakes++;
       onRebaked(key, e.result);
       done++;
     }
-    this.settledCount = count;
+    this.uniformCount = count;
     return done;
   }
 

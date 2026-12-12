@@ -148,6 +148,8 @@ interface Recolorable {
   voff: number; ioff: number;
   verts: Float32Array;
   baseVerts: number;
+  /** True when some triangle is double-sided: `updateColors` then requires `backColors`. */
+  hasReversed: boolean;
   /** Per base vertex: the vertex index (mesh-relative) of its reversed copy, or -1. */
   reversedOf: Int32Array;
 }
@@ -155,7 +157,9 @@ interface Recolorable {
 export interface MeshAddOptions {
   /**
    * Keep the mesh's CPU vertex words so `updateColors` can rewrite its colours later (a baked env cell, rebaked when the static light count
-   * changes). Costs `VERTEX_BYTES * vertexCount` of CPU memory for the life of the mesh; every other mesh keeps no CPU copy.
+   * changes). Costs `VERTEX_BYTES * vertexCount` of CPU memory for the life of the mesh; every other mesh keeps no CPU copy. A recolorable mesh that has
+   * reversed copies (double-sided triangles) must be added with `backColors`, and later `updateColors` calls must pass `backColors` too: the copies are lit
+   * with -N in retail, and defaulting them to the front's colour would mis-light them without any error.
    */
   recolorable?: boolean;
 }
@@ -236,6 +240,7 @@ export class MeshArena {
         if (reversedOf[v] < 0) reversedOf[v] = baseVerts + added++;
       }
     }
+    if (opts.recolorable && added > 0 && !geom.backColors) throw new Error('MeshArena.add: a recolorable mesh with double-sided triangles needs backColors (the reversed copies are lit with -N, not with the front colour)');
     const vertexCount = baseVerts + added;
     let indexCount = 0;
     for (let t = 0; t < triCount; t++) indexCount += geom.doubleSided?.[t] ? 6 : 3;
@@ -282,7 +287,7 @@ export class MeshArena {
     const rec: MeshRec = { id: this.nextId++, vertexBase, vertexCount, firstIndex, indexCount, batches };
     this.meshes.set(rec.id, rec);
     this.staged.set(rec.id, { voff: vertexBase, verts, ioff: firstIndex, idx });
-    if (opts.recolorable) this.recolorable.set(rec.id, { voff: vertexBase, ioff: firstIndex, verts, baseVerts, reversedOf });
+    if (opts.recolorable) this.recolorable.set(rec.id, { voff: vertexBase, ioff: firstIndex, verts, baseVerts, hasReversed: added > 0, reversedOf });
     return rec;
   }
 
@@ -299,15 +304,17 @@ export class MeshArena {
 
   /**
    * Rewrite the colour words of a mesh added with `recolorable` (one word per BASE vertex, like `MeshGeometryInput.colors`; `backColors` for the reversed
-   * copies, default = the same words) and stage the mesh's vertex range for the next `upload()`. No allocation besides the staging entry: the CPU words
-   * are edited in place. Returns false for an unknown mesh or one added without `recolorable`; throws on a wrong length (nothing is written then).
+   * copies, REQUIRED when the mesh has any: omitting it would give them the front's colour, which retail does not) and stage the mesh's vertex range for the
+   * next `upload()`. No allocation besides the staging entry: the CPU words are edited in place. Returns false for an unknown mesh or one added without
+   * `recolorable`; throws on a wrong length or a missing `backColors` (nothing is written then).
    */
   updateColors(id: number, colors: ArrayLike<number>, backColors?: ArrayLike<number>): boolean {
     const r = this.recolorable.get(id);
     if (!r) return false;
     if (colors.length !== r.baseVerts || (backColors && backColors.length !== r.baseVerts)) throw new Error('MeshArena.updateColors: colour array length != the mesh\'s base vertex count');
+    if (r.hasReversed && !backColors) throw new Error('MeshArena.updateColors: this mesh has reversed copies of double-sided triangles, so backColors is required');
     const words = new Uint32Array(r.verts.buffer, r.verts.byteOffset, r.verts.length);
-    const back = backColors ?? colors;
+    const back = backColors ?? colors; // only reached without reversed copies, where no word reads it
     for (let v = 0; v < r.baseVerts; v++) {
       words[v * VERTEX_FLOATS + VERTEX_COLOR_WORD] = colors[v] >>> 0;
       const q = r.reversedOf[v];

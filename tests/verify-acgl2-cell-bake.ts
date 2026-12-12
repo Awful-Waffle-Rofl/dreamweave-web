@@ -10,10 +10,10 @@ import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { MeshArena, VERTEX_BYTES, VERTEX_COLOR_WORD, VERTEX_FLOATS, type BatchList, type MeshGeometryInput } from '../packages/acgl2/src/gl/MeshArena.js';
 import {
-  CellBakeCache, MAX_STATIC_LIGHTS, SEALED_CELL_AMBIENT, STATIC_LIGHT_STRIDE, StaticLightPool, bakeCellColors, type CellBakeResult, type CellBakeSource,
+  CellBakeCache, DEFAULT_MAX_CELLS_PER_UPDATE, MAX_STATIC_LIGHTS, SEALED_CELL_AMBIENT, STATIC_LIGHT_STRIDE, StaticLightPool, bakeCellColors, type CellBakeResult, type CellBakeSource,
 } from '../packages/acgl2/src/world/CellBake.js';
 import { cellVertexLight } from '../packages/acgl2/src/shaders/cellLightMirror.js';
-import { DUNGEON_LIGHT_MINIMUM, retailStaticPointLight } from '../packages/world-geom/src/lightingMath.js';
+import { DUNGEON_LIGHT_MINIMUM, retailStaticPointLight, retailStaticPointLightInto } from '../packages/world-geom/src/lightingMath.js';
 import { byteMatches, threeEnvcellTerm, toThreeLight, unpackRgb, type V3 } from './_harness/acgl2CellBakeMirror.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
@@ -202,7 +202,7 @@ describe('acgl2 cell bake: the sealed-cell ambient', () => {
 });
 
 describe('acgl2 StaticLightPool', () => {
-  it('stores lights in order, counts, clears, and refuses past the cap or a non-finite value', () => {
+  it('stores lights in order, counts, clears, and refuses past the cap, a non-finite value or a negative colour, intensity or falloff', () => {
     const p = new StaticLightPool();
     expect(p.add(1, 2, 3, 0.1, 0.2, 0.3, 4, 5)).toBe(0);
     expect(Array.from(p.data.subarray(0, STATIC_LIGHT_STRIDE))).toEqual([1, 2, 3, 0.1, 0.2, 0.3, 4, 5]);
@@ -213,6 +213,15 @@ describe('acgl2 StaticLightPool', () => {
     }
     expect(p.refused).toBe(8);
     expect(p.count).toBe(1);
+    // a negative colour channel, intensity or falloff would subtract light from the cell: refused (zero is fine)
+    for (let k = 3; k < 8; k++) {
+      const args = [1, 2, 3, 0.1, 0.2, 0.3, 4, 5];
+      args[k] = -0.5;
+      expect((p.add as (...a: number[]) => number).apply(p, args), `negative argument ${k}`).toBe(-1);
+    }
+    expect(p.refused).toBe(13);
+    expect(p.count).toBe(1);
+    expect(p.add(1, 2, 3, 0, 0, 0, 0, 0)).toBe(1);
     p.clear();
     expect(p.count).toBe(0);
     for (let i = 0; i < MAX_STATIC_LIGHTS; i++) expect(p.add(i, 0, 0, 1, 1, 1, 1, 1)).toBe(i);
@@ -319,6 +328,134 @@ describe('acgl2 CellBakeCache: the rebake trigger is the pooled static count (re
   });
 });
 
+describe('acgl2 CellBakeCache: every stale cell is rebaked, whatever order the counts come in (F1)', () => {
+  const light = (pool: StaticLightPool): void => { pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4); };
+  const fill = (pool: StaticLightPool, n: number): void => { pool.clear(); for (let i = 0; i < n; i++) light(pool); };
+
+  it('A: a cell baked while the count was elsewhere is rebaked when the count returns to the last settled value', () => {
+    const pool = new StaticLightPool();
+    fill(pool, 3);
+    const cache = new CellBakeCache(pool);
+    cache.bake(1, patch());
+    expect(cache.update(() => undefined)).toBe(0);
+    fill(pool, 5);
+    const two = cache.bake(2, patch()); // loaded while the pool held 5
+    expect(two.bakedCount).toBe(5);
+    fill(pool, 3);
+    const seen: number[] = [];
+    expect(cache.update((k) => seen.push(k))).toBe(1);
+    expect(seen).toEqual([2]);
+    expect(cache.isStale(1)).toBe(false);
+    expect(cache.isStale(2)).toBe(false);
+    expect(two.bakedCount).toBe(3);
+    expect(Array.from(two.colors)).toEqual(Array.from(cache.get(1)!.colors)); // the same colours a cell baked at 3 lights has
+  });
+
+  it('B: a partial maxCells pass followed by the count returning to the settled value still rebakes the cells it had moved', () => {
+    const pool = new StaticLightPool();
+    fill(pool, 1);
+    const cache = new CellBakeCache(pool);
+    for (let k = 0; k < 4; k++) cache.bake(k, patch());
+    expect(cache.update(() => undefined)).toBe(0);
+    fill(pool, 2);
+    expect(cache.update(() => undefined, 2)).toBe(2); // cells 0 and 1 now at 2, cells 2 and 3 still at 1
+    fill(pool, 1);
+    const seen: number[] = [];
+    expect(cache.update((k) => seen.push(k))).toBe(2);
+    expect(seen).toEqual([0, 1]);
+    for (let k = 0; k < 4; k++) { expect(cache.isStale(k), `cell ${k}`).toBe(false); expect(cache.get(k)!.bakedCount).toBe(1); }
+    for (let k = 1; k < 4; k++) expect(Array.from(cache.get(k)!.colors)).toEqual(Array.from(cache.get(0)!.colors));
+    expect(cache.update(() => undefined)).toBe(0); // and the zero-work frame is back
+  });
+
+  it('a cell released and baked again, or an empty cache, never leaves the shortcut claiming a count the cells do not have', () => {
+    const pool = new StaticLightPool();
+    fill(pool, 2);
+    const cache = new CellBakeCache(pool);
+    cache.bake(1, patch()); cache.bake(2, patch());
+    cache.update(() => undefined);
+    cache.release(1); cache.release(2);
+    fill(pool, 4);
+    cache.bake(3, patch());
+    fill(pool, 2);
+    expect(cache.update(() => undefined)).toBe(1);
+    expect(cache.isStale(3)).toBe(false);
+  });
+});
+
+describe('acgl2 CellBakeCache: the per-frame cost is bounded by default (F3)', () => {
+  it('the default is 8 cells per update: a count change over 20 cells spreads across frames and every cell converges', () => {
+    expect(DEFAULT_MAX_CELLS_PER_UPDATE).toBe(8);
+    const pool = new StaticLightPool();
+    const cache = new CellBakeCache(pool);
+    for (let k = 0; k < 20; k++) cache.bake(k, patch());
+    pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    const perFrame: number[] = [];
+    for (let f = 0; f < 6; f++) perFrame.push(cache.update(() => undefined));
+    expect(perFrame).toEqual([8, 8, 4, 0, 0, 0]);
+    for (let k = 0; k < 20; k++) expect(cache.isStale(k), `cell ${k}`).toBe(false);
+    // Infinity is still an explicit choice
+    pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    expect(cache.update(() => undefined, Infinity)).toBe(20);
+  });
+});
+
+describe('acgl2 CellBakeCache: back colours are baked unless declined (F2) and a re-bake keeps the caller\'s result object (F7)', () => {
+  it('bake() without options bakes backColors; back: false is the explicit opt-out', () => {
+    const pool = new StaticLightPool();
+    const cache = new CellBakeCache(pool);
+    expect(cache.bake(1, patch()).backColors).not.toBeNull();
+    expect(cache.bake(2, patch(), { back: false }).backColors).toBeNull();
+  });
+
+  it('bake() on a held key returns the SAME result object, rewriting arrays in place when the shape holds and replacing them (not the object) when it changes', () => {
+    const pool = new StaticLightPool();
+    pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    const cache = new CellBakeCache(pool);
+    const r1 = cache.bake(1, patch());
+    const colors1 = r1.colors;
+    const again = cache.bake(1, patch());
+    expect(again).toBe(r1);
+    expect(again.colors).toBe(colors1); // same shape: same typed array
+    const noBack = cache.bake(1, patch(), { back: false });
+    expect(noBack).toBe(r1);
+    expect(r1.backColors).toBeNull();
+    const withBack = cache.bake(1, patch(), { back: true });
+    expect(withBack).toBe(r1);
+    expect(r1.backColors).not.toBeNull();
+    const bigger = cache.bake(1, { positions: new Float32Array(18), normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]) });
+    expect(bigger).toBe(r1);
+    expect(r1.colors.length).toBe(6);
+    expect(r1.backColors!.length).toBe(6);
+    expect(cache.size).toBe(1);
+    expect(cache.stats.cells).toBe(1);
+    expect(r1.bakedCount).toBe(1);
+  });
+});
+
+describe('acgl2 retailStaticPointLightInto is the one copy of the equation (F4)', () => {
+  it('equals retailStaticPointLight over a seeded grid, including lights out of range and behind the surface, and overwrites a dirty out', () => {
+    const r = seeded(99);
+    const out = new Float64Array([9, 9, 9]);
+    let reached = 0, missed = 0;
+    for (let i = 0; i < 300; i++) {
+      const v: V3 = [r() * 20 - 10, r() * 20 - 10, r() * 20 - 10];
+      const n0: V3 = [r() * 2 - 1, r() * 2 - 1, r() * 2 - 1];
+      const l = Math.hypot(n0[0], n0[1], n0[2]);
+      const n: V3 = [n0[0] / l, n0[1] / l, n0[2] / l];
+      const lp: V3 = [v[0] + r() * 8 - 4, v[1] + r() * 8 - 4, v[2] + r() * 8 - 4];
+      const c: V3 = [r(), r(), r()];
+      const intensity = r() * 6, falloff = 0.5 + r() * 4;
+      const want = retailStaticPointLight(v, n, lp, c, intensity, falloff);
+      retailStaticPointLightInto(v, n, lp, c, intensity, falloff, out);
+      expect(Array.from(out), `case ${i}`).toEqual(want);
+      if (want[0] + want[1] + want[2] > 0) reached++; else missed++;
+    }
+    expect(reached).toBeGreaterThan(50);
+    expect(missed).toBeGreaterThan(50);
+  });
+});
+
 describe('acgl2 cell bake reaches the arena: first fill, back colours, rebake through updateColors', () => {
   function resolve(): { slot: number; list: BatchList } { return { slot: 0, list: 'opaque' }; }
 
@@ -370,6 +507,11 @@ describe('acgl2 cell bake: no per-frame allocation (a bake runs only when the co
     let rebaked = 0;
     const cb = (): void => { rebaked++; };
     const once = (): void => { cache.update(cb); cache.isStale(3); };
+    // a pool change first: the cells rebake over three frames (8 per call), and the frames after that must be zero-work again
+    pool.add(0.5, 1, 0.5, 1, 1, 1, 2, 4);
+    for (let i = 0; i < 3; i++) once();
+    expect(rebaked).toBe(20);
+    rebaked = 0;
     for (let i = 0; i < 5; i++) once();
     const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
     const measure = (fn: () => void): number => {
