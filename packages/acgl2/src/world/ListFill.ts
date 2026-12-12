@@ -123,6 +123,8 @@ export class ListFill {
   private orderedFlag = new Uint8Array(0);
   /** 1 when this frame's visit of the part came from the env-cell walk (the cell programs apply), 0 from the landscape walk. Not the part's `PART_CELL` flag: a dynamic part filed in an env cell carries only `PART_DYNAMIC`. */
   private cellFlag = new Uint8Array(0);
+  /** The part's ordinal inside its dynamic object (the index into the object's parts), -1 when it has no surface remap: the key of a per-part remap pair (`SurfaceRemap.findAt`). */
+  private ordOf = new Int32Array(0);
   /** The dynamic part's surface remap this frame (null for a static part or an object without one): applied to the record's slot and bucket. */
   private readonly remapOf: Array<SurfaceRemap | null> = [];
 
@@ -171,6 +173,7 @@ export class ListFill {
     const u8 = (a: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => { const n = new Uint8Array(cap); n.set(a); return n; };
     this.visFlag = u8(this.visFlag); this.orderedFlag = u8(this.orderedFlag); this.cellFlag = u8(this.cellFlag);
     const b = new Int32Array(cap); b.set(this.batch0); this.batch0 = b;
+    const o = new Int32Array(cap).fill(-1); o.set(this.ordOf); this.ordOf = o;
     while (this.remapOf.length < cap) this.remapOf.push(null);
   }
 
@@ -193,7 +196,7 @@ export class ListFill {
    * Record part `i`'s drawable state for this frame: its surface kinds (one per batch row of the level mesh it draws), the first batch row, whether
    * the mesh keeps its surface order, and `sortKey` = CYpt (retail's viewer distance to the part's sort centre, before the Y-scale of the degrade rule).
    */
-  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean, remap: SurfaceRemap | null, cellWalk: boolean): void {
+  setPart(i: number, batches: BatchTable, batchStart: number, batchEnd: number, ordered: boolean, remap: SurfaceRemap | null, ordinal: number, cellWalk: boolean): void {
     const sortKey = this.key[0];
     let rec = this.partObj[i];
     if (rec === undefined) { rec = new PartRec(); this.partObj[i] = rec; }
@@ -208,7 +211,7 @@ export class ListFill {
       const p = pipe[batchStart + k];
       surf[k] = p === PIPE_MESH_OPAQUE ? SURFACE_IMMEDIATE : p === PIPE_MESH_CLIP ? SURFACE_CLIP : SURFACE_ALPHA;
     }
-    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.remapOf[i] = remap;
+    this.visFlag[i] = 1; this.batch0[i] = batchStart; this.orderedFlag[i] = ordered ? 1 : 0; this.cellFlag[i] = cellWalk ? 1 : 0; this.remapOf[i] = remap; this.ordOf[i] = ordinal;
   }
 
   /** A land / punch record (terrain, a portal punch): drawn first, in the first segment, ranked LAND then PUNCH. */
@@ -450,7 +453,7 @@ export class ListFill {
   private remapRow(part: number, slot: number, bucket: number): void {
     const rm = this.remapOf[part];
     if (rm !== null) {
-      const j = rm.find(slot);
+      const j = rm.findAt(slot, this.ordOf[part]);
       if (j >= 0) { slot = rm.toSlot[j]; bucket = rm.toBucket[j]; }
     }
     this.rmSlot = slot; this.rmBucket = bucket;

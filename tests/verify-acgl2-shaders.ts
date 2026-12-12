@@ -112,7 +112,15 @@ describe('acgl2 shader family structure', () => {
     const f = byName(base, 'land').fragment;
     expect(f).toContain('float crop = (v_side < 8 ? 0.25 : 1.0) * u_sunDir.w;');
     // every terrain sample goes through crop (coordinates and gradients), so the scale reaches every layer
-    expect(f).toContain('gx * crop, gy * crop).rgb');
+    expect(f).toContain('gx * crop * lodScale(), gy * crop * lodScale()).rgb'); // and the Texture Filtering mip bias (Frame.mipBias) scales the gradients
+    // the alpha-map stage takes the bias too: retail sets it on all 16 sampler stages (RenderDeviceD3D::BeginScene @ 0059fc80)
+    expect(f).toContain('textureGrad(u_alpha, vec3(uv, float(layerPlus1) - 1.0), gx * lodScale(), gy * lodScale())');
+  });
+
+  it('the detail sampler takes the Texture Filtering mip bias like every other stage (retail sets it on all 16): the mesh and cell fragments scale its gradients by 2^bias', () => {
+    for (const name of ['mesh', 'cell']) {
+      expect(byName(base, name).fragment, name).toContain('textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w))');
+    }
   });
 
   it('every vertex shader declares invariant gl_Position (a punch and the redraw over it must produce the same depth)', () => {

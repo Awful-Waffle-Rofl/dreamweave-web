@@ -95,3 +95,26 @@ client and committed before the module.
   `object_distance_2dsq` is not read here.
 - Not modelled: the view-cone cull (a culled part is simply left out of `parts`), sky and weather passes, particle emitters,
   the multiple-views loop of an indoor cell (a cell is visited once; only the player's own parts would draw more than once).
+
+## cameraBoom (C6.2): the third-person camera boom
+
+The boom is the distance the camera sits behind the player's pivot after geometry has shortened it. `cameraBoom.ts` holds the
+pure part: the cylinder stage (`boomCylinderBest`), the hit rules (`boomLandContactCounts`, `boomLandMeshSkipped`,
+`boomApartHitSkipped`), the clamps (`boomRayAnswer`, `boomSphereClamp`), the mesh stage over plain parts (`boomMeshDistance`,
+`boomRayDistance`) and the surface and dungeon compositions (`surfaceBoomDistance`, `dungeonBoomDistance`). The terrain leg
+(`TerrainCollision.getCameraDistance`) already lives in `@ac/shared` and is three-free.
+
+Which path the three.js client takes: `DungeonCollision.getCameraDistance` still collects the mesh hits with three's Raycaster
+(the meshes, the static ray grid and the temporary double-siding of materials hang off the scene graph), and calls cameraBoom for
+every decision and for the cylinders; `ViewerBoom` forwards to the two compositions. `boomMeshDistance` is the same mesh stage
+without a scene graph, built on pickGeom's `rayPartDistance`; `tests/verify-world-geom-boom.ts` proves it returns three's own
+distance for every recorded pose (synthetic worlds and, with the dats, Holtburg A9B4 and the Facility Hub). Not modelled: material
+groups that leave triangles out, draw ranges, morph targets, skinning.
+
+Retail (note only, nothing here changes behaviour): `SmartBox::update_viewer @ 00453ce0` has no ray. It builds a `CTransition`
+(`init_object(player, 0x5c)`, `init_sphere(viewer_sphere, 1.0)`, `init_path` from the player's cell to the sought position) and
+calls `CTransition::find_valid_position`; the viewer ends where the 0.3 m sphere stops, and a failed transition falls back to the
+player's own position. The web client's ray over render meshes and cylinders, then a sphere sweep over the physics BSPs
+(`DungeonCollision.viewerSphereContact`) that may only shorten it, is an approximation of that one sphere sweep, and the ray
+stage's 0.25 m cylinder padding and 0.5 m / `CAMERA_MIN_BOOM` floors are web-client inventions, so retail's collision does not
+match it exactly (the sphere stage is the closer copy).

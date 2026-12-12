@@ -418,6 +418,18 @@ export function sameStitch(a: EdgeStitch | undefined, b: EdgeStitch | undefined)
 const NO_STITCH: EdgeStitch = { n: 1, s: 1, e: 1, w: 1 };
 
 /**
+ * One number that is equal for two LODs exactly when they draw the same block: the side count, the generalised seam plan (an absent plan is all
+ * ones), and the retail seam direction only where it moves any vertex (`TransAdjust` reads it for 1 < side < 8, and never beside a stitch plan). The
+ * mesh caches of both renderers key on it (acgl2's World and TerrainRenderer.sameLod), so a block that moves from one offset to another with the same
+ * side count but another seam plan gets another mesh. Pure arithmetic: it allocates nothing. Seam ratios are 1, 2, 4 or 8 (4 bits each).
+ */
+export function blockLodKey(l: BlockLod): number {
+  const st = l.stitch ?? NO_STITCH;
+  const dir = !l.stitch && l.dir !== BlockDirection.IN_VIEWER_BLOCK && l.sideCells > 1 && l.sideCells < 8 ? (l.dir as number) : 0;
+  return ((l.sideCells * 16 + dir) * 65536) + ((st.n & 15) << 12) + ((st.s & 15) << 8) + ((st.e & 15) << 4) + (st.w & 15);
+}
+
+/**
  * Pull a block's edges onto its coarser neighbours' lines. `positions` is the block's (side+1)^2 grid, x-major
  * (vertex (x, y) at (x*(side+1) + y) * 3, height at +1). On a side whose neighbour is r times coarser, edge
  * vertex i with i % r != 0 takes the linear interpolation between the edge vertices i0 = i - i % r and i0 + r.
