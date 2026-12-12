@@ -84,6 +84,11 @@ export interface MeshEntry {
   recolorable: boolean;
   /** Local bounding sphere (AC axes swapped to Y up): AABB centre and the farthest vertex. */
   cx: number; cy: number; cz: number; radius: number;
+  /**
+   * Retail's DRAWING sphere (`CGfxObj::drawing_sphere`, the root sphere of the drawing BSP) in the same axes: the sphere `Render::viewconeCheck` @ 0054c250 hands to
+   * `Render::minimize_object_lighting` @ 0054d480. A mesh with no drawing BSP (an env cell, a GfxObj without one) uses its bounding sphere.
+   */
+  lx: number; ly: number; lz: number; lradius: number;
   triangles: number;
   /** Library bookkeeping: the key in meshByKey, the number of chain levels naming this mesh, its distinct surface slots, freed flag. */
   key: number;
@@ -532,11 +537,12 @@ export class ModelLib {
       const b = this.surfaceBinding(gfx.surfaces[key >> 1] ?? 0, (key & 1) === 1);
       return { slot: b.slot, list: b.list };
     };
-    return this.registerMesh(geom, resolve, gfxId, building, key, g.batchOrdered, false);
+    const ds = (gfx.drawingBSP?.rootNode as { sphere?: { origin: { x: number; y: number; z: number }; radius: number } } | undefined)?.sphere;
+    return this.registerMesh(geom, resolve, gfxId, building, key, g.batchOrdered, false, false, ds ? { x: ds.origin.x, y: ds.origin.z, z: ds.origin.y, r: ds.radius } : null);
   }
 
   /** Bounds, entry, arena range, batch rows and surface references of a mesh whose triangles are already in acgl2's winding. */
-  private registerMesh(geom: MeshGeometryInput, resolve: (key: number) => SurfaceBinding, gfxId: number, building: boolean, key: number, ordered: boolean, cell: boolean, recolorable = false): number {
+  private registerMesh(geom: MeshGeometryInput, resolve: (key: number) => SurfaceBinding, gfxId: number, building: boolean, key: number, ordered: boolean, cell: boolean, recolorable = false, drawSphere: { x: number; y: number; z: number; r: number } | null = null): number {
     // Local bounding sphere.
     let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     const p = geom.positions;
@@ -550,7 +556,8 @@ export class ModelLib {
     for (let i = 0; i < p.length; i += 3) r2 = Math.max(r2, (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 + (p[i + 2] - cz) ** 2);
     const entry: MeshEntry = {
       index: this.freeMeshIdx.pop() ?? this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
-      ordered, cell, recolorable, cx, cy, cz, radius: Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
+      ordered, cell, recolorable, cx, cy, cz, radius: Math.sqrt(r2),
+      lx: drawSphere ? drawSphere.x : cx, ly: drawSphere ? drawSphere.y : cy, lz: drawSphere ? drawSphere.z : cz, lradius: drawSphere ? drawSphere.r : Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
     };
     this.placeInArena(entry, true);
     for (const b of entry.rec.batches) if (!entry.slots.includes(b.surfaceSlot)) { entry.slots.push(b.surfaceSlot); this.bindingBySlot.get(b.surfaceSlot)!.refs++; }

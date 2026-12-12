@@ -18,7 +18,7 @@ interface Rig {
   w: World;
   fake: ReturnType<typeof createFakeGl>;
   batches: BatchTable;
-  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; triangles: number }>;
+  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; lx?: number; ly?: number; lz?: number; lradius?: number; triangles: number }>;
   chains: ChainRec[];
   geoms: Array<{ geom: Parameters<MeshArena['add']>[0]; resolve: (s: number) => { slot: number; list: 'opaque' | 'clip' | 'alpha' }; row: number }>;
 }

@@ -49,6 +49,7 @@ import {
 } from '@ac/world-geom';
 import type { DynamicParts, PoseFrame } from './DynamicParts.js';
 import type { ObjectRec } from './ModelLib.js';
+import { CTOR_PHYSICS_STATE, LIGHT_FLOATS, PHYSICS_LIGHTING_ON, PHYSICS_STATIC, type LightList } from './ObjectLights.js';
 
 /** What a CreateObject / ObjDescEvent says about an object's look. Structural: `CreateObjectData` and the renderer's `ItemVisualDesc` are assignable. */
 export interface ObjDesc {
@@ -69,6 +70,13 @@ export interface ServerObjectInit {
   /** The placement key the object's parts are built at (missing keys fall back to Default, as `placementFrameOf` does). Default Resting. */
   placement?: number;
   desc?: ObjDesc | null;
+  /**
+   * The server's PhysicsDesc state (A3.4), applied the way retail does (`ACCObjectMaint::CreateObject @ 00558870`): the lights are built under the constructor's state
+   * (LightingOn set, Static clear, so DYNAMIC), then this state goes through `set_state @ 00514dd0`: LightingOn clear removes them, a Static bit set at creation does
+   * NOT make them static (only a later LightingOn edge rebuilds them, see `setPhysicsState`). OMITTED = 0: the object carries no light, so a host that forgets to pass
+   * the state gets no phantom lamp.
+   */
+  physicsState?: number;
 }
 
 /** What the layer needs of the model library (`ModelLib` implements it; tests give a hand-built one). */
@@ -116,6 +124,13 @@ class ServerObj {
   /** An attached item's own placement frames when the ParentEvent named one (else null: the record's). */
   restFrames: ArrayLike<PoseFrame> | null = null;
   readonly held: ServerObj[] = [];
+  /** The Setup's LightInfo (A3.4) as `LIGHT_FLOATS` records [offset x y z in render axes, r g b, intensity, falloff], or null for none. */
+  lightDefs: Float64Array | null = null;
+  physicsState = CTOR_PHYSICS_STATE;
+  /** The Static bit as `CPartArray::InitLights` sampled it when the lights were built (retail keeps it until the next build). */
+  lightsStatic = false;
+  /** Index in `ServerObjects.lit` while the object has lights (LightingOn and a Setup with LightInfo), else -1. */
+  litIdx = -1;
 }
 
 const NO_OBJ: ServerObj | null = null;
@@ -128,6 +143,8 @@ export class ServerObjects {
   private readonly setups = new Map<number, { setup: SetupPartsSource; refs: number }>();
   private nObjects = 0;
   private nAttached = 0;
+  /** The objects that carry lights right now (LightingOn and a Setup with LightInfo), swap-removed. */
+  private readonly lit: ServerObj[] = [];
   // scratch, so a pose allocates nothing
   private readonly partLocal = new Float64Array(16);
   private readonly partWorld = new Float64Array(16);
@@ -161,12 +178,81 @@ export class ServerObjects {
     const o = new ServerObj();
     o.h = h; o.setupId = objId; o.setup = setup; o.placement = placement; o.desc = desc; o.resolved = resolved; o.rec = rec;
     o.scale = init.objScale !== undefined && Number.isFinite(init.objScale) && init.objScale > 0 ? init.objScale : 1;
+    o.lightDefs = setupLightDefs(setup);
+    // Retail order (ACCObjectMaint::CreateObject @ 00558870): makeObject builds the part array, and its lights, under the constructor's state (LightingOn set, Static
+    // clear: CPartArray::SetSetupID @ 00519330 calls InitLights), THEN set_description applies the server's state through set_state @ 00514dd0. An object created with
+    // no state is given none: it carries no light (the host that has the server's state passes it).
     this.objs[h % this.dyn.cap] = o;
     this.nObjects++;
+    this.buildLights(o);
+    this.applyState(o, init.physicsState !== undefined && Number.isFinite(init.physicsState) ? init.physicsState | 0 : 0);
     if (desc && this.onObjDesc) {
       try { this.onObjDesc(h, desc, rec); } catch (e) { this.remove(h); throw e; } // the caller never gets the handle: no orphan
     }
     return h;
+  }
+
+  /**
+   * `CPhysicsObj::set_state` (A3.4): the new PhysicsState. Only a LightingOn edge changes the lights (cleared: gone; set: built, static when Static is set at that moment).
+   * A change of the Static bit alone leaves them as they are, as in retail. False for a dead handle.
+   */
+  setPhysicsState(h: number, state: number): boolean {
+    const o = this.lookup(h);
+    if (o === null) return false;
+    this.applyState(o, state | 0);
+    return true;
+  }
+
+  /** How many objects carry lights at the moment (tests, the host's diagnostics). */
+  get litObjects(): number { return this.lit.length; }
+
+  /** `CPhysicsObj::set_state @ 00514dd0`: only an EDGE of LightingOn (0x800) touches the lights: cleared destroys them, set rebuilds them (`InitLights` samples Static then). */
+  private applyState(o: ServerObj, state: number): void {
+    const edge = ((o.physicsState ^ state) & PHYSICS_LIGHTING_ON) !== 0;
+    o.physicsState = state;
+    if (!edge) return;
+    if ((state & PHYSICS_LIGHTING_ON) === 0) { if (o.litIdx >= 0) this.dropLit(o); } else this.buildLights(o);
+  }
+
+  /** `CPartArray::InitLights @ 00518c00`: the object's Setup lights exist from now, static when the owner's Static bit is set NOW. */
+  private buildLights(o: ServerObj): void {
+    if (o.lightDefs === null) return;
+    o.lightsStatic = (o.physicsState & PHYSICS_STATIC) !== 0;
+    if (o.litIdx < 0) { o.litIdx = this.lit.length; this.lit.push(o); }
+  }
+
+  private dropLit(o: ServerObj): void {
+    const i = o.litIdx, last = this.lit.pop()!;
+    if (last !== o) { this.lit[i] = last; last.litIdx = i; }
+    o.litIdx = -1;
+  }
+
+  /**
+   * Add every light of every POSED, light-carrying object whose env cell is in the pool (`inPool`) to `statics` or `dynamics` (A3.4). A light sits at the object frame
+   * moved by the LightInfo offset: the object's ObjScale does not enter (retail `Frame::combine` of the object's frame and the offset), its rotation does. It is ranked
+   * from the object's origin. A hidden, unposed or removed object adds nothing; an object with no env cell (outdoors) adds nothing, as in retail, where only the
+   * visible env cells feed the world light lists. A held item is in its holder's cells. Allocation free once the lists have grown.
+   */
+  collectLights(inPool: { hasAt(ids: ArrayLike<number>, i: number): boolean }, statics: LightList, dynamics: LightList): void {
+    const lit = this.lit;
+    for (let n = 0; n < lit.length; n++) {
+      const o = lit[n];
+      if (!o.posed) continue;
+      const src = o.holder !== null ? o.holder : o;
+      const cells = src.lastCells;
+      let inCell = false;
+      if (cells !== null) for (let k = 0; k < src.lastN; k++) if (inPool.hasAt(cells, k)) { inCell = true; break; }
+      if (!inCell) continue;
+      const defs = o.lightDefs!, e = o.entryS, inv = 1 / o.scale;
+      const list = o.lightsStatic ? statics : dynamics;
+      for (let d = 0; d + LIGHT_FLOATS <= defs.length; d += LIGHT_FLOATS) {
+        const ox = defs[d] * inv, oy = defs[d + 1] * inv, oz = defs[d + 2] * inv; // entryS carries the ObjScale: divide it back out of the offset
+        const i = list.next(), dd = list.data, rk = list.rank, q = i * LIGHT_FLOATS, p = i * 3;
+        dd[q] = e[0] * ox + e[4] * oy + e[8] * oz + e[12]; dd[q + 1] = e[1] * ox + e[5] * oy + e[9] * oz + e[13]; dd[q + 2] = e[2] * ox + e[6] * oy + e[10] * oz + e[14];
+        dd[q + 3] = defs[d + 3]; dd[q + 4] = defs[d + 4]; dd[q + 5] = defs[d + 5]; dd[q + 6] = defs[d + 6]; dd[q + 7] = defs[d + 7];
+        rk[p] = e[12]; rk[p + 1] = e[13]; rk[p + 2] = e[14];
+      }
+    }
   }
 
   isLive(h: number): boolean { return this.lookup(h) !== null; }
@@ -276,6 +362,7 @@ export class ServerObjects {
     if (o === null) return false;
     if (o.holder !== null) this.unlink(o);
     while (o.held.length > 0) this.remove(o.held[o.held.length - 1].h);
+    if (o.litIdx >= 0) this.dropLit(o);
     this.dyn.removeObject(o.h);
     this.objs[o.h % this.dyn.cap] = NO_OBJ;
     this.nObjects--;
@@ -327,4 +414,19 @@ function variantKeyOf(placement: number, changes: Map<number, number> | null): s
   const parts: string[] = [];
   if (changes) for (const idx of [...changes.keys()].sort((a, b) => a - b)) parts.push(`${idx}:${changes.get(idx)!.toString(16)}`);
   return `p${placement}|${parts.join(',')}`;
+}
+
+/** A Setup's LightInfo as `LIGHT_FLOATS` records [offset x, z, y (render axes), r, g, b (bytes / 255), intensity, falloff], or null when it has none (A3.4). */
+function setupLightDefs(setup: SetupPartsSource | null): Float64Array | null {
+  const map = setup?.lights;
+  if (!map || map.size === 0) return null;
+  const out = new Float64Array(map.size * LIGHT_FLOATS);
+  let k = 0;
+  for (const l of map.values()) {
+    const o = l.viewerSpaceLocation.origin;
+    out[k++] = o.x; out[k++] = o.z; out[k++] = o.y;
+    out[k++] = ((l.color >> 16) & 0xff) / 255; out[k++] = ((l.color >> 8) & 0xff) / 255; out[k++] = (l.color & 0xff) / 255;
+    out[k++] = l.intensity; out[k++] = l.falloff;
+  }
+  return out;
 }

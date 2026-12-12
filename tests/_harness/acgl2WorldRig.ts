@@ -14,7 +14,7 @@ export interface Rig {
   w: World;
   fake: ReturnType<typeof createFakeGl>;
   batches: BatchTable;
-  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; triangles: number }>;
+  meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; lx?: number; ly?: number; lz?: number; lradius?: number; triangles: number }>;
   chains: ChainRec[];
   geoms: Array<{ geom: Parameters<MeshArena['add']>[0]; resolve: (s: number) => { slot: number; list: 'opaque' | 'clip' | 'alpha' }; row: number }>;
   /** Net retainObject minus releaseObject calls, and the call counts. */
@@ -60,7 +60,7 @@ export function addMesh(r: Rig, pipelines: number[], opts: { ordered?: boolean; 
   const start = r.batches.n;
   r.geoms.push({ geom, resolve, row: start });
   for (const b of rec.batches) r.batches.push(pipelines[b.surfaceSlot - slotBase], opts.bucket ?? 0, b.surfaceSlot, b.firstIndex, b.count);
-  r.meshes.push({ batchStart: start, batchEnd: r.batches.n, ordered: opts.ordered ?? false, cx: 0, cy: 0, cz: 0, radius: opts.radius ?? 1, triangles: n });
+  r.meshes.push({ batchStart: start, batchEnd: r.batches.n, ordered: opts.ordered ?? false, cx: 0, cy: 0, cz: 0, radius: opts.radius ?? 1, lx: 0, ly: 0, lz: 0, lradius: opts.radius ?? 1, triangles: n });
   return r.meshes.length - 1;
 }
 
