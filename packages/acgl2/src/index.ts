@@ -733,10 +733,10 @@ export class Acgl2 {
   private prepareCells(f: FrameInput): void {
     const w = this.world!;
     this.cellsDrawnN = 0;
-    const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
-    if (capMul !== this.lastDegMul) { const dl = degradeLevelDerived(capMul); this.lastDegMul = capMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     if (!w.cellFrameActive) { w.ambientOverride = null; return; }
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
+    const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
+    if (capMul !== this.lastDegMul) { const dl = degradeLevelDerived(capMul); this.lastDegMul = capMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     const pool = this.staticLights;
     // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
     const os = this.objStatic, od = this.objDynamic;

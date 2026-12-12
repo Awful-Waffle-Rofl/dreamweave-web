@@ -431,6 +431,8 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
 
   it('light caps: acgl2 holds the caps three reads (the controller\'s derived max static / dynamic lights) for every Adaptive Degrade x slider x controller state, never the slider\'s', () => {
     const { r } = degradeRig();
+    const none = { ids: new Uint32Array(0), count: 0 };
+    r.a.setCellFrame({ mode: 0, frameNo: 1, landscape: true, drawn: none, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: none, pool: none } as never);
     const capsOf = (): [number, number] => { const a = r.a as unknown as { maxStatic: number; maxDynamic: number }; return [a.maxStatic, a.maxDynamic]; };
     const stages: Array<[string, () => void]> = [
       ['startup', () => {}],
@@ -443,7 +445,7 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
       advance();
       for (const adaptive of [true, false]) for (const slider of [-1, -0.5, 0, 0.5, 1]) {
         r.degrade.setPrefs({ adaptiveDegrade: adaptive, adaptiveDegradeBias: slider, degradeDistance: 0 });
-        r.a.beginFrame(r.build());
+        r.a.beginFrame(r.build()); // the caps are read where cells are drawn, so a cell frame is active
         const want = r.degrade.controller.derived;
         expect(capsOf(), `${name}, adaptive ${adaptive}, slider ${slider}`).toEqual([want.maxStaticLights, Math.min(want.maxDynamicLights, 16)]);
         seen.add(capsOf().join('/'));
