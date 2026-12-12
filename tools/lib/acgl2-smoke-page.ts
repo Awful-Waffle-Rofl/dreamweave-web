@@ -634,7 +634,7 @@ function main(): unknown {
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
-      vao: ga.arena!.vertexArray, standardPipelines: () => ga.standardPipelines(),
+      get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
     };
     const MAIN: number[] = [10, 20, 30];
     const run = (scale: number, clearColor: [number, number, number, number] | null): Uint8Array => {
