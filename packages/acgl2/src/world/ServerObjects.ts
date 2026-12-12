@@ -15,8 +15,9 @@
  *                         is as `setObjectPose`. Then every attached item is recomposed from the holder's part and posed in the same cells.
  *                         LIFETIME: `cells` is copied (a host may reuse one scratch array for every object). `frames` is NOT: the layer keeps the
  *                         reference, because `attach` and the recomposition of the holder's items read the holder part's frame from it, so it must be a
- *                         per-object array that stays valid and unchanged until that object's next `setPose` (`AnimationPlayer.getPartTransforms()` of
- *                         that object is). A host that animates from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
+ *                         per-object array (`AnimationPlayer.getPartTransforms()` of that object is). The owner may rewrite it in place between two poses
+ *                         (pose blend does), so the layer reads it only inside `setPose` / `attach` and keeps nothing derived from it. A host that animates
+ *                         from a shared buffer must `setPose` again before it reuses it, or not `attach` meanwhile.
  *   objects.attach(holder, item, location, placement?)
  *                         `item` becomes a child of `holder` at the holder Setup's holding location `location` (the ParentLocation of the ParentEvent /
  *                         CreateObject). `placement` is the item's own placement frame (the ParentEvent's, `SetPlacementFrame`); omitted keeps the

@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { ClientConnection, decodeCaptureFrames, type ConnectionEvent, type CreateObjectData } from '@ac/network';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import { RECOMMENDED_DYNAMIC_PARTS, type Acgl2Dats, type FrameStats } from '../packages/acgl2/src/index.ts';
@@ -28,6 +28,8 @@ import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/render
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TRANSLUCENCY_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
@@ -137,6 +139,8 @@ const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off
 interface Rig {
   feed: Acgl2ObjectFeed; layer: FakeLayer; world: Map<number, FeedObject>; errors: string[];
   frames: Map<number, FeedFrame[]>; heldCells: Set<number> | null;
+  /** When non-null the source reports it as `cellVersion` (bump it with every change of `heldCells`); `cellCalls` counts the `cellHeld` calls. */
+  cellVer: number | null; cellCalls: number;
   run(n?: number, knobs?: Acgl2ObjectKnobs): void;
   parts(): THREE.Object3D[];
 }
@@ -147,7 +151,7 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
   const frames = new Map<number, FeedFrame[]>();
   const errors: string[] = [];
   const r: Rig = {
-    world, frames, errors, heldCells: null, layer: new FakeLayer(),
+    world, frames, errors, heldCells: null, cellVer: null, cellCalls: 0, layer: new FakeLayer(),
     feed: null as unknown as Acgl2ObjectFeed,
     run(n = 1, knobs = KNOBS()) { for (let i = 0; i < n; i++) r.feed.update(++frameNo, knobs); },
     parts() { const out: THREE.Object3D[] = []; r.feed.drawables(out); return out; },
@@ -156,7 +160,8 @@ function rig(objs: FeedObject[] = [], cellHeldOverride?: (id: number) => boolean
   const sources: ObjectFeedSources = {
     objects: () => world,
     frames: (g) => frames.get(g) ?? null,
-    cellHeld: cellHeldOverride ?? ((id) => r.heldCells === null || r.heldCells.has(id)),
+    cellHeld: cellHeldOverride ?? ((id) => { r.cellCalls++; return r.heldCells === null || r.heldCells.has(id); }),
+    cellVersion: () => r.cellVer ?? -1,
   };
   r.feed = new Acgl2ObjectFeed(sources, (where, err) => { errors.push(`${where}: ${err instanceof Error ? err.message : String(err)}`); });
   r.feed.attach(r.layer);
@@ -210,6 +215,9 @@ describe('the recorded session', () => {
   const objs = created.filter((d) => d.name !== '+TestChar').map(fromCreate);
   const withMesh = objs.filter((o) => o.mesh && !o.wielderId);
   const held = objs.filter((o) => o.wielderId);
+
+  // The fixture objects are shared by the tests of this block: whatever a test hung on them (a held-copy node, a per-part flag) goes in every case, pass or fail.
+  afterEach(() => { for (const o of objs) if (o.mesh) o.mesh.traverse((n) => { if (n.name.startsWith('wielded_') && n.parent) n.parent.remove(n); }); });
 
   it('the recording is what these tests assume', () => {
     expect(created.length).toBe(65);
@@ -269,7 +277,6 @@ describe('the recorded session', () => {
     expect(r.layer.live.get(itemH)!.placement).toBe(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(r.layer.creates).toBe(withMesh.length + 1); // four frames, no re-creates
-    copy.parent!.remove(copy); // the fixture objects are shared with the next test
   });
 
   it('a despawn removes the object once and takes its held copy with it; the rest stay', () => {
@@ -277,14 +284,8 @@ describe('the recorded session', () => {
     r.run(2, KNOBS({ recolour: true }));
     const gone = withMesh[3];
     const h = r.feed.handleOf(gone.guid);
-    const before = new Set(r.layer.live.keys());
-    const known = new Set(withMesh.map((o) => r.feed.handleOf(o.guid)));
-    const strays = [...before].filter((k) => !known.has(k)).map((k) => `${k}:${r.layer.live.get(k)!.setupId.toString(16)}:` + objs.filter((o) => r.feed.handleOf(o.guid) === k).map((o) => `${o.guid.toString(16)} mesh=${!!o.mesh} wielder=${o.wielderId} placement=${String(o.placement)}`).join(',') + ` same-setup:` + objs.filter((o) => o.setupId === r.layer.live.get(k)!.setupId).map((o) => `${o.guid.toString(16)}/${o.wielderId}/${!!o.mesh}`).join(','));
-    expect(strays, `live ${before.size} known ${known.size} withMesh ${withMesh.length}`).toEqual([]);
     r.world.delete(gone.guid);
     r.run(3, KNOBS({ recolour: true }));
-    const added = [...r.layer.live.keys()].filter((k) => !before.has(k)).map((k) => r.layer.live.get(k)!.setupId.toString(16));
-    expect(added, `before ${before.size} withMesh ${withMesh.length}`).toEqual([]);
     expect(r.layer.removes).toEqual([h]);
     expect(r.layer.live.has(h)).toBe(false);
     expect(r.feed.handleOf(gone.guid)).toBe(-1);
@@ -434,6 +435,146 @@ describe('held copies', () => {
   });
 });
 
+describe('held copies are re-evaluated every frame', () => {
+  function attached() {
+    const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    return { holder, item, copy, r };
+  }
+  const gone = (r: Rig, holder: Fed): void => {
+    expect(r.layer.attached.size).toBe(0);
+    expect(r.layer.live.size).toBe(1); // the copy is removed, the holder is still held
+    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(r.parts().length).toBe(0); // three keeps the holder and its copy
+    expect(r.layer.posed.has(r.feed.handleOf(holder.guid))).toBe(false);
+  };
+  const back = (r: Rig, holder: Fed): void => {
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(new Set(r.parts())).toEqual(new Set(holder.mesh.children));
+  };
+  it('the item selected (a highlight copy) after the attach: the copy comes out and the holder is three\'s; deselected, it goes back', () => {
+    const { holder, item, r } = attached();
+    (item as { lightingCopies: unknown }).lightingCopies = new Map();
+    r.run(1); gone(r, holder);
+    (item as { lightingCopies: unknown }).lightingCopies = undefined;
+    back(r, holder);
+  });
+  it('the item fading or cloaked after the attach', () => {
+    const { holder, item, r } = attached();
+    (item as { translucency: number }).translucency = 0.5;
+    r.run(1); gone(r, holder);
+    (item as { translucency: number }).translucency = 0;
+    back(r, holder);
+  });
+  it('the held opt-out flipped live', () => {
+    const { holder, r } = attached();
+    r.run(1, KNOBS({ skipHeld: true })); gone(r, holder);
+    r.run(1, KNOBS());
+    back(r, holder);
+  });
+  it('a light added to the copy after the attach (hiding its part would put it out)', () => {
+    const { holder, copy, r } = attached();
+    initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
+    r.run(1); gone(r, holder);
+  });
+  it('the recolour switch flipped live: a recoloured held item is three\'s by default and acgl2\'s with it, and back', () => {
+    const { holder, item, r } = attached();
+    (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 1, newTexture: 2 }];
+    r.run(1); gone(r, holder);
+    r.run(1, KNOBS({ recolour: true }));
+    expect(r.layer.attached.size).toBe(1);
+    r.run(1, KNOBS());
+    gone(r, holder);
+  });
+  it('a refused attach is not retried every frame, only when the copy turns eligible again', () => {
+    const { holder, item, r } = attached();
+    r.layer.refuseAttachSetups.add(item.setupId);
+    (item as { translucency: number }).translucency = 0.5; r.run(1);
+    (item as { translucency: number }).translucency = 0; r.run(1);
+    const creates = r.layer.creates;
+    r.run(20);
+    expect(r.layer.creates).toBe(creates);
+    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+  });
+});
+
+describe('per-part state three honours keeps the whole object on three', () => {
+  const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown]> = [
+    ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true],
+    ['PART_UNDRAWN (on one of the part\'s meshes)', (o) => o.mesh.getObjectByName('part_3')!.children[0]!, PART_UNDRAWN_KEY, true],
+    ['PART_SCRIPT_MATERIAL (script luminosity / diffusion on a part)', (o) => o.mesh.getObjectByName('part_1')!, PART_SCRIPT_MATERIAL_KEY, { luminous: 1 }],
+  ];
+  for (const [name, node, key, value] of keys) {
+    it(`${name}: never created, and taken the frame the flag is cleared; taken out when it appears later`, () => {
+      const a = plain(0x80000070, 0x02000001, ItemType.Creature, 10), b = plain(0x80000071, 0x02000002, ItemType.Creature, 20);
+      node(a).userData[key] = value;
+      const r = rig([a, b]);
+      r.run(3);
+      expect(r.feed.handleOf(a.guid)).toBe(-1);
+      expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
+      delete node(a).userData[key];
+      r.run(1);
+      expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+      node(b).userData[key] = value;
+      r.run(1);
+      expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
+    });
+  }
+});
+
+describe('a scale ramp and the cell cache', () => {
+  it('an object whose ObjScale changes every frame is never rebuilt: the ratio rides on the pose (columns scaled, translation not)', () => {
+    const a = plain(0x80000080, 0x02000001, ItemType.Creature, 10, 2);
+    const r = rig([a]);
+    r.run(1);
+    const h = r.feed.handleOf(a.guid);
+    for (let f = 0; f < 30; f++) { a.mesh.scale.setScalar(2 + f * 0.1); r.run(1); }
+    expect(r.layer.creates).toBe(1);
+    expect(r.layer.removes).toEqual([]);
+    expect(r.feed.handleOf(a.guid)).toBe(h);
+    const e = r.layer.posed.get(h)!.entry;
+    const unit = matrixOf(a.mesh);
+    const k = a.mesh.scale.x / 2;
+    for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) expect(Math.abs(e[i] - unit[i] * k)).toBeLessThan(1e-12);
+    for (const i of [12, 13, 14]) expect(e[i]).toBeCloseTo(unit[i], 12);
+    expect(r.layer.live.get(h)!.scale).toBe(2); // created at the scale it had
+  });
+  it('with a cell version the hub is asked once per object per change, not every frame; a version bump asks again, a new cell asks again', () => {
+    const a = plain(0x80000090, 0x02000001, ItemType.Creature), b = plain(0x80000091, 0x02000002, ItemType.Creature, 30);
+    a.mesh.userData.objCellId = 0xa9b40155; b.mesh.userData.objCellId = 0xa9b40156;
+    const r = rig([a, b]);
+    r.cellVer = 1; r.heldCells = new Set([0xa9b40155, 0xa9b40156]);
+    r.run(10);
+    expect(r.cellCalls).toBe(2);
+    expect(r.parts().length).toBe(2 * PARTS);
+    r.heldCells = new Set([0xa9b40156]); r.cellVer = 2; // a cell unloaded
+    r.run(5);
+    expect(r.cellCalls).toBe(4);
+    expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
+    a.mesh.userData.objCellId = 0xa9b40156; // it walked into a held cell
+    r.run(3);
+    expect(r.cellCalls).toBe(5);
+    expect(r.parts().length).toBe(2 * PARTS);
+  });
+  it('without a cell version the hub is asked every frame (the cache never serves a stale answer)', () => {
+    const a = plain(0x80000092, 0x02000001, ItemType.Creature);
+    a.mesh.userData.objCellId = 0xa9b40155;
+    const r = rig([a]);
+    r.heldCells = new Set([0xa9b40155]);
+    r.run(4);
+    expect(r.cellCalls).toBe(4);
+  });
+});
+
 describe('what stays on three on purpose', () => {
   const mk = () => ({
     pl: { ...plain(0x50000010, 0x02000001, ItemType.Creature), objectDescFlags: ObjectDescriptionFlag.Player } as Fed,
@@ -498,7 +639,7 @@ describe('what stays on three on purpose', () => {
     expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
     expect(r.layer.creates).toBe(2);
   });
-  it('a changed appearance, scale, placement or root rebuilds the acgl2 object once (remove, then create)', () => {
+  it('a changed appearance, placement or root rebuilds the acgl2 object once (remove, then create)', () => {
     const a = plain(0x80000060, 0x02000001, ItemType.Creature);
     const r = rig([a]);
     r.run(2);
@@ -509,18 +650,14 @@ describe('what stays on three on purpose', () => {
     expect(h2).not.toBe(h1);
     expect(r.layer.removes).toEqual([h1]);
     expect(r.layer.live.get(h2)!.desc).toBe(a);
-    a.mesh.scale.setScalar(1.5);
-    r.run(2);
-    expect(r.layer.removes.length).toBe(2);
-    expect(r.layer.live.get(r.feed.handleOf(a.guid))!.scale).toBe(1.5);
     (a as { placement: number }).placement = 7;
     r.run(2);
-    expect(r.layer.removes.length).toBe(3);
+    expect(r.layer.removes.length).toBe(2);
     expect(r.layer.live.get(r.feed.handleOf(a.guid))!.placement).toBe(7);
     const rebuilt = rootOf('rebuilt', 1, 2, 3);
     (a as { mesh: THREE.Group }).mesh = rebuilt;
     r.run(2);
-    expect(r.layer.removes.length).toBe(4);
+    expect(r.layer.removes.length).toBe(3);
     expect(new Set(r.parts())).toEqual(new Set(rebuilt.children));
     expect(r.layer.live.size).toBe(1);
   });

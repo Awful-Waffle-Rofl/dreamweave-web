@@ -24444,6 +24444,7 @@ async function main() {
           objects: () => serverObjectManager?.getAllObjects() ?? NO_SERVER_OBJECTS,
           frames: (guid) => serverObjectManager?.partFramesOf(guid) ?? null,
           cellHeld: (id) => acgl2CellHub.holds(id),
+          cellVersion: () => acgl2CellHub.version,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err)),
       },
       // Outdoors only: a sealed interior or dungeon hides the landscape, and an indoor view draws the landscape as a backdrop in its own passes.

@@ -2,6 +2,8 @@ import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
+import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
@@ -29,8 +31,9 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
  * subtree would break picking and every reader of the part matrices. `drawables` appends them for the host frame to hide for three's main pass.
  *
- * Allocation: after warm-up an `update` allocates nothing (the maps are walked with member callbacks, the pose matrix and the cell id are scratch
- * buffers, records are pooled by the maps that hold them). A new object, a held copy and a rebuilt appearance allocate their records once.
+ * Allocation: NOT proven zero. The maps are walked with member callbacks and the pose matrix and cell id are scratch buffers, but the per-frame cost has
+ * not been measured in isolation (the only loop measured, an 80-object driver, read 24 to 36 B per object per frame with the driver's own writes in the
+ * window). The cell lookup is cached per object (`cellVersion`), `objectLightsOf` returns a shared empty array, and the drawn list is written by index.
  */
 
 /** Part rows to reserve in acgl2's dynamic band when the host feeds objects: `RECOMMENDED_DYNAMIC_PARTS` of @ac/acgl2 (a test pins them equal; this package cannot import it at runtime). */
@@ -81,6 +84,8 @@ export interface ObjectFeedSources {
   frames(guid: number): ArrayLike<FeedFrame | null | undefined> | null;
   /** Whether acgl2 holds this env cell (the cell feed took its `loadCell`); a cell it refused draws nothing, so an object in it stays on three. Absent: every cell counts. */
   cellHeld?(cellId: number): boolean;
+  /** A counter that changes whenever `cellHeld` answers could change (the cell hub's load / unload). With it the feed asks `cellHeld` once per object per change, not every frame (the full cell id is above 2^31 and boxes when passed). Absent: asked every frame. */
+  cellVersion?(): number;
 }
 
 export interface ObjectFeedCounts {
@@ -96,6 +101,8 @@ class HeldRec {
   h = -1;
   seen = true;
   ok = false;
+  /** The copy was eligible for acgl2 on the last frame (an attach is tried again when it turns eligible, not every frame). */
+  wasEligible = false;
   constructor(readonly node: THREE.Object3D, readonly guid: number) {}
 }
 
@@ -105,6 +112,7 @@ class ObjRec {
   kind: ObjectKind = 'item';
   /** What the acgl2 object was created from; a change rebuilds it. */
   mesh: THREE.Object3D | null = null;
+  /** The ObjScale the acgl2 object was created with (a later scale rides on the pose). */
   scale = 1;
   placement: number | undefined = undefined;
   setupId = 0;
@@ -114,6 +122,10 @@ class ObjRec {
   animPartChanges: unknown = null;
   /** Posed and filed on the last update: three's part nodes are hidden this frame. */
   posed = false;
+  /** The env cell id last asked about, the hub version it was asked at and the answer. */
+  cellId = 0;
+  cellVer = -1;
+  cellOk = true;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   readonly held: HeldRec[] = [];
@@ -121,6 +133,26 @@ class ObjRec {
 
 const PART_PREFIX = 'part_';
 const WIELDED_PREFIX = 'wielded_';
+
+/** The scale the layer would use for an ObjScale (it takes a non-finite or non-positive one as 1). */
+function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
+
+/**
+ * Whether any part of the object carries per-part state three honours and acgl2 does not draw yet: a part with no draw (PART_HIDDEN on the part node,
+ * PART_UNDRAWN on one of its meshes) or script-set luminosity / diffusion (PART_SCRIPT_MATERIAL). The whole object stays on three. Reads, allocates nothing.
+ */
+function partStateOf(mesh: THREE.Object3D): boolean {
+  const parts = mesh.children;
+  for (let p = 0; p < parts.length; p++) {
+    const part = parts[p];
+    if (!part.name.startsWith(PART_PREFIX)) continue;
+    const ud = part.userData;
+    if (ud[PART_HIDDEN_KEY] === true || ud[PART_SCRIPT_MATERIAL_KEY] !== undefined) return true;
+    const kids = part.children;
+    for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true) return true;
+  }
+  return false;
+}
 
 /** A cell id names an env cell (a building interior or a dungeon room) when its low 16 bits are 0x0100..0xFFFE. */
 function isEnvCell(id: number): boolean {
@@ -268,10 +300,15 @@ export class Acgl2ObjectFeed {
     const complete = this.syncCopies(t, rec, obj, mesh);
     if (!complete) { this.unfile(rec); return; }
     const cell = this.cellOf(mesh);
-    if (cell !== 0 && this.sources.cellHeld && !this.sources.cellHeld(cell >>> 0)) { this.unfile(rec); return; }
+    if (cell !== 0 && this.sources.cellHeld) {
+      // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
+      const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
+      if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); rec.cellId = cell; rec.cellVer = ver; }
+      if (!rec.cellOk) { this.unfile(rec); return; }
+    }
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell | 0; nCells = 1; }
-    this.writeEntry(mesh);
+    this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
     rec.posed = true;
@@ -291,6 +328,7 @@ export class Acgl2ObjectFeed {
     const k = this.knobs;
     if (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem) return false;
     if (!k.recolour && recoloured(obj)) return false;
+    if (partStateOf(mesh)) return false;
     if ((obj.translucency ?? 0) > 0) return false;
     const live = mesh.userData[TRANSLUCENCY_KEY];
     if (typeof live === 'number' && live > 0) return false;
@@ -299,7 +337,7 @@ export class Acgl2ObjectFeed {
   }
 
   private changed(rec: ObjRec, obj: FeedObject, mesh: THREE.Object3D): boolean {
-    return rec.mesh !== mesh || rec.setupId !== obj.setupId || rec.scale !== mesh.scale.x || rec.placement !== obj.placement
+    return rec.mesh !== mesh || rec.setupId !== obj.setupId || rec.placement !== obj.placement
       || rec.basePalette !== obj.basePalette || rec.subPalettes !== obj.subPalettes
       || rec.textureChanges !== obj.textureChanges || rec.animPartChanges !== obj.animPartChanges;
   }
@@ -317,7 +355,7 @@ export class Acgl2ObjectFeed {
       rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
       return false;
     }
-    rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = mesh.scale.x; rec.placement = obj.placement; rec.setupId = obj.setupId;
+    rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
     return true;
@@ -378,8 +416,14 @@ export class Acgl2ObjectFeed {
         if (typeof guid !== 'number') continue;
         let hr: HeldRec | undefined;
         for (let i = 0; i < held.length; i++) if (held[i].node === node) { hr = held[i]; break; }
-        if (!hr) { hr = new HeldRec(node, guid); held.push(hr); this.attachCopy(t, rec, hr, node); }
+        if (!hr) { hr = new HeldRec(node, guid); held.push(hr); }
         hr.seen = true;
+        // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
+        const item = this.sources.objects().get(guid);
+        const eligible = this.heldEligible(item, node);
+        if (eligible && !hr.wasEligible) this.attachCopy(t, rec, hr, node, item!);
+        else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
+        hr.wasEligible = eligible;
         if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
       }
     }
@@ -392,14 +436,19 @@ export class Acgl2ObjectFeed {
     return complete;
   }
 
-  /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false for as long as this copy node lives (a rebuilt copy is a new node). */
-  private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D): void {
+  /** Whether acgl2 may draw this held copy as it is (otherwise the holder stays on three, which draws the copy under the holder's part). */
+  private heldEligible(item: FeedObject | undefined, node: THREE.Object3D): boolean {
+    if (!item || this.knobs.skipHeld) return false;
+    if (!this.knobs.recolour && recoloured(item)) return false;
+    if ((item.translucency ?? 0) > 0 || item.lightingCopies) return false;
+    return objectLightsOf(node).length === 0;
+  }
+
+  /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
+  private attachCopy(t: Acgl2ObjectTarget, rec: ObjRec, hr: HeldRec, node: THREE.Object3D, item: FeedObject): void {
     hr.ok = false;
-    const item = this.sources.objects().get(hr.guid);
     const loc = wieldedLocationOf(node.name);
-    if (!item || loc < 0 || this.knobs.skipHeld) return;
-    if (!this.knobs.recolour && recoloured(item)) return;
-    if ((item.translucency ?? 0) > 0 || objectLightsOf(node).length > 0) return;
+    if (loc < 0) return;
     const placement = node.userData[WIELDED_PLACEMENT_KEY];
     const place = typeof placement === 'number' ? placement : undefined;
     let h = -1;
@@ -423,14 +472,16 @@ export class Acgl2ObjectFeed {
   }
 
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
-  private writeEntry(mesh: THREE.Object3D): void {
+  private writeEntry(mesh: THREE.Object3D, rec: ObjRec): void {
     const p = mesh.position, q = mesh.quaternion, m = this.entry;
+    // The layer multiplies the ObjScale the object was CREATED with into the pose; a later scale (a script's scale ramp) rides on the pose as the ratio, so it never rebuilds.
+    const k = scaleOf(mesh.scale.x) / rec.scale;
     const x = q.x, y = q.y, z = q.z, w = q.w;
     const x2 = x + x, y2 = y + y, z2 = z + z;
     const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2, wx = w * x2, wy = w * y2, wz = w * z2;
-    m[0] = 1 - (yy + zz); m[1] = xy + wz; m[2] = xz - wy; m[3] = 0;
-    m[4] = xy - wz; m[5] = 1 - (xx + zz); m[6] = yz + wx; m[7] = 0;
-    m[8] = xz + wy; m[9] = yz - wx; m[10] = 1 - (xx + yy); m[11] = 0;
+    m[0] = (1 - (yy + zz)) * k; m[1] = (xy + wz) * k; m[2] = (xz - wy) * k; m[3] = 0;
+    m[4] = (xy - wz) * k; m[5] = (1 - (xx + zz)) * k; m[6] = (yz + wx) * k; m[7] = 0;
+    m[8] = (xz + wy) * k; m[9] = (yz - wx) * k; m[10] = (1 - (xx + yy)) * k; m[11] = 0;
     m[12] = p.x; m[13] = p.y; m[14] = p.z; m[15] = 1;
   }
 }

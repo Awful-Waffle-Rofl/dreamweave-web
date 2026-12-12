@@ -1,0 +1,78 @@
+/**
+ * acgl2 host: what the server-object feed's `update` allocates per frame, measured on its own (the driver writes poses from precomputed arrays, so no
+ * `Math.sin` or Quaternion setter is in the measured window). The numbers are printed (`ALLOC ...`) so a regression is visible; the assertions are loose
+ * ceilings per object per frame and a positive control. Variants isolate the cell lookup (ids above 2^31), the animation frames, and held copies.
+ */
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { ItemType } from '@ac/shared';
+import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
+import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
+
+const N = 80, PARTS = 6, FRAMES = 1500;
+const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false };
+
+/** A target that accepts everything and keeps nothing per call (no map writes: its own cost must not be in the window). */
+class NullTarget implements Acgl2ObjectTarget {
+  next = 1;
+  create(): number { return this.next++; }
+  setPose(): boolean { return true; }
+  attach(): boolean { return true; }
+  detach(): boolean { return true; }
+  hide(): boolean { return true; }
+  remove(): boolean { return true; }
+  isFiled(): boolean { return true; }
+}
+
+function build(variant: 'outdoor' | 'cells' | 'frames'): { step(): void; drawn(): number } {
+  const world = new Map<number, FeedObject>();
+  const meshes: THREE.Group[] = [];
+  for (let i = 0; i < N; i++) {
+    const g = new THREE.Group();
+    for (let p = 0; p < PARTS; p++) { const part = new THREE.Group(); part.name = `part_${p}`; g.add(part); }
+    if (variant === 'cells') g.userData.objCellId = (0xa9b40100 + i) >>> 0;
+    meshes.push(g);
+    world.set(0x80000100 + i, {
+      guid: 0x80000100 + i, setupId: 0x02000001 + (i % 7), itemType: ItemType.Creature, objectDescFlags: 0, mesh: g, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
+      wielderId: 0, placement: undefined, translucency: 0, physics: undefined,
+    } as unknown as FeedObject);
+  }
+  const fr: FeedFrame[] = [0, 1, 2, 3, 4, 5].map((k) => ({ origin: { x: k, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }));
+  const frames = new Map<number, FeedFrame[]>();
+  if (variant === 'frames') for (const k of world.keys()) frames.set(k, fr);
+  const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1 }, () => {});
+  feed.attach(new NullTarget());
+  // The driver: positions from a precomputed table, indexed by frame (no arithmetic that makes a number in the window).
+  const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
+  const sink: THREE.Object3D[] = [];
+  let t = 0;
+  for (let i = 0; i < 6; i++) feed.update(++t, K);
+  return {
+    step(): void { const x = xs[t & 63]; for (let i = 0; i < N; i++) meshes[i].position.x = x; feed.update(++t, K); },
+    drawn(): number { sink.length = 0; feed.drawables(sink); return sink.length; },
+  };
+}
+
+describe('server-object feed: bytes per update, isolated', () => {
+  it('prints the young-generation growth per object per frame for outdoor, indoor and animated objects, and a positive control', () => {
+    const out: string[] = [];
+    const per: Record<string, number> = {};
+    for (const v of ['outdoor', 'cells', 'frames'] as const) {
+      const r = build(v);
+      expect(r.drawn()).toBe(N * PARTS);
+      const a = youngGrowth(() => r.step(), FRAMES);
+      per[v] = a / (N * FRAMES);
+      out.push(`${v} ${a} (${per[v].toFixed(2)} B/object/frame)`);
+    }
+    const c = build('outdoor');
+    let keep: Float64Array | null = null;
+    const control = youngGrowth(() => { c.step(); keep = new Float64Array(2048); }, FRAMES);
+    void keep;
+    console.log('ALLOC ' + out.join(' | ') + ` | control ${control}`);
+    expect(controlGrowth()).toBeGreaterThan(250_000);
+    expect(control).toBeGreaterThan(8_000_000);
+    // Loose ceilings: they pin "not hundreds of bytes per object", not zero. Tighten when the number is attributed.
+    for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(64);
+  });
+});
