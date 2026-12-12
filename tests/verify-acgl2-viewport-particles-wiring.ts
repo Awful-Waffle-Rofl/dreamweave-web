@@ -37,7 +37,7 @@ function core() {
   const base = v.host.lib;
   const lib = {
     batches: r.batches, meshes: r.meshes, chains: r.chains, setupOf: () => null, objectForParts: () => null,
-    objectFor: (id: number) => (id === HW ? rec : base.objectFor(id)), retainObject() { /* none */ }, releaseObject() { /* none */ },
+    objectFor: (id: number) => (id === HW ? rec : base.objectFor(id, false)), retainObject() { /* none */ }, releaseObject() { /* none */ },
   } as unknown as ModelLib;
   const mutable = a as unknown as { lib: ModelLib | null; particles: Particles | null };
   mutable.lib = lib;
