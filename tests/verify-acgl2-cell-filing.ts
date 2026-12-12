@@ -9,11 +9,12 @@ import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import {
   Acgl2, BLOCK_SIZE, CellLib, CellLoader, MAX_BLOCKS, ModelLib, PART_CELL, PART_CELL_MESH, WorldLoader,
-  type CellData, type CellFrameInput, type ObjectRec,
+  type CellData, type ObjectRec,
 } from '../packages/acgl2/src/index.js';
 import { acFrameMatrix } from '../packages/world-geom/src/index.js';
 import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
 import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
+import { CellIdSet, CellRects, type Acgl2CellFeed, type CellFrame } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 
 const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
@@ -84,7 +85,11 @@ function dungeon(): Map<number, CellData> {
 // ------------------------------------------------------------------------------------------------------------------------------ the rig
 
 /** A ModelLib whose dat reads are replaced by the MODELS table; chains are real (made through `addCellObject`), so reference counting is the real one. */
+/** A surface the StubLib reports as untextured (a portal opening). */
+const UNTEXTURED = 0x08000009;
+
 class StubLib extends ModelLib {
+  override surfaceIsTexturedId(surfaceId: number): boolean { return surfaceId !== UNTEXTURED; }
   private readonly made = new Map<number, ObjectRec>();
   override setupOf(id: number): never {
     const m = MODELS[id];
@@ -345,6 +350,135 @@ describe('acgl2 cell filing: lifecycle', () => {
   });
 });
 
+// -------------------------------------------------------------------------------------------------------------------------- stabs, punch-only cells, caches, context restore
+
+/** A cell whose only polygon is the outside doorway: no textured polygon (no mesh), one outside portal (a punch). */
+function doorwayOnly(): CellData {
+  const r = room(0x0101);
+  // The polygon's surface (0x08000009, see StubLib) is untextured, like a real portal opening: it is not in the mesh, only in the punch.
+  const polygons = new Map([[20, { ...r.cellStruct.polygons.get(20)!, posSurface: 1 }]]);
+  return {
+    cellStruct: { vertexArray: r.cellStruct.vertexArray, polygons } as unknown as CellStruct,
+    source: { surfaces: [0x08000001, UNTEXTURED], position: { origin: { x: 60, y: 60, z: 0 }, orientation: Q_ID }, cellPortals: [{ polygonId: 20, otherCellId: 0xffff }], staticObjects: [] },
+  };
+}
+
+describe('acgl2 cell filing: what was not filed, and punch-only cells', () => {
+  it('stabsOf lists the filed stab positions and every unfiled one with its reason (A2.5 hides only what was filed)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    // A's DAT list: 0 long, 1 small, 2 animated, 3 scripted.
+    const s = r.cl.stabsOf(CELL_A)!;
+    expect([...s.filed]).toEqual([0, 1, 3]);
+    expect(s.unfiled).toEqual([{ index: 2, id: 0x02000003, reason: 'animated' }]);
+    expect(r.cl.stabsOf(CELL_B)).toBeUndefined(); // not loaded
+    r.cl.policy.fileScripted = false;
+    r.cl.unloadCell(CELL_A); r.cl.loadCell(CELL_A);
+    expect(r.cl.stabsOf(CELL_A)!.unfiled.map((u) => `${u.index}:${u.reason}`)).toEqual(['2:animated', '3:scripted']);
+    expect([...r.cl.stabsOf(CELL_A)!.filed]).toEqual([0, 1]);
+    r.cl.unloadCell(CELL_A);
+    expect(r.cl.stabsOf(CELL_A)).toBeUndefined();
+  });
+
+  it('a stab whose model does not exist is listed as noModel', () => {
+    const cells = dungeon();
+    cells.set(CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(16, 12, 1) }, { id: 0x02000999, frame: frameAt(15, 12, 1) }]));
+    const r = rig(cells);
+    r.cl.loadCell(CELL_B);
+    expect(r.cl.stabsOf(CELL_B)!.unfiled).toEqual([{ index: 1, id: 0x02000999, reason: 'noModel' }]);
+    expect([...r.cl.stabsOf(CELL_B)!.filed]).toEqual([0]);
+  });
+
+  it('a cell with an outside portal but no drawable mesh files no part, and is counted in punchOnlyDropped (0 for an ordinary cell)', () => {
+    const cells = dungeon();
+    const D = 0xa9b40104;
+    cells.set(D, doorwayOnly());
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    expect(r.cl.stats.punchOnlyDropped).toBe(0);
+    expect(r.cl.loadCell(D)).toBe(true);
+    expect(r.cellLib.get(D)!.chain).toBe(-1);
+    expect(r.cellLib.get(D)!.punchId).toBeGreaterThanOrEqual(0);
+    expect(r.cl.stats.punchOnlyDropped).toBe(1);
+    expect(r.w.cellOwnedParts(D)).toEqual([]);
+    r.cl.unloadCell(D); r.cl.unloadCell(CELL_A);
+    expect(r.w.liveParts).toBe(0);
+  });
+});
+
+describe('acgl2 cell filing: the parsed-cell caches', () => {
+  /** A 650-cell "dungeon" in one block, each cell a doorless chain to the next, with a counting reader. */
+  function bigDungeon(n: number) {
+    const cells = new Map<number, CellData>();
+    for (let i = 0; i < n; i++) {
+      const id = (0xa9b40000 | (0x100 + i)) >>> 0;
+      const next = i + 1 < n ? 0x100 + i + 1 : 0xffff;
+      cells.set(id, cellData({ x: 5 + 5 * (i % 20), y: 5 + 5 * Math.floor(i / 20), z: 0 }, next, []));
+    }
+    const reads = new Map<number, number>();
+    const reader = { read: (id: number) => { reads.set(id, (reads.get(id) ?? 0) + 1); return cells.get(id) ?? null; } };
+    return { cells, reads, reader };
+  }
+  const idOf = (i: number): number => (0xa9b40000 | (0x100 + i)) >>> 0;
+
+  it('a block of more than 600 cells is parsed once however many are open, and a cell reloaded while its neighbours are open is not parsed again', () => {
+    const { reads, reader, cells } = bigDungeon(650);
+    const r = rig(cells);
+    const cl = new CellLoader(r.w, r.lib, r.cellLib, reader, r.loader);
+    for (let i = 0; i < 650; i++) expect(cl.loadCell(idOf(i))).toBe(true);
+    for (const n of reads.values()) expect(n).toBe(1);
+    for (const i of [5, 600]) { cl.unloadCell(idOf(i)); expect(cl.loadCell(idOf(i))).toBe(true); }
+    expect(reads.get(idOf(5))).toBe(1); // still cached: the block has open cells (and so is cell 600, past the old 512-entry limit)
+    expect(reads.get(idOf(600))).toBe(1);
+    // The cache goes with the block's last cell.
+    for (let i = 0; i < 650; i++) cl.unloadCell(idOf(i));
+    expect(cl.liveCells).toBe(0);
+    expect(cl.loadCell(idOf(5))).toBe(true);
+    expect(reads.get(idOf(5))).toBe(2);
+  });
+
+  it('a refused or empty load leaves no cache behind (a cell the dats do not have is asked for again next time)', () => {
+    const { reads, reader } = bigDungeon(4);
+    const r = rig();
+    const cl = new CellLoader(r.w, r.lib, r.cellLib, reader, r.loader);
+    const missing = idOf(40);
+    expect(cl.loadCell(missing)).toBe(false);
+    expect(cl.loadCell(missing)).toBe(false);
+    expect(reads.get(missing)).toBe(2);
+    expect(cl.stats.noData).toBe(2);
+  });
+});
+
+describe('acgl2 cell filing: context restore with cells loaded', () => {
+  it('after restoreContext the loaded cell keeps a live punch range and another cell loads (CellLib.rebuild ran after the arena was replaced)', () => {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    a.attachDats({ cell: NO_DAT, portal: NO_DAT, region: { terrainInfo: { landSurfaces: { texMerge: null } } } } as never);
+    const cells = dungeon();
+    for (const c of cells.values()) c.source.staticObjects = []; // no stab models here: this is about the cell meshes and their punches
+    // The real CellLib reads the cell dat; serve the hand-built cells instead.
+    (a.cellLib as unknown as { read: (id: number) => CellData | null }).read = (id) => cells.get(id) ?? null;
+    expect(a.loadCell(CELL_A)).toBe(true);
+    const w = a.world!;
+    const mesh = w.cellOwnedParts(CELL_A).find((i) => w.flags[i] & PART_CELL_MESH)!;
+    const punch = w.punchOf[mesh];
+    expect(punch).toBeGreaterThanOrEqual(0);
+    const before = w.punchRange(punch);
+    expect(before.count).toBeGreaterThan(0);
+    const arenaBefore = a.arena;
+    a.restoreContext();
+    expect(a.arena).not.toBe(arenaBefore);
+    expect(a.finishPrograms()).toBeNull();
+    const after = w.punchRange(punch);
+    expect(after.count).toBe(before.count);
+    expect(a.cellLib!.get(CELL_A)!.punchFirst).toBe(after.first); // the World's id points at the REBUILT arena range
+    expect(a.loadCell(CELL_B)).toBe(true);
+    a.unloadCell(CELL_A); a.unloadCell(CELL_B);
+    expect(w.liveParts).toBe(0);
+  });
+});
+
 // -------------------------------------------------------------------------------------------------------------------------- capacity
 
 describe('acgl2 cell filing: capacity', () => {
@@ -396,37 +530,54 @@ function frameAt3(cam: [number, number, number]) {
 }
 
 describe('acgl2 cell filing: per-frame cost', () => {
-  it('setCellFrame records the snapshot (and copies the ids) and the cell list walk allocates nothing per frame (a positive control proves the probe sees allocation)', () => {
+  it('Acgl2 IS the host\'s Acgl2CellFeed (a type pin: a change to either side\'s frame shape fails tsc here)', () => {
+    const r = rig();
+    const feed: Acgl2CellFeed = r.a; // compile-time: Acgl2's loadCell / unloadCell / setCellFrame accept what the host calls them with
+    expect(typeof feed.setCellFrame).toBe('function');
+  });
+
+  it('setCellFrame records the snapshot and the cell list walk allocates nothing per frame (a positive control proves the probe sees allocation)', () => {
     const r = rig();
     r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
     const w = r.w;
     w.cull(frameAt3([OX + 96, 30, OZ - 250]));
-    const ids = (v: number[]) => ({ ids: Uint32Array.from(v), count: v.length, has: (id: number) => v.includes(id) });
-    const drawn = ids([CELL_A, CELL_B]);
-    const frame: CellFrameInput = {
-      mode: 2, frameNo: 7, landscape: false, drawn,
-      rects: { count: 1 }, openGate: { count: 1 }, pool: ids([CELL_A, CELL_B, CELL_C]),
-    };
+    // The host's real frame objects, filled as the host fills them.
+    const frame: CellFrame = { mode: 2, frameNo: 7, landscape: false, drawn: new CellIdSet(), rects: new CellRects(), openGate: new CellIdSet(), pool: new CellIdSet() };
+    frame.drawn.add(CELL_A); frame.drawn.add(CELL_B);
+    frame.rects.set(CELL_A, -1, -1, 1, 1);
+    frame.openGate.add(CELL_B);
+    frame.pool.add(CELL_A); frame.pool.add(CELL_B); frame.pool.add(CELL_C);
     r.a.setCellFrame(frame);
-    expect(r.a.cellFrameRecord).toEqual({ frames: 1, mode: 2, frameNo: 7, landscape: false, drawn: 2, viewRects: 1, openGate: 1, pool: 3 });
+    expect(r.a.cellFrameRecord).toEqual({ frames: 1, mode: 2, frameNo: 7, landscape: false, drawn: 2, rects: 1, openGate: 1, pool: 3 });
 
-    // The walk the cell draw path will do: each drawn cell id comes out of the host's Set (so it is already a boxed number: building one from a
-    // ternary or arithmetic would allocate here, in the test, not in the code under test), its list is walked and every part claimed.
+    // The walk the cell draw path will do: each drawn cell id comes out of the host's `ids` array, its list is walked and every part claimed.
     let sink = 0;
-    const visit = (id: number): void => {
-      for (let n = w.cellListHead(id); n >= 0; n = w.nodeNextAt(n)) if (w.claimPart(w.nodePartAt(n))) sink++;
+    const walk = (): void => {
+      r.a.setCellFrame(frame);
+      const ids = frame.drawn.ids;
+      for (let i = 0, c = frame.drawn.count; i < c; i++) {
+        for (let n = w.cellListHeadAt(ids, i); n >= 0; n = w.nodeNextAt(n)) if (w.claimPart(w.nodePartAt(n))) sink++;
+      }
     };
-    const walk = (): void => { r.a.setCellFrame(frame); for (let k = 0; k < drawn.count; k++) visit(drawn.ids[k]); };
     const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-    const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const b = young(); fn(); d = young() - b; } return d; };
+    // A young-generation collection inside a burst makes its delta negative, so the probe takes many short bursts and judges the MEDIAN of the non-negative
+    // ones: an allocation per call shows in every burst, a collection only in the few it lands in.
+    const BURSTS = 41, PER = 2_000;
+    const median = (fn: () => void): number => {
+      const ds: number[] = [];
+      for (let k = 0; k < BURSTS; k++) { const b = young(); for (let i = 0; i < PER; i++) fn(); const d = young() - b; if (d >= 0) ds.push(d); }
+      expect(ds.length).toBeGreaterThanOrEqual(BURSTS / 2);
+      ds.sort((x, y) => x - y);
+      return ds[ds.length >> 1];
+    };
     for (let i = 0; i < 20_000; i++) walk();
     let keep: Float64Array | null = null;
-    const control = measure(() => { for (let i = 0; i < 20_000; i++) keep = new Float64Array(4); });
+    const control = median(() => { keep = new Float64Array(4); });
     void keep;
-    expect(control).toBeGreaterThan(800_000);
-    const delta = measure(() => { for (let i = 0; i < 20_000; i++) walk(); });
-    expect(delta).toBeGreaterThanOrEqual(0);
-    expect(delta).toBeLessThan(100_000);
+    expect(control).toBeGreaterThan(50_000);
+    const idle = median(() => { /* nothing: the probe's own noise */ });
+    const delta = median(walk);
+    expect(delta - idle, `walk ${delta} B per ${PER} calls, idle ${idle}, control ${control}`).toBeLessThan(2_000); // under 1 byte per call (the control is over 25 bytes per call)
     expect(sink).toBeGreaterThan(0);
   }, 60_000);
 });

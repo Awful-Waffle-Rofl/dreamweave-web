@@ -20,7 +20,7 @@ import { World, type ModelStore } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
 import { CellLib } from './world/CellLib.js';
-import { CellLoader, type CellLoaderStats } from './world/CellLoader.js';
+import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { degradeLevelDerived } from '@ac/world-geom';
@@ -44,7 +44,7 @@ export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH,
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
-export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats } from './world/CellLoader.js';
+export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
@@ -108,31 +108,26 @@ export interface FrameInput {
   timeSec?: number;
 }
 
-/** A set of cell ids as the host's `CellIdSet` holds it: members `ids[0 .. count)`, and `has`. */
-export interface CellIdListLike { readonly ids: ArrayLike<number>; readonly count: number; has(id: number): boolean }
-
 /**
- * One frame of env-cell visibility as the host's cell feed hands it over (the host's `CellFrame`; this package never imports it, so the shape is
- * restated here and the host's object is assignable). The host REUSES the object and its sets: `setCellFrame` copies what it keeps (the drawn and pool ids).
- *   mode       0 outdoors (landscape + the drawn building cells seen through doorways), 1 indoor view (cells, the landscape behind them when `landscape`),
- *              2 dungeon (cells only, never the landscape).
- *   drawn      the cells to draw: exactly these.
- *   rects      the portal-flood rectangles of the indoor view. Cells are drawn UNCLIPPED (retail's draw has no clip), so only their count is recorded.
- *   openGate   drawn cells of a building-portal stab set: already in `drawn` (the host's visibility rule decided), recorded only.
- *   pool       the cells whose DAT lights count this frame.
+ * One frame of env-cell visibility as the host's cell feed hands it over: the host's `CellFrame` (dreamweave/acgl2/cellFeed.ts), restated STRUCTURALLY
+ * (this package never imports the renderer). Its sets are `CellIdSet` / `CellRects` classes (typed arrays plus a `count`), not `Set`s: `ids[0 .. count)`
+ * lists the members, `CellRects.vals[4i .. 4i+4)` is the rectangle of `ids[i]`. The host REUSES the object and its sets: read it during the call, copy
+ * what is kept. `tests/verify-acgl2-cell-filing.ts` pins `Acgl2` to the host's `Acgl2CellFeed`, so a change to either shape fails tsc there.
  */
+export interface CellIdListInput { readonly ids: Uint32Array; readonly count: number }
+export interface CellRectsInput { readonly ids: Uint32Array; readonly vals: Float64Array; readonly count: number }
 export interface CellFrameInput {
   mode: number;
   frameNo: number;
   landscape: boolean;
-  readonly drawn: CellIdListLike;
-  readonly rects: { readonly count: number };
-  readonly openGate: { readonly count: number };
-  readonly pool: CellIdListLike;
+  readonly drawn: CellIdListInput;
+  readonly rects: CellRectsInput;
+  readonly openGate: CellIdListInput;
+  readonly pool: CellIdListInput;
 }
 
 /** What `setCellFrame` last recorded (scalars only: no per-frame allocation). */
-export interface CellFrameRecord { frames: number; mode: number; frameNo: number; landscape: boolean; drawn: number; viewRects: number; openGate: number; pool: number }
+export interface CellFrameRecord { frames: number; mode: number; frameNo: number; landscape: boolean; drawn: number; rects: number; openGate: number; pool: number }
 
 export interface DrawTarget {
   framebuffer: WebGLFramebuffer | null;
@@ -420,13 +415,16 @@ export class Acgl2 {
   /** Give a cell back (its parts, its mesh, surfaces and texture layers); a cell that is not held is ignored. */
   unloadCell(cellId: number): void { this.cellLoader?.unloadCell(cellId); }
 
+  /** Which stabs of a loaded cell acgl2 filed (positions in the EnvCell's `staticObjects`) and which it did not, with the reason. Undefined: the cell is not held. */
+  cellStabs(cellId: number): CellStabs | undefined { return this.cellLoader?.stabsOf(cellId); }
+
   /** Cell filing counters. */
   get cellStats(): Readonly<CellLoaderStats> {
-    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0 };
+    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
   }
 
   /** The last `setCellFrame` snapshot, as scalars. */
-  readonly cellFrameRecord: CellFrameRecord = { frames: 0, mode: 0, frameNo: 0, landscape: true, drawn: 0, viewRects: 0, openGate: 0, pool: 0 };
+  readonly cellFrameRecord: CellFrameRecord = { frames: 0, mode: 0, frameNo: 0, landscape: true, drawn: 0, rects: 0, openGate: 0, pool: 0 };
 
   /**
    * This frame's cell visibility (call it before `beginFrame`; it is kept until the next call). The drawn and pool ids are COPIED (the host reuses its sets).
@@ -435,7 +433,7 @@ export class Acgl2 {
   setCellFrame(frame: CellFrameInput): void {
     const r = this.cellFrameRecord;
     r.frames++; r.mode = frame.mode; r.frameNo = frame.frameNo; r.landscape = frame.landscape;
-    r.drawn = frame.drawn.count; r.viewRects = frame.rects.count; r.openGate = frame.openGate.count; r.pool = frame.pool.count;
+    r.drawn = frame.drawn.count; r.rects = frame.rects.count; r.openGate = frame.openGate.count; r.pool = frame.pool.count;
     const w = this.world;
     if (!w) return;
     w.setCellDraw(frame.mode, frame.landscape, frame.drawn.ids, frame.drawn.count);

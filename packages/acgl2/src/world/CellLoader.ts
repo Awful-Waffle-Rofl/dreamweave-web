@@ -65,14 +65,24 @@ export interface CellLoaderStats {
   spilled: number;
   /** A stab whose spill could not be computed (a cell on its portal walk has no dat data): filed in its own cell only. */
   spillUnknown: number;
+  /** Cells with an outside-portal punch but no drawable mesh: they have no part to carry the punch, so it is dropped. 0 in the retail dat (measured over all 734976 env cells). */
+  punchOnlyDropped: number;
 }
 
-interface LoadedCell { rec: CellRec; slot: number; punchId: number; parts: number; stabs: number }
+/** Why a stab of a loaded cell is not filed in acgl2: `animated` / `scripted` by the policy, `noModel` when its id names no readable Setup or GfxObj, `noGeometry` when it has nothing drawable. */
+export type UnfiledReason = 'animated' | 'scripted' | 'noModel' | 'noGeometry';
+/** A stab of the cell's DAT list that acgl2 did NOT file: `index` is its position in the EnvCell's `staticObjects`, `id` its Setup / GfxObj id. */
+export interface UnfiledStab { index: number; id: number; reason: UnfiledReason }
+/** What a loaded cell's stabs came to: `filed` = positions in the EnvCell's `staticObjects` that acgl2 holds parts for, `unfiled` = the rest (with `id` 0 entries skipped). */
+export interface CellStabs { readonly filed: readonly number[]; readonly unfiled: readonly UnfiledStab[] }
+
+interface LoadedCell { rec: CellRec; slot: number; punchId: number; parts: number; stabs: number; filed: number[]; unfiled: UnfiledStab[] }
 
 /** `lights`: the Setup's LightInfo as [offset x, y, z (render axes), r, g, b (bytes / 255), intensity, falloff] each. */
 interface StabInfo { animated: boolean; scripted: boolean; lights: number[]; parts: Array<{ box: Box; frame: FrameLike | null; scale: V3 | null }> }
 
-const CACHE_LIMIT = 512;
+/** The model-keyed caches (a Setup's or GfxObj's boxes: small, shared by every block) hold this many entries; the oldest go first. */
+const CACHE_LIMIT = 4096;
 
 /** `map.set` that drops the oldest entry past `CACHE_LIMIT` (a Map iterates in insertion order). */
 function remember<K, V>(map: Map<K, V>, key: K, value: V): V {
@@ -83,12 +93,13 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): V {
 
 export class CellLoader {
   private readonly loaded = new Map<number, LoadedCell>();
-  private readonly cellCache = new Map<number, CellData | null>();
-  private readonly boxCache = new Map<number, Box | null>();
+  /** The cell-keyed caches are per BLOCK (key: the landblock's high 16 bits) and live while the block has an open cell, so a 600-cell dungeon is parsed once
+   *  whole, however many neighbours its spill reads touch. Dropped with the block's last cell. */
+  private readonly blockCaches = new Map<number, { cells: Map<number, CellData | null>; boxes: Map<number, Box | null> }>();
   private readonly gfxBoxCache = new Map<number, Box | null>();
   private readonly stabCache = new Map<number, StabInfo | null>();
   private readonly scratchM = new Float64Array(16);
-  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0 };
+  readonly stats: CellLoaderStats = { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0, punchOnlyDropped: 0 };
 
   constructor(
     private readonly world: World,
@@ -112,18 +123,21 @@ export class CellLoader {
     if (this.loaded.has(id)) return true;
     if ((id & 0xffff) < 0x100 || (id & 0xffff) === 0xffff) { this.stats.noData++; return false; }
     const data = this.read(id);
-    if (!data) { this.stats.noData++; return false; }
+    if (!data) { this.stats.noData++; this.dropBlockCaches(id); return false; }
     const slot = this.slots.slotForCell(id);
-    if (slot < 0) { this.stats.refused++; return false; }
+    if (slot < 0) { this.stats.refused++; this.dropBlockCaches(id); return false; }
     this.lib.beginLoad();
     const rec = this.cells.acquireBuilt(id, data.cellStruct, data.source);
-    if (!this.world.openCell(id, slot)) { this.cells.release(rec); this.stats.refused++; return false; }
+    if (!this.world.openCell(id, slot)) { this.cells.release(rec); this.stats.refused++; this.dropBlockCaches(id); return false; }
     const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
     const ox = bx * BLOCK_SIZE, oz = by * BLOCK_SIZE;
-    const entry: LoadedCell = { rec, slot, punchId: -1, parts: 0, stabs: 0 };
+    const entry: LoadedCell = { rec, slot, punchId: -1, parts: 0, stabs: 0, filed: [], unfiled: [] };
 
     // The cell's own mesh.
     const m = this.cells.writeWorldMatrix(rec, this.scratchM);
+    // A cell with a punch but no drawable mesh (chain < 0, punchCount > 0) has no part to carry the punch, so the punch is not drawn. CellLib allows that state;
+    // no retail cell is in it (0 of 734976 env cells, measured), so it is counted (`punchOnlyDropped`) to show up for a modded or other-era dat.
+    if (rec.chain < 0 && rec.punchId >= 0) this.stats.punchOnlyDropped++;
     if (rec.chain >= 0) {
       const part = this.world.addCellPart(id, rec.chain, m, m[12], m[13], m[14], PART_CELL | PART_CELL_MESH, rec.punchId);
       if (part >= 0) { entry.parts++; entry.punchId = rec.punchId; }
@@ -131,14 +145,16 @@ export class CellLoader {
 
     // Its stabs.
     const lights: number[] = [];
-    for (const stab of data.source.staticObjects) {
+    const stabList = data.source.staticObjects;
+    for (let si = 0; si < stabList.length; si++) {
+      const stab = stabList[si];
       if (!stab.id) continue;
       const info = this.stabInfo(stab.id);
-      if (!info) continue;
-      if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; continue; }
-      if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; continue; }
+      if (!info) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
+      if (info.animated && !this.policy.fileAnimated) { this.stats.animatedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'animated' }); continue; }
+      if (info.scripted && !this.policy.fileScripted) { this.stats.scriptedSkipped++; entry.unfiled.push({ index: si, id: stab.id, reason: 'scripted' }); continue; }
       const orec = this.lib.objectFor(stab.id, false);
-      if (!orec) continue;
+      if (!orec) { entry.unfiled.push({ index: si, id: stab.id, reason: 'noModel' }); continue; }
       const sm = acFrameMatrix(stab.frame.origin, stab.frame.orientation, null);
       sm[12] += ox; sm[14] += oz;
       const spill = this.spillOf(id, stab, info, data);
@@ -152,9 +168,9 @@ export class CellLoader {
         }
       }
       if (n > 0) {
-        entry.parts += n; entry.stabs++; this.stats.stabs++;
+        entry.parts += n; entry.stabs++; this.stats.stabs++; entry.filed.push(si);
         if (spill.length > 0) this.stats.spilled++;
-      }
+      } else entry.unfiled.push({ index: si, id: stab.id, reason: 'noGeometry' });
     }
     this.lightStore?.set(id, lights.length > 0 ? Float64Array.from(lights) : null);
     this.loaded.set(id, entry);
@@ -172,16 +188,40 @@ export class CellLoader {
     this.cells.release(c.rec);
     this.loaded.delete(id);
     this.stats.cells = this.loaded.size;
+    this.dropBlockCaches(id);
+  }
+
+  /** Which of a loaded cell's stabs acgl2 filed and which it did not (A2.5: hide only what was filed). Undefined when the cell is not held. The arrays are the loader's own: do not modify. */
+  stabsOf(cellId: number): CellStabs | undefined {
+    const c = this.loaded.get(cellId >>> 0);
+    return c ? { filed: c.filed, unfiled: c.unfiled } : undefined;
+  }
+
+  /** Forget the block's parsed cells and boxes once no cell of the block is open. */
+  private dropBlockCaches(id: number): void {
+    const key = id >>> 16;
+    if (!this.blockCaches.has(key)) return;
+    for (const k of this.loaded.keys()) if (k >>> 16 === key) return;
+    this.blockCaches.delete(key);
+  }
+
+  private blockCache(id: number): { cells: Map<number, CellData | null>; boxes: Map<number, Box | null> } {
+    const key = id >>> 16;
+    let b = this.blockCaches.get(key);
+    if (!b) { b = { cells: new Map(), boxes: new Map() }; this.blockCaches.set(key, b); }
+    return b;
   }
 
   // ------------------------------------------------------------------------------------------------------------------ spill
 
   private read(id: number): CellData | null {
-    const have = this.cellCache.get(id);
+    const cache = this.blockCache(id).cells;
+    const have = cache.get(id);
     if (have !== undefined) return have;
     let d: CellData | null = null;
     try { d = this.reader.read(id); } catch { d = null; }
-    return remember(this.cellCache, id, d);
+    cache.set(id, d);
+    return d;
   }
 
   /** The full ids of the OTHER cells stab `stab` of cell `ownerId` reaches into (world-geom `cellStaticSpill` over this stab alone), deduplicated. */
@@ -207,7 +247,8 @@ export class CellLoader {
 
   /** A cell's box in landblock-local AC coordinates: its vertices through its frame. */
   private cellBox(id: number): Box | null {
-    const have = this.boxCache.get(id);
+    const cache = this.blockCache(id).boxes;
+    const have = cache.get(id);
     if (have !== undefined) return have;
     const d = this.read(id);
     let box: Box | null = null;
@@ -223,7 +264,8 @@ export class CellLoader {
       }
       if (b.minX <= b.maxX) box = b;
     }
-    return remember(this.boxCache, id, box);
+    cache.set(id, box);
+    return box;
   }
 
   private gfxBox(gfxId: number): Box | null {
