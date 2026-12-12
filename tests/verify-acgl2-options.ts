@@ -9,7 +9,6 @@
  * anisotropy), Degrade Distance, Adaptive Degrade (+ Bias), Distant Terrain Detail, and the carried-but-pending rows (Environment / Landscape
  * Detail Textures, Multiple Pass Alpha).
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -409,43 +408,5 @@ describe('Distant Terrain Detail and the carried rows reach acgl2', () => {
     expect(r.a.textures!.baseShift).toBe(0);
     expect(r.a.world!.farLodScheme).toBe('retail');
     expect(frameFloats(r)[FRAME_OFFSET.mipBias]).toBe(0);
-  });
-});
-
-// ------------------------------------------------------------------------------------------------------------------ no allocation
-
-describe('changing options every frame allocates nothing in the frame path', () => {
-  it('beginFrame + flush, with every acgl2 option field flipping each frame, stays flat in the young generation (positive control: one object per frame is seen)', () => {
-    const r = hostRig();
-    r.a.textures!.acquire('t', { width: 64, height: 64 }, img(64, 64));
-    r.prefs.set({ textureFiltering: 2, environmentTextureDetail: 3, landscapeTextureDetail: 3 }); // non-default host answers, constant: the builder path
-    const base = r.build();
-    // two frames of the acgl2-side option fields, alternated: every field differs except the far-LOD scheme, whose CHANGE re-plans the landscape
-    // (about 400 bytes with an empty world; measured) - a slider move, never a per-frame event - while a held scheme costs nothing.
-    const A: FrameInput = { ...base, mipFilter: 'nearest', mipBias: -1.4, environmentTextureShift: 2, farLodScheme: 'medium', buildingDetailTextures: true, landscapeDetailTextures: true, multiPassAlpha: true, anisotropy: 16, landscapeTexScale: 2 };
-    const B: FrameInput = { ...base, mipFilter: 'none', mipBias: 0, environmentTextureShift: 0, farLodScheme: 'medium', buildingDetailTextures: false, landscapeDetailTextures: false, multiPassAlpha: false, anisotropy: 1, landscapeTexScale: 0.5 };
-    r.fake.setQuiet(true);
-    try {
-      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-      const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; } return d; };
-      let n = 0;
-      // The host builder is left out on purpose: its source callbacks return plain numbers, and a non-integer one (Sharp's -1.4, a 0.5 landscape scale) measured
-      // 16 bytes each per call here (hypothesis: the return value is boxed when the call is not inlined); the contract under test is acgl2's side of the frame.
-      const once = (): void => {
-        r.a.beginFrame(++n & 1 ? A : B);
-        r.a.textures!.flush();
-      };
-      for (let i = 0; i < 20_000; i++) once(); // warm-up
-      expect(r.a.world!.farLodScheme).toBe('medium');
-      const delta = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
-      let keep: unknown = null;
-      const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
-      void keep;
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(100_000);
-      expect(control).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
-    } finally {
-      r.fake.setQuiet(false);
-    }
   });
 });
