@@ -353,7 +353,7 @@ describe('verdictFor', () => {
     expect(verdictFor(exact(-1, 0.5), 'three', 'acgl2', { rule: 'cpuGpu', gpuToleranceMs: 0.25 }).cpuGpu.pass).toBe(false);
     expect(verdictFor(exact(-1, 0.25), 'three', 'acgl2', { rule: 'cpuGpu' }).cpuGpu.pass).toBe(false); // default 0.2 < 0.25
     expect(verdictFor(exact(-1, 0.125), 'three', 'acgl2', { rule: 'cpuGpu' }).cpuGpu.pass).toBe(true);
-    // the CPU rule is strict: an upper bound of exactly 0 does NOT pass
+    // an upper bound of exactly 0 does not pass the CPU rule (here also because no rep is faster; a strict-vs-nonstrict `< 0` cannot be told apart by data, since a bound of exactly 0 with k met needs mean = -t*sd/sqrt(n))
     const zero = verdictFor(exact(0, 0), 'three', 'acgl2');
     expect(zero.cpu.upper95).toBe(0);
     expect(zero.cpu.pass).toBe(false);
