@@ -19,6 +19,8 @@ import {
   packVertexColor, type ExecOptions, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
+import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
+import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -319,10 +321,10 @@ function main(): unknown {
   ];
   for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
   const R3 = colours[0][1].slice(0, 3);
-  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true): number[] => {
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255))): number[] => {
     // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
     const set = c.set0 && lightsOn ? c.set0 : null;
-    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedBytes[k].slice(0, 3).map((v) => v / 255), AMB, mirrorLights, set));
+    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set));
     const [X, Y] = toPix(partX[c.at], -0.1);
     const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
     const px0 = sx.map((v) => v + partX[c.at]);
@@ -356,6 +358,34 @@ function main(): unknown {
     a.lightTable.reset(CAM);
     a.lights!.update(a.lightTable);
     check('cell: an empty Lights block (count 0) leaves baked colour + ambient even for a part whose set index is 0', draw(rowsFor(cellParts.slice(0, 1))), [{ part: 0, want: noLight0 }]);
+    // 10c. a BAKED cell (A2.3): the colour stream is bakeCellColors' output over a static light pool, not hand-picked bytes. The expected pixel is computed from
+    //      the three.js env-cell mirror (tests/_harness/acgl2CellBakeMirror.ts) per vertex, then through the cell program's own mirror (ambient, Gouraud, texel).
+    //      Then the pool grows by one light, the cache rebakes, MeshArena.updateColors re-sends the colours and the pixel moves to the two-light expectation.
+    {
+      const tg = tri(0.5);
+      const pool = new StaticLightPool();
+      const cache = new CellBakeCache(pool);
+      // falloff 0.5: the static range 0.65 m (x 1.3) ends just past the triangle, so the linear window is steep at its vertices and a wrong range factor moves the pixel
+      const lightA = { pos: [0.1, 0.0, 0.9] as V3, rgb: [1, 0.6, 0.3] as V3, intensity: 3, falloff: 0.5 };
+      const lightB = { pos: [-0.1, 0.0, 0.7] as V3, rgb: [0.4, 0.5, 1] as V3, intensity: 1.2, falloff: 4 };
+      const addLight = (l: typeof lightA): void => { pool.add(l.pos[0], l.pos[1], l.pos[2], l.rgb[0], l.rgb[1], l.rgb[2], l.intensity, l.falloff); };
+      addLight(lightA);
+      const baked = cache.bake(1, { positions: tg.positions, normals: tg.normals });
+      const bakedMesh = a.arena!.add({ ...tg, colors: baked.colors }, () => ({ slot: 0, list: 'opaque' }), { recolorable: true });
+      const mirrorBaked = (ls: Array<typeof lightA>): number[][] => [0, 1, 2].map((k) => threeEnvcellTerm(
+        ls.map((l) => toThreeLight(l.pos, l.rgb, l.intensity, l.falloff)), [tg.positions[k * 3], tg.positions[k * 3 + 1], tg.positions[k * 3 + 2]], [0, 0, 1], [0, 0, 0]));
+      const bakedRows = [[PIPE_CELL, bucket4, 21, 0, bakedMesh.batches[0].firstIndex, bakedMesh.batches[0].count]];
+      const part21 = cellParts[1]; // light set -1: only the baked colour and the ambient
+      const want1 = expectCell(part21, false, mirrorBaked([lightA]));
+      const none = expectCell(part21, false, [[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+      check('cell: a pixel of a cell baked by bakeCellColors (one static light) equals the three.js env-cell term through the cell program', draw(bakedRows), [{ part: 1, want: want1 }], `${want1} vs unbaked ${none}`);
+      results.push({ name: 'cell: control - the bake changes the pixel by more than the tolerance (an all-zero bake would fail the check above)', samples: [], ok: Math.max(...want1.map((v, i) => Math.abs(v - none[i]))) > TOL * 3, note: `${want1} vs ${none}` });
+      addLight(lightB);
+      cache.update((_k, r) => { a.arena!.updateColors(bakedMesh.id, r.colors); });
+      const want2 = expectCell(part21, false, mirrorBaked([lightA, lightB]));
+      check('cell: after the pooled count changes, the rebake reaches the GPU (MeshArena.updateColors) and the pixel is the two-light one', draw(bakedRows), [{ part: 1, want: want2 }], `${want2} vs one light ${want1}`);
+      results.push({ name: 'cell: control - the second light moves the pixel by more than the tolerance', samples: [], ok: Math.max(...want2.map((v, i) => Math.abs(v - want1[i]))) > TOL * 3, note: `${want2} vs ${want1}` });
+    }
     fillCellLights(); // for the modes comparison below
   }
 

@@ -37,7 +37,9 @@ export * from './draw/Pipelines.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
+export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { Frustum } from './world/Frustum.js';
+export * from './world/CellBake.js';
 
 export interface FrameStats {
   draws: number;

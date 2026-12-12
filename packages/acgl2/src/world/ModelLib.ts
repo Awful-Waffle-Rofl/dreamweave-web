@@ -78,6 +78,8 @@ export interface MeshEntry {
   batchEnd: number;
   /** A SidesType 2 polygon's two copies sit in different batches: its batches must keep surface order (GfxObjGeometry.batchOrdered). */
   ordered: boolean;
+  /** An env-cell mesh (`addCellObject`): its batch rows keep the SURFACE pipelines (mesh family); the cell program variants are the drawer's to pick. */
+  cell: boolean;
   /** Local bounding sphere (AC axes swapped to Y up): AABB centre and the farthest vertex. */
   cx: number; cy: number; cz: number; radius: number;
   triangles: number;
@@ -377,9 +379,14 @@ export class ModelLib {
       const b = this.surfaceBinding(gfx.surfaces[key >> 1] ?? 0, (key & 1) === 1);
       return { slot: b.slot, list: b.list };
     };
+    return this.registerMesh(geom, resolve, gfxId, building, key, g.batchOrdered, false);
+  }
+
+  /** Bounds, entry, arena range, batch rows and surface references of a mesh whose triangles are already in acgl2's winding. */
+  private registerMesh(geom: MeshGeometryInput, resolve: (key: number) => SurfaceBinding, gfxId: number, building: boolean, key: number, ordered: boolean, cell: boolean): number {
     // Local bounding sphere.
     let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    const p = g.positions;
+    const p = geom.positions;
     for (let i = 0; i < p.length; i += 3) {
       if (p[i] < minX) minX = p[i]; if (p[i] > maxX) maxX = p[i];
       if (p[i + 1] < minY) minY = p[i + 1]; if (p[i + 1] > maxY) maxY = p[i + 1];
@@ -390,12 +397,43 @@ export class ModelLib {
     for (let i = 0; i < p.length; i += 3) r2 = Math.max(r2, (p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 + (p[i + 2] - cz) ** 2);
     const entry: MeshEntry = {
       index: this.freeMeshIdx.pop() ?? this.meshes.length, gfxId, building, geom, resolve, rec: null as unknown as MeshRec, batchStart: 0, batchEnd: 0,
-      ordered: g.batchOrdered, cx, cy, cz, radius: Math.sqrt(r2), triangles: idx.length / 3, key, refs: 0, slots: [], dead: false,
+      ordered, cell, cx, cy, cz, radius: Math.sqrt(r2), triangles: geom.indices.length / 3, key, refs: 0, slots: [], dead: false,
     };
     this.placeInArena(entry, true);
     for (const b of entry.rec.batches) if (!entry.slots.includes(b.surfaceSlot)) { entry.slots.push(b.surfaceSlot); this.bindingBySlot.get(b.surfaceSlot)!.refs++; }
     this.meshes[entry.index] = entry;
     return entry.index;
+  }
+
+  /** Whether a surface draws at all (an unreadable one counts as textured, so it still shows as the missing layer). */
+  surfaceIsTexturedId(surfaceId: number): boolean {
+    return surfaceIsTextured(surfaceId ? this.readSurface(surfaceId) : null);
+  }
+
+  /**
+   * An env cell's mesh (world-geom `buildCellGeometryData` output, already in acgl2's winding) as an arena mesh plus a one-level chain, both owned by the
+   * caller (`refs` 1 each; give them back with `releaseCellObject`). `surfaceKeys[t]` is triangle t's batch key `ordinal * 2 + clamp` and
+   * `ordinalSurface[ordinal]` that batch's full surface id, so the arena emits batches in the cell's own first-use order. Surfaces resolve through
+   * `surfaceBinding` (the same refcounted slots and texture layers every model uses). The chain's sort centre is the mesh's bounding-box centre.
+   */
+  addCellObject(geom: MeshGeometryInput, ordinalSurface: readonly number[]): { mesh: number; chain: number } {
+    const resolve = (key: number): SurfaceBinding => {
+      const b = this.surfaceBinding(ordinalSurface[key >> 1] ?? 0, (key & 1) === 1);
+      return { slot: b.slot, list: b.list };
+    };
+    const mesh = this.registerMesh(geom, resolve, 0, false, -1, false, true);
+    const m = this.meshes[mesh];
+    m.refs++;
+    const chain = this.freeChainIdx.pop() ?? this.chains.length;
+    this.chains[chain] = { gfxId: 0, degrades: null, levelMesh: Int32Array.of(mesh), sortX: m.cx, sortY: m.cy, sortZ: m.cz, boundsMesh: mesh, key: -1, refs: 1, dead: false };
+    return { mesh, chain };
+  }
+
+  /** Give back a cell's chain: its mesh (arena range, batch rows) and surface references go with it. */
+  releaseCellObject(chain: number): void {
+    const c = this.chains[chain];
+    if (!c || c.dead) return;
+    if (c.refs > 0 && --c.refs === 0) this.evictChain(chain);
   }
 
   private placeInArena(e: MeshEntry, fresh: boolean): void {
@@ -565,6 +603,9 @@ export class ModelLib {
     let objects = 0; for (const o of this.objects.values()) if (o) objects++;
     return { meshes, chains, objects, idleObjects: this.idle.size, bindings: this.bindingBySlot.size, degradedBindings: degraded, pressure: this.pressure };
   }
+
+  /** The arena the library's meshes live in now (replaced by `rebuildArena`). */
+  get meshArena(): MeshArena { return this.arena; }
 
   /** Parsed GfxObj (not cached): the punch builder reads a building part's drawing BSP once. */
   gfxObj(id: number): GfxObj | null { return this.loadGfx(id); }

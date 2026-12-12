@@ -380,3 +380,113 @@ describe('acgl2 MeshArena', () => {
     expect(r.fake.log.length).toBe(from);
   });
 });
+
+describe('acgl2 MeshArena: back colours and recolouring (A2.3)', () => {
+  const C = (n: number): number => packVertexColor(n, n, n);
+
+  it('backColors colours the reversed copy of a double-sided triangle, per base vertex, and the front keeps colors', () => {
+    const r = setup();
+    const g = strip(1, 1, [1], false);
+    g.doubleSided = [true, false];
+    g.colors = [C(10), C(20), C(30), C(40)];
+    g.backColors = [C(110), C(120), C(130), C(140)];
+    const m = r.arena.add(g, resolve);
+    r.arena.upload(r.cache);
+    // triangle 0 uses vertices 0, 1, 2: their copies are 4, 5, 6
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(C(10 * (v + 1)));
+    for (let v = 0; v < 3; v++) expect(vertexColorWord(r, m.vertexBase + 4 + v), `copy of ${v}`).toBe(C(110 + 10 * v));
+  });
+
+  it('backColors without colors is ignored, a wrong length is refused without leaking a range', () => {
+    const r = setup({ initialVertices: 16, initialIndices: 32 });
+    const g = strip(1, 1, [1], false);
+    g.doubleSided = [true, false];
+    g.backColors = [C(1), C(2), C(3), C(4)];
+    const m = r.arena.add(g, resolve);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 7; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(VERTEX_WHITE);
+    const bad = strip(1, 1);
+    bad.colors = [C(1), C(2), C(3), C(4)];
+    bad.backColors = [C(1)];
+    const free = r.arena.freeVertices;
+    expect(() => r.arena.add(bad, resolve)).toThrow(/backColors/);
+    expect(r.arena.freeVertices).toBe(free);
+  });
+
+  it('updateColors rewrites a recolorable mesh in place: front and reversed words change, positions / normals / uvs and the indices do not, only the vertex range is re-sent', () => {
+    const r = setup();
+    const other = r.arena.add(strip(1, 5), resolve);
+    const g = strip(1, 1, [1], false);
+    g.doubleSided = [true, false];
+    g.colors = [C(10), C(20), C(30), C(40)];
+    g.backColors = [C(11), C(21), C(31), C(41)];
+    const m = r.arena.add(g, resolve, { recolorable: true });
+    r.arena.upload(r.cache);
+    const before = Array.from(r.fake.bufferBytes(r.arena.vertexBuffer)!);
+    const idxBefore = Array.from(r.fake.bufferBytes(r.arena.indexBuffer)!);
+    const calls = r.fake.log.length;
+    expect(r.arena.updateColors(m.id, [C(1), C(2), C(3), C(4)], [C(101), C(102), C(103), C(104)])).toBe(true);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(C(v + 1));
+    for (let v = 0; v < 3; v++) expect(vertexColorWord(r, m.vertexBase + 4 + v)).toBe(C(101 + v));
+    // every byte outside the recoloured vertices' colour words is unchanged (the other mesh, the geometry, the indices)
+    const after = Array.from(r.fake.bufferBytes(r.arena.vertexBuffer)!);
+    for (let i = 0; i < before.length; i++) {
+      const v = Math.floor(i / 36), inMesh = v >= m.vertexBase && v < m.vertexBase + m.vertexCount, inColor = i % 36 >= 32;
+      if (!(inMesh && inColor)) expect(after[i], `byte ${i}`).toBe(before[i]);
+    }
+    expect(Array.from(r.fake.bufferBytes(r.arena.indexBuffer)!)).toEqual(idxBefore);
+    expect(r.fake.log.slice(calls).filter((c) => c.name === 'bufferSubData')).toHaveLength(1); // one vertex write, no index write
+    expect(other.vertexBase).toBe(0);
+  });
+
+  it('a recolorable mesh with reversed copies needs backColors: add and updateColors refuse without them (a missing back bake must not silently light the copies with the front colour), leaking and writing nothing', () => {
+    const r = setup({ initialVertices: 16, initialIndices: 32 });
+    const g = strip(1, 1, [1], false);
+    g.doubleSided = [true, false];
+    g.colors = [C(1), C(2), C(3), C(4)];
+    const free = r.arena.freeVertices, freeI = r.arena.freeIndices;
+    expect(() => r.arena.add(g, resolve, { recolorable: true })).toThrow(/needs backColors/);
+    expect(r.arena.freeVertices).toBe(free);
+    expect(r.arena.freeIndices).toBe(freeI);
+    // not recolorable: unchanged behaviour, the copies keep the front colour
+    const plainDs = r.arena.add(g, resolve);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 3; v++) expect(vertexColorWord(r, plainDs.vertexBase + 4 + v)).toBe(C(v + 1));
+    g.backColors = [C(11), C(12), C(13), C(14)];
+    const m = r.arena.add(g, resolve, { recolorable: true });
+    r.arena.upload(r.cache);
+    expect(() => r.arena.updateColors(m.id, [C(7), C(8), C(9), C(10)])).toThrow(/backColors is required/);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(C(v + 1));
+    for (let v = 0; v < 3; v++) expect(vertexColorWord(r, m.vertexBase + 4 + v)).toBe(C(11 + v));
+  });
+
+  it('updateColors: an unknown or non-recolorable mesh returns false; a wrong length throws and writes nothing; a mesh with no reversed copies needs no backColors', () => {
+    const r = setup();
+    const plain = r.arena.add(strip(1, 2), resolve);
+    const m = r.arena.add(strip(1, 1), resolve, { recolorable: true });
+    r.arena.upload(r.cache);
+    expect(r.arena.updateColors(plain.id, [C(1), C(2), C(3), C(4)])).toBe(false);
+    expect(r.arena.updateColors(9999, [])).toBe(false);
+    expect(() => r.arena.updateColors(m.id, [C(1)])).toThrow(/length/);
+    expect(() => r.arena.updateColors(m.id, [C(1), C(2), C(3), C(4)], [C(1)])).toThrow(/length/);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(VERTEX_WHITE);
+    expect(r.arena.updateColors(m.id, [C(7), C(8), C(9), C(10)])).toBe(true);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(C(7 + v));
+  });
+
+  it('updateColors before the first upload edits the staged words (nothing is sent twice), and after remove it returns false', () => {
+    const r = setup();
+    const g = strip(1, 1);
+    g.colors = [C(1), C(2), C(3), C(4)];
+    const m = r.arena.add(g, resolve, { recolorable: true });
+    expect(r.arena.updateColors(m.id, [C(9), C(8), C(7), C(6)])).toBe(true);
+    r.arena.upload(r.cache);
+    for (let v = 0; v < 4; v++) expect(vertexColorWord(r, m.vertexBase + v)).toBe(C(9 - v));
+    expect(r.arena.remove(m.id)).toBe(true);
+    expect(r.arena.updateColors(m.id, [C(1), C(2), C(3), C(4)])).toBe(false);
+  });
+});
