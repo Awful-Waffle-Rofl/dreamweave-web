@@ -17,6 +17,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GuideMode, StepMode } from './planner.ts';
+import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
 export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped';
@@ -142,12 +143,31 @@ export function runDirName(utc: string, label: string): string {
 const sec = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 const cell = (s: string): string => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 
-/** summary.md as lines. ASCII only. */
+/** `\uXXXX` (or `\u{X}` above the BMP) for every character outside printable ASCII: a server `name=` is decoded UTF-8 and must not make summary.md non-ASCII. */
+export function asciiEscape(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!;
+    out += c >= 0x20 && c <= 0x7e ? ch : c <= 0xffff ? `\\u${c.toString(16).padStart(4, '0')}` : `\\u{${c.toString(16)}}`;
+  }
+  return out;
+}
+
+/** The line at the top of summary.md and the console when guides were selected and none held. */
+export const NOTHING_HELD_WARNING = (t: Totals): string =>
+  `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
+
+/** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
 export function renderSummary(r: Report): string[] {
+  return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
+}
+
+function renderSummaryRaw(r: Report): string[] {
   const t = r.totals;
   const out: string[] = [
     `# Playtest run ${r.runId}`,
     '',
+    ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
     `- character: ${r.character}`,
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
@@ -177,11 +197,22 @@ export function renderSummary(r: Report): string[] {
   return out;
 }
 
-/** Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader never sees half of one. */
-export function writeReport(dir: string, r: Report): void {
-  mkdirSync(dir, { recursive: true });
-  const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); writeFileSync(tmp, text); renameSync(tmp, join(dir, name)); };
-  put('report.json', JSON.stringify(r, null, 2) + '\n');
+/** The file operations writeReport uses (injectable so a test can fail one halfway). */
+export interface ReportFs {
+  mkdirSync(dir: string, o: { recursive: true }): unknown;
+  writeFileSync(path: string, text: string): unknown;
+  renameSync(from: string, to: string): unknown;
+}
+const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
+
+/**
+ * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
+ * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
+ */
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
+  put('report.json', redactSecrets(JSON.stringify(r, null, 2)) + '\n');
   put('summary.md', renderSummary(r).join('\n') + '\n');
 }
 

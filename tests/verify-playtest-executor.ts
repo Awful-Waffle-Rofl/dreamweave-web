@@ -12,7 +12,7 @@ import {
   type BatchOptions, type ChainSpec, type ExecPorts,
 } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
-import type { GuideRecord } from '../tools/playtest/report.ts';
+import { buildReport, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
 const SHA = '0123456789abcdef';
@@ -48,11 +48,11 @@ class World {
     return this.rules(verb, args.map(String));
   };
 
-  until = async (verb: string, args: readonly (string | number)[], o: { timeoutMs?: number } = {}): Promise<ShardResult> => {
+  until = async (verb: string, args: readonly (string | number)[], o: { timeoutMs?: number; stopOn?: readonly string[] } = {}): Promise<ShardResult> => {
     const start = this.now;
     for (;;) {
       const r = await this.call(verb, args);
-      if (r.status === 'PASS' || this.now - start >= (o.timeoutMs ?? 20_000)) return r;
+      if (r.status === 'PASS' || o.stopOn?.includes(r.status) || this.now - start >= (o.timeoutMs ?? 20_000)) return r;
       this.now += 1500;
     }
   };
@@ -307,7 +307,7 @@ describe('classification', () => {
     const rec = await guideOf(r, plan);
     expect(rec.failure?.dumpDir).toBe(r.dumpDir);
     expect(r.dumps).toHaveLength(1);
-    expect(r.dumps[0]).toMatchObject({ guideId: 'G', step: 's0', chat: ['chat line'] });
+    expect(r.dumps[0]).toMatchObject({ guideId: 'G/a1-r1', step: 's0', chat: ['chat line'] });
     expect(readFileSync(join(r.dumpDir, 'snapshot-stamps.txt'), 'utf8')).toBe('A:2\n');
     expect(readFileSync(join(r.dumpDir, 'snapshot-inv.txt'), 'utf8')).toBe('77:3\n');
     expect(JSON.parse(readFileSync(join(r.dumpDir, 'plan.json'), 'utf8')).guideId).toBe('G');
@@ -500,7 +500,6 @@ describe('deferred manual posts', () => {
 
 describe('track refusals', () => {
   it.each([
-    ['locked', 'guide-data'],
     ['unknownguide', 'guide-data'],
     ['outofseason', 'env'],
     ['notinarea', 'env'],
@@ -511,6 +510,15 @@ describe('track refusals', () => {
     expect(rec).toMatchObject({ result: 'skipped', classification: cls, attempt: 1, failure: { step: 'setup' } });
     expect(r.w.sent).toEqual(['reset quests G', 'reset inv', 'track G']);
     expect(r.dumps).toHaveLength(0);
+  });
+
+  it('ERR locked after the plan\'s own setup is a FAIL (guide-data: the plan did not satisfy requires), never retried, and it is dumped', async () => {
+    const r = rig();
+    r.w.override = (l) => (l.startsWith('track ') ? res('track', 'ERR', 'locked', { id: 'G' }) : undefined);
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 2 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data', attempt: 1, failure: { step: 'setup' } });
+    expect(r.w.sent.filter((l) => l === 'track G')).toHaveLength(1);
+    expect(r.dumps).toHaveLength(1);
   });
 
   it('track ERR disabled (the tracker kill switch) is a setup failure, not a skip', async () => {
@@ -628,13 +636,20 @@ describe('the server check and batches', () => {
     expect(stop.pending).toEqual(['B', 'C']);
   });
 
-  it('a failed guide does not stop the batch without stopOnFail, and the exit is 1; skipped guides alone are exit 0', async () => {
+  it('a failed guide does not stop the batch without stopOnFail, and the exit is 1; a skip beside a held guide is exit 0', async () => {
     let r = rig();
-    r.w.override = (l) => (l === 'track A' ? res('track', 'ERR', 'locked') : undefined);
+    r.w.override = (l) => (l === 'track A' ? res('track', 'ERR', 'outofseason') : undefined);
     doAll(r);
     const out = await runBatch([planA('A'), planA('B')], r.ports, NO_RETRY);
     expect(out.guides.map((g) => g.result)).toEqual(['skipped', 'pass']);
     expect(out.exit).toBe(0);
+    // locked is a failure now: it does not stop the batch either
+    r = rig();
+    r.w.override = (l) => (l === 'track A' ? res('track', 'ERR', 'locked') : undefined);
+    doAll(r);
+    const locked = await runBatch([planA('A'), planA('B')], r.ports, NO_RETRY);
+    expect(locked.guides.map((g) => g.result)).toEqual(['fail', 'pass']);
+    expect(locked.exit).toBe(1);
     r = rig();
     const bad = await runBatch([planA('A')], r.ports, { ...NO_RETRY, stepMs: 2000 });
     expect(bad.exit).toBe(1);
@@ -732,6 +747,9 @@ describe('chains', () => {
     expect(out.guides[1]).toMatchObject({ id: 'B', result: 'skipped', classification: null, failure: { step: 'chain' } });
     expect(out.guides[2]).toMatchObject({ id: 'C', result: 'skipped' });
     expect(r.agent.calls.some((c) => c.startsWith('walk B.'))).toBe(false);
+    // the failed hand-over is in the record, with what it did
+    expect(out.guides[0].steps.map((x) => [x.id, x.post])).toEqual([['a0', 'pass'], ['->B', 'fail']]);
+    expect(out.guides[0].steps[1].actions[0]).toContain('goto step B b0');
   });
 
   it('a complete-link whose next guide is not tracked fails the same way', async () => {
@@ -779,5 +797,244 @@ describe('stamp list helpers', () => {
     expect(mergeDiffs([{ name: 'a', from: null, to: 1 }, { name: 'b', from: 1, to: 2 }], [{ name: 'a', from: 1, to: 3 }, { name: 'b', from: 2, to: 1 }, { name: 'c', from: 0, to: 1 }])).toEqual([
       { name: 'a', from: null, to: 3 }, { name: 'c', from: 0, to: 1 },
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('secrets never reach a record, a dump, a log line or a written report', () => {
+  const SECRET = 'hunter2SECRET';
+
+  it('a password inside an agent error, a shard chat line and an agent reply is absent from every output', async () => {
+    const r = rig();
+    r.dumpDir = mkdtempSync(join(tmpdir(), 'p1exec-secret-'));
+    dirs.push(r.dumpDir);
+    r.w.chat = [`line http://h/?account=a&password=${SECRET}&x=1`, `again password%3D${SECRET}`];
+    r.agent.use = async () => { throw new Error(`goto http://h/?password=${SECRET}&y failed`); };
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 1, stepMs: 2000 });
+    expect(rec.result).toBe('fail');
+    expect(rec.failure?.reason).toContain('password=***');
+    const all = JSON.stringify({ rec, dumps: r.dumps, logs: r.logs });
+    expect(all).not.toContain(SECRET);
+    expect(r.dumps.length).toBeGreaterThan(0);
+    expect(r.dumps[0].chat).toEqual(['line http://h/?account=a&password=***&x=1', 'again password%3D***']);
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-secret-rep-'));
+    dirs.push(dir);
+    writeReport(dir, buildReport({ runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'c' }, [rec], null, []));
+    expect(readFileSync(join(dir, 'report.json'), 'utf8')).not.toContain(SECRET);
+    expect(readFileSync(join(dir, 'summary.md'), 'utf8')).not.toContain(SECRET);
+    // the failure.txt / chat-tail.txt analogue is the dump port's args, asserted above; the executor-written files carry no secret either
+    for (const f of ['snapshot-stamps.txt', 'snapshot-inv.txt', 'plan.json']) expect(readFileSync(join(r.dumpDir, f), 'utf8')).not.toContain(SECRET);
+  });
+
+  it('a secret that reaches writeReport raw (a record built outside the executor) is still masked in both files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-secret-raw-'));
+    dirs.push(dir);
+    const g: GuideRecord = { id: 'A', tier: 'A', mode: 'full', attempt: 1, result: 'fail', flaky: false, classification: 'runner', ms: 1, steps: [], failure: { step: 's', reason: `x password=${SECRET} y`, dumpDir: null } };
+    writeReport(dir, buildReport({ runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'c' }, [g], null, []));
+    for (const f of ['report.json', 'summary.md']) expect(readFileSync(join(dir, f), 'utf8')).not.toContain(SECRET);
+  });
+});
+
+describe('PEND is not an answer', () => {
+  const one = (): Plan => planOf([stepOf('s0', [use(1, 'A')])]);
+  const pend = (prefix: string): ((line: string) => ShardResult | undefined) => (line) => (line.startsWith(prefix) ? res('assert-step', 'PEND') : undefined);
+
+  it('a PEND pre assertion is env, not "the step was already done" (setup)', async () => {
+    const r = rig();
+    r.w.override = pend('assert step G s0 notdone');
+    const rec = await runPlan(one(), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'env', failure: { step: 's0' } });
+    expect(r.agent.calls).toEqual([]);
+  });
+
+  it('a PEND post assertion is env, not content', async () => {
+    const r = rig();
+    r.w.override = pend('assert step G s0 done');
+    const rec = await runPlan(one(), r.ports, { retries: 0, stepMs: 3000 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'env' });
+    expect(rec.failure?.reason).toContain('still loading');
+  });
+
+  it('a PEND final assertion is env, not content', async () => {
+    const r = rig();
+    completes(r, 's0');
+    r.w.override = (l) => (l.startsWith('assert guide') ? res('assert-guide', 'PEND') : undefined);
+    expect(await runPlan(one(), r.ports, { retries: 0, stepMs: 3000 })).toMatchObject({ classification: 'env', failure: { step: 'final' } });
+  });
+
+  it('a PEND deferred manual post is env', async () => {
+    const r = rig();
+    r.w.required = ['a'];
+    completes(r, 'a');
+    r.w.override = pend('assert step G m done');
+    const plan = planOf([stepOf('a', [use(1, 'a')]), stepOf('m', [], { mode: 'skip', pre: { kind: 'none' }, post: { kind: 'deferred', guideId: 'G', stepId: 'm', until: null } })]);
+    expect(await runPlan(plan, r.ports, { retries: 0, stepMs: 3000 })).toMatchObject({ classification: 'env', failure: { step: 'm' } });
+  });
+
+  it('findLatch bails on a PEND answer about a later step: env naming the question, not a setup failure that blames stale state', async () => {
+    const r = rig();
+    r.w.required = ['s0', 's1', 's2'];
+    r.agent.onAct = (_k, name) => { if (name === 'A') { r.w.done.add('s0'); r.w.done.add('s1'); } };
+    r.w.override = pend('assert step G s2 done');
+    const plan = planOf([stepOf('s0', [use(1, 'A')]), stepOf('s1', [use(2, 'B')]), stepOf('s2', [use(3, 'C')])]);
+    const rec = await runPlan(plan, r.ports, { retries: 0, stepMs: 3000 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'env', failure: { step: 's1' } });
+    expect(rec.failure?.reason).toContain('asking whether s2 is done');
+  });
+
+  it('findLatch bails on an ERR answer about a later step as well (guide-data for unknownstep)', async () => {
+    const r = rig();
+    r.agent.onAct = (_k, name) => { if (name === 'A') { r.w.done.add('s0'); r.w.done.add('s1'); } };
+    r.w.override = (l) => (l.startsWith('assert step G s2 done') ? res('assert-step', 'ERR', 'unknownstep') : undefined);
+    const plan = planOf([stepOf('s0', [use(1, 'A')]), stepOf('s1', [use(2, 'B')]), stepOf('s2', [use(3, 'C')])]);
+    expect(await runPlan(plan, r.ports, { retries: 0, stepMs: 3000 })).toMatchObject({ classification: 'guide-data' });
+  });
+
+  it('an ERR post answer ends the poll at once: one assert call, not a minute of them', async () => {
+    const r = rig();
+    r.w.override = (l) => (l.startsWith('assert step G s0 done') ? res('assert-step', 'ERR', 'unknownstep') : undefined);
+    const rec = await runPlan(one(), r.ports, { retries: 0 });
+    expect(rec).toMatchObject({ classification: 'guide-data' });
+    expect(r.w.sent.filter((l) => l === 'assert step G s0 done')).toHaveLength(1);
+  });
+
+  it('control: a FAIL post answer IS polled until the step timeout', async () => {
+    const r = rig();
+    await runPlan(one(), r.ports, { retries: 0, stepMs: 9000 });
+    expect(r.w.sent.filter((l) => l === 'assert step G s0 done').length).toBeGreaterThan(3);
+  });
+});
+
+describe('a run where nothing held', () => {
+  const planA = (id: string): Plan => ({ ...planOf([stepOf('s0', [use(1, 'A')], { pre: { kind: 'step', guideId: id, stepId: 's0', state: 'notdone' }, post: { kind: 'step', guideId: id, stepId: 's0', state: 'done' } })]), guideId: id, setup: [shard(`track ${id}`)], final: { kind: 'guide', guideId: id, state: 'complete' } });
+  const header = { runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'c' };
+
+  it('every guide skipped: exit 4 (nothing verified), and summary.md opens with a warning', async () => {
+    const r = rig();
+    r.w.override = (l) => (l.startsWith('track ') ? res('track', 'ERR', 'outofseason') : undefined);
+    const out = await runBatch([planA('A'), planA('B')], r.ports, NO_RETRY);
+    expect(out.guides.map((g) => g.result)).toEqual(['skipped', 'skipped']);
+    expect(out.exit).toBe(4);
+    const md = renderSummary(buildReport(header, out.guides, out.aborted, out.pending));
+    expect(md[0]).toBe('# Playtest run r');
+    expect(md[2]).toContain('WARNING: no guide held');
+    expect(md[2]).toContain('NOTHING WAS VERIFIED');
+  });
+
+  it('control: one guide that held makes it exit 0 and the summary has no warning', async () => {
+    const r = rig();
+    r.agent.onAct = () => { r.w.done.add('s0'); };
+    r.w.override = (l) => (l === 'track A' ? res('track', 'ERR', 'outofseason') : undefined);
+    const out = await runBatch([planA('A'), planA('B')], r.ports, NO_RETRY);
+    expect(out.exit).toBe(0);
+    expect(renderSummary(buildReport(header, out.guides, null, [])).join('\n')).not.toContain('WARNING');
+  });
+
+  it('locked on every guide is a failed run: exit 1, never 0', async () => {
+    const r = rig();
+    r.w.override = (l) => (l.startsWith('track ') ? res('track', 'ERR', 'locked') : undefined);
+    const out = await runBatch([planA('A'), planA('B')], r.ports, NO_RETRY);
+    expect(out.guides.map((g) => g.result)).toEqual(['fail', 'fail']);
+    expect(out.exit).toBe(1);
+  });
+
+  it('a chain whose first guide is skipped stops there: the rest are skipped, exit 4, the warning is in the summary', async () => {
+    const r = rig();
+    r.w.override = (l) => (l === 'track A' ? res('track', 'ERR', 'notinarea') : undefined);
+    const chain: ChainSpec = { id: 'c', links: [{ id: 'A', on: 'complete', next: { id: 'B', step0: 's0' } }, { id: 'B', on: null, next: null }] };
+    const out = await runChain(chain, new Map([['A', planA('A')], ['B', planA('B')]]), r.ports, NO_RETRY);
+    expect(out.guides.map((g) => g.result)).toEqual(['skipped', 'skipped']);
+    expect(out.guides[1].failure?.reason).toContain('chain stopped after A (skipped)');
+    expect(out.exit).toBe(4);
+    expect(renderSummary(buildReport(header, out.guides, null, [])).join('\n')).toContain('NOTHING WAS VERIFIED');
+    expect(r.agent.calls).toEqual([]);
+  });
+});
+
+describe('agent failures fail the step', () => {
+  const via = (a: Action): Plan => planOf([stepOf('s0', [a])]);
+
+  it('useItem with ok:false fails the step as runner, naming the use', async () => {
+    const r = rig();
+    r.agent.actOk = () => false;
+    const rec = await runPlan(via({ kind: 'agent', op: 'useItem', target: { wcid: 5, name: 'Gem' } }), r.ports, { retries: 0, stepMs: 2000 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner', failure: { step: 's0' } });
+    expect(rec.failure?.reason).toContain('use Gem: refused');
+  });
+
+  it('attack with ok:false (which is what a targetGone answer becomes at the port) fails the step as runner', async () => {
+    const r = rig();
+    r.agent.actOk = (k) => k !== 'attack';
+    const rec = await runPlan(via({ kind: 'agent', op: 'attack', target: { wcid: 9, name: 'Drudge' } }), r.ports, { retries: 0, stepMs: 2000 });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toContain('attack Drudge');
+  });
+
+  it('control: both ops with ok:true go on to the post assertion', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    r.agent.onAct = () => { r.w.done.add('s0'); };
+    expect((await runPlan(planOf([stepOf('s0', [{ kind: 'agent', op: 'useItem', target: { wcid: 5, name: 'Gem' } }, { kind: 'agent', op: 'attack', target: { wcid: 9, name: 'Drudge' } }])]), r.ports, { retries: 0 })).result).toBe('pass');
+  });
+
+  it('a tool that answers "no daemon" (not thrown) aborts the batch like a thrown ECONNREFUSED', async () => {
+    const r = rig();
+    r.agent.use = async () => ({ ok: false, text: 'no daemon is running for profile playtest-run' });
+    const plan: Plan = { ...planOf([stepOf('s0', [use(1, 'A')])]), guideId: 'G' };
+    const out = await runBatch([plan], r.ports, NO_RETRY);
+    expect(out.exit).toBe(2);
+    expect(out.aborted?.reason).toContain('lost the agent daemon');
+  });
+});
+
+describe('records, dump directories and the report header', () => {
+  const planA = (id: string): Plan => ({ ...planOf([stepOf('s0', [use(1, 'A')], { pre: { kind: 'step', guideId: id, stepId: 's0', state: 'notdone' }, post: { kind: 'step', guideId: id, stepId: 's0', state: 'done' } })]), guideId: id, setup: [shard(`track ${id}`)], final: { kind: 'guide', guideId: id, state: 'complete' } });
+
+  it('each attempt and each round dumps into its own directory key, so a retry never overwrites the first attempt', async () => {
+    const r = rig();
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 1, stepMs: 2000 });
+    expect(r.dumps.map((d) => d.guideId)).toEqual(['G/a1-r1', 'G/a2-r1']);
+    expect(rec.attempt).toBe(2);
+    const r2 = rig();
+    await runBatch([planA('A')], r2.ports, { ...NO_RETRY, repeat: 2, stepMs: 2000 });
+    expect(r2.dumps.map((d) => d.guideId)).toEqual(['A/a1-r1', 'A/a1-r2']);
+  });
+
+  it('a flaky guide keeps the first attempt\'s failure with its own dump directory', async () => {
+    const r = rig();
+    r.dumpDir = mkdtempSync(join(tmpdir(), 'p1exec-flaky-'));
+    dirs.push(r.dumpDir);
+    r.w.required = ['s0'];
+    let acts = 0;
+    r.agent.onAct = () => { if (++acts >= 2) r.w.done.add('s0'); };
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 1, stepMs: 2000 });
+    expect(rec.firstFailure?.dumpDir).toBe(r.dumpDir);
+    expect(r.dumps.map((d) => d.guideId)).toEqual(['G/a1-r1']);
+  });
+
+  it('onServerChecked reports the verified sha before any guide runs (and null when it was accepted unknown)', async () => {
+    let r = rig();
+    const seen: Array<[string | null, number]> = [];
+    await runBatch([planA('A')], r.ports, { ...NO_RETRY, onServerChecked: (sha) => seen.push([sha, r.w.sent.length]) });
+    expect(seen).toEqual([[SHA, 1]]); // after the ping, before the first guide command
+    r = rig();
+    r.w.guidesSha = undefined;
+    const seen2: Array<string | null> = [];
+    await runBatch([planA('A')], r.ports, { ...NO_RETRY, allowUnknownSha: true, onServerChecked: (sha) => seen2.push(sha) });
+    expect(seen2).toEqual([null]);
+    r = rig();
+    r.w.guidesSha = 'ffffffffffffffff';
+    const none: Array<string | null> = [];
+    await runBatch([planA('A')], r.ports, { ...NO_RETRY, onServerChecked: (sha) => none.push(sha) });
+    expect(none).toEqual([]);
+  });
+
+  it('a chain reports the sha too', async () => {
+    const r = rig();
+    const seen: Array<string | null> = [];
+    const chain: ChainSpec = { id: 'c', links: [{ id: 'A', on: null, next: null }] };
+    await runChain(chain, new Map([['A', planA('A')]]), r.ports, { ...NO_RETRY, onServerChecked: (sha) => seen.push(sha) });
+    expect(seen).toEqual([SHA]);
   });
 });

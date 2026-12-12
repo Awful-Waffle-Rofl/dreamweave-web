@@ -20,8 +20,9 @@
  *   --plan-only      print the plans and the coverage table and exit 0: no browser, no shard, no character needed.
  *   --allow-unknown-sha  the guides sha check is strict (a ping without guidesSha=, or with `none`, exits 2); this accepts those and only warns.
  *
- * Exit: 0 every guide held (pass or wired) or was skipped | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the batch
- *       aborted (server lost; the report is resumable) | 3 not the agent TEST build | 10 live preflight skip.
+ * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
+ *       batch aborted (server lost; the report is resumable) | 3 not the agent TEST build | 4 guides were selected and none held (all skipped: nothing
+ *       was verified; summary.md opens with a warning) | 10 live preflight skip.
  * A guide is `pass` only when its plan is `full`; with any shortcut it is `wired`. See tools/playtest/report.ts for the report and classifications.
  */
 import { execFileSync } from 'node:child_process';
@@ -36,7 +37,7 @@ import { loadPlaybookFile, PlaybookError, type GuideTier, type Playbook } from '
 import { coverageRow, planGuide, planGuides, planLines, selectGuides, type Plan, type Selection } from './planner.ts';
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, ReportError, renderSummary, runDirName, writeReport, type Report } from './report.ts';
-import { EXIT, makeDumpFailure, utcStamp } from './runner-core.ts';
+import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, ChainError } from './run-data.ts';
 import { openPlaytestSession, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
@@ -74,7 +75,7 @@ export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
   '         [--repeat N] [--stop-on-fail] [--optional] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
-  'exit: 0 held or skipped, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 10 preflight skip',
+  'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'run-timeout-s']);
@@ -249,14 +250,14 @@ async function main(): Promise<number> {
 
       const ports: ExecPorts = {
         control, agent, log: (l) => console.log(l),
-        dumpFailure: (guideId, step, detail, chat) => makeDumpFailure(page, join(runDir, guideId))(step, detail, chat),
+        dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, key))(redactSecrets(step), redactSecrets(detail), chat.map(redactSecrets)),
       };
       const header = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null as string | null, playbookSha: pb.guidesSha, clientSha: clientSha(), character };
       const onProgress: NonNullable<BatchOptions['onProgress']> = (guides, pending, aborted) => writeReport(runDir, buildReport(header, guides, aborted, pending));
       const opts: BatchOptions = {
         playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: args.repeat, resume, retries: args.retries,
         stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, readStamps: stepStampReader(pb),
-        shouldStop: () => signal.expired, onProgress,
+        shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = sha; },
       };
       const r: BatchResult = chainSpec !== null
         ? await runChain(chainSpec, new Map(plans.map((p) => [p.guideId, p])), ports, opts)
@@ -265,12 +266,13 @@ async function main(): Promise<number> {
       const report = buildReport(header, r.guides, r.aborted, r.pending);
       writeReport(runDir, report);
       for (const l of renderSummary(report)) console.log(l);
+      if (r.guides.length > 0 && !r.guides.some((g) => g.result === 'pass' || g.result === 'wired')) console.error('[run] WARNING: no guide held, so this run verified nothing');
       console.log(`[run] report: ${join(runDir, 'report.json')}`);
-      if (r.aborted) console.error(`[run] ABORTED: ${r.aborted.reason}\n[run] resume with: --resume ${join(runDir, 'report.json')}`);
+      if (r.aborted) console.error(redactSecrets(`[run] ABORTED: ${r.aborted.reason}`) + (chainSpec === null ? `\n[run] resume with: --resume ${join(runDir, 'report.json')}` : '\n[run] a chain starts again from its first guide (--resume does not apply)'));
       return r.exit;
     };
     try {
-      return await withDeadline(runMs, (signal) => inner(signal).catch((e) => { console.error(`run failed: ${(e as Error).stack ?? e}`); return EXIT.SETUP; }),
+      return await withDeadline(runMs, (signal) => inner(signal).catch((e) => { console.error(redactSecrets(`run failed: ${(e as Error).stack ?? e}`)); return EXIT.SETUP; }),
         () => { console.error(`the run did not finish within ${Math.round(runMs / 1000)} s (--run-timeout-s); the report so far is in ${runDir}`); return EXIT.SETUP; }, 135_000);
     } finally {
       await resources.close(args.profile);

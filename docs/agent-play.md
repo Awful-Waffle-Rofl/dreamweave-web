@@ -86,9 +86,9 @@ Phase 1 of the automated playtest runs whole quest guides, not two steps. Three 
 **Results.** `pass` only when the plan's mode is `full` (every required step done by a real player action or a kill credit) and every assertion held.
 A guide that held with any shortcut (the shard wrote a stamp or an item the step's own mechanism would have produced) is `wired`: it proves the
 guide's wiring, not the step. `fail` and `skipped` carry a classification: `setup` (reset, requires or a `pre` that found the step already done),
-`guide-data` (nothing runnable, `unknownstep`/`noplacement`, `track` refused as `locked`, or an NPC wrote a stamp the guide does not read),
+`guide-data` (nothing runnable, `unknownstep`/`noplacement`, `track` refused as `locked` (a FAIL, never retried: the plan did not satisfy the guide's `requires`; the other refusals `unknownguide`, `outofseason`, `notinarea` are `skipped`), or an NPC wrote a stamp the guide does not read),
 `content` (the agent's action worked, no stamp the step reads was written, and the `post` stays FAIL), `runner` (an exception, an agent tool error,
-stuck walking after a re-teleport, the guide timeout), `env` (a lost reply, `track` refused as `outofseason` or `notinarea`). A guide that fails once and
+stuck walking after a re-teleport, the guide timeout), `env` (a lost reply, an assertion answered `PEND` because the server's quest rows are still loading, `track` refused as `outofseason` or `notinarea`). A guide that fails once and
 holds on the retry (`--retries 1`, with fresh setup) is `flaky`. The planner does not model the stamps a writer emote writes, so an action can latch a
 LATER step early; when a `pre ... notdone` fails and a later step reads done, the step is recorded `latched` (naming the latching step), the pre
 assertions up to it are skipped, and the guide is at best `wired`. With no later step done it is a `setup` failure.
@@ -102,8 +102,9 @@ exits 2 (a stale `Content` copy next to the server executable is a possible caus
 (`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--shard i/n`,
 `--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
 The report goes to `verification/playtest/<utc>-<label>/` (gitignored): `report.json` (schema 1), `summary.md`, and for each failed guide a
-`<guideId>/` folder with `screenshot.png`, `chat-tail.txt` (the last 80 lines), `snapshot-stamps.txt`, `snapshot-inv.txt`, `plan.json` and `failure.txt`.
-The report is rewritten after every guide.
+`<guideId>/a<attempt>-r<round>/` folder (one per attempt and round, so a retry never overwrites the first attempt) with `screenshot.png`, `chat-tail.txt` (the last 80 lines), `snapshot-stamps.txt`, `snapshot-inv.txt`, `plan.json` and `failure.txt`.
+The report is rewritten after every guide (a temp file and a rename, so a killed run leaves the last whole one). Every message, chat line and report text passes through `redactSecrets` (passwords).
+**Exit codes:** 0 at least one guide held and none failed | 1 a guide failed | 2 usage, setup, sha mismatch or an aborted batch | 3 wrong build | 4 guides were selected and none held (all skipped: nothing was verified; `summary.md` opens with a warning) | 10 preflight skip.
 
 - **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
   guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is

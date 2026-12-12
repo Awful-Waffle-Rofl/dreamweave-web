@@ -2,16 +2,19 @@
  * tools/playtest run-guides: the CLI's argument rules, the chain file (the committed onboarding chain is validated against the committed fixture
  * playbook), the guide list and shard slicing, the stamp table, and the report writer. No browser, no shard.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as fsMod from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
 import { defaultRunTimeoutS, parseArgs, selectIds, UsageError } from '../tools/playtest/run-guides.ts';
 import { ChainError, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader } from '../tools/playtest/run-data.ts';
-import { buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
+import { asciiEscape, buildReport, computeTotals, loadReport, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
+import { agentAnswer } from '../tools/playtest/session.ts';
+import { result as toolResult } from '../tools/ac-agent/tools.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, 'fixtures', 'playtest', 'playbook-onboarding.json');
@@ -188,3 +191,64 @@ describe('report', () => {
 });
 
 function SHA(): string { return '0123456789abcdef'; }
+
+describe('report files', () => {
+  const rec = (o: Partial<GuideRecord> = {}): GuideRecord => ({ id: 'A', tier: 'A', mode: 'full', attempt: 1, result: 'pass', flaky: false, classification: null, ms: 1000, steps: [], failure: null, ...o });
+  const header = { runId: 'r', label: 'x', startedAt: 's', guidesSha: SHA(), playbookSha: SHA(), clientSha: 'c', character: 'c' };
+  const realFs = (): ReportFs => ({ mkdirSync: fsMod.mkdirSync, writeFileSync: fsMod.writeFileSync, renameSync: fsMod.renameSync });
+
+  it('writes through a temp file and a rename, and leaves no temp file behind', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-atomic-'));
+    dirs.push(dir);
+    const ops: string[] = [];
+    const fs: ReportFs = { ...realFs(), writeFileSync: (p, t) => { ops.push(`write ${p.slice(dir.length + 1)}`); return writeFileSync(p, t); }, renameSync: (a, b) => { ops.push(`rename ${a.slice(dir.length + 1)} ${b.slice(dir.length + 1)}`); return fsMod.renameSync(a, b); } };
+    writeReport(dir, buildReport(header, [rec()], null, []), fs);
+    expect(ops).toEqual(['write .report.json.tmp', 'rename .report.json.tmp report.json', 'write .summary.md.tmp', 'rename .summary.md.tmp summary.md']);
+    expect(readdirSync(dir).sort()).toEqual(['report.json', 'summary.md']);
+  });
+
+  it('a write that dies halfway leaves the previous report.json whole and loadable (the resume file)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-atomic2-'));
+    dirs.push(dir);
+    const first = buildReport(header, [rec()], null, []);
+    writeReport(dir, first);
+    const dying: ReportFs = { ...realFs(), writeFileSync: (p, t) => { writeFileSync(p, t.slice(0, 40)); throw new Error('disk full'); } };
+    expect(() => writeReport(dir, buildReport(header, [rec(), rec({ id: 'B' })], null, []), dying)).toThrow('disk full');
+    expect(loadReport(join(dir, 'report.json'))).toEqual(first);
+  });
+
+  it('summary.md is ASCII even when a server name is not: escaped as \\uXXXX, and JSON keeps the real text', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'p1exec-ascii-'));
+    dirs.push(dir);
+    const name = `Edda Col${String.fromCodePoint(0xe9)}ward ${String.fromCodePoint(0x1f600)}`;
+    const g = rec({ id: 'F', result: 'fail', classification: 'content', failure: { step: 's1', reason: `${name} did not answer`, dumpDir: null } });
+    writeReport(dir, buildReport(header, [g], null, []));
+    const md = readFileSync(join(dir, 'summary.md'), 'utf8');
+    expect(md).toMatch(/^[\x09\x0a\x0d\x20-\x7e]*$/);
+    expect(md).toContain('Edda Col\\u00e9ward \\u{1f600} did not answer');
+    expect(readFileSync(join(dir, 'report.json'), 'utf8')).toContain(String.fromCodePoint(0xe9));
+    expect(asciiEscape('plain text 1_2-3')).toBe('plain text 1_2-3');
+  });
+
+  it('a summary with no passed or wired guide opens with the warning; one with a held guide does not', () => {
+    const none = renderSummary(buildReport(header, [rec({ result: 'skipped', classification: 'env' })], null, [])).join('\n');
+    expect(none).toContain('WARNING: no guide held');
+    expect(renderSummary(buildReport(header, [rec({ result: 'skipped' }), rec({ id: 'B', result: 'wired' })], null, [])).join('\n')).not.toContain('WARNING');
+    expect(renderSummary(buildReport(header, [], null, ['A'])).join('\n')).not.toContain('WARNING');
+  });
+});
+
+describe('the agent port reads targetGone as not done', () => {
+  it('agentAnswer: ok only without an error and without targetGone', () => {
+    expect(agentAnswer({ text: 'fine' })).toEqual({ ok: true, text: 'fine' });
+    expect(agentAnswer({ text: 'bad', isError: true })).toEqual({ ok: false, text: 'bad' });
+    expect(agentAnswer({ text: 'gone from view', isError: false, targetGone: true })).toEqual({ ok: false, text: 'gone from view' });
+  });
+
+  it('the tool result carries targetGone only when it is true, and still is not an error', () => {
+    expect(toolResult({ ok: false, targetGone: true, message: 'Drudge is dead' })).toEqual({ text: 'Drudge is dead', isError: false, targetGone: true });
+    expect(toolResult({ ok: true, message: 'done' })).toEqual({ text: 'done', isError: false });
+    expect(toolResult({ ok: false, message: 'no such object' })).toEqual({ text: 'no such object', isError: true });
+    expect(agentAnswer(toolResult({ ok: false, targetGone: true, message: 'Drudge is dead' })).ok).toBe(false);
+  });
+});

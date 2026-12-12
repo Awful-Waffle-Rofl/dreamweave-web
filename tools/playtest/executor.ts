@@ -23,7 +23,7 @@
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 import type { ShardControl, ShardResult } from './shard-control.ts';
 import type { AgentPort } from './runner-core.ts';
-import { EXIT } from './runner-core.ts';
+import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction } from './planner.ts';
 import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
@@ -34,8 +34,12 @@ import type { Classification, FailureInfo, GuideRecord, GuideResult, Report, Sta
 export interface ExecPorts {
   control: Pick<ShardControl, 'call' | 'until' | 'recentChat'>;
   agent: AgentPort;
-  /** Save the screenshot, chat tail and failure text for `guideId` (the CLI aims it at `<run dir>/<guideId>/`); returns the directory or null. */
-  dumpFailure(guideId: string, step: string, detail: string, chat: string[]): Promise<string | null>;
+  /**
+   * Save the screenshot, chat tail and failure text under `key` (`<guideId>/a<attempt>-r<round>`, unique per attempt and round, so a retry never
+   * overwrites the first attempt's evidence; the CLI aims it at `<run dir>/<key>/`). `detail` and `chat` arrive already passed through redactSecrets.
+   * Returns the directory or null.
+   */
+  dumpFailure(key: string, step: string, detail: string, chat: string[]): Promise<string | null>;
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -59,8 +63,8 @@ export interface ExecOptions {
   names?: Map<string, string>;
   /** First attempt only: replaces the plan's setup (chain mode). */
   setupOverride?: Action[];
-  /** Runs after `assert guide <id> complete` held (chain mode); returns the record of what it did. A throw fails the guide. */
-  afterFinal?: (a: AttemptApi) => Promise<StepRecord>;
+  /** Runs after `assert guide <id> complete` held (chain mode); it adds the record of what it did with `a.record` (also when it throws). A throw fails the guide. */
+  afterFinal?: (a: AttemptApi) => Promise<void>;
   /** The round, when the run repeats the selection. */
   repeat?: number;
 }
@@ -79,19 +83,29 @@ export function defaultGuideTimeoutMs(plan: Plan): number {
 
 /** The whole batch must stop: the server or the page is gone, or the gate is closed. */
 export class AbortBatch extends Error {
-  constructor(readonly kind: 'env' | 'setup', message: string) { super(message); this.name = 'AbortBatch'; }
+  constructor(readonly kind: 'env' | 'setup', message: string) { super(redactSecrets(message)); this.name = 'AbortBatch'; }
 }
 
 class GuideFailure extends Error {
-  constructor(readonly step: string, readonly classification: Classification | null, message: string, readonly result: 'fail' | 'skipped' = 'fail') { super(message); }
+  /** Every failure message passes through redactSecrets here: it ends up in report.json, summary.md, failure.txt and the console. */
+  constructor(readonly step: string, readonly classification: Classification | null, message: string, readonly result: 'fail' | 'skipped' = 'fail') { super(redactSecrets(message)); }
 }
 
 class StuckWalking extends Error {}
 
 const GUIDE_DATA_REASONS: ReadonlySet<string> = new Set(['noplacement', 'unknownstep', 'unknownguide', 'unknownset', 'noweenie', 'badtype', 'badindex']);
 
-/** A refused `track`: the guide is skipped, and the refusal says whose problem it is. */
-export const TRACK_REFUSALS: Readonly<Record<string, Classification>> = { locked: 'guide-data', unknownguide: 'guide-data', outofseason: 'env', notinarea: 'env' };
+/**
+ * A refused `track`, and what it makes of the guide. `locked` right after the plan's own setup is a FAIL (guide-data: the plan did not satisfy the
+ * guide's `requires`, never retried), so a planner regression cannot turn a whole run into quiet skips; the others are skips (not this guide's fault
+ * or not runnable now): `unknownguide` guide-data, `outofseason` and `notinarea` env.
+ */
+export const TRACK_REFUSALS: Readonly<Record<string, { cls: Classification; result: 'fail' | 'skipped' }>> = {
+  locked: { cls: 'guide-data', result: 'fail' },
+  unknownguide: { cls: 'guide-data', result: 'skipped' },
+  outofseason: { cls: 'env', result: 'skipped' },
+  notinarea: { cls: 'env', result: 'skipped' },
+};
 
 /** Agent errors that mean the daemon or page is gone rather than that one action failed. */
 const DAEMON_LOSS = /ECONNREFUSED|ECONNRESET|EPIPE|no daemon|daemon (?:is )?(?:not running|gone|exited|died)|browser has been closed|Target (?:page, context or browser )?has been closed/i;
@@ -189,6 +203,8 @@ export interface AttemptApi {
   sh(verb: string, label: string): Promise<ShardResult>;
   /** Poll `assert <args>` until PASS or `timeoutMs`; returns the last reply. */
   until(args: string[], timeoutMs: number, label: string): Promise<ShardResult>;
+  /** Add a record to the guide's steps (the chain hand-over does, whether it holds or fails). */
+  record(rec: StepRecord): void;
   readonly stepMs: number;
 }
 
@@ -232,7 +248,7 @@ class Attempt implements AttemptApi {
     this.walkTries = o.walkTries ?? DEFAULT_WALK_TRIES;
   }
 
-  private log(line: string): void { this.ports.log(`[run] ${this.plan.guideId} ${line}`); }
+  private log(line: string): void { this.ports.log(redactSecrets(`[run] ${this.plan.guideId} ${line}`)); }
 
   private timedOut = (): boolean => this.now() > this.deadline;
 
@@ -264,7 +280,17 @@ class Attempt implements AttemptApi {
   }
 
   until(args: string[], timeoutMs: number, label: string): Promise<ShardResult> {
-    return this.guard(label, `assert ${args.join(' ')}`, () => this.ports.control.until('assert', args, { timeoutMs, cancelled: this.timedOut }));
+    // An ERR (unknownstep, unknownguide) is final: polling it for the whole timeout only floods the chat. PEND is not final (the cache warms), so it keeps polling.
+    return this.guard(label, `assert ${args.join(' ')}`, () => this.ports.control.until('assert', args, { timeoutMs, cancelled: this.timedOut, stopOn: ['ERR'] }));
+  }
+
+  record(rec: StepRecord): void { this.steps.push(rec); }
+
+  /** The classification of an assert reply that is not PASS and not FAIL: PEND is env (the server is not ready to answer), an ERR reason names guide-data or runner. */
+  private notAnswer(label: string, what: string, r: ShardResult): GuideFailure | null {
+    if (r.status === 'PEND') return new GuideFailure(label, 'env', `${what}: ${describeResult(r)} (the server's quest rows are still loading); not a verdict on the guide`);
+    if (r.status === 'ERR') return new GuideFailure(label, r.reason !== null && GUIDE_DATA_REASONS.has(r.reason) ? 'guide-data' : 'runner', `${what}: ${describeResult(r)}`);
+    return null;
   }
 
   async sh(verb: string, label: string): Promise<ShardResult> {
@@ -272,8 +298,8 @@ class Attempt implements AttemptApi {
     const r = await this.shardCall(label, toks[0], toks.slice(1));
     if (r.verb === 'gate' && r.status === 'ERR') throw new AbortBatch('setup', `the /test gate closed mid-run (${describeResult(r)})`);
     if (toks[0] === 'track') {
-      const cls = r.status === 'ERR' && r.reason !== null ? TRACK_REFUSALS[r.reason] : undefined;
-      if (cls !== undefined) throw new GuideFailure(label, cls, `track refused: ${describeResult(r)}`, 'skipped');
+      const refusal = r.status === 'ERR' && r.reason !== null ? TRACK_REFUSALS[r.reason] : undefined;
+      if (refusal !== undefined) throw new GuideFailure(label, refusal.cls, `track refused: ${describeResult(r)}`, refusal.result);
     }
     this.learnName(toks, r);
     if (r.status === 'OK' || r.status === 'PASS') return r;
@@ -303,7 +329,7 @@ class Attempt implements AttemptApi {
 
   // ------------------------------------------------------------------------------------------------------------------------------- actions
 
-  private note(rec: StepRecord | null, line: string): void { if (rec) rec.actions.push(line); }
+  private note(rec: StepRecord | null, line: string): void { if (rec) rec.actions.push(redactSecrets(line)); }
 
   private async runShard(a: Extract<Action, { kind: 'shard' }>, label: string, rec: StepRecord | null): Promise<void> {
     if (a.ifMissing) {
@@ -334,7 +360,13 @@ class Attempt implements AttemptApi {
   }
 
   private async agentCall(fn: () => Promise<{ ok: boolean; text: string }>): Promise<{ ok: boolean; text: string }> {
-    try { return await fn(); } catch (e) {
+    try {
+      const r = await fn();
+      // A tool that answers "no daemon" instead of throwing is the same loss: abort, do not fail every later guide one by one.
+      if (!r.ok && DAEMON_LOSS.test(r.text)) throw new AbortBatch('env', `lost the agent daemon or page: ${r.text.slice(0, 200)}`);
+      return r;
+    } catch (e) {
+      if (e instanceof AbortBatch) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
       throw e;
@@ -405,7 +437,8 @@ class Attempt implements AttemptApi {
   /** The post assertion stayed FAIL (or errored): whose problem is it? */
   private postFailure(guideId: string, step: PlannedStep, rec: StepRecord, r: ShardResult): GuideFailure {
     const what = `assert step ${step.id} done: ${describeResult(r)} after ${Math.round(this.stepMs / 1000)} s`;
-    if (r.status === 'ERR') return new GuideFailure(step.id, r.reason !== null && GUIDE_DATA_REASONS.has(r.reason) ? 'guide-data' : 'runner', what);
+    const unanswered = this.notAnswer(step.id, `assert step ${step.id} done`, r);
+    if (unanswered) return unanswered;
     const agentRan = step.actions.some((a) => a.kind === 'agent');
     if (!agentRan) return new GuideFailure(step.id, step.mode === 'kill' ? 'content' : 'guide-data', `${what}; the shard actions all succeeded, so the plan and the guide disagree about what completes this step`);
     const read = this.o.readStamps?.(guideId, step.id) ?? null;
@@ -436,8 +469,9 @@ class Attempt implements AttemptApi {
         rec.latchedBy = this.latchedBy ?? undefined;
       } else if (pre !== null) {
         const r = await this.shardCall(step.id, 'assert', pre);
+        const unanswered = this.notAnswer(step.id, 'pre assertion', r);
+        if (unanswered) { rec.pre = 'fail'; throw unanswered; }
         rec.pre = r.status === 'PASS' ? 'pass' : 'fail';
-        if (r.status === 'ERR') throw new GuideFailure(step.id, r.reason !== null && GUIDE_DATA_REASONS.has(r.reason) ? 'guide-data' : 'runner', `pre assertion: ${describeResult(r)}`);
         if (r.status !== 'PASS') {
           const latcher = await this.findLatch(step, at);
           if (latcher === null) throw new GuideFailure(step.id, 'setup', `pre assertion ${describeResult(r)}: the step was already done before its actions and no later step reads done (stale state: the reset did not clear it, or an earlier step finished it)`);
@@ -473,6 +507,9 @@ class Attempt implements AttemptApi {
     for (const j of this.plan.steps.slice(at + 1)) {
       if (j.mode === 'skip' || j.post.kind !== 'step') continue;
       const r = await this.shardCall(step.id, 'assert', ['step', j.post.guideId, j.post.stepId, 'done']);
+      // A PEND or ERR answer says nothing about the step: do not read it as "not done" (that would blame stale state), stop and name it.
+      const unanswered = this.notAnswer(step.id, `asking whether ${j.id} is done (the pre assertion of ${step.id} failed)`, r);
+      if (unanswered) throw unanswered;
       if (r.status === 'PASS') latest = j;
     }
     if (latest !== null) { this.latchedUpTo = this.plan.steps.indexOf(latest); this.latchedBy = latest.id; }
@@ -484,6 +521,8 @@ class Attempt implements AttemptApi {
     for (const d of this.deferred.filter((x) => x.until === done && x.rec.post === 'deferred-pending')) {
       const r = await this.until(['step', this.plan.guideId, d.stepId, 'done'], this.stepMs, d.stepId);
       d.rec.post = r.status === 'PASS' ? 'deferred-pass' : 'deferred-fail';
+      const unanswered = this.notAnswer(d.stepId, `manual step ${d.stepId}`, r);
+      if (unanswered) throw unanswered;
       if (r.status !== 'PASS') throw new GuideFailure(d.stepId, 'content', `manual step ${d.stepId} was not done after ${done === null ? 'the guide completed' : `step ${done}`}: ${describeResult(r)}`);
     }
   }
@@ -511,24 +550,29 @@ class Attempt implements AttemptApi {
     const fin = assertArgs(plan.final);
     if (fin !== null) {
       const r = await this.until(fin, this.stepMs, 'final');
-      if (r.status !== 'PASS') throw new GuideFailure('final', r.status === 'ERR' && r.reason !== null && GUIDE_DATA_REASONS.has(r.reason) ? 'guide-data' : 'content', `assert guide ${plan.guideId} complete: ${describeResult(r)} after every step held`);
+      const unanswered = this.notAnswer('final', `assert guide ${plan.guideId} complete`, r);
+      if (unanswered) throw unanswered;
+      if (r.status !== 'PASS') throw new GuideFailure('final', 'content', `assert guide ${plan.guideId} complete: ${describeResult(r)} after every step held`);
     }
-    if (this.o.afterFinal) this.steps.push(await this.o.afterFinal(this));
+    if (this.o.afterFinal) await this.o.afterFinal(this);
   }
 }
 
 // -------------------------------------------------------------------------------------------------------------------------------- failure dump
 
-async function dumpFailure(plan: Plan, ports: ExecPorts, step: string, reason: string): Promise<string | null> {
+/** The dump directory key of one attempt: unique per guide, attempt and round. */
+export const dumpKey = (guideId: string, attempt: number, round: number | undefined): string => `${guideId}/a${attempt}-r${round ?? 1}`;
+
+async function dumpFailure(plan: Plan, ports: ExecPorts, key: string, step: string, reason: string): Promise<string | null> {
   let dir: string | null = null;
-  try { dir = await ports.dumpFailure(plan.guideId, step, reason, ports.control.recentChat(80)); } catch { dir = null; }
+  try { dir = await ports.dumpFailure(key, step, redactSecrets(reason), ports.control.recentChat(80).map(redactSecrets)); } catch { dir = null; }
   if (dir === null) return null;
   const snap = async (args: string[]): Promise<string> => {
     try {
       const r = await ports.control.call('snapshot', args, { timeoutMs: 5000 });
       const list = r.kv.stamps ?? r.kv.items ?? '';
       return r.status === 'OK' ? list.split(',').filter((x) => x !== '').join('\n') : `snapshot ${args.join(' ')} answered ${describeResult(r)}`;
-    } catch (e) { return `snapshot ${args.join(' ')} failed: ${(e as Error).message}`; }
+    } catch (e) { return redactSecrets(`snapshot ${args.join(' ')} failed: ${(e as Error).message}`); }
   };
   try { writeFailureFiles(dir, { stamps: await snap(['stamps']), inv: await snap(['inv']), plan }); } catch { /* the dump is best effort */ }
   return dir;
@@ -540,19 +584,20 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const now = ports.now ?? Date.now;
   const t0 = now();
   const a = new Attempt(plan, ports, o, setup);
-  ports.log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
+  const log = (l: string): void => ports.log(redactSecrets(l));
+  log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
   try {
     await a.run();
     const result: GuideResult = plan.mode === 'full' && a.latchedBy === null ? 'pass' : 'wired';
-    ports.log(`[run] ${plan.guideId} ${result.toUpperCase()}`);
+    log(`[run] ${plan.guideId} ${result.toUpperCase()}`);
     return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy };
   } catch (e) {
     if (e instanceof AbortBatch) throw e;
     const f = e instanceof GuideFailure
       ? e
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
-    ports.log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
-    const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, f.step, f.message) : null;
+    log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
+    const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, dumpKey(plan.guideId, attempt, o.repeat), f.step, f.message) : null;
     return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy };
   }
 }
@@ -593,6 +638,8 @@ export interface BatchOptions extends ExecOptions {
   repeat?: number;
   /** A previous report: its guide records stand, and those guides are not run again. */
   resume?: Report | null;
+  /** Called as soon as the server check passed, with the guidesSha it reported (null when unknown): the report header takes it, so even a killed run records it. */
+  onServerChecked?: (guidesSha: string | null) => void;
   /** True once the run deadline passed: no further guide starts. */
   shouldStop?: () => boolean;
   /** After every guide (and the abort), with the records so far and the ids still to run: the CLI rewrites report.json here. */
@@ -608,9 +655,15 @@ export interface BatchResult {
   exit: number;
 }
 
+/**
+ * 2 aborted | 1 a guide failed | 4 (NOTHING_VERIFIED) guides were selected and none held: every one was skipped, so a green exit would say nothing was
+ * checked while looking like a pass | 0 otherwise.
+ */
 function exitFor(guides: readonly GuideRecord[], aborted: Report['aborted']): number {
   if (aborted) return EXIT.SETUP;
-  return guides.some((g) => g.result === 'fail') ? EXIT.STEP_FAILED : EXIT.PASS;
+  if (guides.some((g) => g.result === 'fail')) return EXIT.STEP_FAILED;
+  if (guides.length > 0 && !guides.some((g) => g.result === 'pass' || g.result === 'wired')) return EXIT.NOTHING_VERIFIED;
+  return EXIT.PASS;
 }
 
 interface Job { id: string; repeat: number; plan: Plan }
@@ -629,11 +682,12 @@ export async function runBatch(plans: readonly Plan[], ports: ExecPorts, o: Batc
 
   const check = await checkServer(ports.control, o.playbookSha, o.allowUnknownSha ?? false);
   if (!check.ok) {
-    const aborted = { guide: null, reason: check.message };
+    const aborted = { guide: null, reason: redactSecrets(check.message) };
     o.onProgress?.(guides, pendingOf(0), aborted);
     return { guides, aborted, pending: pendingOf(0), guidesSha: null, exit: EXIT.SETUP };
   }
-  if (check.warning) ports.log(`[run] WARNING: ${check.warning}`);
+  if (check.warning) ports.log(redactSecrets(`[run] WARNING: ${check.warning}`));
+  o.onServerChecked?.(check.guidesSha);
 
   const names = o.names ?? new Map<string, string>();
   let aborted: Report['aborted'] = null;
@@ -692,11 +746,12 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
   const ids = chain.links.map((l) => l.id);
   const check = await checkServer(ports.control, o.playbookSha, o.allowUnknownSha ?? false);
   if (!check.ok) {
-    const aborted = { guide: null, reason: check.message };
+    const aborted = { guide: null, reason: redactSecrets(check.message) };
     o.onProgress?.(guides, ids, aborted);
     return { guides, aborted, pending: ids, guidesSha: null, exit: EXIT.SETUP };
   }
-  if (check.warning) ports.log(`[run] WARNING: ${check.warning}`);
+  if (check.warning) ports.log(redactSecrets(`[run] WARNING: ${check.warning}`));
+  o.onServerChecked?.(check.guidesSha);
   const names = o.names ?? new Map<string, string>();
   let aborted: Report['aborted'] = null;
   let stoppedBy: string | null = null;
@@ -711,18 +766,26 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
     }
     if (o.shouldStop?.()) { aborted = { guide: null, reason: 'the run deadline passed' }; break; }
     const next = link.next;
-    const afterFinal = next === null ? undefined : async (a: AttemptApi): Promise<StepRecord> => {
-      const t0 = (ports.now ?? Date.now)();
+    const afterFinal = next === null ? undefined : async (a: AttemptApi): Promise<void> => {
+      const now = ports.now ?? Date.now;
+      const t0 = now();
       const rec: StepRecord = { id: `->${next.id}`, mode: 'real', pre: 'none', post: 'none', actions: [], stampDiff: [], ms: 0 };
-      if (link.on === 'leave') {
-        const r = await a.sh(`goto step ${next.id} ${next.step0}`, rec.id);
-        rec.actions.push(`shard goto step ${next.id} ${next.step0} => ${describeResult(r)}`);
+      try {
+        if (link.on === 'leave') {
+          const r = await a.sh(`goto step ${next.id} ${next.step0}`, rec.id);
+          rec.actions.push(redactSecrets(`shard goto step ${next.id} ${next.step0} => ${describeResult(r)}`));
+        }
+        const r = await a.until(['tracked', next.id], CHAIN_TRACK_MS, rec.id);
+        rec.post = r.status === 'PASS' ? 'pass' : 'fail';
+        if (r.status === 'PEND') throw new GuideFailure(rec.id, 'env', `assert tracked ${next.id}: ${describeResult(r)} (the server's quest rows are still loading)`);
+        if (r.status !== 'PASS') throw new GuideFailure(rec.id, 'content', `after ${plan.guideId} (${link.on}) the server tracks something else than ${next.id}: ${describeResult(r)}`);
+      } catch (e) {
+        if (rec.post === 'none') rec.post = 'fail';
+        throw e;
+      } finally {
+        rec.ms = now() - t0;
+        a.record(rec); // kept on failure too: the report shows which hand-over failed and what it did
       }
-      const r = await a.until(['tracked', next.id], CHAIN_TRACK_MS, rec.id);
-      rec.post = r.status === 'PASS' ? 'pass' : 'fail';
-      rec.ms = (ports.now ?? Date.now)() - t0;
-      if (r.status !== 'PASS') throw new GuideFailure(rec.id, 'content', `after ${plan.guideId} (${link.on}) the server tracks something else than ${next.id}: ${describeResult(r)}`);
-      return rec;
     };
     try {
       const rec = await runPlan(plan, ports, { ...o, names, setupOverride: chainSetup(plan, i === 0, ids), afterFinal });
