@@ -146,7 +146,9 @@ export class Acgl2ObjectFeed {
   private gen = 0;
   private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: false };
   /** The records posed and filed this update, in walk order (the host hides their parts). */
+  /** The records drawn this frame: `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
   private readonly drawnRecs: ObjRec[] = [];
+  private drawnN = 0;
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
   private creates = 0;
@@ -185,7 +187,7 @@ export class Acgl2ObjectFeed {
     let held = 0;
     this.recs.forEach((r) => { if (r.h >= 0) held++; });
     return {
-      tracked: this.recs.size, held, drawn: this.drawnRecs.length, refused: this.refusedNow,
+      tracked: this.recs.size, held, drawn: this.drawnN, refused: this.refusedNow,
       copies: this.copiesNow, copiesRefused: this.copiesRefusedNow,
       creates: this.creates, removes: this.removes, faults: this.faults,
     };
@@ -202,7 +204,7 @@ export class Acgl2ObjectFeed {
    * object takes that object out of acgl2 and leaves it on three (retried later); it never stops the others.
    */
   update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
-    this.drawnRecs.length = 0;
+    this.drawnN = 0;
     this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0;
     this.frame = frameNo;
     this.knobs = knobs;
@@ -216,7 +218,7 @@ export class Acgl2ObjectFeed {
   /** Append the three.js nodes acgl2 drew this frame (the `part_N` children of each drawn object) to `out`: the host hides them for three's main pass. */
   drawables(out: THREE.Object3D[]): void {
     const list = this.drawnRecs;
-    for (let i = 0; i < list.length; i++) {
+    for (let i = 0; i < this.drawnN; i++) {
       const mesh = list[i].mesh;
       if (!mesh) continue;
       const kids = mesh.children;
@@ -273,7 +275,7 @@ export class Acgl2ObjectFeed {
     const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
     rec.posed = true;
-    this.drawnRecs.push(rec);
+    this.drawnRecs[this.drawnN++] = rec;
   }
 
   private readonly dropStale = (rec: ObjRec, guid: number): void => {
@@ -351,6 +353,7 @@ export class Acgl2ObjectFeed {
   private forgetAll(): void {
     this.recs.clear();
     this.drawnRecs.length = 0;
+    this.drawnN = 0;
   }
 
   // ---- held copies ---------------------------------------------------------------------------------------------------------------

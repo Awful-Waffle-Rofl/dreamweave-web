@@ -270,6 +270,7 @@ describe('the recorded session', () => {
     expect(r.layer.live.get(itemH)!.placement).toBe(3);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(r.layer.creates).toBe(withMesh.length + 1); // four frames, no re-creates
+    copy.parent!.remove(copy); // the fixture objects are shared with the next test
   });
 
   it('a despawn removes the object once and takes its held copy with it; the rest stay', () => {
@@ -279,7 +280,7 @@ describe('the recorded session', () => {
     const h = r.feed.handleOf(gone.guid);
     const before = new Set(r.layer.live.keys());
     const known = new Set(withMesh.map((o) => r.feed.handleOf(o.guid)));
-    const strays = [...before].filter((k) => !known.has(k)).map((k) => `${k}:${r.layer.live.get(k)!.setupId.toString(16)}`);
+    const strays = [...before].filter((k) => !known.has(k)).map((k) => `${k}:${r.layer.live.get(k)!.setupId.toString(16)}:` + objs.filter((o) => r.feed.handleOf(o.guid) === k).map((o) => `${o.guid.toString(16)} mesh=${!!o.mesh} wielder=${o.wielderId} placement=${String(o.placement)}`).join(',') + ` same-setup:` + objs.filter((o) => o.setupId === r.layer.live.get(k)!.setupId).map((o) => `${o.guid.toString(16)}/${o.wielderId}/${!!o.mesh}`).join(','));
     expect(strays, `live ${before.size} known ${known.size} withMesh ${withMesh.length}`).toEqual([]);
     r.world.delete(gone.guid);
     r.run(3, KNOBS({ recolour: true }));
