@@ -2,10 +2,8 @@
  * acgl2 `cell` program, CPU side (A2.0): the Lights block packer and its limits, the JS mirror of the shader's per-vertex light, and the golden
  * values that tie the mirror to retail's equation.
  *
- * GOLDEN values: `GOLDEN_HARDWARE` below were computed by running `retailHardwarePointLight` and `retailLightRange` from
- * `@ac/world-geom` lightingMath (PR #439, branch world-geom-carve-a at 1d2e1040) over the grid `goldenInputs()` builds, then pasted here as
- * numbers (15 significant digits). They are NOT computed in this test from the mirror. When lightingMath is on this branch, the live
- * comparison `retailHardwarePointLight(...) vs hardwareLightTerm(...)` is the same grid with the table replaced by a call.
+ * GOLDEN values: `GOLDEN_HARDWARE` below is computed LIVE from `@ac/world-geom` lightingMath (`retailHardwarePointLight`, `retailLightRange`) over the grid
+ * `goldenInputs()` builds. It is NOT computed from the mirror under test.
  * The mirror is what tools/lib/acgl2-smoke-page.ts computes the real-GL cell pixel from, so GLSL == mirror == retail is pinned end to end.
  */
 import { getHeapSpaceStatistics } from 'node:v8';
@@ -14,6 +12,7 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import {
   LIGHTS_BYTES, LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_SPOT, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE, LightTable, LightUbo, MAX_LIGHTS, MAX_LIGHT_SETS,
 } from '../packages/acgl2/src/gl/Lights.js';
+import { retailHardwarePointLight, retailLightRange } from '../packages/world-geom/src/lightingMath.js';
 import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 import { cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
@@ -57,57 +56,15 @@ function goldenInputs(): Case[] {
   return out;
 }
 
-/** [range, r, g, b] per case of goldenInputs(): `retailLightRange(falloff)` and `retailHardwarePointLight(...)` from lightingMath. */
-const GOLDEN_HARDWARE: number[][] = [
-  [6, 0.5, 0.25, 0.125],
-  [9, 160, 120, 80],
-  [6, 0, 0, 0],
-  [6, 0.169491525423729, 0.169491525423729, 0.169491525423729],
-  [6, 0, 0, 0],
-  [6, 0, 0, 0],
-  [6, 0, 0, 0],
-  [3, 0.75, 0.75, 0.75],
-  [8.04316009150352, 0, 0, 0],
-  [6.25353288883343, 0, 0, 0],
-  [5.39746871584794, 1.40422788129534, 0.314818117145005, 0.888058517824958],
-  [3.30163220514078, 0, 0, 0],
-  [4.8104762515286, 0, 0, 0],
-  [7.31274969060905, 0.237760528521271, 0.760227295793548, 0.142435270938959],
-  [8.61574798857328, 0, 0, 0],
-  [7.41664735082304, 0, 0, 0],
-  [4.21513551066164, 0, 0, 0],
-  [6.19016572128749, 0, 0, 0],
-  [3.5442949294229, 0.873990309914409, 0.965753631766554, 0.366608401956978],
-  [3.29676766233752, 0, 0, 0],
-  [2.82743871031562, 0, 0, 0],
-  [3.30351037118817, 0, 0, 0],
-  [4.30829509167233, 0.0210560912757527, 0.0307227199514434, 0.0412327535380088],
-  [3.44084937649313, 0.897652791461695, 0.279773700191216, 0.705661645284842],
-  [7.78265642502811, 0.0949758347794352, 0.013847158720975, 0.056453076533249],
-  [7.28798995516263, 0.722274268652452, 0.689965897449309, 0.0806051487453058],
-  [3.53716549370438, 0, 0, 0],
-  [8.73797363351332, 0.250395523398383, 0.390726497136778, 1.27720475855162],
-  [2.37195698032156, 0, 0, 0],
-  [4.08176483464194, 0, 0, 0],
-  [7.14210951811401, 0, 0, 0],
-  [3.98426994157489, 0.303253894139351, 0.0180469347618325, 0.156372759609033],
-  [5.93903152376879, 0, 0, 0],
-  [4.29067699704319, 0.00926563054402614, 0.0303600525913419, 0.0423690214778861],
-  [8.39657404442551, 0.869243501357898, 0.917653888521752, 0.104435896675405],
-  [5.42292811180232, 0, 0, 0],
-  [7.78381610271754, 0, 0, 0],
-  [2.60045335051836, 0, 0, 0],
-  [6.62971470854245, 0, 0, 0],
-  [3.57838157471269, 0, 0, 0],
-  [7.58974241564283, 0.0241930421707893, 0.0763526810273745, 0.197659551521316],
-  [8.88423423282802, 0, 0, 0],
-  [6.71257986553246, 0, 0, 0],
-  [6.13565002736868, 0.77263700462591, 0.219001343138664, 0.586079387775013],
-  [3.32567706221016, 1.40674576158371, 2.07625340092274, 0.187874546220939],
-  [6.64087374106748, 0, 0, 0],
-  [3.42681920528412, 0, 0, 0],
-  [3.85329270648072, 0, 0, 0],
-];
+/**
+ * [range, r, g, b] per case of goldenInputs(), computed LIVE from `@ac/world-geom` lightingMath: `retailLightRange(falloff)` and
+ * `retailHardwarePointLight(...)`, the retail `config_hardware_light` @ 0059ad30 equation. The test never derives these from the mirror under test.
+ * (A2.0 pasted the same 48 rows as numbers while #439 was unmerged; they were checked equal to these at the switch.)
+ */
+const GOLDEN_HARDWARE: number[][] = goldenInputs().map((c) => {
+  const t = retailHardwarePointLight(c.vertex, c.normal, c.lightPos, c.colour, c.intensity, c.falloff);
+  return [retailLightRange(c.falloff), t[0], t[1], t[2]];
+});
 
 /** Build the table the way a host would for one case, then read the light back as the shader sees it. */
 function viaTable(c: Case, camera: Rgb = [0, 0, 0]): { light: MirrorLight; vertex: Rgb } {
@@ -119,7 +76,7 @@ function viaTable(c: Case, camera: Rgb = [0, 0, 0]): { light: MirrorLight; verte
   return { light: { pos: [f[0], f[1], f[2]], col: [f[4], f[5], f[6]], range: f[3], isStatic: f[7] > 0.5 }, vertex: [c.vertex[0] - camera[0], c.vertex[1] - camera[1], c.vertex[2] - camera[2]] };
 }
 
-describe('acgl2 cell light: the JS mirror equals the retail hardware point light (goldens from world-geom lightingMath)', () => {
+describe('acgl2 cell light: the JS mirror equals the retail hardware point light (live world-geom lightingMath)', () => {
   const cases = goldenInputs();
 
   it('the grid and the golden table line up (48 cases, enough of them lit and enough unlit to mean something)', () => {
