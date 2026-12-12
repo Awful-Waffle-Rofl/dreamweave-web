@@ -43,3 +43,6 @@ verification/density/
 
 # Phase 0 playtest gate failure dumps (tools/playtest/phase0-gate.ts)
 verification/playtest/
+
+# tools/dw-local-stream-sweep.ts runs (misses.json + screenshots)
+verification/local-stream-sweep/

@@ -51,30 +51,25 @@ async function readBytes(file: DatSlices, a: number, b: number): Promise<Uint8Ar
   return new Uint8Array(await file.slice(a, b).arrayBuffer());
 }
 
-/** `size` bytes starting at sector `offset`, following the chain (DatDatabase.readSectorChainFromBytes). */
-async function readChain(file: DatSlices, offset: number, size: number, blockSize: number): Promise<Uint8Array> {
-  const fast = await readContiguousChain(file, offset, size, blockSize);
-  return fast ?? readChainSector(file, offset, size, blockSize);
-}
-
 /**
- * A node's sectors normally follow each other on disk, so read them in ONE slice and check that every next pointer
- * is the following sector (the last one 0). Null when they do not, or the span does not fit the file: the sector
- * by sector walk then decides (and reports) what the chain really is.
+ * A node's sectors normally follow each other on disk. Given bytes `span` that start at file offset `spanStart`, take the
+ * node at `offset` out of them if every next pointer is the following sector (the last one 0). Null when they do not, or
+ * the node is not wholly inside `span`: the sector by sector walk then decides (and reports) what the chain really is.
  */
-async function readContiguousChain(file: DatSlices, offset: number, size: number, blockSize: number): Promise<Uint8Array | null> {
+function extractContiguous(span: Uint8Array, spanStart: number, offset: number, size: number, blockSize: number): Uint8Array | null {
   const dataPerSector = blockSize - 4;
   const sectors = Math.ceil(size / dataPerSector);
-  if (sectors < 2 || offset <= 0 || offset + sectors * blockSize > file.size) return null;
-  const span = await readBytes(file, offset, offset + sectors * blockSize);
-  if (span.length < sectors * blockSize) return null;
+  const at = offset - spanStart;
+  if (offset <= 0 || at < 0 || at + sectors * blockSize > span.length) return null;
   const dv = new DataView(span.buffer, span.byteOffset, span.byteLength);
   const out = new Uint8Array(size);
   for (let i = 0; i < sectors; i++) {
-    const next = dv.getUint32(i * blockSize, true);
-    if (i + 1 < sectors ? next !== offset + (i + 1) * blockSize : next !== 0) return null;
+    if (sectors > 1) {
+      const next = dv.getUint32(at + i * blockSize, true);
+      if (i + 1 < sectors ? next !== offset + (i + 1) * blockSize : next !== 0) return null;
+    }
     const chunk = Math.min(dataPerSector, size - i * dataPerSector);
-    out.set(span.subarray(i * blockSize + 4, i * blockSize + 4 + chunk), i * dataPerSector);
+    out.set(span.subarray(at + i * blockSize + 4, at + i * blockSize + 4 + chunk), i * dataPerSector);
   }
   return out;
 }
@@ -117,8 +112,9 @@ interface NodeRead {
   entries: Uint32Array;
 }
 
-async function readNode(file: DatSlices, offset: number, blockSize: number): Promise<NodeRead> {
-  const node = await readChain(file, offset, NODE_BYTES, blockSize);
+/** The node at `offset`: from the merged read `span` (starting at `spanStart`) when its sectors lie contiguously in it, else by walking the chain. */
+async function readNode(file: DatSlices, offset: number, blockSize: number, span: Uint8Array, spanStart: number): Promise<NodeRead> {
+  const node = extractContiguous(span, spanStart, offset, NODE_BYTES, blockSize) ?? (await readChainSector(file, offset, NODE_BYTES, blockSize));
   const dv = new DataView(node.buffer, node.byteOffset, node.byteLength);
   const count = dv.getUint32(BRANCHES * 4, true);
   if (count > MAX_ENTRIES) bad(`the directory node at ${offset} is corrupt (${count} entries)`);
@@ -177,6 +173,37 @@ async function readHeader(file: DatSlices): Promise<LocalDatHeader> {
   const bs = header.blockSize;
   if (bs < 64 || bs > 65536 || (bs & (bs - 1)) !== 0) bad(`the header block size (${bs}) is invalid`);
   return header;
+}
+
+/** Neighbouring nodes closer than this are read in one slice (the gap bytes are read and dropped). */
+const MERGE_GAP = 64 * 1024;
+/** A merged read never grows past this. */
+const MERGE_MAX = 4 * 1024 * 1024;
+
+/** All nodes of one level, results in `offsets` order: offsets sorted and coalesced into few slices, at most MAX_IN_FLIGHT at a time. */
+async function readLevel(file: DatSlices, offsets: readonly number[], blockSize: number): Promise<NodeRead[]> {
+  const nodeSpan = Math.ceil(NODE_BYTES / (blockSize - 4)) * blockSize;
+  const order = offsets.map((_, i) => i).sort((x, y) => offsets[x] - offsets[y]);
+  // Ranges of `order` positions [from, to), each one slice; a node whose span does not fit the file reads on its own by chain.
+  const ranges: { from: number; to: number; start: number; end: number }[] = [];
+  for (let k = 0; k < order.length; k++) {
+    const off = offsets[order[k]];
+    const end = off + nodeSpan;
+    const last = ranges[ranges.length - 1];
+    if (last && off > 0 && end <= file.size && off <= last.end + MERGE_GAP && end - last.start <= MERGE_MAX) {
+      last.to = k + 1;
+      last.end = Math.max(last.end, end);
+    } else {
+      ranges.push({ from: k, to: k + 1, start: off, end });
+    }
+  }
+  const out = new Array<NodeRead>(offsets.length);
+  await mapLimited(ranges, MAX_IN_FLIGHT, async (r) => {
+    const inFile = r.start > 0 && r.end <= file.size;
+    const span = inFile ? await readBytes(file, r.start, r.end) : new Uint8Array(0);
+    for (let k = r.from; k < r.to; k++) out[order[k]] = await readNode(file, offsets[order[k]], blockSize, span, r.start);
+  });
+  return out;
 }
 
 const RANK_BITS = 21;
@@ -294,7 +321,7 @@ export async function buildLocalDatDirectory(file: DatSlices): Promise<LocalDatD
       if (seen.has(off)) bad(`the directory node at ${off} is reached twice (a pointer cycle)`);
       seen.add(off);
     }
-    const nodes = await mapLimited(level, MAX_IN_FLIGHT, (off) => readNode(file, off, bs));
+    const nodes = await readLevel(file, level, bs);
     const next: number[] = [];
     for (const node of nodes) {
       if (node.entries.length > 0) {
