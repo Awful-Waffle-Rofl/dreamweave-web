@@ -83,6 +83,8 @@ export interface FrameInputLike {
   degradeDistance?: number;
   outputSrgb: boolean;
   timeSec?: number;
+  /** Terrain texture coordinates per 24 m cell (see FrameInput.landscapeTexScale); 1 when omitted. */
+  landscapeTexScale?: number;
 }
 
 export interface WorldStats {
@@ -828,7 +830,7 @@ export class World {
   updateUniforms(f: FrameInputLike): void {
     const u = this.uboIn;
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = f.env.ambient;
-    u.objectAmbientScale = f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0;
+    u.objectAmbientScale = f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */

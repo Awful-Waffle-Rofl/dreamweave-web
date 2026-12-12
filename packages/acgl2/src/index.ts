@@ -70,6 +70,17 @@ export interface FrameInput {
   /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
   degradeDistance?: number;
   /**
+   * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
+   * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
+   * Detail of the EoL region), 0.5 the top-left half (Low). 1 when omitted.
+   */
+  landscapeTexScale?: number;
+  /**
+   * Anisotropic filtering for every texture array (retail's Texture Filtering = Anisotropic samples at the device's cap): the max
+   * anisotropy wanted, clamped to the device's (EXT_texture_filter_anisotropic; 1 or an absent extension = isotropic). 1 when omitted.
+   */
+  anisotropy?: number;
+  /**
    * true = the target holds display-encoded (sRGB) values: the canvas, or any scene target three.js treats as sRGB whatever its storage format
    * (the Enhanced scene target is tagged sRGB in both its 8-bit and HalfFloat forms). false = only a target three.js treats as linear. The host
    * sets it by three's own encode rule.
@@ -322,6 +333,7 @@ export class Acgl2 {
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
     this.submitMs = 0;
+    this.textures?.setAnisotropy(f.anisotropy ?? 1);
     w.cull(f);
     w.updateUniforms(f);
     this.lastFrame = f;

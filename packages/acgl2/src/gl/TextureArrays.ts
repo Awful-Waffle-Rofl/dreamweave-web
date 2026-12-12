@@ -103,6 +103,8 @@ interface Bucket {
   pending: number[];
   /** The GL texture must be (re)created and every live layer uploaded. */
   fullUpload: boolean;
+  /** The anisotropy level set on the GL texture (0 = not set yet: a new or restored texture). */
+  aniso: number;
 }
 
 export interface TextureArraysOptions {
@@ -118,12 +120,34 @@ export class TextureArrays {
   private readonly maxGroupBytes: number;
   private readonly maxTotalBytes: number;
   private readonly startLayers: number;
+  /** EXT_texture_filter_anisotropic's TEXTURE_MAX_ANISOTROPY_EXT, or 0 when the device lacks it. */
+  private readonly anisoParam: number;
+  /** The device's largest anisotropy (1 without the extension). */
+  readonly maxAnisotropy: number;
+  /** The level the next `flush` applies to every texture (1 = isotropic, the default). */
+  private wantAniso = 1;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly limits: Limits, opts: TextureArraysOptions = {}) {
     this.maxGroupBytes = opts.maxGroupBytes ?? MAX_GROUP_BYTES;
     this.maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
     this.startLayers = opts.startLayers ?? START_LAYERS;
+    const ext = gl.getExtension('EXT_texture_filter_anisotropic') as { TEXTURE_MAX_ANISOTROPY_EXT: number; MAX_TEXTURE_MAX_ANISOTROPY_EXT: number } | null;
+    this.anisoParam = ext ? ext.TEXTURE_MAX_ANISOTROPY_EXT : 0;
+    this.maxAnisotropy = ext ? Math.max(1, Math.floor(Number(gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 1)) : 1;
   }
+
+  /**
+   * Anisotropic filtering for every array texture (retail's Texture Filtering = Anisotropic: the sampler's max anisotropy at the device cap).
+   * The level is clamped to [1, device max]; 1 (the default) leaves the filter isotropic. Applied at the next `flush`, to the existing
+   * textures and to every one made after; without the extension it does nothing. Cheap to call every frame (no GL until the level changes).
+   */
+  setAnisotropy(level: number): void {
+    const n = Math.floor(Number.isFinite(level) ? level : 1);
+    this.wantAniso = Math.min(this.maxAnisotropy, Math.max(1, n));
+  }
+
+  /** The level `flush` applies (after the clamp). */
+  get anisotropy(): number { return this.wantAniso; }
 
   get bucketCount(): number { return this.buckets.length; }
 
@@ -151,7 +175,7 @@ export class TextureArrays {
     if (this.totalBytes() + capacity * key.width * key.height * 4 > this.maxTotalBytes) return null;
     const b: Bucket = {
       index: this.buckets.length, width: key.width, height: key.height, format, wrap, mipLevels: mipLevelCount(key.width, key.height),
-      maxLayers, capacity, glCapacity: 0, texture: null, next: 0, free: [], live: new Map(), pending: [], fullUpload: true,
+      maxLayers, capacity, glCapacity: 0, texture: null, next: 0, free: [], live: new Map(), pending: [], fullUpload: true, aniso: 0,
     };
     this.buckets.push(b);
     this.byKey.set(k, b);
@@ -246,6 +270,8 @@ export class TextureArrays {
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, wrap);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, wrap);
         this.cache.note(6);
+        b.aniso = 0;
+        this.applyAniso(b);
         b.texture = tex;
         b.glCapacity = b.capacity;
         for (const rec of b.live.values()) this.uploadLayer(b, rec);
@@ -260,8 +286,20 @@ export class TextureArrays {
           if (rec) this.uploadLayer(b, rec);
         }
         b.pending.length = 0;
+        this.applyAniso(b);
+      } else if (this.anisoParam !== 0 && b.aniso !== this.wantAniso) {
+        this.cache.bindTextureArray(TEX_UNIT_ARRAY, b.texture);
+        this.applyAniso(b);
       }
     }
+  }
+
+  /** Set the wanted anisotropy on the texture bound to the array unit (a no-op when it already holds it, or without the extension). */
+  private applyAniso(b: Bucket): void {
+    if (this.anisoParam === 0 || b.aniso === this.wantAniso) return;
+    this.gl.texParameterf(this.gl.TEXTURE_2D_ARRAY, this.anisoParam, this.wantAniso);
+    this.cache.note();
+    b.aniso = this.wantAniso;
   }
 
   private uploadLayer(b: Bucket, rec: LayerRec): void {

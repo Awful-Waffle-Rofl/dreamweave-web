@@ -3,7 +3,7 @@
  * draw-time fact kept in flat typed tables so the frame loop touches no objects it has to allocate.
  *
  *  - `meshFor(gfxId, building)` builds (and caches) one arena mesh per GfxObj: world-geom `buildGfxObjGeometry` (Y up, winding
- *    reversed, per-triangle surface / double-sided / clamp flags), triangles regrouped by (surface index, clamp) so MeshArena emits its
+ *    swapped once more for the mirrored clip transform - see `addMesh` - per-triangle surface / double-sided / clamp flags), triangles regrouped by (surface index, clamp) so MeshArena emits its
  *    batches in ascending surface order (retail's batch order), double-sided triangles given reversed copies, and, for a building
  *    (`buildingPass`), the untextured surfaces dropped (D3DPolyRender::DrawMesh skips them). Each batch lands in the global `batches`
  *    table tagged with its pipeline (opaque / clip / the alpha-list blend variants, from world-geom `surfaceDrawState`).
@@ -362,7 +362,10 @@ export class ModelLib {
     for (let t = 0; t < tri; t++) {
       const si = g.surfaceIndices[t];
       if (building && !textured(si)) continue;
-      idx.push(g.indices[t * 3], g.indices[t * 3 + 1], g.indices[t * 3 + 2]);
+      // Wound for acgl2's CCW-front test: world-geom's order is front-facing for an UNMIRRORED right-handed view, and this frame's clip
+      // transform carries the CORE.18 mirror (three.js flips its own front face to CW for it, scene/WorldMirror.ts), so swap two
+      // indices. Without the swap every model draws inside out: its far side's inner faces show and its near side is culled.
+      idx.push(g.indices[t * 3], g.indices[t * 3 + 2], g.indices[t * 3 + 1]);
       skeys.push(si * 2 + (g.clampUV[t] ? 1 : 0));
       dbl.push(g.doubleSided[t]);
     }
