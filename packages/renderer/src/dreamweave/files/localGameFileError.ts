@@ -3,8 +3,11 @@
  * word it without importing the state and pin modules.
  */
 export class LocalGameFileError extends Error {
-  /** 'damaged': missing, incomplete or wrong-sized files. 'busy': another tab holds them and the wait ran out. */
-  constructor(message: string, readonly kind: 'damaged' | 'busy' = 'damaged') {
+  /**
+   * 'damaged': missing, incomplete or wrong-sized files at boot. 'busy': another tab holds them and the wait ran out.
+   * 'unreadable': a read failed while playing (the files changed under the page, or could not be read): reload.
+   */
+  constructor(message: string, readonly kind: 'damaged' | 'busy' | 'unreadable' = 'damaged') {
     super(message);
     this.name = 'LocalGameFileError';
   }

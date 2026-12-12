@@ -64,6 +64,12 @@ export interface PlannerWorkerLike {
 export interface PlannerDats {
   cell(id: number): ArrayBuffer | null;
   portal(id: number): ArrayBuffer | null;
+  /**
+   * Streamed dats only (local dat streaming): resolves once these cell ids are resident or known absent from the dat, so a
+   * `need` is answered with the file and a null means the dat lacks it, never "not loaded yet". Absent on whole dats
+   * (they never miss): the answer is read at once, as before. Never rejects.
+   */
+  ready?(cellIds: readonly number[]): Promise<void>;
 }
 
 /**
@@ -345,6 +351,11 @@ export class PlannerClient implements RemoteLegs {
     const st: NeedState = { w, req, i: 0, ids: [...m.cell.map((id): ['cell', number] => ['cell', id]), ...m.portal.map((id): ['portal', number] => ['portal', id])] };
     try {
       if (!st.ids.length) { w?.postMessage({ type: 'bytes', req, cell: [], portal: [], last: true }); return; }
+      if (this.deps.dats.ready && m.cell.length) {
+        // A streamed dat answers a cell still in flight with null, which the worker records as absent: wait for the files first.
+        await this.deps.dats.ready(m.cell);
+        if (!this.pending.get(req) || this.worker !== w) return; // settled, failed or disposed while the cells loaded
+      }
       for (;;) {
         if (this.sliceSpan(st)) return;
         await yieldFrame();

@@ -46,7 +46,7 @@ import {
   PATCH_CANCEL_FONT, PATCH_CANCEL_PRESS_SOUND, PATCH_COPYRIGHT, PATCH_CONNECT_TEXT, PATCH_TITLE_IMAGE,
   PATCH_METER_BG_FRAMES, PATCH_METER_OV_FRAMES, loadPatchSplashFiles,
   PatchStatus, PatchEventGate, StreamedPatchFeed, connectTextForLevel, patchProgressText, type PatchEvent,
-  PatchStatusLatch, patchFailureText, showPatchFailureNotice, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
+  PatchStatusLatch, patchFailureText, showPatchFailureNotice, showLocalFilesFailure, patchBootPlan, QuietPatchProgress, QUIET_PATCH_REVEAL_MS, type PatchBootPlan } from './ui/PatchScreen.js';
 import { loadDatWithCache, interrogateDat, fetchHeadMeta, OpfsDatBlobStore } from './dat/DatCache.js';
 import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRON_SOUND, isEnvironFog, isEnvironSound, OptimisticEquipmentTracker, CHARACTER_OPTION_BIT_MAP, resolveAutoWield, autoWieldRetryDue, autoWieldMovingLine, UISlotSide } from '@ac/shared';
 import type { EquippedItem, InventoryItem, MtChatSpeech } from '@ac/shared';
@@ -152,6 +152,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+import { localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -311,6 +312,7 @@ import { buildHudIcons, closeReportIssueForm, setQuestsIconVisible, openReportIs
 import { patrolPlanAt } from './dreamweave/autoplay/patrolRing.js';
 import { dungeonPatrolPlanAsync, portalSpots } from './dreamweave/autoplay/dungeonTour.js';
 import { createPlannerHolder, datsOf, planDungeonFromSelf } from './dreamweave/autoplay/planner/plannerWiring.js';
+import { graphFor, graphForReady, kickLandblockCells, readRetryingOnArrival } from './dreamweave/streaming/cellResidency.js';
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
@@ -681,7 +683,7 @@ let radarDungeonReset: (() => void) | null = null;
 /** DreamWeave's Dungeon 3D View (dreamweave/dungeon3d), built once the HUD exists; null outside the edition. */
 let dungeon3d: Dungeon3DController | null = null;
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
-import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
+import { type DatStore, FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { CellGate, GatedEventQueue, PrefetchStatus, settleBurst } from './dat/streaming/PortalSpaceGate.js';
@@ -1874,6 +1876,24 @@ async function main() {
     noteWholeCache(interrogations);
     preworldReporter?.bootStage('patch_download');
   }
+  // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
+  // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
+  if (!streamed && localStreamApplies({
+    search: window.location.search, flags: { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD },
+    hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
+  })) {
+    streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
+      readWhole: (role) => loadEraDat(eraDatPlan.sources[role], role === 'local' ? 'language.dat' : `${role}.dat`),
+      onPortal: (db) => { try { if (!datSplashBuilt && patchPlan.splash) initDatSplash(new TextureManager(db), db); } catch { /* the boot's own splash step below retries */ } },
+      onFailed: (err) => {
+        console.error('[AC:LocalDats] the game files could not be read:', err);
+        showLocalFilesFailure(document, err); // the persistent plate with Reload; it needs no game UI, so it is the same before and after the UI exists
+      },
+      signal: patchAbort?.signal,
+    });
+    streamingDats = worldStreamingDats = streamed;
+    exposeDebugGlobal('__datStream', streamed);
+  }
   if (patchCancelled) throw patchAbortError();
   const patchExpectedBytes = interrogations.reduce((sum, i) => sum + (i.source === 'network' ? Math.max(i.size, 0) : 0), 0);
   // DDD_PatchtimeBegin carries the byte total; nothing to download is
@@ -2027,7 +2047,7 @@ async function main() {
   // BUG.ac1999-slow-login-ddd-push — the server's login push prepared ahead (the world set's
   // `serverSeeds`), applied where nothing is stored, so a first visit reports the server's iteration.
   const ac1999SeedFor = (url: string): Ac1999SeedSource | undefined =>
-    ac1999SeedSource(streamed1999World ? worldStreamingDats?.store : null, serverIdFromUrl(url));
+    ac1999SeedSource(streamed1999World ? worldStreamingDats?.store as DatStore | undefined : null, serverIdFromUrl(url));
   if (ac1999World && pendingEraLogin) {
     const n = await ac1999World.restore(datCacheStore, ac1999ServerKey(pendingEraLogin.connectUrl), ac1999SeedFor(pendingEraLogin.connectUrl));
     if (n) console.log(`[AC:1999] ${n} stored server DAT patch file(s) applied`);
@@ -3239,7 +3259,8 @@ async function main() {
       surfacePvs.clear();
       if (currentSurfaceCellId !== 0) {
         surfacePvs.add(currentSurfaceCellId & 0xffff);
-        const env = envCellRenderer.loadEnvCell(currentSurfaceCellId);
+        // DreamWeave fork (local dat streaming): a cell still in flight is read again after its arrival, not kept as an own-cell-only PVS.
+        const env = readRetryingOnArrival(() => envCellRenderer.loadEnvCell(currentSurfaceCellId), () => { appliedSurfaceCellId = -1; });
         if (env) for (const v of env.visibleCells) surfacePvs.add(v);
         // PERF.3 — non-stab interior cells are built on demand: the PVS
         // cells the rule below is about to show exist before it runs.
@@ -3273,6 +3294,8 @@ async function main() {
   // (scene/IndoorView.ts; BUG.doorway-pvs-over-terrain). The camera reaches a cell only through the
   // player's, so the scan runs only while the player is in one.
   let indoorViewCellId = 0;
+  /** A cell read for the viewer's PVS missed a streamed file: read again at the next frame after it arrives (cellResidency.readRetryingOnArrival). */
+  let indoorViewReread = false;
   let indoorViewPvs = new Set<number>();
   // PERF.indoor-two-pass-cost — the PVS cells' outside portals (PView::DrawCells
   // draws the landscape only while one is in view); null until every cell's data is loaded.
@@ -3295,10 +3318,11 @@ async function main() {
       camCell = surfaceViewerCell(surfaceViewerWorld, currentSurfaceCellId, surfaceCamPos, surfaceViewerPivot);
       if ((camCell & 0xffff) < 0x100) camCell = 0;
     }
-    if (camCell !== indoorViewCellId) {
+    if (camCell !== indoorViewCellId || indoorViewReread) {
+      indoorViewReread = false;
       indoorViewCellId = camCell;
       indoorViewPvs = new Set<number>();
-      const env = camCell !== 0 ? envCellRenderer.loadEnvCell(camCell) : null;
+      const env = camCell !== 0 ? readRetryingOnArrival(() => envCellRenderer.loadEnvCell(camCell), () => { indoorViewReread = true; }) : null;
       // A cell that never sees outside draws no landscape at all (the sealed-interior toggle owns that case).
       if (env && (env.flags & EnvCellFlags.SeenOutside) !== 0) {
         indoorViewPvs.add(camCell & 0xffff);
@@ -4598,7 +4622,7 @@ async function main() {
   // The agent's cell graph cache (agentCellGraph, below); the planning worker hands a graph it built over when this has none.
   const agentCellGraphs = new Map<number, CellGraph>();
   const plannerHolder = createPlannerHolder({
-    dats: datsOf(cellDb, worldPortalDb), landHeightTable: () => landHeightTable,
+    dats: datsOf(cellDb, worldPortalDb, worldStreamingDats?.store), landHeightTable: () => landHeightTable,
     graphs: { have: (lb) => agentCellGraphs.has(lb), seed: (lb, g) => { agentCellGraphs.set(lb, g); } }, spans: apSpans,
   });
   /** The upper-left Automations icon (Fight toggle, circling light); shown in the world, hidden in portal space. */
@@ -19751,12 +19775,11 @@ async function main() {
       // flight may lack doors or floors: kept only when complete. The region's LandHeightTable: the terrain under each
       // outside doorway (which doors the landscape walks up to).
       const buildCellGraph = apSpans.wrap('ap:graph', (lb: number): CellGraph => loadCellGraph(cellDb, worldPortalDb, lb, { landHeightTable }));
-      const agentCellGraph = (cell: number): CellGraph => {
-        const lb = (cell & 0xffff0000) >>> 0;
-        let g = agentCellGraphs.get(lb);
-        if (!g) { g = buildCellGraph(lb); if (g.complete !== false) agentCellGraphs.set(lb, g); }
-        return g;
-      };
+      // DreamWeave fork (local dat streaming): an incomplete graph (an EnvCell still in flight) also starts the landblock's cells
+      // loading, so the next call (the host calls below are synchronous and cannot wait) builds the whole graph.
+      const agentCellGraph = (cell: number): CellGraph => graphFor(agentCellGraphs, cell, buildCellGraph, worldStreamingDats ? (lb) => kickLandblockCells(worldStreamingDats!.store, lb) : undefined);
+      // The same graph for an async caller: on a streamed set the cells are awaited first (cellResidency.graphForReady).
+      const agentCellGraphReady = (cell: number): Promise<CellGraph> => graphForReady(agentCellGraphs, cell, buildCellGraph, worldStreamingDats ? worldStreamingDats.store : null);
       patrolCellGraph = agentCellGraph;
       const showExamination = gameUI.showExaminationWindow.bind(gameUI);
       // PERF.long-session-record-caps — the newest EXAMINED_CAP examinations (2-5 quiet ones a kill in a macro session).
@@ -20463,7 +20486,9 @@ async function main() {
       // cell graph, kept clear of the portals standing in it.
       const dungeonPlan = (isStale?: () => boolean) => planDungeonFromSelf({
         client: plannerHolder.get(), spans: apSpans, isStale, self: () => agentHost.self(), portals: (cell) => portalSpots(agentHost.objects(), cell),
-        planLocal: (cell, start, portals, stale, yieldFrame) => dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame }),
+        planLocal: (cell, start, portals, stale, yieldFrame) => (worldStreamingDats
+          ? agentCellGraphReady(cell).then((g) => dungeonPatrolPlanAsync(g, cell, start, portals, { isStale: stale, yieldFrame }))
+          : dungeonPatrolPlanAsync(agentCellGraph(cell), cell, start, portals, { isStale: stale, yieldFrame })),
       });
       // Auto-play's weapon pick and status lines (dreamweave/autoplay/gear.ts): appraised inventory, the live item quick bar, recipes.
       const gear = createAutoGear({
