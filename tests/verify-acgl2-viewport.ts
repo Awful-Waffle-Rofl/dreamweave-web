@@ -212,6 +212,9 @@ describe('what the GL receives for a viewport', () => {
     const h = vp.objects.create({ setupId: OPAQUE_GFX });
     vp.objects.setPose(h, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
     expect(vp.render(TARGET).records).toBe(1); // level 0: one batch (the far level has two)
+    expect(vp.objects.setNoDegrade(h, true)).toBe(true); // the viewport's band takes the A5.4 flag too, and the draw is unchanged
+    expect(vp.render(TARGET).records).toBe(1);
+    expect(vp.objects.setNoDegrade(h, false)).toBe(true);
     // the same chain through the world's pick, at the same distance, takes the far level: the distance really would have degraded it
     const slot = v.r.w.addBlock(0x00000000);
     const i = v.r.w.addPart(slot, v.chainOf.get(OPAQUE_GFX)!, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 96, 0, 100, 1]), 96, 0, 100, 1);

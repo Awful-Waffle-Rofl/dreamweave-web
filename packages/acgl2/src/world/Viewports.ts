@@ -258,6 +258,8 @@ class ViewportBand implements ServerObjectBand {
   setPartLuminosity(h: number, part: number, v: number): boolean {
     return this.isLive(h) && this.dyn.setPartLuminosity(h, part, v) && this.writeFade(h);
   }
+  /** `DynamicParts.setObjectNoDegrade` (A5.4). A viewport draws every object at level 0 (degrades_disabled), so the flag changes nothing here; it is kept so one `ServerObjects` API serves both bands. */
+  setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
   private writeFade(h: number): boolean {
     const x = h % this.dyn.cap, first = this.first[x], n = this.count[x], parts = this.parts();
     for (let k = 0; k < n; k++) parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k));
