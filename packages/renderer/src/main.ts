@@ -1876,7 +1876,7 @@ async function main() {
     noteWholeCache(interrogations);
     preworldReporter?.bootStage('patch_download');
   }
-  // DreamWeave local dat streaming (dreamweave/localDats; off by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
+  // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // cell and highres files are read from disk on demand instead of whole. Everything below sees an ordinary streaming set.
   if (!streamed && localStreamApplies({
     search: window.location.search, flags: { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD },
