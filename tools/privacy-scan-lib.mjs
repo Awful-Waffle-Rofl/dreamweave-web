@@ -148,36 +148,54 @@ export function scanLayerA(line, opts = {}) {
 
 /**
  * Credential rule (2026-12-11): a credential written as a value is a leak in a public repository, whatever
- * the file. Applies to added text lines and to the text inside a gzip file. Two shapes:
- *   - key=value (a query string, a form body, an env line): `<name>=<value>` as in `?x=1&<name>=<value>`;
- *   - "key": "value" (JSON, or a quoted-key object literal).
- * The name set mirrors SECRET_PARAM in tools/lib/trace-redact.ts minus the identity names (account, user,
- * login, sid, session...), which are not credentials on their own and would flood the rule; this file is .mjs
- * and cannot import that .ts, so tests/verify-privacy-scan.ts pins every name here against redactText.
- * An empty value, REDACTED and the placeholder shapes below pass. A hit never prints the whole value.
+ * the file. Applies to added text lines and to the text inside a gzip file. It reads `name SEP value` where
+ *   - name is a credential word (CRED_NAMES below, or a named `...key`, or `auth*`), optionally prefixed
+ *     (DB_PASSWORD, access_token, client_secret, id_token) and optionally suffixed (_hash, _value), optionally
+ *     wrapped in quotes (plain or JSON-escaped);
+ *   - SEP is `=`, `:` or a URL-encoded `%3D`, with optional spaces (`password = x`, `Authorization: Bearer x`);
+ *   - value is quoted (any characters, escapes and apostrophes included) or bare (to the next delimiter).
+ * Not credentials: an empty value, REDACTED and the placeholder shapes below. Identity names (account, user,
+ * login, sid, session) are not credentials on their own and are not in the list. A bare `key` and a bare `pass`
+ * are deliberately out (cacheKey/art_key and PASS=FAIL are everywhere). A bare value after a SPACED separator
+ * (`password = x`, `password: x`) must look like a literal (a digit or a symbol in it), so `password: string`,
+ * `token = getToken()` and `auth.token` stay clean; a quoted or tight (`name=value`) value has no such test.
+ * tools/lib/trace-redact.ts has its own list (it is TypeScript; this file is .mjs and cannot import it):
+ * tests/verify-privacy-scan.ts drives both lists against each other in both directions.
+ * A hit never prints more than the name for a value under 8 characters, and 3 characters of a longer one.
  */
-const CRED_NAME = '(?:pass(?:word|wd|phrase)|pwd|secret|token|[a-z0-9_-]*(?:api|access|secret|private|signing|master|encryption)[_-]?key|auth[a-z0-9_-]*)';
-// key=value: not glued to a preceding word (so `monkey=` is judged on its own name `monkey`, which ends in key: a known cost).
-const CRED_QUERY = new RegExp(`(^|[?&;#\\s"'(,{])(${CRED_NAME})=([A-Za-z0-9_.~+/@%:!*-]{2,})(?![$\\x7b(\\[])`, 'gi');
-// "key": "value" and 'key': 'value' (not the middle of a `a ? 'x' : 'y'` ternary)
-const CRED_JSON = new RegExp(`(?<!\\?\\s*)(["'])(${CRED_NAME})\\1\\s*:\\s*(["'])([^"'\\\\]+)\\3`, 'gi');
-const PLACEHOLDER_VALUE = /^(?:redacted|x+|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_(].*|%[A-Za-z_]+%|\{\{.*\}\}|%s|%d|null|undefined|true|false|none|string|number|changeme|example|placeholder|secret|password|token|value|hidden|masked|removed|your[-_ ]?\w*)$/i;
+export const CRED_NAMES = ['password', 'passwd', 'passphrase', 'pwd', 'secret', 'token', 'auth', 'authorization', 'authkey'];
+/** Words that make `<word>_key` / `<word>key` a credential name. */
+export const CRED_KEY_KINDS = ['api', 'access', 'secret', 'private', 'signing', 'master', 'encryption'];
+const CRED_CORE = `(?:pass(?:word|wd|phrase)|pwd|secret|token|auth(?:orization)?(?:[_-]?(?:token|key|secret|header|code))?|(?:${CRED_KEY_KINDS.join('|')})[_-]?key)`;
+// A name is one run of [a-z0-9_-] (so a prefix is part of it, and the scan starts once per run, not once per character).
+const CRED_RE = new RegExp(
+  `(?<![a-z0-9_-])(?<name>[a-z0-9_-]*${CRED_CORE}(?:[_-]?(?:hash|value|str|string))?)(?<nq>\\\\?["'])?(?<w1>\\s*)(?<sep>=|:|%3d)(?<w2>\\s*)(?:(?:bearer|basic)\\s+)?`
+  + `(?:(?<q>\\\\?["'])(?<qv>(?:(?!\\k<q>)[^\\\\]|\\\\(?!\\k<q>).)*)|(?![$\\x7b(\\[<\\s"'\\\\])(?<uv>[^\\s&"'\`\\\\,;)}\\]<>]+))`,
+  'gi',
+);
+const PLACEHOLDER_VALUE = /^(?:redacted|x{3,}|\*+|\.{2,}|…+|<.*>|\$\{?[A-Za-z_(].*|%[A-Za-z_]+%|\{\{.*\}\}|%s|%d|null|undefined|true|false|none|string|number|boolean|any|unknown|never|void|changeme|example|placeholder|secret|password|token|value|ID_\w+|hidden|masked|removed|your[-_ ]?\w*)$/i;
 
-/** Credential hits on one line: [{ kind: 'credential', text }]. `text` is the name and the first characters of the value. */
+/** Credential hits on one line: [{ kind: 'credential', text }]. */
 export function scanCredentials(line, opts = {}) {
-  if (line.length < 8 || !/pass|pwd|secret|token|[_a-z-]key|auth/i.test(line)) return [];
-  const found = [];
-  const note = (name, value, full) => {
-    if (PLACEHOLDER_VALUE.test(value)) return;
-    found.push({ kind: 'credential', text: `${name}=${value.slice(0, 3)}...`, full });
-  };
-  if (line.includes('=')) for (const m of line.matchAll(CRED_QUERY)) note(m[2], m[3], m[0].slice(m[1].length));
-  if (line.includes(':')) for (const m of line.matchAll(CRED_JSON)) note(m[2], m[4], m[0]);
-  if (found.length === 0) return [];
-  let waived = new Set();
-  const at = line.indexOf(ALLOW_MARKER);
-  if (at >= 0 && opts.waiver !== false) waived = new Set(line.slice(at + ALLOW_MARKER.length).split(/\s+/).map((t) => t.replace(/^["'`(]+|["'`).,;:]+$/g, '')));
-  return found.filter((h) => !waived.has(h.full)).map(({ kind, text }) => ({ kind, text }));
+  if (line.length < 4 || !/pass|pwd|secret|token|[_a-z-]key|auth/i.test(line)) return [];
+  if (!line.includes('=') && !line.includes(':') && !/%3d/i.test(line)) return [];
+  const markAt = opts.waiver === false ? -1 : line.indexOf(ALLOW_MARKER);
+  const waived = markAt < 0 ? new Set() : new Set(line.slice(markAt + ALLOW_MARKER.length).split(/\s+/).map((t) => t.replace(/^["'`(]+|["'`).,;]+$/g, '').replace(/["']/g, '')));
+  const out = [];
+  for (const m of line.matchAll(CRED_RE)) {
+    const g = m.groups;
+    if (markAt >= 0 && m.index > markAt) continue; // the marker's own text is not a second credential
+    const quoted = g.q !== undefined;
+    const value = quoted ? g.qv : g.uv;
+    if (!value || PLACEHOLDER_VALUE.test(value)) continue;
+    if (/sync[_-]?token$/i.test(g.name)) continue; // Chrome GPU command-buffer sync tokens in traces, not credentials
+    // a ternary's `? 'password' : 'text'` is code, not a credential
+    if (g.sep === ':' && g.nq && /\?\s*\\?["']?$/.test(line.slice(Math.max(0, m.index - 8), m.index))) continue;
+    if (!quoted && (g.w1 || g.w2) && !/[0-9!@#%^&*+/~-]/.test(value)) continue; // a spaced bare value must look like a literal
+    if (waived.has(`${g.name}=${value}`) || waived.has(`${g.name}:${value}`)) continue;
+    out.push({ kind: 'credential', text: `${g.name}=${value.length >= 8 ? `${value.slice(0, 3)}...` : '...'}` });
+  }
+  return out;
 }
 
 /** Where the personal pattern file lives (env override first). */

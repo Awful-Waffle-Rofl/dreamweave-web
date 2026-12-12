@@ -10,3 +10,4 @@ export function scanDiffStream(
   lines: AsyncIterable<string> | Iterable<string>,
   onAdded: (file: string | null, line: number, text: string, commit: string | null) => void,
 ): Promise<void>;
+export const CRED_NAMES: string[]; export const CRED_KEY_KINDS: string[];
