@@ -98,11 +98,13 @@ describe('acgl2 particles - what the draw receives', () => {
     expect(draws[0].args.slice(1)).toEqual([rec.count, fake.gl.UNSIGNED_INT, rec.first * 4, 3]);
     const divisors = calls.filter((c) => c.name === 'vertexAttribDivisor').map((c) => c.args.join(','));
     expect(divisors).toEqual(expect.arrayContaining(['4,1', '5,1', '6,1']));
-    const uploads = calls.filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData); // the arena's own uploads are other calls
+    const isInstanceUpload = (c: { name: string; args: unknown[] }): boolean => c.name === 'bufferSubData' && c.args[2] instanceof Float32Array && (c.args[2] as Float32Array).length === s.p.instanceData.length; // the log holds copies; the arena's own uploads are other sizes
+    const uploads = calls.filter(isInstanceUpload);
     expect(uploads).toHaveLength(1);
     expect(uploads[0].args.slice(1, 2)).toEqual([0]);
     expect(uploads[0].args[3]).toBe(0);
     expect(uploads[0].args[4]).toBe(3 * 9);
+    expect(Array.from((uploads[0].args[2] as Float32Array).subarray(0, 9))).toEqual([10, 0, 0, 2, 0, 0, 0, 1, f32(0.75)]); // the bytes that reached the buffer
     const u = calls.filter((c) => c.name === 'uniform2i').map((c) => c.args.slice(1).join(','));
     expect(u).toContain(`0,${rec.slot}`);
     // The attributes point at the instance run: 36-byte stride, position+scale, rotation, opacity.
@@ -118,11 +120,11 @@ describe('acgl2 particles - what the draw receives', () => {
     const from = fake.log.length;
     expect(s.p.draw(0)).toBe(1);
     expect(s.p.draw(1)).toBe(1);
-    expect(fake.since(from).filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData)).toHaveLength(1);
+    expect(fake.since(from).filter((c) => c.name === 'bufferSubData' && c.args[2] instanceof Float32Array && (c.args[2] as Float32Array).length === s.p.instanceData.length)).toHaveLength(1);
     s.p.beginFrame(cam(91, 5, -40));
     const from2 = fake.log.length;
     s.p.draw(0);
-    expect(fake.since(from2).filter((c) => c.name === 'bufferSubData' && c.args[2] === s.p.instanceData)).toHaveLength(1);
+    expect(fake.since(from2).filter((c) => c.name === 'bufferSubData' && c.args[2] instanceof Float32Array && (c.args[2] as Float32Array).length === s.p.instanceData.length)).toHaveLength(1);
   });
 
   it('pipelines: a plain emitter keeps opaque / clip in the opaque pass; a fading one draws them through the alpha pipeline (retail SetSurface with a faded part)', () => {
@@ -213,7 +215,7 @@ describe('acgl2 particles - the manager', () => {
   it('the emitter degrade distance is get_max_degrade_distance (@ 0051e2d0): the second-to-last level from three levels up, the first level with fewer; FLT_MAX is never', () => {
     const drawnAt = (maxDists: number[], z: number): boolean => {
       const s = setup([PIPE_MESH_ALPHA], undefined, maxDists);
-      const h = s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 });
+      const h = s.p.start(info(), { matrix: matrix(0, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: false }); // an env-cell emitter: the plain 3-D distance (a land cell's centre distance would apply beyond 50 m)
       s.p.beginFrame(cam(0, 0, z));
       s.p.update(0.1);
       return s.p.emitterOf(h)!.drawn;

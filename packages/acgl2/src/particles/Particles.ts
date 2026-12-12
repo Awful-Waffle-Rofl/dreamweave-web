@@ -149,6 +149,8 @@ interface Slot {
 }
 
 const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
+/** Euclidean length. Not `Math.hypot`: V8 does not inline it, and the boxed result it returns allocates per call (measured by tests/verify-acgl2-particles-alloc.ts). */
+function len3(x: number, y: number, z: number): number { return Math.sqrt(x * x + y * y + z * z); }
 
 /** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
 function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
@@ -406,7 +408,7 @@ export class Particles {
     if (!this.viewerKnown) return true;
     const ep = this.emitterPositionOf(s, this.emitterPos);
     const viewer = this.viewer;
-    let cyPt = Math.hypot(ep.x - viewer.x, ep.y - viewer.y, ep.z - viewer.z);
+    let cyPt = len3(ep.x - viewer.x, ep.y - viewer.y, ep.z - viewer.z);
     if (s.inLandCell) {
       const cellDist = landCellViewerDistanceInto(ep, viewer, this.headingSrc);
       if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) cyPt = cellDist;
@@ -480,7 +482,7 @@ export class Particles {
     let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
     let sharedDist = 0;
     const heading = this.headingSrc;
-    const emitterDist = Math.hypot(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
+    const emitterDist = len3(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
     const dx = emitter.x - viewer.x, dz = emitter.z - viewer.z;
     const cellDist = s.inLandCell ? landCellViewerDistanceInto(emitter, viewer, heading) : 0;
     let cyPt = emitterDist;
@@ -511,7 +513,7 @@ export class Particles {
             const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
             sx += vx + qw * tx + qy * tz - qz * ty; sy += vy + qw * ty + qz * tx - qx * tz; sz += vz + qw * tz + qx * ty - qy * tx;
           }
-          dist = Math.hypot(sx - viewer.x, sy - viewer.y, sz - viewer.z);
+          dist = len3(sx - viewer.x, sy - viewer.y, sz - viewer.z);
         }
         level = selectDegradeLevel(dg, sc > 0 ? dist / sc : dist, this.degradeDistance, this.degMul);
         const mode = dg[level].degradeMode;
@@ -521,7 +523,7 @@ export class Particles {
       if (k < 0) continue; // INVALID_DID at this distance: nothing drawn
       s.slot[i] = k;
       s.count[k]++;
-      s.key[i] = Math.hypot(px - viewer.x, py - viewer.y, pz - viewer.z);
+      s.key[i] = len3(px - viewer.x, py - viewer.y, pz - viewer.z);
       const o = i * 4;
       s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
     }
