@@ -58,7 +58,7 @@ function tokens(plan: DrawPlan): string {
   const out: string[] = [];
   let f = 0;
   for (let i = 0; i < plan.count; i++) {
-    while (f < plan.flushCount && plan.flushStart[f] === i) out.push(`[${REASON[plan.flushReason[f]]}`);
+    if (f < plan.flushCount && plan.flushStart[f] === i) out.push(`[${REASON[plan.flushReason[f]]}`);
     const k = plan.kinds[i];
     if (k === ENTRY_LAND) out.push(`T${plan.ids[i]}`);
     else out.push(`${k === ENTRY_IMMEDIATE ? 'o' : k === ENTRY_ALPHA ? 'a' : 'c'}${plan.ids[i]}.${plan.surfaces[i]}`);
@@ -198,4 +198,132 @@ describe('retailDrawOrder: flush threshold and capacity', () => {
       });
     });
   }
+});
+
+// ---- reuse, growth and the three-free guarantee ----------------------------------------------------------------------
+
+function planScenario(planner: RetailDrawPlanner, plan: DrawPlan, sc: any): void {
+  if (sc.input.kind === 'landscape') planner.planOutdoor(toLandscape(sc.input), plan);
+  else planner.planIndoor(sc.input.landscape ? toLandscape(sc.input.landscape) : null, sc.input.cells.map(toIndoor), plan);
+}
+
+describe('retailDrawOrder: reuse and steady state', () => {
+  it('one planner and one plan give the same tokens for every scenario, in any order, with nothing leaking between frames', () => {
+    const planner = new RetailDrawPlanner();
+    const plan = new DrawPlan();
+    const scenarios = GOLDEN.scenarios as any[];
+    const order = [...scenarios.keys()];
+    for (const pass of [order, [...order].reverse(), [...order, ...order]]) {
+      for (const i of pass) {
+        planScenario(planner, plan, scenarios[i]);
+        expect(tokens(plan), scenarios[i].name).toBe(scenarios[i].expected);
+      }
+    }
+  });
+
+  it('the same part draws again on the next frame (the stamp moves on)', () => {
+    const landscape: Landscape = {
+      width: 1, viewerBlockX: 0, viewerBlockY: 0, viewerCellX: 0, viewerCellY: 0, cellsPerSide: 1,
+      blocks: [{ inView: true, cells: [toCell({ landId: 0, parts: [{ id: 3, key: 0, s: 'o' }] })] }],
+    };
+    const planner = new RetailDrawPlanner();
+    const plan = new DrawPlan();
+    planner.planOutdoor(landscape, plan);
+    planner.planOutdoor(landscape, plan);
+    expect(tokens(plan)).toBe('T0 o3.0');
+  });
+
+  it('keeps its arrays once warm (no growth, so no allocation, at steady state)', () => {
+    const sc = (GOLDEN.scenarios as any[]).find((s) => s.name === 'building-hard-flush-before-its-draw');
+    const planner = new RetailDrawPlanner();
+    const plan = new DrawPlan();
+    const landscape = toLandscape(sc.input);
+    planner.planOutdoor(landscape, plan);
+    const arrays = (): unknown[] => [plan.ids, plan.surfaces, plan.kinds, plan.flushStart, plan.flushEnd, plan.flushReason, plan.droppedIds, plan.droppedSurfaces];
+    const held = arrays();
+    for (let i = 0; i < 20; i++) planner.planOutdoor(landscape, plan);
+    arrays().forEach((a, k) => expect(a).toBe(held[k]));
+  });
+
+  it('grows its id stamps for large part ids and still dedupes', () => {
+    const landscape: Landscape = {
+      width: 1, viewerBlockX: 0, viewerBlockY: 0, viewerCellX: 0, viewerCellY: 0, cellsPerSide: 2,
+      blocks: [{ inView: true, cells: [null, null, toCell({ landId: 2, parts: [{ id: 900000, key: 0, s: 'o' }] }), toCell({ landId: 3, parts: [{ id: 900000, key: 0, s: 'o' }] })] }],
+    };
+    const plan = new DrawPlan();
+    new RetailDrawPlanner().planOutdoor(landscape, plan);
+    expect(tokens(plan)).toBe('T3 o900000.0 T2');
+  });
+
+  it('starts a clean frame after one that threw part-way', () => {
+    const planner = new RetailDrawPlanner();
+    const plan = new DrawPlan();
+    const poisoned: DrawPart = { id: 1, sortKey: 0, get surfaces(): number[] { throw new Error('boom'); } };
+    const aborted: Landscape = {
+      width: 1, viewerBlockX: 0, viewerBlockY: 0, viewerCellX: 0, viewerCellY: 0, cellsPerSide: 2,
+      blocks: [{ inView: true, cells: [null, null, toCell({ landId: 2, parts: [] }), toCell({ landId: 3, parts: [{ id: 5, key: 0, s: 'ac' }] })] }],
+    };
+    aborted.blocks[0]!.cells[2]!.parts.push(poisoned);
+    expect(() => planner.planOutdoor(aborted, plan)).toThrow('boom');
+    const sc = (GOLDEN.scenarios as any[]).find((s) => s.name === 'frame-end-flush-clip-then-alpha');
+    planScenario(planner, plan, sc);
+    expect(tokens(plan)).toBe(sc.expected);
+  });
+
+  it('a viewer block outside the grid orders nothing', () => {
+    expect(blockDrawOrder(3, 3, 0, new Int32Array(9))).toBe(0);
+    expect(blockDrawOrder(3, 0, -1, new Int32Array(9))).toBe(0);
+  });
+});
+
+describe('retailDrawOrder: ring walk properties (derived from the traced rule, over every start)', () => {
+  it('every cell order is a permutation that ends at the closest cell and never moves back toward it', () => {
+    for (const n of [1, 2, 4, 8]) {
+      for (let dir = 0; dir <= 8; dir++) {
+        for (let vx = 0; vx < 8; vx++) {
+          for (let vy = 0; vy < 8; vy++) {
+            const out = new Int32Array(n * n);
+            expect(cellDrawOrder(dir, vx, vy, n, out)).toBe(n * n);
+            expect(new Set(out).size).toBe(n * n);
+            const closest = closestCellIndex(dir, vx, vy, n);
+            expect(out[n * n - 1]).toBe(closest);
+            let prev = Infinity;
+            for (let k = 0; k < n * n; k++) {
+              const d = Math.max(Math.abs(Math.trunc(out[k] / n) - Math.trunc(closest / n)), Math.abs((out[k] % n) - (closest % n)));
+              expect(d).toBeLessThanOrEqual(prev);
+              prev = d;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('every block order is a permutation that ends at the viewer block', () => {
+    for (let w = 1; w <= 9; w++) {
+      for (let x = 0; x < w; x++) {
+        for (let y = 0; y < w; y++) {
+          const out = new Int32Array(w * w);
+          expect(blockDrawOrder(w, x, y, out)).toBe(w * w);
+          expect(new Set(out).size).toBe(w * w);
+          expect(out[w * w - 1]).toBe(w * x + y);
+        }
+      }
+    }
+  });
+});
+
+describe('retailDrawOrder: three-free', () => {
+  it('the world-geom package declares no three dependency', () => {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, '..', 'packages/world-geom/package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      expect(Object.keys(pkg[field] ?? {})).not.toContain('three');
+    }
+  });
+
+  it('plans a frame with three mocked to throw', () => {
+    // The module was imported at the top of this file under a mock of `three` that throws.
+    const sc = (GOLDEN.scenarios as any[])[0];
+    expect(tokens(run(sc).plan)).toBe(sc.expected);
+  });
 });

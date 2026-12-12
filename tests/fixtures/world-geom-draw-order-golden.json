@@ -132,6 +132,7 @@
       { "name": "multipass but bit 8 clear falls to the mask test -> alpha", "mask": 2, "delayMask": 2, "multiPass": true, "immediateMode": false, "detail": false, "material": false, "kind": "alpha" },
       { "name": "delay bit 4 plus a material with the flag -> alpha", "mask": 0, "delayMask": 4, "multiPass": true, "immediateMode": false, "detail": false, "material": true, "kind": "alpha" },
       { "name": "delay bit 4 without material -> immediate", "mask": 0, "delayMask": 4, "multiPass": true, "immediateMode": false, "detail": false, "material": false, "kind": "immediate" },
+      { "name": "bit 8 without multipass and without a delay-mask match -> immediate", "mask": 8, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": false, "kind": "immediate" },
       { "name": "mask misses delay mask, no bit 4 -> immediate", "mask": 2, "delayMask": 1, "multiPass": false, "immediateMode": false, "detail": false, "material": true, "kind": "immediate" }
     ]
   },
@@ -328,6 +329,39 @@
       "expected": "T3 o1.0 [L a1.1 ] o1002.0 o5.0 o1.0 [F c1002.1 a1001.0 a1.1 ]"
     },
     {
+      "name": "indoor-walks-both-passes-from-the-end",
+      "rules": [
+        "PView::DrawCells @ 005a4840: for (uVar3 = cell_draw_num; uVar3 != 0; uVar3--) reads cell_draw_list[uVar3 - 1] in BOTH the structure pass and the object pass"
+      ],
+      "trace": "List [2001, 2002, 2003], each with env [alpha] and a part [immediate, alpha] (parts 11, 12, 13). Structure pass 2003, 2002, 2001 queues a2003.0 a2002.0 a2001.0. Object pass 2003, 2002, 2001 draws o13.0 o12.0 o11.0 and queues a13.1 a12.1 a11.1. Frame end flushes the alpha list in that insertion order.",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "oa" } ] },
+          { "id": 2002, "structure": true, "env": "a", "parts": [ { "id": 12, "key": 0, "s": "oa" } ] },
+          { "id": 2003, "structure": true, "env": "a", "parts": [ { "id": 13, "key": 0, "s": "oa" } ] }
+        ]
+      },
+      "expected": "o13.0 o12.0 o11.0 [F a2003.0 a2002.0 a2001.0 a13.1 a12.1 a11.1 ]"
+    },
+    {
+      "name": "indoor-cell-listed-twice-draws-its-structure-once",
+      "rules": [
+        "RenderDeviceD3D::DrawEnvCell @ 0059f170: CEnvCell::GetDrawnThisFrame / SetDrawnThisFrame (m_current_render_frame_num == m_nFrameStamp) make a second visit in the same frame do nothing"
+      ],
+      "trace": "The same cell listed twice (the client reaches it once per portal view): the structure pass visits it twice, the second visit is skipped, so a2001.0 queues once. The part is drawn once by its own per-frame test.",
+      "input": {
+        "kind": "indoor",
+        "landscape": null,
+        "cells": [
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] },
+          { "id": 2001, "structure": true, "env": "a", "parts": [ { "id": 11, "key": 0, "s": "o" } ] }
+        ]
+      },
+      "expected": "o11.0 [F a2001.0 ]"
+    },
+    {
       "name": "indoor-without-outside-view",
       "rules": [
         "PView::DrawCells @ 005a4840: the landscape pass, its hard flush and the stamp bump only happen when outside_view.view_count != 0"
@@ -376,6 +410,12 @@
         "name": "a list refuses its 3001st mesh; the cell-end flush then empties it",
         "cells": [ { "alpha": 3001, "clip": 0 } ],
         "flushes": [ { "reason": "T", "afterCell": 0, "clip": 0, "alpha": 3000 } ],
+        "dropped": 1
+      },
+      {
+        "name": "the clip list refuses its 3001st mesh too",
+        "cells": [ { "alpha": 0, "clip": 3001 } ],
+        "flushes": [ { "reason": "T", "afterCell": 0, "clip": 3000, "alpha": 0 } ],
         "dropped": 1
       },
       {
