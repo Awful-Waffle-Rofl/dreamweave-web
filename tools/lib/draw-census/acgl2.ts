@@ -53,7 +53,7 @@ function frameInput(p: CapturedPose, degMul: number, frameNo: number): FrameInpu
 }
 
 /** Measure one row under acgl2: load its blocks, one warm-up frame (first uploads), then one measured frame per pose. */
-export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: string; ldd: number }, poses: readonly CapturedPose[], degMul: number): Acgl2RowResult {
+export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: string; ldd: number }, poses: readonly CapturedPose[], degMul: number, threeMeanPasses: number): Acgl2RowResult {
   const fake = createFakeGl({ limits: { maxTextureSize: 16384, maxArrayTextureLayers: 2048, maxUniformBlockSize: 65536, maxUniformBufferBindings: 72, maxVertexTextureImageUnits: 32, maxTextureImageUnits: 32 } });
   const a = new Acgl2({ gl: fake.gl });
   const fail = a.finishPrograms();
@@ -61,8 +61,12 @@ export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: stri
   try {
     a.attachDats({ cell: world.dats.cellDb, portal: world.dats.portalDb as never, region: world.dats.regionDesc });
     const { terrain, objects } = rowBlocks(world);
-    for (const id of terrain) a.loadBlock(id, objects.has(id));
-    for (const id of objects) if (!terrain.includes(id)) a.loadBlock(id, true);
+    // Nearest the spot first: if the world is full the FARTHEST blocks drop, symmetrically, and the row says so (blocks.dropped).
+    const bx0 = world.options.blockX, by0 = world.options.blockY;
+    const dist = (id: number): number => Math.hypot((id >>> 24) - bx0, ((id >>> 16) & 0xff) - by0);
+    const want = [...new Set([...terrain, ...objects])].sort((p, q) => dist(p) - dist(q) || p - q);
+    let loaded = 0;
+    for (const id of want) if (a.loadBlock(id, objects.has(id))) loaded++;
     const w = a.world!;
     const target = { framebuffer: null, width: VIEW_W, height: VIEW_H };
     const run = (p: CapturedPose, n: number): void => {
@@ -86,7 +90,7 @@ export function runAcgl2Row(world: CensusWorld, spec: { id: string; preset: stri
         partsTested: s.partsTested, partsDrawn: s.partsDrawn, kinds: Object.fromEntries(Object.entries(kinds).sort(([x], [y]) => (x < y ? -1 : 1))),
       });
     }
-    return { id: spec.id, preset: spec.preset, ldd: spec.ldd, blocks: { terrain: terrain.length, objects: objects.size }, headings, totals: acgl2RowTotals(headings) };
+    return { id: spec.id, preset: spec.preset, ldd: spec.ldd, blocks: { requested: want.length, loaded, dropped: want.length - loaded, objects: objects.size }, threeMeanPasses, headings, totals: acgl2RowTotals(headings) };
   } finally {
     a.dispose();
   }

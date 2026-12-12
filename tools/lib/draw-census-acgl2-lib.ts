@@ -46,8 +46,14 @@ export interface Acgl2RowResult {
   id: string;
   preset: string;
   ldd: number;
-  /** Landblocks the row loaded into acgl2: terrain only, and terrain plus objects. */
-  blocks: { terrain: number; objects: number };
+  /**
+   * Landblocks of the row: `requested` terrain blocks (nearest-first), `loaded` into acgl2, `dropped` (requested and refused: the world
+   * holds MAX_BLOCKS terrain slots), and `objects` = how many of them carry objects. A row with `dropped > 0` is a truncated world and is
+   * not measurable: `--check` and `--update-baseline` refuse it (acgl2DroppedRows).
+   */
+  blocks: { requested: number; loaded: number; dropped: number; objects: number };
+  /** Passes per heading of the three.js row this one was measured beside: the three.js draws sum every pass, acgl2's are one scene pass. */
+  threeMeanPasses: number;
   headings: Acgl2HeadingResult[];
   totals: { meanDraws: number; maxDraws: number; minDraws: number };
 }
@@ -69,13 +75,24 @@ export interface Acgl2CensusResult {
 }
 
 export const ACGL2_NOT_MODELED: readonly string[] = [
-  'server objects (the three.js census replays the CreateObject fixture; acgl2 draws the dat landblock content only, so its totals sit below the three.js ones by those objects)',
+  'NOT LIKE-FOR-LIKE with the three.js draws: the two columns count different things, and neither is "above" the other by a fixed rule (acgl2 is above three in most rows)',
+  'passes: the three.js draws sum EVERY pass (shadow cascades, water, effects: see meanPasses in each row header); acgl2 draws one scene pass',
+  'batching: three instances scenery and statics (one draw per family); acgl2 emits one draw-list record per batch of a part, so single-pass rows read above three',
+  'server objects: the three.js census replays the CreateObject fixture; acgl2 draws the dat landblock content only (statics, buildings, scenery) and places no server objects',
   'animated parts: acgl2 draws animated setups at their Resting placement',
+  'doorway flood and portal-view culling: the three.js census runs the doorway flood; acgl2 files parts by cell only',
+  'no highRes dat is attached to acgl2 (texture sizes, bucket and bind counts may differ from the live client)',
+  'fixed lighting and no fog (counts are unaffected, colour is not), one 1568x775 target, one frame per heading after one warm-up',
   'sky, creatures, particles and the player figure: the host draws those between the two acgl2 passes',
-  'interior cell culling by portal view: the three.js census runs the doorway flood, acgl2 files parts by cell only',
-  'GPU cost, and the cull and submit timings (cullMs, submitMs are wall times: never compared)',
+  'the block cap: acgl2 holds MAX_BLOCKS terrain blocks; a row that requests more drops the farthest (nearest-first load) and is refused by --check and --update-baseline',
   'the host bridge (M1-6): the world is fed whole blocks around the spot, not through a streaming ring',
+  'GPU cost, and the cull and submit timings (cullMs, submitMs are wall times: never compared)',
 ];
+
+/** Rows that dropped blocks (a truncated world): `<row id>: dropped N of M terrain blocks`. */
+export function acgl2DroppedRows(rows: readonly Pick<Acgl2RowResult, 'id' | 'blocks'>[]): string[] {
+  return rows.filter((r) => r.blocks.dropped > 0).map((r) => `${r.id}: dropped ${r.blocks.dropped} of ${r.blocks.requested} terrain blocks (MAX_BLOCKS)`);
+}
 
 const mean1 = (xs: number[]): number => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : 0);
 
@@ -120,6 +137,7 @@ export function compareAcgl2Census(baseline: Acgl2CensusResult, current: Acgl2Ce
   const mismatch: string[] = [];
   const fa = setupFields(baseline), fb = setupFields(current);
   const bad = Object.keys(fa).filter((k) => JSON.stringify(fa[k]) !== JSON.stringify(fb[k]));
+  for (const d of acgl2DroppedRows(current.rows)) mismatch.push(`TRUNCATED ${d}`);
   if (bad.length) mismatch.push(`setup differs: ${bad.map((k) => `${k}: ${JSON.stringify(fa[k])} -> ${JSON.stringify(fb[k])}`).join('; ')}`);
   const a = acgl2Leaves(baseline), b = acgl2Leaves(current);
   const rises: Acgl2Diff[] = [], falls: Acgl2Diff[] = [];
@@ -151,11 +169,12 @@ export function formatAcgl2Ratchet(r: Acgl2RatchetResult, limit = 40): string {
 
 /** The three.js and acgl2 counts of one row, one line per metric, one column per heading. */
 export function acgl2Table(row: Acgl2RowResult, threeDraws: readonly number[], threeMean: number): string {
+  const b = row.blocks;
   const hs = row.headings;
   const col = (xs: readonly (number | string)[]): string => xs.map((x) => String(x).padStart(8)).join('');
   const kinds = [...new Set(hs.flatMap((h) => Object.keys(h.kinds)))].sort();
   const lines = [
-    `${row.id}  blocks terrain ${row.blocks.terrain} objects ${row.blocks.objects}  acgl2 draws mean ${row.totals.meanDraws} min ${row.totals.minDraws} max ${row.totals.maxDraws}  (three mean ${threeMean})`,
+    `${row.id}  blocks ${b.loaded}/${b.requested} loaded${b.dropped ? ` - DROPPED ${b.dropped} (MAX_BLOCKS: truncated world, not measurable)` : ''}, ${b.objects} with objects  acgl2 draws mean ${row.totals.meanDraws} min ${row.totals.minDraws} max ${row.totals.maxDraws}  (three mean ${threeMean} over ${row.threeMeanPasses} passes)`,
     'heading'.padEnd(24) + col(hs.map((h) => `h${h.heading}`)),
     'three draws'.padEnd(24) + col(threeDraws),
     'acgl2 draws'.padEnd(24) + col(hs.map((h) => h.draws)),

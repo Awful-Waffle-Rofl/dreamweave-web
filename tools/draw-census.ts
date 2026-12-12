@@ -58,11 +58,12 @@
  *                      program switches, texture binds, triangles, parts tested and drawn and the per-pipeline-kind draws next to the three.js draws, and writes
  *                      verification/perf/draw-census/<label>-acgl2.json. With --acgl2, --check and --update-baseline act on the acgl2 result ONLY, against
  *                      tests/fixtures/draw-census/baseline-<spot>-acgl2.json (the three.js baselines are untouched; check those with the plain --check). Excludes --calibrate.
- *                      Server objects are not modeled by acgl2 (it draws the dat landblock content), so its totals sit below the three.js ones by the replayed fixture objects
+ *                      The two are NOT like-for-like (three sums every pass, acgl2 is one scene pass and one record per batch; acgl2 places no server objects): the not-modeled list is printed with the run.
+ *                      Blocks load nearest-first; a row that requests more than the world's MAX_BLOCKS drops the farthest and is refused by --check / --update-baseline
  *   --label L          run output name: verification/perf/draw-census/<L>.json (default census-<sha8>)
  *
- * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch;
- * 4 --calibrate outside tolerance; 5 a budget refusal (spot inside a cell).
+ * Exit codes: 0 ok; 2 bad arguments or missing dats; 3 --check found a rise or a setup mismatch (with --acgl2, also a row that dropped blocks);
+ * 4 --calibrate outside tolerance; 5 a budget refusal (spot inside a cell); 6 --acgl2 --update-baseline refused because a row dropped blocks.
  * Determinism: two runs on one commit write byte-identical JSON apart from `label` and `generatedAt`.
  */
 import { execFileSync } from 'node:child_process';
@@ -76,9 +77,8 @@ import {
   compareCensus, createVirtualClock, formatRatchet, headingSector, headingYaw, matrixWalkVisits, measureFrame, rowEstimate, rowTotals,
   type CalibrationAllow, type CalibrationRow, type CensusPreset, type CensusResult, type CensusRowSpec, type DatIdentity, type HeadingResult, type LiveRecording, type RowResult,
 } from './lib/draw-census-lib.js';
-import {
-  ACGL2_CENSUS_SCHEMA, ACGL2_NOT_MODELED, acgl2CheckExitCode, acgl2Table, compareAcgl2Census, formatAcgl2Ratchet, type Acgl2CensusResult, type Acgl2RowResult,
-} from './lib/draw-census-acgl2-lib.js';
+// The acgl2 lib (and with it any acgl2 module) is imported only when --acgl2 runs, so the three.js census never depends on acgl2 code.
+import type { Acgl2CensusResult, Acgl2RowResult } from './lib/draw-census-acgl2-lib.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = join(REPO, 'verification', 'perf', 'draw-census');
@@ -315,7 +315,7 @@ async function runRow(spec: CensusRowSpec, spot: { bx: number; by: number; x: nu
     }
     const gaps = effectGaps(spec.id, gfx.effects, gfx.info());
     const totals = rowTotals(out);
-    const acgl2 = runAcgl2Row ? runAcgl2Row(world, spec, poses, DEG_MUL) : null;
+    const acgl2 = runAcgl2Row ? runAcgl2Row(world, spec, poses, DEG_MUL, totals.meanPasses) : null;
     return {
       row: { id: spec.id, preset: spec.preset, ldd: spec.ldd, ratchet: spec.ratchet, framesPerHeading: frames, config, effects: gfx.effects, headings: out, totals, estimate: rowEstimate(totals.meanDraws) },
       feetY, gaps, acgl2,
@@ -429,6 +429,7 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
   log(`[draw-census] wrote ${outPath.slice(REPO.length + 1)} in ${Math.round(realNow() - t0)} ms`);
 
   if (args.acgl2) {
+    const { ACGL2_CENSUS_SCHEMA, ACGL2_NOT_MODELED, acgl2CheckExitCode, acgl2DroppedRows, acgl2Table, compareAcgl2Census, formatAcgl2Ratchet } = await import('./lib/draw-census-acgl2-lib.js');
     const a2: Acgl2CensusResult = {
       schema: ACGL2_CENSUS_SCHEMA, tool: 'draw-census-acgl2', label: `${result.label}-acgl2`, generatedAt: result.generatedAt, commit, dats: result.dats, spot: result.spot,
       degMul: DEG_MUL, headingCount: args.headings, notModeled: [...ACGL2_NOT_MODELED], rows: acgl2Rows,
@@ -441,6 +442,11 @@ async function run(args: Args, log: (...a: unknown[]) => void): Promise<number> 
     }
     log(`[draw-census] acgl2: ${acgl2Rows.map((r) => `${r.id} mean ${r.totals.meanDraws} (three ${rows.find((x) => x.id === r.id)!.totals.meanDraws})`).join('; ')}`);
     log(`[draw-census] wrote ${a2Path.slice(REPO.length + 1)}`);
+    for (const n of ACGL2_NOT_MODELED) log(`[draw-census] NOT MODELED ${n}`);
+    const dropped = acgl2DroppedRows(acgl2Rows);
+    for (const d of dropped) log(`[draw-census] WARNING TRUNCATED ${d}: the row is a partial world, its counts are not comparable`);
+    if (args.check || args.updateBaseline) log(`[draw-census] NOTE three.js baseline NOT checked/updated (--acgl2 acts on baseline-${fixtureBase(args.spot)}-acgl2.json only; run the plain --check for the three.js baseline)`);
+    if (args.updateBaseline && dropped.length) { console.error('[draw-census] refusing --update-baseline: a row dropped blocks (acgl2 MAX_BLOCKS), so its counts would pin a partial world'); return 6; }
     const a2Base = join(FIXTURE_DIR, `baseline-${fixtureBase(args.spot)}-acgl2.json`);
     if (args.updateBaseline) {
       mkdirSync(FIXTURE_DIR, { recursive: true });

@@ -8,6 +8,7 @@ import { PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, PIPE_PUNCH } from '../pac
 import { REC_INTS, REC_PIPELINE } from '../packages/acgl2/src/draw/Executor.js';
 import {
   ACGL2_CENSUS_SCHEMA, acgl2CheckExitCode, acgl2RowTotals, compareAcgl2Census, formatAcgl2Ratchet, tallyKinds,
+  acgl2DroppedRows, acgl2Table, ACGL2_NOT_MODELED,
   type Acgl2CensusResult, type Acgl2HeadingResult,
 } from '../tools/lib/draw-census-acgl2-lib.js';
 
@@ -26,7 +27,7 @@ function result(headings: Acgl2HeadingResult[]): Acgl2CensusResult {
   return {
     schema: ACGL2_CENSUS_SCHEMA, tool: 'draw-census-acgl2', label: 'l', generatedAt: '', commit: 'c', dats: { portal: id, cell: id },
     spot: { landblock: '0xa9b4', x: 1, z: 2, feetY: 3 }, degMul: 1, headingCount: headings.length, notModeled: [],
-    rows: [{ id: 'classic@ldd5', preset: 'classic', ldd: 5, blocks: { terrain: 121, objects: 9 }, headings, totals: acgl2RowTotals(headings) }],
+    rows: [{ id: 'classic@ldd5', preset: 'classic', ldd: 5, blocks: { requested: 121, loaded: 121, dropped: 0, objects: 9 }, threeMeanPasses: 1, headings, totals: acgl2RowTotals(headings) }],
   };
 }
 
@@ -65,6 +66,26 @@ describe('draw-census --acgl2 lib', () => {
     const blocks = result([heading(0), heading(1)]);
     blocks.rows[0].blocks.objects = 8;
     expect(acgl2CheckExitCode(compareAcgl2Census(base, blocks))).toBe(3);
+  });
+
+  it('a row that dropped blocks is a truncated world: it fails the check even against an identical baseline, and the table says so', () => {
+    const base = result([heading(0)]);
+    const cur = result([heading(0)]);
+    cur.rows[0].blocks = { requested: 961, loaded: 512, dropped: 449, objects: 9 };
+    expect(acgl2DroppedRows(cur.rows)).toEqual(['classic@ldd5: dropped 449 of 961 terrain blocks (MAX_BLOCKS)']);
+    expect(acgl2DroppedRows(base.rows)).toEqual([]);
+    const cmp = compareAcgl2Census(base, cur);
+    expect(cmp.mismatch.some((m) => m.startsWith('TRUNCATED classic@ldd5'))).toBe(true);
+    expect(acgl2CheckExitCode(cmp)).toBe(3);
+    expect(acgl2Table(cur.rows[0], [100], 100)).toContain('DROPPED 449');
+  });
+
+  it('the table header carries three meanPasses, and the not-modeled text no longer claims acgl2 sits below three', () => {
+    const r = result([heading(0)]);
+    r.rows[0].threeMeanPasses = 10;
+    expect(acgl2Table(r.rows[0], [100], 507.8)).toContain('(three mean 507.8 over 10 passes)');
+    expect(ACGL2_NOT_MODELED.join('\n')).not.toMatch(/sit below/);
+    expect(ACGL2_NOT_MODELED.join('\n')).toMatch(/passes/);
   });
 
   it('row totals are the mean, min and max of the headings draws', () => {

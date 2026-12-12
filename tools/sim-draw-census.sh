@@ -3,8 +3,8 @@
 #
 # usage: bash tools/sim-draw-census.sh <draw-census args...>      e.g. --acgl2 --check
 #
-# Meant as the command of a `sim run` job (see tools/sim-vitest.sh for the pattern). Exit codes: 3 = no dats found (also
-# draw-census's own "check found a rise"), 4 = npm ci failed; otherwise draw-census's exit code. The last line printed is CENSUS_EXIT=<code>.
+# Meant as the command of a `sim run` job (see tools/sim-vitest.sh for the pattern). Exit codes: 7 = no dats found, 4 = npm ci
+# failed; otherwise draw-census's own (2 bad args, 3 check found a rise, 4 calibration, 5 budget refusal, 6 acgl2 baseline refused for dropped blocks). The last line printed is CENSUS_EXIT=<code>.
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
@@ -15,11 +15,15 @@ for d in "${ACJS_DAT_DIR:-}" "/mnt/c/Turbine/Asheron's Call" "$HOME/ace-dats"; d
 done
 if [ -z "$dats" ]; then
   echo "no dats (looked in \$ACJS_DAT_DIR, /mnt/c/Turbine/Asheron's Call, \$HOME/ace-dats)"
-  exit 3
+  exit 7
 fi
 echo "DATS=$dats"
 # The census opens dat/client_portal.dat and dat/client_cell_1.dat under the repo root.
-if [ ! -e dat ]; then ln -s "$dats" dat; fi
+if [ -L dat ] || [ -e dat ]; then
+  if [ -L dat ]; then ln -sfn "$dats" dat; fi
+else
+  ln -s "$dats" dat
+fi
 
 if [ ! -x node_modules/.bin/tsx ]; then
   log="$(mktemp "${TMPDIR:-/tmp}/sim-npmci.XXXXXX")"
