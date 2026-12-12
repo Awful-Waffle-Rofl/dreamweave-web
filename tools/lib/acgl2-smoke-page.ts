@@ -18,6 +18,7 @@ import {
   Acgl2, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
   packVertexColor, type ExecOptions, type SurfaceRecord,
 } from '../../packages/acgl2/src/index.js';
+import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
@@ -242,6 +243,77 @@ function main(): unknown {
   //     is 128; averaged in linear light (the three-style path) it would be 188.
   frame();
   checkAt('texture: mips are averaged in gamma space (checker -> 128, not 188)', draw(rowsOf(PIPE_MESH_OPAQUE, checkerLayer.bucket, [[1, 6]], mipBatch)), ...centre(1), [128, 128, 128]);
+
+  // 6c. detail textures (A4.6): the `mesh` program's building detail, the `cell` program's environment detail. A marked part (PART_DETAIL_BUILDING) multiplies
+  //     the second texture sample over its colour (retail's DESTCOLOR / INVSRCALPHA second draw); an unmarked part, a frame with tiling 0, and the alpha pass draw plain.
+  {
+    const DET: V4 = [200, 100, 50, 90];
+    const detImg = { width: 8, height: 8, data: solid(DET[0], DET[1], DET[2], DET[3], 8) };
+    a.detail!.set('building', { gid: 0x5001787, tiling: 3 }, detImg);
+    a.detail!.set('environment', { gid: 0x5001787, tiling: 3 }, detImg);
+    a.parts!.setBuildingDetail(1);
+    const lit = 0.5;
+    const d01: V4 = [DET[0] / 255, DET[1] / 255, DET[2] / 255, DET[3] / 255];
+    const want = (c: number[], fog: number, fogColor: V3, alphaRef: number, pass: number): number[] =>
+      retailDetailColor([c[0] / 255, c[1] / 255, c[2] / 255], [lit, lit, lit], 0, fog, fogColor, d01, alphaRef, pass).map((v) => Math.round(v * 255));
+    const frameD = (over: Record<string, unknown> = {}): void => frame({ ambient: [lit, lit, lit], detailBuilding: 3, detailEnvironment: 3, ...over });
+    frameD();
+    const dBuf = draw(rows3);
+    const plainWant = (c: number[]): number[] => mul(c, lit);
+    const dWant = want(G, 0, [0, 0, 0], 0, 0);
+    check('detail: a marked building part takes the detail sample (part 1), unmarked parts 0 and 2 draw plain', dBuf, [{ part: 0, want: plainWant(R) }, { part: 1, want: dWant }, { part: 2, want: plainWant(B) }]);
+    results.push({ name: 'detail: control - the detail changes the pixel by more than the tolerance (a draw that ignored the sampler would fail the check above)', samples: [], ok: Math.max(...dWant.map((v, i) => Math.abs(v - plainWant(G)[i]))) > TOL * 3, note: `${dWant} vs ${plainWant(G)}` });
+    frameD({ detailBuilding: 0 });
+    check('detail: tiling 0 in the Frame block (option off) draws plain', draw(rows3), [{ part: 1, want: plainWant(G) }]);
+    frameD({ fog: { color: [0, 0, 1], near: 0.75, far: 1.75 } });
+    check('detail: fog fogs the detail colour too (retail fogs the second draw)', draw(rows3), [{ part: 1, want: want(G, 0.25, [0, 0, 1], 0, 0) }]);
+    frameD({ outputSrgb: false });
+    check('detail: linear target decodes the detailed colour once at the end', draw(rows3), [{ part: 1, want: want(G, 0, [0, 0, 0], 0, 0).map(lin) }]);
+    // clip pass: the base draw keeps the pixel (texel alpha 100/255 >= ref), the detail draw keeps its alpha test with the DETAIL alpha (90/255 = 0.353)
+    surf(8, layers[4], { alphaRef: 0.37 }); // base alpha 0.392 passes, detail alpha 0.353 fails: no detail
+    surf(9, layers[4], { alphaRef: 0.3 }); // both pass: detailed
+    frameD();
+    const lowA = colours[4][1];
+    check('detail: clip pass, detail alpha below the reference draws the base only', draw(rowsOf(PIPE_MESH_CLIP, bucket4, [[1, 8]])), [{ part: 1, want: plainWant(lowA) }]);
+    check('detail: clip pass, detail alpha at or above the reference takes the detail', draw(rowsOf(PIPE_MESH_CLIP, bucket4, [[1, 9]])), [{ part: 1, want: want(lowA, 0, [0, 0, 0], 0.3, 1) }]);
+    // alpha pass: never detailed (the base blend over black = texel * alpha * light here)
+    const alphaOn = draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[1, 3]]));
+    frameD({ detailBuilding: 0 });
+    const alphaOff = draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[1, 3]]));
+    results.push({ name: 'detail: the alpha pass is never detailed (marked part, option on == option off)', samples: [], ok: eq(alphaOn, alphaOff) });
+    // tiling: a texture whose left half differs from its right half; the sample at u = 0.305 is the left half at tiling 1 and the right half at tiling 2
+    const stripe = new Uint8Array(8 * 8 * 4);
+    for (let i = 0; i < 64; i++) stripe.set(i % 8 < 4 ? [250, 0, 0, 200] : [0, 0, 250, 200], i * 4);
+    a.detail!.set('building', { gid: 0x5001788, tiling: 1 }, { width: 8, height: 8, data: stripe });
+    const stripeX = toPix(-0.078, 0)[0]; // u = (x + 0.2) / 0.4 = 0.305 on the part at NDC 0
+    const redish = (pxv: number[]): boolean => pxv[0] > pxv[2];
+    frameD({ detailBuilding: 1 });
+    const t1 = px(draw(rows3), stripeX, toPix(0, -0.1)[1]);
+    frameD({ detailBuilding: 2 });
+    const t2 = px(draw(rows3), stripeX, toPix(0, -0.1)[1]);
+    // src.rgb = detail * 0.5: left half (250,0,0) lifts red, right half (0,0,250) lifts blue; the green base (40,200,40) * 0.5 is the common part
+    results.push({ name: 'detail: the tiling in the Frame block scales the detail UV (u 0.305 reads the left stripe at tiling 1, the right at tiling 2)', samples: [], ok: redish(t1) && !redish(t2), note: `tiling 1 ${t1}, tiling 2 ${t2}` });
+    a.detail!.set('building', { gid: 0x5001787, tiling: 3 }, detImg);
+    // cell program: the cell's own structure (light set below the object range) takes the ENVIRONMENT detail, a stab (set 255 and up) does not
+    const flat = packVertexColor(60, 30, 90, 255);
+    const cellFlat = a.arena!.add({ ...tri(0.5), colors: [flat, flat, flat] }, () => ({ slot: 0, list: 'opaque' })).batches[0];
+    a.parts!.set(30, translate(ORIGIN + partX[0], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(30, { lightSet: -1, luminosity: -1 });
+    a.parts!.set(31, translate(ORIGIN + partX[1], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(31, { lightSet: 255, luminosity: -1 });
+    a.lightTable.reset(CAM); a.lights!.update(a.lightTable);
+    const cellRows = [30, 31].map((part) => [PIPE_CELL, bucket4, part, 0, cellFlat.firstIndex, cellFlat.count]);
+    const cellLight = [60 / 255 + 0.5, 30 / 255 + 0.5, 90 / 255 + 0.5].map((v) => Math.min(1, v));
+    frame({ ambient: [lit, lit, lit], detailEnvironment: 3 });
+    const cBuf = draw(cellRows);
+    const cWant = retailDetailColor([R[0] / 255, R[1] / 255, R[2] / 255], cellLight as unknown as V3, 0, 0, [0, 0, 0], d01, 0, 0).map((v) => Math.round(v * 255));
+    const cPlain = [R[0], R[1], R[2]].map((v, i) => Math.round(v * cellLight[i]));
+    const objLight = lit; // an object in a cell: no baked colour, ambient times the object scale (1)
+    checkAt('detail: a cell structure part takes the environment detail', cBuf, ...centre(0), cWant);
+    checkAt('detail: a stab (object light channel) in a cell takes none', cBuf, ...centre(1), mul(R, objLight));
+    frame({ ambient: [lit, lit, lit], detailEnvironment: 0 });
+    checkAt('detail: environment tiling 0 draws the cell structure plain', draw(cellRows), ...centre(0), cPlain);
+    frame({ ambient: [lit, lit, lit], detailEnvironment: 0, detailBuilding: 3 });
+    checkAt('detail: building tiling does not reach the cell program (environment is its own slot)', draw(cellRows), ...centre(0), cPlain);
+  }
 
   // 7. clip pass: alpha test against the record's reference, uniform-driven
   frame();

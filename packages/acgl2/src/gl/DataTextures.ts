@@ -15,6 +15,7 @@
  *     y  lightSet       index of the part's light set in the Lights block (gl/Lights.ts), -1 = none (sun only / no point lights). An integer in -1..MAX_LIGHT_SETS-1.
  *     z  translucency   PART translucency 0..1, 0 = none; multiplies the alpha pass's alpha by (1 - z) on top of the surface's own translucency
  *     w  luminosity     PART luminosity override 0..1: >= 0 replaces the surface record's luminosity for this part, < 0 (default -1) = no override
+ *   For a `mesh` part, `y` = PART_DETAIL_BUILDING (512) marks a building shell part: it takes the BUILDING detail texture (A4.6).
  *   The defaults (-1, 0, -1) are M1's behaviour: no light set, no extra translucency, the surface's own luminosity. Only the `cell` program reads
  *   y, z and w today; `mesh` / `land` / `punch` read x alone (their outdoor parts are sun-lit and carry the defaults).
  * Rotation/scale are in the world frame; (tx,ty,tz) is the part origin relative to ITS BLOCK's origin, computed in f64 by
@@ -45,6 +46,13 @@ export const PART_FLOATS = PART_TEXELS * 4;
 export const SURFACE_FLOATS = SURFACE_TEXELS * 4;
 
 export const SURFACE_FLAG_ADDITIVE = 1;
+
+/**
+ * Part texel 3 `y` of a part drawn by the `mesh` program that is a BUILDING shell part: the detail-texture mark (A4.6). The `mesh` program never lights from
+ * sets (its parts are sun-lit), so `y` is free there; the value sits outside both light-set ranges (-1..191, 255..447) so it can never be read as a set.
+ * The `cell` program needs no mark: a part there whose `y` is below LIGHT_SET_OBJECT_BASE - 1 is the cell's own structure (detail), one at or above it a stab (none).
+ */
+export const PART_DETAIL_BUILDING = 512;
 
 /**
  * Writes one part (16 floats) into `out` at float offset `o`. `m` is a column-major 4x4 world matrix; `blockOrigin` is the
@@ -265,6 +273,13 @@ export class PartMatrices {
     const sh = this.tex.shadow;
     if (sh[index * 16 + 13] === value) return;
     this.tex.item(index)[13] = value;
+  }
+
+  /** Mark part `index` (drawn by the `mesh` program) as a building shell part: it takes the building detail texture (PART_DETAIL_BUILDING). Writes only when it changes. */
+  setBuildingDetail(index: number): void {
+    const sh = this.tex.shadow;
+    if (sh[index * 16 + 13] === PART_DETAIL_BUILDING) return;
+    this.tex.item(index)[13] = PART_DETAIL_BUILDING;
   }
 
   /** The part index is being freed: its next `set` starts from the default meta again. */

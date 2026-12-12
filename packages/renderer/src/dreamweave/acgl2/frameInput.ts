@@ -24,6 +24,11 @@ export interface FrameInputSources {
   landscapeTexScale(): number;
   /** The anisotropy three samples world textures at: `TextureSamplerPrefs.effectiveAnisotropy()`, the one rule `applyTo` also applies. */
   anisotropy(): number;
+  /**
+   * The "Environment Detail Textures" option (`DetailTexturing.isEnabled`: Render.BuildingDetailTextures, default on in the EoL client). acgl2 draws the
+   * region's building and env-cell detail texture with it (A4.6), the same switch that drives three's building / environment detail variants.
+   */
+  detailTexturing?(): boolean;
 }
 
 const M = new THREE.Matrix4();
@@ -103,6 +108,7 @@ export class FrameInputBuilder {
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.anisotropy = this.src.anisotropy();
+    this.out.detailTexturing = this.src.detailTexturing?.() ?? false;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;
