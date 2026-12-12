@@ -92,22 +92,25 @@ describe('acgl2 viewport particles through the production wiring (Acgl2.scopeFor
     expect(vp.particlesIfAny!.stats.emitters).toBe(1);
   });
 
-  it('context loss with a live layer: after restoreContext the layer draws again (a fresh VAO and instance buffer)', () => {
-    const c = core();
-    const { vp, h } = viewportWith(c);
-    c.a.particles!.start(info(), h, -1, null, { inLandCell: false });
-    c.a.particles!.update(0.016);
-    vp.render(TARGET, 0);
-    expect(vp.particlesIfAny!.stats.instances).toBe(3);
-    c.a.restoreContext();
-    expect(c.a.finishPrograms()).toBeNull();
-    const from = c.r.fake.log.length;
-    c.a.particles!.update(0.016);
-    vp.render(TARGET, 0);
-    const calls = c.r.fake.log.slice(from);
-    expect(vp.particlesIfAny!.stats.instances).toBe(3);
-    expect(instanced(calls)).toBe(1);
-    expect(calls.filter((x) => x.name === 'createVertexArray').length).toBeGreaterThanOrEqual(1); // the layer made a new VAO for the new arena
+  it('context loss with a live layer: after restoreContext the layer draws again and has made a VAO of its own, which the same restore without an emitter does not', () => {
+    const run = (withEmitter: boolean): { vaos: number; instances: number; draws: number } => {
+      const c = core();
+      const { vp, h } = viewportWith(c);
+      if (withEmitter) c.a.particles!.start(info(), h, -1, null, { inLandCell: false });
+      c.a.particles!.update(0.016);
+      vp.render(TARGET, 0);
+      c.a.restoreContext();
+      expect(c.a.finishPrograms()).toBeNull();
+      const from = c.r.fake.log.length;
+      c.a.particles!.update(0.016);
+      vp.render(TARGET, 0);
+      const calls = c.r.fake.log.slice(from);
+      return { vaos: calls.filter((x) => x.name === 'createVertexArray').length, instances: vp.particlesIfAny?.stats.instances ?? 0, draws: instanced(calls) };
+    };
+    const without = run(false), withE = run(true);
+    expect(withE.instances).toBe(3);
+    expect(withE.draws).toBe(1);
+    expect(withE.vaos).toBe(without.vaos + 1); // the layer's own VAO was lost with the context and is made again (a stale one would be re-linked, not re-created)
   });
 
   it('a second attachDats (the old manager disposed, a new one installed): no double dispose, the viewport gets a fresh layer, the old emitters are gone', () => {
