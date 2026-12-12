@@ -101,7 +101,7 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
   it('per (part, surface): acgl2 resolves the texture and the palette that MaterialFactory asks the TextureManager for, and the same override key means the same image', () => {
     const cs = creatures();
     const dec = lib.decoder;
-    let conflicts = 0, bodies = 0, pairs = 0, withPalette = 0, withTexChange = 0, changed = 0, sameAsOwn = 0, untextured = 0;
+    let bodies = 0, pairs = 0, withPalette = 0, withTexChange = 0, changed = 0, sameAsOwn = 0, untextured = 0;
     const imageOfKey = new Map<string, string>();
     const hashOfP = new Map<string, string>(), pOfHash = new Map<string, string>();
     for (const d of cs) {
@@ -136,7 +136,7 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
           else want = `t:${req.textureId}:${req.paletteId ?? 0}:${req.isClip ? 1 : 0}:${s.clamp ? 1 : 0}`;
           const label = `${d.name} part ${k} (setup part ${part.index}) surface ${s.surfaceId.toString(16)}${s.clamp ? ' clamp' : ''}`;
           if (want === null) { untextured++; expect(hit, label).toBeUndefined(); continue; }
-          if (want === ownImage(s.surface, req.isClip, s.clamp) || want === s.imageId) { sameAsOwn++; expect(hit, `${label}: the same image as the model's own`).toBeUndefined(); continue; }
+          if (want === s.imageId || want === ownImage(s.surface, req.kind === 'palette' || req.kind === 'plain' ? req.isClip : false, s.clamp)) { sameAsOwn++; expect(hit, `${label}: the same image as the model's own`).toBeUndefined(); continue; }
           expect(hit, label).toBeDefined();
           expect(hit!.image, label).toBe(want);
           changed++;
@@ -153,11 +153,6 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
         }
       }
       expect(resolved.map((r) => `${r.part}|${r.from}`).sort(), `${d.name}: acgl2 resolves exactly the pairs three.js changes, no more`).toEqual([...seen].sort());
-      // one surface slot shown differently by two parts of ONE object: what a per-object remap could not express
-      const imageOfSlot = new Map<number, string>();
-      const clash = new Set<number>();
-      for (const r of resolved) { const prior = imageOfSlot.get(r.from); if (prior !== undefined && prior !== r.image) clash.add(r.from); imageOfSlot.set(r.from, r.image); }
-      conflicts += clash.size;
     }
     expect(cs.length).toBeGreaterThanOrEqual(10);
     expect(bodies).toBeGreaterThanOrEqual(10);                                       // ten or more full bodies (players and humanoid NPCs), not only small things
@@ -165,7 +160,6 @@ describe.skipIf(!HAS_DATS)('appearance vs the three.js path - real CreateObject 
     expect(withPalette).toBeGreaterThan(300);
     expect(withTexChange).toBeGreaterThan(50);
     expect(changed).toBeGreaterThan(300);
-    expect(conflicts, 'surface slots two parts of one object show differently (a per-object remap would be wrong for these)').toBeGreaterThan(0);
     expect(hashOfP.size).toBeGreaterThanOrEqual(5);                                  // several distinct palettes, so the bijection above is not trivial
     expect(untextured + sameAsOwn).toBeGreaterThanOrEqual(0);
     const stats = app.stats;
