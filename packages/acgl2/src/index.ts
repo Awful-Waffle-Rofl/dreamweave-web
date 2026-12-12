@@ -42,7 +42,8 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
+export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
@@ -162,7 +163,16 @@ export interface Acgl2Init {
   arena?: MeshArenaOptions;
   /** Texture-array limits and starting layers. */
   textures?: TextureArraysOptions;
+  /**
+   * Part rows reserved for dynamic parts (server objects the host poses per frame: `world.dyn`). Default 0 = no band, so the part rows of an
+   * existing host do not move; a host that poses server objects passes RECOMMENDED_DYNAMIC_PARTS or its own size. Static parts take the rows
+   * after the band, so this is also where the first static part's row index starts.
+   */
+  dynamicParts?: number;
 }
+
+/** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
+export const RECOMMENDED_DYNAMIC_PARTS = 4096;
 
 export interface Acgl2Health {
   ok: boolean;
@@ -271,7 +281,7 @@ export class Acgl2 {
     mutable.lights = new LightUbo(gl, this.cache);
     mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
-    (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty);
+    (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
     this.cache.invalidate();
   }
 
@@ -429,6 +439,17 @@ export class Acgl2 {
   }
 
   unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
+
+  /**
+   * A dynamic object for a Setup or GfxObj: `world.dyn.addObject` over the model library's record for `objId`. Returns the handle, or -1 when the
+   * model has no drawable part or the dynamic band is full. Needs `attachDats`. Pose it with `world.dyn.setObjectPose(handle, entry, frames)`.
+   */
+  addDynamicObject(objId: number): number {
+    const w = this.world;
+    if (!w || !w.dyn || !this.lib) throw new Error('acgl2: attachDats first (and a non-zero dynamicParts)');
+    const rec = this.lib.objectFor(objId, false);
+    return rec ? w.dyn.addObject(rec) : -1;
+  }
 
   /** The landblock "nearest" is measured from when the world is full (the player's block). Optional: the last frame's camera block is the default. */
   setFocus(landblockId: number): void { this.loader?.setFocus(landblockId); }
@@ -612,6 +633,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
+    this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
@@ -761,6 +783,16 @@ export class Acgl2 {
       cellLights: this.staticLights.count,
       cellSetsDropped: this.lightTable.stats.droppedSets,
     };
+  }
+
+  /**
+   * What the part-matrix texture uploaded since `beginFrame`: bytes, `texSubImage2D` calls (contiguous runs of dirty rows; a whole-texture re-upload after
+   * growth or a context loss counts as one run) and how many were whole-texture re-uploads. Read it after `drawOpaque` / `drawAlpha` (the uploads
+   * happen there). Allocates one small object per read.
+   */
+  get uploadStats(): { partBytes: number; partRuns: number; partFullUploads: number } {
+    const t = this.parts?.tex;
+    return { partBytes: t?.frameBytes ?? 0, partRuns: t?.frameRuns ?? 0, partFullUploads: t?.frameFullUploads ?? 0 };
   }
 
   dispose(): void {

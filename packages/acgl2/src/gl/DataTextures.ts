@@ -126,6 +126,13 @@ export class RowTexture {
   private fullUpload = true;
   /** texSubImage2D calls issued by flush() since construction (a test hook). */
   uploadCalls = 0;
+  /**
+   * What `flush()` uploaded since the last `resetFrameStats()`: bytes sent, texSubImage2D calls (= contiguous runs of dirty rows; a re-upload of the
+   * whole texture after growth or a context loss counts as one run) and how many of those were whole-texture re-uploads. Plain counters, no allocation.
+   */
+  frameBytes = 0;
+  frameRuns = 0;
+  frameFullUploads = 0;
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -174,6 +181,19 @@ export class RowTexture {
     return this.data.subarray(index * f, index * f + f);
   }
 
+  /**
+   * Like `item(index)` (grows the texture, marks the row dirty) but returns the float offset of the item inside `shadow` instead of a subarray view,
+   * so a per-frame writer allocates nothing. Read `shadow` AFTER this call: growth replaces the array.
+   */
+  itemOffset(index: number): number {
+    this.ensure(index + 1);
+    this.dirty[Math.floor(index / this.itemsPerRow)] = 1;
+    if (index >= this.used) this.used = index + 1;
+    return index * this.texelsPerItem * 4;
+  }
+
+  resetFrameStats(): void { this.frameBytes = 0; this.frameRuns = 0; this.frameFullUploads = 0; }
+
   /** Upload what changed: one texSubImage2D per run of dirty rows (or a whole re-upload after the texture grew). */
   flush(): void {
     const gl = this.gl;
@@ -191,6 +211,7 @@ export class RowTexture {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.width, usedRows, gl.RGBA, gl.FLOAT, this.data.subarray(0, usedRows * this.floatsPerRow));
       this.cache.note(7);
       this.uploadCalls++;
+      this.frameBytes += usedRows * this.floatsPerRow * 4; this.frameRuns++; this.frameFullUploads++;
       this.tex = tex; this.glRows = this.rows; this.fullUpload = false;
       this.dirty.fill(0);
       if (old) { gl.deleteTexture(old); this.cache.note(); }
@@ -202,10 +223,13 @@ export class RowTexture {
       if (!this.dirty[r]) { r++; continue; }
       let e = r;
       while (e < usedRows && this.dirty[e]) e++;
-      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(this.unit, this.tex); bound = true; }
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, this.width, e - r, gl.RGBA, gl.FLOAT, this.data.subarray(r * this.floatsPerRow, e * this.floatsPerRow));
+      // bindTexture2D returns early when its shadow says this unit already holds the texture, WITHOUT making the unit active, and texSubImage2D goes to the
+      // ACTIVE unit's texture: select the unit explicitly (a host that does not invalidate the cache between frames would otherwise patch another texture).
+      if (!bound) { this.cache.unpackDefaults(); this.cache.bindTexture2D(this.unit, this.tex); this.cache.activeTexture(this.unit); bound = true; }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, r, this.width, e - r, gl.RGBA, gl.FLOAT, this.data, r * this.floatsPerRow); // srcOffset form (in elements): no subarray view per upload, so a frame that moves parts allocates nothing
       this.cache.note();
       this.uploadCalls++;
+      this.frameBytes += (e - r) * this.floatsPerRow * 4; this.frameRuns++;
       this.dirty.fill(0, r, e);
       r = e;
     }
@@ -241,7 +265,7 @@ export class PartMatrices {
    */
   set(index: number, m: ArrayLike<number>, blockOrigin: ArrayLike<number>, blockIndex: number): void {
     if (!Number.isInteger(blockIndex) || blockIndex < 0 || blockIndex >= MAX_BLOCKS) throw new Error(`PartMatrices.set: block index ${blockIndex} outside 0..${MAX_BLOCKS - 1}`);
-    const row = this.tex.item(index);
+    const o = this.tex.itemOffset(index);
     if (index >= this.metaLive.length) {
       let n = this.metaLive.length;
       while (n <= index) n *= 2;
@@ -249,12 +273,13 @@ export class PartMatrices {
       grown.set(this.metaLive);
       this.metaLive = grown;
     }
+    const row = this.tex.shadow; // after itemOffset: growth replaces the array. Written in place: a per-frame mover (dynamic parts) allocates nothing.
     if (this.metaLive[index] === 0) {
-      packPart(row, 0, m, blockOrigin, blockIndex);
+      packPart(row, o, m, blockOrigin, blockIndex);
       this.metaLive[index] = 1;
     } else {
-      const y = row[13], z = row[14], w = row[15];
-      packPart(row, 0, m, blockOrigin, blockIndex, y, z, w);
+      const y = row[o + 13], z = row[o + 14], w = row[o + 15];
+      packPart(row, o, m, blockOrigin, blockIndex, y, z, w);
     }
   }
 
