@@ -40,6 +40,7 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
@@ -704,6 +705,9 @@ export class Acgl2 {
     this.cache.invalidate();
     this.executor.reset();
   }
+
+  /** What the retail list fill counted in the last `beginFrame` (list entries, flushes by reason, drops, segments). Not part of `FrameStats`, whose host keys are pinned. */
+  get listStats(): Readonly<import('./world/ListFill.js').ListStats> | null { return this.world?.listStats ?? null; }
 
   get stats(): FrameStats {
     const s = this.cache.stats;

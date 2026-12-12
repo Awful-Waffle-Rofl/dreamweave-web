@@ -15,10 +15,11 @@
  *   Per-frame work allocates nothing once the lists have reached their working size (they double when a frame overflows them).
  *
  * ---- Not modelled (documented limitations, reported in the PR) -----------------------------------------------------------
- *   billboard degrade modes (the part always draws unrotated), creatures, day/night. Env cells (M2) are FILED here (below) but `cull` does not
- *   draw them: the cell draw path is A2.5.
- *   ALPHA ORDER: a global back-to-front sort by part sort-centre distance. Retail flushes alpha in insertion order per building (the cell
- *   walk); that is M4 scope and deliberately not done here.
+ *   billboard degrade modes (the part always draws unrotated), creatures, day/night.
+ *
+ * ---- List order (A4.1) ---------------------------------------------------------------------------------------------------
+ * `cull` only FINDS the visible parts; the draw order of clip and alpha surfaces is retail's, planned by `ListFill` over `@ac/world-geom`'s
+ * `RetailDrawPlanner` (ring order of blocks and cells, per-cell CYpt sort, the flush points). See ListFill.ts and the README ("Retail list fill").
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
@@ -26,11 +27,14 @@ import type { PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
 import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
-import {
-  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
-} from '../draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
+import { ListFill } from './ListFill.js';
+import { PART_BUILDING, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom';
+
+/** Slots of `World.fv`. */
+const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6;
 
 /** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
 export const DEFAULT_DEGRADE_DISTANCE = 50;
@@ -50,15 +54,6 @@ export const BLOCK_SIZE = 192;
 const CELLS_PER_BLOCK = 64;
 /** Vertical slack added to a cell's sphere: tall objects hang over a cell whose terrain is low. */
 const OBJECT_HEIGHT_PAD = 128;
-const KEY_BUCKETS = 1024;
-/**
- * Opaque-list rank of each pipeline: LAND first, then the punch, opaque, the LEQUAL redraw, clip (the LANDSCAPE ranks), then the env-cell program's opaque and clip
- * (the CELL ranks, from CELL_RANK_BASE). The landscape records, the ordered tail and the cell records are laid out in that order, so a list can be run in two
- * segments split at `opaqueSplit` (the indoor view's landscape, a depth clear, the cells).
- */
-const RANKS = 7;
-const CELL_RANK_BASE = 5;
-
 /** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
 export interface ModelStore {
   readonly batches: BatchTable;
@@ -73,16 +68,7 @@ export interface ModelStore {
   collect?(): void;
 }
 
-export const PART_BUILDING = 1;
-/** Marks a generated scenery part (informational: diagnostics and tests read it; drawing does not). */
-export const PART_SCENERY = 2;
-/**
- * A part filed in an ENV CELL's list (a cell stab, or the cell's own mesh), not in the 24 m grid: `cull` never reaches it, the cell draw path does
- * (A2.5). `pickLevel` takes the env-cell distance rule for it (no land-cell step: `CObjCell::GetViewerDistance` is 0 in a cell).
- */
-export const PART_CELL = 4;
-/** The env cell's own mesh part (one per cell, drawn with the cell program; its punch mesh, if any, is the part's `punchOf`). */
-export const PART_CELL_MESH = 8;
+export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
 interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number }
@@ -190,21 +176,21 @@ export class World {
   private activeCount = 0;
   private scheme: 'retail' = 'retail';
 
-  /** Draw lists. `opaqueList` = sorted records then the ordered tail; the executor reads `opaqueCount` records. */
+  /**
+   * Draw lists, written by `cull` through `ListFill`. `opaqueList`: terrain and punches, then per retail segment its immediate draws (batched by pipeline
+   * rank and texture bucket) followed by that flush's clip entries. `alphaList`: every flush's alpha entries in retail order. The executor reads the counts.
+   */
   opaqueList = new Int32Array(REC_INTS * 4096);
   opaqueCount = 0;
   alphaList = new Int32Array(REC_INTS * 1024);
   alphaCount = 0;
-  private opRec = new Int32Array(REC_INTS * 4096);
-  private opKey = new Int32Array(4096);
-  private opN = 0;
-  private tailRec = new Int32Array(REC_INTS * 256);
-  private tailN = 0;
-  private alRec = new Int32Array(REC_INTS * 1024);
-  private alDist = new Float64Array(1024);
-  private alOrder = new Int32Array(1024);
-  private alN = 0;
-  private readonly sortCounts = new Int32Array(RANKS * KEY_BUCKETS + 1);
+  /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
+  opaqueSplit = 0;
+  /** What the retail list fill counted this frame (list entries, flushes by reason, drops). Separate from `stats`, and from the host's pinned FrameStats keys. */
+  get listStats(): Readonly<import('./ListFill.js').ListStats> { return this.fill.stats; }
+  /** The retail plan of the last frame (tests and tools: entries, flush segments, drops). Overwritten by the next `cull`. */
+  get listPlan(): Readonly<import('@ac/world-geom').DrawPlan> { return this.fill.plan; }
+  private readonly fill: ListFill;
 
   /** Time `cull` into `stats.cullMs`. Off by default: reading the clock allocates. */
   private profiling = false;
@@ -226,6 +212,8 @@ export class World {
     private ubos: FrameUbos,
     public store: ModelStore,
   ) {
+    this.fill = new ListFill(this);
+    this.fill.blockKeys = this.blockKey;
     this.growParts(4096);
     for (let s = MAX_BLOCKS - 1; s >= 0; s--) this.freeSlots.push(s);
   }
@@ -336,6 +324,7 @@ export class World {
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
     this.flags = u8(this.flags); this.alive = u8(this.alive);
     this.cap = cap;
+    this.fill?.ensure(cap);
   }
 
   /** Register a punch mesh (arena range, indices both windings) and get its id for `addPart`'s `punch` argument. */
@@ -681,8 +670,6 @@ export class World {
   private cellDrawN = 0;
   /** The light set (Lights block index, -1 none) each drawn cell's objects use, parallel to `cellDraw`; written by the host of the lights before `cull`. */
   private cellSetOf = new Int32Array(64);
-  /** Split of `opaqueList`: records [0, opaqueSplit) are the landscape (and the ordered tail), [opaqueSplit, opaqueCount) the cells'. */
-  opaqueSplit = 0;
   /** The frame ambient the cells use instead of the host's (the sealed dungeon's white 0.2); null = the host's. */
   ambientOverride: Float32Array | null = null;
 
@@ -741,57 +728,6 @@ export class World {
   }
 
   // ===================================================================================================== frame: cull
-  private growOp(): void {
-    this.growEvents++;
-    const cap = this.opKey.length * 2;
-    const r = new Int32Array(cap * REC_INTS); r.set(this.opRec); this.opRec = r;
-    const k = new Int32Array(cap); k.set(this.opKey); this.opKey = k;
-  }
-  private growTail(): void {
-    this.growEvents++;
-    const r = new Int32Array(this.tailRec.length * 2); r.set(this.tailRec); this.tailRec = r;
-  }
-  private growAlpha(): void {
-    this.growEvents++;
-    const cap = this.alDist.length * 2;
-    const r = new Int32Array(cap * REC_INTS); r.set(this.alRec); this.alRec = r;
-    const d = new Float64Array(cap); d.set(this.alDist); this.alDist = d;
-    this.alOrder = new Int32Array(cap);
-  }
-
-  private rankOf(pipeline: number): number {
-    switch (pipeline) {
-      case PIPE_LAND: return 0;
-      case PIPE_PUNCH: return 1;
-      case PIPE_MESH_OPAQUE: return 2;
-      case PIPE_MESH_OPAQUE_LEQUAL: return 3;
-      case PIPE_CELL: return CELL_RANK_BASE;
-      case PIPE_CELL_CLIP: return CELL_RANK_BASE + 1;
-      default: return 4; // PIPE_MESH_CLIP
-    }
-  }
-
-  private pushOp(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
-    if (this.opN === this.opKey.length) this.growOp();
-    const o = this.opN * REC_INTS;
-    const r = this.opRec;
-    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
-    this.opKey[this.opN++] = this.rankOf(pipeline) * KEY_BUCKETS + (bucket >= KEY_BUCKETS - 1 ? KEY_BUCKETS - 1 : bucket + 1);
-  }
-  private pushTail(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {
-    if ((this.tailN + 1) * REC_INTS > this.tailRec.length) this.growTail();
-    const o = this.tailN++ * REC_INTS;
-    const r = this.tailRec;
-    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
-  }
-  private pushAlpha(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number, dist: number): void {
-    if (this.alN === this.alDist.length) this.growAlpha();
-    const o = this.alN * REC_INTS;
-    const r = this.alRec;
-    r[o] = pipeline; r[o + 1] = bucket; r[o + 2] = part; r[o + 3] = slot; r[o + 4] = first; r[o + 5] = count;
-    this.alDist[this.alN++] = dist;
-  }
-
   /**
    * The viewer's block changed (or terrain was added): plan the terrain LOD changes. A block with no mesh yet always builds one at once (it
    * would otherwise be a hole). A block that only CHANGES level is queued; the queue is grouped into connected components (8-neighbour
@@ -889,14 +825,13 @@ export class World {
   get lodQueued(): number { return this.lodCompNext >= this.lodCompN ? 0 : this.lodQLen - (this.lodCompNext === 0 ? 0 : this.lodCompEnd[this.lodCompNext - 1]); }
 
   /**
-   * The CPU half of a frame: frustum, cull, LOD pick and list fill. No GL. Returns nothing; `opaqueList/opaqueCount`,
-   * `alphaList/alphaCount` and `stats` hold the result.
+   * The CPU half of a frame: frustum, cull, LOD pick, then the retail list fill (`ListFill`). No GL. Returns nothing; `opaqueList/opaqueCount`,
+   * `alphaList/alphaCount`, `listStats` and `stats` hold the result.
    */
   cull(f: FrameInputLike): void {
     const t0 = this.profiling ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
     const st = this.stats;
     st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0;
-    this.opN = 0; this.tailN = 0; this.alN = 0;
     if (++this.frameStamp > STAMP_LIMIT) { this.stamp.fill(-1); this.frameStamp = 1; } // wrap-safe: stamps live in an Int32Array
     const stampNow = this.frameStamp;
     this.frustum.setFromViewProj(f.view, f.proj);
@@ -912,22 +847,87 @@ export class World {
     if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
     const dd = f.degradeDistance === undefined ? DEFAULT_DEGRADE_DISTANCE : f.degradeDistance;
-    if (this.landscapeDraws) this.cullLandscape(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
-    if (this.cellFrameOn && this.cellDrawN > 0) this.cullCells(camX, camY, camZ, degMul, objDist2dSq, dd, stampNow);
-    this.sortOpaque();
-    this.sortAlpha();
+    const fill = this.fill;
+    fill.begin();
+    const cells = this.cellFrameOn && this.cellDrawN > 0;
+    if (cells) fill.beginIndoor(this.cellDrawN);
+    // The frame's doubles go through a typed array, not call arguments: a non-inlined call boxes every double argument (a HeapNumber each) and the budget
+    // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
+    const fv = this.fv;
+    fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd;
+    if (this.landscapeDraws) this.cullLandscape(stampNow);
+    if (cells) this.cullCells(stampNow);
+    fill.cam[0] = camX; fill.cam[1] = camZ;
+    fill.finish(this.flags, this.store.batches, this.landscapeDraws, this.cellMode === 1);
     st.records = this.opaqueCount;
     st.alphaRecords = this.alphaCount;
     if (this.profiling) st.cullMs = now() - t0;
   }
 
   /**
+   * A part's first visit in a frame: frustum test, retail degrade level, CYpt, and its surface kinds for the planner. True when the part draws. The caller has
+   * already stamped it (so it is tested once however many cell lists hold it) and counts `partsTested`.
+   */
+  private visitPart(i: number): boolean {
+    const st = this.stats, fill = this.fill, fv = this.fv;
+    if (!this.frustum.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) { fill.markHidden(i); return false; }
+    const lib = this.store;
+    const chain = lib.chains[this.chainOf[i]];
+    this.distanceOf(i);
+    const raw = fv[FV_RAW];
+    const deg = chain.degrades;
+    // selectDegradeLevel (degrade.ts) with no forced level, written out here: called from this depth it is past V8's inlining budget, and a call that is not inlined boxes
+    // its double arguments (a heap number each, per part per frame). `pickLevel` below still calls the shared function; a test pins the two to the same level.
+    let level = 0;
+    if (deg) {
+      const n = deg.length, bias = fv[FV_DEG_MUL];
+      const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
+      const d = shifted >= 0 ? shifted : 0;
+      level = n === 0 ? 0 : n - 1;
+      if (bias >= 0) {
+        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
+      } else {
+        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
+      }
+    }
+    const mi = chain.levelMesh[level];
+    if (mi < 0) { fill.markHidden(i); return false; }
+    const mesh = lib.meshes[mi];
+    st.partsDrawn++;
+    // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
+    fill.key[0] = raw; // by array: a double argument would be boxed
+    fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered && (this.flags[i] & PART_CELL) === 0);
+    return true;
+  }
+
+  /** The land cell (block slot and cell index) that owns building part `i`, written to `ownSlot` / `ownCell`: the cell of the object origin when the part's sphere reaches it, else the cell of the part's centre. False when that block is not loaded. */
+  private ownerOf(i: number): boolean {
+    const ox = this.ox[i], oz = this.oz[i];
+    let gx = Math.floor(ox / CELL_SIZE), gz = Math.floor(oz / CELL_SIZE);
+    const cx = this.cx[i], cz = this.cz[i], r = this.rad[i];
+    const rx = gx * CELL_SIZE, rz = gz * CELL_SIZE;
+    const ddx = cx < rx ? rx - cx : cx > rx + CELL_SIZE ? cx - rx - CELL_SIZE : 0;
+    const ddz = cz < rz ? rz - cz : cz > rz + CELL_SIZE ? cz - rz - CELL_SIZE : 0;
+    if (ddx * ddx + ddz * ddz > r * r) { gx = Math.floor(cx / CELL_SIZE); gz = Math.floor(cz / CELL_SIZE); }
+    const bx = gx >> 3, by = gz >> 3;
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return false;
+    const slot = this.slotByKey[bx << 8 | by];
+    if (slot < 0) return false;
+    this.ownSlot = slot; this.ownCell = (gx & 7) * 8 + (gz & 7);
+    return true;
+  }
+  private ownSlot = 0;
+  /** The frame's doubles (see `cull`) and the last part distance. */
+  private readonly fv = new Float64Array(8);
+  private ownCell = 0;
+
+  /**
    * The landscape half of `cull`: every active block's terrain, punch and 24 m grid parts. A method of its own (not inline in `cull`) so the optimizer's inlining
    * budget is spent per half: with both halves in one body a call in the hot loop stopped being inlined and boxed a number per frame (measured, A2.5).
+   * A visible part is a candidate in EVERY visited cell that holds it (the planner draws it at the first in ring order); a building part only in its owner cell.
    */
-  private cullLandscape(camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, dd: number, stampNow: number): void {
-    const st = this.stats, fr = this.frustum;
-    const lib = this.store, batches = lib.batches, meshes = lib.meshes, chains = lib.chains;
+  private cullLandscape(stampNow: number): void {
+    const st = this.stats, fr = this.frustum, fill = this.fill;
     for (let a = 0, na = this.activeCount; a < na; a++) {
       const slot = this.activeSlots[a];
       const bx0 = this.blockOrigins[slot * 3], bz0 = this.blockOrigins[slot * 3 + 2];
@@ -938,7 +938,7 @@ export class World {
       if (!fr.sphereVisible(bx0 + 96, midY, bz0 + 96, blockR)) continue;
       st.blocksDrawn++;
       const tr = this.terrain[slot];
-      if (tr && tr.current) this.pushOp(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount);
+      if (tr && tr.current) fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount);
       const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
       for (let c = 0; c < CELLS_PER_BLOCK; c++) {
         let n = this.head[slot * CELLS_PER_BLOCK + c];
@@ -948,75 +948,60 @@ export class World {
         st.cellsWalked++;
         for (; n >= 0; n = this.nodeNext[n]) {
           const i = this.nodePart[n];
-          if (this.stamp[i] === stampNow) continue;
-          this.stamp[i] = stampNow;
-          st.partsTested++;
-          if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
-          const chain = chains[this.chainOf[i]];
-          const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
-          const mi = chain.levelMesh[level];
-          if (mi < 0) continue;
-          const mesh = meshes[mi];
-          st.partsDrawn++;
-          const ordered = mesh.ordered;
-          const pun = this.punchOf[i];
-          if (pun >= 0) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
-          let dsq = -1;
-          for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
-            const p = batches.pipeline[b];
-            if (p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP) {
-              if (ordered) this.pushTail(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
-              else this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
-            } else {
-              if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
-              this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+          let vis: boolean;
+          if (this.stamp[i] === stampNow) vis = fill.visible(i);
+          else {
+            this.stamp[i] = stampNow;
+            st.partsTested++;
+            vis = this.visitPart(i);
+            if (vis) {
+              const pun = this.punchOf[i];
+              if (pun >= 0) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
+              if (this.flags[i] & PART_BUILDING) {
+                // A building is drawn from its owner cell only (retail's CLandCell::building), wherever it was first found.
+                if (this.ownerOf(i)) fill.setBuilding(this.ownSlot, this.ownCell, i); else fill.setBuilding(slot, c, i);
+                continue;
+              }
             }
           }
+          if (vis && (this.flags[i] & PART_BUILDING) === 0) fill.addToLandCell(slot, c, i);
         }
       }
     }
   }
 
   /**
-   * The drawn env cells' parts (M2, A2.5): each drawn cell's list is walked, a part is claimed once (a stab spilling into two drawn cells is found twice), tested against
-   * the frustum, level-picked and turned into draw records for the CELL program (batch rows keep their surface pipeline; `CELL_PIPELINE_OF` maps them). Cell parts are drawn
-   * unclipped. A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
-   * landscape was drawn before the depth clear, a dungeon has none). Ordered meshes are not kept in a tail here: every cell record is depth-tested opaque, clip or alpha-list.
+   * The drawn env cells' parts (M2, A2.5): each drawn cell's list is walked and a part is tested once (a stab spilling into two drawn cells is found twice), then
+   * it is a candidate of every drawn cell that holds it (the planner draws it once). The cell's own mesh part is its STRUCTURE; stabs are its parts. Cell parts are
+   * drawn unclipped. A stab part is flagged as an object of its cell's light set. The outside-portal punch is drawn only outdoors with the landscape (the indoor view's
+   * landscape was drawn before the depth clear, a dungeon has none).
    */
-  private cullCells(camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, dd: number, stampNow: number): void {
-    const fr = this.frustum, st = this.stats;
-    const lib = this.store, batches = lib.batches, meshes = lib.meshes, chains = lib.chains;
+  private cullCells(stampNow: number): void {
+    const st = this.stats, fill = this.fill;
     const punchOn = this.cellMode === 0 && this.cellLandscape;
     const meshSet = this.cellMeshLightSet;
+    const planned = fill.plannedCells;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
         const i = this.nodePart[n];
-        if (this.stamp[i] === stampNow) continue;
-        this.stamp[i] = stampNow;
-        st.partsTested++;
-        if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
-        const chain = chains[this.chainOf[i]];
-        const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
-        const mi = chain.levelMesh[level];
-        if (mi < 0) continue;
-        const mesh = meshes[mi];
-        st.partsDrawn++;
-        // HOOK (A3.0, #462, acgl2-dynparts): the dynamic-part band's contract for an env-cell list walk is `claimPart(i)` for the draw-once stamp (this stamp check) and, for a
-        // band row (`i < dyn.cap`), `dyn.partDrawn(i)` here, once the part is known to draw. Not on acgl2 yet: whichever of #459 and #462 lands second wires the call.
+        let vis: boolean;
         const isMesh = (this.flags[i] & PART_CELL_MESH) !== 0;
-        this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
-        const pun = this.punchOf[i];
-        if (pun >= 0 && punchOn) this.pushOp(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
-        let dsq = -1;
-        for (let b = mesh.batchStart; b < mesh.batchEnd; b++) {
-          const p = CELL_PIPELINE_OF[batches.pipeline[b]];
-          if (p === PIPE_CELL || p === PIPE_CELL_CLIP) this.pushOp(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b]);
-          else {
-            if (dsq < 0) { const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ; dsq = dx * dx + dy * dy + dz * dz; }
-            this.pushAlpha(p, batches.bucket[b], i, batches.slot[b], batches.first[b], batches.count[b], dsq);
+        if (this.stamp[i] === stampNow) vis = fill.visible(i);
+        else {
+          this.stamp[i] = stampNow;
+          st.partsTested++;
+          vis = this.visitPart(i);
+          if (vis) {
+            // HOOK (A3.0, #462, acgl2-dynparts): the dynamic-part band's contract for an env-cell list walk is `claimPart(i)` for the draw-once stamp (this stamp check) and, for a
+            // band row (`i < dyn.cap`), `dyn.partDrawn(i)` here, once the part is known to draw. Not on acgl2 yet: whichever of #459 and #462 lands second wires the call.
+            this.parts.setLightSetFast(i, isMesh ? meshSet : objSet);
+            const pun = this.punchOf[i];
+            if (pun >= 0 && punchOn) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
           }
         }
+        if (!vis || k >= planned) continue;
+        if (isMesh) fill.setIndoorStructure(k, i); else fill.addToIndoorCell(k, i);
       }
     }
   }
@@ -1031,103 +1016,55 @@ export class World {
   }
 
   /**
-   * The degrade level of part `i` for a viewer: retail GfxObjDegradeInfo::get_degrade over the distance the three.js
-   * SceneryInstancePool.selectLevel measures: a building part its own sort-centre distance; any other part the viewer's 2-D distance to
-   * its land cell's centre when that is beyond MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq,
-   * else the part's sort centre, each times 1 / the part's Y scale. A chain without degrade info is always level 0.
+   * Retail's viewer distance of part `i` (CYpt, before the degrade rule's 1 / scale), over the distance the three.js SceneryInstancePool.selectLevel measures: a
+   * building part its own sort-centre distance; any other part the viewer's 2-D distance to its land cell's centre when that is beyond
+   * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq, else the part's sort centre.
    */
-  pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, degradeDistance = DEFAULT_DEGRADE_DISTANCE): number {
-    const deg = this.store.chains[this.chainOf[i]].degrades;
-    if (!deg) return 0;
-    const sc = this.invScale[i];
-    let dist: number;
+  private distanceOf(i: number): void {
+    const fv = this.fv;
+    const camX = fv[FV_CAM_X], camY = fv[FV_CAM_Y], camZ = fv[FV_CAM_Z];
+    let d: number;
     if (this.flags[i] & PART_BUILDING) {
       const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ;
-      dist = Math.sqrt(dx * dx + dy * dy + dz * dz) * sc;
+      d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     } else {
       const ox = this.ox[i], oz = this.oz[i];
       const lcx = (Math.floor(ox / CELL_SIZE) + 0.5) * CELL_SIZE, lcz = (Math.floor(oz / CELL_SIZE) + 0.5) * CELL_SIZE;
       const cdx = lcx - camX, cdz = lcz - camZ;
       // An env-cell part has no land cell: CObjCell::GetViewerDistance is 0 in a cell (three's SceneryInstancePool `landCells: false`).
       const cellDist = (this.flags[i] & PART_CELL) ? -1 : Math.sqrt(cdx * cdx + cdz * cdz);
-      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) dist = cellDist * sc;
+      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) d = cellDist;
       else {
         const odx = ox - camX, odz = oz - camZ;
-        if (odx * odx + odz * odz >= objDist2dSq) {
+        if (odx * odx + odz * odz >= fv[FV_OBJ_DIST2]) {
           const dy = this.oy[i] - camY;
-          dist = Math.sqrt(odx * odx + dy * dy + odz * odz) * sc;
+          d = Math.sqrt(odx * odx + dy * dy + odz * odz);
         } else {
           const dx = this.sx[i] - camX, dy = this.sy[i] - camY, dz = this.sz[i] - camZ;
-          dist = Math.sqrt(dx * dx + dy * dy + dz * dz) * sc;
+          d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         }
       }
     }
-    return selectDegradeLevel(deg, dist, degradeDistance, degMul);
+    fv[FV_RAW] = d;
+  }
+
+  /** `distanceOf` for an explicit viewer (the degrade pick of tests and the parity tool); not used inside a frame. */
+  private viewerDistance(i: number, camX: number, camY: number, camZ: number, objDist2dSq: number): number {
+    const fv = this.fv;
+    fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_OBJ_DIST2] = objDist2dSq;
+    this.distanceOf(i);
+    return fv[FV_RAW];
+  }
+
+  /** The degrade level of part `i` for a viewer: retail GfxObjDegradeInfo::get_degrade over `viewerDistance` times 1 / the part's Y scale. A chain without degrade info is always level 0. */
+  pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, degradeDistance = DEFAULT_DEGRADE_DISTANCE): number {
+    const deg = this.store.chains[this.chainOf[i]].degrades;
+    if (!deg) return 0;
+    return selectDegradeLevel(deg, this.viewerDistance(i, camX, camY, camZ, objDist2dSq) * this.invScale[i], degradeDistance, degMul);
   }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
-
-  /** Counting sort of the opaque records by (pipeline rank, bucket); stable. The ordered tail follows. */
-  private sortOpaque(): void {
-    const n = this.opN, tail = this.tailN;
-    const total = n + tail;
-    if (this.opaqueList.length < total * REC_INTS) { this.growEvents++; this.opaqueList = new Int32Array(Math.max(total * REC_INTS, this.opaqueList.length * 2)); }
-    const counts = this.sortCounts;
-    counts.fill(0);
-    const keys = this.opKey;
-    for (let i = 0; i < n; i++) counts[keys[i] + 1]++;
-    for (let k = 1; k < counts.length; k++) counts[k] += counts[k - 1];
-    const src = this.opRec, dst = this.opaqueList;
-    const cellBase = CELL_RANK_BASE * KEY_BUCKETS;
-    const landN = counts[cellBase]; // records ranked below the cell ranks: the landscape's
-    for (let i = 0; i < n; i++) {
-      const key = keys[i];
-      const to = (counts[key]++ + (key >= cellBase ? tail : 0)) * REC_INTS;
-      const from = i * REC_INTS;
-      dst[to] = src[from]; dst[to + 1] = src[from + 1]; dst[to + 2] = src[from + 2];
-      dst[to + 3] = src[from + 3]; dst[to + 4] = src[from + 4]; dst[to + 5] = src[from + 5];
-    }
-    const base = landN * REC_INTS; // the ordered tail follows the landscape records and precedes the cells'
-    const t = this.tailRec;
-    for (let i = 0, e = tail * REC_INTS; i < e; i++) dst[base + i] = t[i];
-    this.opaqueCount = total;
-    this.opaqueSplit = landN + tail;
-  }
-
-  /** `a` is drawn BEFORE `b`: farther first; equal distance keeps insertion order. */
-  private alLt(a: number, b: number): boolean {
-    const d = this.alDist;
-    return d[a] > d[b] || (d[a] === d[b] && a < b);
-  }
-
-  private alSift(start: number, end: number): void {
-    const ord = this.alOrder;
-    let root = start;
-    for (;;) {
-      let child = root * 2 + 1;
-      if (child >= end) return;
-      if (child + 1 < end && this.alLt(ord[child], ord[child + 1])) child++;
-      if (this.alLt(ord[root], ord[child])) { const t = ord[root]; ord[root] = ord[child]; ord[child] = t; root = child; } else return;
-    }
-  }
-
-  /** Back-to-front by part distance (heap sort over an index array: no allocation; ties keep insertion order). */
-  private sortAlpha(): void {
-    const n = this.alN;
-    if (this.alphaList.length < n * REC_INTS) { this.growEvents++; this.alphaList = new Int32Array(Math.max(n * REC_INTS, this.alphaList.length * 2)); }
-    const ord = this.alOrder;
-    for (let i = 0; i < n; i++) ord[i] = i;
-    for (let st = (n >> 1) - 1; st >= 0; st--) this.alSift(st, n);
-    for (let e = n - 1; e > 0; e--) { const t = ord[0]; ord[0] = ord[e]; ord[e] = t; this.alSift(0, e); }
-    const src = this.alRec, dst = this.alphaList;
-    for (let i = 0; i < n; i++) {
-      const from = ord[i] * REC_INTS, to = i * REC_INTS;
-      dst[to] = src[from]; dst[to + 1] = src[from + 1]; dst[to + 2] = src[from + 2];
-      dst[to + 3] = src[from + 3]; dst[to + 4] = src[from + 4]; dst[to + 5] = src[from + 5];
-    }
-    this.alphaCount = n;
-  }
 
   // ================================================================================================== frame: uniforms
   /** Upload the Frame and Blocks uniforms for a frame (after `cull`). */
