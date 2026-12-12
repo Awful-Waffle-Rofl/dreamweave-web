@@ -6,8 +6,12 @@
  *   - baked      vertex attribute 3 (RGBA8 normalised), the static DAT lights retail burns into the cell mesh at load
  *                (`D3DPolyRender::SetStaticLightingVertexColors` @ 0059cfe0, fed to the pipeline as the EMISSIVE colour source);
  *                the baking is CPU work done once per cell, not this program's.
- *   - ambient    Frame.ambient.rgb with NO object scale: underground the host sets it to the dungeon ambient (white 0.2,
- *                `DUNGEON_LIGHT_MINIMUM`), and retail never applies the object factor there (`calc_object_light` is not used).
+ *   - ambient    Frame.ambient.rgb * Frame.ambient.w, for cell geometry AND for the objects in a cell. Retail has ONE render ambient besides the landscape's
+ *                own per-vertex lighting: `Render::world_lights.ambient_color`, written only by `SmartBox::SetWorldAmbientLight` @ 004530a0 and fed to the
+ *                device by `PrimD3DRender::UpdateLightsInternal` (ambient * `ambientBoostFactor` 1.0, `SetFFAmbientColor32`). Outdoors and in a SeenOutside cell
+ *                `LScape::set_landscape_lighting` @ 005054d0 passes it `|sunlight| * 0.2 + ambient_level` (= `LScape::calc_object_light` @ 00455730) times the
+ *                ambient colour, so a SeenOutside cell's walls carry the OBJECT-scaled ambient, not the landscape's. Underground the host sets Frame.ambient to the
+ *                dungeon ambient (white 0.2, `DUNGEON_LIGHT_MINIMUM`) and w to 1, so the product is the sealed value.
  *   - dynamic    the hardware term of `PrimD3DRender::config_hardware_light` @ 0059ad30, for every DYNAMIC light of the part's light set
  *                (part texel 3, y): `colour * intensity * max(0, N.L) / d` for d < falloff * 1.5, nothing beyond. Static lights in the set are
  *                SKIPPED here (they are already in the baked colour; `Render::minimize_envcell_lighting` @ 0054c170 enables dynamic lights only).
@@ -31,12 +35,17 @@ import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
  * Vertex-stage light sum. `pos` is camera-relative (the light positions are too), `n` the world normal, `baked` the colour attribute.
  * Out-of-range indices (a set entry past the live light count, a set past the live set count) are ignored, so a stale part cannot read garbage.
  */
-export const GLSL_CELL_LIGHT = `vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set) {
-  // A part flagged as an OBJECT in a cell (set >= ${LIGHT_SET_OBJECT_BASE}, the stabs: furniture, torches) has no baked colour (a model's vertices are white), takes the object ambient
-  // scale and reads the static lights too: objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30).
+export const GLSL_CELL_AMBIENT = `vec3 cellAmbient() {
+  return u_ambient.rgb * u_ambient.w;
+}
+`;
+
+export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set) {
+  // A part flagged as an OBJECT in a cell (set >= ${LIGHT_SET_OBJECT_BASE - 1}, the stabs: furniture, torches) has no baked colour (a model's vertices are white) and reads the static lights too:
+  // objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30). Cell geometry and objects take the same ambient (cellAmbient).
   bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
   if (obj) set -= ${LIGHT_SET_OBJECT_BASE};
-  vec3 sum = (obj ? vec3(0.0) : baked) + u_ambient.rgb * (obj ? u_ambient.w : 1.0);
+  vec3 sum = (obj ? vec3(0.0) : baked) + cellAmbient();
   if (set >= 0 && set < u_lightCount.y) {
     for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
       int idx = u_lightSets[set * 2 + (k >> 2)][k & 3];

@@ -200,7 +200,7 @@ describe('ParticleSystem — O(n) expiry keeps survivors in order; dead particle
   it('an expired particle (and its vectors) is reused by the next spawn — steady state allocates no particles', () => {
     const sys = new ParticleSystem(makeInfo({ birthrate: 0.1, lifespan: 0.25, maxOffset: 1 }));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const internals = sys as any;
+    const internals = (sys as any).sim; // the pooled particles live in the extracted simulation (@ac/world-geom particleKinematics)
     // 0.11 s updates: every update is past the 0.1 s interval → exactly one
     // emission per update (DECOMP.emitter-backlog), a steady 2–3 alive.
     const seen = new Set<object>();

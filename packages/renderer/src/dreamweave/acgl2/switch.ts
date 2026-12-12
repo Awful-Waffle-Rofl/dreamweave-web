@@ -42,6 +42,8 @@ export interface Acgl2Handle {
   knobs: Acgl2Knobs;
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
+  /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
+  debugInstance?(): unknown;
 }
 
 export interface Acgl2Knobs {

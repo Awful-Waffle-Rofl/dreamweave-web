@@ -100,36 +100,9 @@ export function animFraction(t: number): number {
   return getAnimLevel(t) / 1024;
 }
 
-/**
- * The field-of-view scale a view-plane distance override gives:
- * Render::SetFOVInternal keeps vdist = ty / tan(fov/2), so at distance v the
- * half-angle's tangent is tan(fov₀/2) · g / v, where g is the game's own
- * distance. Returns the vertical FOV (degrees) for base `fovDeg` at ratio
- * g / v, capped below 180 (three.js cannot project 180°).
- */
-export function fovForViewDistanceRatio(fovDeg: number, ratio: number): number {
-  const half = Math.atan(Math.tan((fovDeg * Math.PI) / 360) * ratio);
-  return Math.min(179, (half * 360) / Math.PI);
-}
-
-/** Smallest near plane (metres) the portal zoom may shrink to. */
-export const ZOOM_NEAR_FLOOR = 1e-4;
-
-/**
- * The near-plane distance that keeps the near clip's screen footprint what it
- * is at the game's own FOV when the vertical FOV changes from `baseFovDeg` to
- * `zoomedFovDeg`: near scales by tan(base/2) / tan(zoomed/2). Without this the
- * portal-arrival zoom (up to 179 degrees) clips floor geometry closer than the
- * fixed near plane, and that clipped region covers a large share of the screen
- * and shows the clear colour. The price is depth precision, confined to the
- * zoom's brief duration, when distant geometry is compressed to the centre.
- * Clamped to [ZOOM_NEAR_FLOOR, baseNear]; never grows past the base.
- */
-export function nearForFovChange(baseNear: number, baseFovDeg: number, zoomedFovDeg: number): number {
-  const scaled = (baseNear * Math.tan((baseFovDeg * Math.PI) / 360)) / Math.tan((zoomedFovDeg * Math.PI) / 360);
-  if (!Number.isFinite(scaled)) return baseNear;
-  return Math.min(baseNear, Math.max(ZOOM_NEAR_FLOOR, scaled));
-}
+// The view-plane distance zoom's field of view and near plane are three-free camera maths shared with the acgl2 renderer
+// (@ac/world-geom cameraMatrices.ts, with their derivations); the portal renderer and SceneManager import them from here.
+export { fovForViewDistanceRatio, nearForFovChange, ZOOM_NEAR_FLOOR } from '@ac/world-geom/cameraMatrices.js';
 
 /**
  * The retail near plane for a vertical FOV (degrees), as `Render::set_vdst @ 0054b240`

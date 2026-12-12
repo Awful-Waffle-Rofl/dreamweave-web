@@ -57,11 +57,11 @@ const HOOK = `(async () => {
   const S = psMod.ParticleSystem.prototype;
   const origSys = S.update;
   S.update = function (dt) {
-    const before = this.totalEmitted;
+    const before = this.sim.totalEmitted;
     const r = origSys.call(this, dt);
     if (!this.isDegradedOut && !rec.counting) return r;
     if (!this.isDegradedOut) {
-      const n = this.totalEmitted - before;
+      const n = this.sim.totalEmitted - before;
       rec.updates++;
       if (n > rec.maxPerUpdate) rec.maxPerUpdate = n;
       if (n > 1) rec.multi++;
@@ -69,10 +69,10 @@ const HOOK = `(async () => {
     return r;
   };
   rec.tag = (ps) => { let id = rec.ids.get(ps); if (!id) { id = rec.nextId++; rec.ids.set(ps, id); } return id; };
-  rec.ages = (ps) => ps.particles.map((p) => +(ps.elapsedTime - p.birth).toFixed(3));
+  rec.ages = (ps) => ps.sim.particles.map((p) => +(ps.sim.elapsedTime - p.birth).toFixed(3));
   rec.describe = (ps) => ({
-    tag: rec.tag(ps), id: '0x' + ((ps.emitterInfo.id ?? 0) >>> 0).toString(16),
-    elapsed: +ps.elapsedTime.toFixed(3), emitted: ps.totalEmitted, live: ps.particles.length,
+    tag: rec.tag(ps), id: '0x' + ((ps.sim.info.id ?? 0) >>> 0).toString(16),
+    elapsed: +ps.sim.elapsedTime.toFixed(3), emitted: ps.sim.totalEmitted, live: ps.sim.particles.length,
     degradedOut: ps.isDegradedOut, done: ps.isDone, disposed: ps.isDisposed,
   });
   return true;
@@ -150,7 +150,7 @@ async function main(): Promise<void> {
     const el = window.__el; const out = [];
     for (const [anchor, set] of el.psp.objectSystems) {
       for (const ps of set) {
-        const info = ps.emitterInfo;
+        const info = ps.sim.info;
         if (!(info.totalParticles <= 0 && info.totalSeconds <= 0) || ps.isDisposed) continue;
         out.push({ ...el.describe(ps), ages: el.ages(ps) });
       }
