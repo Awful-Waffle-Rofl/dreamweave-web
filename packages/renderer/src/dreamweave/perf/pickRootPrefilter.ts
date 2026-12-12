@@ -3,27 +3,30 @@
  * server object root that three's recursive raycast cannot hit, without walking the root's tree.
  *
  * The hover find runs that pick every frame while the pointer is on the canvas (main.ts runHoverFind). Stock, it
- * calls `raycaster.intersectObject(root, true)` on every visible server object: three recurses the whole tree
- * (parts, degrade levels, held copies; about 2,450 nodes and 1,355 meshes at the census's Holtburg spot) and
- * runs Mesh.raycast's bounding-sphere test on every mesh, hidden ones included (three has no `visible` test).
- * Almost every root fails that test on every mesh, so it contributes nothing. Measured cost and saving:
+ * calls the drawn-only raycast (world/DrawnPick.intersectDrawn, three's `intersectObject(root, true)` minus hidden
+ * subtrees) on every visible server object: it recurses the whole visible tree (parts, degrade levels, held copies;
+ * about 2,450 nodes and 1,355 meshes at the census's Holtburg spot, before hidden subtrees were skipped) and runs
+ * Mesh.raycast's bounding-sphere test on every mesh it reaches. Almost every root fails that test on every mesh, so it
+ * contributes nothing. Measured cost and saving:
  * tools/bench-hover-pick.ts.
  *
  * What this does instead, per root:
  *   - a flat list of the root's tree (the root and every descendant, preorder), kept per root and rebuilt only
  *     after a `childadded` / `childremoved` event anywhere in that tree (each node in a list carries one shared
  *     listener); walking a flat array touches far less memory than three's recursion over `children`;
- *   - for each node, live: its `raycast`, its `layers` against the raycaster's, and RaycastBroadPhase.rayMayHit,
- *     the exact early-out three's own Mesh / InstancedMesh raycast takes before it reads a triangle.
- * The root is skipped only when no node could produce a hit; any root with one candidate gets the stock
- * `intersectObject(root, true)`, so its hits, their order and the held-copy resolution are three's own.
+ *   - for each node, live: its `visible` (a hidden node is skipped with its whole subtree, via the subtree end stored
+ *     beside the list, as intersectDrawn skips it), its `raycast`, its `layers` against the raycaster's, and
+ *     RaycastBroadPhase.rayMayHit, the exact early-out three's own Mesh / InstancedMesh raycast takes before it reads a
+ *     triangle.
+ * The root is skipped only when no node could produce a hit; any root with one candidate gets
+ * `intersectDrawn(root)`, so its hits, their order and the held-copy resolution are three's own.
  *
- * Identical result by construction: a skipped root is one whose stock intersectObject returns [] (each node's
+ * Identical result by construction: a skipped root is one whose intersectDrawn returns [] (each node is hidden, its
  * raycast is the base no-op, is not layer-tested, or returns before pushing a hit), and pickAtScreenPos ignores
  * a root with no hits. Conservative everywhere else: any raycast implementation other than Object3D's, Mesh's
  * and InstancedMesh's is a candidate; a mesh whose bounding sphere was never computed is a candidate (so this
  * pass never computes one where three would not have); nodes under a raycast that stops propagation stay in the
- * list (more candidates, never fewer). Visibility below the root is not read, as three does not read it.
+ * list (more candidates, never fewer). `visible` is read live, so a flip needs no rebuild.
  *
  * A root whose tree churns (dirty on CHURN_STREAK calls with no CHURN_CLEAN_RESET clean calls in a row between them) goes to the stock raycast for CHURN_COOLDOWN
  * calls instead of being rebuilt every call. Limit: a `children` array edited in place (not through add / remove /
@@ -52,6 +55,8 @@ const INSTANCED_RAYCAST = THREE.InstancedMesh.prototype.raycast;
 
 interface RootEntry {
   nodes: THREE.Object3D[];
+  /** ends[i]: the index just past node i's subtree (preorder), where a hidden node's walk resumes. Same length as `nodes`. */
+  ends: number[];
   dirty: boolean;
   /** Lists built for this root (tests, benches). */
   builds: number;
@@ -123,10 +128,22 @@ export const pickPrefilterStats = { builds: 0, nodesTested: 0, rootsSkipped: 0, 
 
 function build(root: THREE.Object3D, entry: RootEntry): void {
   const nodes = entry.nodes;
+  const ends = entry.ends;
   nodes.length = 0;
+  ends.length = 0;
   const stack: THREE.Object3D[] = [root];
+  const depths: number[] = [0];
+  /** Indices of the open ancestors of the node being added, shallowest first. */
+  const open: number[] = [];
+  const openDepth: number[] = [];
   while (stack.length) {
     const o = stack.pop()!;
+    const depth = depths.pop()!;
+    // Every open node at this depth or deeper has its subtree end here.
+    while (open.length && openDepth[openDepth.length - 1] >= depth) { ends[open.pop()!] = nodes.length; openDepth.pop(); }
+    open.push(nodes.length);
+    openDepth.push(depth);
+    ends.push(0);
     nodes.push(o);
     noteRoot(o, root);
     if (!listening.has(o)) {
@@ -135,8 +152,9 @@ function build(root: THREE.Object3D, entry: RootEntry): void {
       o.addEventListener('childremoved', onStructure as never);
     }
     const ch = o.children;
-    for (let i = ch.length - 1; i >= 0; i--) stack.push(ch[i]);
+    for (let i = ch.length - 1; i >= 0; i--) { stack.push(ch[i]); depths.push(depth + 1); }
   }
+  while (open.length) ends[open.pop()!] = nodes.length;
   entry.dirty = false;
   entry.builds++;
   pickPrefilterStats.builds++;
@@ -151,7 +169,7 @@ export function flatTree(root: THREE.Object3D): readonly THREE.Object3D[] {
 
 function entryOf(root: THREE.Object3D): RootEntry {
   let entry = entries.get(root);
-  if (!entry) { entry = { nodes: [], dirty: true, builds: 0, dirtyStreak: 0, cleanRun: 0, cooldown: 0 }; entries.set(root, entry); }
+  if (!entry) { entry = { nodes: [], ends: [], dirty: true, builds: 0, dirtyStreak: 0, cleanRun: 0, cooldown: 0 }; entries.set(root, entry); }
   return entry;
 }
 
@@ -199,12 +217,16 @@ export function rootMayBeHit(root: THREE.Object3D, raycaster: THREE.Raycaster): 
     entry.dirtyStreak = 0;
   }
   const nodes = entry.nodes;
-  for (let i = 0; i < nodes.length; i++) {
-    if (nodeMayHit(nodes[i], raycaster)) {
+  const ends = entry.ends;
+  for (let i = 0; i < nodes.length;) {
+    const o = nodes[i];
+    if (!o.visible) { i = ends[i]; continue; }
+    if (nodeMayHit(o, raycaster)) {
       pickPrefilterStats.nodesTested += i + 1;
       pickPrefilterStats.rootsKept++;
       return true;
     }
+    i++;
   }
   pickPrefilterStats.nodesTested += nodes.length;
   pickPrefilterStats.rootsSkipped++;

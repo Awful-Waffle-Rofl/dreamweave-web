@@ -1,17 +1,18 @@
 import type * as THREE from 'three';
 import { occluderNearer, selfWinsPick } from '@ac/world-geom/pickGeom.js';
+import { intersectDrawn } from './DrawnPick.js';
 
 /**
  * Whether `occluder` (the player's own model) is hit nearer along the ray than
  * `target`. SmartBox's find takes the nearest object under the mouse, and our
  * own character is one of them — server objects behind it are not "under the
- * mouse" (the hover tooltip / blink must not find them).
+ * mouse" (the hover tooltip / blink must not find them). Every ray here tests only what is drawn (DrawnPick.intersectDrawn).
  */
 export function occluderIsNearer(raycaster: THREE.Raycaster, occluder: THREE.Object3D | null | undefined, target: THREE.Object3D | null | undefined): boolean {
   if (!occluder || !occluder.visible || !target) return false;
-  const self = raycaster.intersectObject(occluder, true)[0];
+  const self = intersectDrawn(raycaster, occluder)[0];
   if (!self) return false;
-  const other = raycaster.intersectObject(target, true)[0];
+  const other = intersectDrawn(raycaster, target)[0];
   return occluderNearer(self.distance, other?.distance);
 }
 
@@ -25,7 +26,7 @@ export function occluderIsNearer(raycaster: THREE.Raycaster, occluder: THREE.Obj
  * drawn in third person: an invisible model is never found.
  */
 export function findsSelf(raycaster: THREE.Raycaster, playerModel: THREE.Object3D | null | undefined, target: THREE.Object3D | null | undefined): boolean {
-  const other = target ? raycaster.intersectObject(target, true)[0] : undefined;
+  const other = target ? intersectDrawn(raycaster, target)[0] : undefined;
   return !!selfHitUnderRay(raycaster, playerModel, other?.distance);
 }
 
@@ -36,7 +37,7 @@ export function findsSelf(raycaster: THREE.Raycaster, playerModel: THREE.Object3
  */
 export function selfHitUnderRay(raycaster: THREE.Raycaster, playerModel: THREE.Object3D | null | undefined, targetDistance: number | undefined): THREE.Intersection | null {
   if (!playerModel || !playerModel.visible) return null;
-  const self = raycaster.intersectObject(playerModel, true)[0];
+  const self = intersectDrawn(raycaster, playerModel)[0];
   if (!self) return null;
   return selfWinsPick(self.distance, targetDistance) ? self : null;
 }

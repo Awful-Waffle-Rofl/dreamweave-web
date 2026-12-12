@@ -7,8 +7,8 @@
  * held copies, multi-material meshes, a mesh with no bounding sphere yet, InstancedMesh, Points, Line, Sprite,
  * meshes on another layer, a mesh with no material, scaled and rotated parents) are cast with random rays at
  * random near / far and raycaster layers. For every ray:
- *   - a root the pre-filter rejects gets [] from three's own intersectObject(root, true);
- *   - three's intersectObjects over the kept roots equals it over all roots, hit for hit and in order;
+ *   - a root the pre-filter rejects gets [] from intersectDrawn (three's intersectObject minus hidden subtrees);
+ *   - intersectDrawn over the kept roots equals it over all roots, hit for hit and in order;
  *   - the real ServerObjectManager.pickAtScreenPos returns the same object and the same distance (Object.is)
  *     with the pre-filter on and off.
  * Structure: the flat lists follow childadded / childremoved anywhere in a root's tree.
@@ -24,12 +24,20 @@ import { runInNewContext } from 'node:vm';
 import {
   CHURN_CLEAN_RESET, CHURN_COOLDOWN, CHURN_STREAK, flatTree, PICK_PREFILTER_DREAMWEAVE_DEFAULT, pickPrefilterStats, rootListBuilds, rootMayBeHit, setPickPrefilterOverride,
 } from '../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
+import { intersectDrawn, drawnPickStats } from '../packages/renderer/src/world/DrawnPick.js';
 import { restoreHeldAttachments, takeHeldAttachments } from '../packages/renderer/src/world/ServerObjectManager.js';
 import { formatRatchet } from '../tools/lib/draw-census-lib.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 
 const perfSwitchOnForPickPrefilter = (i: { search: string; dreamWeave: boolean; urlOverrides: boolean }): boolean =>
   perfSwitchOn('pickprefilter', { ...i, dreamWeaveDefault: PICK_PREFILTER_DREAMWEAVE_DEFAULT });
+
+/** intersectDrawn over several roots, nearest first (what three's intersectObjects does for intersectObject). */
+function drawnAll(raycaster: THREE.Raycaster, roots: readonly THREE.Object3D[]): THREE.Intersection[] {
+  const all: THREE.Intersection[] = [];
+  for (const r of roots) all.push(...intersectDrawn(raycaster, r));
+  return all.sort((a, b) => a.distance - b.distance);
+}
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;
@@ -170,10 +178,10 @@ describe('PERF.hover-pick-prefilter - same hits as three', () => {
         for (const root of roots) {
           if (rootMayBeHit(root, raycaster)) { keptRoots.push(root); kept++; continue; }
           rejected++;
-          if (raycaster.intersectObject(root, true).length !== 0) rejectedNonEmpty++;
+          if (intersectDrawn(raycaster, root).length !== 0) rejectedNonEmpty++;
         }
-        const all = raycaster.intersectObjects(roots, true).map(hitKey);
-        const fromKept = raycaster.intersectObjects(keptRoots, true).map(hitKey);
+        const all = drawnAll(raycaster, roots).map(hitKey);
+        const fromKept = drawnAll(raycaster, keptRoots).map(hitKey);
         expect(fromKept).toEqual(all);
 
         setPickPrefilterOverride(false);
@@ -193,7 +201,7 @@ describe('PERF.hover-pick-prefilter - same hits as three', () => {
     expect(picksFound).toBeGreaterThan(300);
   });
 
-  it('keeps a root whose only possible hit is a hidden degrade-level mesh, a Points, a Line or a Sprite', () => {
+  it('drops a root whose only mesh is hidden, and keeps one holding a Points, a Line or a Sprite', () => {
     const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 1, 10), new THREE.Vector3(0, 0, -1));
     raycaster.camera = CAMERA;
     const hiddenOnly = new THREE.Group();
@@ -206,28 +214,41 @@ describe('PERF.hover-pick-prefilter - same hits as three', () => {
       Object.assign(new THREE.Sprite(new THREE.SpriteMaterial()), {}),
     ];
     (kinds[2] as THREE.Sprite).position.set(0, 1, 0);
-    for (const root of [hiddenOnly, ...kinds.map((k) => new THREE.Group().add(k))]) {
+    // a hidden mesh is not drawn, so it is no pick candidate: the pick finds nothing in the root and the pre-filter drops it
+    hiddenOnly.updateMatrixWorld(true);
+    expect(intersectDrawn(raycaster, hiddenOnly)).toEqual([]);
+    expect(rootMayBeHit(hiddenOnly, raycaster)).toBe(false);
+    for (const root of kinds.map((k) => new THREE.Group().add(k))) {
       root.updateMatrixWorld(true);
-      expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+      expect(intersectDrawn(raycaster, root).length).toBeGreaterThan(0);
       expect(rootMayBeHit(root, raycaster)).toBe(true);
     }
   });
 
-  it('finds a mesh or InstancedMesh three has never raycast (no bounding sphere yet) on the first pick', () => {
-    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, -1));
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
-    const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial(), 1);
-    im.setMatrixAt(0, new THREE.Matrix4());
-    for (const o of [mesh, im]) {
-      const root = new THREE.Group().add(o);
-      root.updateMatrixWorld(true);
-      expect(o instanceof THREE.InstancedMesh ? o.boundingSphere : mesh.geometry.boundingSphere).toBeNull();
-      const som = somWith([root]);
-      setPickPrefilterOverride(true);
-      const pick = som.pickAtScreenPos(raycaster);
-      expect(pick?.obj.mesh).toBe(root);
-      expect(pick?.distance).toBeCloseTo(9.5);
-    }
+  it('a hidden subtree is skipped as a whole, and the walk resumes after it (subtree ends)', () => {
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0, 1, 10), new THREE.Vector3(0, 0, -1));
+    const box = (): THREE.Mesh => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); m.position.set(0, 1, 0); m.geometry.computeBoundingSphere(); return m; };
+    // root > [ a > [ a1 > [deepVisibleMesh], a2 ], b ]: a is hidden, so deepVisibleMesh (itself visible) is not drawn
+    const root = new THREE.Group();
+    const a = new THREE.Group(); const a1 = new THREE.Group(); const a2 = new THREE.Group(); const b = new THREE.Group();
+    root.add(a, b); a.add(a1, a2);
+    const deep = box(); a1.add(deep);
+    a.visible = false;
+    root.updateMatrixWorld(true);
+    expect(intersectDrawn(raycaster, root)).toEqual([]);
+    expect(rootMayBeHit(root, raycaster)).toBe(false);
+    // a visible mesh in the sibling AFTER the hidden subtree is still found: the walk resumes at the subtree's end
+    const sib = box(); b.add(sib);
+    root.updateMatrixWorld(true);
+    for (let k = 0; k < CHURN_CLEAN_RESET + 1; k++) expect(rootMayBeHit(root, raycaster)).toBe(true);
+    expect(intersectDrawn(raycaster, root)[0]?.object).toBe(sib);
+    // and a mesh in the hidden branch's own later child (a2) is skipped; un-hiding the branch brings back both
+    a2.add(box());
+    root.updateMatrixWorld(true);
+    expect(intersectDrawn(raycaster, root).map((h) => h.object)).not.toContain(deep);
+    a.visible = true; // a flip needs no rebuild: visible is read live
+    expect(intersectDrawn(raycaster, root).map((h) => h.object)).toContain(deep);
+    expect(rootMayBeHit(root, raycaster)).toBe(true);
   });
 
   it('rejects a root whose meshes are only on a layer the raycaster does not test', () => {
@@ -236,10 +257,10 @@ describe('PERF.hover-pick-prefilter - same hits as three', () => {
     mesh.layers.set(2);
     const root = new THREE.Group().add(mesh);
     root.updateMatrixWorld(true);
-    expect(raycaster.intersectObject(root, true)).toEqual([]);
+    expect(intersectDrawn(raycaster, root)).toEqual([]);
     expect(rootMayBeHit(root, raycaster)).toBe(false);
     raycaster.layers.enable(2);
-    expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+    expect(intersectDrawn(raycaster, root).length).toBeGreaterThan(0);
     expect(rootMayBeHit(root, raycaster)).toBe(true);
   });
 });
@@ -292,7 +313,7 @@ describe('PERF.hover-pick-prefilter - the flat lists follow structure changes', 
     sub.position.set(0, 0, 0); r1.updateMatrixWorld(true);
     expect(flatTree(r2)).not.toContain(m);
     expect(rootMayBeHit(r1, raycaster)).toBe(true);
-    expect(raycaster.intersectObject(r1, true)[0]?.object).toBe(m);
+    expect(intersectDrawn(raycaster, r1)[0]?.object).toBe(m);
   });
 
   it('a server root nested inside another root stays current in both lists', () => {
@@ -315,7 +336,7 @@ describe('PERF.hover-pick-prefilter - the flat lists follow structure changes', 
     const check = (want: boolean): void => {
       outer.updateMatrixWorld(true);
       for (const r of [outer, nested]) {
-        expect(raycaster.intersectObject(r, true).length > 0).toBe(want);
+        expect(intersectDrawn(raycaster, r).length > 0).toBe(want);
         expect(settle(r)).toBe(want);
       }
     };
@@ -335,19 +356,16 @@ describe('PERF.hover-pick-prefilter - less work', () => {
     // a ray straight up from far below everything: no root is hit
     const raycaster = new THREE.Raycaster(new THREE.Vector3(0, -1000, 0), new THREE.Vector3(1, 0, 0));
     raycaster.camera = CAMERA;
-    let calls = 0;
-    const own = raycaster.intersectObject.bind(raycaster);
-    raycaster.intersectObject = ((o: THREE.Object3D, rec?: boolean, out?: THREE.Intersection[]) => { calls++; return own(o, rec, out); }) as typeof raycaster.intersectObject;
+    // a pick's raycast of one root is one intersectDrawn call (drawnPickStats)
+    const measured = <T>(pick: () => T): { calls: number; value: T } => { const c0 = drawnPickStats.calls; const value = pick(); return { calls: drawnPickStats.calls - c0, value }; };
+    const callsOf = (pick: () => unknown): number => measured(pick).calls;
 
     setPickPrefilterOverride(false);
-    expect(som.pickAtScreenPos(raycaster)).toBeNull();
-    expect(calls).toBe(40);
+    expect(callsOf(() => expect(som.pickAtScreenPos(raycaster)).toBeNull())).toBe(40);
 
-    calls = 0;
     setPickPrefilterOverride(true);
     const builds0 = pickPrefilterStats.builds;
-    for (let f = 0; f < 10; f++) expect(som.pickAtScreenPos(raycaster)).toBeNull();
-    expect(calls).toBe(0);
+    expect(callsOf(() => { for (let f = 0; f < 10; f++) expect(som.pickAtScreenPos(raycaster)).toBeNull(); })).toBe(0);
     expect(pickPrefilterStats.builds - builds0).toBeLessThanOrEqual(40); // every root at most once (lists built earlier are reused)
     const builds1 = pickPrefilterStats.builds;
     for (let f = 0; f < 10; f++) som.pickAtScreenPos(raycaster);
@@ -357,13 +375,10 @@ describe('PERF.hover-pick-prefilter - less work', () => {
     const target = roots[3];
     const at = new THREE.Vector3().setFromMatrixPosition(target.children[0].children[0].matrixWorld);
     raycaster.set(new THREE.Vector3(at.x, 500, at.z), new THREE.Vector3(0, -1, 0));
-    calls = 0;
-    const pre = som.pickAtScreenPos(raycaster);
-    const preCalls = calls;
+    const { calls: preCalls, value: pre } = measured(() => som.pickAtScreenPos(raycaster));
     setPickPrefilterOverride(false);
-    calls = 0;
-    const stock = som.pickAtScreenPos(raycaster);
-    expect(calls).toBe(40);
+    const { calls: stockCalls, value: stock } = measured(() => som.pickAtScreenPos(raycaster));
+    expect(stockCalls).toBe(40);
     expect(preCalls).toBeLessThan(40);
     expect(preCalls).toBeGreaterThan(0);
     expect(pre?.obj).toBe(stock?.obj);
@@ -423,7 +438,7 @@ describe('PERF.hover-pick-prefilter - review fixes', () => {
       root.updateMatrixWorld(true);
       if (rootMayBeHit(root, raycaster)) kept++;
       if (f % 2 === 0) expect(rootMayBeHit(root, raycaster)).toBe(true); // a second pick in the same frame (a click): clean
-      expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0); // the box on the ray: never skippable
+      expect(intersectDrawn(raycaster, root).length).toBeGreaterThan(0); // the box on the ray: never skippable
       part.remove(fx);
     }
     expect(kept).toBe(PICKS);
@@ -445,7 +460,7 @@ describe('PERF.hover-pick-prefilter - review fixes', () => {
     root.updateMatrixWorld(true);
     expect(rootMayBeHit(root, raycaster)).toBe(false);
     marker.raycast = (_r: THREE.Raycaster, out: THREE.Intersection[]) => { out.push({ distance: 3, point: new THREE.Vector3(), object: marker } as THREE.Intersection); };
-    expect(raycaster.intersectObject(root, true).length).toBe(1);
+    expect(intersectDrawn(raycaster, root).length).toBe(1);
     expect(rootMayBeHit(root, raycaster)).toBe(true);
   });
 
@@ -461,10 +476,10 @@ describe('PERF.hover-pick-prefilter - review fixes', () => {
     const root = new THREE.Group().add(sm);
     root.updateMatrixWorld(true);
     expect(rootMayBeHit(root, raycaster)).toBe(true);
-    expect(raycaster.intersectObject(root, true).length).toBeGreaterThan(0);
+    expect(intersectDrawn(raycaster, root).length).toBeGreaterThan(0);
     root.position.set(0, 90, 0); root.updateMatrixWorld(true);
     expect(rootMayBeHit(root, raycaster)).toBe(true); // off the ray, still handed to three
-    expect(raycaster.intersectObject(root, true)).toEqual([]);
+    expect(intersectDrawn(raycaster, root)).toEqual([]);
   });
 
   it('the census ratchet labels matrixWalk visits as a count, not time, and nothing else', () => {

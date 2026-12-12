@@ -55,7 +55,8 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenS
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
 import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLightTint } from '../effects/ObjectLights.js';
-import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
+import { syncHeldCopiesForHidden } from './HiddenDraw.js';
+import { intersectDrawn } from './DrawnPick.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
@@ -104,6 +105,8 @@ const OBJECT_GRID_LARGE = 4;
 const OBJECT_GRID_MIN_OBJECTS = 32;
 /** How long (s) a blip placement that found no valid position stands for the same server spot while nothing was created, deleted or placed. */
 const PLACEMENT_MISS_HOLD = 0.1;
+/** pickAtScreenPos's per-root hit list, reused across roots and calls (cleared after each pick so it pins no mesh). */
+const PICK_HITS: THREE.Intersection[] = [];
 /** A world change this far (m) past MAX_PHYSICS_DISTANCE can still touch a blip search (its reach is 4 m). */
 const PLACEMENT_CHANGE_SLACK = 8;
 
@@ -2941,16 +2944,17 @@ export class ServerObjectManager {
       if (!obj.mesh || !obj.mesh.visible || isOffscreenSuppressed(obj.mesh)) continue;
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
-      const intersections = raycaster.intersectObject(obj.mesh, true);
-      // A part the object's PhysicsState no-drew (a Hidden holder's held items, a NoDraw holder's own parts) is not drawn,
-      // so retail's select pass (CPhysicsPart::Draw @ 0050d7a0) cannot find it: three's raycast ignores `visible`, so skip it here.
-      const hit = obj.mesh.userData[HIDDEN_DRAW_ACTIVE_KEY] === true ? firstDrawnHit(intersections, obj.mesh) : intersections[0];
+      // Only what is drawn can be found (intersectDrawn: DegradeLod's hidden base meshes, a Hidden holder's hidden held copies and
+      // any other hidden subtree are skipped; retail's select pass tests only the drawn part, RenderDeviceD3D::DrawMesh @ 005a0860
+      // -> Render::GfxObjUnderSelectionRay @ 0054c740, and CPhysicsPart::Draw @ 0050d7a0 never reaches a no-drawn one).
+      const hit = intersectDrawn(raycaster, obj.mesh, PICK_HITS)[0];
       if (hit && hit.distance < closestDist) {
         closestDist = hit.distance;
         const held = heldCopyGuidAt(hit.object, obj.mesh);
         closestObj = (held && this.objects.get(held)) || obj;
       }
     }
+    PICK_HITS.length = 0;
 
     // BUG.uihidden-never-read — retail UIElement_SmartBoxWrapper::
     // RecvNotice_SmartBoxObjectFound @ 004e5ad0 opens with: if the found
