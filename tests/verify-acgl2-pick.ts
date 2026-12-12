@@ -270,11 +270,19 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     expect(s.so.pick(missRay)).toBeNull();
     s.r.fake.setQuiet(true);
     try {
+      // Three shapes, so a reading says where an allocation is: a ray beside every part (the sphere stage only), a ray through 20 parts, and both alternating.
+      const shapes: Array<[string, () => void]> = [
+        ['miss', () => { s.so.pick(missRay); }],
+        ['hit', () => { s.so.pick(hitRay); }],
+      ];
       let flip = false;
-      const once = (): void => { flip = !flip; s.so.pick(flip ? hitRay : missRay); };
-      const res = allocPerFrame(once, {});
-      expect(res.dirty, describeAlloc(res)).toBeLessThan(30);
-      expect(Math.abs(res.bytesPerFrame), describeAlloc(res)).toBeLessThan(1);
+      shapes.push(['alternating', () => { flip = !flip; s.so.pick(flip ? hitRay : missRay); }]);
+      for (const [name, once] of shapes) {
+        const res = allocPerFrame(once, {});
+        expect(res.dirty, `${name}: ${describeAlloc(res)}`).toBeLessThan(30);
+        expect(Math.abs(res.bytesPerFrame), `${name}: ${describeAlloc(res)}`).toBeLessThan(1);
+      }
+      const once = shapes[2][1];
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
       let sink: Float64Array | null = null;
       const leak = allocPerFrame(() => { once(); sink = new Float64Array(4); }, {});

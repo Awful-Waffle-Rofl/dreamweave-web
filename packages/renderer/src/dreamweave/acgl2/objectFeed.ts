@@ -78,6 +78,16 @@ export interface Acgl2ObjectTarget {
   setScale(h: number, objScale: number): boolean;
   /** The host's PhysicsState changed after create (`CPhysicsObj::set_state`, #482): only a LightingOn edge changes the object's lights. */
   setPhysicsState(h: number, state: number): boolean;
+  /** The nearest part the last frame drew under a world-space ray (A5.3: `ServerObjects.pick`), or null. The answer is the layer's reused record: read it at once. Absent: nothing is found. */
+  pick?(ray: Acgl2PickRay): { readonly handle: number; readonly distance: number } | null;
+}
+
+/** A world-space ray as the layer takes it (the three.js `Ray` shape plus the range). */
+export interface Acgl2PickRay {
+  origin: { x: number; y: number; z: number };
+  direction: { x: number; y: number; z: number };
+  near: number;
+  far: number;
 }
 
 /** The slice of the host's `ServerObject` the feed reads. */
@@ -270,6 +280,39 @@ export class Acgl2ObjectFeed {
 
   /** Whether the object's parts are hidden from three this frame (acgl2 drew it). */
   isDrawn(guid: number): boolean { return this.recs.get(guid)?.posed === true; }
+
+  /**
+   * The guid of the world object acgl2's object `h` stands for: an object the feed created, or a held copy it attached (the item's own guid, so a hit on a
+   * held sword finds the sword). 0 when `h` is none of them. Host side only, walks the books: it runs per pick, not per frame (A5.3).
+   */
+  handleToGuid(h: number): number {
+    if (h < 0) return 0;
+    let found = 0;
+    this.recs.forEach((rec, guid) => {
+      if (found !== 0) return;
+      if (rec.h === h) { found = guid; return; }
+      for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h === h) { found = rec.held[i].guid as number; return; }
+    });
+    return found;
+  }
+
+  private readonly pickHit = { guid: 0, distance: 0 };
+
+  /**
+   * What acgl2 answers for a pick ray (A5.3): the guid of the nearest object the last frame drew under it and the distance, or null. Only the objects this
+   * feed holds are asked about, so an object three still draws is not in the answer (`isDrawn` names the roots the host leaves to acgl2). The record is reused.
+   */
+  pick(ray: Acgl2PickRay): { readonly guid: number; readonly distance: number } | null {
+    const t = this.target;
+    if (!t || !t.pick) return null;
+    const hit = t.pick(ray);
+    if (hit === null) return null;
+    const guid = this.handleToGuid(hit.handle);
+    if (guid === 0) return null;
+    const out = this.pickHit;
+    out.guid = guid; out.distance = hit.distance;
+    return out;
+  }
 
   /**
    * One frame, BEFORE acgl2's `beginFrame`: create what is new, rebuild what changed its look, pose what is drawn, take out what is gone. A fault in one
