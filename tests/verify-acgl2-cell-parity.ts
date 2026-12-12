@@ -242,7 +242,51 @@ describe.skipIf(!HAS_DATS)('acgl2 cell filing vs three.js EnvCellRenderer (Holtb
     expect(a.cellStats.animatedSkipped).toBe(animated);
     expect(a.cellStats.stabs).toBeGreaterThanOrEqual(others * 0.99); // a stab with no part filed (no drawable geometry) is not counted
     expect(a.cellStats.scriptedSkipped).toBe(0);
+    expect(a.cellStats.punchOnlyDropped).toBe(0); // no retail cell has an outside portal and no mesh
+    // The per-cell listing agrees: every DAT stab with an id is either filed or listed with its reason, and the animated ones are exactly the unfiled ones.
+    let listed = 0, unfiledAnimated = 0;
+    for (const lb of [HOLTBURG, DUNGEON, TOWN]) {
+      for (const id of cellIds[lb]) {
+        const ec = world.envCellRenderer.loadEnvCell(id)!;
+        const st = a.cellStabs(id)!;
+        listed += st.filed.length + st.unfiled.length;
+        for (const u of st.unfiled) { expect(ec.staticObjects[u.index].id).toBe(u.id); if (u.reason === 'animated') unfiledAnimated++; }
+        expect(listed).toBeGreaterThan(0);
+      }
+    }
+    expect(unfiledAnimated).toBe(animated);
+    expect(listed).toBe([HOLTBURG, DUNGEON, TOWN].reduce((n, lb) => n + cellIds[lb].reduce((m, id) => m + world.envCellRenderer.loadEnvCell(id)!.staticObjects.filter((s) => s.id).length, 0), 0));
   });
+
+  it('context restore on the real dats with cells loaded: every cell\'s punch id points at the rebuilt arena range, and cells load and unload afterwards', () => {
+    const fake = createFakeGl();
+    const b = new Acgl2({ gl: fake.gl });
+    expect(b.finishPrograms()).toBeNull();
+    b.attachDats(dats);
+    const ids = [...cellIds[HOLTBURG].slice(0, 40), ...cellIds[DUNGEON].slice(0, 40)];
+    for (const id of ids) expect(b.loadCell(id)).toBe(true);
+    const w = b.world!;
+    let punched = 0;
+    for (const id of ids) {
+      const rec = b.cellLib!.get(id)!;
+      if (rec.punchId >= 0) { punched++; expect(w.punchRange(rec.punchId)).toEqual({ first: rec.punchFirst, count: rec.punchCount }); }
+    }
+    expect(punched).toBeGreaterThan(0);
+    const arenaBefore = b.arena;
+    b.restoreContext();
+    expect(b.arena).not.toBe(arenaBefore);
+    expect(b.finishPrograms()).toBeNull();
+    for (const id of ids) {
+      const rec = b.cellLib!.get(id)!;
+      if (rec.punchId >= 0) expect(w.punchRange(rec.punchId)).toEqual({ first: rec.punchFirst, count: rec.punchCount });
+      expect(rec.punchCount > 0).toBe(rec.punchId >= 0);
+    }
+    expect(b.loadCell(cellIds[HOLTBURG][41])).toBe(true);
+    for (const id of ids) b.unloadCell(id);
+    b.unloadCell(cellIds[HOLTBURG][41]);
+    expect(w.liveCells).toBe(0);
+    expect(w.liveParts).toBe(0);
+  }, 120_000);
 
   it('lifecycle on the real dats: unloading every cell gives back the parts, nodes, meshes, surface slots, texture layers and block slots', () => {
     // A second rig, so the first one's parity state is untouched.

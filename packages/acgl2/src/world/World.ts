@@ -592,8 +592,9 @@ export class World {
 
   private fileInCell(i: number, listId: number, e: CellEntry): void {
     const n = this.allocNode();
-    this.nodePart[n] = i; this.nodeNext[n] = this.cellLists.get(listId) ?? -1;
-    this.cellLists.set(listId, n);
+    const key = listId | 0; // the lists are keyed by the id as a signed int32: always a Smi, so a lookup from a Uint32Array element allocates nothing
+    this.nodePart[n] = i; this.nodeNext[n] = this.cellLists.get(key) ?? -1;
+    this.cellLists.set(key, n);
     if (!e.lists.includes(listId)) e.lists.push(listId);
   }
 
@@ -615,7 +616,8 @@ export class World {
     }
     for (const listId of e.lists) {
       let prev = -1;
-      let n = this.cellLists.get(listId) ?? -1;
+      const key = listId | 0;
+      let n = this.cellLists.get(key) ?? -1;
       let head = n;
       while (n >= 0) {
         const nx = this.nodeNext[n];
@@ -625,7 +627,7 @@ export class World {
         } else prev = n;
         n = nx;
       }
-      if (head < 0) this.cellLists.delete(listId); else this.cellLists.set(listId, head);
+      if (head < 0) this.cellLists.delete(key); else this.cellLists.set(key, head);
     }
     this.cellEntries.delete(id);
     const slot = e.slot;
@@ -636,8 +638,16 @@ export class World {
 
   /** First node of a cell's list (-1: none). Walk with `nodePartAt` / `nodeNextAt`; claim each part with `claimPart` so it draws once per frame. */
   cellListHead(cellId: number): number {
-    // `cellId >>> 0` on an id above 2^31 makes a new heap number per call (measured: 16 B each): only a negative (signed) id needs it.
-    const n = this.cellLists.get(cellId >= 0 ? cellId : cellId >>> 0);
+    // The lists are keyed by `id | 0` (a Smi). `cellId >>> 0` on an id above 2^31 would make a new heap number per call (measured: 16 B each).
+    const n = this.cellLists.get(cellId | 0);
+    return n === undefined ? -1 : n;
+  }
+  /**
+   * `cellListHead(ids[at])` for a typed array of cell ids (the host's `CellIdSet.ids`). Prefer this in the frame path: an id above 2^31 read from a
+   * Uint32Array is a heap number as soon as it is passed to a function that is not inlined (16 B per call, measured), and here it never leaves this function.
+   */
+  cellListHeadAt(ids: Uint32Array, at: number): number {
+    const n = this.cellLists.get(ids[at] | 0);
     return n === undefined ? -1 : n;
   }
   nodePartAt(n: number): number { return this.nodePart[n]; }
@@ -1051,6 +1061,8 @@ export class World {
 
   /** Re-point a punch mesh at a new arena range (context restore: the loader re-adds its geometry). */
   setPunchMesh(id: number, first: number, count: number): void { this.punchFirst[id] = first; this.punchCount[id] = count; }
+  /** The arena range a punch id currently points at (diagnostics, tests). */
+  punchRange(id: number): { first: number; count: number } { return { first: this.punchFirst[id] ?? 0, count: this.punchCount[id] ?? 0 }; }
 
   /** The Frame / Blocks uniform buffers were re-created (context restore). */
   rebuildUbos(ubos: FrameUbos): void { this.ubos = ubos; }
