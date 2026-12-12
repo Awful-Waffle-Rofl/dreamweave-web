@@ -1,6 +1,6 @@
 /**
  * acgl2 sky (A4.5), the host frame (dreamweave/acgl2/frame.ts): where the sky sits in the frame when acgl2 draws it. Pass 0 comes after the clear and before the
- * world, pass 1 after the world's alpha; three's pre-pass no longer sees the sky objects' pivots (it keeps the clear, the gradient and the script anchors); the FrameInput
+ * world, pass 1 after the opaque world, before the alpha list; three's pre-pass no longer sees the sky objects' pivots (it keeps the clear, the gradient and the script anchors); the FrameInput
  * carries the sky only when acgl2 draws it; and without pivots the frame is exactly the old one. A recording fake renderer and fake Acgl2, as verify-acgl2-host-frame.ts.
  */
 import * as THREE from 'three';
