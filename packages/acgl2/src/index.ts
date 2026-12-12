@@ -19,6 +19,9 @@ import { makeStandardPipelines } from './draw/Pipelines.js';
 import { World, type ModelStore } from './world/World.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
 import { BatchTable, ModelLib } from './world/ModelLib.js';
+import { CellLib } from './world/CellLib.js';
+import { CellLoader, type CellLoaderStats } from './world/CellLoader.js';
+import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
@@ -34,10 +37,11 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats } from './world/World.js';
 export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/WorldLoader.js';
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
+export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
 export * from './world/CellBake.js';
 
@@ -96,6 +100,23 @@ export interface FrameInput {
   /** Seconds, for animated surfaces (UV scroll); 0 when omitted. */
   timeSec?: number;
 }
+
+/**
+ * One frame of env-cell visibility as the host's cell feed hands it over (the host's `CellFrame`; this package never imports it, so the shape is
+ * restated here and the host's object is assignable). The host REUSES the object and its sets: read it during the call, copy what is kept.
+ */
+export interface CellFrameInput {
+  mode: number;
+  frameNo: number;
+  landscape: boolean;
+  readonly drawnCells: ReadonlySet<number>;
+  readonly viewRects: ReadonlyMap<number, { x0: number; y0: number; x1: number; y1: number }>;
+  readonly openGateCells: ReadonlySet<number>;
+  readonly pool: ReadonlySet<number>;
+}
+
+/** What `setCellFrame` last recorded (scalars only: no per-frame allocation). The cell DRAW path (A2.5) replaces this stub. */
+export interface CellFrameRecord { frames: number; mode: number; frameNo: number; landscape: boolean; drawn: number; viewRects: number; openGate: number; pool: number }
 
 export interface DrawTarget {
   framebuffer: WebGLFramebuffer | null;
@@ -189,6 +210,9 @@ export class Acgl2 {
   /** Dat-backed loading (set by `attachDats`). */
   readonly loader: WorldLoader | null = null;
   readonly lib: ModelLib | null = null;
+  /** Env cells (M2): the cell library and the loader that files cells into the world (set by `attachDats`). */
+  readonly cellLib: CellLib | null = null;
+  readonly cellLoader: CellLoader | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -297,7 +321,7 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'cellLib' | 'cellLoader']: Acgl2[K] };
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -312,6 +336,9 @@ export class Acgl2 {
       this.world.setTerrainTextures(tt, new CellLayerTexture(this.gl, this.cache), texMerge);
     }
     mutable.loader = new WorldLoader(this.world, lib, dats, this.arena);
+    // The cell side reads `getFileData` only; `hasFile` is the DatFileSource contract it never calls.
+    mutable.cellLib = new CellLib(lib, { cell: dats.cell as unknown as DatFileSource, portal: dats.portal }, this.world);
+    mutable.cellLoader = new CellLoader(this.world, lib, this.cellLib!, this.cellLib!, this.loader!);
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -336,6 +363,36 @@ export class Acgl2 {
   setObjectsLoaded(landblockId: number, on: boolean): void {
     if (!this.loader) throw new Error('acgl2: attachDats first');
     if (on) this.loader.loadBlock(landblockId, true); else this.loader.unloadObjects(landblockId);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------ env cells (M2)
+  // The host's `Acgl2CellFeed` (dreamweave/acgl2/cellFeed.ts): loadCell / unloadCell / setCellFrame. Cell ids are FULL ids.
+
+  /**
+   * Build env cell `cellId` from the dats and file it (its mesh and its static objects) into the world. False when acgl2 did not take the cell: the dats have
+   * no such cell, or the world is full of blocks nearer the focus (counted in `cellStats.refused`); the host asks again later. True also when it already holds it.
+   */
+  loadCell(cellId: number): boolean {
+    if (!this.cellLoader) throw new Error('acgl2: attachDats first');
+    return this.cellLoader.loadCell(cellId);
+  }
+
+  /** Give a cell back (its parts, its mesh, surfaces and texture layers); a cell that is not held is ignored. */
+  unloadCell(cellId: number): void { this.cellLoader?.unloadCell(cellId); }
+
+  /** Cell filing counters. */
+  get cellStats(): Readonly<CellLoaderStats> {
+    return this.cellLoader?.stats ?? { cells: 0, noData: 0, refused: 0, stabs: 0, animatedSkipped: 0, scriptedSkipped: 0, spilled: 0, spillUnknown: 0 };
+  }
+
+  /** The last `setCellFrame` snapshot, as scalars. A2.5 consumes the frame; until then it is only recorded. */
+  readonly cellFrameRecord: CellFrameRecord = { frames: 0, mode: 0, frameNo: 0, landscape: true, drawn: 0, viewRects: 0, openGate: 0, pool: 0 };
+
+  /** This frame's cell visibility. Stub (A2.2): records the counts; the frame is the host's reused object, so nothing of it is kept. */
+  setCellFrame(frame: CellFrameInput): void {
+    const r = this.cellFrameRecord;
+    r.frames++; r.mode = frame.mode; r.frameNo = frame.frameNo; r.landscape = frame.landscape;
+    r.drawn = frame.drawnCells.size; r.viewRects = frame.viewRects.size; r.openGate = frame.openGateCells.size; r.pool = frame.pool.size;
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -465,6 +522,7 @@ export class Acgl2 {
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
+    this.cellLib?.rebuild(); // after `loader.rebuild(arena)` (ModelLib.rebuildArena): re-adds the punch meshes and re-points the World's punch ids
     this.frameBegun = false;
     this.cache.invalidate();
     this.executor.reset();

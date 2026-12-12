@@ -1,0 +1,431 @@
+/**
+ * acgl2 cell filing (M2, A2.2), dat-free: env cells as part lists in the World, through the real CellLib / ModelLib / World / WorldLoader with the dat
+ * reads stubbed (a hand-built two-room "dungeon" with a stair-like stab that reaches from one room into the other).
+ *
+ * Every expectation is derived here from the cell and stab definitions below (frames, boxes, the portal), never from CellLoader's own output. The
+ * dat-dependent twin against three.js's EnvCellRenderer is tests/verify-acgl2-cell-parity.ts.
+ */
+import { getHeapSpaceStatistics } from 'node:v8';
+import { describe, expect, it } from 'vitest';
+import {
+  Acgl2, BLOCK_SIZE, CellLib, CellLoader, MAX_BLOCKS, ModelLib, PART_CELL, PART_CELL_MESH, WorldLoader,
+  type CellData, type CellFrameInput, type ObjectRec,
+} from '../packages/acgl2/src/index.js';
+import { acFrameMatrix } from '../packages/world-geom/src/index.js';
+import type { CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
+import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+
+const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
+const BX = 0xa9, BY = 0xb4;
+const OX = BX * BLOCK_SIZE, OZ = BY * BLOCK_SIZE;
+const CELL_A = 0xa9b40101, CELL_B = 0xa9b40102, CELL_C = 0xa9b40103;
+const Q_ID = { w: 1, x: 0, y: 0, z: 0 };
+const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+// ---------------------------------------------------------------------------------------------------------------- the world we build
+
+type Box = { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
+const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): Box => ({ minX: x0, minY: y0, minZ: z0, maxX: x1, maxY: y1, maxZ: z1 });
+
+/** Stab models. Each is a Setup of one part (a GfxObj whose vertices are the two corners of `box`); `anim` / `script` are the Setup's default animation / script ids. */
+const MODELS: Record<number, { gfx: number; box: Box; anim: number; script: number }> = {
+  0x02000001: { gfx: 0x01000001, box: box(0, -0.5, -0.5, 6, 0.5, 0.5), anim: 0, script: 0 }, // the long one: 6 m
+  0x02000002: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), anim: 0, script: 0 }, // a 1 m cube
+  0x02000003: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), anim: 7, script: 0 }, // animated
+  0x02000004: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), anim: 0, script: 9 }, // scripted
+};
+
+const frameAt = (x: number, y: number, z: number) => ({ origin: { x, y, z }, orientation: Q_ID });
+
+type V = { origin: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; uvs: Array<{ u: number; v: number }> };
+const vtx = (x: number, y: number, z: number): V => ({ origin: { x, y, z }, normal: { x: 0, y: 0, z: 1 }, uvs: [{ u: x, v: y }] });
+const poly = (vertexIndices: number[], posSurface: number, sidesType = 0) =>
+  ({ stippling: 0, sidesType, posSurface, negSurface: 0, vertexIndices, posUVIndices: vertexIndices.map(() => 0), negUVIndices: [] as number[] });
+
+/** A 4 x 4 x 3 room: a floor, one wall, an outside doorway (polygon 20) and a door to cell `other` (polygon 24). */
+function room(other: number): { cellStruct: CellStruct; cellPortals: Array<{ polygonId: number; otherCellId: number }> } {
+  const vertices = new Map<number, V>([
+    [0, vtx(0, 0, 0)], [1, vtx(4, 0, 0)], [2, vtx(4, 4, 0)], [3, vtx(0, 4, 0)],
+    [4, vtx(0, 0, 3)], [5, vtx(4, 0, 3)], [6, vtx(4, 4, 3)], [7, vtx(0, 4, 3)],
+    [17, vtx(1, 0, 0)], [18, vtx(2, 0, 0)], [19, vtx(2, 0, 2)], [20, vtx(1, 0, 2)],
+  ]);
+  const polygons = new Map<number, ReturnType<typeof poly>>([
+    [1, poly([0, 1, 2, 3], 0)], [2, poly([0, 1, 5, 4], 0, 1)], [20, poly([17, 18, 19, 20], 0)], [24, poly([1, 2, 6, 5], 0)],
+  ]);
+  return {
+    cellStruct: { vertexArray: { vertices }, polygons } as unknown as CellStruct,
+    cellPortals: [{ polygonId: 20, otherCellId: 0xffff }, { polygonId: 24, otherCellId: other }],
+  };
+}
+
+type StabDef = { id: number; frame: ReturnType<typeof frameAt> };
+function cellData(origin: { x: number; y: number; z: number }, other: number, stabs: StabDef[]): CellData {
+  const r = room(other);
+  return {
+    cellStruct: r.cellStruct,
+    source: { surfaces: [0x08000001], position: { origin, orientation: Q_ID }, cellPortals: r.cellPortals, staticObjects: stabs },
+  };
+}
+
+/** A at x 10..14, B at x 14..18 (they share a wall), both y 10..14, z 0..3 (landblock-local AC coordinates). C is far away and unconnected. */
+const LONG_AT = frameAt(11, 12, 1); // x 11..17 : 3 m of it inside B
+const SMALL_AT = frameAt(12, 12, 1);
+const ANIM_AT = frameAt(11.5, 11.5, 1);
+const SCRIPT_AT = frameAt(13, 11, 1);
+function dungeon(): Map<number, CellData> {
+  return new Map<number, CellData>([
+    [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: 0x02000001, frame: LONG_AT }, { id: 0x02000002, frame: SMALL_AT }, { id: 0x02000003, frame: ANIM_AT }, { id: 0x02000004, frame: SCRIPT_AT }])],
+    [CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(16, 12, 1) }])],
+    [CELL_C, cellData({ x: 100, y: 100, z: 0 }, 0xffff, [])],
+  ]);
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------ the rig
+
+/** A ModelLib whose dat reads are replaced by the MODELS table; chains are real (made through `addCellObject`), so reference counting is the real one. */
+class StubLib extends ModelLib {
+  private readonly made = new Map<number, ObjectRec>();
+  override setupOf(id: number): never {
+    const m = MODELS[id];
+    if (!m) return null as never;
+    return {
+      defaultAnimation: m.anim, defaultScript: m.script, parts: [m.gfx], defaultScale: [], parentIndex: [],
+      placementFrames: new Map([[0, { frames: [{ origin: { x: 0, y: 0, z: 0 }, orientation: Q_ID }] }]]),
+    } as never;
+  }
+  override gfxObj(id: number): never {
+    const m = Object.values(MODELS).find((x) => x.gfx === id);
+    if (!m) return null as never;
+    const b = m.box;
+    return { vertexArray: { vertices: new Map([[0, { origin: { x: b.minX, y: b.minY, z: b.minZ } }], [1, { origin: { x: b.maxX, y: b.maxY, z: b.maxZ } }]]) } } as never;
+  }
+  override objectFor(objId: number, _building = false): ObjectRec | null {
+    const m = MODELS[objId];
+    if (!m) return null;
+    const have = this.made.get(objId);
+    if (have && !this.chains[have.parts[0].chain].dead) return have;
+    const b = m.box;
+    const geom = {
+      positions: new Float32Array([b.minX, b.minZ, b.minY, b.maxX, b.minZ, b.minY, b.maxX, b.minZ, b.maxY, b.minX, b.minZ, b.maxY]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0], doubleSided: [false, false],
+    };
+    const { chain } = this.addCellObject(geom, [0x08000001]); // the record owns the chain's one reference
+    const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY }], key: objId, refs: 0 };
+    this.made.set(objId, rec);
+    return rec;
+  }
+}
+
+function rig(cells = dungeon()) {
+  const fake = createFakeGl();
+  const a = new Acgl2({ gl: fake.gl });
+  expect(a.finishPrograms()).toBeNull();
+  const lib = new StubLib({ portal: NO_DAT }, a.arena!, a.textures!, a.surfaces!);
+  const w = a.world!;
+  w.store = lib;
+  const cellLib = new CellLib(lib, { cell: NO_DAT, portal: NO_DAT }, w);
+  const loader = new WorldLoader(w, lib, { cell: NO_DAT, portal: NO_DAT, region: null as never }, a.arena!);
+  const cl = new CellLoader(w, lib, cellLib, { read: (id) => cells.get(id) ?? null }, loader);
+  return { a, w, lib, cellLib, loader, cl };
+}
+type Rig = ReturnType<typeof rig>;
+
+function used(r: Rig) {
+  const t = r.a.textures!;
+  let layers = 0;
+  for (let b = 0; b < t.bucketCount; b++) layers += t.liveLayers(b);
+  const s = r.lib.stats;
+  return {
+    arenaMeshes: r.a.arena!.meshCount, vertices: r.a.arena!.vertexCapacity - r.a.arena!.freeVertices, indices: r.a.arena!.indexCapacity - r.a.arena!.freeIndices,
+    layers, libMeshes: s.meshes, libChains: s.chains, libBindings: s.bindings,
+    parts: r.w.liveParts, nodes: r.w.nodeCount, blocks: r.w.liveBlocks, worldCells: r.w.liveCells, loaderCells: r.cl.liveCells, cellLibCells: r.cellLib.liveCells,
+  };
+}
+
+/** The (stab model id) of every part in a list, sorted; the cell mesh part is "mesh". */
+function listModels(r: Rig, cellId: number): Array<number | 'mesh'> {
+  return r.w.cellListParts(cellId).map((i) => (r.w.flags[i] & PART_CELL_MESH ? 'mesh' : r.w.objOf[i] >>> 0)).sort((p, q) => String(p).localeCompare(String(q)));
+}
+function ownedModels(r: Rig, cellId: number): Array<number | 'mesh'> {
+  return r.w.cellOwnedParts(cellId).map((i) => (r.w.flags[i] & PART_CELL_MESH ? 'mesh' : r.w.objOf[i] >>> 0)).sort((p, q) => String(p).localeCompare(String(q)));
+}
+const sorted = (xs: Array<number | 'mesh'>): Array<number | 'mesh'> => [...xs].sort((p, q) => String(p).localeCompare(String(q)));
+
+// ------------------------------------------------------------------------------------------------------------------------------ filing
+
+describe('acgl2 cell filing (synthetic dungeon)', () => {
+  it('a cell files its own mesh and the stabs it takes into its list; the animated stab stays on three, the scripted one is filed', () => {
+    const r = rig();
+    expect(r.cl.loadCell(CELL_A)).toBe(true);
+    // Owned: the mesh, the long, the small cube, the scripted cube. NOT 0x02000003 (animated).
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    expect(r.cl.stats.animatedSkipped).toBe(1);
+    expect(r.cl.stats.stabs).toBe(3);
+    // No neighbour is loaded yet, but the long stab already sits in B's list (it reaches 3 m into B): filing does not need B.
+    expect(listModels(r, CELL_B)).toEqual([0x02000001]);
+    expect(listModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    // The cell mesh part carries the cell flags and a punch (the doorway to the landscape); stabs carry PART_CELL only.
+    const mesh = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(r.w.flags[mesh] & PART_CELL).toBe(PART_CELL);
+    expect(r.w.punchOf[mesh]).toBeGreaterThanOrEqual(0);
+    for (const i of r.w.cellOwnedParts(CELL_A)) if (i !== mesh) { expect(r.w.flags[i]).toBe(PART_CELL); expect(r.w.punchOf[i]).toBe(-1); }
+    // Not in the 24 m grid: a frame culls none of it.
+    expect(r.cl.loadCell(CELL_B)).toBe(true);
+    expect(listModels(r, CELL_B)).toEqual(sorted(['mesh', 0x02000001, 0x02000002]));
+    expect(ownedModels(r, CELL_B)).toEqual(sorted(['mesh', 0x02000002]));
+    const slot = r.w.slotOf(CELL_A);
+    for (let c = 0; c < 64; c++) expect(r.w.cellParts(slot, c)).toEqual([]);
+  });
+
+  it('the stab policy is two switches: animated stabs filed at their Resting frame, scripted stabs left to three', () => {
+    const r = rig();
+    r.cl.policy.fileAnimated = true;
+    r.cl.policy.fileScripted = false;
+    r.cl.loadCell(CELL_A);
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000003]));
+    expect(r.cl.stats.scriptedSkipped).toBe(1);
+    expect(r.cl.stats.animatedSkipped).toBe(0);
+  });
+
+  it('a stab sits at its exact DAT frame plus the block offset, and the cell mesh at the cell frame; the CellLib record keeps its landblock-local matrix', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const long = r.w.cellOwnedParts(CELL_A).find((i) => (r.w.objOf[i] >>> 0) === 0x02000001)!;
+    const sh = r.a.parts!.tex.shadow; // row-major 3x4 per part
+    // AC (x, y, z) -> (x, z, y), plus the block origin: the DAT frame (11, 12, 1) is world (OX + 11, 1, OZ + 12).
+    expect([sh[long * 16 + 3], sh[long * 16 + 7], sh[long * 16 + 11]]).toEqual([11, 1, 12]); // block-relative; the block origin is in the block slot
+    const p = new Float64Array(3);
+    r.w.partWorldPos(long, p);
+    expect(Array.from(p)).toEqual([OX + 11, 1, OZ + 12]);
+    const mesh = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    r.w.partWorldPos(mesh, p);
+    expect(Array.from(p)).toEqual([OX + 10, 0, OZ + 10]);
+    // The record's matrix is the unshifted cell frame: the block offset was added to a copy.
+    const rec = r.cellLib.get(CELL_A)!;
+    expect(Array.from(rec.matrix)).toEqual(Array.from(acFrameMatrix({ x: 10, y: 10, z: 0 }, Q_ID, null)));
+    expect([rec.matrix[12], rec.matrix[14]]).toEqual([10, 10]);
+  });
+
+  it('loading twice files once; an unknown cell, an index below 0x0100 and the landblock id are refused with nothing kept', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const before = used(r);
+    expect(r.cl.loadCell(CELL_A)).toBe(true);
+    expect(used(r)).toEqual(before);
+    for (const bad of [0xa9b40199, 0xa9b400ff, 0xa9b4ffff, 0xa9b40000]) expect(r.cl.loadCell(bad)).toBe(false);
+    expect(r.cl.stats.noData).toBe(4);
+    expect(used(r)).toEqual(before);
+  });
+
+  it('every part drawn once: the stamp is the World\'s own, shared with the 24 m grid; a stab found from two cells claims once', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    r.cl.loadCell(CELL_B);
+    const w = r.w;
+    // An OUTDOOR part in the same block (the grid), the same chain as the small cube.
+    const slot = w.slotOf(CELL_A);
+    const objRec = r.lib.objectFor(0x02000002, false)!;
+    const outdoor = w.addPart(slot, objRec.parts[0].chain, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 96, 1, OZ + 96, 1]), OX + 96, 1, OZ + 96);
+    expect(outdoor).toBeGreaterThanOrEqual(0);
+    w.cull(frameAt3([OX + 96, 30, OZ - 250]));
+    expect(w.stats.partsTested).toBe(1); // the cull reached the outdoor part and stamped it...
+    expect(w.claimPart(outdoor)).toBe(false); // ...with the stamp the cell walk reads
+    // Walk both lists the way the cell draw path will: claim each part once.
+    const claimed: number[] = [];
+    let seen = 0;
+    for (const cell of [CELL_A, CELL_B]) {
+      for (let n = w.cellListHead(cell); n >= 0; n = w.nodeNextAt(n)) { seen++; const i = w.nodePartAt(n); if (w.claimPart(i)) claimed.push(i); }
+    }
+    expect(seen).toBe(4 + 3);          // A's four nodes and B's three: the long stab is in both lists
+    expect(claimed.length).toBe(4 + 3 - 1); // ...and claimed once
+    expect(new Set(claimed).size).toBe(claimed.length);
+    const long = w.cellOwnedParts(CELL_A).find((i) => (w.objOf[i] >>> 0) === 0x02000001)!;
+    expect(claimed.filter((i) => i === long)).toEqual([long]);
+    // A new frame resets the claims.
+    w.cull(frameAt3([OX + 96, 30, OZ - 250]));
+    expect(w.claimPart(long)).toBe(true);
+  });
+
+  it('a cell with no neighbour data files its stabs in its own list only and counts the unknown (no crash, nothing kept in a missing cell)', () => {
+    const cells = dungeon();
+    cells.delete(CELL_B); // A's door leads to a cell the dats do not have
+    const r = rig(cells);
+    r.cl.loadCell(CELL_A);
+    expect(listModels(r, CELL_B)).toEqual([]);
+    expect(r.cl.stats.spillUnknown).toBeGreaterThan(0);
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+  });
+});
+
+// -------------------------------------------------------------------------------------------------------------------------- lifecycle
+
+describe('acgl2 cell filing: lifecycle', () => {
+  it('load then unload gives back every part, node, arena range, surface slot, texture layer, punch id and block slot', () => {
+    const r = rig();
+    const base = used(r);
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B); r.cl.loadCell(CELL_C);
+    const live = used(r);
+    expect(live.parts).toBeGreaterThan(base.parts);
+    expect(live.nodes).toBeGreaterThan(base.nodes);
+    expect(live.arenaMeshes).toBeGreaterThan(base.arenaMeshes);
+    expect(live.cellLibCells).toBe(3);
+    expect(live.blocks).toBe(1); // A, B and C share a landblock, which only the cells hold
+    r.cl.unloadCell(CELL_A); r.cl.unloadCell(CELL_C); r.cl.unloadCell(CELL_B);
+    r.lib.collect(0);
+    expect(used(r)).toEqual(base);
+    expect(r.w.slotOf(CELL_A)).toBe(-1);
+    r.cl.unloadCell(CELL_A); // a second unload is a no-op
+    expect(used(r)).toEqual(base);
+  });
+
+  it('unloading one cell leaves the other intact: the spilled stab stays in A while B goes, and goes from B\'s list while A goes', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    r.cl.unloadCell(CELL_B);
+    expect(listModels(r, CELL_B)).toEqual([0x02000001]); // B's list still holds A's long stab: A is loaded, the node is A's
+    expect(ownedModels(r, CELL_A)).toEqual(sorted(['mesh', 0x02000001, 0x02000002, 0x02000004]));
+    r.cl.loadCell(CELL_B);
+    r.cl.unloadCell(CELL_A);
+    expect(listModels(r, CELL_B)).toEqual(sorted(['mesh', 0x02000002])); // A's long stab left B's list with A
+    expect(listModels(r, CELL_A)).toEqual([]);
+    r.cl.unloadCell(CELL_B);
+    r.lib.collect(0);
+    expect(r.w.nodeCount).toBe(0);
+    expect(r.w.liveParts).toBe(0);
+  });
+
+  it('reloading reuses the punch id and part rows (nothing grows over cycles)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const mesh = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    const punch = r.w.punchOf[mesh];
+    const top = r.w.partLimit;
+    for (let k = 0; k < 20; k++) { r.cl.unloadCell(CELL_A); r.lib.collect(0); r.cl.loadCell(CELL_A); }
+    const mesh2 = r.w.cellOwnedParts(CELL_A).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(r.w.punchOf[mesh2]).toBe(punch);
+    expect(r.w.partLimit).toBe(top);
+  });
+
+  it('a block that holds open cells keeps its slot when the loader drops it, and frees it with the last cell', () => {
+    const r = rig();
+    const slot = r.w.addBlock(CELL_A); // a loader-owned block (terrain-less here: the slot is what matters)
+    r.cl.loadCell(CELL_A);
+    expect(r.w.slotOf(CELL_A)).toBe(slot);
+    expect(r.w.isCellOnlyBlock(slot)).toBe(false);
+    r.w.removeBlock(CELL_A); // the streamer drops the block
+    expect(r.w.slotOf(CELL_A)).toBe(slot); // pinned by the open cell
+    expect(r.w.cellOwnedParts(CELL_A).length).toBeGreaterThan(0);
+    const p = new Float64Array(3);
+    r.w.partWorldPos(r.w.cellOwnedParts(CELL_A)[0], p);
+    expect(p[0]).toBeGreaterThan(OX); // still placed in the right block
+    r.cl.unloadCell(CELL_A);
+    expect(r.w.slotOf(CELL_A)).toBe(-1);
+    // And the block loaded again by the streamer takes the slot over.
+    r.cl.loadCell(CELL_A);
+    expect(r.w.isCellOnlyBlock(r.w.slotOf(CELL_A))).toBe(true);
+    expect(r.w.addBlock(CELL_A)).toBe(r.w.slotOf(CELL_A));
+    expect(r.w.isCellOnlyBlock(r.w.slotOf(CELL_A))).toBe(false);
+    r.cl.unloadCell(CELL_A);
+    expect(r.w.slotOf(CELL_A)).toBeGreaterThanOrEqual(0); // the loader's block stays: only a cell-only block frees itself
+    expect(r.w.liveBlocks).toBe(1);
+  });
+
+  it('the World counts open cells per block (the eviction guard reads it; the eviction itself is in the dat test)', () => {
+    const r = rig();
+    expect(r.w.cellsInBlock(r.w.ensureCellBlock(CELL_A))).toBe(0);
+    r.cl.loadCell(CELL_A);
+    expect(r.w.cellsInBlock(r.w.slotOf(CELL_A))).toBe(1);
+    r.cl.loadCell(CELL_B);
+    expect(r.w.cellsInBlock(r.w.slotOf(CELL_A))).toBe(2);
+    r.cl.unloadCell(CELL_A);
+    expect(r.w.cellsInBlock(r.w.slotOf(CELL_A))).toBe(1);
+  });
+});
+
+// -------------------------------------------------------------------------------------------------------------------------- capacity
+
+describe('acgl2 cell filing: capacity', () => {
+  it('a full world refuses a cell that needs a new block (nothing kept, counted), and takes it once a slot is free', () => {
+    const r = rig();
+    // Fill every slot with blocks other than the cells' block.
+    let n = 0;
+    for (let bx = 0; bx < 60 && n < MAX_BLOCKS; bx++) for (let by = 0; by < 60 && n < MAX_BLOCKS; by++) {
+      const id = ((bx << 24) | (by << 16) | 0xffff) >>> 0;
+      if (id >>> 16 === CELL_A >>> 16) continue;
+      if (r.w.addBlock(id) >= 0) n++;
+    }
+    expect(n).toBe(MAX_BLOCKS);
+    const base = used(r);
+    expect(r.cl.loadCell(CELL_A)).toBe(false);
+    expect(r.cl.stats.refused).toBe(1);
+    expect(used(r)).toEqual(base); // no mesh, no part, no slot
+    // The refusal is not sticky.
+    r.w.removeBlock(0x00000000 | 0xffff);
+    expect(r.cl.loadCell(CELL_A)).toBe(true);
+    expect(r.cl.stats.cells).toBe(1);
+  });
+
+  it('through Acgl2: loadCell needs attachDats; with dats that hold no such cell it returns false and counts it', () => {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    expect(() => a.loadCell(CELL_A)).toThrow(/attachDats/);
+    expect(() => a.unloadCell(CELL_A)).not.toThrow();
+    a.attachDats({ cell: NO_DAT, portal: NO_DAT, region: { terrainInfo: { landSurfaces: { texMerge: null } } } } as never);
+    expect(a.loadCell(CELL_A)).toBe(false);
+    expect(a.cellStats.noData).toBe(1);
+    expect(a.cellStats.cells).toBe(0);
+  });
+});
+
+// -------------------------------------------------------------------------------------------------------------------------- frame stub
+
+function frameAt3(cam: [number, number, number]) {
+  const view = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -cam[0], -cam[1], -cam[2], 1]);
+  view[2] = 0; view[10] = -1; view[14] = cam[2];
+  const f = 1 / Math.tan((60 * Math.PI) / 360), near = 0.5, far = 2000, asp = 1.5;
+  const proj = new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]);
+  return {
+    view, proj, cameraPos: new Float64Array(cam),
+    env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+    degMul: 0, outputSrgb: true, frameNo: 1,
+  };
+}
+
+describe('acgl2 cell filing: per-frame cost', () => {
+  it('setCellFrame records the snapshot and the cell list walk allocates nothing per frame (a positive control proves the probe sees allocation)', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A); r.cl.loadCell(CELL_B);
+    const w = r.w;
+    w.cull(frameAt3([OX + 96, 30, OZ - 250]));
+    const drawn = new Set<number>([CELL_A, CELL_B]);
+    const frame: CellFrameInput = {
+      mode: 2, frameNo: 7, landscape: false, drawnCells: drawn,
+      viewRects: new Map([[CELL_A, { x0: -1, y0: -1, x1: 1, y1: 1 }]]), openGateCells: new Set([CELL_B]), pool: new Set([CELL_A, CELL_B, CELL_C]),
+    };
+    r.a.setCellFrame(frame);
+    expect(r.a.cellFrameRecord).toEqual({ frames: 1, mode: 2, frameNo: 7, landscape: false, drawn: 2, viewRects: 1, openGate: 1, pool: 3 });
+
+    // The walk the cell draw path will do: each drawn cell id comes out of the host's Set (so it is already a boxed number: building one from a
+    // ternary or arithmetic would allocate here, in the test, not in the code under test), its list is walked and every part claimed.
+    let sink = 0;
+    const visit = (id: number): void => {
+      for (let n = w.cellListHead(id); n >= 0; n = w.nodeNextAt(n)) if (w.claimPart(w.nodePartAt(n))) sink++;
+    };
+    const walk = (): void => { r.a.setCellFrame(frame); frame.drawnCells.forEach(visit); };
+    const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
+    const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const b = young(); fn(); d = young() - b; } return d; };
+    for (let i = 0; i < 20_000; i++) walk();
+    let keep: Float64Array | null = null;
+    const control = measure(() => { for (let i = 0; i < 20_000; i++) keep = new Float64Array(4); });
+    void keep;
+    expect(control).toBeGreaterThan(800_000);
+    const delta = measure(() => { for (let i = 0; i < 20_000; i++) walk(); });
+    expect(delta).toBeGreaterThanOrEqual(0);
+    expect(delta).toBeLessThan(100_000);
+    expect(sink).toBeGreaterThan(0);
+  }, 60_000);
+});

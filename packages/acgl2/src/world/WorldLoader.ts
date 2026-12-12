@@ -105,6 +105,7 @@ export class WorldLoader {
     if (want < 0) return -1;
     let victim = -1, far = -1;
     for (const k of this.loaded.keys()) {
+      if (this.world.cellsInBlock(this.world.slotOf(k)) > 0) continue; // a block holding open env cells keeps its slot whatever happens to its terrain
       const d = this.focusDistance((k >>> 24) & 0xff, (k >>> 16) & 0xff);
       if (d > far) { far = d; victim = k; }
     }
@@ -112,6 +113,20 @@ export class WorldLoader {
     this.unloadBlock(victim);
     this.evicted++;
     return this.world.addBlock(id);
+  }
+
+  /**
+   * The block slot an env cell needs (M2): the block's own when loaded, else a terrain-less cell-only block (freed with its last cell). When the world is
+   * full the farthest block WITHOUT open cells is evicted if it is farther from the focus than this one, else -1 (the cell is refused).
+   */
+  slotForCell(landblockId: number): number {
+    const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    let slot = this.world.ensureCellBlock(id);
+    if (slot < 0) {
+      slot = this.makeRoom(id);
+      if (slot >= 0) this.world.markCellOnly(slot); // makeRoom's addBlock made it a loader block
+    }
+    return slot;
   }
 
   /**

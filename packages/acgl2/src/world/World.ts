@@ -15,7 +15,8 @@
  *   Per-frame work allocates nothing once the lists have reached their working size (they double when a frame overflows them).
  *
  * ---- Not modelled (documented limitations, reported in the PR) -----------------------------------------------------------
- *   billboard degrade modes (the part always draws unrotated), interiors / EnvCells, creatures, day/night.
+ *   billboard degrade modes (the part always draws unrotated), creatures, day/night. Env cells (M2) are FILED here (below) but `cull` does not
+ *   draw them: the cell draw path is A2.5.
  *   ALPHA ORDER: a global back-to-front sort by part sort-centre distance. Retail flushes alpha in insertion order per building (the cell
  *   walk); that is M4 scope and deliberately not done here.
  */
@@ -69,6 +70,16 @@ export interface ModelStore {
 export const PART_BUILDING = 1;
 /** Marks a generated scenery part (informational: diagnostics and tests read it; drawing does not). */
 export const PART_SCENERY = 2;
+/**
+ * A part filed in an ENV CELL's list (a cell stab, or the cell's own mesh), not in the 24 m grid: `cull` never reaches it, the cell draw path does
+ * (A2.5). `pickLevel` takes the env-cell distance rule for it (no land-cell step: `CObjCell::GetViewerDistance` is 0 in a cell).
+ */
+export const PART_CELL = 4;
+/** The env cell's own mesh part (one per cell, drawn with the cell program; its punch mesh, if any, is the part's `punchOf`). */
+export const PART_CELL_MESH = 8;
+
+/** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
+interface CellEntry { slot: number; head: number; lists: number[] }
 
 export interface FrameInputLike {
   view: Float64Array;
@@ -146,6 +157,18 @@ export class World {
   private freeNodes: number[] = [];
   nodeCount = 0;
 
+  // ------------------------------------------------------------------------------------------- env-cell filing (M2)
+  /**
+   * Env-cell part lists beside the 24 m grid: cell id (full, landblock in the high 16 bits) -> head node, sharing the grid's node pool and `stamp`
+   * array (a part is drawn once per frame whichever list reaches it). A part is filed in its OWNER cell's list and in every cell its object spills
+   * into (`cellStaticSpill`), so a stab bigger than its room is found from either side.
+   */
+  private readonly cellLists = new Map<number, number>();
+  private readonly cellEntries = new Map<number, CellEntry>();
+  /** Env cells open per block slot (a block with cells is never freed) and whether the slot exists only for them (no loader owns it). */
+  private readonly cellPins = new Uint16Array(MAX_BLOCKS);
+  private readonly cellOnly = new Uint8Array(MAX_BLOCKS);
+
   // ---------------------------------------------------------------------------------------------------- punch meshes
   private punchFirst: number[] = [];
   private punchCount: number[] = [];
@@ -215,7 +238,7 @@ export class World {
     const bx = (landblockId >>> 24) & 0xff, by = (landblockId >>> 16) & 0xff;
     const key = bx << 8 | by;
     const have = this.slotByKey[key];
-    if (have >= 0) return have;
+    if (have >= 0) { this.cellOnly[have] = 0; return have; } // a slot a cell made for itself now has a loader owner
     const slot = this.freeSlots.pop();
     if (slot === undefined) return -1;
     this.slotByKey[key] = slot;
@@ -320,6 +343,16 @@ export class World {
    * Returns the part index (its PartMatrices row), or -1 when the block has no slot or the chain is invalid.
    */
   addPart(slot: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags = 0, punch = -1): number {
+    const i = this.newPart(slot, chain, m, originX, originY, originZ, flags, punch);
+    if (i < 0) return -1;
+    this.nextInBlock[i] = this.blockPartHead[slot];
+    this.blockPartHead[slot] = i;
+    this.fileSphere(i, -1);
+    return i;
+  }
+
+  /** The part row itself (arrays, matrix texture): not yet linked to a block chain or filed in any cell list. -1 when the block has no slot or the chain is invalid. */
+  private newPart(slot: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags: number, punch: number): number {
     const c = this.store.chains[chain];
     if (!c || this.blockKey[slot] < 0) return -1;
     const mesh = this.store.meshes[c.boundsMesh];
@@ -339,11 +372,9 @@ export class World {
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
     this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1;
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
-    this.nextInBlock[i] = this.blockPartHead[slot];
-    this.blockPartHead[slot] = i;
+    this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
     this.liveParts++;
-    this.fileSphere(i, -1);
     return i;
   }
 
@@ -385,7 +416,10 @@ export class World {
     this.store.collect?.();
   }
 
-  /** Drop a block: its terrain, its parts and every cell node pointing at them. */
+  /**
+   * Drop a block: its terrain, its parts and every cell node pointing at them. A block that still holds open ENV CELLS keeps its slot (their part
+   * rows carry the slot index and the block origin) as a cell-only block with no terrain; the slot is freed when the last cell closes.
+   */
   removeBlock(landblockId: number): void {
     const slot = this.slotOf(landblockId);
     if (slot < 0) return;
@@ -397,6 +431,12 @@ export class World {
       while (n >= 0) { const nx = this.nodeNext[n]; this.freeNode(n); n = nx; }
       this.head[slot * CELLS_PER_BLOCK + c] = -1;
     }
+    if (this.cellPins[slot] > 0) { this.cellOnly[slot] = 1; this.lodDirty = true; return; }
+    this.freeSlot(slot);
+  }
+
+  private freeSlot(slot: number): void {
+    this.cellOnly[slot] = 0;
     this.slotByKey[this.blockKey[slot]] = -1;
     this.blockKey[slot] = -1;
     this.freeSlots.push(slot);
@@ -484,6 +524,146 @@ export class World {
         }
       }
     }
+  }
+
+  // ============================================================================================= env-cell filing (M2)
+  /** Slot of the block a cell lives in, creating a cell-only block (no terrain) when none is loaded. -1 when every slot is taken. */
+  ensureCellBlock(landblockId: number): number {
+    const have = this.slotOf(landblockId);
+    if (have >= 0) return have;
+    const slot = this.addBlock(landblockId);
+    if (slot >= 0) this.cellOnly[slot] = 1;
+    return slot;
+  }
+
+  /** Mark a freshly added slot as held only by env cells (see `ensureCellBlock`). */
+  markCellOnly(slot: number): void { if (slot >= 0) this.cellOnly[slot] = 1; }
+
+  /** Env cells open in block `slot` (a block with any cannot be evicted or freed). */
+  cellsInBlock(slot: number): number { return this.cellPins[slot]; }
+
+  /** True when the slot exists only because env cells need it (no loader owns it). */
+  isCellOnlyBlock(slot: number): boolean { return this.cellOnly[slot] === 1; }
+
+  /** Env cells open (each owns its parts). */
+  get liveCells(): number { return this.cellEntries.size; }
+
+  hasCell(cellId: number): boolean { return this.cellEntries.has(cellId >>> 0); }
+
+  /** Open cell `cellId` in block `slot` (from `ensureCellBlock`). False when it is already open or the slot is not live. */
+  openCell(cellId: number, slot: number): boolean {
+    const id = cellId >>> 0;
+    if (this.cellEntries.has(id) || slot < 0 || this.blockKey[slot] < 0) return false;
+    this.cellEntries.set(id, { slot, head: -1, lists: [] });
+    this.cellPins[slot]++;
+    return true;
+  }
+
+  /**
+   * Add one part OWNED by open cell `cellId`: filed in the owner's list and in every list of `extra` (full cell ids the part spills into), never in the
+   * 24 m grid. `m` is the part's world matrix (block origin included). Returns the part index, or -1 (cell not open / invalid chain).
+   */
+  addCellPart(cellId: number, chain: number, m: ArrayLike<number>, originX: number, originY: number, originZ: number, flags = PART_CELL, punch = -1, extra: ArrayLike<number> | null = null): number {
+    const id = cellId >>> 0;
+    const e = this.cellEntries.get(id);
+    if (!e) return -1;
+    const i = this.newPart(e.slot, chain, m, originX, originY, originZ, flags | PART_CELL, punch);
+    if (i < 0) return -1;
+    this.nextInBlock[i] = e.head;
+    e.head = i;
+    this.fileInCell(i, id, e);
+    if (extra) for (let k = 0; k < extra.length; k++) { const o = extra[k] >>> 0; if (o !== id) this.fileInCell(i, o, e); }
+    return i;
+  }
+
+  /** Add every part of an object (`rec` from ModelLib.objectFor) as stab parts of open cell `cellId`; the parts are retained like `addObject`'s. Returns how many were added. */
+  addCellObject(cellId: number, rec: ObjectRec, entry: ArrayLike<number>, flags = PART_CELL, extra: ArrayLike<number> | null = null): number {
+    let n = 0;
+    const m = this.scratchM;
+    this.curObj = rec.objId | 0;
+    this.curRec = rec;
+    for (const p of rec.parts) {
+      mul4(m, entry, p.local);
+      if (this.addCellPart(cellId, p.chain, m, entry[12], entry[13], entry[14], flags, -1, extra) >= 0) { n++; this.store.retainObject?.(rec); }
+    }
+    this.curRec = null;
+    return n;
+  }
+
+  private fileInCell(i: number, listId: number, e: CellEntry): void {
+    const n = this.allocNode();
+    this.nodePart[n] = i; this.nodeNext[n] = this.cellLists.get(listId) ?? -1;
+    this.cellLists.set(listId, n);
+    if (!e.lists.includes(listId)) e.lists.push(listId);
+  }
+
+  /**
+   * Close cell `cellId`: free every part it owns (rows, matrix texture, object references) and every node of them in every list they were filed in.
+   * The block slot is freed with it when the block was only held open by cells. False when the cell was not open.
+   */
+  removeCell(cellId: number): boolean {
+    const id = cellId >>> 0;
+    const e = this.cellEntries.get(id);
+    if (!e) return false;
+    let i = e.head;
+    while (i >= 0) {
+      const nx = this.nextInBlock[i];
+      this.alive[i] = 0; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      const r = this.partRec[i];
+      if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
+      i = nx;
+    }
+    for (const listId of e.lists) {
+      let prev = -1;
+      let n = this.cellLists.get(listId) ?? -1;
+      let head = n;
+      while (n >= 0) {
+        const nx = this.nodeNext[n];
+        if (this.alive[this.nodePart[n]] === 0) {
+          if (prev < 0) head = nx; else this.nodeNext[prev] = nx;
+          this.freeNode(n);
+        } else prev = n;
+        n = nx;
+      }
+      if (head < 0) this.cellLists.delete(listId); else this.cellLists.set(listId, head);
+    }
+    this.cellEntries.delete(id);
+    const slot = e.slot;
+    if (--this.cellPins[slot] === 0 && this.cellOnly[slot] === 1 && this.blockKey[slot] >= 0) this.freeSlot(slot);
+    this.store.collect?.();
+    return true;
+  }
+
+  /** First node of a cell's list (-1: none). Walk with `nodePartAt` / `nodeNextAt`; claim each part with `claimPart` so it draws once per frame. */
+  cellListHead(cellId: number): number {
+    // `cellId >>> 0` on an id above 2^31 makes a new heap number per call (measured: 16 B each): only a negative (signed) id needs it.
+    const n = this.cellLists.get(cellId >= 0 ? cellId : cellId >>> 0);
+    return n === undefined ? -1 : n;
+  }
+  nodePartAt(n: number): number { return this.nodePart[n]; }
+  nodeNextAt(n: number): number { return this.nodeNext[n]; }
+
+  /**
+   * The draw-once stamp, shared by every list (24 m cells and env cells): true the FIRST time part `i` is claimed in the frame `cull` began, false
+   * after. A stab spilling into two drawn cells is therefore found twice and drawn once; call it between `cull` and the next `cull`.
+   */
+  claimPart(i: number): boolean {
+    if (this.stamp[i] === this.frameStamp) return false;
+    this.stamp[i] = this.frameStamp;
+    return true;
+  }
+
+  /** Part indices in a cell's list, owned or spilled-in (tests). */
+  cellListParts(cellId: number, out: number[] = []): number[] {
+    for (let n = this.cellListHead(cellId); n >= 0; n = this.nodeNext[n]) out.push(this.nodePart[n]);
+    return out;
+  }
+
+  /** Part indices cell `cellId` OWNS (its mesh part and its stabs), newest first (tests). */
+  cellOwnedParts(cellId: number, out: number[] = []): number[] {
+    const e = this.cellEntries.get(cellId >>> 0);
+    if (e) for (let i = e.head; i >= 0; i = this.nextInBlock[i]) out.push(i);
+    return out;
   }
 
   /** Part indices filed in one cell (tests). */
@@ -749,7 +929,8 @@ export class World {
       const ox = this.ox[i], oz = this.oz[i];
       const lcx = (Math.floor(ox / CELL_SIZE) + 0.5) * CELL_SIZE, lcz = (Math.floor(oz / CELL_SIZE) + 0.5) * CELL_SIZE;
       const cdx = lcx - camX, cdz = lcz - camZ;
-      const cellDist = Math.sqrt(cdx * cdx + cdz * cdz);
+      // An env-cell part has no land cell: CObjCell::GetViewerDistance is 0 in a cell (three's SceneryInstancePool `landCells: false`).
+      const cellDist = (this.flags[i] & PART_CELL) ? -1 : Math.sqrt(cdx * cdx + cdz * cdz);
       if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) dist = cellDist * sc;
       else {
         const odx = ox - camX, odz = oz - camZ;
