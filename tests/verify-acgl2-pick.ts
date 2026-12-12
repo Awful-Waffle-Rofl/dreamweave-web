@@ -234,6 +234,8 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     defineOne(s, 0x02000001, 10, [m]);
     place(s, 0x02000001, 96, 1.5, 30);
     const rv = ray(CAM);
+    drawFrame(s);
+    expect(s.so.pick(rv)).not.toBeNull(); // drawn: found (so the null below is the cleared record, not an object that was never drawn)
     drawFrame(s, [96, 1.5, 500]); // everything is behind this viewer
     expect(s.so.pick(rv)).toBeNull();
     drawFrame(s);
