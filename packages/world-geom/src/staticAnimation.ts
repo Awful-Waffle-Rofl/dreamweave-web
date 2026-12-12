@@ -37,6 +37,12 @@ export class StaticDefaultAnimation {
     return this.player.getPartTransforms();
   }
 
+  /** `step(buf[i])` without boxing the quantum (AnimationPlayer.updateFrom): the per-frame path of a renderer that must not allocate. */
+  stepFrom(buf: Float64Array, i: number): Frame[] {
+    this.player.updateFrom(buf, i);
+    return this.player.getPartTransforms();
+  }
+
   /** Advance the loop by `dt` seconds (the caller applies `staticStepAllowed`) and return the new part frames. Hooks fire during the step. */
   step(dt: number): Frame[] {
     this.player.update(dt);

@@ -34,6 +34,16 @@ type Quat = { w: number; x: number; y: number; z: number };
  * (allocation-free; `out` may be `a` or `b`). Takes the shorter path.
  */
 function slerpInto(out: Quat, a: Quat, b: Quat, t: number): Quat {
+  slerpT[0] = t;
+  return slerpIntoBuf(out, a, b, slerpT);
+}
+
+/** The interpolation parameter of `slerpInto`, as a typed-array element (a double argument to a call V8 does not inline is boxed, 16 B). */
+const slerpT = new Float64Array(1);
+
+/** `slerpInto` with t read from `tBuf[0]`: the allocation-free form `blendInto` uses once a frame. */
+function slerpIntoBuf(out: Quat, a: Quat, b: Quat, tBuf: Float64Array): Quat {
+  const t = tBuf[0];
   let dot = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
 
   // If dot product is negative, negate one quaternion to take the shorter path
@@ -318,9 +328,23 @@ export class AnimationPlayer {
    * framerate 0 applies them for the whole elapsed time.
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
+    this.dtIn[0] = deltaTime;
+    this.updateOwn(motion);
+  }
+
+  /** The quantum `updateFrom` / `update` hand to `updateInner` (a typed-array element: a double passed as an argument to a call V8 does not inline is boxed, 16 B). */
+  private readonly dtIn = new Float64Array(1);
+
+  /** `update(buf[i])`, and allocation-free: the quantum is read from the caller's Float64Array instead of crossing the call as a boxed number. */
+  updateFrom(buf: Float64Array, i: number, motion?: SequenceMotion): void {
+    this.dtIn[0] = buf[i];
+    this.updateOwn(motion);
+  }
+
+  private updateOwn(motion?: SequenceMotion): void {
     if (!this.playing || !this.animation) return;
     try {
-      this.updateInner(deltaTime, motion);
+      this.updateInner(motion);
     } finally {
       // A hook or completion callback can draw (getPartTransforms) while the update is half done; the pose it
       // cached is stale once the update's last mutation (atEntry, playing, a loop wrap) lands, so invalidate after it.
@@ -328,8 +352,8 @@ export class AnimationPlayer {
     }
   }
 
-  private updateInner(deltaTime: number, motion?: SequenceMotion): void {
-    let time = deltaTime;
+  private updateInner(motion?: SequenceMotion): void {
+    let time = this.dtIn[0];
     // A looping node wraps onto itself with the overshoot; bound the loop
     // (a long frame hitch over a 1-frame node) — retail recurses unbounded.
     for (let guard = 0; guard < 10_000; guard++) {
@@ -470,9 +494,10 @@ export class AnimationPlayer {
     this.outLen = n;
     if (out.length > n) out.length = n;
     poseBlendStats.computes++;
-    const phase = this.stepPhase;
+    const hasPhase = this.computePhase();
+    const phase = hasPhase ? this.phaseBuf[0] : 0;
     let prev: readonly Frame[] | null = null;
-    if (phase !== null && this.animation) {
+    if (hasPhase && this.animation) {
       if (this.atEntry) {
         prev = this.entryLen === n ? this.entry : null;
       } else {
@@ -485,9 +510,9 @@ export class AnimationPlayer {
         prev = pf && pf.frames.length === n && pf.frames !== keyframe ? pf.frames : null;
       }
     }
-    if (prev === null || phase === null || !(phase > 0)) {
+    if (prev === null || !hasPhase || !(phase > 0)) {
       // No blend: the whole keyframe (phase 0 is exactly the previous pose, the entry pose at a node's start).
-      copyFramesInto(out, phase === 0 && prev !== null ? prev : keyframe, n);
+      copyFramesInto(out, hasPhase && phase === 0 && prev !== null ? prev : keyframe, n);
       return;
     }
     poseBlendStats.partsBlended += n;
@@ -497,7 +522,7 @@ export class AnimationPlayer {
       o.origin.x = lerp(a.origin.x, b.origin.x, phase);
       o.origin.y = lerp(a.origin.y, b.origin.y, phase);
       o.origin.z = lerp(a.origin.z, b.origin.z, phase);
-      slerpInto(o.orientation, a.orientation, b.orientation, phase);
+      slerpIntoBuf(o.orientation, a.orientation, b.orientation, this.phaseBuf);
     }
   }
 
@@ -529,11 +554,20 @@ export class AnimationPlayer {
    * (nothing playing, or a framerate-0 node, which moves by elapsed time).
    */
   get stepPhase(): number | null {
-    if (!this.playing || !this.animation) return null;
+    return this.computePhase() ? this.phaseBuf[0] : null;
+  }
+
+  /** The phase `stepPhase` reports, in a typed-array element: a double returned from a call V8 does not inline is boxed (16 B), this is not. */
+  private readonly phaseBuf = new Float64Array(1);
+
+  /** Writes the step phase into `phaseBuf[0]` and returns true; false (null phase) when nothing is playing or the rate is 0 / not finite. */
+  private computePhase(): boolean {
+    if (!this.playing || !this.animation) return false;
     const rate = this.framerate * this.speed;
-    if (rate === 0 || !Number.isFinite(rate)) return null;
+    if (rate === 0 || !Number.isFinite(rate)) return false;
     const f = this.frameNumber - Math.floor(this.frameNumber);
-    return rate > 0 ? f : Math.min(1 - f, 1 - 1e-9);
+    this.phaseBuf[0] = rate > 0 ? f : Math.min(1 - f, 1 - 1e-9);
+    return true;
   }
 
   /**

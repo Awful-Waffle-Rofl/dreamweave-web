@@ -211,6 +211,40 @@ describe('what the GL receives for a viewport', () => {
     expect([rec.opaque[0], rec.opaque[REC_INTS]]).toEqual([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP]);
   });
 
+  it('part diffuse reaches the viewport rows like the world\'s (A4.7): set before the first pose it lands at the pose, set after it is written at once, kept across a re-pose and a translucency write, and it does not make the object alpha', () => {
+    // retail's paper doll blinks part selection through CPhysicsObj::SetPartLighting (gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0): luminosity AND diffuse
+    const v = viewportRig();
+    const vp = v.make({ rect: RECT });
+    const op = vp.objects.create({ setupId: OPAQUE_GFX });
+    const other = vp.objects.create({ setupId: OPAQUE_GFX });
+    const dq = Math.round((1 - 0.35) * 255); // 166
+    expect(vp.objects.setDiffuse(op, -1, 0.35)).toBe(true); // before the first pose
+    vp.objects.setPose(op, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+    vp.objects.setPose(other, creatureEntryInto(new Float64Array(16), [0, 1, 0], 0));
+    const rows = { first: 0, count: 0 }, orows = { first: 0, count: 0 };
+    expect(v.r.w.dyn!.rowsOf(op, rows)).toBe(true);
+    expect(v.r.w.dyn!.rowsOf(other, orows)).toBe(true);
+    const i = rows.first, o = orows.first;
+    const stats = vp.render(TARGET);
+    let sh = v.r.a.parts!.tex.shadow;
+    expect(sh[i * 16 + 12]).toBe(0 + 4096 * dq); // VIEWPORT_BLOCK 0 + the dq in the high part
+    expect(sh[o * 16 + 12]).toBe(0);
+    expect([stats.records, stats.alphaRecords]).toEqual([2, 0]); // a diffuse alone is not a fade: both stay in the opaque list
+    // a translucency write after it must not reset the diffuse (the band writes all three channels together)
+    expect(vp.objects.setTranslucency(op, -1, 0.5)).toBe(true);
+    sh = v.r.a.parts!.tex.shadow;
+    expect([sh[i * 16 + 12], sh[i * 16 + 14]]).toEqual([4096 * dq, 0.5]);
+    // a re-pose keeps it
+    vp.objects.setPose(op, creatureEntryInto(new Float64Array(16), [0, 0.5, 0], 0));
+    sh = v.r.a.parts!.tex.shadow;
+    expect([sh[i * 16 + 12], sh[i * 16 + 14]]).toEqual([4096 * dq, 0.5]);
+    // set after the pose: written at once; back to 1 clears it
+    expect(vp.objects.setDiffuse(op, -1, 1)).toBe(true);
+    sh = v.r.a.parts!.tex.shadow;
+    expect(sh[i * 16 + 12]).toBe(0);
+    expect(vp.objects.setDiffuse(op, -1, Number.NaN)).toBe(false);
+  });
+
   it('part translucency and luminosity reach the viewport rows and its lists as in the world (A4.0): faded opaque -> alpha list, faded clip keeps its rank, t = 1 draws nothing', () => {
     const v = viewportRig();
     const vp = v.make({ rect: RECT });

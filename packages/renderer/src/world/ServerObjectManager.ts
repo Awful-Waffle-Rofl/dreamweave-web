@@ -394,6 +394,11 @@ export interface ServerObject {
    */
   lightingCopies?: LightingCopies;
   /**
+   * The levels `setLighting` last applied (SelectionLighting's LIGHT_HIGH / LIGHT_LOW constants themselves, compared by reference), undefined = none:
+   * what acgl2's object feed reads (acgl2 draws the object with these as the part luminosity and diffuse). Set and cleared with `lightingCopies`.
+   */
+  lightLevels?: LightingLevels;
+  /**
    * Cell ID in the low 16 bits of position.landblock. Values 0x0100..0xFFFE
    * are interior EnvCells; 0xFFFF is the outdoor landblock. Tracked so we can
    * cull indoor objects from the outdoor view (fixes NPC-through-walls).
@@ -2425,6 +2430,7 @@ export class ServerObjectManager {
     releaseObjectLightsIn(obj.mesh);
     if (obj.lightingCopies) restoreObjectLighting(obj.lightingCopies);
     obj.lightingCopies = undefined;
+    obj.lightLevels = undefined;
     disposeObjectTree(obj.mesh);
   }
 
@@ -4133,6 +4139,7 @@ export class ServerObjectManager {
     if (!obj || !drawn) return false;
     const copies = obj.lightingCopies ?? (obj.lightingCopies = new Map());
     setObjectLighting(drawn, levels, copies);
+    obj.lightLevels = levels;
     return true;
   }
 
@@ -4155,6 +4162,7 @@ export class ServerObjectManager {
     if (!obj?.lightingCopies) return false;
     restoreObjectLighting(obj.lightingCopies);
     obj.lightingCopies = undefined;
+    obj.lightLevels = undefined;
     // The restored originals are landscape-pass materials; put the object
     // back in the pass its cell decides (CORE.17.q.b).
     this.syncCellLighting(obj, true);
