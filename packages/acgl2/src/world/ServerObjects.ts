@@ -93,6 +93,12 @@ export interface ServerObjectLib {
   objectForParts(objId: number, variantKey: string | null, parts: readonly ResolvedSetupPart[]): ObjectRec | null;
 }
 
+/**
+ * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
+ * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
+ */
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'isFiled'>;
+
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
   objects: number;
@@ -151,7 +157,7 @@ export class ServerObjects {
   private readonly partWorld = new Float64Array(16);
   private readonly chain: { x: number; y: number; z: number } = { x: 1, y: 1, z: 1 };
 
-  constructor(private readonly dyn: DynamicParts, private readonly lib: ServerObjectLib) {
+  constructor(private readonly dyn: ServerObjectBand, private readonly lib: ServerObjectLib) {
     this.objs = new Array<ServerObj | null>(dyn.cap).fill(NO_OBJ);
   }
 

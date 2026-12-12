@@ -5,7 +5,8 @@
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { MAX_GROUP_BYTES, TextureArrays, buildMipChain, mipLevelCount, mipSize } from '../packages/acgl2/src/gl/TextureArrays.js';
-import { ANISO_PNAME, FAKE_MINIMUMS, createFakeGl, type FakeLimits } from './_harness/acgl2FakeGl.ts';
+import { CellLayerTexture } from '../packages/acgl2/src/world/Terrain.js';
+import { ANISO_PNAME, FAKE_MINIMUMS, createFakeGl, type FakeLimits, type FakeTexture } from './_harness/acgl2FakeGl.ts';
 
 function rig(limits: Partial<FakeLimits> = {}, opts: { startLayers?: number; maxTotalBytes?: number } = {}) {
   const fake = createFakeGl({ limits });
@@ -198,6 +199,42 @@ describe('acgl2 TextureArrays', () => {
     expect(() => r.arrays.acquire('a', { width: 8, height: 8 }, [img(8, 8), img(4, 4)])).toThrow(/mip levels/);
     const ok = buildMipChain(img(8, 8), 8, 8);
     expect(r.arrays.acquire('a', { width: 8, height: 8 }, ok)).not.toBeNull();
+  });
+});
+
+describe('acgl2 TextureArrays: a skipped bind does not send the work to another unit', () => {
+  // The cache skips a bind its shadow already holds WITHOUT making the unit active; another module (FrameUbos.update) may have made a different
+  // unit active since. The layer uploads and the sampler changes must still reach the array texture.
+  it('a pending layer and a mip filter change reach the bucket\'s texture while another unit is active', () => {
+    const r = rig();
+    const a = r.arrays.acquire('a', { width: 8, height: 8 }, img(8, 8))!;
+    r.arrays.flush(); // the texture exists and the shadow holds it on the array unit
+    const tex = r.arrays.texture(a.bucket) as unknown as FakeTexture;
+    r.cache.activeTexture(6); // the block unit, as FrameUbos.update leaves it
+    const before = tex.uploads.length;
+    const b = r.arrays.acquire('b', { width: 8, height: 8 }, img(8, 8))!;
+    expect(b.bucket).toBe(a.bucket);
+    r.arrays.flush();
+    expect(tex.uploads.length - before).toBe(mipLevelCount(8, 8)); // the new layer's whole chain, on the bucket's texture
+    expect(tex.uploads.slice(before).every((u) => u.z === b.layer)).toBe(true);
+    r.cache.activeTexture(6);
+    r.arrays.setMipFilter('none');
+    r.arrays.flush();
+    expect(tex.params[String(r.fake.gl.TEXTURE_MIN_FILTER)]).toBe(r.fake.gl.LINEAR);
+  });
+
+  it('the terrain cell-layer rows reach the cell texture while another unit is active', () => {
+    const fake = createFakeGl();
+    const cache = new GlStateCache(fake.gl);
+    const cells = new CellLayerTexture(fake.gl, cache);
+    cells.setRow(0, new Uint32Array(4).fill(7));
+    cells.flush(); // created and bound: the shadow holds it on the cell unit
+    const tex = cells.texture as unknown as FakeTexture;
+    const before = tex.uploads.length;
+    cache.activeTexture(6);
+    cells.setRow(0, new Uint32Array(4).fill(9));
+    cells.flush();
+    expect(tex.uploads.length - before).toBe(1);
   });
 });
 

@@ -605,6 +605,50 @@ describe('held copies are re-evaluated every frame', () => {
     expect(r.layer.attached.size).toBe(1);
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
+  it('R4-1: the held backoff delay resets on success: after two failures (30, 60) and a success, the next failure waits 30 frames again, not 120', () => {
+    const { holder, item, r } = attached();
+    r.layer.refuseAttachSetups.add(item.setupId);
+    const flip = (): void => { (item as { translucency: number }).translucency = 0.5; r.run(1); (item as { translucency: number }).translucency = 0; r.run(1); };
+    const untilCreate = (): number => { const c = r.layer.creates; let n = 0; while (r.layer.creates === c && n < 600) { r.run(1); n++; } return n; };
+    flip(); // attempt 1 fails: wait 30, delay now 60
+    expect(untilCreate()).toBe(OBJECT_REFUSED_RETRY_FRAMES); // attempt 2 fails: wait 60, delay now 120
+    r.layer.refuseAttachSetups.clear();
+    expect(untilCreate()).toBe(2 * OBJECT_REFUSED_RETRY_FRAMES); // attempt 3 succeeds: the delay goes back to 30
+    expect(r.layer.attached.size).toBe(1);
+    r.layer.refuseAttachSetups.add(item.setupId);
+    flip(); // fails again at once
+    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(untilCreate()).toBe(OBJECT_REFUSED_RETRY_FRAMES); // not 120
+  });
+  it('R4-2: held-copy retries count against DRESSES_PER_FRAME: six copies whose waits end on the same frame are asked three a frame', () => {
+    const holders: Fed[] = [], items: Fed[] = [];
+    for (let i = 0; i < 6; i++) {
+      const holder = plain(0x80000210 + i, 0x02000010, ItemType.Creature, 50 + i);
+      const item = plain(0x80000220 + i, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+      (item as { physics: unknown }).physics = { scale: 1 };
+      (item as { basePalette: number }).basePalette = 0x04000001;
+      (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
+      if (i >= 3) (item as { translucency: number }).translucency = 0.5; // the second cohort starts later
+      const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+      holder.mesh.getObjectByName('part_1')!.add(copy);
+      holders.push(holder); items.push(item);
+    }
+    const r = rig([...holders, ...items]);
+    r.dresser.partialAll = true;
+    r.run(60); // cohort A: attempts at frames 1 and 31 (waits 30 then 60, so the next is due at frame 91)
+    expect(r.dresser.calls.length).toBe(6);
+    for (let i = 3; i < 6; i++) (items[i] as { translucency: number }).translucency = 0;
+    r.run(1); // frame 61: cohort B's first attempt, a wait of 30: also due at frame 91
+    expect(r.dresser.calls.length).toBe(9);
+    r.run(29); // frames 62..90
+    expect(r.dresser.calls.length).toBe(9);
+    const perFrame: number[] = [];
+    for (let f = 0; f < 4; f++) { const c = r.dresser.calls.length; r.run(1); perFrame.push(r.dresser.calls.length - c); }
+    expect(perFrame.slice(0, 2)).toEqual([DRESSES_PER_FRAME, DRESSES_PER_FRAME]); // six due at frame 91: three, then three
+    expect(Math.max(...perFrame)).toBe(DRESSES_PER_FRAME);
+    expect(perFrame.reduce((a, b) => a + b, 0)).toBe(6);
+  });
+
   it('R3-2: a held copy whose dress is incomplete is retried on the backoff, and the holder is drawn once it dresses', () => {
     const holder = plain(0x80000200, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000201, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
