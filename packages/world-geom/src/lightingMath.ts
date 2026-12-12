@@ -198,20 +198,33 @@ export function retailHardwarePointLight(
 export function retailStaticPointLight(
   vertex: Rgb, normal: Rgb, lightPos: Rgb, colour: Rgb, intensity: number, falloff: number,
 ): Rgb {
+  const out: Rgb = [0, 0, 0];
+  retailStaticPointLightInto(vertex, normal, lightPos, colour, intensity, falloff, out);
+  return out;
+}
+
+/**
+ * `retailStaticPointLight` writing its three channels into `out` instead of returning a new array (allocation-free; the acgl2 cell bake calls it once per vertex
+ * per light with reused scratch arrays). `retailStaticPointLight` is this function, so there is one copy of the equation. The vectors are any array-likes of three
+ * numbers; `out` may be a Float64Array. Overwrites all three entries of `out` (zeros when the light does not reach the vertex).
+ */
+export function retailStaticPointLightInto(
+  vertex: ArrayLike<number>, normal: ArrayLike<number>, lightPos: ArrayLike<number>, colour: ArrayLike<number>,
+  intensity: number, falloff: number, out: { [i: number]: number },
+): void {
+  out[0] = 0; out[1] = 0; out[2] = 0;
   const dx = lightPos[0] - vertex[0], dy = lightPos[1] - vertex[1], dz = lightPos[2] - vertex[2];
   const d2 = dx * dx + dy * dy + dz * dz;
   const d = Math.sqrt(d2);
   const range = falloff * RETAIL_STATIC_LIGHT_FACTOR;
-  if (!(d < range) || d <= 0) return [0, 0, 0];
+  if (!(d < range) || d <= 0) return;
   const twoLpr = 2 * RETAIL_LIGHT_POINT_RANGE;
   const wrap = ((normal[0] * dx + normal[1] * dy + normal[2] * dz) / d + (twoLpr - 1)) / twoLpr;
-  if (!(wrap > 0)) return [0, 0, 0];
+  if (!(wrap > 0)) return;
   const f = (1 - d / range) * intensity * wrap / (d2 > 1 ? d2 : 1);
-  return [
-    Math.min(colour[0], f * colour[0]),
-    Math.min(colour[1], f * colour[1]),
-    Math.min(colour[2], f * colour[2]),
-  ];
+  out[0] = Math.min(colour[0], f * colour[0]);
+  out[1] = Math.min(colour[1], f * colour[1]);
+  out[2] = Math.min(colour[2], f * colour[2]);
 }
 
 /**

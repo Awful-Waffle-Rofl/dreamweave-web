@@ -39,6 +39,7 @@ export { WorldLoader, type LoaderSources, type LoadedBlockInfo } from './world/W
 export { ModelLib, BatchTable, IDLE_OBJECT_LIMIT, type ChainRec, type MeshEntry, type ObjectRec, type ModelLibStats } from './world/ModelLib.js';
 export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, type PunchRegistry } from './world/CellLib.js';
 export { Frustum } from './world/Frustum.js';
+export * from './world/CellBake.js';
 
 export interface FrameStats {
   draws: number;
