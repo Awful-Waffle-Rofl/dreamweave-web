@@ -3,13 +3,13 @@
  * (owner, A/B/C verdict) and the per-frame table behave as the report relies on. No browser.
  */
 import { describe, expect, it } from 'vitest';
-import { censusTaskJs, formatCensus, ownerOf, summarizeCensus, verdictOf, type CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, formatCensus, formatResidue, ownerOf, residueOf, sourceOf, summarizeCensus, verdictOf, type CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
 
 function row(p: Partial<CensusRow>): CensusRow {
   return {
     frame: 0, pass: 'main', type: 'Mesh', name: 'm', chain: ['m'], rootName: 'root', rootType: 'Group', guid: null, wcid: null, player: false, wielded: false,
     material: 'MeshBasicMaterial', materialName: '', program: 'basic', blending: 1, transparent: false, alphaTest: 0, depthWrite: true, layers: 1, cameraLayers: 1,
-    renderOrder: 0, triangles: 10, calls: 1, instances: 1, acgl2Drew: null, diag: null, batch: null, ...p,
+    renderOrder: 0, triangles: 10, calls: 1, rt: false, instances: 1, acgl2Drew: null, diag: null, batch: null, ...p,
   };
 }
 
@@ -40,10 +40,10 @@ describe('owner and verdict', () => {
     expect(verdictOf(b(0))).toBe('B');
     expect(verdictOf(b(3))).toBe('A');
   });
-  it('the player and wielded items are named, and an overlay is intended three (C)', () => {
+  it('the player and wielded items are named, and a tagged overlay is intended three (C)', () => {
     expect(ownerOf(row({ guid: null, player: true }))).toBe('player');
     expect(ownerOf(row({ guid: 7, wielded: true, rootName: 'server_#_x' }))).toBe('wielded');
-    const o = row({ chain: ['nameplate_label'], name: 'nameplate_label' });
+    const o = row({ chain: ['pin-label'], name: 'pin-label', rootName: 'pin-label' });
     expect(ownerOf(o)).toBe('ui-overlay');
     expect(verdictOf(o)).toBe('C');
   });
@@ -51,7 +51,7 @@ describe('owner and verdict', () => {
     expect(ownerOf(row({ chain: ['dw-horizon-sector'], name: 'dw-horizon-sector', rootName: 'dw-horizon-ring' }))).toBe('horizon-ring');
     const post = row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
     expect(ownerOf(post)).toBe('post-process');
-    expect(verdictOf(post)).toBe('C');
+    expect(verdictOf(post)).toBe('B');
     const dome = row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
     expect(ownerOf(dome)).toBe('sky-dome');
     expect(verdictOf(dome)).toBe('B');
@@ -63,6 +63,55 @@ describe('owner and verdict', () => {
     expect(ownerOf(row({ chain: ['particle_x'], name: 'particle_x', rootName: 'emitter_root' }))).toBe('particles');
     expect(ownerOf(row({ chain: ['envcell_#'], name: 'envcell_#', rootName: 'envcell_#' }))).toBe('cell');
     expect(ownerOf(row({ chain: ['zzz'], name: 'zzz', rootName: 'zzz' }))).toBe('other');
+  });
+});
+
+describe('M6 residue: every non-overlay three render counts', () => {
+  const overlays = ['quest-marker', 'pin-beam', 'pin-pool', 'pin-label', 'nav-beam', 'nav-ring', 'nav-label', 'patrol-markers', 'quest-marker-warmup'];
+  it('each of the four overlays is exempt, found by its root name or any ancestor', () => {
+    for (const n of overlays) {
+      expect(sourceOf(row({ name: n, chain: [n], rootName: n }))).toBe('overlay');
+      expect(sourceOf(row({ name: 'mesh', chain: ['mesh', n], rootName: 'x' }))).toBe('overlay');
+    }
+  });
+  it('a loosely overlay-like name is NOT exempt (only the tagged overlays are)', () => {
+    for (const n of ['nameplate_label', 'selection_ring', 'billboard_x', 'marker', 'hud']) {
+      expect(sourceOf(row({ name: n, chain: [n], rootName: n }))).not.toBe('overlay');
+    }
+  });
+  it('hook-time renders (shadow pass, a named offscreen scene) are residue with their own source', () => {
+    expect(sourceOf(row({ pass: 'shadow', rt: true }))).toBe('shadow-pass');
+    expect(sourceOf(row({ pass: 'other:water_mirror', rt: true }))).toBe('hook:water_mirror');
+    expect(sourceOf(row({ pass: 'other:sky_capture', rt: true }))).toBe('hook:sky_capture');
+  });
+  it('post / composite quads and the sky pre-pass are residue, the main pass is by owner', () => {
+    expect(sourceOf(row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '' }))).toBe('post-composite');
+    expect(sourceOf(row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '' }))).toBe('sky-prepass');
+    expect(sourceOf(row({ pass: 'main', chain: ['terrain_a'], name: 'terrain_a' }))).toBe('main:terrain');
+  });
+  it('residueOf counts only non-overlay draws of the frame and breaks them down by source', () => {
+    const rows = [
+      row({ pass: 'shadow' }), row({ pass: 'shadow', triangles: 5 }),
+      row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '' }),
+      row({ pass: 'other:water_mirror' }),
+      row({ name: 'nav-ring', chain: ['nav-ring'], rootName: 'nav-ring' }),
+      row({ frame: 1, pass: 'shadow' }),
+    ];
+    const r = residueOf(rows, 0);
+    expect(r.total).toBe(4);
+    expect(r.overlay).toBe(1);
+    expect(r.bySource).toEqual([
+      { source: 'shadow-pass', draws: 2, triangles: 15 },
+      { source: 'hook:water_mirror', draws: 1, triangles: 10 },
+      { source: 'post-composite', draws: 1, triangles: 10 },
+    ]);
+    expect(formatResidue(r).split('\n')[0]).toBe('residue 4 draws (overlay exempt: 1)');
+    expect(residueOf([row({ name: 'pin-beam', chain: ['pin-beam'], rootName: 'pin-beam' })], 0).total).toBe(0);
+  });
+  it('the page task records the draw count per render() itself and tags offscreen draws', () => {
+    const js = censusTaskJs(true, 'acgl2', 1, 1);
+    expect(js).toContain('rt: r.getRenderTarget() !== null');
+    expect(js).toContain('calls: ent.draws');
   });
 });
 

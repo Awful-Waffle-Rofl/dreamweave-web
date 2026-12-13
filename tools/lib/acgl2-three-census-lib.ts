@@ -7,6 +7,11 @@
  * feed writes on every root it posed; the newest stamp value is this frame's). A BatchedMesh draw stands for many parts: its row lists the
  * roots whose parts it shows, and how many of those roots acgl2 drew (a part shown under a root acgl2 drew is a double draw).
  *
+ * M6 counts EVERY three render in a frame as world-frame residue (the goal is three drawing nothing in the world frame): the shadow pass, the
+ * hook-time renders GfxPipeline `before`s run (water mirror, sky captures, haze probe), the sky pre-pass, the post / composite FullScreenQuad
+ * draws and the main pass. The only exemption is a draw whose root carries one of the four overlay names (OVERLAY_ROOT_RE). Hook-time renders
+ * run before drawAcgl2Frame resets renderer.info, so the per-render() pass counts below come from this tool's own draw counter, not from info.
+ *
  * The page half is a source string (no backtick may appear inside it); the pure half classifies and tabulates the rows, so the rules are
  * pinned by tests/verify-acgl2-three-census.ts and can be re-run on a saved census JSON without a browser.
  */
@@ -41,6 +46,8 @@ export interface CensusRow {
   renderOrder: number;
   triangles: number;
   calls: number;
+  /** The draw went into an offscreen render target (a shadow map, a mirror, a capture, a post stage) rather than the canvas. */
+  rt: boolean;
   /** Instances an InstancedMesh draws (count), else 1. */
   instances: number;
   /** acgl2 stamped the root as drawn this frame (null: the root is not a server object, so the stamp does not apply). */
@@ -61,7 +68,7 @@ export interface CensusFrameResult {
   enabledSeen?: boolean | null;
   frames?: number;
   rows?: CensusRow[];
-  /** One entry per renderer.render() call (the sky pre-pass, the main pass, an overlay): the info it left. */
+  /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). */
   passes?: CensusPass[];
   /** acgl2's own stats after the last frame. */
   stats?: Record<string, number> | null;
@@ -101,6 +108,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
   let frameNo = 0, measuring = false;
   const pending = [];
+  const stack = [];
   try {
     sm.render = function () {
       const c = sm.camera;
@@ -120,13 +128,19 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
     r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
       const c0 = r.info.render.calls, t0c = r.info.render.triangles;
       const res = prevRbd.apply(this, arguments);
-      if (measuring) pending.push({ frame: frameNo, pass: tagOf(scene), object, material, camera, calls: r.info.render.calls - c0, tris: r.info.render.triangles - t0c });
+      if (measuring) {
+        const tris = r.info.render.triangles - t0c;
+        pending.push({ frame: frameNo, pass: tagOf(scene), object, material, camera, calls: 1, tris, rt: r.getRenderTarget() !== null });
+        for (const e of stack) { e.draws += 1; e.tris += tris; }
+      }
       return res;
     };
     r.render = function (scene, camera) {
-      const res = prevR.apply(this, arguments);
-      if (measuring) out.passes.push({ frame: frameNo, scene: tagOf(scene), calls: r.info.render.calls, triangles: r.info.render.triangles });
-      return res;
+      const ent = { frame: frameNo, scene: tagOf(scene), calls: 0, triangles: 0, draws: 0, tris: 0 };
+      if (measuring) stack.push(ent);
+      try { return prevR.apply(this, arguments); } finally {
+        if (measuring) { stack.pop(); out.passes.push({ frame: ent.frame, scene: ent.scene, calls: ent.draws, triangles: ent.tris }); }
+      }
     };
     measuring = true;
     for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); }
@@ -175,7 +189,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
         player: !!(ac.playerModel && root === ac.playerModel), wielded,
         material: m.type, materialName: fold(m.name), program: prog, blending: m.blending, transparent: !!m.transparent, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false,
         layers: o.layers ? o.layers.mask : 0, cameraLayers: p.camera && p.camera.layers ? p.camera.layers.mask : 0, renderOrder: o.renderOrder || 0,
-        triangles: p.tris, calls: p.calls, instances: o.isInstancedMesh ? o.count : 1,
+        triangles: p.tris, calls: p.calls, rt: p.rt, instances: o.isInstancedMesh ? o.count : 1,
         acgl2Drew: guid !== null ? drew(root) : null, diag, batch,
       });
     }
@@ -202,6 +216,13 @@ export type Owner =
   | 'server-object' | 'player' | 'wielded' | 'object-batch'
   | 'terrain' | 'horizon-ring' | 'sky' | 'sky-dome' | 'water' | 'particles' | 'cell' | 'static' | 'post-process' | 'ui-overlay' | 'other';
 
+/**
+ * The roots of the four tagged overlays (QuestMarkerOverlay, PinBeamOverlay, NavWaypointOverlay, PatrolMarkerOverlay), by the names they give
+ * their scene children, warmups included. A draw whose root (or any ancestor) carries one is the only exemption from the M6 residue count.
+ * The names are copied here on purpose (the census does not import the overlay modules): a rename turns the overlay into residue, which is loud.
+ */
+export const OVERLAY_ROOT_RE = /^(quest-marker|pin-beam|pin-pool|pin-label|nav-beam|nav-ring|nav-label|patrol-markers)/;
+
 /** The census class of a draw: A double draw (acgl2 also drew it), B not yet ported (an M6 work item), C intended three (UI or overlay). */
 export type Verdict = 'A' | 'B' | 'C';
 
@@ -213,12 +234,13 @@ const RULES: ReadonlyArray<readonly [Owner, RegExp]> = [
   ['particles', /particle|emitter|effect|vfx|spark|trail|decal/i],
   ['cell', /envcell|^cell|dungeon|indoor|portal_?punch/i],
   ['static', /gfxobj|static|scenery|building|landblock|lb_|physcoll/i],
-  ['ui-overlay', /overlay|hud|label|nameplate|marker|healthbar|selection|ring|billboard|ui_/i],
 ];
 
 /** The owner of a row, from what the page recorded (rules are checked on the chain names, nearest ancestor first). */
 export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'name' | 'rootName' | 'chain' | 'batch' | 'pass' | 'material'>): Owner {
-  // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain, not the world.
+  // The four tagged overlays are the only exemption; a looser name match (label, ring, marker) would hide real residue.
+  if ([row.rootName, ...row.chain].some((n) => OVERLAY_ROOT_RE.test(n))) return 'ui-overlay';
+  // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain; they count as residue.
   if (row.pass.startsWith('other:Mesh')) return 'post-process';
   // The one unnamed ShaderMaterial mesh in the sky pre-pass scene is the sky dome (SkyboxRenderer): acgl2 does not draw it.
   if (row.pass.startsWith('other:Scene') && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
@@ -231,13 +253,13 @@ export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'na
 }
 
 /**
- * The verdict of a row. A: a server-object (or batch) draw whose root acgl2 also drew. C: a UI / overlay draw (stays three). Everything else is
- * B, not yet ported - a shadow-pass draw is B too unless its caster root was drawn by acgl2 (three then draws the caster only for the depth map,
- * which is not a double draw of pixels; see the report, it is listed separately).
+ * The verdict of a row. A: a server-object (or batch) draw whose root acgl2 also drew. C: a tagged overlay draw (stays three). Everything else is
+ * B, not yet ported - the post chain included - and a shadow-pass draw is B too unless its caster root was drawn by acgl2 (three then draws the
+ * caster only for the depth map, which is not a double draw of pixels; see the report, it is listed separately).
  */
 export function verdictOf(row: CensusRow): Verdict {
   const owner = ownerOf(row);
-  if (owner === 'ui-overlay' || owner === 'post-process') return 'C';
+  if (owner === 'ui-overlay') return 'C';
   if (row.batch) return row.batch.partsUnderDrawnRoots > 0 && row.pass === 'main' ? 'A' : 'B';
   if (row.acgl2Drew === true && row.pass === 'main') return 'A';
   return 'B';
@@ -264,4 +286,48 @@ export function formatCensus(lines: readonly CensusLine[]): string {
   const head = '| pass | owner | verdict | program | layers | draws | triangles | sample root |\n|---|---|---|---|---|---|---|---|';
   const body = lines.map((l) => `| ${l.pass} | ${l.owner} | ${l.verdict} | ${l.program} | ${l.layers} | ${l.draws} | ${l.triangles} | ${l.sample} |`);
   return [head, ...body].join('\n');
+}
+
+/**
+ * The source of a draw for the M6 residue breakdown: which three render made it. 'overlay' is the exemption; every other source counts.
+ * shadow-pass (scene null), post-composite (a FullScreenQuad mesh), sky-prepass (the sky scene), hook:<scene> (a named offscreen scene a
+ * frame hook rendered: water mirror, sky capture, haze probe), main:<owner> (the main scene, by who owns the draw).
+ */
+export function sourceOf(row: CensusRow): string {
+  const owner = ownerOf(row);
+  if (owner === 'ui-overlay') return 'overlay';
+  if (row.pass === 'shadow') return 'shadow-pass';
+  if (row.pass.startsWith('other:Mesh')) return 'post-composite';
+  if (row.pass.startsWith('other:Scene')) return 'sky-prepass';
+  if (row.pass.startsWith('other:')) return `hook:${row.pass.slice('other:'.length)}`;
+  return `main:${owner}`;
+}
+
+export interface Residue {
+  /** Draws that are not overlay. Zero is the M6 goal. */
+  total: number;
+  overlay: number;
+  /** Non-overlay draws per source, largest first. */
+  bySource: Array<{ source: string; draws: number; triangles: number }>;
+}
+
+/** The residue of one frame (every non-overlay three draw), with the per-source breakdown. */
+export function residueOf(rows: readonly CensusRow[], frame: number): Residue {
+  const m = new Map<string, { draws: number; triangles: number }>();
+  let overlay = 0, total = 0;
+  for (const r of rows) {
+    if (r.frame !== frame) continue;
+    const s = sourceOf(r);
+    if (s === 'overlay') { overlay++; continue; }
+    total++;
+    const e = m.get(s) ?? { draws: 0, triangles: 0 };
+    e.draws++; e.triangles += r.triangles;
+    m.set(s, e);
+  }
+  return { total, overlay, bySource: [...m].map(([source, v]) => ({ source, ...v })).sort((a, b) => b.draws - a.draws || a.source.localeCompare(b.source)) };
+}
+
+export function formatResidue(res: Residue): string {
+  const head = `residue ${res.total} draws (overlay exempt: ${res.overlay})`;
+  return [head, ...res.bySource.map((s) => `  ${s.source}: ${s.draws} draws, ${s.triangles} triangles`)].join('\n');
 }
