@@ -151,6 +151,10 @@
       "crowd-ml-n40-day-classic",
       "crowd-ml-n40-day-low",
       "crowd-ml-n40-day-medium"
+    ],
+    "owner-bugs": [
+      "owner-bug-cottage-doorway",
+      "owner-bug-seethrough"
     ]
   }
 }

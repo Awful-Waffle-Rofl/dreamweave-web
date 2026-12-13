@@ -16,7 +16,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, makeGatePortalPoly, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
@@ -62,7 +62,7 @@ function withinBlock(p: V3, radius: number): boolean {
 
 export class WorldLoader {
   private readonly loaded = new Map<number, LoadedBlockInfo>();
-  private readonly punchByGfx = new Map<number, number>();
+  private readonly punchByGfx = new Map<string, number>();
   /** CPU geometry of every punch mesh (index = World punch id), kept so a lost context can re-add it. */
   private readonly punchGeoms: MeshGeometryInput[] = [];
   private readonly physicsCache = new Map<number, ObjPhys | null>();
@@ -213,7 +213,7 @@ export class WorldLoader {
       try { const d = this.src.cell.getFileData(lid); if (d) li = new LandblockInfo(new DatReader(d)); } catch { li = null; }
     }
     const world = this.world;
-    const placeFrame = (objId: number, f: { origin: V3; orientation: { w: number; x: number; y: number; z: number } }, flags: number, punch: boolean, portals: number): boolean => {
+    const placeFrame = (objId: number, f: { origin: V3; orientation: { w: number; x: number; y: number; z: number } }, flags: number, punch: boolean, portalFlags: readonly number[]): boolean => {
       const rec = this.lib.objectFor(objId, (flags & PART_BUILDING) !== 0);
       if (!rec) return false;
       const m = acFrameMatrix(f.origin, f.orientation, null);
@@ -226,17 +226,17 @@ export class WorldLoader {
           return true;
         }
       }
-      info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portals) : undefined);
+      info.parts += world.addObject(slot, rec, m, flags, punch ? (gfx) => this.punchFor(gfx, portalFlags) : undefined);
       return true;
     };
     if (li) {
       for (const stab of li.objects) {
         if (!stab.id) continue;
-        if (placeFrame(stab.id, stab.frame, 0, false, 0)) info.statics++;
+        if (placeFrame(stab.id, stab.frame, 0, false, [])) info.statics++;
       }
       for (const b of li.buildings) {
         if (!b.modelId) continue;
-        if (placeFrame(b.modelId, b.frame, PART_BUILDING, li.numCells > 0, b.portals.length)) info.buildings++;
+        if (placeFrame(b.modelId, b.frame, PART_BUILDING, li.numCells > 0, b.portals.map((p) => p.flags))) info.buildings++;
       }
     }
     // Scenery.
@@ -270,9 +270,13 @@ export class WorldLoader {
   }
 
   // ---------------------------------------------------------------------------------------------------------- punch
-  /** The punch mesh of a building part GfxObj (its drawing-BSP portal polygons as a double-sided triangle fan set), or -1. */
-  private punchFor(gfxId: number, portalCount: number): number {
-    const key = gfxId * 4096 + (portalCount & 4095);
+  /**
+   * The punch mesh of a building part GfxObj (its drawing-BSP portal polygons as a double-sided triangle fan set), or -1. `portalFlags` are the building's CBldPortal flags:
+   * each polygon carries its plane and portal_side so the world draws it only from its enterable side (`World.addPunchMesh`).
+   */
+  private punchFor(gfxId: number, portalFlags: readonly number[]): number {
+    const portalCount = portalFlags.length;
+    const key = gfxId + ':' + portalFlags.join(',');
     const have = this.punchByGfx.get(key);
     if (have !== undefined) return have;
     let id = -1;
@@ -282,6 +286,7 @@ export class WorldLoader {
         const pos: number[] = [];
         const idx: number[] = [];
         const refs: Array<{ portalIndex: number; polygonId: number }> = [];
+        const sides: number[] = [];
         const walk = (n: { inPortals?: Array<{ portalIndex: number; polygonId: number }>; posNode?: unknown; negNode?: unknown } | null | undefined): void => {
           if (!n) return;
           if (n.inPortals) for (const r of n.inPortals) refs.push(r);
@@ -299,8 +304,13 @@ export class WorldLoader {
           // DrawPortalPolyInternal's edge guard: skip a polygon whose vertices all lie on x = +-12 or y = +-12.
           if (vs.every((v) => v.x === 12) || vs.every((v) => v.x === -12) || vs.every((v) => v.y === 12) || vs.every((v) => v.y === -12)) continue;
           const base = pos.length / 3;
+          // The doorway plane (CPolygon::make_plane from the winding, in AC coordinates) in the mesh's (x, z, y) space: the same plane, so the same side.
+          const gp = makeGatePortalPoly(vs, portalFlags[ref.portalIndex]);
+          const off = idx.length;
           for (const v of vs) pos.push(v.x, v.z, v.y);
           for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
+          if (gp) sides.push(off, idx.length - off, gp.plane.nx, gp.plane.nz, gp.plane.ny, gp.plane.d, gp.requirePositive ? 1 : 0);
+          else sides.push(off, idx.length - off, 0, 0, 0, 0, 1); // no plane (a degenerate polygon): never gated
         }
         if (idx.length > 0) {
           const n = pos.length / 3;
@@ -309,7 +319,7 @@ export class WorldLoader {
             indices: Uint32Array.from(idx), surfaceIndices: new Uint8Array(idx.length / 3),
           };
           const rec = this.arena.add(geom, () => ({ slot: 0, list: 'opaque' }));
-          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount);
+          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount, Float64Array.from(sides));
           this.punchGeoms[id] = geom;
         }
       }
