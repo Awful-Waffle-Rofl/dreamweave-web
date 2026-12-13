@@ -219,7 +219,7 @@ describe('chunk page task (against a fake page)', () => {
     expect((out!.cpu as number[]).length).toBe(6);
     expect((out!.total as number[]).length).toBe(6);
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
-    expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
+    expect(f.calls.filter((c) => c === 'readPixels').length).toBe(11); // the GPU sync is real on every frame, plus the one full-buffer read of the pixel hash after the last frame
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
     expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(out!.stats).toEqual({ draws: 7 });

@@ -389,7 +389,7 @@ export class ShadowFrame {
     const info = r.info.render;
     const calls = info.calls, tris = info.triangles;
     c.shadow.needsUpdate = true;
-    // Server-object parts a BatchedMesh draws (perf/objectBatch, default off) sit on the proxy layer, which three's caster
+    // Server-object parts a BatchedMesh draws (perf/objectBatch, DreamWeave default on) sit on the proxy layer, which three's caster
     // renderer tests against the VIEWER camera: show it to the camera for this draw only. Skipped entirely unless a batch exists.
     const cam = p.camera!;
     const camMask = cam.layers.mask;

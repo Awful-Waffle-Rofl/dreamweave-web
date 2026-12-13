@@ -33,6 +33,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
@@ -171,7 +172,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: false, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -939,7 +940,7 @@ describe('steady state', () => {
 const STATS: FrameStats = { draws: 7, glCalls: 9, programSwitches: 1, textureBinds: 1, triangles: 10, partsTested: 3, partsDrawn: 3, cullMs: 0, submitMs: 0, blocksLoaded: 1, blocksCapacity: 10, blocksRefused: 0, blocksEvicted: 0 };
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
+function installRig(opts: { withLayer?: boolean; search?: string; reveal?: (keep: (root: THREE.Object3D) => boolean) => void; holdsLight?: (root: THREE.Object3D) => boolean } = {}) {
   const withLayer = opts.withLayer ?? true;
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(); mirrorCameraX(camera);
@@ -981,7 +982,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     roots: { sky: () => [sky], ported: () => [land] },
     sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,
-    objects: { feed },
+    objects: { feed, ...(opts.reveal ? { batchReveal: opts.reveal } : {}), ...(opts.holdsLight ? { holdsLight: opts.holdsLight } : {}) },
     load: () => Promise.resolve((init) => { factoryInits.push(init); return inst; }), log: () => {}, now: (() => { let t = 0; return () => (t += 0.5); })(),
   });
   const frame = () => {
@@ -1728,5 +1729,68 @@ describe('acgl2 object feed: detach (?acgl2detach=1)', () => {
     expect(objectKnobsFromSearch('').detach).toBe(false);
     expect(objectKnobsFromSearch('?acgl2detach=1').detach).toBe(true);
     expect(objectKnobsFromSearch('?acgl2detach=0').detach).toBe(false);
+  });
+  it('the batch skip is ON by default and `?acgl2batchskip=0` (also off / false / no) is its off switch', () => {
+    expect(objectKnobsFromSearch('').batchSkip).toBe(true);
+    expect(objectKnobsFromSearch('?acgl2batchskip=1').batchSkip).toBe(true);
+    for (const v of ['0', 'off', 'false', 'no']) expect(objectKnobsFromSearch(`?acgl2batchskip=${v}`).batchSkip).toBe(false);
+  });
+});
+
+describe('acgl2 install: the object batch skip and its reveal path', () => {
+  /** What the batch is told after each feed update: the keep predicate it was handed, called on both roots and on a stranger. */
+  function revealRig(search = '') {
+    const verdicts: Array<{ a: boolean; b: boolean; other: boolean }> = [];
+    const r = installRig({ search, reveal: (keep) => { verdicts.push({ a: keep(r.a.mesh), b: keep(r.b.mesh), other: keep(new THREE.Group()) }); } });
+    return { r, verdicts };
+  }
+  it('roots acgl2 drew this frame stay skipped in the batch; roots it did not draw come back (revealed before the draw)', async () => {
+    const { r, verdicts } = revealRig();
+    r.layer.refuseSetups.add(0x02000002); // acgl2 refuses b: three (and so the batch) keeps it
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(verdicts.length).toBe(1);
+    expect(verdicts[0]).toEqual({ a: true, b: false, other: false });
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(true); // what the batch asks BEFORE the next update
+    expect(r.install.skipsBatch(r.b.mesh)).toBe(false);
+  });
+  it('with acgl2 switched off the batch skips nothing (the roots it left out come back the same frame: the hook is gone and `skipsBatch` is false)', async () => {
+    const { r } = revealRig();
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(true);
+    r.install.setEnabled(false);
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
+    expect(r.install.skipsBatch(r.b.mesh)).toBe(false);
+  });
+  it('the off switch (`?acgl2batchskip=0`): nothing is skipped and the reveal keeps nothing', async () => {
+    const { r, verdicts } = revealRig('?acgl2batchskip=0');
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(verdicts[0]).toEqual({ a: false, b: false, other: false });
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
+  });
+  it('a root holding a light is never skipped by the batch and never detached (its light carrier follows the root)', async () => {
+    let litRoot: THREE.Object3D | null = null;
+    const verdicts: boolean[][] = [];
+    const r = installRig({ search: '?acgl2detach=1', holdsLight: (root) => root === litRoot, reveal: (keep) => { verdicts.push([keep(r.a.mesh), keep(r.b.mesh)]); } });
+    litRoot = r.a.mesh;
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(verdicts[0]).toEqual([false, true]);
+    expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
+    expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, ...r.a.mesh.children, r.b.mesh])); // a: its parts as before; b: the root
+  });
+  it('`?acgl2detach=1` hides the ROOT of a drawn object from the main pass instead of its parts, and the sun shadow pass takes the parts path back', async () => {
+    const r = installRig({ search: '?acgl2detach=1' });
+    expect(await r.enable()).toBe(true);
+    r.frame();
+    expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, r.a.mesh, r.b.mesh]));
+    expect([r.a.mesh, r.b.mesh, r.land].every((o) => o.visible)).toBe(true); // restored
+    shadowPassGate.on = true;
+    try {
+      r.frame();
+      expect(new Set(r.hiddenAtMain)).toEqual(new Set([r.land, ...r.a.mesh.children, ...r.b.mesh.children]));
+    } finally { shadowPassGate.on = false; }
   });
 });
