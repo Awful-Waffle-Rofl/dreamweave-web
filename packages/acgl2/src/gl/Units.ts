@@ -23,8 +23,11 @@ export const TEX_UNIT_DETAIL_ENV = 8;
 /** The horizon ring's haze probe (`samplerCube`, fragment stage): a cube map the host owns, bound only while the ring draws. */
 export const TEX_UNIT_HAZE = 9;
 
+/** The sky's cloud-detail noise (`sampler2D`, fragment stage): bound only while a cloud layer with detail draws (M6). */
+export const TEX_UNIT_SKY_NOISE = 10;
+
 /** The sun shadow map (`sampler2DShadow`, fragment stage of `land` and `mesh`): the host's near cascade depth texture, or a 1x1 placeholder depth texture while shadows are off. */
-export const TEX_UNIT_SHADOW = 10;
+export const TEX_UNIT_SHADOW = 11;
 
 export const UBO_BINDING_FRAME = 0;
 /** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
