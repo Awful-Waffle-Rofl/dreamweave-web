@@ -183,6 +183,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       };
       const mk = () => new Uint8Array(w * h * 4);
       const bSame = mk(), bSame2 = mk();
+      shot(bSame2); // the first render after the loop differs from the rest (state settling): discard it
       const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
       if (ko && out.enabledSeen) {
@@ -199,17 +200,20 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
         for (const [root, st] of stamped) {
           if (st !== mx) continue;
           let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-          for (const part of root.children) {
-            const g = part.geometry; if (!g) continue;
+          root.traverse((part) => {
+            const g = part.geometry; if (!g) return;
             if (!g.boundingBox) g.computeBoundingBox();
-            const bb = g.boundingBox; if (!bb) continue;
+            const bb = g.boundingBox; if (!bb) return;
+            const m = part.matrix.clone();
+            for (let p = part.parent; p && p !== root; p = p.parent) m.premultiply(p.matrix);
+            m.premultiply(root.matrixWorld);
             for (let k = 0; k < 8; k++) {
               const v = new V(k & 1 ? bb.max.x : bb.min.x, k & 2 ? bb.max.y : bb.min.y, k & 4 ? bb.max.z : bb.min.z);
-              v.applyMatrix4(part.matrix).applyMatrix4(root.matrixWorld).project(cam);
+              v.applyMatrix4(m).project(cam);
               const sx = (v.x * 0.5 + 0.5) * w, sy = (v.y * 0.5 + 0.5) * h;
               if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
             }
-          }
+          });
           if (x1 >= x0) rects.push([x0 - 6, y0 - 6, x1 + 6, y1 + 6]);
         }
         const inFoot = (x, y) => { for (const r of rects) if (x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) return true; return false; };
@@ -236,7 +240,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
           cx.putImageData(img, 0, 0);
           return c.toDataURL('image/png');
         };
-        hs.diff = { w, h, footprints: rects.length, drawnRoots: rects.length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox } };
+        hs.diff = { w, h, footprints: rects.length, stampedRoots: stamped.length, drawnRoots: stamped.filter((e) => e[1] === mx).length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox } };
         hs.png = { skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet) };
       }
       out.hash = hs;

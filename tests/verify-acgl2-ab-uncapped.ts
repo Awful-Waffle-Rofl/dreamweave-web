@@ -220,8 +220,8 @@ describe('chunk page task (against a fake page)', () => {
     expect((out!.cpu as number[]).length).toBe(6);
     expect((out!.total as number[]).length).toBe(6);
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
-    expect(f.calls.filter((c) => c === 'readPixels').length).toBe(12); // the GPU sync is real on every frame, plus two full-buffer reads (same, same2) of the frozen-state pixel hash
-    expect(f.calls.filter((c) => c === 'render').length).toBe(2); // the hash re-renders without running the game loop again
+    expect(f.calls.filter((c) => c === 'readPixels').length).toBe(13); // the GPU sync is real on every frame, plus two full-buffer reads (same, same2) of the frozen-state pixel hash
+    expect(f.calls.filter((c) => c === 'render').length).toBe(3); // the hash re-renders without running the game loop again
     expect(out!.hash).toMatchObject({ skipOn: null, skipOff: null }); // no object knobs on this fake page: no skip comparison
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
     expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
