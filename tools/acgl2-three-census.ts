@@ -20,7 +20,7 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { validateArms, armSpec } from './lib/acgl2-ab-lib.ts';
-import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, formatCensus, hookVerdict, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -72,7 +72,7 @@ async function main(): Promise<number> {
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
         evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null });
-        for (const h of r.hooks?.after ?? []) console.log(`  hook counter ${h.path}: renders ${h.renders}, refreshes ${h.refreshes}, faces ${h.faces}, reason ${h.reason}`);
+        for (const n of hookVerdict({ passes: r.passes ?? [], hooks: r.hooks ?? null }).notes) console.log(`  hooks ${arm} ${n}`);
         await page.waitForTimeout(300);
       }
       writeFileSync(join(dir, 'census.json'), JSON.stringify({ scenario: scenarioName, preset: scenario.preset, at: new Date().toISOString(), frames, warm, results }) + '\n');

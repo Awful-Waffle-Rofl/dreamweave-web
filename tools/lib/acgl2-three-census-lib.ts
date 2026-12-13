@@ -58,8 +58,12 @@ export interface CensusRow {
   batch: { shown: number; roots: number; rootsDrawnByAcgl2: number; partsUnderDrawnRoots: number; sample: string[] } | null;
 }
 
-/** One hook counter found on the page (a capture's refreshes / faces, a mirror's renders / reason). */
-export interface HookCounter { path: string; renders: number | null; refreshes: number | null; faces: number | null; reason: string | null }
+/** The hooks' own report at one moment (the water sky capture, the water mirror, the haze probe); each part null when the page does not report it. */
+export interface HookSnap {
+  mirror: { rendered: boolean; reason: string; calls: number } | null;
+  sky: { reason: string; refreshes: number; faces: number } | null;
+  haze: { probeRefreshes: number; colour: string } | null;
+}
 
 export interface CensusPass { frame: number; scene: string; calls: number; triangles: number }
 
@@ -73,8 +77,8 @@ export interface CensusFrameResult {
   rows?: CensusRow[];
   /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). A draw is attributed to the INNERMOST render() it ran in, so the entries sum to the rows (a shadow draw inside the main render() counts for the main entry). */
   passes?: CensusPass[];
-  /** The hooks' own counters before and after the measured frames (best effort: empty when the host handle exposes none). */
-  hooks?: { before: HookCounter[]; after: HookCounter[] | null } | null;
+  /** The hooks' own report (__ac.gfxDebug.info()) before the measured frames and after each one; null snaps where the handle is not on the page. */
+  hooks?: { before: HookSnap | null; frames: Array<{ frame: number; snap: HookSnap | null }> } | null;
   /** acgl2's own stats after the last frame. */
   stats?: Record<string, number> | null;
   /** Server objects, drawn roots (newest stamp), batch totals. */
@@ -113,25 +117,20 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
   const rootOf = (o) => { let n = o; while (n.parent && !n.parent.isScene) n = n.parent; return n; };
   const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
-  // The hooks' own counters (capture refreshes / faces, mirror renders / reason), found by a bounded walk of the host handle: any object with a numeric
-  // renders or refreshes. Snapshotted around the measured frames so the verdict can fail a hook that rendered what the census did not see.
-  const probeHooks = () => {
-    const found = [], seen = new Set(); let visited = 0;
-    const skipKey = /^(scene|renderer|camera|parent|domElement|children|canvas|gl|context)$/;
-    const walk = (o, path, d) => {
-      if (!o || typeof o !== 'object' || seen.has(o) || d > 4 || visited > 4000) return;
-      if (o === window || o.isObject3D || o.isMaterial || o.isBufferGeometry || o.isTexture || o.isWebGLRenderer || o.nodeType || ArrayBuffer.isView(o)) return;
-      seen.add(o); visited++;
-      let keys; try { keys = Object.keys(o); } catch (e) { return; }
-      const num = (k) => { try { return typeof o[k] === 'number' ? o[k] : null; } catch (e) { return null; } };
-      if (num('renders') !== null || num('refreshes') !== null) {
-        let reason = null; try { reason = typeof o.reason === 'string' ? o.reason : null; } catch (e) { reason = null; }
-        found.push({ path, renders: num('renders'), refreshes: num('refreshes'), faces: num('faces'), reason });
-      }
-      for (const k of keys.slice(0, 80)) { if (skipKey.test(k)) continue; let v; try { v = o[k]; } catch (e) { continue; } if (v && typeof v === 'object') walk(v, path + '.' + k, d + 1); }
-    };
-    try { walk(ac, 'ac', 0); } catch (e) { /* best effort */ }
-    return found;
+  // The hooks' own report, from the debug handle (acDebug-style, debug pages only): __ac.gfxDebug.info() carries water.sky (reason, refreshes, faces),
+  // water.mirror (rendered, reason, calls) and haze (probeRefreshes). Snapshotted before the measured frames and after each one, so the verdict can
+  // fail a frame where a hook reports a render the census did not count. Null where the handle is not on the page.
+  const hookSnap = () => {
+    try {
+      const gd = ac.gfxDebug, i = gd && typeof gd.info === 'function' ? gd.info() : null;
+      if (!i) return null;
+      const w = i.water || null, m = w && w.mirror ? w.mirror : null, k = w && w.sky ? w.sky : null, h = i.haze || null;
+      return {
+        mirror: m ? { rendered: m.rendered === true, reason: String(m.reason), calls: Number(m.calls) || 0 } : null,
+        sky: k ? { reason: String(k.reason), refreshes: Number(k.refreshes) || 0, faces: Number(k.faces) || 0 } : null,
+        haze: h ? { probeRefreshes: Number(h.probeRefreshes) || 0, colour: String(h.colour) } : null,
+      };
+    } catch (e) { return null; }
   };
   let frameNo = 0, measuring = false;
   const pending = [];
@@ -169,11 +168,10 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
         if (measuring) { stack.pop(); out.passes.push({ frame: ent.frame, scene: ent.scene, calls: ent.draws, triangles: ent.tris }); }
       }
     };
-    out.hooks = { before: probeHooks(), after: null };
+    out.hooks = { before: hookSnap(), frames: [] };
     measuring = true;
-    for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); }
+    for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); out.hooks.frames.push({ frame: i, snap: hookSnap() }); }
     measuring = false;
-    out.hooks.after = probeHooks();
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     // The roots acgl2 posed in its newest object update carry the newest stamp: those are the roots acgl2 drew this frame.
     let max = -1, drawnRoots = 0;
@@ -380,22 +378,37 @@ export interface ArmEvidence {
   frames: number;
   rows: readonly CensusRow[];
   passes: readonly CensusPass[];
-  hooks?: { before: readonly HookCounter[]; after: readonly HookCounter[] | null } | null;
+  hooks?: { before: HookSnap | null; frames: ReadonlyArray<{ frame: number; snap: HookSnap | null }> } | null;
 }
 
-/** Hook counters that moved over the measured frames but left no matching three render in the census (a hollow sample). */
-export function hookVerdict(ev: Pick<ArmEvidence, 'rows' | 'hooks'>): { failures: string[]; notes: string[] } {
+/** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
+const NOT_OTHER_HOOK = new Set(['other:Mesh', 'other:dwWaMirror.carrier', 'other:dwShadow.carrier']);
+
+/**
+ * A hook that reports a render in a frame the census saw no matching render() in is a hollow sample. Per measured frame: the mirror reporting
+ * rendered needs an other:dwWaMirror.carrier pass entry; the sky capture's faces and the haze probe's refreshes that moved need at least that many
+ * other:* pass entries (a lower bound: acgl2's own sky pre-pass is an other:Scene entry too). Where __ac.gfxDebug is not on the page there is
+ * nothing to check, and that is a note, not a failure.
+ */
+export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failures: string[]; notes: string[] } {
   const failures: string[] = [], notes: string[] = [];
   const h = ev.hooks;
-  if (!h || !h.after || h.after.length === 0) { notes.push('no hook counters reachable from the page: a clean gate says nothing about hooks that did not render here'); return { failures, notes }; }
-  const hookRows = (re: RegExp): number => ev.rows.filter((r) => re.test(r.pass)).length;
-  const anyHook = ev.rows.filter((r) => r.pass.startsWith('other:') && r.pass !== 'other:Mesh' && r.pass !== 'other:Scene').length;
-  for (const a of h.after) {
-    const b = h.before.find((x) => x.path === a.path);
-    const dr = (a.renders ?? 0) - (b?.renders ?? 0), df = (a.refreshes ?? 0) - (b?.refreshes ?? 0);
-    notes.push(`${a.path}: renders ${b?.renders ?? '-'} -> ${a.renders ?? '-'}, refreshes ${b?.refreshes ?? '-'} -> ${a.refreshes ?? '-'}, faces ${a.faces ?? '-'}, reason ${a.reason ?? '-'}`);
-    if (dr > 0 && /mirror/i.test(a.path) && hookRows(/^other:dwWaMirror\.carrier$/) === 0) failures.push(`${a.path} reports ${dr} render(s) but the census saw no other:dwWaMirror.carrier draw`);
-    else if ((dr > 0 || df > 0) && !/mirror/i.test(a.path) && anyHook === 0 && hookRows(/^shadow$/) === 0) failures.push(`${a.path} reports ${dr} render(s) / ${df} refresh(es) but the census saw no hook-time draw`);
+  if (!h || h.frames.length === 0 || h.frames.every((f) => f.snap === null)) {
+    notes.push('no hook report reachable from the page (__ac.gfxDebug.info() absent): a clean gate says nothing about hooks that did not render here');
+    return { failures, notes };
+  }
+  let prev = h.before;
+  for (const { frame, snap } of h.frames) {
+    if (!snap) { notes.push(`frame ${frame}: no hook report`); continue; }
+    const ps = ev.passes.filter((p) => p.frame === frame);
+    const mirrorPasses = ps.filter((p) => p.scene === 'other:dwWaMirror.carrier').length;
+    const otherPasses = ps.filter((p) => p.scene.startsWith('other:') && !NOT_OTHER_HOOK.has(p.scene)).length;
+    const dFaces = (snap.sky?.faces ?? 0) - (prev?.sky?.faces ?? 0);
+    const dHaze = (snap.haze?.probeRefreshes ?? 0) - (prev?.haze?.probeRefreshes ?? 0);
+    notes.push(`frame ${frame}: mirror rendered=${snap.mirror?.rendered ?? '-'} reason=${snap.mirror?.reason ?? '-'} (census ${mirrorPasses} carrier renders); sky reason=${snap.sky?.reason ?? '-'} faces +${dFaces} refreshes ${snap.sky?.refreshes ?? '-'}; haze probeRefreshes +${dHaze} (census ${otherPasses} other renders)`);
+    if (snap.mirror?.rendered && mirrorPasses === 0) failures.push(`frame ${frame}: the mirror reports it rendered but the census saw no other:dwWaMirror.carrier render`);
+    if (dFaces + dHaze > 0 && otherPasses < dFaces + dHaze) failures.push(`frame ${frame}: sky capture +${dFaces} faces and haze probe +${dHaze} refreshes, but the census saw only ${otherPasses} other render() calls`);
+    prev = snap;
   }
   return { failures, notes };
 }
