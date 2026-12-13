@@ -730,6 +730,125 @@ describe('a branch rebased onto a main that already carries matches', () => {
   });
 });
 
+describe('a NEW branch is measured against what any remote branch already has', () => {
+  /** Publish `branch` to the remote the way an overridden push would, then refresh the remote-tracking copy. */
+  function publish(branch: string) {
+    git(work, 'push', '-q', '--no-verify', 'origin', branch);
+    git(work, 'fetch', '-q', 'origin');
+  }
+  /** A long-lived side branch off main that carries an old leak and is already on the remote (acgl2 in the real repo). */
+  function publishedSide(name = 'side') {
+    git(work, 'checkout', '-q', '-b', name, 'main');
+    write(work, 'old-leak.md', `${unixHome(USER_A)}\n`);
+    commit(work, `${name} old leak ${lanIp(10, 9, 8, 7)}`); // the message is already public too
+    publish(name);
+  }
+  const newRef = (branch: string, extra: Record<string, string> = {}) => pushBranch(branch, extra);
+
+  it('passes a new branch cut from a remote side branch: its old leaks are already public', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const r = newRef('feat');
+    expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('blocks a new branch off that side branch that adds a NEW leak, naming only the new one', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', `${unixHome('dana')}\n`);
+    commit(work, 'feat work');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('feat.md:1: [home path]');
+    expect(r.err).not.toContain('old-leak.md');
+  });
+  it('blocks a leak in a commit that is on no remote branch, even though an older side commit is public', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'mid', 'side');
+    write(work, 'mid.md', `${lanIp(172, 20, 3, 4)}\n`);
+    commit(work, 'unpushed mid'); // never pushed anywhere
+    git(work, 'checkout', '-q', '-b', 'feat', 'mid');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`mid.md:1: [private IP] ${lanIp(172, 20, 3, 4)}`);
+    expect(r.err).not.toContain('old-leak.md');
+  });
+  it('still scans every commit: a value added in an unpublished commit and removed in the next is caught', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'n.md', `${unixHome('dana')}\n`);
+    commit(work, 'oops');
+    write(work, 'n.md', 'fixed\n');
+    commit(work, 'fix it');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('n.md:1: [home path]');
+  });
+  it('blocks a private value in the message of a commit the remote does not have, and passes the public side messages', () => {
+    publishedSide(); // its own message carries a private IP, already public
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, `feat work, ssh ${mail('casey', 'corp.test')}`);
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/commit [0-9a-f]{10} message:1: \[email\]/);
+    expect(r.err).not.toContain(lanIp(10, 9, 8, 7));
+  });
+  it('blocks a leaked author identity on an unpublished commit of such a branch', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    git(work, 'add', '-A');
+    git(work, '-c', `user.email=${mail('casey', 'corp.test')}`, '-c', 'user.name=casey', 'commit', '-q', '--author', `casey <${mail('casey', 'corp.test')}>`, '-m', 'feat work');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/commit [0-9a-f]{10} author: \[email\]/);
+  });
+  it('picks the nearest remote branch: a second remote branch stacked on the first is the boundary', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'side2', 'side');
+    write(work, 'side2-leak.md', `${lanIp(192, 168, 7, 21)}\n`);
+    commit(work, 'side2 old leak');
+    publish('side2');
+    git(work, 'checkout', '-q', '-b', 'feat', 'side2');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const r = newRef('feat');
+    expect([r.code, r.err]).toEqual([0, '']);
+  });
+  it('a branch whose every commit is already on a remote branch has nothing to scan', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'alias', 'side');
+    expect(newRef('alias')).toMatchObject({ code: 0, err: '' });
+  });
+  it('a remote copy of the branch that was cut from another remote branch is not needed: no remote side branch behaves as before', () => {
+    // Control: the same leak with no remote side branch is a block (the old behaviour the fix must keep).
+    git(work, 'checkout', '-q', '-b', 'side', 'main');
+    write(work, 'old-leak.md', `${unixHome(USER_A)}\n`);
+    commit(work, 'side old leak');
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const r = newRef('feat');
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('old-leak.md:1: [home path]');
+  });
+  it('--remote names the remote whose branches count; a URL there falls back to the upstream remote', () => {
+    publishedSide();
+    git(work, 'checkout', '-q', '-b', 'feat', 'side');
+    write(work, 'feat.md', 'clean\n');
+    commit(work, 'feat work');
+    const input = `refs/heads/feat ${git(work, 'rev-parse', 'feat')} refs/heads/feat ${ZERO}\n`;
+    for (const remoteArg of ['origin', remote]) {
+      const r = spawnSync('node', [SCAN, '--pre-push', '--repo', work, '--remote', remoteArg], { input, encoding: 'utf8', env: envFor() });
+      expect([remoteArg, r.status, r.stderr.replace(/^privacy-scan: Layer B skipped.*\n/m, '')]).toEqual([remoteArg, 0, '']);
+    }
+  });
+});
+
 describe('who published it: identities, tag messages and ref names', () => {
   function commitAs(name: string, email: string, msg: string) {
     git(work, 'add', '-A');

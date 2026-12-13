@@ -25,6 +25,7 @@
 # personal home paths, private IPs and emails
 # (Layer A), plus the owner's own patterns from ~/.config/dreamweave/private-patterns.txt (Layer B, never in
 # the repo). It also refuses a ref that shares no history with origin/main (built before a history rewrite).
+# A NEW ref is not charged for commits the pushed remote's branches already have (git's $1 is passed as --remote).
 # DREAMWEAVE_ALLOW_PRIVATE_PUSH=1 pushes anyway, with a warning. CLAUDE.md, "Privacy scan".
 #
 # Source-grep ratchet (2026-12-11): when the pushed commits add or modify tests/*.ts (top level, what the detector scans), tools/test-hygiene-scan.mjs
@@ -59,7 +60,7 @@ if [[ -n "$PUSH_REFS" ]]; then
     elif command -v gtimeout >/dev/null 2>&1 && gtimeout 5 true >/dev/null 2>&1; then TO=(gtimeout "${DREAMWEAVE_PRIVACY_TIMEOUT:-60}")
     else echo "WARNING: no working timeout or gtimeout on PATH, so a hung privacy scan will not be stopped (macOS: brew install coreutils)." >&2; fi
     scan_rc=0
-    ${TO[@]+"${TO[@]}"} node "$HOOK_DIR/../privacy-scan.mjs" --pre-push --repo "$PWD" <<<"$PUSH_REFS" || scan_rc=$?
+    ${TO[@]+"${TO[@]}"} node "$HOOK_DIR/../privacy-scan.mjs" --pre-push --repo "$PWD" --remote "${1:-}" <<<"$PUSH_REFS" || scan_rc=$?
     if [[ $scan_rc -eq 124 ]]; then
       echo "BLOCKED: the privacy scan timed out after ${DREAMWEAVE_PRIVACY_TIMEOUT:-60}s, so the push is NOT cleared." >&2
     fi
