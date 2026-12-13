@@ -42,13 +42,14 @@
  * `Plan.final` and `Plan.notes` and `PlannedStep.sub` are additions to the minimal model: the closing `assert guide <id> complete`, planner remarks,
  * and the expanded sub-steps of a wrapper.
  */
+import { isGroundSource } from './playbook.ts';
 import type { Condition, Guide, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
 
 export type StepMode = 'real' | 'kill' | 'shortcut' | 'skip' | 'gap';
 export type GuideMode = 'full' | 'wired' | 'partial-gap' | 'none';
-export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'attack';
+export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'attack' | 'pickUp' | 'travel';
 
 export interface Target {
   wcid: number;
@@ -58,8 +59,18 @@ export interface Target {
 export type Action =
   /** A `/test` verb, without the `@test` prefix or `#seq`. `ifMissing`: the executor skips it when `assert item <wcid> [n]` already passes. */
   | { kind: 'shard'; verb: string; ifMissing?: boolean }
-  /** A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack `target`. */
-  | { kind: 'agent'; op: AgentOp; target: Target; item?: Target }
+  /**
+   * A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack
+   * `target`. pickUp: pick up the ground item `target` (by wcid or name); its `fallback` is the exact Phase 1 action (a stamp set or a give ifMissing)
+   * the executor runs when the pickup fails.
+   * `expectStamp` (a stamp-leaf pickup): the server stamps only generator-spawned items (Player_Inventory ~1516-1530) and a `placed` source cannot be told
+   * from a bare static spawn, so when the pickup succeeds but this stamp is still absent the executor runs the fallback too.
+   * `ifMissing` (a hasItem pickup): the executor skips the pickup when `assert item <target.wcid> >=1` already passes (a preceding `wait` gives the
+   * real path, a create or give source, time to deliver the item).
+   */
+  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true }
+  /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails. */
+  | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback: Action }
   | { kind: 'wait'; ms: number };
 
 export type Assertion =
@@ -80,6 +91,10 @@ export interface PlannedStep {
   note?: string;
   /** A wrapped step's expanded inner steps (informational: their actions are already in this step's `actions`). */
   sub?: PlannedStep[];
+  /** Set (true) only when the step's actions include a `travel` op: the step is travel-capable. */
+  travel?: true;
+  /** Set (true) only when the step's actions include a `pickUp` op: the step is pickup-capable. */
+  pickup?: true;
 }
 
 export interface Plan {
@@ -96,6 +111,10 @@ export interface Plan {
 export interface PlanOptions {
   /** Plan optional steps as ordinary steps (the CLI's `--optional`); otherwise they are mode `skip`. */
   includeOptional?: boolean;
+  /** Replace every in-step `goto npc|step|set|loc` with shard `navto` + agent `travel` (the goto rides along as the fallback). Setup gotos stay. Default false. */
+  travel?: boolean;
+  /** Plan stamp leaves with no usable writer, and hasItem leaves, as a ground pickup when the playbook knows a placed or generated source. Default false. */
+  pickups?: boolean;
 }
 
 // -------------------------------------------------------------------------------------------------------------------------------- constants
@@ -143,6 +162,22 @@ export const HAS_ITEM_WAIT_MS = 5000;
 /** Inside a wrapped step, the wait before a detector-type sub-step (kill, enter, talk, hand-in): its row is only written once the earlier sub-steps are seen done. */
 export const SUBSTEP_WAIT_MS = 1500;
 
+/** How long the agent follows a `navto` route before the executor gives up and runs the fallback goto. */
+export const TRAVEL_TIMEOUT_MS = 120000;
+
+/**
+ * The `/test` verb strings the travel and pickup modes use. ONE place, so a change in the ACE grammar is a one-line edit here. `rest` is the argument
+ * text of the original goto (`npc 123`, `step G s`, `set G key`, `loc ...`), reused verbatim.
+ */
+export const VERBS = {
+  navto: (rest: string): string => `navto ${rest}`,
+  navtoItem: (wcid: number): string => `navto item ${wcid}`,
+  gotoItem: (wcid: number): string => `goto item ${wcid}`,
+};
+
+/** `goto` forms that have a `navto` twin. */
+const TRAVEL_GOTO_RE = /^goto ((?:npc|step|set|loc) .*)$/;
+
 const MODE_RANK: Record<StepMode, number> = { real: 4, kill: 3, shortcut: 2, gap: 1, skip: 0 };
 
 // ------------------------------------------------------------------------------------------------------------------------------- utilities
@@ -155,6 +190,20 @@ function target(pb: Playbook, wcid: number): Target {
   const name = pb.weenies[String(wcid)]?.name;
   return typeof name === 'string' && name !== '' ? { wcid, name } : { wcid };
 }
+
+/** In-step gotos become `navto` + agent `travel` (the goto as fallback). Idempotent: a `navto` or an agent action never matches. */
+function travelize(actions: Action[]): Action[] {
+  const out: Action[] = [];
+  for (const a of actions) {
+    const m = a.kind === 'shard' ? TRAVEL_GOTO_RE.exec(a.verb) : null;
+    if (a.kind === 'shard' && m) {
+      out.push(shard(VERBS.navto(m[1])), { kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS, fallback: a });
+    } else out.push(a);
+  }
+  return out;
+}
+
+const hasAgentOp = (actions: Action[], op: AgentOp): boolean => actions.some((a) => a.kind === 'agent' && a.op === op);
 
 /** README "Locations": a step has a place when it has a pin, an npc, or exactly one coordinate pair in its text. */
 const COORD_RE = /(\d+(?:\.\d+)?)\s*\u00b0?\s*([NS])\s*,?\s*(\d+(?:\.\d+)?)\s*\u00b0?\s*([EW])/g;
@@ -291,6 +340,7 @@ interface Ctx {
   hasPlace: boolean;
   /** True when carrying out `effects` would make a later required step already hold (see Effect); a writer route that does is passed over. */
   latches?: (effects: Effect[]) => boolean;
+  opts: PlanOptions;
 }
 
 interface Leaf {
@@ -334,12 +384,49 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
   }
 }
 
+/**
+ * The carrier item for `stamp`, or null: among `carriers[stamp]` with a placed or generated source, a `generated` carrier beats a `placed` one (the server
+ * stamps generator-spawned items only), then the lowest wcid.
+ */
+export function pickCarrier(pb: Playbook, stamp: string): number | null {
+  const list = pb.carriers?.[stamp.toLowerCase()] ?? [];
+  let best: number | null = null;
+  let bestGen = false;
+  for (const w of list) {
+    if (!hasGroundSource(pb, w)) continue;
+    const gen = (pb.items?.[String(w)] ?? []).some((s) => s.kind === 'generated');
+    if (best === null || (gen && !bestGen) || (gen === bestGen && w < best)) { best = w; bestGen = gen; }
+  }
+  return best;
+}
+
+/** True when the playbook lists a placed or generated source for item `wcid` (a ground item the agent can walk to and pick up). */
+export function hasGroundSource(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some(isGroundSource);
+}
+
+/** A pickup leaf: walk to the item (`navto` + `travel`, or a teleporting `goto` when travel is off), pick it up; `fallback` is the Phase 1 action. */
+function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expectStamp?: string; ifMissing?: true; wait?: boolean } = {}): Action[] {
+  const gotoItem = shard(VERBS.gotoItem(wcid));
+  const walk: Action[] = ctx.opts.travel
+    ? [shard(VERBS.navtoItem(wcid)), { kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS, fallback: gotoItem }]
+    : [gotoItem];
+  const pick: Action = { kind: 'agent', op: 'pickUp', target: target(ctx.pb, wcid), fallback };
+  if (extra.expectStamp !== undefined) pick.expectStamp = extra.expectStamp;
+  if (extra.ifMissing) pick.ifMissing = true;
+  return [...(extra.wait ? [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS } as Action] : []), ...walk, pick];
+}
+
 function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   if (min !== undefined && min > 1) return leaf('shortcut', [stampSet(name, min)], [], true, [stampEffect(name, min)]);
   const routes = stampRoutes(ctx.pb, name, ctx.step.npc);
   if (routes.length === 0) {
     const writers = ctx.pb.writers[name.toLowerCase()] ?? [];
     const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
+    if (ctx.opts.pickups) {
+      const carrier = pickCarrier(ctx.pb, name);
+      if (carrier !== null) return leaf('shortcut', pickupActions(ctx, carrier, stampSet(name), { expectStamp: name }), notes, true, [stampEffect(name)]);
+    }
     return leaf('shortcut', [stampSet(name)], notes, true, [stampEffect(name)]);
   }
   // The first route that does not satisfy a later step early; when every route does, the best one (the post-pass then flags the plan).
@@ -362,6 +449,11 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
   if ('hasItem' in c) {
+    if (ctx.opts.pickups && (c.count ?? 1) === 1 && hasGroundSource(ctx.pb, c.hasItem)) {
+      // The Phase 1 wait stays when the item also has a create or give source: that real path may deliver it while the wait runs, and ifMissing skips the pickup.
+      const wait = (ctx.pb.items?.[String(c.hasItem)] ?? []).some((s) => s.kind === 'create' || s.kind === 'give');
+      return leaf('shortcut', pickupActions(ctx, c.hasItem, shard(`give ${c.hasItem}`, true), { ifMissing: true, wait }), [], true, [{ kind: 'item', wcid: c.hasItem, n: 1, consumed: false, ifMissing: true }]);
+    }
     return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
   if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
@@ -441,7 +533,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     // The post assertion is filled in by planGuide once the next live step is known.
     return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [] };
   }
-  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches };
+  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, opts };
   const notes: string[] = [];
   let sub: PlannedStep[] | undefined;
   let mode: StepMode | null = null;
@@ -469,7 +561,10 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     effects = l.effects;
     notes.push(...l.notes);
   }
+  if (opts.travel) actions = travelize(actions);
   const step: PlannedStep = { ...base, mode, actions, pre: stepAssert(guide.id, gs.id, 'notdone'), post: stepAssert(guide.id, gs.id, 'done') };
+  if (hasAgentOp(actions, 'travel')) step.travel = true;
+  if (hasAgentOp(actions, 'pickUp')) step.pickup = true;
   if (sub !== undefined) step.sub = sub;
   if (notes.length > 0) step.note = notes.join('; ');
   return { step, manual: false, effects };
@@ -499,9 +594,9 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
       continue;
     }
     // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
-    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches };
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, opts };
     const l = planCondition(ctx, is.done);
-    sub.push({ step: { ...common, mode: l.mode, actions: l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, detector: hasDetector(is.done) });
+    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, detector: hasDetector(is.done) });
   }
   return { sub };
 }
@@ -636,12 +731,27 @@ export interface CoverageRow {
   mode: GuideMode;
   steps: number;
   counts: Record<StepMode, number>;
+  /** Steps with a travel route (only present when the plan was made with `travel`). */
+  travel?: number;
+  /** Steps with a ground pickup (only present when the plan was made with `pickups`). */
+  pickups?: number;
 }
 
 export function coverageRow(plan: Plan): CoverageRow {
+  return coverageRowFor(plan, {});
+}
+
+/**
+ * `coverageRow` plus the travel / pickups counts. `opts` are the options the plan was made with: a column exists only for the mode that was on, so the
+ * default table is unchanged. (A separate function, not an optional second parameter of `coverageRow`, because `plans.map(coverageRow)` would pass it the index.)
+ */
+export function coverageRowFor(plan: Plan, opts: PlanOptions): CoverageRow {
   const counts: Record<StepMode, number> = { real: 0, kill: 0, shortcut: 0, skip: 0, gap: 0 };
   for (const s of plan.steps) counts[s.mode]++;
-  return { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  const row: CoverageRow = { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  if (opts.travel) row.travel = plan.steps.filter((s) => s.travel === true).length;
+  if (opts.pickups) row.pickups = plan.steps.filter((s) => s.pickup === true).length;
+  return row;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- rendering
@@ -653,9 +763,11 @@ export function describeAction(a: Action): string {
     case 'wait':
       return `wait ${a.ms}ms`;
     case 'agent': {
+      if (a.op === 'travel') return `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]`;
+      const fb = `${a.ifMissing ? ' (if missing)' : ''}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}${a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : ''}`;
       const t = `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
-      if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}`;
-      return `agent ${a.op} ${t}`;
+      if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}${fb}`;
+      return `agent ${a.op} ${t}${fb}`;
     }
   }
 }
