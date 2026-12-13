@@ -29,6 +29,8 @@ export interface ArmSpec {
   readonly noParticles?: boolean;
   /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
   readonly exec: 'default' | 'off' | 'on';
+  /** GPU bisect (H5): acgl2's draws run with RASTERIZER_DISCARD (`discard`) or a 1x1 scissor (`scissor`); see Acgl2Knobs.gpuProbe. */
+  readonly gpuProbe?: 'discard' | 'scissor';
   readonly what: string;
 }
 
@@ -44,6 +46,9 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-novsfix', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', vsFix: 'off', what: 'the acgl2 frame with the H11 attribute fix forced off (the baseline once it defaults on)' },
   { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
   { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
+  { name: 'opaque-discard', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'opaque with RASTERIZER_DISCARD: acgl2 opaque vertex work only (opaque minus this = its fragment and ROP cost)' },
+  { name: 'opaque-scissor', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'scissor', what: 'opaque with a 1x1 scissor: vertex, setup and clipping, almost no fragments' },
+  { name: 'acgl2-discard', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'the whole acgl2 frame with acgl2 fragments discarded (three then shades more: no acgl2 depth for early-Z)' },
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
   { name: 'vp-base', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor', what: 'H11 probe: 1x1 scissor only: the opaque pass with rasteriser and fragment work removed (vertex + setup + submission remain)' },
   { name: 'vp-fakeplace', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+fakeplace', what: 'H11 probe: scissor, parts placed in front of the camera with NO part-texture or block-offset fetch' },
@@ -146,7 +151,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, vsProbe = ${JSON.stringify(s.vsProbe ?? '')}, vsFixMode = ${JSON.stringify(s.vsFix ?? 'default')};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, vsProbe = ${JSON.stringify(s.vsProbe ?? '')}, vsFixMode = ${JSON.stringify(s.vsFix ?? 'default')};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -172,7 +177,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.vsProbe = vsProbe; if (window.__acgl2VsFixDefault === undefined) window.__acgl2VsFixDefault = ac.acgl2.knobs.vsFix === true; ac.acgl2.knobs.vsFix = vsFixMode === 'on' ? true : vsFixMode === 'off' ? false : window.__acgl2VsFixDefault; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.vsProbe = vsProbe; if (window.__acgl2VsFixDefault === undefined) window.__acgl2VsFixDefault = ac.acgl2.knobs.vsFix === true; ac.acgl2.knobs.vsFix = vsFixMode === 'on' ? true : vsFixMode === 'off' ? false : window.__acgl2VsFixDefault; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -219,7 +224,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.vsProbe = ''; ac.acgl2.knobs.vsFix = window.__acgl2VsFixDefault === true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.vsProbe = ''; ac.acgl2.knobs.vsFix = window.__acgl2VsFixDefault === true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

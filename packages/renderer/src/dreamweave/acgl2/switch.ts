@@ -133,6 +133,8 @@ export interface Acgl2Knobs {
   threeSky: boolean;
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
+  /** GPU bisect (H5): while acgl2 draws sky pass 0, its opaque pass and its alpha pass (NOT sky pass 1, which runs after the three main pass), `discard` turns RASTERIZER_DISCARD on (vertex work only, no fragments) and `scissor` clips to one pixel (setup and clipping, almost no fragments). A measurement arm, never a look. */
+  gpuProbe: 'none' | 'discard' | 'scissor';
   /** The world emitters (A4.4c): acgl2 draws the particle systems of statics, scenery, server objects and the player (default on). `?acgl2particles=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
   particles: boolean;
   /**
@@ -174,7 +176,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: acgl2ParticlesFromSearch(search), vsProbe: acgl2VsProbeFromSearch(search), vsFix: acgl2VsFixFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), vsProbe: acgl2VsProbeFromSearch(search), vsFix: acgl2VsFixFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

@@ -461,6 +461,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
         ported,
         stopAfter: handle.knobs.stopAfter,
+        gpuProbe: handle.knobs.gpuProbe,
         setVisible: deps.setVisible,
         input: (srgb, sky) => inputs.build(srgb, sky),
         readFramebuffer, emptyScene, now,

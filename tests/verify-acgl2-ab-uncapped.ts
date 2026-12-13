@@ -34,6 +34,11 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('inst.setExecutorOptions(window.__acgl2ExecDefault)');
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
+    // the GPU-bisect arms (H5) are the only ones with a probe, and each sets exactly the probe it names; every other arm leaves it 'none'
+    expect(ARM_SPECS.filter((a) => a.gpuProbe !== undefined).map((a) => `${a.name}:${a.gpuProbe}`)).toEqual(['opaque-discard:discard', 'opaque-scissor:scissor', 'acgl2-discard:discard']);
+    expect(armSpec('opaque-discard')).toMatchObject({ on: true, stopAfter: 'opaque', noPorted: false, legacy: false });
+    expect(chunkTaskJs('opaque-discard', 2, 3)).toContain('probe = "discard"');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('probe = "none"');
     expect(ARM_SPECS.filter((a) => a.dynFeed !== undefined).map((a) => [a.name, a.dynFeed])).toEqual([['acgl2-dynfeed', 1], ['acgl2-dynfeed2', 2]]);
     expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
     expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
@@ -191,7 +196,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true, vsProbe: '', vsFix: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, vsProbe: '', vsFix: false };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
@@ -287,7 +292,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
     expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true, vsProbe: '', vsFix: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, vsProbe: '', vsFix: false });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -295,7 +300,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true, vsProbe: '', vsFix: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, vsProbe: '', vsFix: false });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -318,7 +323,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true, vsProbe: '', vsFix: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, vsProbe: '', vsFix: false });
     expect(f.restored()).toBe(true);
     expect(f.win.__ac.sceneManager.render).toBeUndefined();
     expect(f.perf.now() - f.perf.now()).not.toBe(0);
