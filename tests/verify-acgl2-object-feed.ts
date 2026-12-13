@@ -24,7 +24,7 @@ import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { CLOCK_EVERY, HELD_REFRESH_MS, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
+import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
@@ -1242,13 +1242,12 @@ describe('the local player (A4.7b)', () => {
 
   function selfRig(opts: { dress?: boolean } = {}) {
     const w: SelfWorld = { model: rootOf('player_model', 100, 1, 200), guid: GUID, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
-    const clk = { t: 0 };
     const src = new SelfFeedSource({
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
-    }, () => clk.t);
+    });
     const r = rig([], undefined, { player: src.read, dress: opts.dress });
-    return { r, w, src, clk };
+    return { r, w, src };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
   function addCopy(w: SelfWorld, guid: number, loc = 3): THREE.Group {
@@ -1568,7 +1567,7 @@ describe('the local player (A4.7b)', () => {
 
   describe('SelfFeedSource', () => {
     it('hands the same two objects every call (nothing allocated), reads null without a model, a guid or an appearance, and keeps selection levels told before the item existed', () => {
-      const { w, src, clk } = selfRig();
+      const { w, src } = selfRig();
       const a = src.read()!, b = src.read()!;
       expect(a).toBe(b);
       expect(a.obj).toBe(b.obj);
@@ -1584,10 +1583,10 @@ describe('the local player (A4.7b)', () => {
       const v2 = { ...w.visuals.get(0x80000011)! };
       w.visuals.set(0x80000011, v2);
       expect(a.heldItem(0x80000011)).toBe(item); // the host is not asked every frame
-      clk.t += HELD_REFRESH_MS - 1; for (let i = 0; i < CLOCK_EVERY; i++) src.read();
-      expect(a.heldItem(0x80000011)).toBe(item); // still inside the refresh time, whatever the frame rate
-      clk.t += 2; for (let i = 0; i < CLOCK_EVERY; i++) src.read();
-      expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item reaches acgl2 within HELD_REFRESH_MS: made again
+      for (let i = 0; i < HELD_REFRESH_FRAMES - 3; i++) src.read();
+      expect(a.heldItem(0x80000011)).toBe(item); // still inside the refresh (counted in frames)
+      for (let i = 0; i < 4; i++) src.read();
+      expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item reaches acgl2 within HELD_REFRESH_FRAMES frames: made again
       expect(a.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_HIGH);
       expect(a.heldItem(0x80000012)).toBeUndefined();
       src.setLevels(LIGHT_LOW); expect(a.obj.lightLevels).toBe(LIGHT_LOW);

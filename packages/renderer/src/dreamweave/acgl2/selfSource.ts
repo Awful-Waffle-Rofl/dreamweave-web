@@ -51,10 +51,8 @@ export interface SelfSourceDeps {
   heldVisual(guid: number): SelfHeldVisual | undefined;
 }
 
-/** How long (ms) a looked-up desc (or a miss) is trusted before the host is asked again: the host's lookup scans its equipment and allocates, so it is not run every frame. */
-export const HELD_REFRESH_MS = 500;
-/** The clock is read once per this many frames (a power of two): `performance.now()` returned a boxed double, 16 B on every frame it was read (measured on sim, node 22). The refresh is late by at most this many frames. */
-export const CLOCK_EVERY = 16;
+/** How many frames a looked-up desc (or a miss) is trusted before the host is asked again: the host's lookup scans its equipment and allocates, so it is not run every frame. Counted in frames on purpose (a clock read boxed 16 B a frame, and this handoff lookup goes away with three). */
+export const HELD_REFRESH_FRAMES = 30;
 
 interface HeldEntry { visual: SelfHeldVisual | null; obj: Mutable<FeedObject> | null; at: number }
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -66,13 +64,12 @@ export class SelfFeedSource {
   /** Selection levels told in before the item's entry existed (a selection can come first). */
   private readonly heldLevels = new Map<number, LightingLevels | undefined>();
   private levelsNow: LightingLevels | undefined = undefined;
-  /** This frame's time (ms), read once per `read` into a typed array: a double kept in a field of a class that was built with `null`s would box. */
-  private readonly clock = new Float64Array(1);
+  /** Frames read so far (`read` is called once per frame; the held refresh counts them). */
+  private tick = 0;
   /** Whether `read` last answered a player (a switch to null drops every held slice and level, so a logout needs no call from the host). */
   private live = false;
-  private reads = 0;
 
-  constructor(private readonly deps: SelfSourceDeps, private readonly now: () => number = () => performance.now()) {
+  constructor(private readonly deps: SelfSourceDeps) {
     this.obj = {
       guid: 0, setupId: 0, itemType: 0, objectDescFlags: ObjectDescriptionFlag.Player, mesh: null, basePalette: 0, subPalettes: [], textureChanges: [], animPartChanges: [],
       wielderId: 0, placement: undefined, translucency: 0, lostCell: false, outOfWorld: false, _culledByCell: false, lightLevels: undefined, physics: undefined, physicsState: 0,
@@ -99,8 +96,8 @@ export class SelfFeedSource {
       if (this.live) { this.live = false; this.reset(); }
       return null;
     }
-    if (!this.live || (++this.reads & (CLOCK_EVERY - 1)) === 0) this.clock[0] = this.now();
     this.live = true;
+    this.tick++;
     const o = this.obj;
     if (o.guid !== guid) o.guid = guid;
     if (o.mesh !== model) o.mesh = model;
@@ -123,16 +120,16 @@ export class SelfFeedSource {
   };
 
   /**
-   * A held item's slice. The host's desc is looked up when the item is new and then every HELD_REFRESH_MS (a miss is remembered for as long), so an
-   * ObjDescEvent on the held item reaches acgl2 within that time; the slice is made again when the desc object changed. (Unequip is not delayed: the feed walks the
+   * A held item's slice. The host's desc is looked up when the item is new and then every HELD_REFRESH_FRAMES frames (a miss is remembered for as long), so an
+   * ObjDescEvent on the held item reaches acgl2 within that many frames; the slice is made again when the desc object changed. (Unequip is not delayed: the feed walks the
    * `wielded_*` nodes, which leave the model at once.)
    */
   private readonly heldItem = (guid: number): FeedObject | undefined => {
     let e = this.held.get(guid);
-    if (e !== undefined && this.clock[0] - e.at < HELD_REFRESH_MS) return e.obj ?? undefined;
+    if (e !== undefined && this.tick - e.at < HELD_REFRESH_FRAMES) return e.obj ?? undefined;
     const visual = this.deps.heldVisual(guid) ?? null;
-    if (e === undefined) { e = { visual: null, obj: null, at: this.clock[0] }; this.held.set(guid, e); }
-    e.at = this.clock[0];
+    if (e === undefined) { e = { visual: null, obj: null, at: this.tick }; this.held.set(guid, e); }
+    e.at = this.tick;
     if (visual === null) { e.visual = null; e.obj = null; return undefined; }
     if (e.visual !== visual || e.obj === null) {
       e.visual = visual;
