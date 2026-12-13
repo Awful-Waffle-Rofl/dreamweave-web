@@ -144,7 +144,7 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
     for (const [name, text] of Object.entries(js)) writeFileSync(join(assets, name), text);
   };
   const CLEAN = 'const a=1;console.warn("x");';
-  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");s.dwDialogPolicy=f;';
+  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");s.dwDialogPolicy=f;console.log("[dwAgentAutoplay] x");';
 
   it('passes a player bundle: stamped off and no marker', () => {
     bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });
@@ -189,6 +189,15 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
     rmSync(join(assets, 'chunk-Zz9Zz9Zz.js'));
     bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");' });
     expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected marker dwDialogPolicy');
+  });
+  it('dwAgentAutoplay (Auto Fight\'s agent-only bridge literal) in a player bundle fails; a test bundle without it fails the positive control', () => {
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'chunk-Zz9Zz9Zz.js': 'console.log("[dwAgentAutoplay] on");' });
+    const asPlayer = findAgentSurface(dist());
+    expect(asPlayer.problems.join('\n')).toContain('dwAgentAutoplay');
+    expect(asPlayer.hits).toEqual([{ file: 'chunk-Zz9Zz9Zz.js', marker: 'dwAgentAutoplay' }]);
+    rmSync(join(assets, 'chunk-Zz9Zz9Zz.js'));
+    bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");' });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected marker dwAgentAutoplay');
   });
   it('never reads a .map file: a source map names the markers and is not the bundle', () => {
     bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'index-AbCd1234.js.map': AGENT });

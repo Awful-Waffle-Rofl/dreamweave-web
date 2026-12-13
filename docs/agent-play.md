@@ -135,6 +135,12 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   each action the runner reads the `modal` class (`openBlockingWindow`), waits up to 3 s for it to go, and a window still open fails the guide `runner` with exactly
   `modal-left-open:<popup|message|confirm|dialog|book>`. The Training Academy's only popups are the Society Greeter's two PopUp emotes (OK-only); its NPCs 30995 and 30996 carry emote
   action 62, which is ACE's AwardNoShareXP (XP, no dialog).
+- **Auto Fight bridge** (`ac_autoplay`, `__acAgent.autoplay({ attack, nav, questTarget? })`, agent TEST build only). The strict playtest fights through the player feature: the page method calls
+  `AutoPlayController.setRun(attack, nav)`, the HUD master button's own entry, never a DOM click, and returns once the run is going (it does not wait for a kill). `questTarget` (creature names or
+  weenie class ids) is ANDed with the engage filter for that run and dropped by every stop. The answer is `{ ok, stopReason?, targetDied?, message? }`: `stopReason` is the controller's last stop
+  (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`) and `targetDied` counts the fought quest targets that died since the run was last started from off (a start while a run goes keeps
+  the count); both modules off pauses it and answers them. The runner's `AgentPort.autoplay` and `AgentPort.loot(container, match)` (`taken` = the guids that reached the pack) wrap the tools. The method is absent
+  unless `agentTestApiAllowed()` and `autoPlayAllowed()` (`guardAgentAutoplay`, automationEntry.ts), and `dwAgentAutoplay` joins the markers `check-built-assets.mjs` and `agent-build-proof.sh` refuse in a player bundle.
 - **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
   guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is
   missing (the playbook must be the same). A timeout on one command while the ping still answers fails that guide as `env` and the batch goes on.

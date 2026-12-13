@@ -114,6 +114,11 @@ class Agent {
   give = async (i: string, t: string) => this.act('give', `${i}>${t}`);
   attack = async (t: string) => this.act('attack', t);
   waitChat = async () => ({ ok: true, text: '' });
+  /** The Auto Fight bridge calls, in order (the executor does not plan them yet: strict fight steps do). */
+  autoplays: Array<{ attack: boolean; nav: boolean; questTarget?: Array<string | number> }> = [];
+  autoplay = async (o: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; message?: string }> => { this.calls.push(`autoplay ${o.attack ? 'attack' : ''}${o.nav ? ' nav' : ''}`.trimEnd()); this.autoplays.push(o); return { ok: true, targetDied: 0 }; };
+  loots: Array<{ container: number; match: string }> = [];
+  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => { this.calls.push(`loot ${container.toString(16)} ${match}`); this.loots.push({ container, match }); return { ok: true, taken: [] }; };
   /** What `travel` answers: ok, or a typed failure reason. */
   travelAnswer: { ok: boolean; reason?: string } = { ok: true };
   travels: number[] = [];

@@ -29,6 +29,8 @@ export interface ToolOutput {
   isError?: boolean;
   /** The target died or went before the action (cast, attack): not an error (isError stays false), but a caller that needs the action DONE must read this. Set only when true. */
   targetGone?: boolean;
+  /** Structured fields a caller reads beside the text (ac_loot: the guids taken; ac_autoplay: the stop reason and the target-died count). Absent for every other tool. */
+  data?: Record<string, unknown>;
 }
 
 type Props = Record<string, { type: 'string' | 'number' | 'boolean'; description: string; enum?: string[] }>;
@@ -72,7 +74,7 @@ export const AC_WAIT_MAX_S = 100;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
-export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}) });
+export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Array.isArray(r.taken) ? { data: { taken: r.taken } } : {}) });
 
 /** ac_travel's default budget (seconds): the playtest planner's TRAVEL_TIMEOUT_MS. */
 export const DEFAULT_TRAVEL_S = 120;
@@ -104,6 +106,17 @@ export function travelOutput(raw: unknown): ToolOutput {
     return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed' };
   }
   return { text: typeof o?.message === 'string' ? o.message : `travel answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true };
+}
+
+/** The page's `autoplay` answer (dreamweave/autoplay/agentAutoplay.ts AgentAutoplayResult) as a tool output: the message, with the stop reason and the target-died count in `data`. */
+export function autoplayOutput(raw: unknown): ToolOutput {
+  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; message?: unknown } | null;
+  if (o && typeof o.ok === 'boolean') {
+    const stopReason = typeof o.stopReason === 'string' ? o.stopReason : undefined;
+    const targetDied = typeof o.targetDied === 'number' ? o.targetDied : undefined;
+    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}) } };
+  }
+  return { text: `autoplay answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true, data: { ok: false } };
 }
 
 /**
@@ -813,6 +826,24 @@ export const TOOLS: AgentTool[] = [
       const cut = budgetS > MAX_TRAVEL_S ? `\n(timeout_s=${budgetS} was cut to ${MAX_TRAVEL_S} s, the longest one trip runs: call ac_travel again to keep going)` : '';
       const out = travelOutput(raw);
       return withNotice(c, { ...out, text: out.text + cut });
+    },
+  },
+  {
+    name: 'ac_autoplay',
+    description: 'AGENT TEST BUILD ONLY (a player build has no autoplay method): turn Auto Fight on or off through the HUD master button\'s own entry (AutoPlayController.setRun), as the player feature does it, never a click. attack and nav are the two modules (attack only = Fight; both = Patrol; nav only = the route with combat off; neither = stop). quest_target (creature names or weenie class ids, comma separated) narrows what it fights to those creatures, ANDed with the engage rule for this run and dropped when it stops. Returns at once with the run going (it does not wait for a kill). The answer names the last stop reason (died, no-weapon, thread, teleport, takeover, fault, player) and how many fought quest targets have died since the run was started; call it with both off to pause and read them.',
+    props: {
+      ...PROFILE_PROP,
+      attack: { type: 'boolean', description: 'The Attack module (default false).' },
+      nav: { type: 'boolean', description: 'The Nav module (default false). Both false stops Auto Fight.' },
+      quest_target: { type: 'string', description: 'Creature names or weenie class ids to fight, comma separated (e.g. "Sparring Golem" or "12698"). Default: whatever the engage rule allows.' },
+    },
+    required: [],
+    async run(a) {
+      const c = callerFor(a.profile);
+      const on = (v: unknown): boolean => v === true || v === 'true';
+      const list = a.quest_target === undefined || a.quest_target === null || String(a.quest_target).trim() === '' ? undefined : castListArg(a.quest_target);
+      const opts = { attack: on(a.attack), nav: on(a.nav), ...(list ? { questTarget: list } : {}) };
+      return withNotice(c, autoplayOutput(await c.call<unknown>('autoplay', [opts], 120_000)));
     },
   },
   act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Claude Bulwark hi, there" goes to "Claude Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),
