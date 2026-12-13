@@ -162,6 +162,7 @@ describe('buildSceneReport', () => {
     expect(sh.status).toBe('not-verified');
     expect(sh.statusKnobs).toBe('not-verified');
     expect(sh.reason).toContain('unmeasurable by this tool');
+    expect(sh.reason).not.toContain('declines');
     const a = scene({ residue: [] });
     a['threeoff-knobs'].inventory!.acgl2!.worldStats = { partsDrawn: 40, shadowCasters: 12 };
     const r2 = buildSceneReport('s', 'high', a);
@@ -311,9 +312,16 @@ describe('evidence that is not hollow', () => {
     a['acgl2-knobs'].inventory!.objectsTotal += 1;
     expect(buildSceneReport('s', 'high', a).controls.failures.join(' ')).toContain('objectsTotal differs across arms');
     const b = scene();
-    b['threeoff-last'].inventory!.objects[0] = { ...b['threeoff-last'].inventory!.objects[0], drawn: false };
+    b['threeoff-last'].inventory!.objects = b['threeoff-last'].inventory!.objects.map((o, i) => (i === 0 ? { ...o, drawn: false, why: 'part-state' } : o)); // the fake arms share one array: replace, never mutate
     expect(buildSceneReport('s', 'high', b).controls.failures.join(' ')).toContain('threeoff-last');
     expect(buildSceneReport('s', 'high', scene()).controls.ok).toBe(true);
+    // An object that went not-live between the arms is the world moving: a note, not a failure.
+    const c = scene();
+    c['threeoff'].inventory!.objects = c['threeoff'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: false, why: 'not-live' } : o));
+    c['threeoff-last'].inventory!.objects = c['threeoff-last'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: true, why: 'drawn' } : o));
+    const rc = buildSceneReport('s', 'high', c);
+    expect(rc.controls.ok).toBe(true);
+    expect(rc.notes.join('\n')).toContain('went live or not-live');
   });
 });
 
@@ -325,6 +333,12 @@ describe('the committed trimmed runs', () => {
     const three = t.arms.find((a) => a.arm === 'three')!;
     expect(three.census.rows.length).toBe(4);
     expect(JSON.stringify(t)).not.toContain('Some Name');
+    // A player object's name never reaches an item label or the trimmed copy either.
+    const withPlayer = run();
+    withPlayer.arms.find((a) => a.arm === 'three')!.inventory!.objects.push(obj({ guid: 99, name: '+Handle', kind: 'player' }));
+    withPlayer.arms.find((a) => a.arm === 'three')!.census.rows = [...rows, row({ guid: 99, rootName: 'server_#_+Handle', chain: ['part_0', 'server_#_+Handle'], name: 'part_0' })];
+    expect(JSON.stringify(trimRun(withPlayer))).not.toContain('Handle');
+    expect(formatSceneReport(reportOfRun(withPlayer))).not.toContain('Handle');
     expect(JSON.stringify(expandRun(t).arms.find((a) => a.arm === 'three')!.census.rows.length)).toBe('5');
     expect(formatSceneReport(reportOfRun(t))).toBe(formatSceneReport(reportOfRun(run())));
   });

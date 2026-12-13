@@ -325,7 +325,7 @@ export function objectItems(rows: readonly CensusRow[], frame: number, three: In
     const isShown = held ? (holder !== undefined && shown(holder)) || (o.hasMesh && o.rootVisible) : shown(o);
     if (!isShown) continue;
     const sub = held ? 'held item' : o.kind;
-    items.push({ category: 'server-objects', sub, key: `guid:${o.guid}`, label: o.name, wcid: o.wcid, setupId: o.setupId, count: Math.max(1, drawsOf.get(o.guid) ?? 0) });
+    items.push({ category: 'server-objects', sub, key: `guid:${o.guid}`, label: o.kind === 'player' ? '<player>' : o.name, wcid: o.wcid, setupId: o.setupId, count: Math.max(1, drawsOf.get(o.guid) ?? 0) });
   }
   if (playerRow || three.player?.visible) items.push({ category: 'server-objects', sub: 'player', key: 'player-model', label: 'the local player model', wcid: null, setupId: null, count: Math.max(1, playerDraws) });
   return items;
@@ -362,7 +362,7 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
     case 'shadows': {
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
       const key = Object.keys(ws).find((k) => /shadow/i.test(k) && Number(ws[k]) > 0);
-      return key ? { state: 'yes', why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { state: 'unknown', why: `unmeasurable by this tool: the debug world stats carry no shadow count (knobs.shadow is ${String(knobs['shadow'])})` };
+      return key ? { state: 'yes', why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { state: 'unknown', why: `unmeasurable by this tool: the debug world stats carry no shadow count (knobs.shadow is ${String(knobs['shadow'])}${knobs['shadow'] === true ? '' : '; acgl2 draws no shadow while it is off, its default, ?acgl2shadow=1'})` };
     }
     default: return { state: 'unknown', why: 'no acgl2 counterpart is known for this category' };
   }
@@ -428,8 +428,20 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   // The arms must have run against the same world: the same server object count in every arm, and the repeated three-off arm must draw the same set as the first.
   const totals = MISSING_ARMS.map((m) => arms[m.name]?.inventory?.objectsTotal).filter((n): n is number => typeof n === 'number');
   if (new Set(totals).size > 1) failures.push(`objectsTotal differs across arms (${MISSING_ARMS.map((m) => `${m.name} ${arms[m.name]?.inventory?.objectsTotal ?? '-'}`).join(', ')}): the arms did not see the same world`);
-  const drawnSet = (a: MissingArmData | undefined): string => (a?.inventory?.objects ?? []).filter((o) => o.drawn).map((o) => o.guid).sort((x, y) => x - y).join(',');
-  if (arms['threeoff'] && arms['threeoff-last'] && drawnSet(arms['threeoff']) !== drawnSet(arms['threeoff-last'])) failures.push('threeoff vs threeoff-last: the drawn object set changed between the first and the last arm (warm-up or arm-order bias)');
+  // An object going live or not-live between arms is the world moving (another player's cell change), not the feed: it is a note, and only a change in an object that stayed live fails.
+  const liveChange: string[] = [];
+  const tOff = arms['threeoff'], tLast = arms['threeoff-last'];
+  if (tOff?.inventory && tLast?.inventory) {
+    const last = new Map(tLast.inventory.objects.map((o) => [o.guid, o] as const));
+    const changed: string[] = [];
+    for (const o of tOff.inventory.objects) {
+      const l = last.get(o.guid);
+      if (!l || l.drawn === o.drawn) continue;
+      if (o.why === 'not-live' || l.why === 'not-live') liveChange.push(`${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`);
+      else changed.push(`${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`);
+    }
+    if (changed.length) failures.push(`threeoff vs threeoff-last: the feed's verdict changed for live objects between the first and the last arm (warm-up or arm-order bias): ${changed.slice(0, 5).join('; ')}`);
+  }
   const rows3 = three?.census.rows ?? [];
   if (three && rows3.filter((r) => r.frame === frame).length === 0) failures.push('three: the reference arm drew nothing (no draws recorded)');
   const threeoff = arms['threeoff'], threeoffK = arms['threeoff-knobs'], resid = arms['acgl2'], residK = arms['acgl2-knobs'];
@@ -441,6 +453,8 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     if (rule) return { status: 'absent-by-ruling', reason: `docs/acgl2-dropped-enhanced.md section ${rule.section}: ${rule.text}` };
     if (!off || !res) return { status: 'absent-unexpected', reason: 'a comparison arm is missing, so this cannot be shown drawn' };
     const ev = acgl2Evidence(it, off);
+    // Shadows: whether three keeps a shadow draw with acgl2 on says nothing about the three-off frame (the takeover has its own knob), and no counter reads the result.
+    if (it.category === 'shadows') return ev.state === 'yes' ? { status: 'drawn', reason: ev.why } : { status: 'not-verified', reason: ev.why };
     if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: `three keeps drawing it with acgl2 on: acgl2 declines it${ev.state === 'yes' ? '' : ` (${ev.why})`}` };
     if (ev.state === 'yes') return { status: 'drawn', reason: `three stops drawing it with acgl2 on; ${ev.why}` };
     if (ev.state === 'no') return { status: 'absent-unexpected', reason: ev.why };
@@ -463,6 +477,7 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   }
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
   if (three && three.inventory && three.inventory.objectsTotal > three.inventory.objects.length) notes.push(`object list capped at ${three.inventory.objects.length} of ${three.inventory.objectsTotal}`);
+  if (liveChange.length) notes.push(`control: ${liveChange.length} object(s) went live or not-live between the first and the last three-off arm (the world moved, not the feed): ${liveChange.slice(0, 5).join('; ')}`);
   notes.push(...sceneNotes(three, threeoff, frame));
   // Statics are judged on an aggregate (draws and partsDrawn); when the world reports no block and no cell walked, that aggregate is the only evidence.
   const ws0 = (threeoff?.inventory?.acgl2?.worldStats ?? null) as Record<string, unknown> | null;
@@ -577,8 +592,9 @@ export interface SavedRun { scenario: string; preset: string; timeOfDay?: number
 /** A trimmed row: only what the join reads, with `n` identical rows folded into one. */
 type TrimRow = Partial<CensusRow> & { n?: number };
 
-const REDACT_PLAYER = /player_\+[^"]*/;
-const redact = (v: string): string => (REDACT_PLAYER.test(v) ? 'player_+<name>' : v);
+// A player's root and server object carry the character name after a plus sign (`player_+Name`, `server_#_+Name`).
+const REDACT_PLAYER = /(player_|server_#_)\+[^"]*/;
+const redact = (v: string): string => v.replace(REDACT_PLAYER, '$1+<name>');
 
 /**
  * The run cut down for committing: frame 0 draws only, identical rows folded (`n`), the fields the join does not read dropped, the local player's name and every
@@ -600,7 +616,7 @@ export function trimRun(r: SavedRun): SavedRun {
     const iv = a.inventory;
     const inventory: Inventory | null = iv ? {
       objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player,
-      scene: iv.scene.map((g) => ({ ...g, examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
+      scene: iv.scene.map((g) => ({ ...g, name: redact(g.name), examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
       feed: iv.feed, acgl2: iv.acgl2 ? { ...iv.acgl2, instanceKeys: [], worldKeys: [] } : null, gfx: null,
     } : null;
     return { arm: a.arm, on: a.on, threeOff: a.threeOff, takeover: a.takeover, census: { ok: a.census.ok, rows: [...folded.values()] as unknown as CensusRow[], probeSeen: a.census.probeSeen, enabledSeen: a.census.enabledSeen, stats: a.census.stats, frames: a.census.frames }, inventory };
