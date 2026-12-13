@@ -62,7 +62,7 @@ function build() {
   return { r, sky, input, cam, recs };
 }
 
-interface Pass { /** u_skyUv.w as it stood at each draw (the edge fade flag the batch was drawn with). */ fades: number[]; firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
+interface Pass { /** u_skyUv (all four values) as it stood at each draw. */ uvAtDraw: number[][]; /** u_skyUv.w as it stood at each draw (the edge fade flag the batch was drawn with). */ fades: number[]; firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
 
 /** Run `draw(pass)` and read what the GL saw: the draws' first indices, the blend each used, the last depth test and mask, and the uniform values set. */
 function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
@@ -71,9 +71,10 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
   const from = r.fake.log.length;
   sky.draw(pass);
   const calls = r.fake.since(from);
-  const out: Pass = { fades: [], firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
+  const out: Pass = { uvAtDraw: [], fades: [], firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
   let blend: [number, number] | null = null;
   let fadeNow = 0;
+  let uvNow: number[] = [];
   for (const c of calls) {
     if (c.name === 'enable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = true;
     else if (c.name === 'disable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = false;
@@ -84,8 +85,8 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
     else if (c.name === 'uniform4f') {
       const name = (c.args[0] as { name: string }).name;
       if (name === 'u_skyParams') out.params.push(c.args.slice(1) as number[]);
-      else if (name === 'u_skyUv') { out.uvs.push(c.args.slice(1) as number[]); fadeNow = c.args[4] as number; }
-    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.fades.push(fadeNow); out.blends.push(blend); out.draws++; }
+      else if (name === 'u_skyUv') { out.uvs.push(c.args.slice(1) as number[]); fadeNow = c.args[4] as number; uvNow = c.args.slice(1) as number[]; }
+    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.fades.push(fadeNow); out.uvAtDraw.push(uvNow); out.blends.push(blend); out.draws++; }
   }
   return out;
 }
@@ -215,12 +216,12 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
     t.cam[0] = 100; t.cam[1] = 50; t.cam[2] = 400;
     const scrollU = skyCloudScroll(3.5, 0.01), scrollV = skyCloudScroll(3.5, 0.02);
     t.sky.update({ ...t.input, follow: true }, t.cam);
-    const withFollow = observe(t, 0).uvs[2];
+    const withFollow = observe(t, 0).uvAtDraw[2];
     expect(withFollow[0]).toBeCloseTo(skyWrapUnit(scrollU + fit.ux * 100 + fit.uz * 400), 6);
     expect(withFollow[1]).toBeCloseTo(skyWrapUnit(scrollV + fit.vx * 100 + fit.vz * 400), 6);
     expect(Math.abs(withFollow[0] - scrollU)).toBeGreaterThan(1e-3); // the control: the parallax term is not nothing
     t.sky.update({ ...t.input, follow: false }, t.cam);
-    const retail = observe(t, 0).uvs[2];
+    const retail = observe(t, 0).uvAtDraw[2];
     expect(retail[0]).toBeCloseTo(scrollU, 6); expect(retail[1]).toBeCloseTo(scrollV, 6);
   });
 
