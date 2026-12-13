@@ -158,7 +158,7 @@ const mk = (name: string, type = 'Mesh', parent: FakeObj | null = null, isScene 
 };
 
 /** A window with just what the page task touches: a game loop that renders the way a frame does (hook scenes into targets, a shadow draw inside the main render, a post quad, an overlay). */
-function fakeFrame(opts: { advance?: number; hookRenders?: boolean } = {}) {
+function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean } = {}) {
   const material = { type: 'MeshBasicMaterial', name: '', blending: 1, transparent: false, alphaTest: 0, depthWrite: true };
   let target: object | null = null;
   const info = { render: { calls: 0, triangles: 0 }, programs: [] as unknown[] };
@@ -178,6 +178,7 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean } = {}) {
     renderBufferDirect(..._a: unknown[]): void { info.render.calls++; info.render.triangles += 10; },
     render(this: { renderBufferDirect(...a: unknown[]): void }, scene: FakeObj, camera: unknown): void {
       if (scene === main) this.renderBufferDirect(camera, null, {}, material, caster, null); // three's shadow depth draw, inside the main render
+      if (scene === main && opts.nested) renderer.render(quad, camera); // a render() call made inside the main render()
       const kids = scene.isScene ? scene.children : [scene];
       for (const o of kids) if (o.type !== 'Scene') this.renderBufferDirect(camera, scene, {}, material, o, null);
     },
@@ -223,6 +224,13 @@ describe('the page task under a fake renderer (hook-time, shadow, post, main and
     const calls = Object.fromEntries(passes.map((p) => [p.scene, p.calls]));
     expect(calls).toEqual({ 'other:dwWaMirror.carrier': 1, 'other:dwShadow.carrier': 1, 'other:Mesh': 1, main: 3 });
     expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe(rows.length);
+  });
+  it('attributes a nested render() draw to the innermost render only, so the pass entries still sum to the rows', () => {
+    const out = fakeFrame({ nested: true }).run(1, 1);
+    const calls: Record<string, number> = {};
+    for (const p of (out.passes ?? []).filter((x) => x.frame === 0)) calls[p.scene] = (calls[p.scene] ?? 0) + p.calls;
+    expect(calls).toEqual({ 'other:dwWaMirror.carrier': 1, 'other:dwShadow.carrier': 1, 'other:Mesh': 2, main: 3 });
+    expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe((out.rows ?? []).length);
   });
   it('classifies those rows: every draw is residue except the one tagged overlay, with a per-source breakdown', () => {
     const out = fakeFrame().run(1, 2);
