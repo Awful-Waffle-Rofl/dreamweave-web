@@ -26,7 +26,8 @@ import { createServer as createNetServer } from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld, withParams, withToolTipsOff } from '../lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld, withParams, withToolNoRender, withToolTipsOff } from '../lib/game-session.ts';
+import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import { READ_PAGE_STORAGE_JS, gameOriginOf, mergePageStorage, pageStorageFile, readPageStorage, restorePageStorageScript, writePageStorage, type SavedPageStorage } from './pageStorage.ts';
 import { STATE_DIR, accountForProfile, clearInfo, listInfos, logFile, pickStaleSnapshots, readInfo, writeInfo } from './state.ts';
 import { type AgentEra, agentEra, eraAccount } from './eras.ts';
@@ -309,7 +310,8 @@ export function setPlayerAccess(account: string, era: AgentEra): boolean {
  */
 export function agentPageUrl(o: { base: string; bridge: string | null; account: string; eraId?: string | null; extraQuery?: string; env?: NodeJS.ProcessEnv }): string {
   const url = `${o.base}${o.base.includes('?') ? '&' : '?'}ace&agent&bridge=${o.bridge}&account=${encodeURIComponent(o.account)}&password=${encodeURIComponent(o.account)}${o.eraId ? `&era=${o.eraId}` : ''}${o.extraQuery ? `&${o.extraQuery}` : ''}`;
-  return withParams(url, withToolTipsOff(url, [], o.env ?? process.env));
+  const env = o.env ?? process.env;
+  return withParams(url, withToolNoRender(url, withToolTipsOff(url, [], env), env));
 }
 
 async function main(): Promise<void> {
@@ -654,6 +656,7 @@ async function main(): Promise<void> {
         }
       }
       if (req.method === 'POST' && req.url === '/screenshot') {
+        await drawOneFrame(page); // a norender page never draws its world canvas by itself; a no-op otherwise
         const buf = await page.screenshot({ type: 'jpeg', quality: 70 });
         return send(res, 200, { ok: true, jpegBase64: buf.toString('base64') });
       }

@@ -247,6 +247,7 @@ import { bridgeConnectApi } from './launcher/ConnectScreen.js';
 import { TabRelay, relayStateBeat, type RelayCall } from './agent/relayTab.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
+import { captureTimeoutMs, noRenderRequested, skipWorldDraw, startFrameLoop } from './dreamweave/perf/noRender.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
 import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
@@ -2408,6 +2409,8 @@ async function main() {
 
   // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
   installRetailFog();
+  // DreamWeave agent test build only (DW_AGENT_BUILD): `?norender=1` runs the game from the worker beat with no draw loop (dreamweave/perf/noRender.ts).
+  const noRenderMode = noRenderRequested(window.location.search, DW_AGENT_BUILD);
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -20469,7 +20472,8 @@ async function main() {
         characterList: () => gameUI.characterSelectList(),
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
-        screenshot: () => sceneManager.captureNextFrame(),
+        // Under norender no frame is ever drawn on its own: the capture queues, the next beat draws ONE frame for it (skipWorldDraw).
+        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode)),
         // The hosted connector's journal: this browser, per bridge + account + character.
         journalLoad: () => {
           try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }
@@ -24066,7 +24070,7 @@ async function main() {
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
     // Round 1 H: put the backdrop clip's state back (hides, shadow list, dry tags) before anything else this frame tags a mesh (the doorway cull's tags share the keys).
-    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { backdropClip.reset(); sceneManager.skipDraw(); }
+    if (skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace)) { backdropClip.reset(); sceneManager.skipDraw(); }
     else {
       startWorldFrame(backdropClip, worldFrameSteps); // the clip's reset, then updateIndoorView(), then the doorway cull (dreamweave/world/backdropClip.ts)
       // webac#23 — the landscape detail UVs are taken relative to the camera's landblock.
@@ -24151,7 +24155,7 @@ async function main() {
   // DreamWeave perf W0 (dreamweave/perf/WarmCensus.ts): debug-only, off unless ?warmcensus=1. Before the first frame so no compile is missed.
   if (DW_DIAG_BUILD && warmCensusOn()) installWarmCensus({ renderer: sceneManager.renderer as unknown as CensusRenderer, scene: sceneManager.scene, covered: () => gameUI.portalSpaceCovering, worldStarted: () => frontDoorHandoff.marks.enterAt !== null || gameStarted, skyRoot: () => skybox.skyObjectsGroup ?? null, markerRoot: () => questMarkers.warmupObject(), gfxInstalled: () => debugBag()[GFX_DEBUG_TOOLS] !== undefined, bag: debugBag });
 
-  animate();
+  startFrameLoop({ noRender: noRenderMode, ticker: backgroundTicker, animate });
 
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the

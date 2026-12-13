@@ -25,6 +25,14 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
 - **Prove it:** `bash tools/agent-build-proof.sh` builds a player bundle and a test bundle and checks all three outcomes (exit 0 = proven).
   This positive control is MANUAL: no workflow or vitest runs it (it costs two production builds), so run it when `main.ts`'s `DW_AGENT_BUILD && exposeApi` exposure or the `?agent` test start changes. The player-side guard, by contrast, runs on every image build (`check-built-assets.mjs`).
   Run it through the sim queue (`sim run --class work --caps node --mem 4 --repo dreamweave-web -- bash tools/agent-build-proof.sh`); each build takes minutes.
+- **No-draw mode (`?norender=1`, agent TEST build only):** a headless session on SwiftShader draws at about 13 fps and costs about 14 cores in the GPU
+  process; with `norender=1` the page never starts its rAF draw loop and the game runs from the worker beat the hidden-tab case uses
+  (`BackgroundTicker.forceStepping`, `startFrameLoop` in `dreamweave/perf/noRender.ts`). Simulation, network, physics, the agent API and the DOM UI run as
+  before; the world draw and the overlays that only paint the 3D view stop. A screenshot (`__acAgent.screenshot()`, so `ac_screenshot` / `ac_look`)
+  queues a capture and the next beat draws ONE frame for it. Measured 2026-12-12, one session in the world: 14.27 cores total (GPU 14.03) normally,
+  0.97 cores (GPU 0.82) with norender; `ac_walk_to` 60 m legs, `ac_observe` and both screenshot paths worked. Tools opt in with `AC_NORENDER=1`
+  (or `--param norender=1`) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
+  `drawOneFrame(page)` (`tools/lib/draw-one-frame.ts`, called by the daemon's `/screenshot` and the playtest failure dump). A player bundle ignores the param.
 
 ### Phase 0 gate: one talk step and one hand-in step, driven by the bot
 

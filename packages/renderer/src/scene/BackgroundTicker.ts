@@ -33,6 +33,8 @@ export class BackgroundTicker {
   private lastFrameAt: number;
   /** Smoothed rAF interval, ms (starts at a 60 Hz frame). */
   private intervalMs = 1000 / 60;
+  /** No draw loop at all (norender): every beat steps, whatever the last frame time says. */
+  private forced = false;
   private worker: { postMessage(ms: number): void; terminate(): void; onmessage: ((e: MessageEvent) => void) | null } | null = null;
 
   constructor(
@@ -59,7 +61,10 @@ export class BackgroundTicker {
   }
 
   /** rAF has been silent long enough that the simulation needs the worker's beat. */
-  get starved(): boolean { return this.now() - this.lastFrameAt > this.starvedAfterMs; }
+  get starved(): boolean { return this.forced || this.now() - this.lastFrameAt > this.starvedAfterMs; }
+
+  /** The page draws no frames (`?norender=1`, dreamweave/perf/noRender.ts): the beat steps every time instead of only when rAF is silent. */
+  forceStepping(on: boolean): void { this.forced = on; }
 
   start(): void {
     if (this.worker) return;
