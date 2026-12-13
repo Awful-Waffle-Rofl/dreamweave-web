@@ -1840,12 +1840,11 @@ describe('the local player (A4.7b)', () => {
       for (const how of ['skip'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
-        if (how === 'unknown') w.visuals.delete(0x80000011);
-        r.run(3, KNOBS({ skipHeld: how === 'skip' }));
+        r.run(3, KNOBS({ skipHeld: true }));
         expect(r.feed.isDrawn(GUID), how).toBe(false);
         expect(r.parts(), how).toEqual([]);
         expect(r.layer.posedHandles(), how).toEqual([]);
-        applyViewerFade(w.model!, 0.5); r.run(2, KNOBS({ skipHeld: how === 'skip' })); // three runs the fade then, on its own
+        applyViewerFade(w.model!, 0.5); r.run(2, KNOBS({ skipHeld: true })); // three runs the fade then, on its own
         expect(r.parts(), how).toEqual([]);
       }
       // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
