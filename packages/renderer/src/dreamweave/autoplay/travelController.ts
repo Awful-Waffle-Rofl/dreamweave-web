@@ -74,6 +74,8 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
 
 /** A host action is waited for this long past its deadline, or after it was told to stop, before it is abandoned. */
 export const ABORT_GRACE_MS = 3000;
+/** A Start follows the previous Start by at least this long (the server answers no more than 8 Starts per rolling 2 s). */
+export const START_GAP_MS = 250;
 /** How often a confirm-wait looks again (the wait is also woken by every store change). */
 export const CONFIRM_POLL_MS = 250;
 
@@ -117,6 +119,13 @@ interface Inflight {
 
 interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number }
 
+/**
+ * Failures after which the server's route is already gone (it ended it, or no Start went out), so no Stop is sent. Every other
+ * failed trip (cancelled, stuck, timeout, a step's own reason, ...) asks the server to drop the route it is still tracking
+ * (deps.stopRoute); 'busy' is a refused second trip or a debounced Start, which must not stop the route that is running.
+ */
+const SERVER_ENDED: ReadonlySet<TravelFailReason> = new Set<TravelFailReason>(['stopped', 'disabled', 'noroute', 'nothere', 'targetgone', 'otherrealm', 'busy']);
+
 class Finish extends Error {
   constructor(readonly outcome: TravelOutcome) { super('finish'); }
 }
@@ -133,6 +142,8 @@ export class TravelController {
   private lastCurrent: number | null = null;
   private lastStep: TravelStepInfo | null = null;
   private readonly limits: TravelLimits;
+  /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
+  private lastStartAt: number | null = null;
 
   /** The outcome of the most recent finished trip. */
   lastOutcome: TravelOutcome | null = null;
@@ -212,7 +223,7 @@ export class TravelController {
     const { store } = this.deps;
     const unsub = store.subscribe(this.onStoreChange);
     try {
-      const entry = store.state;
+      let entry = store.state;
       let indicator = want;
       if (mode === 'follow') {
         if (entry.kind === 'route' || entry.kind === 'pending') indicator = entry.indicator;
@@ -220,14 +231,24 @@ export class TravelController {
         else throw this.fail('noroute', 'no route is held to follow');
       } else {
         if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
-        if (!this.deps.startRoute || !this.deps.startRoute(want ?? -1)) throw this.fail('noroute', 'the route request was not sent');
+        // The server drops Starts past 8 per rolling 2 s without an answer: a Start follows the previous one by START_GAP_MS at least.
+        const gap = this.lastStartAt === null ? 0 : START_GAP_MS - (this.deps.now() - this.lastStartAt);
+        if (gap > 0) {
+          await this.waitChange(gap);
+          if (this.cancelled) throw this.fail('cancelled', 'cancelled');
+          entry = store.state;
+        }
+        this.lastStartAt = this.deps.now();
+        if (!this.deps.startRoute) throw this.fail('noroute', 'no way to send a route request');
+        // Not sent: the feed debounces a repeat Start while the first one is still awaiting its answer (or the send failed).
+        if (!this.deps.startRoute(want ?? -1)) throw this.fail('busy', 'a Start for this indicator is still awaiting an answer');
       }
       this.indicatorNow = indicator;
       await this.loop(mode, indicator, entry);
       throw this.fail('noroute', 'unreachable');
     } catch (e) {
       const out = e instanceof Finish ? e.outcome : this.outcome('failed', 'unknown-step', `unexpected: ${e instanceof Error ? e.message : String(e)}`, this.maxCurrent, this.lastStep, this.deps.now() - this.t0);
-      if (out.result === 'failed' && out.reason === 'cancelled') {
+      if (out.result === 'failed' && !SERVER_ENDED.has(out.reason)) {
         try { this.deps.stopRoute?.(); } catch { /* best effort */ }
       }
       this.log(`${out.result}${out.reason ? ` (${out.reason})` : ''} after ${Math.round(out.elapsedMs / 1000)} s, ${out.stepsDone} step(s) done: ${out.detail}`);
@@ -245,6 +266,8 @@ export class TravelController {
   private async loop(mode: 'start' | 'follow', indicator: number | null, entry: NavState): Promise<never> {
     const { store, now } = this.deps;
     let sawOwn = mode === 'follow';
+    // The route held when the Start went out: a re-send of its very step is not the new route (a new one is announced by Pending).
+    const entryKey = mode === 'start' ? stepKey(entry) : null;
     let planWaitSince: number | null = null;
     let attempt: Attempt | null = null;
     for (;;) {
@@ -259,7 +282,7 @@ export class TravelController {
       // After a Start, the held state stays the old one until the server answers; the old route's own end (Cleared, Stopped,
       // for the same indicator) arrives first and is not this trip's answer.
       let action: FollowAction;
-      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped))) {
+      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped) || (entryKey !== null && stepKey(state) === entryKey))) {
         action = { kind: 'wait', why: 'pending' };
       } else {
         if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator) sawOwn = true;
@@ -315,7 +338,7 @@ export class TravelController {
     const cancelDeadline = after(() => f.trip('timeout'), this.timeoutFor(action));
     const box: { r: HostResult | null } = { r: null };
     try {
-      const hostDone = this.invoke(action, ctl).then((r) => { box.r = r; }, (e: unknown) => {
+      const hostDone = Promise.resolve().then(() => this.invoke(action, ctl)).then((r) => { box.r = r; }, (e: unknown) => {
         box.r = { result: 'refused', message: `host error: ${e instanceof Error ? e.message : String(e)}` };
       });
       await Promise.race([hostDone, stopped]);

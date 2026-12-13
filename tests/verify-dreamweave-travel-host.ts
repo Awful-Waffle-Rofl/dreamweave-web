@@ -2,12 +2,26 @@
  * DreamWeave auto-travel host (dreamweave/autoplay/travelHost.ts): the navFollow actions over a FAKE agent API. Only the surface the
  * host and routeNodes read is faked; the point is what each action asks of the API and how its answer maps to a result.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
 import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import type { GemAction, PortalAction, RecallAction, TalkAction, WalkAction } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
+
+const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+const goldenSnapshot = ((): NavStep[] => {
+  for (const line of readFileSync(resolve(__dirname, 'fixtures/dreamweave-nav-route-v1-golden.hex'), 'utf8').split('\n')) {
+    const m = /^snapshot: ([0-9a-f]+)$/.exec(line.trim());
+    if (m) { const r = parseNavRoute(fromHex(m[1]!)); if (r.ok) return r.msg.steps; }
+  }
+  throw new Error('golden snapshot missing');
+})();
+const [, G_PORTAL, G_WALK] = goldenSnapshot as [NavStep, NavStep, NavStep];
 
 const ALIVE = { alive: () => true };
 const land = { cell: 0xa9b4001c, x: 96, y: 48, z: 12 };
@@ -78,6 +92,32 @@ describe('travel host: walk', () => {
     expect(await host({ walk: { ok: false, message: 'timed out 12.0 m short after 90 s' } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'timeout' });
     expect(await host({ walk: { ok: false, message: 'stuck 12.0 m short' } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'stuck' });
     expect(await host({ walk: { ok: false, message: 'a Drudge attacked', attacked: true } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'attacked' });
+  });
+
+  it('a dungeon-frame step (the golden portal, cell 0x00070145, local 60,-80): precise text, the storey passed as z', async () => {
+    const p = stepPoint(G_PORTAL);
+    const h = host();
+    await h.host.walk(walkAction({ point: p, indoor: true }), ALIVE);
+    expect(h.walkArgs[0]!.target).toBe(mapCoordsText(p));
+    expect(h.walkArgs[0]!.opts).toMatchObject({ z: 0 });
+  });
+
+  it('every golden step\'s place survives the map-coordinate text within 5 cm', () => {
+    for (const s of [G_PORTAL, G_WALK]) {
+      const p = stepPoint(s);
+      const back = parseMapCoords(mapCoordsText(p))!;
+      expect(Math.hypot(back.x - p.x, back.y - p.y)).toBeLessThan(0.05);
+    }
+  });
+
+  it('a step in landblock column or row 0 with negative local metres is refused without asking walkTo', async () => {
+    const h = host();
+    const r = await h.host.walk(walkAction({ point: { x: -10, y: 1264, z: 0 }, indoor: true }), ALIVE);
+    expect(r).toMatchObject({ result: 'stuck', message: 'step lies outside the map-coordinate range' });
+    expect(h.walkArgs).toHaveLength(0);
+    const far = await h.host.usePortal({ ...portalAction({ x: -10, y: 1264, z: 0 }), indoor: true, distanceM: 1000 }, ALIVE);
+    expect(far).toMatchObject({ result: 'stuck' });
+    expect(h.walkArgs).toHaveLength(0);
   });
 
   it('the walker is told to give up once the controller says the step is over', async () => {

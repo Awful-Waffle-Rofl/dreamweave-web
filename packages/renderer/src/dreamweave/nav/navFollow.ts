@@ -273,6 +273,10 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
     }
     return null;
   }
+  // A quest-gated portal that was not found or did not take is not tried again (a second 30 s attempt would meet the same gate).
+  if (what === 'usePortal' && (step.flags & NavStepFlag.Locked) !== 0 && (last.result === 'missing' || last.result === 'refused')) {
+    return failed('portal', index, `step ${index + 1} is quest-gated and the portal ${last.result === 'missing' ? 'was not found' : 'did not take'}`);
+  }
   if (last.result === 'missing') {
     // A thing not carried or not known will not appear by trying again; a portal or NPC not in view yet may (it streams in).
     if (what === 'recall' || what === 'useGem') return failed('missing-item', index, `step ${index + 1}: ${step.label}`);

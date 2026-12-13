@@ -82,7 +82,10 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   };
 
   /** A walk by map coordinates, to the step's place. */
-  function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl) {
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<{ ok: boolean; message: string; attacked?: boolean; aggro?: boolean }> {
+    // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
+    // answers "off the map", so say so here instead of making two doomed attempts.
+    if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
     const timeoutMs = Math.max(30_000, 60_000 + (distanceM ?? 200) * 500);
     return api.walkTo(mapCoordsText(point), {
       within,

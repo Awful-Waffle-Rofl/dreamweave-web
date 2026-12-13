@@ -10,7 +10,7 @@ import { NavClearReason, NavStepKind, parseNavRoute, type NavRouteMsg, type NavS
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
-  ABORT_GRACE_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
+  ABORT_GRACE_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
 } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -108,6 +108,8 @@ describe('travel controller: a trip to the end', () => {
     expect(t.log.at(-1)).toBe('halt');
     expect(t.controller.running).toBe(false);
     expect(t.controller.lastOutcome).toBe(trip.out);
+    expect(t.stops).toHaveLength(0); // an arrival leaves nothing to stop
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('every step kind is dispatched to the host action that does it', async () => {
@@ -229,6 +231,7 @@ describe('travel controller: failures, each a typed outcome', () => {
     await t.tick(50);
     expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(2);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck', stepsDone: 0, lastStep: { index: 0, kind: 'walk' } });
+    expect(t.stops).toHaveLength(1); // the server is still tracking the route: the follower drops it
   });
 
   it('timeout: a step that runs past its deadline fails timeout after its retry', async () => {
@@ -241,6 +244,7 @@ describe('travel controller: failures, each a typed outcome', () => {
     await t.tick(1000 + ABORT_GRACE_MS);
     expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(2);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('timeout: the whole trip', async () => {
@@ -316,6 +320,7 @@ describe('travel controller: failures, each a typed outcome', () => {
       t.store.apply(cleared(reason, 0));
       await t.tick();
       expect(trip.out).toMatchObject({ result: 'failed', reason: want });
+      expect(t.stops).toHaveLength(0); // the server ended it itself
     }
   });
 
@@ -326,11 +331,16 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(t.started).toEqual([]);
   });
 
-  it('follow() with no route held, and a Start that could not be sent', async () => {
+  it('follow() with no route held', async () => {
     const t = setup();
     expect(await t.controller.follow()).toMatchObject({ result: 'failed', reason: 'noroute' });
+  });
+
+  it('a Start the feed did not send (a repeat awaiting its answer) is busy, not noroute, and stops nothing', async () => {
     const u = setup({ sendOk: false });
-    expect(await u.controller.start(0)).toMatchObject({ result: 'failed', reason: 'noroute' });
+    const out = await u.controller.start(0);
+    expect(out).toMatchObject({ result: 'failed', reason: 'busy', detail: 'a Start for this indicator is still awaiting an answer' });
+    expect(u.stops).toHaveLength(0);
   });
 
   it('an unknown step kind', async () => {
@@ -345,6 +355,7 @@ describe('travel controller: failures, each a typed outcome', () => {
     const first = track(t.controller.follow());
     await t.tick();
     expect(await t.controller.follow()).toMatchObject({ result: 'failed', reason: 'busy' });
+    expect(t.stops).toHaveLength(0); // the refused second trip must not stop the first one's route
     expect(first.out).toBeNull();
     expect(t.controller.running).toBe(true);
     t.controller.cancel();
@@ -368,6 +379,7 @@ describe('travel controller: cancel', () => {
     expect(t.stops).toHaveLength(1);
     expect(t.log.at(-1)).toBe('halt');
     expect(t.controller.running).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('cancel while waiting for the plan, and cancel with nothing running (a no-op)', async () => {
@@ -395,5 +407,87 @@ describe('travel controller: cancel', () => {
     t.store.apply(cleared(NavClearReason.Arrived));
     await t.tick();
     expect(second.out).toMatchObject({ result: 'arrived' });
+  });
+});
+
+describe('travel controller: the Start (stale entry state, throttle, restart of one indicator)', () => {
+  it('a Cleared(Arrived) the store still holds is not this trip\'s arrival', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0, 0));
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    const trip = track(t.controller.start(0));
+    await t.tick(500);
+    expect(trip.out).toBeNull();
+    expect(t.log).toEqual([]);
+    t.store.apply(pending(0));
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+
+  it('a Cleared(NoRoute) the store still holds is not this trip\'s answer', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0, 0));
+    t.store.apply(cleared(NavClearReason.NoRoute, 0));
+    const trip = track(t.controller.start(0));
+    await t.tick(500);
+    expect(trip.out).toBeNull();
+    t.store.apply(pending(0));
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.controller.cancel();
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ reason: 'cancelled' });
+  });
+
+  it('a Start follows the previous one by START_GAP_MS at least (the server drops Starts past 8 per 2 s, silently)', async () => {
+    const t = setup();
+    const first = track(t.controller.start(0));
+    t.store.apply(pending(0));
+    t.store.apply(cleared(NavClearReason.NoRoute, 0)); // an instant Cleared: the caller starts again at once
+    await t.tick();
+    expect(first.out).toMatchObject({ reason: 'noroute' });
+    const second = track(t.controller.start(0));
+    await t.tick(START_GAP_MS - 1);
+    expect(t.started).toEqual([0]);
+    await t.tick(1);
+    expect(t.started).toEqual([0, 0]);
+    t.controller.cancel();
+    await t.tick();
+    expect(second.out).toMatchObject({ reason: 'cancelled' });
+  });
+
+  it('restarting the indicator already routed: a re-send of the old route\'s very step is not the new route', async () => {
+    const t = setup();
+    t.store.apply(snap([PORTAL, WALK], 0, 0));
+    const trip = track(t.controller.start(0));
+    await t.tick();
+    t.store.apply(snap([PORTAL, WALK], 0, 0)); // the old route re-sent
+    await t.tick(500);
+    expect(t.log).toEqual([]);
+    t.store.apply(pending(0));
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+});
+
+describe('travel controller: a host that throws', () => {
+  it('a synchronous throw is a refusal (retried, then the kind\'s reason), not an unknown-step', async () => {
+    const t = setup();
+    let calls = 0;
+    t.host.walk = (): Promise<HostResult> => { calls++; throw new Error('sync boom'); };
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(50);
+    expect(calls).toBe(2);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
   });
 });

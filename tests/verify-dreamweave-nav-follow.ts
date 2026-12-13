@@ -195,6 +195,17 @@ describe('nav follow: after an action was tried', () => {
     expect(failedReason(decide(goldenAt(1), { last: last({ result: 'missing', tries: 2 }) }))).toBe('portal');
   });
 
+  it('a quest-gated portal that was not found or did not take is not tried a second time', () => {
+    const gated: NavStep = { ...PORTAL, flags: NavStepFlag.Locked | NavStepFlag.Indoor, label: 'Take Gate (quest-gated)' };
+    const s = routeState([gated, WALK], 0);
+    const l = (result: FollowLast['result']): FollowLast => last({ step: 0, result });
+    expect(failedReason(decide(s, { last: l('refused') }))).toBe('portal');
+    expect(failedReason(decide(s, { last: l('missing') }))).toBe('portal');
+    // an ungated one still gets its second try, and a gated one that went through still waits for the server
+    expect(decide(routeState([PORTAL, WALK], 0), { last: l('refused') }).kind).toBe('usePortal');
+    expect(decide(s, { last: l('ok') })).toEqual({ kind: 'wait', why: 'confirm-jump' });
+  });
+
   it('a record for another step or another kind of action is ignored', () => {
     expect(decide(goldenAt(1), { last: last({ step: 0, result: 'refused', tries: 2 }) }).kind).toBe('usePortal');
     expect(decide(goldenAt(1), { last: last({ action: 'talk', result: 'refused', tries: 2 }) }).kind).toBe('usePortal');
