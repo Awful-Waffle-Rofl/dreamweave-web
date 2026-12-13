@@ -5,6 +5,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 
@@ -126,7 +127,7 @@ export function makeReachNpc(p: Pick<RunnerPorts, 'agent' | 'sleep'>, npcName: s
 export const utcStamp = (): string => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** The slice of a Playwright page the failure dump uses. */
-export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown> }
+export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown>; url?(): string; evaluate?(fn: string): Promise<unknown> }
 
 /** A `RunnerPorts.dumpFailure` that writes failure.txt, chat-tail.txt and screenshot.png under `runDir`. */
 export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPorts['dumpFailure'] {
@@ -134,6 +135,8 @@ export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPor
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, 'failure.txt'), `step: ${step}\n${detail}\n`);
     writeFileSync(join(runDir, 'chat-tail.txt'), tail.join('\n') + '\n');
+    // A norender page never draws its world canvas by itself: ask for one frame first (a no-op on any other page).
+    if (page.url && page.evaluate) await drawOneFrame(page as { url(): string; evaluate(fn: string): Promise<unknown> });
     await page.screenshot({ path: join(runDir, 'screenshot.png') }).catch(() => undefined);
     return runDir;
   };
