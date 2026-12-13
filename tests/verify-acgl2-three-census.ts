@@ -158,7 +158,7 @@ const mk = (name: string, type = 'Mesh', parent: FakeObj | null = null, isScene 
 };
 
 /** A window with just what the page task touches: a game loop that renders the way a frame does (hook scenes into targets, a shadow draw inside the main render, a post quad, an overlay). */
-function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean; noGfxDebug?: boolean; noMesh?: boolean; probeDrawThrows?: boolean } = {}) {
+function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean; noGfxDebug?: boolean; noMesh?: boolean; probeDrawThrows?: boolean; threeOff?: boolean; acgl2Draws?: number } = {}) {
   const material = { type: 'MeshBasicMaterial', name: '', blending: 1, transparent: false, alphaTest: 0, depthWrite: true };
   let target: object | null = null;
   const info = { render: { calls: 0, triangles: 0 }, programs: [] as unknown[] };
@@ -207,10 +207,11 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boo
     performance: perf,
     requestAnimationFrame: () => 0,
     acDebug: { setAcgl2: () => undefined },
-    __ac: { skybox: { get cloudTime() { return lastTs / 1000; } }, sceneManager: { renderer, scene: main, camera: cam, render: () => undefined }, ...(opts.noGfxDebug ? {} : { gfxDebug }) },
+    __ac: { skybox: { get cloudTime() { return lastTs / 1000; } }, sceneManager: { renderer, scene: main, camera: cam, render: () => undefined }, ...(opts.threeOff ? { acgl2: { enabled: true, stats: { draws: opts.acgl2Draws ?? 7 }, knobs: { threeOff: true } } } : {}), ...(opts.noGfxDebug ? {} : { gfxDebug }) },
     __twin: {
       loop: (ts?: number) => {
         nowLog.push(perf.now()); tsLog.push(ts); lastTs = ts ?? 0;
+        if (opts.threeOff) return; // threeOff: three is never asked to render in the world frame
         target = {};
         if (opts.hookRenders !== false) { renderer.render(mirrorScene, cam); gfx.mirror.renders++; renderer.render(shadowScene, cam); gfx.capture.refreshes++; gfx.capture.faces += 6; gfx.hazeRefreshes++; for (let k = 0; k < 8; k++) renderer.render(captureScene, cam); } // 8 renders: the sky capture's faces, the haze probe, and acgl2's own sky pre-pass
         target = null;
@@ -361,6 +362,66 @@ describe('expectZeroVerdict fails closed', () => {
     const v = expectZeroVerdict([clean({ rows: [overlayRow(0), overlayRow(1), row({ frame: 1, pass: 'shadow' })] })], 2);
     expect(v.ok).toBe(false);
     expect(v.failures.join('\n')).toContain('shadow-pass: 1 draws');
+  });
+});
+
+describe('expectZeroVerdict under knobs.threeOff: no main pass entry is the goal state', () => {
+  const off = (over: Partial<ArmEvidence> = {}): ArmEvidence => ({ arm: 'acgl2', on: true, frames: 2, rows: [], passes: [], hooks: null, probeSeen: true, threeOff: true, acgl2Draws: [5, 5], ...over });
+  it('PASSES with threeOff, zero rows, zero render() calls, the self-test seen and no main pass', () => {
+    const v = expectZeroVerdict([off()], 2);
+    expect(v.failures).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+  it('FAILS the same input with threeOff off (hybrid mode still requires a main pass entry per frame)', () => {
+    const v = expectZeroVerdict([off({ threeOff: false })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('frame 0 has no main pass entry');
+    expect(expectZeroVerdict([off({ threeOff: undefined })], 2).ok).toBe(false);
+  });
+  it('FAILS with threeOff and one row, naming the source', () => {
+    const v = expectZeroVerdict([off({ rows: [row({ pass: 'shadow' })] })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('three drew 1 draw(s): shadow-pass=1');
+    // even a tagged overlay row: under threeOff acgl2 draws the overlays, three drawing one is a leak
+    expect(expectZeroVerdict([off({ rows: [row({ name: 'nav-ring', chain: ['nav-ring'], rootName: 'nav-ring' })] })], 2).ok).toBe(false);
+  });
+  it('FAILS with threeOff and a three render() call, and without the self-test draw', () => {
+    const r = expectZeroVerdict([off({ passes: [{ frame: 0, scene: 'main', calls: 0, triangles: 0 }] })], 2);
+    expect(r.ok).toBe(false);
+    expect(r.failures.join('\n')).toContain('three made 1 render() call(s)');
+    expect(expectZeroVerdict([off({ probeSeen: false })], 2).ok).toBe(false);
+    expect(expectZeroVerdict([off({ frames: 1 })], 2).ok).toBe(false);
+  });
+  it('FAILS a CLEAR frame: threeOff, zero rows, zero render() calls, the probe seen, but acgl2 drew nothing (draws [0,0])', () => {
+    const v = expectZeroVerdict([off({ acgl2Draws: [0, 0] })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('threeOff is on but acgl2 drew nothing in frame 0');
+    expect(v.failures.join('\n')).toContain('threeOff is on but acgl2 drew nothing in frame 1');
+    expect(expectZeroVerdict([off({ acgl2Draws: [5, 0] })], 2).failures.join('\n')).toContain('acgl2 drew nothing in frame 1');
+    expect(expectZeroVerdict([off({ acgl2Draws: [5, null] })], 2).ok).toBe(false);
+  });
+  it('FAILS threeOff when acgl2 reported draws for the wrong number of frames or none', () => {
+    expect(expectZeroVerdict([off({ acgl2Draws: [5] })], 2).failures.join('\n')).toContain('reported draws for 1 of 2 frames');
+    expect(expectZeroVerdict([off({ acgl2Draws: undefined })], 2).ok).toBe(false);
+  });
+  it('hybrid mode does not need acgl2 draws (the main pass rule stands)', () => {
+    const hy: ArmEvidence = { arm: 'acgl2', on: true, frames: 2, rows: [], passes: [{ frame: 0, scene: 'main', calls: 0, triangles: 0 }, { frame: 1, scene: 'main', calls: 0, triangles: 0 }], hooks: null, probeSeen: true };
+    expect(expectZeroVerdict([hy], 2).ok).toBe(true);
+  });
+  it('the page task reports knobs.threeOff, and under it records no rows and no passes with the probe seen', () => {
+    const out = fakeFrame({ threeOff: true }).run(1, 2);
+    expect(out.threeOff).toBe(true);
+    expect(out.probeSeen).toBe(true);
+    expect(out.acgl2Draws).toEqual([7, 7]);
+    expect(out.rows).toEqual([]);
+    expect(out.passes).toEqual([]);
+    expect(fakeFrame().run(1, 1).threeOff).toBe(false);
+    const v = expectZeroVerdict([{ arm: 'acgl2', on: true, frames: out.frames ?? 0, rows: out.rows ?? [], passes: out.passes ?? [], hooks: out.hooks ?? null, probeSeen: out.probeSeen, threeOff: out.threeOff, acgl2Draws: out.acgl2Draws }], 2);
+    expect(v.failures).toEqual([]);
+    // the same frames with acgl2's own draw count at 0 (a clear frame) must fail
+    const clear = fakeFrame({ threeOff: true, acgl2Draws: 0 }).run(1, 2);
+    expect(clear.acgl2Draws).toEqual([0, 0]);
+    expect(expectZeroVerdict([{ arm: 'acgl2', on: true, frames: clear.frames ?? 0, rows: clear.rows ?? [], passes: clear.passes ?? [], hooks: clear.hooks ?? null, probeSeen: clear.probeSeen, threeOff: clear.threeOff, acgl2Draws: clear.acgl2Draws }], 2).ok).toBe(false);
   });
 });
 
