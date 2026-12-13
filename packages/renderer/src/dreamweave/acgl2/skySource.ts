@@ -34,10 +34,15 @@ export function skyFrameSource(sky: SkyClock, follow: () => boolean): () => SkyF
 /** The part of the graphics state the gate reads (GfxState.effects). */
 export interface SkyEffects { sky: boolean; clouds: boolean; skydetail: boolean }
 
+/** The Enhanced sky layers acgl2 draws itself this frame (the host sets each while its knob is on and its adopter is installed); a layer that is on in the graphics state and not ported keeps the sky on three. */
+export interface SkyLayersPorted { sky: boolean; clouds: boolean; skydetail: boolean }
+
 /**
- * Whether acgl2 (not three.js) draws the sky objects this frame: only while no Enhanced sky layer is on. Those layers (`sky`, `clouds`, `skydetail`) patch three's sky
- * meshes in place (sky and cloud detail, the layered clouds), so while any is on three keeps drawing them. No graphics state yet (boot) counts as all off.
+ * Whether acgl2 (not three.js) draws the sky objects this frame: every Enhanced sky layer that is on (`sky`, `clouds`, `skydetail`) must be one acgl2 draws itself (`ported`). Those layers
+ * patch three's sky meshes in place (the Veil sphere and stars, noise-eroded clouds, baked moon and sun discs, a dithered dome), so while a layer is on that acgl2 does not port, three keeps
+ * drawing the objects. No graphics state yet (boot) counts as all off; no `ported` counts as none ported (the state before any layer was ported).
  */
-export function skyDrawnByAcgl2(effects: Readonly<SkyEffects> | null | undefined): boolean {
-  return !effects || !(effects.sky || effects.clouds || effects.skydetail);
+export function skyDrawnByAcgl2(effects: Readonly<SkyEffects> | null | undefined, ported?: Readonly<SkyLayersPorted>): boolean {
+  if (!effects) return true;
+  return (!effects.sky || ported?.sky === true) && (!effects.clouds || ported?.clouds === true) && (!effects.skydetail || ported?.skydetail === true);
 }

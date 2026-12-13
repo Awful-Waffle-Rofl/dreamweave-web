@@ -6,6 +6,8 @@ import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
+import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
+import type { SkyLayersPorted } from './skySource.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
@@ -65,6 +67,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly horizon?: HorizonRingTarget | null;
   /** The sky gradient sphere (M6; optional: an older core lacks it and three keeps drawing it): see skyGradientAdopter.ts. */
   readonly skyGradient?: SkyGradientTarget | null;
+  /** The sky pass (A4.5), whose cloud detail (M6; optional: an older core lacks it) the cloud adopter drives: see skyCloudAdopter.ts. */
+  readonly sky?: { readonly cloud?: SkyCloudTarget } | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -98,7 +102,7 @@ export interface Acgl2Roots {
    * A4.5: the pivots of the retail sky objects (SkyboxRenderer's entries) when acgl2 draws them instead of the pre-pass, else null. Called every frame; null
    * keeps three drawing the sky objects (the Enhanced sky layers work in place on those meshes, so they need three's draw).
    */
-  skyPivots?(): readonly THREE.Object3D[] | null;
+  skyPivots?(ported?: Readonly<SkyLayersPorted>): readonly THREE.Object3D[] | null;
   /** M6: whether the sky roots hold anything three would still draw once the retail pivots and the gradient are gone (the Veil, a script emitter under a sky anchor). Absent = unknown: three keeps its pre-pass and the gradient. */
   skyThreeLeft?(): boolean;
   /** The roots acgl2 has ported (terrain, statics, buildings, scenery, punch): hidden from three's main pass. Reused array allowed. */
@@ -135,6 +139,11 @@ export interface Acgl2InstallDeps {
    * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=1` / `knobs.sky` turns it on; default off keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
    */
   skyGradient?: SkyGradientAdopter;
+  /**
+   * The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects while `knobs.skyClouds` is on (default off; the layer then keeps the sky on
+   * three). A frame it cannot mirror hands the whole sky back to three. See skyCloudAdopter.ts.
+   */
+  skyClouds?: SkyCloudAdopter;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
@@ -304,6 +313,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   };
   /** The sky gradient adopter took the gradient last frame (so a frame that does not take it must call `frame(null)` once to hand it back). */
   let gradAdopted = false;
+  /** The cloud adopter took the detail last frame (so a frame that does not take it must call `frame(null)` once to hand it back). */
+  let cloudsAdopted = false;
+  /** The sky layers acgl2 draws itself this frame (one reused object: the host's `skyPivots` predicate reads it). */
+  const portedLayers: SkyLayersPorted = { sky: false, clouds: false, skydetail: false };
   const camPos = new THREE.Vector3();
   const camArr: number[] = [0, 0, 0];
   const fail = (reason: string, err?: unknown): void => {
@@ -311,6 +324,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.worldParticles?.release(); // three draws every world emitter again
     deps.horizon?.release(); // and the horizon ring
     deps.skyGradient?.release(); // and the sky gradient
+    deps.skyClouds?.release(); // and the cloud detail
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
@@ -451,6 +465,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       deps.horizon?.release(); // ... and its own horizon ring
       deps.skyGradient?.release(); // ... and its own sky gradient
+      deps.skyClouds?.release(); // ... and its own cloud detail
       plain();
       return;
     }
@@ -523,7 +538,22 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         hidden.push(ringRoot);
       }
     }
-    const skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null);
+    // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on and the instance has the detail to hand (an older core lacks it).
+    portedLayers.clouds = deps.skyClouds !== undefined && handle.knobs.skyClouds && a.sky?.cloud != null;
+    let skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.(portedLayers) ?? null);
+    if (deps.skyClouds && (cloudsAdopted || (portedLayers.clouds && skyPivotsNow !== null))) {
+      let verdict: 'off' | 'taken' | 'refused' = 'off';
+      try {
+        verdict = deps.skyClouds.frame(portedLayers.clouds && skyPivotsNow !== null ? a.sky!.cloud! : null);
+      } catch (err) {
+        log('[acgl2] sky cloud detail threw', err);
+        verdict = 'refused';
+        try { deps.skyClouds.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
+      cloudsAdopted = verdict === 'taken';
+      // A patched cloud layer acgl2 cannot mirror: only three's pre-pass draws the detail, so the whole sky goes back to three for this frame.
+      if (verdict === 'refused') skyPivotsNow = null;
+    }
     // M6: the gradient under the sky objects. acgl2 takes it only while it draws the objects above it AND three's pre-pass would hold nothing else (the Veil is a scene child listed in
     // `roots.sky()`; a script emitter three built sits under a sky anchor): then three's pre-pass is a bare clear. Any other frame the gradient stays in three's pre-pass, as before.
     let skyTakeover = false;
@@ -581,6 +611,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.worldParticles?.release(); // the world emitters go back to three's draw
       deps.horizon?.release(); // and the horizon ring
       deps.skyGradient?.release(); // and the sky gradient
+      deps.skyClouds?.release(); // and the cloud detail
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
