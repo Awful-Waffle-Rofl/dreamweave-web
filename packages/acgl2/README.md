@@ -550,6 +550,7 @@ A per-frame path allocates nothing once warm. These are the V8 rules behind that
 | `id >>> 0` only compared, or an id above 2^31 passed to a call V8 inlined | 0 B | - |
 | a double argument, a double return value or an id above 2^31 passed to a call that is NOT inlined | 16 B per double or id (48 B for three doubles); `\| 0` ids cost 0 | write into a scratch typed array, or `\| 0` the id. Measured with `node --no-turbo-inlining` as the stand-in for "not inlined": whether a given production call is inlined was not checked |
 | `Math.hypot(a, b, c)` of computed doubles | 72 B per call (pinned) | `Math.sqrt(a * a + b * b + c * c)` (0 B). The call in `Billboard.ts`, whose arguments are `Float64Array` reads, read 0 B in `tests/verify-acgl2-billboard.ts`, so not every hypot call allocates; the micro-measurement was with computed arguments |
+| a function whose body defines a closure that captures a parameter or local, called per frame (even when the branch that makes the closure does not run: a per-feed cached filter made inside its accessor) | 39.5 B per call, node 22 (`tests/verify-acgl2-pick-host-alloc.ts`, the `closure-in-body` control) | make the closure in its own function (`makeDrawnFilter` in the host's `pick.ts`) so the per-frame function has no inner function and no context: 0 B |
 | code that has not tiered up yet | the Holtburg inn frame read 31577 B/frame in the first 500 frames, 369 B at about 2000 frames, 0 B from about 10000 | warm up 20000+ frames before the first window |
 
 Measuring, and what went wrong before:

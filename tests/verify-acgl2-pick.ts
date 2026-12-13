@@ -375,6 +375,43 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     expect(at(cut2 * 1.02, 60)!.handle).toBe(two);
   });
 
+  it('retail rule 3, a held item: the cut scales with the ITEM\'s own scale, not the scale-2 holder\'s (heldItemMatrixInto divides the chain scale out)', () => {
+    const s = scene();
+    const hm = quadMesh(s, 0.25, true), im = quadMesh(s, 1, true);
+    defineOne(s, 0x02000080, 81, [hm], null, { 1: { partId: 0, frame: fr(3, 0, 0) } });
+    defineOne(s, 0x02000081, 82, [im]);
+    const holder = s.so.create({ setupId: 0x02000080, objScale: 2 });
+    expect(s.so.setPose(holder, entryAt(96, 1.5, 60))).toBe(true);
+    const item = s.so.create({ setupId: 0x02000081 }); // its own ObjScale is 1
+    expect(s.so.attach(holder, item, 1)).toBe(true);
+    drawFrame(s);
+    // The item sits 3 m beside the holder (the hold origin is divided by the chain scale 2, then the scale-2 part matrix multiplies it back) at unit world scale.
+    expect(s.so.pick(ray([99, 1.5, -20]))!.handle).toBe(item);
+    const cut = 0.0002 * Math.sqrt(3); // sqrt(sx^2 + sy^2 + sz^2) of the ITEM at scale 1; the holder's would be twice that
+    // Along +x, tilted by angle a toward +z, crossing the item's plane z = 60 at x = 99. The ray misses the holder's own tiny quad (x 95.5 to 96.5).
+    const at = (a: number) => s.so.pick(ray([89, 1.5, 60 - 10 * Math.tan(Math.asin(a))], [Math.cos(Math.asin(a)), 0, a]));
+    expect(at(cut * 0.98)).toBeNull();
+    expect(at(cut * 1.2)?.handle, 'between the item\'s cut and the holder\'s (2x): the item is hit').toBe(item);
+    expect(at(cut * 1.9)?.handle).toBe(item);
+  });
+
+  it('retail rule 3, non-uniform scale (1, 2, 3): the cut is 0.0002 * sqrt(1 + 4 + 9), the Frobenius norm of the part matrix (retail\'s sqrt(sx^2 + sy^2 + sz^2))', () => {
+    const s = scene();
+    const q = gfxMesh(s, [{ sides: 1, y: 0 }]);
+    defineOne(s, 0x02000090, 90, [q.mi]);
+    const h = s.so.create({ setupId: 0x02000090 });
+    expect(s.so.setPose(h, Float64Array.from([1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 90, 1.5, 30, 1]))).toBe(true);
+    drawFrame(s);
+    const cut = 0.0002 * Math.sqrt(14); // 0.000748: the largest axis scale alone (3) would give 0.0006, the mean 0.0004, a unit-scale cut 0.000346
+    // The quad's normal is local z. A LOCAL direction (cos a, 0, sin a) is the world direction (cos a, 0, 3 sin a) (z scaled by 3), and its cosine with the normal is sin a.
+    const at = (a: number) => {
+      const c = Math.cos(Math.asin(a)), wz = 3 * a, len = Math.hypot(c, wz);
+      return s.so.pick(ray([80, 1.5, 30 - 10 * (wz / c)], [c / len, 0, wz / len]));
+    };
+    expect(at(cut * 0.98)).toBeNull();
+    expect(at(cut * 1.02)?.handle).toBe(h);
+  });
+
   it('allocates nothing per pick once warm (hits and misses over 20 objects); the probe sees an allocation when one is added', () => {
     const s = scene();
     const m = quadMesh(s, 1, true), m2 = quadMesh(s, 1, false);

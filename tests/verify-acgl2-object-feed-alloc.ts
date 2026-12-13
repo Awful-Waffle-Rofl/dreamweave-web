@@ -191,7 +191,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
 });
 
 describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () => {
-  it('acgl2FindUnderRay over a real feed (80 holders, 8 held copies) resolves every handle to its guid by lookup: the feed pick allocates under 8 B per pick, the whole host find under 128 B (measured about 75 B, open); positive control', () => {
+  it('acgl2FindUnderRay over a real feed (80 holders, 8 held copies) resolves every handle to its guid by lookup: the feed pick allocates under 8 B per pick, the whole host find under 64 B (measured about 36 B, was 75 B before the filter closure moved out of drawnFilterOf); positive control', () => {
     const target = new PickTarget();
     const r = build('held', false, target);
     const n = target.next - 1;
@@ -231,8 +231,9 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     expect(control).toBeGreaterThan(PICKS * 64);
     // The feed's half (the handle -> guid lookup that replaced a closure walk of every record) is the pinned zero: under 8 B (measured 3.2 B).
     expect(feedOnly / PICKS).toBeLessThan(8);
-    // OPEN (A5.3 review F2): acgl2FindUnderRay's own body still allocates about 75 B per pick with every guid below 2^31 as well, so it is not guid
-    // boxing, and storing the raycaster's vectors by reference did not remove it. One find per mouse move; three's raycast over the rest allocates far more.
-    expect(a / PICKS).toBeLessThan(128);
+    // The per-pick filter closure's context (~40 B) is fixed (pick.ts makeDrawnFilter; the stubbed find reads 0 B in verify-acgl2-pick-host-alloc.ts). What is left here
+    // is this fixture's: the real feed's pick (printed above) and the harness's own loop; a bare Map.get with a guid above 2^31 reads 19 B in this loop (hypothesis: the
+    // fixture's call is not inlined, so the key boxes; the stubbed find does not show it). The 64 B ceiling is a tripwire for a NEW per-pick allocation, not the target.
+    expect(a / PICKS).toBeLessThan(64);
   });
 });
