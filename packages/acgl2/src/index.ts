@@ -28,6 +28,7 @@ import { ServerObjects } from './world/ServerObjects.js';
 import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
 import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
+import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -69,6 +70,7 @@ export { CellLib, OUTSIDE_CELL, type CellRec, type CellSource, type CellDats, ty
 export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type CellSlots, type CellStabPolicy, type CellLoaderStats, type CellStabs, type UnfiledStab, type UnfiledReason } from './world/CellLoader.js';
 export { Frustum } from './world/Frustum.js';
 export * from './particles/Particles.js';
+export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
@@ -191,6 +193,11 @@ export interface FrameInput {
   frameNo: number;
   /** Seconds, for animated surfaces (UV scroll); 0 when omitted. */
   timeSec?: number;
+  /**
+   * The sky (A4.5): the clock, the day group and the draw-state switches SkyboxRenderer owns. Present = `drawSky` can draw this frame's sky objects;
+   * omitted = no sky state is evaluated (a host that keeps three.js drawing the sky passes none).
+   */
+  sky?: SkyFrameInput;
 }
 
 /**
@@ -341,6 +348,8 @@ export class Acgl2 {
   private viewportHostObj: ViewportHost | null = null;
   /** The particle emitters (A4.4): `start` / `stop` / `update(dt)`; drawn by `drawOpaque` / `drawAlpha`. Null until `attachDats`. */
   readonly particles: Particles | null = null;
+  /** The retail sky (A4.5): `beginFrame` evaluates it from `FrameInput.sky`, `drawSky(target, 0 | 1)` draws it. Null until `attachDats`. */
+  readonly sky: SkyPass | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -505,7 +514,10 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky']: Acgl2[K] };
+    // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
+    this.particles?.dispose();
+    this.sky?.dispose();
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -529,8 +541,8 @@ export class Acgl2 {
     mutable.serverObjects = this.world.dyn ? new ServerObjects(this.world.dyn, lib, this.world.dyn) : null;
     this.portalDat = dats.portal;
     this.viewportHostObj = null;
-    this.particles?.dispose(); // a second attachDats: the old VAO, instance buffer and retained models go first
     mutable.particles = new Particles(this, dats.portal);
+    mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
     return this.loader!;
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -917,6 +929,7 @@ export class Acgl2 {
     w.cull(f);
     w.updateUniforms(f);
     this.particles?.beginFrame(f);
+    if (f.sky) this.sky?.update(f.sky, f.cameraPos);
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
@@ -1041,6 +1054,17 @@ export class Acgl2 {
     if (from < count) this.executor.execute(list, count, ctx, from);
   }
 
+  /**
+   * The sky (A4.5): pass 0 before the world (call it before `drawOpaque`, on a cleared target), pass 1 after the opaque world and the host's own opaque draws, before `drawAlpha`. Both after `beginFrame`
+   * with a `FrameInput.sky`; a pass with nothing to draw costs nothing. Depth test and write are off: the sky never reads or writes depth.
+   */
+  drawSky(t: DrawTarget, pass: 0 | 1): number {
+    const sky = this.sky;
+    if (!sky || !this.frameBegun || !sky.hasDraws(pass)) return 0;
+    this.bindTarget(t);
+    return sky.draw(pass);
+  }
+
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
   drawOpaque(t: DrawTarget): void {
     const w = this.world;
@@ -1136,6 +1160,7 @@ export class Acgl2 {
   dispose(): void {
     this.viewports?.dispose();
     this.particles?.dispose();
+    this.sky?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
     this.parts?.dispose();

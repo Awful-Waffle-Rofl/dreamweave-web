@@ -397,6 +397,49 @@ Differences from retail that remain (each is a place the shared simulation, pinn
    light pool (A3.4) is not applied, and emitters of the sky pass are not covered.
 7. Faces are culled by the mesh's sidedness (`cullBack`), where three.js draws every particle double sided.
 
+## Sky (A4.5)
+
+`SkyPass` (`src/sky/SkyPass.ts`) draws the retail sky objects through the model library and a `sky` program (`src/shaders/sky.ts`). The per-object state (what draws,
+Emissive, Diffuse, translucency, rotation, position, texture scroll) is `SkyObjectsFrame` in `@ac/world-geom` (`skyFrame.ts`, on the carved `skyState.ts` primitives),
+not a second copy of the rules. `FrameInput.sky` carries the clock and switches; `Acgl2.drawSky(target, pass)` draws.
+
+Retail (decomp 11.4186; cite by name and address, the decomp is private):
+- `LScape::draw @ 00506330` runs `GameSky::Draw(sky, 0)` before the landscape walk and `GameSky::Draw(sky, 1)` after it when weather is enabled; `PView::DrawCells @ 005a4840`
+  flushes the alpha list after `LScape::draw`.
+- `GameSky::Draw @ 00506ff0`: pass 0 always, pass 1 only while `SmartBox::is_player_outside`; both set `SetFFFogEnable(LScape::m_override_enabled)` (fog is OFF unless a server
+  environs override is active), `SetDepthBufferMode(DEPTHTEST_ALWAYS, false)` (no depth test, no depth write) and the sky-draw flag. Pass 0 skips after-sky (props & 1) objects, weather
+  objects (props & 4) while weather is off, and fog-hidden objects while the override is on.
+- `GameSky::MakeObject @ 00506ee0` (props & 1 goes to the after-sky cell), `GameSky::UpdatePosition @ 00506dd0` (non-weather objects at the viewer landblock's origin, weather objects
+  at the viewer), `SkyDesc::GetSky @ 00501ec0`, `GameSky::UseTime @ 005075b0`, `CPhysics::UpdateTexVelocity @ 00509820` (the scroll).
+- `D3DPolyRender::RenderMeshSubset @ 0059ca10`: the sky-draw flag lights every sky surface (`SetFFLighting(true)`); `D3DPolyRender::DrawMesh @ 0059d4a0`: a sky surface is never delayed into the alpha
+  list, so the pass draws every surface at once in object order.
+
+Host contract: call `drawSky(t, 0)` after `beginFrame` and before `drawOpaque`; `drawSky(t, 1)` after the host's own opaque draws and before `drawAlpha`. The host hides the sky objects'
+three.js pivots from its pre-pass (the clear, the gradient and the script anchors stay with three) and sets `FrameInput.sky` only while acgl2 draws the sky
+(`skyDrawnByAcgl2`: no Enhanced `sky`, `clouds` or `skydetail` layer on, and `knobs.threeSky` off). `FrameInput.sky.follow` is the host's DreamWeave-edition switch.
+
+DreamWeave sky (owner ruling 2026-12-02, a deliberate difference from retail, `FrameInput.sky.follow`, set by the host in the DreamWeave edition): what retail does is
+`GameSky::UpdatePosition @ 00506dd0`: every non-weather sky object keeps its own origin, (0, 0, 0) of the viewer's landblock (`Frame::interpolate_origin(..., 0.0)`; only the cell id is
+the viewer's), and only a weather object (props & 4) takes the viewer's origin, so crossing a landblock line moves the whole set 192 m in one frame. The ruling keeps the
+smooth-follow sky three.js draws (`dreamweave/world/skyFollow.ts`), and acgl2 matches it point by point, pinned against the three.js code (`tests/verify-acgl2-sky-frame.ts`):
+- placement: a non-weather object sits under the viewer horizontally (vertical anchor world 0), so a landblock crossing does not move the sky; a weather object keeps the retail frame;
+- cloud drift: a cloud layer (not weather, with a texture velocity) adds the counter-scroll that keeps its clouds fixed over the world, offset = wrap(scroll + J * R^T * viewer), J the
+  planar UV fit of its mesh (`fitSkyPlanarUv`, the same least squares as three's `fitPlanarUv`; a mesh whose UVs are not planar to 1e-3 gets none) and R the pivot rotation
+  (`SkyObjectsFrame.scroll(t, follow)`);
+- moon halo: an additive arc quad whose texture's outer ring is brighter than 2 (only Moon B's halo, surface 0x080000d7, texture 0x06003899) fades to black over the outer 30% of its
+  inscribed radius (`u_skyUv.w`, the window of `skyQuadEdge.ts`, applied to the interpolated UV in the fragment stage where three fades the texture's texels first; `ModelLib.arcEdgeFadeSurfaces` decides
+  per SURFACE from the decoded border, as three does per surface map, so Moon B's disc surface is never faded and its halo surface is: the flag is set per batch). Without `follow` (the retail edition) none of the three applies: retail has no halo pass either: the surface is type 0x10102 (Additive | Alpha |
+  Base1Image, read from the portal dat), drawn SRC_ALPHA / ONE (`SetSurface @ 0059c4d0`), over an R8G8B8 texture with no alpha to fade its edge, a border of at most 12 per channel
+  [obs: the reviewer's read of the dat; `skyQuadEdge.ts` quotes 13].
+Both renderers therefore place the sky alike in every edition, and toggling an Enhanced sky layer does not move the sky.
+
+Differences, on purpose: (1) the host draws three's own transparent materials in its main pass, before pass 1; retail's go to the alpha list, after the weather sheet (everything else about
+the order is retail: `LScape::draw @ 00506330` -> `RenderDeviceD3D::DrawBlock @ 005a17c0` per block -> `GameSky::Draw(sky, 1)` -> `FlushAlphaList` in `PView::DrawCells @ 005a4840`);
+(2) the Emissive follows three's rule (the last `SetLuminosity`, else the surface's), where retail's `RenderMeshSubset` lets a surface luminosity above 0 win (documented in `skyState.ts`);
+(3) the host draws the sky here only while the Enhanced sky layers are all off (they patch three's sky meshes in place; the placement is the same either way); (4) Setup-type sky objects (script carriers: rain, snow emitters) are not drawn here, three's particle system keeps them (routing
+them to the A4.4 particles is open); (5) the evaluator keeps sticky material state, which only advances on frames that carry `FrameInput.sky`, so after a stretch with an Enhanced layer
+on the values re-converge at the next keyframe.
+
 ## Object lights (A3.4)
 
 Retail facts (decomp build 11.4186, cited `Name @ addr`):

@@ -15,7 +15,7 @@ export interface ArmSpec {
   readonly on: boolean;
   readonly stopAfter: 'none' | 'sky' | 'opaque' | 'main';
   readonly noPorted: boolean;
-  /** The host-tax work switched back off (`knobs.keepShadowCasters`, `knobs.legacyPrepass`): the frame as it was before it. */
+  /** The host-tax work switched back off (`knobs.keepShadowCasters`, `knobs.legacyPrepass`, `knobs.threeSky`): the frame as it was before it. */
   readonly legacy: boolean;
   readonly what: string;
 }
@@ -107,7 +107,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
   dbg.setAcgl2(on);
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -138,7 +138,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
     Date.now = realDateNow; Math.random = realRandom; window.requestAnimationFrame = realRaf;

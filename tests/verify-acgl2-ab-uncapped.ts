@@ -156,11 +156,11 @@ describe('statistics', () => {
 function fakePage(opts: { loopThrows?: boolean } = {}) {
   let t = 1000;
   const calls: string[] = [];
-  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean }> = [];
+  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean }> = [];
   const seenTimes: number[] = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
@@ -176,7 +176,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
     __twin: {
       loop: () => {
         calls.push('loop');
-        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass });
+        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
         if (opts.loopThrows) throw new Error('loop boom');
@@ -209,15 +209,15 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
     expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
   });
-  it('the legacy arm sets both legacy knobs for the loop and clears them after', () => {
+  it('the legacy arm sets both legacy knobs and the three-sky knob for the loop (the frame as it was before A4.5) and clears them after', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
-    expect(f.seenKnobs.every((k) => k.legacy && k.on)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -240,7 +240,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(f.restored()).toBe(true);
     expect(f.win.__ac.sceneManager.render).toBeUndefined();
     expect(f.perf.now() - f.perf.now()).not.toBe(0);

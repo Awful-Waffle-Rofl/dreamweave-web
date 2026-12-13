@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { FrameInput } from '@ac/acgl2';
+import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { OptionSources } from './optionSources.js';
 import { isMirroredCamera } from '../../scene/WorldMirror.js';
 
@@ -33,6 +33,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   landscapeTexScale(): number;
   /** The anisotropy three samples world textures at: `TextureSamplerPrefs.effectiveAnisotropy()`, the one rule `applyTo` also applies. */
   anisotropy(): number;
+  /** The sky clock and draw-state switches (A4.5): a reused object, read each frame acgl2 draws the sky objects. Absent: the input carries no sky. */
+  sky?(): SkyFrameInput;
 }
 
 const M = new THREE.Matrix4();
@@ -81,7 +83,8 @@ export class FrameInputBuilder {
   /** True when the camera carries the CORE.18 mirror, i.e. `build` yields a frame that matches three's handedness. */
   get mirrored(): boolean { return isMirroredCamera(this.src.camera); }
 
-  build(outputSrgb: boolean): FrameInput {
+  /** `sky`: acgl2 draws the sky objects this frame, so the input carries the sky state (the host's `sky` source). */
+  build(outputSrgb: boolean, sky = false): FrameInput {
     const { camera, scene, sun, ambient } = this.src;
     if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
     M.copy(camera.matrixWorld).invert();
@@ -125,6 +128,7 @@ export class FrameInputBuilder {
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
+    this.out.sky = sky && src.sky ? src.sky() : undefined;
     this.out.outputSrgb = outputSrgb;
     this.out.frameNo = ++this.frameNo;
     return this.out;

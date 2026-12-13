@@ -30,7 +30,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -46,8 +46,8 @@ const STATS: FrameStats = { draws: 41, glCalls: 101, programSwitches: 3, texture
 function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[] } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
-  const a: Acgl2Instance & { calls: string[]; feedCalls: string[] } = {
-    calls, feedCalls,
+  const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
+    calls, feedCalls, seenSky: [],
     health: opts.health ?? { ok: true },
     programsReady: () => true,
     finishPrograms: () => opts.linkFail ?? null,
@@ -55,7 +55,8 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     profile: false,
     dispose: () => { calls.push('dispose'); },
     invalidateGlState: () => { calls.push('invalidate'); },
-    beginFrame: () => { calls.push('begin'); },
+    beginFrame: (f) => { calls.push('begin'); a.seenSky.push(f.sky); },
+    drawSky: (_t, pass) => { calls.push(`sky${pass}`); return 0; },
     drawOpaque: () => { calls.push('opaque'); if (opts.throwIn === 'drawOpaque') throw new Error('not implemented'); },
     drawAlpha: () => { calls.push('alpha'); if (opts.throwIn === 'drawAlpha') throw new Error('alpha broke'); },
     attachDats: () => { calls.push('attachDats'); if (opts.attachThrows) throw new Error('no region'); return null; },
@@ -70,12 +71,13 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void } = {}) {
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
   const sky = new THREE.Mesh(); scene.add(sky);
   const land = new THREE.Mesh(); scene.add(land);
+  const pivot = new THREE.Mesh(); // not in the scene: only its visibility is the install's business, and the scene-mesh counts of the older tests stay as they were
   const sun = new THREE.DirectionalLight(); scene.add(sun);
   const renders: string[] = [];
   const gl = { FRAMEBUFFER_BINDING: 1, getParameter: () => null };
@@ -95,8 +97,8 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
     host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
-    roots: { sky: () => [sky], ported: () => [land] },
-    sources: { sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
+    roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivots ? () => [pivot] : undefined },
+    sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     setVisible: opts.setVisible,
@@ -503,6 +505,37 @@ describe('acgl2 host: world feed required, failure cleanup, handle exposure', ()
     expect(calls).toContain('land:true');
     expect(calls).toContain('sky:true');
     expect(r.land.visible).toBe(true);
+  });
+});
+
+describe('acgl2 sky wiring through the install (roots.skyPivots, knobs.threeSky, FrameInput.sky)', () => {
+  const SKY_CALLS = /^(begin|sky0|opaque|sky1|alpha)$/;
+  it('with sky pivots from the roots acgl2 draws pass 0 before the opaque world and pass 1 before the alpha list, and gets the sky input', async () => {
+    const r = rig({ search: '?acgl2=1', skyPivots: true });
+    expect(await r.enable()).toBe(true);
+    r.a.calls.length = 0;
+    r.frame();
+    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    expect(r.a.seenSky.at(-1)).toMatchObject({ dayGroup: 3, follow: false }) // what the rig's source returns; the host's own switch is tested in verify-acgl2-sky-host.ts;
+  });
+
+  it('knobs.threeSky hands the sky back to three: no sky pass, no sky input, the pivot stays in the pre-pass', async () => {
+    const r = rig({ search: '?acgl2=1', skyPivots: true });
+    await r.enable();
+    r.inst.handle.knobs.threeSky = true;
+    r.a.calls.length = 0;
+    r.frame();
+    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'opaque', 'alpha']);
+    expect(r.a.seenSky.at(-1)).toBeUndefined();
+  });
+
+  it('without sky pivots (an Enhanced sky layer is on) three draws the sky: no sky pass, no sky input', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.enable();
+    r.a.calls.length = 0;
+    r.frame();
+    expect(r.a.calls.filter((c) => SKY_CALLS.test(c))).toEqual(['begin', 'opaque', 'alpha']);
+    expect(r.a.seenSky.at(-1)).toBeUndefined();
   });
 });
 

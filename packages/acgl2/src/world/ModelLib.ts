@@ -25,7 +25,7 @@ import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import {
   TextureDecoder, buildGfxObjGeometry, resolveSetupParts, acFrameMatrix, surfaceDrawState, surfaceDelayList, surfaceIsTextured,
-  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, type RgbaImage, type ResolvedSetupPart,
+  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, skyBorderMaxVisible, SKY_EDGE_BLACK_MAX, type RgbaImage, type ResolvedSetupPart,
 } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../gl/MeshArena.js';
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
@@ -268,6 +268,28 @@ export class ModelLib {
   private missingAcquire(): { id: string; h: LayerHandle } | null {
     const r = this.acquire('c:missing', () => ({ data: new Uint8Array([255, 0, 255, 255]), width: 1, height: 1 }), false);
     return r && r !== REFUSED ? { id: 'c:missing', h: r.h } : null;
+  }
+
+  /**
+   * The surfaces of a GfxObj whose texture has an outermost texel ring that is not black (above SKY_EDGE_BLACK_MAX): an additive sky arc quad with such a border draws as
+   * a visible square, so the DreamWeave edition fades THAT surface to black at the edge (dreamweave/world/skyQuadEdge.ts decides per surface map, as this does; only Moon B's
+   * halo surface qualifies in the shipped region, its disc surface in the same GfxObj does not). Decodes the object's textures (cached by the decoder); a surface with no
+   * texture, or one that fails to decode, does not count. Called once per sky rebuild, never per frame.
+   */
+  arcEdgeFadeSurfaces(gfxId: number): number[] {
+    const out: number[] = [];
+    const gfx = this.loadGfx(gfxId);
+    if (!gfx) return out;
+    for (const sid of gfx.surfaces) {
+      const s = sid ? this.readSurface(sid) : null;
+      if (!s || !s.origTextureId) continue;
+      const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
+      if ((s.type & SurfaceType.Base1Image) === 0 && !isClip) continue;
+      let img: { data: ArrayLike<number>; width: number; height: number } | null = null;
+      try { img = this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { img = null; }
+      if (img && skyBorderMaxVisible(img) > SKY_EDGE_BLACK_MAX && out.indexOf(sid) < 0) out.push(sid);
+    }
+    return out;
   }
 
   /** The surface's slot, delayed list and pipeline for one wrap mode (surface id 0 / unreadable = the magenta missing layer, opaque). */
