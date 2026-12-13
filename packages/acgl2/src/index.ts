@@ -441,6 +441,8 @@ export class Acgl2 {
       get vao() { return self.arena!.vertexArray; },
       get particles() { return self.particles; },
       standardPipelines: () => this.standardPipelines(),
+      shadowOff: () => { this.shadowPass?.enterOff(); },
+      shadowLeave: () => { this.shadowPass?.leave(); },
     };
   }
 
@@ -487,16 +489,11 @@ export class Acgl2 {
     this.pipelines = makeStandardPipelines(this.gl, this.programs);
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
-    this.shadowWasOn = false;
     return null;
   }
 
   /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
   private shadowPass: ShadowPass | null = null;
-  /** Whether `setShadowReceiver` ran this frame (a frame it did not run takes the placeholder depth texture, the receiver off). */
-  private shadowSet = false;
-  private shadowWasOn = false;
-
   /** What the last `drawShadowCasters` did (diagnostics). */
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 
@@ -531,14 +528,7 @@ export class Acgl2 {
    * M6 sun shadows, step 2 of 2 (call after `beginFrame`): the receiver state the `land` and `mesh` programs sample this frame, or null for none (the default, and what a
    * frame that never calls it gets). `r.map` is the same matrix `drawShadowCasters` was given.
    */
-  setShadowReceiver(r: ShadowReceiverInput | null): void {
-    const sp = this.shadowPass;
-    if (!sp) return;
-    this.shadowSet = true;
-    if (r === null && !this.shadowWasOn) { sp.bindUnit(null); return; }
-    sp.setReceiver(r, this.frameCamera);
-    this.shadowWasOn = r !== null;
-  }
+  setShadowReceiver(r: ShadowReceiverInput | null): void { this.shadowPass?.setReceiver(r, this.frameCamera); }
 
   private wantsMulti(o?: Partial<ExecOptions>): boolean {
     return !!(o?.multidraw && this.caps.multiDraw);
@@ -584,7 +574,8 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const tex = this.textures;
-    return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
+    this.shadowPass?.enterOff(); // a caller's own list is never shadowed
+    try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
   }
 
   /**
@@ -1005,7 +996,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
-    this.shadowSet = false;
+    this.shadowPass?.beginFrame();
     this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
@@ -1085,6 +1076,8 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    this.shadowPass?.enterWorld();
+    try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
@@ -1109,6 +1102,7 @@ export class Acgl2 {
       this.executor.execute(list, count, ctx, splitAt);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
+    } finally { this.shadowPass?.leave(); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
@@ -1188,7 +1182,6 @@ export class Acgl2 {
   drawOpaque(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
-    if (!this.shadowSet) this.setShadowReceiver(null);
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);

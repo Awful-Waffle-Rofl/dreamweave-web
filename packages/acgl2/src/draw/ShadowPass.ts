@@ -33,6 +33,9 @@ export interface ShadowReceiverInput {
 
 export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number }
 
+/** The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). */
+const RECEIVER_PROGRAMS: readonly string[] = ['land', 'mesh', 'meshMulti'];
+
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 export class ShadowPass {
@@ -50,7 +53,10 @@ export class ShadowPass {
   private locs = new Map<WebGLProgram, { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }>();
   private lightLoc: WebGLUniformLocation | null = null;
   private lightLocFor: WebGLProgram | null = null;
-  private lastTex: WebGLTexture | null = null;
+  private on = false;
+  private applied = -1;
+  private tex: WebGLTexture | null = null;
+  private readonly offA = new Float32Array(4);
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, private readonly programs: ProgramSet) {
     this.makeObjects();
@@ -69,20 +75,21 @@ export class ShadowPass {
     gl.samplerParameteri(s, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
     gl.samplerParameteri(s, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
     gl.bindSampler(TEX_UNIT_SHADOW, s);
-    this.placeholder = t; this.sampler = s; this.lastTex = t;
+    this.placeholder = t; this.sampler = s;
+    this.gl.bindSampler(TEX_UNIT_SHADOW, null);
     this.cache.note(10);
   }
 
-  /** Context restored: the objects are gone. */
-  rebuild(): void { this.locs.clear(); this.lightLoc = null; this.lightLocFor = null; this.makeObjects(); }
+  /** Context restored: the objects are gone (the program uniforms with them: a new ProgramSet follows). */
+  rebuild(): void { this.locs.clear(); this.lightLoc = null; this.lightLocFor = null; this.applied = -1; this.makeObjects(); }
 
-  /**
-   * Bind the shadow unit's texture (the placeholder when `tex` is null): every frame, because the cache's shadow of the unit is dropped by `invalidate` and
-   * three leaves its own textures there. A depth texture of the right kind must always be bound: a `sampler2DShadow` on anything else makes the draw invalid.
-   */
-  bindUnit(tex: WebGLTexture | null): void {
+  /** A new frame: no receiver until `setReceiver` says otherwise (a frame the host does not set one for samples nothing). */
+  beginFrame(): void { this.on = false; }
+
+  private bindUnit(tex: WebGLTexture | null): void {
     this.cache.bindTexture2D(TEX_UNIT_SHADOW, tex ?? this.placeholder);
     this.gl.bindSampler(TEX_UNIT_SHADOW, this.sampler);
+    this.cache.note(1);
   }
 
   private locsOf(p: LinkedProgram): { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null } {
@@ -96,34 +103,49 @@ export class ShadowPass {
   }
 
   /**
-   * Set the receiver state of the `land` and `mesh` programs for this frame (`r` null = shadows off: `u_shA.x` 0, the lit result is untouched). `cam` is the
-   * frame's camera position (every position the shaders see is camera-relative, so the map matrix is applied after adding it back).
+   * The receiver of this frame's world draws (`r` null = none). `cam` is the frame's camera position: every position the shaders see is camera-relative, so the map
+   * matrix is applied after adding it back (f64 here, f32 on the GPU). Takes effect at the next `enterWorld`.
    */
   setReceiver(r: ShadowReceiverInput | null, cam: ArrayLike<number>): void {
-    const gl = this.gl;
-    const a = this.recvA;
-    if (r) {
-      const m = r.map, o = this.recvMat;
-      // map * translate(cam): columns 0..2 are the map's, column 3 = map * (cam, 1).
-      for (let c = 0; c < 12; c++) o[c] = m[c];
-      for (let row = 0; row < 4; row++) o[12 + row] = m[row] * cam[0] + m[4 + row] * cam[1] + m[8 + row] * cam[2] + m[12 + row];
-      this.recvSun[0] = r.sun[0]; this.recvSun[1] = r.sun[1]; this.recvSun[2] = r.sun[2];
-      a[0] = 1; a[1] = r.strength; a[2] = r.offset; a[3] = r.bias;
-    } else { a[0] = 0; a[1] = 0; a[2] = 0; a[3] = 0; }
-    this.bindUnit(r ? r.texture : null);
-    for (const name of ['land', 'mesh', 'meshMulti'] as const) {
-      const p = this.programs.programs.get(name);
+    this.on = r !== null;
+    this.applied = -1;
+    if (!r) return;
+    const m = r.map, o = this.recvMat;
+    for (let c = 0; c < 12; c++) o[c] = m[c]; // map * translate(cam): columns 0..2 are the map's, column 3 = map * (cam, 1)
+    for (let row = 0; row < 4; row++) o[12 + row] = m[row] * cam[0] + m[4 + row] * cam[1] + m[8 + row] * cam[2] + m[12 + row];
+    this.recvSun[0] = r.sun[0]; this.recvSun[1] = r.sun[1]; this.recvSun[2] = r.sun[2];
+    const a = this.recvA; a[0] = 1; a[1] = r.strength; a[2] = r.offset; a[3] = r.bias;
+    this.tex = r.texture;
+  }
+
+  /** Before a world draw (opaque, alpha): the frame's receiver, or none when the frame set none. */
+  enterWorld(): void { this.enter(this.on); }
+  /** Before a draw that must not be shadowed (a viewport, a caller's own list): the receiver off. */
+  enterOff(): void { this.enter(false); }
+
+  private enter(on: boolean): void {
+    this.bindUnit(on ? this.tex : null);
+    const want = on ? 1 : 0;
+    if (this.applied === want) return;
+    this.applied = want;
+    const gl = this.gl, a = this.recvA;
+    const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
+      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
       const l = this.locsOf(p);
       this.cache.useProgram(p.handle);
-      if (l.a) gl.uniform4fv(l.a, a);
-      if (r) {
+      if (l.a) gl.uniform4fv(l.a, on ? a : off);
+      if (on) {
         if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
         if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
       }
+      this.cache.note(on ? 3 : 1);
     }
-    this.cache.note(4);
   }
+
+  /** After a pass that entered: the compare sampler must not stay on the unit, or any host texture three puts there would sample as a shadow map. */
+  leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.cache.note(1); }
 
   /**
    * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. Records go into

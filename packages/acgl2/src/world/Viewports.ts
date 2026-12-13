@@ -331,6 +331,9 @@ export interface ViewportHost {
   readonly particles?: Particles | null;
   /** The standard pipeline table (finishes the programs first); null when the core is unusable. */
   standardPipelines(): readonly ExecPipeline[] | null;
+  /** M6 sun shadow: a viewport is never shadowed (its camera is not the world's): `shadowOff` before its draws, `shadowLeave` after. Optional: a host without the shadow has neither. */
+  shadowOff?(): void;
+  shadowLeave?(): void;
 }
 
 export interface ViewportInit {
@@ -609,6 +612,7 @@ export class Viewport {
     this.clearTarget(rx, ry, rw, rh, image);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
+    h.shadowOff?.();
     // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
     const layer = this.layer !== null && this.layerOwner === (h.particles ?? null) ? this.layer : null;
     if (layer !== null) {
@@ -620,6 +624,7 @@ export class Viewport {
     if (layer !== null) layer.draw(0); // the particles' opaque and clip batches after the objects' own (all of one cell list in retail, depth-tested)
     if (layer !== null && layer.recordCount(1) > 0 && layer.prepareDraw(1)) this.drawAlphaWithParticles(layer, ctx);
     else if (this.alN > 0) h.executor.execute(this.alphaList, this.alN, ctx);
+    h.shadowLeave?.();
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
     return this.drawn;
