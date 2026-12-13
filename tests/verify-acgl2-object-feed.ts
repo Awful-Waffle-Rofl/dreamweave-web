@@ -24,7 +24,7 @@ import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
+import { HELD_REFRESH_MS, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
@@ -1242,12 +1242,13 @@ describe('the local player (A4.7b)', () => {
 
   function selfRig(opts: { dress?: boolean } = {}) {
     const w: SelfWorld = { model: rootOf('player_model', 100, 1, 200), guid: GUID, app: { ...NO_APP }, placement: undefined, ps: 0, frames: FR(0), cell: 0, visuals: new Map() };
+    const clk = { t: 0 };
     const src = new SelfFeedSource({
       guid: () => w.guid, model: () => w.model, setupId: () => PLAYER_SETUP, appearance: () => w.app, placement: () => w.placement, physicsState: () => w.ps,
       frames: () => w.frames, cell: () => w.cell, heldVisual: (g) => w.visuals.get(g),
-    });
+    }, () => clk.t);
     const r = rig([], undefined, { player: src.read, dress: opts.dress });
-    return { r, w, src };
+    return { r, w, src, clk };
   }
   /** A `wielded_<loc>` copy under part_1 of the player's model, with the item's desc in the host's equipment. */
   function addCopy(w: SelfWorld, guid: number, loc = 3): THREE.Group {
@@ -1508,10 +1509,25 @@ describe('the local player (A4.7b)', () => {
       r.run(2);
       expect(r.feed.isDrawn(GUID)).toBe(false);
       expect(r.parts()).toEqual([]);
-      w.cell = 0xa9b4ffff | 0; // a landblock-form id is outdoors, not an env cell
+      w.cell = 0xa9b4ffff | 0; // a land cell (what a landblock-form id is) is outdoors, not an env cell
       r.run(2);
       expect(r.layer.posed.get(r.feed.handleOf(GUID))!.cells).toEqual([]);
       expect(r.feed.isDrawn(GUID)).toBe(true);
+    });
+
+    it('indoors with no env cell id (cell -1, what the host says for a dungeon without one): never filed outdoors, three keeps drawing the player; drawn again once the id is known', () => {
+      const { r, w } = selfRig();
+      r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      w.cell = -1; r.run(3);
+      expect(r.feed.isDrawn(GUID)).toBe(false);
+      expect(r.parts()).toEqual([]);
+      expect(r.layer.posedHandles()).toEqual([]);
+      w.cell = 0xa9b40155 | 0; r.run(2);
+      expect(r.feed.isDrawn(GUID)).toBe(true);
+      const fresh = selfRig(); fresh.w.cell = -1; fresh.r.run(3); // from the first frame
+      expect(fresh.r.feed.isDrawn(GUID)).toBe(false);
+      expect(fresh.r.parts()).toEqual([]);
     });
 
     it('NoDraw is not drawn; Hidden-only is (retail freezes it but draws it), its translucency 1 included', () => {
@@ -1552,7 +1568,7 @@ describe('the local player (A4.7b)', () => {
 
   describe('SelfFeedSource', () => {
     it('hands the same two objects every call (nothing allocated), reads null without a model, a guid or an appearance, and keeps selection levels told before the item existed', () => {
-      const { w, src } = selfRig();
+      const { w, src, clk } = selfRig();
       const a = src.read()!, b = src.read()!;
       expect(a).toBe(b);
       expect(a.obj).toBe(b.obj);
@@ -1568,14 +1584,20 @@ describe('the local player (A4.7b)', () => {
       const v2 = { ...w.visuals.get(0x80000011)! };
       w.visuals.set(0x80000011, v2);
       expect(a.heldItem(0x80000011)).toBe(item); // the host is not asked every frame
-      for (let i = 0; i < HELD_REFRESH_FRAMES; i++) src.read();
-      expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item reaches acgl2 within the refresh: made again
+      clk.t += HELD_REFRESH_MS - 1; src.read();
+      expect(a.heldItem(0x80000011)).toBe(item); // still inside the refresh time, whatever the frame rate
+      clk.t += 2; src.read();
+      expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item reaches acgl2 within HELD_REFRESH_MS: made again
       expect(a.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_HIGH);
       expect(a.heldItem(0x80000012)).toBeUndefined();
       src.setLevels(LIGHT_LOW); expect(a.obj.lightLevels).toBe(LIGHT_LOW);
-      src.reset();
+      w.model = null; expect(src.read()).toBeNull(); // logout: no call from the host, the source sees it
       expect(a.obj.lightLevels).toBeUndefined();
-      w.model = null; expect(src.read()).toBeNull();
+      expect(a.obj.mesh).toBeNull();
+      w.model = rootOf('player_model_next', 0, 0, 0);
+      expect(src.read()).not.toBeNull();
+      expect(a.obj.lightLevels).toBeUndefined(); // the next character starts with no blink
+      expect(a.heldItem(0x80000011)!.lightLevels).toBeUndefined(); // and no held level either
     });
   });
 });

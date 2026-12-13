@@ -144,7 +144,7 @@ export interface FeedPlayer {
   readonly obj: FeedObject;
   /** The player's own animation part frames now (indexed by Setup part index), null = rest pose. Read when posing, never kept. */
   readonly frames: ArrayLike<FeedFrame | null | undefined> | null;
-  /** The env cell the player stands in as an int32 (the id's bits), 0 outdoors: the model root carries no `objCellId`, the host knows it from the player's own movement. */
+  /** The env cell the player stands in as an int32 (the id's bits), 0 outdoors, -1 indoors with no env cell id (the player then stays on three): the model root carries no `objCellId`, the host knows it from the player's own movement. */
   readonly cell: number;
   /** The item held in the player's hand by guid (a `wielded_*` copy's `wieldedGuid`), or undefined: it is not a ServerObject, the host builds the slice from its equipment. */
   heldItem(guid: number): FeedObject | undefined;
@@ -269,7 +269,7 @@ function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
 }
 
 /** A cell id names an env cell (a building interior or a dungeon room) when its low 16 bits are 0x0100..0xFFFE. */
-function isEnvCell(id: number): boolean {
+export function isEnvCell(id: number): boolean {
   const c = id & 0xffff;
   return c >= 0x0100 && c < 0xffff;
 }
@@ -458,6 +458,7 @@ export class Acgl2ObjectFeed {
     const complete = this.syncCopies(t, rec, obj, mesh);
     if (!complete) { this.unfile(rec); return; }
     const cell = self ? this.selfCellOf() : this.cellOf(mesh);
+    if (cell === -1) { this.unfile(rec); return; } // the host says the player is indoors but names no env cell: filed outdoors it would draw in the wrong place, so three keeps it
     if (cell !== 0 && this.sources.cellHeld) {
       // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
       const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
@@ -707,10 +708,10 @@ export class Acgl2ObjectFeed {
     return isEnvCell(c) ? c : 0;
   }
 
-  /** The local player's env cell as the host gives it (an int32; a land cell or 0 is outdoors). */
+  /** The local player's env cell as the host gives it (an int32): 0 = outdoors, an env cell id as it is, -1 = indoors with no env cell id (the player stays on three). An id that is neither (a land cell) is outdoors. */
   private selfCellOf(): number {
     const c = this.player!.cell | 0;
-    return isEnvCell(c) ? c : 0;
+    return c === -1 ? -1 : isEnvCell(c) ? c : 0;
   }
 
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */
