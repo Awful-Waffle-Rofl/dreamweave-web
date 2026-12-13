@@ -45,7 +45,8 @@ export interface ArmSpec {
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
   readonly noPoseBlend?: boolean;
-  /** The gfx `shadows` effect forced OFF for the arm (`gfx.setEffects({ shadows: false }, { persist: false })`); the page's value is saved and put back when the chunk ends. Absent: the page's own value. */
+  /** The gfx `shadows` effect forced OFF for the arm (`gfx.setEffects({ shadows: false }, { persist: false })`); the page's value is saved and put back when the chunk ends. Absent: the page's own value.
+   * The restore writes the saved value as an override instead of clearing the override, because GfxSettings has no per-key clear (GfxSettings.ts:92, 129-135); that is fine for a throwaway A/B page. */
   readonly noShadow?: boolean;
   /** `knobs.keepShadowCasters` alone (without the other legacy knobs): three's shadow maps keep the roots acgl2 draws. Absent: the host's default. */
   readonly keepCasters?: boolean;
@@ -194,11 +195,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   dbg.setAcgl2(on);
   const gfxApi = ac.gfx || null;
   let shadowsWas = null;
-  if (noShadow) {
-    if (!gfxApi || !gfxApi.get || !gfxApi.setEffects) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
-    shadowsWas = gfxApi.get().effects.shadows;
-    gfxApi.setEffects({ shadows: false }, { persist: false });
-  }
+  if (noShadow && (!gfxApi || !gfxApi.get || !gfxApi.setEffects)) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
   const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
   if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
   if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
@@ -214,6 +211,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
+    if (noShadow) { shadowsWas = gfxApi.get().effects.shadows; gfxApi.setEffects({ shadows: false }, { persist: false }); }
     sm.render = function () {
       const c = sm.camera;
       if (c === cam0 && c.position && c.quaternion) {
@@ -429,7 +427,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     }
     out.info = { overlap: ov, calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
   } finally {
-    if (shadowsWas !== null) gfxApi.setEffects({ shadows: shadowsWas }, { persist: false });
+    if (typeof shadowsWas === 'boolean') gfxApi.setEffects({ shadows: shadowsWas }, { persist: false });
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
