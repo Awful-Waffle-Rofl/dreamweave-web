@@ -30,6 +30,7 @@ import type { ShardControl, ShardResult } from './shard-control.ts';
 import type { AgentPort } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction } from './planner.ts';
+import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
 import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -48,6 +49,8 @@ export interface ExecPorts {
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
+  /** The page's dialog policy (tools/playtest/popups.ts): swept after every action; a window still open after the settle time fails the guide `runner` with `modal-left-open:<kind>`. Absent: no sweep. */
+  popups?: PopupPort;
 }
 
 export interface ExecOptions {
@@ -537,6 +540,31 @@ class Attempt implements AttemptApi {
     }
   }
 
+  /** Note the dialogs the page answered on the step record (and in the log), so the report shows what popped up and what was pressed. */
+  private recordDialogs(rec: StepRecord | null, answered: PopupAnswer[]): void {
+    for (const a of answered) {
+      this.log(`dialog ${a.why}: "${a.button}" <- ${a.text.replace(/\s+/g, ' ').slice(0, 120)}`);
+      if (rec !== null) (rec.dialogs ??= []).push({ text: a.text.replace(/\s+/g, ' ').slice(0, 300), button: a.button, why: a.why });
+    }
+  }
+
+  /**
+   * After an action: have the page answer and close what is open (its policy ticks too, so this is the read that proves it), record the answers, and wait up to
+   * MODAL_SETTLE_MS for a blocking window to go. One still open then fails the guide `runner` with exactly `modal-left-open:<kind>`.
+   */
+  private async sweepPopups(label: string, rec: StepRecord | null): Promise<void> {
+    const popups = this.ports.popups;
+    if (popups === undefined) return;
+    let r = await popups.sweep();
+    this.recordDialogs(rec, r.answered);
+    for (let i = 0; i < MODAL_SETTLE_MS / MODAL_POLL_MS && r.modal !== null; i++) {
+      await this.sleep(MODAL_POLL_MS);
+      r = await popups.sweep();
+      this.recordDialogs(rec, r.answered);
+    }
+    if (r.modal !== null) throw new GuideFailure(label, 'runner', modalLeftOpenReason(r.modal));
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------------------- steps
 
   // ----------------------------------------------------------------------------------------------------------------------- travel and pickups
@@ -685,6 +713,7 @@ class Attempt implements AttemptApi {
     for (let i = 0; i < step.actions.length; i++) {
       const a = step.actions[i];
       this.checkDeadline(step.id);
+      await this.sweepPopups(step.id, rec); // what the previous action opened
       const pick = heldAt.get(i);
       if (pick !== undefined) {
         heldAt.delete(i);
@@ -723,6 +752,7 @@ class Attempt implements AttemptApi {
         i--; // the same agent action again
       }
     }
+    await this.sweepPopups(step.id, rec); // what the last action opened
   }
 
   /** The post assertion stayed FAIL (or errored): whose problem is it? */
@@ -782,6 +812,7 @@ class Attempt implements AttemptApi {
         rec.post = 'deferred-pending';
         this.deferred.push({ rec, stepId: step.id, until: step.post.until });
       }
+      await this.sweepPopups(step.id, rec); // a reply popup that arrived while the post assertion was polled
     } finally {
       rec.ms = this.now() - t0;
       this.current = null;
@@ -833,6 +864,7 @@ class Attempt implements AttemptApi {
         if (a.kind === 'wait') { await this.sleep(a.ms); continue; }
         if (a.kind === 'agent') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
         await this.runShard(a, 'setup', setupRec);
+        await this.sweepPopups('setup', setupRec);
       }
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
     // The setup record is kept only in the log: the report's steps are the plan's steps.

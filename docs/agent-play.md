@@ -127,6 +127,14 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   in the agent TEST build only: the follower has no player entry point, and `dwAgentTravel` joins the markers `check-built-assets.mjs` and `agent-build-proof.sh` refuse in a player bundle.
   With one session and no `--dist`, a busy `--port` fails (exit 2, the same `PortBusyError` as the served bundle) unless `AC_BROWSER_PROFILE_DIR` or `--attach` is set: another port is another
   origin, and the shared profile would import the 1.3-1.8 GB of game files again for it.
+- **Popups.** The run answers or closes every game popup as it opens (agent TEST build only: `__acAgent.dwDialogPolicy` / `dwPopupSweep`, `packages/renderer/src/dreamweave/dialogPolicy.ts`; the
+  property name joins the markers a player bundle must not carry). At session start the runner sets the policy: a dialog with ONE button (an OK message or an NPC's PopupString) is
+  answered with it at once; a Yes/No is answered by the first `--dialog-rules <file>` rule (a JSON array of `{ "text": "<regex>", "button": "Yes" }`) whose regex matches the text and whose
+  button the dialog has, else No (Cancel for a Done/Cancel box); an open Book or Examine window is closed. GameUI lists the hand-placed fallback plates (no LayoutRenderer) in
+  `agentDialogs()` beside the DAT ones, so a DAT-less page is covered too. Every answer is a `dialog` event and a `dialogs` entry (text, button, why) on the step record in `report.json`. After
+  each action the runner reads the `modal` class (`openBlockingWindow`), waits up to 3 s for it to go, and a window still open fails the guide `runner` with exactly
+  `modal-left-open:<popup|message|confirm|dialog|book>`. The Training Academy's only popups are the Society Greeter's two PopUp emotes (OK-only); its NPCs 30995 and 30996 carry emote
+  action 62, which is ACE's AwardNoShareXP (XP, no dialog).
 - **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
   guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is
   missing (the playbook must be the same). A timeout on one command while the ping still answers fails that guide as `env` and the batch goes on.

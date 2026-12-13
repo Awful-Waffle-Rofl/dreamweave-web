@@ -4,9 +4,9 @@
  *
  *   { schema: 1, runId, label, startedAt, server: { guidesSha, playbookSha }, clientSha, character,
  *     guides: [ { id, repeat?, tier, mode, attempt, result, flaky, classification, ms,
- *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms, travel?, pickups? } ], fallbackSteps?,
+ *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms, travel?, pickups?, dialogs? } ], fallbackSteps?,
  *                 failure: { step, reason, dumpDir } | null, firstFailure?: { step, reason, dumpDir } } ],
- *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups?, actErrorButDone? },
+ *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups?, actErrorButDone?, dialogs? },
  *     aborted: { guide, reason } | null, pending: [ids not run] }
  *
  * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
@@ -79,7 +79,11 @@ export interface StepRecord {
   travel?: TravelTrace[];
   /** One entry per `pickUp` action the step ran (absent without `--pickups`). */
   pickups?: PickupTrace[];
+  /** The dialogs the page's policy answered or closed during the step, in order: the text (or the closed window's name), the button (`close` for a window) and why (ok-only, rule, default-no, close). Absent when none. */
+  dialogs?: DialogTrace[];
 }
+
+export interface DialogTrace { text: string; button: string; why: string }
 
 export interface FailureInfo {
   step: string;
@@ -127,6 +131,8 @@ export interface Totals {
   pickups?: { real: number; fallback: number; held: number };
   /** Steps whose agent act reported a failure the shard overrode (`StepRecord.actErrorButDone`). Present only when some step had one. */
   actErrorButDone?: number;
+  /** Dialogs the page's policy answered or closed (`StepRecord.dialogs`). Present only when some step had one. */
+  dialogs?: number;
 }
 
 /** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
@@ -163,6 +169,7 @@ export function computeTotals(guides: readonly GuideRecord[]): Totals {
       for (const x of st.travel ?? []) { t.travel ??= { arrived: 0, failed: 0 }; t.travel[x.outcome]++; }
       for (const x of st.pickups ?? []) { t.pickups ??= { real: 0, fallback: 0, held: 0 }; t.pickups[x.outcome]++; }
       if (st.actErrorButDone) t.actErrorButDone = (t.actErrorButDone ?? 0) + 1;
+      if (st.dialogs !== undefined && st.dialogs.length > 0) t.dialogs = (t.dialogs ?? 0) + st.dialogs.length;
     }
   }
   return t;
@@ -264,6 +271,7 @@ function renderSummaryRaw(r: Report): string[] {
   if (t.travel) out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed (the goto fallback ran)`);
   if (t.pickups) out.push(`- pickups: ${t.pickups.real} real, ${t.pickups.fallback} fallback (the Phase 1 action ran), ${t.pickups.held} already held`);
   if (t.actErrorButDone) out.push(`- act errors the shard overrode: ${t.actErrorButDone} step(s) (the agent reported a failure, the step's post assertion went from false to true)`);
+  if (t.dialogs) out.push(`- dialogs answered by the page's policy: ${t.dialogs} (the text and button of each are on its step record in report.json)`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
   if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
   const bySession = r.guides.some((g) => g.session !== undefined);
