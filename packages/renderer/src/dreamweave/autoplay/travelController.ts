@@ -35,7 +35,11 @@ export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
 export interface HostResult { result: FollowResult; message: string }
 
 /** Handed to every host action: it must end soon after `alive()` turns false (the route moved on, a deadline passed, a cancel). */
-export interface ActionControl { alive(): boolean }
+export interface ActionControl {
+  alive(): boolean;
+  /** Milliseconds left of this action's deadline (a host that spends it in parts, a walk that may hop a portal, asks before each part). Absent in tests that do not time it. */
+  remainingMs?(): number;
+}
 
 /** The one thing between the controller and the game: execute one navFollow action and say how it went. */
 export interface TravelHost {
@@ -61,6 +65,8 @@ export interface TravelLimits {
   walkMaxMs: number;
   /** A portal, talk, recall or gem step (includes its walk to the place and the portal-space trip). */
   jumpStepMs: number;
+  /** Added to an INDOOR walk's deadline: a dungeon's rooms are often joined only by a portal, and the host's hop (approach, use, trip, walk on) needs its own time. */
+  walkIndoorExtraMs: number;
 }
 
 export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
@@ -70,6 +76,7 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
   walkPerMeterMs: 500,
   walkMaxMs: 15 * 60_000,
   jumpStepMs: 6 * 60_000,
+  walkIndoorExtraMs: 60_000,
 };
 
 /** A host action is waited for this long past its deadline, or after it was told to stop, before it is abandoned. */
@@ -78,6 +85,12 @@ export const ABORT_GRACE_MS = 3000;
 export const START_GAP_MS = 250;
 /** How often a confirm-wait looks again (the wait is also woken by every store change). */
 export const CONFIRM_POLL_MS = 250;
+
+/** What a caller says about one trip. */
+export interface TripOptions {
+  /** The caller cancels the trip this many ms after it begins: an action asks `remainingMs()` for the lesser of its own deadline and this. */
+  budgetMs?: number;
+}
 
 export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
 
@@ -143,6 +156,8 @@ export class TravelController {
   private lastStep: TravelStepInfo | null = null;
   /** Where the trip is right now, for a cancel's detail (a trip cut off by its caller's budget would otherwise say only that): the step, and what the host or the wait last said. */
   private whereNow = '';
+  /** When the caller will cancel this trip (its budget), or null when it has no such limit. */
+  private tripEndsAt: number | null = null;
   private readonly limits: TravelLimits;
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
@@ -164,13 +179,13 @@ export class TravelController {
   }
 
   /** Asks the server for a route to the indicator (0 the quest pin, 1 to 5 a pin slot) and follows it. */
-  start(indicator: number): Promise<TravelOutcome> {
-    return this.begin('start', indicator);
+  start(indicator: number, trip: TripOptions = {}): Promise<TravelOutcome> {
+    return this.begin('start', indicator, trip);
   }
 
   /** Follows the route the store holds now (one started elsewhere). Fails `noroute` when none is held. */
-  follow(): Promise<TravelOutcome> {
-    return this.begin('follow', null);
+  follow(trip: TripOptions = {}): Promise<TravelOutcome> {
+    return this.begin('follow', null, trip);
   }
 
   /** Ends the running trip with `cancelled` and asks the server to drop the route. A no-op when idle. */
@@ -181,7 +196,7 @@ export class TravelController {
     this.wake?.();
   }
 
-  private begin(mode: 'start' | 'follow', indicator: number | null): Promise<TravelOutcome> {
+  private begin(mode: 'start' | 'follow', indicator: number | null, trip: TripOptions): Promise<TravelOutcome> {
     if (this.active) {
       return Promise.resolve(this.outcome('failed', 'busy', 'a trip is already running', 0, null, 0));
     }
@@ -195,6 +210,8 @@ export class TravelController {
     this.lastCurrent = null;
     this.lastStep = null;
     this.whereNow = 'before any step';
+    // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
+    this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -351,8 +368,11 @@ export class TravelController {
     });
     const f: Inflight = { key, why: null, trip: (why) => trip(why) };
     this.inflight = f;
-    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled };
-    const cancelDeadline = after(() => f.trip('timeout'), this.timeoutFor(action));
+    const budget = this.timeoutFor(action);
+    const endsAt = this.deps.now() + budget;
+    // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
+    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now() };
+    const cancelDeadline = after(() => f.trip('timeout'), budget);
     const box: { r: HostResult | null } = { r: null };
     try {
       const hostDone = Promise.resolve().then(() => this.invoke(action, ctl)).then((r) => { box.r = r; }, (e: unknown) => {
@@ -392,7 +412,10 @@ export class TravelController {
     const L = this.limits;
     if (action.kind === 'walk') {
       const d = action.distanceM ?? 0;
-      return Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs);
+      const base = Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs);
+      // The indoor allowance is for a portal hop: no more of it than the caller's trip will still have after the walk's own time.
+      const tripLeft = this.tripEndsAt === null ? Number.POSITIVE_INFINITY : this.tripEndsAt - this.deps.now();
+      return base + (action.indoor ? Math.min(L.walkIndoorExtraMs, Math.max(0, tripLeft - base)) : 0);
     }
     return L.jumpStepMs;
   }
