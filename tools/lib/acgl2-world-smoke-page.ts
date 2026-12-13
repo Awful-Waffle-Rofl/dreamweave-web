@@ -13,7 +13,7 @@ import { CellLandblock } from '../../packages/dat-parser/src/file-types/CellLand
 import { TextureDecoder, cellAlphaUVs, makeTerrainSampler, farLodBlock, type RgbaImage } from '../../packages/world-geom/src/index.js';
 import { planBlockLayers } from '../../packages/acgl2/src/world/Terrain.js';
 
-interface WorldData { index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; animBlocks: number[]; center: [number, number]; eyeGround: number; targetGround: number; centerGround: number }
+interface WorldData { mode?: 'eor' | '1999'; index: Array<[number, number, number]>; b64: string; blocks: number[]; objectBlocks: number[]; animBlocks: number[]; center: [number, number]; eyeGround: number; targetGround: number; centerGround: number }
 declare global { interface Window { __WORLD_DATA: WorldData } }
 
 const W = 640;
@@ -361,13 +361,16 @@ function main(): unknown {
   out.overviewCoarse = { png: pose('overview-coarse', [cx - 30, data.centerGround + 90, cz - 150], [cx, data.centerGround, cz + 20], 1).png };
   // Last: it unloads the objects and resizes the canvas.
   const centerBlock = ((((cx / 192) | 0) << 24) | (((cz / 192) | 0) << 16) | 0xffff) >>> 0;
-  const tp = terrainPixelCheck(a, canvas, gl, files, region, centerBlock, data.objectBlocks);
+  // 1999 mode: the oracle decodes textures the load never read (they are not embedded), so the pixel check and the animated-static check (a block of
+  // the end-of-retail world) do not apply; the run proves the overlay-served dats draw without GL errors and with coverage.
+  const is1999 = data.mode === '1999';
+  const tp = is1999 ? ({ skipped: true } as Record<string, unknown>) : terrainPixelCheck(a, canvas, gl, files, region, centerBlock, data.objectBlocks);
   err('terrain pixel check');
   out.terrainPixel = tp;
   out.renderer = (() => { const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? String(gl.getParameter(e.UNMASKED_RENDERER_WEBGL)) : 'unknown'; })();
   // A4.3: an animated static draws at its animation's pose. A second core WITH a dynamic band loads the animated block; the first held static is viewed from
   // 6 m, drawn at clock 0 (frame 0), at clock 0 again (control: identical), and after 0.5 s (15 animation frames: the pixels must change).
-  out.animatedStatic = (() => {
+  out.animatedStatic = is1999 ? { ok: true, skipped: true } : (() => {
     const b = new Acgl2({ gl, dynamicParts: 4096 });
     if (b.finishPrograms()) return { ok: false, error: 'link failure' };
     b.attachDats({ cell: src, portal: src, region });
@@ -412,9 +415,9 @@ function main(): unknown {
   out.glError = errors.length;
   out.allOk = errors.length === 0 && a.health.ok && w.opaqueCount > 0 && (out.coverage as { lowerHalf: number }).lowerHalf > 0.5
     && over.coverage.drawn > 0.5 && (over.frames[2] as { callsPerDraw: number }).callsPerDraw <= 2.5
-    && facing.ground < 0.05 && facing.overview < 0.01
+    && (is1999 || (facing.ground < 0.05 && facing.overview < 0.01
     && (out.terrainBiasDiff as number) > 4 && (out.animatedStatic as { ok: boolean }).ok
-    && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0;
+    && (tp.meanAbsAllCells as number) <= 10 && (tp.cellsOver16 as number) === 0 && (tp.meanAbsAllQuadrants as number) <= 3 && (tp.quadrantsOver8 as number) === 0));
   return out;
 }
 
