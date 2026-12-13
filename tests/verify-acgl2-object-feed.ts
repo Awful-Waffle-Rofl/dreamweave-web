@@ -21,7 +21,7 @@ import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -32,12 +32,12 @@ import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/render
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
-import { initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { NO_DRAW_KEY, initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
-import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
@@ -565,21 +565,23 @@ describe('held copies', () => {
     expect(r.layer.posedHandles()).toEqual([r.feed.handleOf(other.guid)]);
   });
 
-  it('a copy carrying a light (hiding its part would put the light out), a translucent item and the held opt-out each leave the holder on three', () => {
+  it('a copy carrying a light and a translucent item are attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
     for (const how of ['light', 'translucent', 'skip'] as const) {
       const { holder, item, copy } = holderWithCopy();
       if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
       if (how === 'translucent') (item as { translucency: number }).translucency = 0.5;
       const r = rig([holder, item]);
       r.run(2, KNOBS({ skipHeld: how === 'skip' }));
-      expect(r.feed.isDrawn(holder.guid), how).toBe(false);
-      expect(r.parts().length, how).toBe(0);
+      if (how === 'skip') { expect(r.feed.isDrawn(holder.guid), how).toBe(false); expect(r.parts().length, how).toBe(0); continue; }
+      expect(r.feed.isDrawn(holder.guid), how).toBe(true);
+      expect(r.layer.attached.size, how).toBe(1);
+      expect(r.feed.counts.copiesRefused, how).toBe(0);
+      const ch = [...r.layer.attached.keys()][0];
+      if (how === 'translucent') expect(r.layer.matCalls.filter((c) => c[1] === ch && c[0] === 't')).toEqual([['t', ch, -1, 0.5]]); // the copy's own fade reaches the layer
+      // the light's carrier stays lit under the part three hides for its main pass: that part is "in the world, not drawn"
+      if (how === 'light') expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBe(true);
+      else expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBeUndefined();
     }
-    // and the same holder with a plain copy is drawn (the control: the three refusals above are about the copy)
-    const { holder, item } = holderWithCopy();
-    const r = rig([holder, item]);
-    r.run(2);
-    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
 });
 
@@ -621,12 +623,18 @@ describe('held copies are re-evaluated every frame', () => {
     r.run(2);
     expect(r.layer.matCalls.filter((c) => c[1] === hi).slice(2)).toEqual([['l', hi, -1, -1], ['d', hi, -1, 1]]);
   });
-  it('the item fading or cloaked after the attach', () => {
+  it('the item fading or cloaked after the attach: the copy stays attached and its fade is written (and cleared)', () => {
     const { holder, item, r } = attached();
+    const ch = [...r.layer.attached.keys()][0];
     (item as { translucency: number }).translucency = 0.5;
-    r.run(1); gone(r, holder);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.matCalls.filter((c) => c[1] === ch && c[0] === 't')).toEqual([['t', ch, -1, 0.5]]);
     (item as { translucency: number }).translucency = 0;
-    back(r, holder);
+    r.run(2);
+    expect(r.layer.matCalls.filter((c) => c[1] === ch && c[0] === 't').slice(1)).toEqual([['t', ch, -1, 0]]);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
   it('the held opt-out flipped live', () => {
     const { holder, r } = attached();
@@ -634,10 +642,13 @@ describe('held copies are re-evaluated every frame', () => {
     r.run(1, KNOBS());
     back(r, holder);
   });
-  it('a light added to the copy after the attach (hiding its part would put it out)', () => {
+  it('a light added to the copy after the attach: the copy stays attached, and its part is marked NO_DRAW so the carrier stays lit under the part three hides', () => {
     const { holder, copy, r } = attached();
     initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
-    r.run(1); gone(r, holder);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBe(true);
   });
   it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
@@ -653,8 +664,8 @@ describe('held copies are re-evaluated every frame', () => {
   it('a refused attach is not retried every frame: the copy is asked again on the backoff (30 frames, doubling), and attaches once the layer accepts', () => {
     const { holder, item, r } = attached();
     r.layer.refuseAttachSetups.add(item.setupId);
-    (item as { translucency: number }).translucency = 0.5; r.run(1);
-    (item as { translucency: number }).translucency = 0; r.run(1);
+    r.world.delete(item.guid); r.run(1); // the host has no desc for the item: ineligible, then eligible again
+    r.world.set(item.guid, item); r.run(1);
     const creates = r.layer.creates;
     r.run(20);
     expect(r.layer.creates).toBe(creates); // inside the first wait
@@ -671,7 +682,7 @@ describe('held copies are re-evaluated every frame', () => {
   it('R4-1: the held backoff delay resets on success: after two failures (30, 60) and a success, the next failure waits 30 frames again, not 120', () => {
     const { holder, item, r } = attached();
     r.layer.refuseAttachSetups.add(item.setupId);
-    const flip = (): void => { (item as { translucency: number }).translucency = 0.5; r.run(1); (item as { translucency: number }).translucency = 0; r.run(1); };
+    const flip = (): void => { r.world.delete(item.guid); r.run(1); r.world.set(item.guid, item); r.run(1); };
     const untilCreate = (): number => { const c = r.layer.creates; let n = 0; while (r.layer.creates === c && n < 600) { r.run(1); n++; } return n; };
     flip(); // attempt 1 fails: wait 30, delay now 60
     expect(untilCreate()).toBe(OBJECT_REFUSED_RETRY_FRAMES); // attempt 2 fails: wait 60, delay now 120
@@ -691,16 +702,16 @@ describe('held copies are re-evaluated every frame', () => {
       (item as { physics: unknown }).physics = { scale: 1 };
       (item as { basePalette: number }).basePalette = 0x04000001;
       (item as { subPalettes: unknown }).subPalettes = [{ paletteId: 0x04000001, offset: 0, length: 4 }];
-      if (i >= 3) (item as { translucency: number }).translucency = 0.5; // the second cohort starts later
       const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
       holder.mesh.getObjectByName('part_1')!.add(copy);
       holders.push(holder); items.push(item);
     }
     const r = rig([...holders, ...items]);
     r.dresser.partialAll = true;
+    for (let i = 3; i < 6; i++) r.world.delete(items[i].guid); // the second cohort starts later (the host has no desc for those items yet)
     r.run(60); // cohort A: attempts at frames 1 and 31 (waits 30 then 60, so the next is due at frame 91)
     expect(r.dresser.calls.length).toBe(6);
-    for (let i = 3; i < 6; i++) (items[i] as { translucency: number }).translucency = 0;
+    for (let i = 3; i < 6; i++) r.world.set(items[i].guid, items[i]);
     r.run(1); // frame 61: cohort B's first attempt, a wait of 30: also due at frame 91
     expect(r.dresser.calls.length).toBe(9);
     r.run(29); // frames 62..90
@@ -735,28 +746,157 @@ describe('held copies are re-evaluated every frame', () => {
   });
 });
 
-describe('per-part state three honours keeps the whole object on three', () => {
-  const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown]> = [
-    ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true],
-    ['PART_UNDRAWN (on one of the part\'s meshes)', (o) => o.mesh.getObjectByName('part_3')!.children[0]!, PART_UNDRAWN_KEY, true],
-    ['PART_SCRIPT_MATERIAL (script luminosity / diffusion on a part)', (o) => o.mesh.getObjectByName('part_1')!, PART_SCRIPT_MATERIAL_KEY, { luminous: 1 }],
+/** What the layer holds per part after the recorded calls: [part] -> value, the whole-object writes (part -1) reaching every part. */
+function effective(layer: FakeLayer, kind: 't' | 'l' | 'd', h: number, init: number): number[] {
+  const out = Array.from({ length: PARTS }, () => init);
+  for (const [k, hh, part, v] of layer.matCalls) {
+    if (k !== kind || hh !== h) continue;
+    if (part < 0) out.fill(v); else out[part] = v;
+  }
+  return out;
+}
+
+describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part writes), never declined', () => {
+  const keys: Array<[string, (o: Fed) => THREE.Object3D, string, unknown, (layer: FakeLayer, h: number) => void]> = [
+    ['PART_HIDDEN (a part with no draw, on the part node)', (o) => o.mesh.getObjectByName('part_2')!, PART_HIDDEN_KEY, true,
+      (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 1, 0, 0, 0])],
+    ['PART_UNDRAWN (on one of the part\'s meshes)', (o) => o.mesh.getObjectByName('part_3')!.children[0]!, PART_UNDRAWN_KEY, true,
+      (layer, h) => expect(effective(layer, 't', h, 0)).toEqual([0, 0, 0, 1, 0, 0])],
+    ['PART_SCRIPT_MATERIAL (script luminosity / diffusion on a part)', (o) => o.mesh.getObjectByName('part_1')!, PART_SCRIPT_MATERIAL_KEY, { luminous: 1, diffuse: 0.5 },
+      (layer, h) => { expect(effective(layer, 'l', h, -1)).toEqual([-1, 1, -1, -1, -1, -1]); expect(effective(layer, 'd', h, 1)).toEqual([1, 0.5, 1, 1, 1, 1]); }],
   ];
-  for (const [name, node, key, value] of keys) {
-    it(`${name}: never created, and taken the frame the flag is cleared; taken out when it appears later`, () => {
+  for (const [name, node, key, value, pins] of keys) {
+    it(`${name}: created and drawn with the part written; the flag cleared, the whole-object values come back; set later, it stays drawn`, () => {
       const a = plain(0x80000070, 0x02000001, ItemType.Creature, 10), b = plain(0x80000071, 0x02000002, ItemType.Creature, 20);
       node(a).userData[key] = value;
       const r = rig([a, b]);
+      r.feed.traceWhy(true);
       r.run(3);
-      expect(r.feed.handleOf(a.guid)).toBe(-1);
-      expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
-      delete node(a).userData[key]; notePartState(node(a)); // a writer of the flags tells the feed's watch (ObjectTranslucency / PartMaterialState do)
-      r.run(1);
+      const ha = r.feed.handleOf(a.guid), hb = r.feed.handleOf(b.guid);
+      expect(ha).toBeGreaterThan(0);
+      expect(r.feed.isDrawn(a.guid)).toBe(true);
+      expect(r.feed.whyOf(a.guid)).toBe(FeedWhy.Drawn);
+      expect(r.feed.counts.declined[FeedWhy.PartState]).toBe(0);
       expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+      pins(r.layer, ha);
+      // the positive control: the plain creature is drawn the whole-object way and takes no per-part write
+      expect(r.layer.matCalls.filter((c) => c[1] === hb)).toEqual([]);
+      // a steady frame writes nothing again
+      const n = r.layer.matCalls.length; r.run(3);
+      expect(r.layer.matCalls.length).toBe(n);
+      const creates = r.layer.creates;
+      delete node(a).userData[key]; notePartState(node(a)); // a writer of the flags tells the feed's watch (ObjectTranslucency / PartMaterialState do)
+      r.run(2);
+      expect(effective(r.layer, 't', ha, 0)).toEqual(Array(PARTS).fill(0));
+      expect(effective(r.layer, 'l', ha, -1)).toEqual(Array(PARTS).fill(-1));
+      expect(effective(r.layer, 'd', ha, 1)).toEqual(Array(PARTS).fill(1));
       node(b).userData[key] = value; notePartState(node(b));
-      r.run(1);
-      expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
+      r.run(2);
+      pins(r.layer, hb);
+      expect(r.layer.creates).toBe(creates); // never rebuilt, never unfiled
+      expect(r.feed.isDrawn(a.guid) && r.feed.isDrawn(b.guid)).toBe(true);
+      expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
     });
   }
+
+  it('parts at different translucencies (a PartTranslucency hook) are each written with their own value; the root\'s viewer fade combines with every one', () => {
+    const a = plain(0x80000072, 0x02000001, ItemType.Creature, 10);
+    const set = (i: number, q: number): void => { const p = a.mesh.getObjectByName(`part_${i}`)!; p.userData[PART_TRANSLUCENCY_Q_KEY] = q; notePartState(p); };
+    set(1, 250000); set(4, 500000);
+    const r = rig([a]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(effective(r.layer, 't', h, 0)).toEqual([0, 0.25, 0, 0, 0.5, 0]);
+    applyViewerFade(a.mesh, 0.5); r.run(2);
+    expect(effective(r.layer, 't', h, 0)).toEqual([0.5, 0.625, 0.5, 0.5, 0.75, 0.5]);
+    set(1, 0); set(4, 0); r.run(2); // uniform again: the one whole-object write
+    expect(effective(r.layer, 't', h, 0)).toEqual(Array(PARTS).fill(0.5));
+  });
+
+  it('a script value on a part wins over the selection highlight on that part, the highlight reaches the others, and it restores', () => {
+    const a = plain(0x80000073, 0x02000001, ItemType.Creature, 10);
+    a.mesh.getObjectByName('part_1')!.userData[PART_SCRIPT_MATERIAL_KEY] = { luminous: 0.7 };
+    const r = rig([a]);
+    r.run(2);
+    const h = r.feed.handleOf(a.guid);
+    (a as { lightLevels: unknown }).lightLevels = { luminosity: 0.99, diffuse: 0.9 };
+    r.run(2);
+    expect(effective(r.layer, 'l', h, -1)).toEqual([0.99, 0.7, 0.99, 0.99, 0.99, 0.99]);
+    expect(effective(r.layer, 'd', h, 1)).toEqual(Array(PARTS).fill(0.9));
+    (a as { lightLevels: unknown }).lightLevels = undefined;
+    r.run(2);
+    expect(effective(r.layer, 'l', h, -1)).toEqual([-1, 0.7, -1, -1, -1, -1]);
+    expect(effective(r.layer, 'd', h, 1)).toEqual(Array(PARTS).fill(1));
+  });
+
+  it('a root with no part_N child carries its translucency on itself: drawn with that fade (the live value, else the server\'s), and back to opaque', () => {
+    const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30), op = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
+    for (const o of [tr, tf, op]) o.mesh.clear();
+    (tr as { translucency: number }).translucency = 0.5;
+    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3;
+    const r = rig([tr, tf, op]);
+    r.feed.traceWhy(true);
+    r.run(2);
+    expect(r.layer.live.size).toBe(3);
+    expect([tr, tf, op].every((o) => r.feed.whyOf(o.guid) === FeedWhy.Drawn)).toBe(true);
+    expect(r.feed.counts.declined[FeedWhy.BareTranslucent]).toBe(0);
+    expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(tr.guid))).toEqual([['t', r.feed.handleOf(tr.guid), -1, 0.5]]);
+    expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(tf.guid))).toEqual([['t', r.feed.handleOf(tf.guid), -1, 0.3]]);
+    expect(r.layer.matCalls.filter((c) => c[1] === r.feed.handleOf(op.guid))).toEqual([]);
+    (tr as { translucency: number }).translucency = 0;
+    tr.mesh.userData[TRANSLUCENCY_KEY] = 0;
+    tf.mesh.userData[TRANSLUCENCY_KEY] = 0;
+    r.run(2);
+    expect(r.layer.live.size).toBe(3);
+    expect(effective(r.layer, 't', r.feed.handleOf(tr.guid), 0)[0]).toBe(0);
+    expect(effective(r.layer, 't', r.feed.handleOf(tf.guid), 0)[0]).toBe(0);
+  });
+
+  it('a held copy with parts in mixed state is attached and its parts written on the copy\'s own handle', () => {
+    const holder = plain(0x80000010, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    for (let i = 0; i < 2; i++) { const p = new THREE.Group(); p.name = `part_${i}`; p.add(new THREE.Mesh()); copy.add(p); }
+    copy.getObjectByName('part_1')!.userData[PART_HIDDEN_KEY] = true;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.run(3);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.attached.size).toBe(1);
+    const ch = [...r.layer.attached.keys()][0];
+    expect(effective(r.layer, 't', ch, 0).slice(0, 2)).toEqual([0, 1]);
+  });
+
+  it('a creature refused at create is asked again within CHARACTER_REFUSED_RETRY_MAX frames; an item waits longer (positive control)', () => {
+    const cr = plain(0x80000074, 0x02000071, ItemType.Creature, 10), it = plain(0x80000075, 0x02000072, ItemType.Misc, 20);
+    const r = rig([cr, it]);
+    r.layer.refuseSetups.add(0x02000071); r.layer.refuseSetups.add(0x02000072);
+    const at: Record<number, number[]> = { 0x02000071: [], 0x02000072: [] };
+    let frame = 0;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { at[init.setupId].push(frame); return create(init); };
+    for (frame = 1; frame <= 1200; frame++) r.run(1);
+    const gaps = (xs: number[]): number[] => xs.slice(1).map((x, i) => x - xs[i]);
+    expect(Math.max(...gaps(at[0x02000071]))).toBe(CHARACTER_REFUSED_RETRY_MAX);
+    expect(Math.max(...gaps(at[0x02000072]))).toBeGreaterThan(CHARACTER_REFUSED_RETRY_MAX);
+    r.layer.refuseSetups.clear();
+    r.run(CHARACTER_REFUSED_RETRY_MAX + 1);
+    expect(r.feed.isDrawn(cr.guid)).toBe(true); // a full band that frees: back within the cap
+  });
+
+  it('the dress cap is a knob: six recoloured creatures are all dressed and drawn in one frame at dressCap 6, three at the default', () => {
+    const mk = (): Fed[] => Array.from({ length: 6 }, (_, i) => { const o = plain(0x80000300 + i, 0x02000001 + i, ItemType.Creature, 10 + i); (o as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }]; return o; });
+    const dflt = rig(mk()); dflt.run(1);
+    expect(dflt.dresser.calls.length).toBe(DRESSES_PER_FRAME);
+    const wide = rig(mk()); wide.run(1, KNOBS({ dressCap: 6 }));
+    expect(wide.dresser.calls.length).toBe(6);
+    expect(wide.layer.live.size).toBe(6);
+    expect(objectKnobsFromSearch('?acgl2dresscap=6').dressCap).toBe(6);
+    expect(objectKnobsFromSearch('?acgl2dresscap=0').dressCap).toBeUndefined();
+    expect(objectKnobsFromSearch('').dressCap).toBeUndefined();
+  });
 });
 
 describe('a scale ramp and the cell cache', () => {
@@ -830,20 +970,6 @@ describe('what stays on three on purpose', () => {
     expect(r.parts().length).toBe(0);
     r.run(1); // and on again: built afresh
     expect(r.layer.live.size).toBe(3);
-  });
-  it('a bare root with no part_N child carries its translucency on itself, which the part walk cannot see: it stays three\'s until the translucency ends', () => {
-    const tr = plain(0x80000041, 0x02000005, ItemType.Creature, 20), tf = plain(0x80000042, 0x02000006, ItemType.Creature, 30);
-    for (const o of [tr, tf]) o.mesh.clear();
-    (tr as { translucency: number }).translucency = 0.5;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0.3;
-    const r = rig([tr, tf]);
-    r.run(2);
-    expect(r.parts().length).toBe(0);
-    expect(r.layer.live.size).toBe(0);
-    (tr as { translucency: number }).translucency = 0;
-    tf.mesh.userData[TRANSLUCENCY_KEY] = 0;
-    r.run(1);
-    expect(r.layer.live.size).toBe(2);
   });
   it('a selected object is drawn by acgl2 with the highlight levels (A4.7), and the levels are written once, not every frame', () => {
     const sel = plain(0x80000043, 0x02000007, ItemType.Creature, 40);
@@ -1542,12 +1668,10 @@ describe('the local player (A4.7b)', () => {
       expect(r.layer.creates).toBe(2);
     });
 
-    it('the same refusals as any holder keep the player on three: a copy with a light (a held torch), a translucent item, the held opt-out, an item the host has no desc for', () => {
-      for (const how of ['light', 'translucent', 'skip', 'unknown'] as const) {
+    it('the held opt-out and an item the host has no desc for keep the player on three; a held torch and a translucent item do not (M6)', () => {
+      for (const how of ['skip', 'unknown'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
-        if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
-        if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
         if (how === 'unknown') w.visuals.delete(0x80000011);
         r.run(3, KNOBS({ skipHeld: how === 'skip' }));
         expect(r.feed.isDrawn(GUID), how).toBe(false);
@@ -1556,10 +1680,16 @@ describe('the local player (A4.7b)', () => {
         applyViewerFade(w.model!, 0.5); r.run(2, KNOBS({ skipHeld: how === 'skip' })); // three runs the fade then, on its own
         expect(r.parts(), how).toEqual([]);
       }
-      // the control: the same copy, plain, is drawn
-      const { r, w } = selfRig(); addCopy(w, 0x80000011);
-      r.run(2);
-      expect(r.feed.isDrawn(GUID)).toBe(true);
+      // the control: the same copy, plain, is drawn; so is the player holding a torch or a translucent item
+      for (const how of ['plain', 'light', 'translucent'] as const) {
+        const { r, w } = selfRig();
+        const copy = addCopy(w, 0x80000011);
+        if (how === 'light') initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, null);
+        if (how === 'translucent') (w.visuals.get(0x80000011) as { translucency?: number }).translucency = 0.5;
+        r.run(2);
+        expect(r.feed.isDrawn(GUID), how).toBe(true);
+        expect(r.layer.attached.size, how).toBe(1);
+      }
     });
 
     it('the copy leaving the hand removes it from acgl2 and the player goes on; an item whose desc is replaced is made again', () => {

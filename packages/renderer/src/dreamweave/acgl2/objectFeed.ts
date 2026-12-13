@@ -1,12 +1,12 @@
 import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
-import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { NO_DRAW_KEY, objectLightsOf, setObjectNoDraw } from '../../effects/ObjectLights.js';
 import { DegradeLod } from '../../models/DegradeLod.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
 import { viewerFadeLevel, viewerFadeLevelQ } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
-import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
+import { PART_SCRIPT_MATERIAL_KEY, type PartScriptMaterial } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
 import { watchPartState, type PartWatch } from '../../models/PartStateWatch.js';
@@ -28,8 +28,12 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *   - a holder that has a held copy acgl2 did not take (the copy is drawn by hanging under the holder's part: hiding the part hides the copy), and
  *     a held copy that carries a light (hiding its part would put the light out);
  *   - an object whose look acgl2 cannot reproduce: one whose dress the appearance layer refused or only partly bound (a recoloured / retextured
- *     one; `?acgl2recolour=0` keeps all of them on three) and per-part state three honours that is not one whole-object fade (a part with no draw or with
- *     script-set luminosity / diffusion, parts at different translucencies).
+ *     one; `?acgl2recolour=0` keeps all of them on three).
+ *   PER-PART STATE is NOT one of them (M6 creatures): a part with no draw, script-set luminosity / diffusion, parts at different translucencies, and a root
+ *   with no `part_N` child that carries its own translucency are all drawn by acgl2, written through its per-part `setTranslucency` / `setLuminosity` /
+ *   `setDiffuse` (`syncParts`, retail `CPhysicsPart::SetTranslucency @ 0050e670`, `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`), so a creature mid
+ *   fade, mid script or cloaked never goes missing under a frame that has no three fallback. A held copy that carries a light, a translucent item or per-part
+ *   state is attached the same way (the light's carrier stays lit under the hidden part: the part is marked NO_DRAW, ObjectLights.ts).
  *   - every kind the knobs turned off.
  *
  * WHAT ACGL2 DRAWS WITH ITS OWN MATERIAL STATE (A4.7, retail-matched; the rules and addresses are in tests/verify-acgl2-object-state.ts):
@@ -47,8 +51,8 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  * frames the source gives that frame (never kept), rebuilt when its appearance changes and removed when the source answers null (logout). Every rule above applies
  * to it, with these differences: the player kind knob (`skipPlayer`, other players) is not consulted, `skipSelf` is; three's root `visible` is false at a full viewer
  * fade, which acgl2 reads as the fade (translucency 1: parts not drawn, not picked), not as a reason to unfile; and the held copies take the PLAYER's viewer fade
- * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state acgl2 cannot draw keeps the whole player on
- * three, which still poses its meshes (picking reads them) and still runs its own viewer fade.
+ * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state is drawn by acgl2 (the player stays on three only for the
+ * reasons in the list above), three still posing its meshes (picking reads them) and still running its own viewer fade.
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
@@ -65,6 +69,8 @@ export const ACGL2_DYNAMIC_PARTS = 4096;
 /** Frames before an object acgl2 refused is asked again; the wait doubles after each refusal up to OBJECT_REFUSED_RETRY_MAX. */
 export const OBJECT_REFUSED_RETRY_FRAMES = 30;
 export const OBJECT_REFUSED_RETRY_MAX = 960;
+/** The longest wait for a creature, a player (and what they hold): a character acgl2 refused (a full band, a texture room that frees) is asked again within this many frames, not up to OBJECT_REFUSED_RETRY_MAX. */
+export const CHARACTER_REFUSED_RETRY_MAX = 120;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
 export const DRESSES_PER_FRAME = 3;
 
@@ -195,6 +201,22 @@ class MatState {
   /** The integer inputs (parts' and viewer's translucency in millionths) `t` was computed from; -1 = not computed yet. While both are unchanged the frame does no double arithmetic at all. */
   qp = -1;
   qv = -1;
+  /** What the layer holds per part while the object has mixed per-part state (null: one whole-object value, the fields above). */
+  pm: PartMix | null = null;
+}
+
+/** The per-part values last written to the layer for an object whose parts differ (indexed by Setup part index; NaN = not written, so the next frame writes it). */
+class PartMix {
+  t = new Float64Array(32).fill(NaN);
+  l = new Float64Array(32).fill(NaN);
+  d = new Float64Array(32).fill(NaN);
+  fit(i: number): void {
+    if (i < this.t.length) return;
+    const n = Math.max(i + 1, this.t.length * 2);
+    const grow = (a: Float64Array): Float64Array => { const b = new Float64Array(n).fill(NaN); b.set(a); return b; };
+    this.t = grow(this.t); this.l = grow(this.l); this.d = grow(this.d);
+  }
+  forget(): void { this.t.fill(NaN); this.l.fill(NaN); this.d.fill(NaN); }
 }
 
 /**
@@ -271,11 +293,28 @@ class ObjRec {
   readonly held: HeldRec[] = [];
 }
 
+/** The wait after a refusal that waited `delay`: it doubles, up to the cap for the kind (a character's is the shorter one). */
+function nextRetryDelay(delay: number, character: boolean): number { return Math.min(character ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, delay * 2); }
+
 const PART_PREFIX = 'part_';
 /** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). */
 const DRAWN_FRAME: unique symbol = Symbol('acgl2DrawnFrame');
 type DrawnStamped = THREE.Object3D & { [DRAWN_FRAME]?: number };
 const WIELDED_PREFIX = 'wielded_';
+
+/** The Setup part index of a `part_<n>` node name, or -1. Reads the characters; allocates nothing. */
+function partIndexOf(name: string): number {
+  let n = 0;
+  for (let i = PART_PREFIX.length; i < name.length; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    n = n * 10 + d;
+  }
+  return name.length > PART_PREFIX.length ? n : -1;
+}
+
+/** A `lit` no real `lightLevels` object can be: leaving per-part state makes the next `syncMaterial` rewrite every part's luminosity and diffuse. */
+const STALE_LIT: LightingLevels = { luminosity: NaN, diffuse: NaN } as LightingLevels;
 
 /** The host's PhysicsState as an int32 (0 when the object has none). */
 function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
@@ -292,8 +331,9 @@ function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
 export const HIDE_MASK = PhysicsState.NoDraw;
 
 /**
- * Whether the object carries per-part state acgl2 does not draw yet. A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
- * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): the whole object stays on three. When every
+ * Whether the object's parts differ in a way one whole-object write cannot express (M6: such an object is drawn with per-part writes, `syncParts`, it no longer stays on
+ * three). A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
+ * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): true. When every
  * part is at ONE translucency (`CPhysicsObj::SetTranslucencyInternal @ 0050f960` writes the same value to every part; at 1 each part also carries the
  * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, `out[2]` the same value in millionths (an integer, compared without a boxed double), and `out[1]` is the number of parts seen (an object with no `part_N`
  * child keeps the root-level rule in `wants`). Reads, allocates nothing.
@@ -381,6 +421,9 @@ export class Acgl2ObjectFeed {
   private readonly declinedNow = new Uint32Array(FEED_WHY_NAMES.length);
   /** What the last `wants` answered (`FeedWhy.Drawn` when it wanted the object). */
   private wantWhy = 0;
+  /** Whether the object `wants` last looked at has parts that differ (written per part), and the same for the held copy `heldEligible` last looked at. */
+  private wantMixed = false;
+  private heldMixed = false;
   /** The last decline reason by guid, kept only while a probe has `traceWhy` on (off: null, nothing is written). */
   private whyByGuid: Map<number, number> | null = null;
   /** Recoloured objects dressed this frame (the cap `DRESSES_PER_FRAME` spreads a crowd's texture decodes over frames). */
@@ -575,6 +618,7 @@ export class Acgl2ObjectFeed {
     if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
     const take = this.wants(kind, obj, mesh, self, rec);
+    const mixed = this.wantMixed;
     const ps0 = stateOf(obj);
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
     // Hidden-only: retail draws the frozen object (three does too since #495), so `mesh.visible` is not read for it; only the host's cell / world / viewer-fade reasons count.
@@ -593,7 +637,7 @@ export class Acgl2ObjectFeed {
     }
     if (rec.h < 0) {
       if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
-      if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // later frames: the cap is per frame, not a backoff
+      if (this.dressesNow >= this.dressCap() && recoloured(obj)) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // later frames: the cap is per frame, not a backoff
       if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
@@ -617,7 +661,7 @@ export class Acgl2ObjectFeed {
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
-    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch);
+    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
     (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
     this.drawnRecs[this.drawnN++] = rec;
@@ -640,17 +684,21 @@ export class Acgl2ObjectFeed {
     if (!self && (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem)) return false;
     this.wantWhy = FeedWhy.Recolour;
     if (recoloured(obj) && !this.canDress(k)) return false;
-    this.wantWhy = FeedWhy.PartState;
-    if (this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch)) return false;
-    this.wantWhy = FeedWhy.BareTranslucent;
-    // A root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see.
-    if (this.partScratch[1] === 0) {
-      if ((obj.translucency ?? 0) > 0) return false;
-      const live = mesh.userData[TRANSLUCENCY_KEY];
-      if (typeof live === 'number' && live > 0) return false;
-    }
+    // Per-part state is drawn, not declined (`FeedWhy.PartState` / `BareTranslucent` are never answered now): mixed parts are written per part by `syncParts`,
+    // and a root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see: `bareFade`.
+    const mixed = this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch);
+    this.wantMixed = mixed;
+    if (!mixed && this.partScratch[1] === 0) this.bareFade(obj, mesh, this.partScratch);
     this.wantWhy = FeedWhy.Drawn;
     return true;
+  }
+
+  /** A root with no `part_N` child: its fade is the root's own live translucency (`TRANSLUCENCY_KEY`, the server's value with the floor applied) or, before the host wrote one, the server's. Left in `out` like `partStateOf` does. */
+  private bareFade(obj: Pick<FeedObject, 'translucency'>, node: THREE.Object3D, out: Float64Array): void {
+    const live = node.userData[TRANSLUCENCY_KEY];
+    const v = typeof live === 'number' ? live : (obj.translucency ?? 0);
+    const tt = v > 0 ? (v > 1 ? 1 : v) : 0;
+    out[0] = tt; out[2] = Math.round(tt * 1e6);
   }
 
   /**
@@ -698,14 +746,50 @@ export class Acgl2ObjectFeed {
    * Make the layer's material state equal the host's for one object (A4.7): the selection levels by reference, the whole-object fade by value (`parts[0]`
    * was left by this frame's `wants` or `heldEligible`, combined with the camera's viewer fade on the root as three draws it: the two alphas multiply). Writes only on a change.
    */
-  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, root: THREE.Object3D, parts: Float64Array): void {
+  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, root: THREE.Object3D, parts: Float64Array, mixed: boolean, partsNode: THREE.Object3D): void {
     const lv = levels ?? null;
+    // Parts that agree again: the whole-object writes below overwrite every part's translucency, luminosity and diffuse (the per-part ones included).
+    if (!mixed && mat.pm !== null) { mat.pm = null; mat.lit = STALE_LIT; mat.t = NaN; mat.qp = -1; }
     if (lv !== mat.lit) {
       mat.lit = lv;
       if (lv) { t.setLuminosity(h, -1, lv.luminosity); t.setDiffuse(h, -1, lv.diffuse); }
       else { t.setLuminosity(h, -1, -1); t.setDiffuse(h, -1, 1); }
+      if (mat.pm !== null) { mat.pm.l.fill(NaN); mat.pm.d.fill(NaN); } // the whole-object write replaced every part's value
     }
-    this.fadeOf(t, h, mat, parts, root);
+    if (mixed) this.syncParts(t, h, mat, lv, root, partsNode);
+    else this.fadeOf(t, h, mat, parts, root);
+  }
+
+  /**
+   * An object whose parts differ (a part with no draw, parts at different translucencies, script luminosity / diffusion on a part): every `part_N` child of `node`
+   * is written to the layer by its Setup part index, only when the value changed. A part's translucency is 1 when it is hidden or has an undrawn mesh, else its
+   * own, combined with the root's viewer fade the way `fadeOf` does; its luminosity / diffuse are the script's, else the selection's. Retail:
+   * `CPhysicsPart::SetTranslucency @ 0050e670` (draw_state bit 1 at 1), `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`, all per CPhysicsPart.
+   */
+  private syncParts(t: Acgl2ObjectTarget, h: number, mat: MatState, lv: LightingLevels | null, root: THREE.Object3D, node: THREE.Object3D): void {
+    let pm = mat.pm;
+    if (pm === null) { pm = mat.pm = new PartMix(); mat.t = NaN; mat.qp = -1; } // a first mixed frame: the layer holds the whole-object values, so every part is written
+    const tv = viewerFadeLevel(root);
+    const kids = node.children;
+    for (let i = 0; i < kids.length; i++) {
+      const part = kids[i];
+      if (!part.name.startsWith(PART_PREFIX)) continue;
+      const idx = partIndexOf(part.name);
+      if (idx < 0) continue;
+      pm.fit(idx);
+      const ud = part.userData;
+      let undrawn = ud[PART_HIDDEN_KEY] === true;
+      if (!undrawn) { const sub = part.children; for (let k = 0; k < sub.length; k++) if (sub[k].userData[PART_UNDRAWN_KEY] === true) { undrawn = true; break; } }
+      let pt = 1;
+      if (!undrawn) { const q = ud[PART_TRANSLUCENCY_Q_KEY]; pt = typeof q === 'number' ? q / 1e6 : 0; }
+      const tt = tv > 0 ? 1 - (1 - pt) * (1 - tv) : pt;
+      if (tt !== pm.t[idx]) { pm.t[idx] = tt; t.setTranslucency(h, idx, tt); }
+      let lum = lv ? lv.luminosity : -1, dif = lv ? lv.diffuse : 1;
+      const sm = ud[PART_SCRIPT_MATERIAL_KEY] as PartScriptMaterial | undefined;
+      if (sm !== undefined) { if (typeof sm.luminous === 'number') lum = sm.luminous; if (typeof sm.diffuse === 'number') dif = sm.diffuse; }
+      if (lum !== pm.l[idx]) { pm.l[idx] = lum; t.setLuminosity(h, idx, lum); }
+      if (dif !== pm.d[idx]) { pm.d[idx] = dif; t.setDiffuse(h, idx, dif); }
+    }
   }
 
   /** Write the object's translucency: the parts' one value and the root's viewer fade, as `1 - (1 - tp) (1 - tv)`. */
@@ -734,17 +818,17 @@ export class Acgl2ObjectFeed {
     } catch (err) { this.faults++; this.onError('create', err); }
     if (h < 0) {
       rec.retryAt = this.frame + rec.retryDelay;
-      rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
+      rec.retryDelay = nextRetryDelay(rec.retryDelay, rec.self || kind !== 'item');
       return false;
     }
-    if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
+    if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = nextRetryDelay(rec.retryDelay, rec.self || kind !== 'item'); return false; }
     this.guidOfHandle.set(h, obj.guid);
     rec.character = rec.self || kind !== 'item';
     this.markCharacter(t, h, rec.character);
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
-    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; // a new layer object starts from the defaults
+    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; rec.mat.pm = null; // a new layer object starts from the defaults
     return true;
   }
 
@@ -784,7 +868,7 @@ export class Acgl2ObjectFeed {
   private fault(rec: ObjRec): void {
     this.teardown(rec);
     rec.retryAt = this.frame + rec.retryDelay;
-    rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
+    rec.retryDelay = nextRetryDelay(rec.retryDelay, rec.self || rec.kind !== 'item');
   }
 
   /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
@@ -865,19 +949,22 @@ export class Acgl2ObjectFeed {
     if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
-    if (due && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
+    if (due && this.dressesNow >= this.dressCap() && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
     if (due) this.attachCopy(t, rec, hr, node, item!);
     else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
     hr.wasEligible = eligible;
     if (hr.ok && item) {
       const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
       // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
-      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch);
+      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch, this.heldMixed, node);
     }
     if (hr.ok) { this.copiesNow++; return true; }
     this.copiesRefusedNow++;
     return false;
   }
+
+  /** The dresses allowed per frame: `knobs.dressCap` (`?acgl2dresscap=N`, a frame with no three fallback asks for more) or DRESSES_PER_FRAME. */
+  private dressCap(): number { const c = this.knobs.dressCap; return c !== undefined && c > 0 ? c : DRESSES_PER_FRAME; }
 
   /** Whether a recoloured object can go to acgl2: the kill switch is on its default, the appearance layer is there and the host can convert the ObjDesc. */
   private canDress(k: Acgl2ObjectKnobs): boolean { return k.recolour && this.dresser !== null && this.sources.appearanceOf !== undefined; }
@@ -899,9 +986,13 @@ export class Acgl2ObjectFeed {
   private heldEligible(item: FeedObject | undefined, node: THREE.Object3D, memo: PartMemo): boolean {
     if (!item || this.knobs.skipHeld) return false;
     if (recoloured(item) && !this.canDress(this.knobs)) return false;
-    if (objectLightsOf(node).length !== 0) return false;
-    if (this.partState(node, memo, this.heldScratch)) return false;
-    return this.heldScratch[1] !== 0 || (item.translucency ?? 0) <= 0; // a copy with no `part_N` child keeps the item's own translucency rule
+    // A copy carrying a light is attached too: its light hangs off a carrier that is live while every node from the copy up is visible or NO_DRAW, and the part it hangs
+    // under is hidden from three for the main pass, so the part is marked NO_DRAW (in the world, not drawn: the light stays lit, as retail keeps a hidden object's lights).
+    if (objectLightsOf(node).length !== 0) { const part = node.parent; if (part !== null && part.userData[NO_DRAW_KEY] !== true) setObjectNoDraw(part, true); }
+    const mixed = this.partState(node, memo, this.heldScratch);
+    this.heldMixed = mixed;
+    if (!mixed && this.heldScratch[1] === 0) this.bareFade(item, node, this.heldScratch); // a copy with no `part_N` child keeps the item's own translucency
+    return true;
   }
 
   /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
@@ -920,13 +1011,13 @@ export class Acgl2ObjectFeed {
       if (h >= 0) {
         hr.h = h;
         this.guidOfHandle.set(h, hr.guid as number);
-        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1;
+        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1; hr.mat.pm = null;
         if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) { hr.ok = true; this.markCharacter(t, h, rec.character); }
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
     if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; }
-    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, hr.retryDelay * 2); }
+    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = nextRetryDelay(hr.retryDelay, rec.character); }
   }
 
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------

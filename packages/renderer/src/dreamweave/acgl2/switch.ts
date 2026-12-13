@@ -64,6 +64,8 @@ export interface Acgl2ObjectKnobs {
   /** The local player (A4.7b): `?acgl2skip=self` leaves it, and its viewer fade, on three. */
   skipSelf: boolean;
   recolour: boolean;
+  /** Recoloured objects (and held copies) dressed per frame (default 3 = DRESSES_PER_FRAME; `?acgl2dresscap=N`). Each decodes its palette-indexed textures on first sight; a recoloured object past the cap is absent for a frame or more under a frame with no three fallback, so such a frame raises it. */
+  dressCap?: number;
   /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
   partWatch?: boolean;
   /**
@@ -106,6 +108,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
   const feedFxParam = q.get('acgl2feedfx');
+  const dressCapN = Number(q.get('acgl2dresscap'));
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -122,6 +125,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
     feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),
+    ...(q.get('acgl2dresscap') !== null && Number.isInteger(dressCapN) && dressCapN > 0 ? { dressCap: dressCapN } : {}),
   };
 }
 
