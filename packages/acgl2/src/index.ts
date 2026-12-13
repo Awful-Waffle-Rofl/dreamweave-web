@@ -441,8 +441,8 @@ export class Acgl2 {
       get vao() { return self.arena!.vertexArray; },
       get particles() { return self.particles; },
       standardPipelines: () => this.standardPipelines(),
-      shadowOff: () => { this.shadowPass?.enterOff(); },
-      shadowLeave: () => { this.shadowPass?.leave(); },
+      shadowOff: () => { this.shadowOff(); },
+      shadowLeave: () => { this.shadowLeave(); },
     };
   }
 
@@ -494,6 +494,11 @@ export class Acgl2 {
 
   /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
   private shadowPass: ShadowPass | null = null;
+  /** Before a draw of your own (a viewport) that must not be shadowed: receiver off, a valid placeholder on the shadow unit. Pair with `shadowLeave`. */
+  shadowOff(): void { this.shadowPass?.enterOff(); }
+  /** After it: the compare sampler leaves the shadow unit. */
+  shadowLeave(): void { this.shadowPass?.leave(); }
+
   /** What the last `drawShadowCasters` did (diagnostics). */
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 

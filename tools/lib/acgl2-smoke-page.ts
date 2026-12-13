@@ -395,7 +395,7 @@ function main(): unknown {
     a.invalidateGlState();
     const casterList = new Int32Array([PIPE_SHADOW, -1, 41, 0, occluder.firstIndex, occluder.count]);
     a.drawList(casterList, 1);
-    err('shadow: caster draw');
+    e.err('shadow: caster draw');
     const map = new Float64Array([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
     const drawGround = (on: boolean): Uint8Array => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
@@ -403,7 +403,7 @@ function main(): unknown {
       a.invalidateGlState(); a.cache.resetFrame();
       a.setShadowReceiver(on ? { texture: dtex, map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null);
       a.drawList(new Int32Array([PIPE_MESH_OPAQUE, bucket4, 40, 0, bigGround.firstIndex, bigGround.count]), 1, undefined, true);
-      err(`shadow: ground draw (receiver ${on ? 'on' : 'off'})`);
+      e.err(`shadow: ground draw (receiver ${on ? 'on' : 'off'})`);
       const b = new Uint8Array(W * H * 4);
       gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
       return b;
@@ -801,6 +801,7 @@ function main(): unknown {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
       get vao() { return ga.arena!.vertexArray; }, standardPipelines: () => ga.standardPipelines(),
+      shadowOff: () => ga.shadowOff(), shadowLeave: () => ga.shadowLeave(),
     };
     const MAIN: number[] = [10, 20, 30];
     const run = (scale: number, clearColor: [number, number, number, number] | null): Uint8Array => {
