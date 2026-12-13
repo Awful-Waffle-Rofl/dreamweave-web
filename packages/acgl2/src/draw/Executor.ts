@@ -196,7 +196,7 @@ export class Executor {
         let j = i + 1;
         while (j < recordCount && j - i < MULTIDRAW_MAX_RUN) {
           const q = j * REC_INTS;
-          if (list[q + REC_PIPELINE] !== plIndex || list[q + REC_BUCKET] !== bucket || list[q + REC_SURFACE] !== slot) break;
+          if (list[q + REC_PIPELINE] !== plIndex || list[q + REC_BUCKET] !== bucket || list[q + REC_SURFACE] !== slot || list[q + REC_PART] < 0) break; // a run record (negative part) is never a multidraw member
           j++;
         }
         const n = j - i;

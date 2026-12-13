@@ -218,4 +218,17 @@ describe('instanced parts: the executor', () => {
     const useProgram = fake.log.filter((c) => c.name === 'useProgram').length;
     expect(useProgram).toBeGreaterThanOrEqual(2); // meshInst, then mesh again
   });
+
+  it('multidraw and coalesce never absorb a run record into a neighbouring run, even one with the same pipeline, bucket and slot', () => {
+    for (const mode of ['multidraw', 'coalesce'] as const) {
+      const { fake, exec, ctx } = execRig(true);
+      exec.setOptions({ [mode]: true });
+      // plain, RUN (slot field 0 like its neighbours), plain: the run must stay its own instanced draw
+      const sum = exec.execute(rows([0, 1, 4, 0, 30, 60], [0, 1, -1, 0, 30, 60], [0, 1, 5, 0, 30, 60]), 3, ctx);
+      expect(calls(fake, 'drawElementsInstanced'), mode).toBeGreaterThanOrEqual(1);
+      expect(sum.instRuns, mode).toBe(1);
+      const inst = fake.log.filter((c) => c.name === 'drawElementsInstanced').find((c) => c.args[4] === 3);
+      expect(inst, `${mode}: the 3-member run is still drawn as its own 3-instance draw`).toBeDefined();
+    }
+  });
 });
