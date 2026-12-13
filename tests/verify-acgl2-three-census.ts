@@ -9,7 +9,7 @@ function row(p: Partial<CensusRow>): CensusRow {
   return {
     frame: 0, pass: 'main', type: 'Mesh', name: 'm', chain: ['m'], rootName: 'root', rootType: 'Group', guid: null, wcid: null, player: false, wielded: false,
     material: 'MeshBasicMaterial', materialName: '', program: 'basic', blending: 1, transparent: false, alphaTest: 0, depthWrite: true, layers: 1, cameraLayers: 1,
-    renderOrder: 0, triangles: 10, calls: 1, instances: 1, acgl2Drew: null, batch: null, ...p,
+    renderOrder: 0, triangles: 10, calls: 1, instances: 1, acgl2Drew: null, diag: null, batch: null, ...p,
   };
 }
 

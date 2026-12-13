@@ -150,6 +150,12 @@ export interface ObjectBatchOptions {
   skipRoot?: (root: THREE.Object3D) => boolean;
   /** Asked once per walk, before any `skipRoot` call: false leaves `skipRoot` unasked (nothing is skipped this frame). It carries the answer's per-frame part so `skipRoot` is only per-root. Absent: always open. */
   skipOpen?: () => boolean;
+  /**
+   * `?acgl2batchempty=1` (dreamweave/acgl2): true hides a class's BatchedMesh while none of its instances is shown. A BatchedMesh that shows nothing still goes through three's
+   * draw path (program, material and uniform setup) and draws zero triangles; once `skipRoot` leaves every root of a class out, that is one empty draw per class per frame.
+   * Pixel-neutral by construction (a draw of no instance writes no pixel). Asked once per frame (end of the walk) and once per reveal. Absent: a class with parts stays visible.
+   */
+  hideEmpty?: () => boolean;
 }
 
 export interface ObjectBatchStats {
@@ -694,7 +700,7 @@ export class ObjectBatchRegistry {
     // While the batch is off (indoor view: suspended, or inactive) nothing was walked this frame and its parts draw themselves: whatever the last walk skipped is stale, so there is nothing to put back (and `walkOne` would move parts to the proxy layer under hidden batches).
     if (this.failed || this.suspended || !this.wasActive) { this.skipped.length = 0; this.skippedMeshes.clear(); return; }
     if (this.skipped.length === 0) return;
-    const list = this.skipped;
+    const list = this.skipped, before = list.length;
     let w = 0;
     try {
       for (let i = 0; i < list.length; i++) {
@@ -703,7 +709,23 @@ export class ObjectBatchRegistry {
         this.skippedMeshes.delete(r.mesh);
         this.walkOne(r);
       }
-    } finally { list.length = w; }
+    } finally {
+      list.length = w;
+      // A revealed root shows parts again: a class the sweep hid as empty may have one now. Not gated on `hideEmpty` (it may have turned off since the sweep, and the class must still draw).
+      if (w < before) this.showRevealedClasses();
+    }
+  }
+
+  /** The frame's `hideEmpty` answer (a throwing gate counts as off). */
+  private hideEmptyNow(): boolean {
+    const g = this.opts.hideEmpty;
+    if (g === undefined) return false;
+    try { return g() === true; } catch { return false; }
+  }
+
+  /** After a reveal: every class with a shown instance is visible again (the sweep may have hidden it as empty). A class off for its kind or without parts stays as the sweep left it. */
+  private showRevealedClasses(): void {
+    for (const c of this.classes.values()) if (c.shownCount > 0 && c.entries.length > 0 && !this.classOff(c)) c.mesh.visible = true;
   }
 
   private walkRoots(): void {
@@ -1032,8 +1054,9 @@ export class ObjectBatchRegistry {
     }
     // An empty class keeps its BatchedMesh for a while (re-registration is common): hidden, then disposed with its array.
     let freed = false;
+    const hideEmpty = this.hideEmptyNow();
     for (const [key, c] of this.classes) {
-      c.mesh.visible = c.entries.length > 0 && !this.classOff(c);
+      c.mesh.visible = c.entries.length > 0 && !this.classOff(c) && (!hideEmpty || c.shownCount > 0);
       if (c.entries.length > 0) { c.emptySince = -1; continue; }
       if (c.emptySince < 0) c.emptySince = frame;
       if (frame - c.emptySince > EMPTY_CLASS_FRAMES) { c.dispose(); this.classes.delete(key); freed = true; }

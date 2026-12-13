@@ -32,7 +32,7 @@ export interface ObjectBatchHost {
  * building cell that sees outside (SceneManager.indoorView null): that view draws the scene several times with top-level
  * children toggled between passes, which a batch cannot follow.
  */
-export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<BatchRoot>, characters?: CharacterRule, skipRoot?: (root: THREE.Object3D) => boolean, skipOpen?: () => boolean): ObjectBatchRegistry {
+export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<BatchRoot>, characters?: CharacterRule, skipRoot?: (root: THREE.Object3D) => boolean, skipOpen?: () => boolean, hideEmpty?: () => boolean): ObjectBatchRegistry {
   // The cut-out batch (perf/cutoutBatch.ts) is wired only when its switch is on at install: `?cutoutbatch=0` constructs nothing (no gate,
   // no guard, no class), and the live override then cannot turn it on (acDebug.setCutoutBatch reports `wired`).
   let materialBatch: MaterialBatchGate | undefined;
@@ -52,7 +52,7 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
       const r = host.renderer, cam = host.camera;
       if (r?.compileAsync && cam) void r.compileAsync(batch, cam, host.scene).catch(() => {});
     },
-    materialBatch, characters, skipRoot, skipOpen,
+    materialBatch, characters, skipRoot, skipOpen, hideEmpty,
   });
   if (uninstallGuard) registry.onDispose(uninstallGuard);
   host.preDrawHook = () => registry.beginFrame();

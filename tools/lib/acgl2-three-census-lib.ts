@@ -45,6 +45,8 @@ export interface CensusRow {
   instances: number;
   /** acgl2 stamped the root as drawn this frame (null: the root is not a server object, so the stamp does not apply). */
   acgl2Drew: boolean | null;
+  /** Why acgl2 may have declined a server-object root (null for a drawn root or a non-object): what the feed's part-state test reads. */
+  diag: { kids: string[]; rootUd: string[]; partUd: string[]; parts: number; translucency: number | null; physicsState: number | null; stamp: boolean } | null;
   /** A BatchedMesh (the object batch): the roots whose parts it shows. */
   batch: { shown: number; roots: number; rootsDrawnByAcgl2: number; partsUnderDrawnRoots: number; sample: string[] } | null;
 }
@@ -160,6 +162,13 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       }
       let prog = null;
       try { const pr = r.properties.get(m); prog = pr && pr.currentProgram ? (pr.currentProgram.name || null) : null; } catch (e) { prog = null; }
+      let diag = null;
+      if (guid !== null && !drew(root)) {
+        const parts = root.children.filter((k) => /^part_/.test(k.name));
+        diag = { kids: root.children.slice(0, 5).map((k) => fold(k.name) + ':' + k.type), rootUd: Object.keys(root.userData || {}).slice(0, 12),
+          partUd: parts.length ? Object.keys(parts[0].userData || {}).slice(0, 12) : [], parts: parts.length,
+          translucency: so && typeof so.translucency === 'number' ? so.translucency : null, physicsState: so && typeof so.physicsState === 'number' ? so.physicsState : null, stamp: stampOf(root) !== undefined };
+      }
       out.rows.push({
         frame: p.frame, pass: p.pass, type: o.type, name: fold(o.name), chain, rootName: fold(rn), rootType: root.type,
         guid, wcid: so && typeof so.weenieClassId === 'number' ? so.weenieClassId : null,
@@ -167,7 +176,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
         material: m.type, materialName: fold(m.name), program: prog, blending: m.blending, transparent: !!m.transparent, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false,
         layers: o.layers ? o.layers.mask : 0, cameraLayers: p.camera && p.camera.layers ? p.camera.layers.mask : 0, renderOrder: o.renderOrder || 0,
         triangles: p.tris, calls: p.calls, instances: o.isInstancedMesh ? o.count : 1,
-        acgl2Drew: guid !== null ? drew(root) : null, batch,
+        acgl2Drew: guid !== null ? drew(root) : null, diag, batch,
       });
     }
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
