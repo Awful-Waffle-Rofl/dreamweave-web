@@ -331,7 +331,7 @@ describe('the committed trimmed runs', () => {
   it('trimming folds identical rows and redacts the player name, and the report is unchanged by a trim and expand round trip', () => {
     const t = trimRun(run());
     const three = t.arms.find((a) => a.arm === 'three')!;
-    expect(three.census.rows.length).toBe(4);
+    expect(three.census.rows?.length).toBe(4);
     expect(JSON.stringify(t)).not.toContain('Some Name');
     // A player object's name never reaches an item label or the trimmed copy either.
     const withPlayer = run();
@@ -339,7 +339,7 @@ describe('the committed trimmed runs', () => {
     withPlayer.arms.find((a) => a.arm === 'three')!.census.rows = [...rows, row({ guid: 99, rootName: 'server_#_+Handle', chain: ['part_0', 'server_#_+Handle'], name: 'part_0' })];
     expect(JSON.stringify(trimRun(withPlayer))).not.toContain('Handle');
     expect(formatSceneReport(reportOfRun(withPlayer))).not.toContain('Handle');
-    expect(JSON.stringify(expandRun(t).arms.find((a) => a.arm === 'three')!.census.rows.length)).toBe('5');
+    expect(expandRun(t).arms.find((a) => a.arm === 'three')!.census.rows?.length).toBe(5);
     expect(formatSceneReport(reportOfRun(t))).toBe(formatSceneReport(reportOfRun(run())));
   });
   it('the tables of docs/acgl2-missing-census.md are the output of the committed runs under the current rules', () => {
