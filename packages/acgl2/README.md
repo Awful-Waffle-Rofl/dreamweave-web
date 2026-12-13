@@ -469,6 +469,24 @@ DreamWeave Enhanced draws a low-poly, vertex-coloured terrain ring from the edge
 - **Allocation.** `tests/verify-acgl2-horizon-ring-alloc.ts`: `HorizonRing.draw` with 20 sectors and the adopter's walk of an unchanged root stay under the probe ceiling of 8 B per frame warm, with a positive control. A sector rebuild allocates its interleaved copy (rare, budgeted by the installer).
 - **Checks.** `tests/verify-acgl2-horizon-ring.ts` (the ring and the adopter on the fake GL), `tests/verify-acgl2-host-install.ts` (the install hands over and takes the root out of three's main pass), and the real-GL twin `npx tsx tools/acgl2-horizon-gl-smoke.ts`: the same sectors drawn by three's real `createRingMaterial()` and by acgl2, same camera, sun, ambient and fog, compared pixel for pixel (lit, fogged, mostly fogged; three-twice and acgl2-twice as the noise control), the hand-back, and the haze colour against `hazeFogColour`. Live: the A/B tool's frozen state renders the same frame with the knob on and off beside the same / same2 control (`horizon=` in the pixel-hash line); arm `acgl2-nohorizon`.
 
+### World markers (M6)
+
+DreamWeave's world-space markers (quest glyphs, pin and Nav beams with their ground pools and labels, Patrol's rings and route ribbon) are drawn by `Acgl2.markers` (`world/Markers.ts`,
+program `marker`, texture unit 13) at the END of `drawAlpha`, after the alpha list, instead of by a three.js overlay pass. The interface is data only:
+
+- `defineMesh(id, positions, indices, normals?, colors?, dynamic?)` and `defineTexture(id, canvas | { width, height, data })` register shared meshes and pictures (the indices are wound for three's
+  unmirrored view and swapped on the way in, like the horizon ring's). Uploads happen inside `draw`.
+- Per frame the host calls `begin()`, then `next()` once per item and fills the returned (reused) `MarkerItem`: mesh, world position and yaw, scale, LINEAR tint and opacity, blend
+  (normal, additive, opaque), shade (vertex colour, matcap, sprite), texture, cull (none, back, front), far-plane depth, polygon offset, `order` and an index count. Then `active = true`.
+- `draw` draws opaque items first, then the blended ones by `order` and far to near (three's transparent sort). Every item is depth-tested; only opaque items write depth.
+
+The host side is `packages/renderer/src/dreamweave/acgl2/markerAdopter.ts`: the four overlay classes keep ALL their logic and keep moving their three meshes; once per acgl2 frame the adopter reads
+those meshes into items and hands the three objects it took to the frame, which leaves them out of three's main pass. A frame acgl2 does not draw (or `?acgl2markers=0`) leaves them to three.
+
+Differences from three's draw: the markers draw after the alpha pass (an opaque glyph is no longer under an acgl2 translucent surface, and it is drawn after three's nametag sprites); the textures are RGBA8 filtered
+in gamma space (three's SRGB8_ALPHA8 filters in linear light); no tone mapping; an indoor view draws the markers once after both passes (the landscape's depth is already cleared). `tools/acgl2-markers-gl-smoke.ts`
+is the real-GL twin against three (every kind, a depth-test case, the hand-back).
+
 ### Sky gradient and the sky pre-pass (M6)
 
 DreamWeave puts a gradient sphere under every sky object (`SkyboxRenderer.skyMesh`: a 500-unit sphere on the camera, back faces, no depth write, a ShaderMaterial written raw; horizon = the fog colour, zenith the fog colour dimmed by the sun). It is not retail (retail clears to the fog colour and draws the sky objects over it). Host side: `dreamweave/acgl2/skyGradientAdopter.ts` (`SkyGradientAdopter`), called from the draw hook once per acgl2 frame.
