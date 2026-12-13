@@ -388,6 +388,8 @@ export class SceneManager {
 
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
+  /** DreamWeave hook (dreamweave/gfx/install.ts): frameHook's counterpart on a step that does not draw (skipDraw). Null = nothing. */
+  frameIdleHook: (() => void) | null = null;
   private readonly drawWorld = (): void => {
     if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView, this.renderSerial);
     else this.renderer?.render(this.scene, this.camera);
@@ -442,6 +444,7 @@ export class SceneManager {
    */
   skipDraw(): void {
     if (this.idleHook) { try { this.idleHook(); } catch { /* an idle sweep never stops the frame */ } }
+    if (this.frameIdleHook) { try { this.frameIdleHook(); } catch { /* an idle sweep never stops the frame */ } }
     if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
     if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
   }

@@ -6,7 +6,8 @@
  *   effects in force the hook stays for SH_FREE_AFTER_MS (a shed restores without a traversal), then goes with the
  *   near-only set; back at Classic (NO_EFFECTS) both go at once and the maps are freed. The runtime does not tell a
  *   phase the CHOSEN effects, so the debounce stands in for "shadows not chosen". The near-only set is pruned of
- *   meshes no longer in the scene every SH_PRUNE_EVERY_FRAMES frames, whatever the gate.
+ *   meshes no longer in the scene every SH_PRUNE_EVERY_FRAMES frames, whatever the gate, and every
+ *   SH_PRUNE_EVERY_FRAMES frame steps that do not draw (the pipeline's `idle`: a norender page, a hidden tab).
  * - The pass (pass.ts): two private cascade lights, drawn by three's caster renderer once per Enhanced frame in
  *   this phase's frame hook `before`; `after` turns the receiver off.
  * - The receiver (receiver.ts): step `shadows`, compiled only while the chosen preset has shadows.
@@ -65,13 +66,15 @@ export class ShadowCasterHook {
 /** The phase's per-frame work, exported for tests (installShadows wires one). */
 export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
   frame: ShadowFrame; casters: ShadowCasterHook;
-  before(ctx: GfxFrameContext): void; after(): void; effects(e: Readonly<GfxEffects>): void;
+  before(ctx: GfxFrameContext): void; after(): void; idle(scene: THREE.Object3D): void; effects(e: Readonly<GfxEffects>): void;
 } {
   const frame = new ShadowFrame(opts);
   const casters = new ShadowCasterHook();
   const now = opts.now ?? (() => performance.now());
   /** When shadows went out of the effects in force with the hook still set (ms), or null. */
   let hookOffSince: number | null = null;
+  /** Frame steps that did not draw (idle): the prune's clock on a page that draws seldom or never. */
+  let idleSteps = 0;
   return {
     frame, casters,
     before(ctx) {
@@ -91,6 +94,9 @@ export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
       frame.render(ctx);
     },
     after() { frame.endFrame(); },
+    // A norender agent page or a hidden tab steps without drawing, so `before` (and its prune) never runs while
+    // flagCaster keeps adding every new mesh: the maps held every deleted object's meshes, materials and textures.
+    idle(scene) { if (++idleSteps % SH_PRUNE_EVERY_FRAMES === 0) pruneNearOnly(scene); },
     effects(e) {
       // The effects in force: the pass draws only with `shadows` (ShadowFrame.gate), so only then may a hidden caster drop a shadow.
       sunShadowsLive.on = e.shadows === true;
@@ -107,7 +113,7 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   const phase = createShadowsPhase();
   phases.set(rt, phase);
   rt.shader.add(createShadowsStep(phase.frame.uniforms, (ctx) => phase.frame.gate(ctx)));
-  rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after() });
+  rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after(), idle: (scene) => phase.idle(scene) });
   rt.onEffects((e) => phase.effects(e));
   rt.debugSwitch('shadowAlphaCasters', (on) => { casterSwitches.alphaCasters = on; });
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { phase.frame.indoorSkipDebug = on; });

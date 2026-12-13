@@ -99,6 +99,12 @@ export interface GfxFrameHook {
   before?(ctx: GfxFrameContext): void;
   /** In the frame's finally, whatever threw: undo anything `before` changed on the scene. */
   after?(ctx: GfxFrameContext): void;
+  /**
+   * A frame step that does not draw the world (SceneManager.skipDraw: a norender agent page, a hidden tab, portal
+   * space over the world). Only bookkeeping that must not wait for a draw belongs here, such as dropping objects
+   * that left the scene: a page that never draws never runs `before`.
+   */
+  idle?(scene: THREE.Object3D): void;
 }
 
 /**
@@ -300,6 +306,15 @@ export class GfxPipeline {
     if (this.hookErrorsLogged.has(id)) return;
     this.hookErrorsLogged.add(id);
     console.error(`[gfx] frame hook '${id}' ${where} failed`, err);
+  }
+
+  /** A frame step with no world draw (GfxFrameHook.idle): every hook's `idle` in run order; a throwing one is logged once and skipped. */
+  idle(): void {
+    const scene = this.getScene();
+    for (const h of this.hooks.slice()) {
+      if (!h.idle) continue;
+      try { h.idle(scene); } catch (err) { this.reportHookError(h.id, 'idle', err); }
+    }
   }
 
   /** The registered frame hooks in run order (tests, debug). */
