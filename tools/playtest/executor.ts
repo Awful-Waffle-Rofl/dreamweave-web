@@ -110,8 +110,8 @@ const isGotoShard = (a: Action): a is ShardAction => a.kind === 'shard' && a.ver
 const reasonToken = (s: string): string => s.toLowerCase().replace(/[^a-z0-9:_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'unknown';
 
 /** The `navto` verb of a `goto` fallback: `goto npc 12` -> `navto npc 12`. Null for anything else. */
-export function navtoOf(fallback: Action): string | null {
-  return fallback.kind === 'shard' && /^goto (?:npc|step|set|loc|item) /.test(fallback.verb) ? `navto ${fallback.verb.slice('goto '.length)}` : null;
+export function navtoOf(fallback: Action | undefined): string | null {
+  return fallback?.kind === 'shard' && /^goto (?:npc|step|set|loc|item) /.test(fallback.verb) ? `navto ${fallback.verb.slice('goto '.length)}` : null;
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------- errors
@@ -545,6 +545,7 @@ class Attempt implements AttemptApi {
   private async runPlain(a: Action, label: string, rec: StepRecord): Promise<void> {
     if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); return; }
     if (a.kind === 'shard') { await this.runShard(a, label, rec); return; }
+    if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(label, 'runner', `${describeAction(a)}: the strict fight executor is not implemented yet`);
     await this.runAgent(a, label, rec);
   }
 
@@ -561,7 +562,7 @@ class Attempt implements AttemptApi {
     const t0 = this.now();
     let reason: string | null = null;
     let detail = '';
-    if (navto === null) { reason = 'nonavto'; detail = `no navto verb: the fallback ${describeAction(a.fallback)} has no navto twin`; }
+    if (navto === null) { reason = 'nonavto'; detail = `no navto verb: ${a.fallback === undefined ? 'the travel has no fallback' : `the fallback ${describeAction(a.fallback)}`} has no navto twin`; }
     else {
       const reply = await this.shReply(navto, label, NAVTO_REPLY_MS);
       this.note(rec, `shard ${navto} => ${reply === null ? 'no reply' : describeResult(reply)}`);
@@ -652,7 +653,7 @@ class Attempt implements AttemptApi {
   private static walksToItem(a: Action, wcid: number): boolean {
     const verb = (v: string): boolean => v === `navto item ${wcid}` || v === `goto item ${wcid}`;
     if (a.kind === 'shard') return verb(a.verb);
-    return isTravel(a) && a.fallback.kind === 'shard' && verb(a.fallback.verb);
+    return isTravel(a) && a.fallback?.kind === 'shard' && verb(a.fallback.verb);
   }
 
   /** For each `pickUp` with ifMissing: the index where its walk group starts, mapped to the pickUp's index. */
@@ -698,6 +699,7 @@ class Attempt implements AttemptApi {
         await this.runShard(a, step.id, rec);
         continue;
       }
+      if (a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure(step.id, 'runner', `${describeAction(a)}: the strict fight executor is not implemented yet`);
       try {
         if (isTravel(a)) await this.doTravel(navtoOf(a.fallback), a, step.id, rec);
         else if (isPickUp(a)) await this.doPickUp(a, step.actions.slice(0, i).filter(isTravel).reverse().find((b) => Attempt.walksToItem(b, a.target.wcid)) ?? null, step.id, rec);
@@ -710,7 +712,7 @@ class Attempt implements AttemptApi {
         for (let j = i - 1; j >= 0 && g === null; j--) {
           const b = step.actions[j];
           if (isGotoShard(b)) g = b;
-          else if (isTravel(b) && isGotoShard(b.fallback)) { g = b.fallback; viaTravelFallback = true; }
+          else if (isTravel(b) && b.fallback !== undefined && isGotoShard(b.fallback)) { g = b.fallback; viaTravelFallback = true; }
         }
         if (reteleported || g === null) throw new GuideFailure(step.id, 'runner', `stuck walking${reteleported ? ' again after a re-teleport' : ' and the step has no goto to retry from'}: ${e.message}`);
         reteleported = true;
@@ -831,7 +833,7 @@ class Attempt implements AttemptApi {
     try {
       for (const a of this.setup) {
         if (a.kind === 'wait') { await this.sleep(a.ms); continue; }
-        if (a.kind === 'agent') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
+        if (a.kind === 'agent' || a.kind === 'fight' || a.kind === 'fightLoot') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
         await this.runShard(a, 'setup', setupRec);
       }
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
