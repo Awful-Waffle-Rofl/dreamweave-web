@@ -5,7 +5,7 @@
  *   AC_ACCOUNT, AC_ACCOUNT_2..N (+ AC_PASSWORD[_k], AC_CHARACTER[_k])   the logins, as for run-guides
  *   AC_BRIDGE (ws://...)  the bridge to the game server        AC_DW_FILES_DIR  the client dats (imported once per profile and origin)
  *   AC_BROWSER_PROFILE_DIR  one persistent profile folder
- *   npx tsx tools/playtest/parallel-probe.ts [--sessions 3] [--seconds 300] [--out <dir>] [--sample-s 15] [--viewport WxH] [--dist <dir>] [--walk]
+ *   npx tsx tools/playtest/parallel-probe.ts [--sessions 3] [--seconds 300] [--out <dir>] [--sample-s 15] [--viewport WxH] [--render] [--dist <dir>] [--walk]
  *
  * Writes `<out>/samples.jsonl` (the sampler's lines), `<out>/probe.json` (per-session boot seconds, the characters, the totals) and prints the same.
  * Stops adding sessions when MemAvailable would drop under 6000 MB. Exit 0 when every session reached the world and stayed up for the whole window.
@@ -16,7 +16,7 @@ import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { effectiveViewport, parseSessionLogins, parseViewport, sessionProfile } from './parallel.ts';
 import { openAllSessions } from './parallel-open.ts';
 import { parseMeminfo, startSampler } from './sampler.ts';
-import { SessionResources } from './session.ts';
+import { playtestUrlParams, SessionResources } from './session.ts';
 
 const argv = process.argv.slice(2);
 const flag = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt; };
@@ -43,7 +43,7 @@ async function main(): Promise<number> {
   const t0 = Date.now();
   try {
     const all = await openAllSessions({
-      specs, character: logins[0].character, attach: undefined, port: 3231, viewport, dist: flag('dist', '') || null, rebuild: false, chatSource: 'daemon', command: '@test', shared, sessionRes,
+      specs, character: logins[0].character, attach: undefined, port: 3231, viewport, dist: flag('dist', '') || null, rebuild: false, urlParams: playtestUrlParams(n, process.argv.includes('--render') ? true : null), chatSource: 'daemon', command: '@test', shared, sessionRes,
     });
     if (!all.ok) { console.error(`open failed, exit ${all.exit}`); return all.exit; }
     const readyS = (Date.now() - t0) / 1000;

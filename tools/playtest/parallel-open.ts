@@ -26,6 +26,8 @@ export interface OpenAllOptions {
   /** Serve this built bundle (shared form with any number of sessions). */
   dist: string | null;
   rebuild: boolean;
+  /** URL params of every session's page (playtestUrlParams); unset = the playtest defaults. */
+  urlParams?: Array<[string, string]>;
   /** A busy `port` is an error instead of moving to the next free one (a new origin re-imports the game files). Default: true when this run launches the browser in the shared default profile (no attach, no AC_BROWSER_PROFILE_DIR). */
   strictPort?: boolean;
   chatSource: 'daemon' | 'page';
@@ -98,7 +100,7 @@ export async function openAllSessions(o: OpenAllOptions, deps: OpenAllDeps = REA
     const t0 = Date.now();
     const r = await deps.openSession({
       port: o.port, attach: o.attach, profile: sp.profile, character: sp.login ? sp.login.character : o.character, chatSource: o.chatSource, command: o.command,
-      resources: o.sessionRes[sp.k - 1], signal, buildHint: o.buildHint, ...(o.viewport ? { viewport: o.viewport } : {}), ...(host ? { host, base } : {}),
+      resources: o.sessionRes[sp.k - 1], signal, buildHint: o.buildHint, ...(o.viewport ? { viewport: o.viewport } : {}), ...(o.urlParams ? { urlParams: o.urlParams } : {}), ...(host ? { host, base } : {}),
       ...(sp.login ? { login: { account: sp.login.account, password: sp.login.password }, tag: sessionTag(sp.k, n) } : {}),
     });
     return r.ok ? { ok: true, opened: { spec: sp, session: r.session, bootMs: Date.now() - t0 } } : r;

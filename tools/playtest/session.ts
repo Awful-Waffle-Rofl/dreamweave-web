@@ -91,10 +91,22 @@ export class SessionResources {
 
 /**
  * The query params every playtest page opens with, on top of the login (`gameUrl` adds `tips=0` after them).
- * NORENDER MERGE POINT: the `norender=1` no-draw option (branch playtest-norender, packages/renderer/src/main.ts + tools/lib/game-session.ts) goes here as one more
- * pair, or through `PlaytestSessionOptions.urlParams` when a run asks for it; nothing else in this file needs to change for it.
+ * The `norender` no-draw option is not in this list: `playtestUrlParams` adds it per run (on by default with more than one session, `--render` turns it off)
+ * and the run hands the result in through `PlaytestSessionOptions.urlParams`.
  */
 export const PLAYTEST_URL_PARAMS: ReadonlyArray<readonly [string, string]> = [['agent', '1'], ['debug', '1'], ['diag', '1']];
+
+/**
+ * The URL params of a run's pages. `render`: true = the page draws (`norender=0`, which also beats AC_NORENDER), false = the no-draw mode (`norender=1`,
+ * agent TEST build only: no draw loop, about 13 fewer cores for three tabs), null = the default: no-draw when the run has more than one session, and for one
+ * session nothing is added (AC_NORENDER still applies there, as in every tool, because gameUrl reads it). Pure.
+ */
+export function playtestUrlParams(sessions: number, render: boolean | null): Array<[string, string]> {
+  const base = PLAYTEST_URL_PARAMS.map(([k, v]): [string, string] => [k, v]);
+  if (render === true) return [...base, ['norender', '0']];
+  if (render === false || (render === null && sessions > 1)) return [...base, ['norender', '1']];
+  return base;
+}
 
 export interface Viewport { width: number; height: number }
 

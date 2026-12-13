@@ -31,7 +31,7 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
   before; the world draw and the overlays that only paint the 3D view stop. A screenshot (`__acAgent.screenshot()`, so `ac_screenshot` / `ac_look`)
   queues a capture and the next beat draws ONE frame for it. Measured 2026-12-12, one session in the world: 14.27 cores total (GPU 14.03) normally,
   0.97 cores (GPU 0.82) with norender; `ac_walk_to` 60 m legs, `ac_observe` and both screenshot paths worked. Tools opt in with `AC_NORENDER=1`
-  (the playtest session passes explicit `params` to `gameUrl`, so for it only the env works; `--param norender=1` is for tools that read argv params) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
+  (the playtest session passes explicit `params` to `gameUrl`, so for it only the env works, or `run-guides --sessions N`, which sets the param itself: see below; `--param norender=1` is for tools that read argv params) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
   `drawOneFrame(page)` (`tools/lib/draw-one-frame.ts`, called by the daemon's `/screenshot` and the playtest failure dump). A player bundle ignores the param, and `tools/check-built-assets.mjs` / `agent-build-proof.sh` fail a player bundle that still carries the `norender` literal.
 
 ### Phase 0 gate: one talk step and one hand-in step, driven by the bot
@@ -145,6 +145,7 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
     (never a temporary folder per run), so later runs skip the import; one browser per folder, so a second run at once needs its own `AC_BROWSER_PROFILE_DIR`.
     `AC_BASE` set = that page is used and nothing is built. The bundle needs no Vite per session (-145 MB each); the daemon starts as `node --import tsx` instead of
     `npx tsx` (-100-130 MB each, no wrapper processes). Ctrl-C or a TERM shuts every session's daemon and the browser down before exiting 130.
+  - **No-draw by default.** With `--sessions` above 1 every tab opens with `norender=1` (the agent TEST build's no-draw mode, see above): the GPU process stops costing about 4 cores a tab, and a failure screenshot draws one frame on demand. `--render` draws the world as before (it sends `norender=0`, which also beats `AC_NORENDER=1`). One session keeps today's default (draws; `AC_NORENDER=1` still turns no-draw on for it).
   - **Memory** is linear in sessions: measured 2026-12-12, one session is about 2.5 GB PSS at the default 1568x775 viewport (renderer 1.2 GB, GPU 0.6, Vite 0.26,
     runner 0.17, daemon and wrappers 0.16, browser 0.13), the shared browser overhead is only about 120 MB. `--viewport WxH` sets the tab size; with `--sessions` above 1 it
     defaults to 640x400 (about 180 MB less each). `samples.jsonl` in the run folder gets one line a minute (`--no-samples` turns it off): total PSS and CPU cores of the

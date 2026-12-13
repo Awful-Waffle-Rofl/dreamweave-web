@@ -7,6 +7,7 @@ import { rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gameUrl } from '../tools/lib/game-session.ts';
 import { daemonCommand, startDaemon } from '../tools/ac-agent/client.ts';
 import { logFile } from '../tools/ac-agent/state.ts';
 import { bundleDirFor, PortBusyError, canReuse, buildStamp, ensureAgentBundle, envFingerprint, serveBundle, STAMP_FILE, TEST_BUNDLE_ENV, type BundleDeps } from '../tools/playtest/bundle.ts';
@@ -24,7 +25,7 @@ import { parseArgs, UsageError } from '../tools/playtest/run-guides.ts';
 import { loadChainFile } from '../tools/playtest/run-data.ts';
 import { buildSample, descendantsOf, parseMeminfo, parseSmapsRollup, parseStat, readTree, roleOf, startSampler, type ProcFs } from '../tools/playtest/sampler.ts';
 import { ProfileBusyError } from '../tools/lib/temp-profile.ts';
-import { playtestProfileDir, SessionResources } from '../tools/playtest/session.ts';
+import { PLAYTEST_URL_PARAMS, playtestProfileDir, playtestUrlParams, SessionResources } from '../tools/playtest/session.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -864,6 +865,40 @@ describe('masking the report', () => {
   it('a password equal to its account name is not masked (it is no secret, and masking it would hide the account)', () => {
     expect(loginSecrets([login(2, 'simb02', 'simb02')])).toEqual([]);
     expect(maskLogins('simb02 logged in', [login(2, 'simb02', 'simb02')])).toBe('simb02 logged in');
+  });
+});
+
+describe('the norender param of the pages', () => {
+  const base = PLAYTEST_URL_PARAMS.map(([k, v]) => [k, v]);
+
+  it('is on by default with more than one session, off for one, and --render sends norender=0', () => {
+    expect(playtestUrlParams(3, null)).toEqual([...base, ['norender', '1']]);
+    expect(playtestUrlParams(2, null)).toEqual([...base, ['norender', '1']]);
+    expect(playtestUrlParams(1, null)).toEqual(base);
+    expect(playtestUrlParams(3, true)).toEqual([...base, ['norender', '0']]);
+    expect(playtestUrlParams(1, true)).toEqual([...base, ['norender', '0']]);
+    expect(playtestUrlParams(1, false)).toEqual([...base, ['norender', '1']]);
+  });
+
+  it('what gameUrl makes of them: norender=1 reaches the page, norender=0 beats AC_NORENDER, one session adds nothing of its own', () => {
+    const url = (params: Array<[string, string]>, env: NodeJS.ProcessEnv = {}): string => gameUrl({ params, env: { AC_BASE: 'http://127.0.0.1:3231/', AC_ACCOUNT: 'acct1', ...env } });
+    expect(url(playtestUrlParams(3, null))).toMatch(/[?&]norender=1(&|$)/);
+    expect(url(playtestUrlParams(3, true), { AC_NORENDER: '1' })).not.toMatch(/norender=1/);
+    expect(url(playtestUrlParams(3, true), { AC_NORENDER: '1' })).toMatch(/norender=0/);
+    expect(url(playtestUrlParams(1, null))).not.toMatch(/norender/);
+    expect(url(playtestUrlParams(1, null), { AC_NORENDER: '1' })).toMatch(/norender=1/);
+    expect(url(playtestUrlParams(3, null)).match(/norender=/g)).toHaveLength(1);
+  });
+
+  it('openAllSessions hands the params to every session open, and --render parses as a flag', async () => {
+    const seen: unknown[] = [];
+    const h = harness({});
+    const inner = h.deps.openSession;
+    const deps = { ...h.deps, openSession: ((o: Parameters<FakeOpen>[0]) => { seen.push(o.urlParams); return inner(o); }) as FakeOpen };
+    await openAllSessions({ ...optsOf(2), urlParams: playtestUrlParams(2, null) }, deps);
+    expect(seen).toEqual([playtestUrlParams(2, null), playtestUrlParams(2, null)]);
+    expect(parseArgs(['--character', 'X', '--playbook', 'p', '--all', '--render'], {}).render).toBe(true);
+    expect(parseArgs(['--character', 'X', '--playbook', 'p', '--all'], {}).render).toBe(false);
   });
 });
 
