@@ -61,6 +61,51 @@ describe('acgl2 URL switch', () => {
   ])('%s -> %s', (search, want) => { expect(acgl2Requested(search)).toBe(want); });
 });
 
+describe('acgl2 pick predicates (M6 threeOff)', () => {
+  it('threeDrawsNothing is the knob while acgl2 is on, and false the moment it is off (three picks again)', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
+    expect(r.inst.threeDrawsNothing()).toBe(false); // not enabled yet
+    await r.settle();
+    expect(r.inst.threeDrawsNothing()).toBe(true);
+    r.inst.setEnabled(false);
+    expect(r.inst.threeDrawsNothing()).toBe(false);
+    const noKnob = rig({ search: '?acgl2=1' });
+    await noKnob.settle();
+    expect(noKnob.inst.threeDrawsNothing()).toBe(false);
+  });
+
+  it('drewFrame: false before a frame, true after a drawn frame, false after a frame three drew alone, a context loss, a failure and the switch', async () => {
+    const r = rig({ search: '?acgl2=1' });
+    await r.settle();
+    expect(r.inst.drewFrame()).toBe(false);
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(true);
+    r.state.outdoors = false; // the non-draw branch: three draws this frame
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(false);
+    r.state.outdoors = true;
+    r.frame();
+    expect(r.inst.drewFrame()).toBe(true);
+    r.inst.setEnabled(false);
+    expect(r.inst.drewFrame()).toBe(false);
+    // a context loss between frames: the last frame's pick data is gone, and a restore that throws (fail() outside the hook) leaves it false
+    const lost = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ restoreThrows: true }) });
+    await lost.settle();
+    lost.frame();
+    expect(lost.inst.drewFrame()).toBe(true);
+    lost.canvas.dispatchEvent(new Event('webglcontextlost'));
+    expect(lost.inst.drewFrame()).toBe(false);
+    lost.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    expect(lost.inst.handle.enabled).toBe(false);
+    expect(lost.inst.drewFrame()).toBe(false);
+    const bad = rig({ search: '?acgl2=1', acgl2: fakeAcgl2({ throwIn: 'drawOpaque' }) });
+    await bad.settle();
+    bad.frame();
+    expect(bad.inst.handle.enabled).toBe(false);
+    expect(bad.inst.drewFrame()).toBe(false);
+  });
+});
+
 describe('__ac.acgl2 handle', () => {
   it('has exactly enabled, frameMs, stats and the debug knobs, with the nine agreed counters plus the four block-capacity ones, all zero at start', () => {
     const h = createAcgl2Handle();

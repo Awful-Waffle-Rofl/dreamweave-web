@@ -91,9 +91,32 @@ describe('acgl2 pick, host merge', () => {
     expect(acgl2FindUnderRay(drawn.feed, drawn.objects, rc, true)!.distance).toBe(4);
   });
 
-  it('threeOff with the feed detached or absent: acgl2 is not drawing, so three still answers everything', () => {
+  it('threeOff with the feed detached or absent: three is still not asked ("undrawn is absent"), the find is null', () => {
     const detached = fixture(new Set([1]), null, { obj: B, distance: 6 }, false);
-    expect(acgl2FindUnderRay(detached.feed, detached.objects, new THREE.Raycaster(), true)!.obj).toBe(B);
-    expect(acgl2FindUnderRay(null, detached.objects, new THREE.Raycaster(), true)!.obj).toBe(B);
+    expect(acgl2FindUnderRay(detached.feed, detached.objects, new THREE.Raycaster(), true)).toBeNull();
+    expect(detached.calls.skipGiven).toBeUndefined();
+    expect(acgl2FindUnderRay(null, detached.objects, new THREE.Raycaster(), true)).toBeNull();
+    // control: threeOff off, the same detached feed lets three answer
+    expect(acgl2FindUnderRay(detached.feed, detached.objects, new THREE.Raycaster(), false)!.obj).toBe(B);
+  });
+
+  it('threeOff on a frame acgl2 did not draw: its last-frame pick data is stale, so nothing is found and the feed is never asked', () => {
+    const rc = new THREE.Raycaster();
+    const stale = fixture(new Set([1]), { guid: 1, distance: 4 }, { obj: B, distance: 6 });
+    expect(acgl2FindUnderRay(stale.feed, stale.objects, rc, true, false)).toBeNull();
+    expect(stale.calls.pickAsked).toBe(0);
+    // positive control: the same feed after a drawn frame answers
+    const drawn = fixture(new Set([1]), { guid: 1, distance: 4 }, { obj: B, distance: 6 });
+    expect(acgl2FindUnderRay(drawn.feed, drawn.objects, rc, true, true)!.obj).toBe(A);
+    expect(drawn.calls.pickAsked).toBe(1);
+    // the stale rule is a threeOff rule: with threeOff off the flag changes nothing
+    const off = fixture(new Set([1]), { guid: 1, distance: 4 }, { obj: B, distance: 6 });
+    expect(acgl2FindUnderRay(off.feed, off.objects, rc, false, false)!.obj).toBe(A);
+  });
+
+  it('acgl2 switched off live with the knob on: threeOff is false again (the host predicate), so three picks again', () => {
+    const rc = new THREE.Raycaster();
+    const f = fixture(new Set([1]), null, { obj: B, distance: 6 }, false);
+    expect(acgl2FindUnderRay(f.feed, f.objects, rc, false, false)!.obj).toBe(B);
   });
 });
