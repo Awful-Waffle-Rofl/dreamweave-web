@@ -30,6 +30,8 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('exec = "on"');
     expect(chunkTaskJs('acgl2-noexec', 2, 3)).toContain('exec = "off"');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('exec = "default"');
+    // the chunk puts the host's own executor switches back when it ends, so a later arm or tool never inherits an exec arm's
+    expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('inst.setExecutorOptions(window.__acgl2ExecDefault)');
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
   });

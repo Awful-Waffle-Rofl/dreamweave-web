@@ -58,7 +58,7 @@ function countJs(base: 'three' | 'acgl2', frames: number): string {
   for (const n of names) { glc[n] = 0; orig[n] = gl[n]; gl[n] = function () { glc[n]++; return orig[n].apply(this, arguments); }; }
   const mdExt = inst && inst.caps ? inst.caps.multiDraw : null;
   let mdOrig = null; let mdCalls = 0, mdSubdraws = 0;
-  if (mdExt && mdExt.multiDrawElementsWEBGL) { mdOrig = mdExt.multiDrawElementsWEBGL; mdExt.multiDrawElementsWEBGL = function () { mdCalls++; mdSubdraws += arguments[4] | 0; return mdOrig.apply(this, arguments); }; }
+  if (mdExt && mdExt.multiDrawElementsWEBGL) { mdOrig = mdExt.multiDrawElementsWEBGL; mdExt.multiDrawElementsWEBGL = function () { mdCalls++; mdSubdraws += arguments[6] | 0; return mdOrig.apply(this, arguments); }; }
   const ex = inst ? inst.executor : null; const exOrig = ex ? ex.execute : null;
   const per = {}; // by list kind
   const bump = (kind, k, v) => { const o = per[kind] || (per[kind] = {}); o[k] = (o[k] || 0) + v; };
@@ -112,7 +112,7 @@ function countJs(base: 'three' | 'acgl2', frames: number): string {
   }
   const div = (o) => { const r = {}; for (const k of Object.keys(o)) r[k] = typeof o[k] === 'number' ? Math.round(o[k] / ${frames} * 100) / 100 : o[k]; return r; };
   const pf = {}; for (const k of Object.keys(per)) pf[k] = div(per[k]);
-  out.perFrame = { gl: div(glc), perList: pf, dynPipelineRecords: div(dynPl), multiDrawExt: div(out.multiDrawExt), glDrawTotal: Math.round(names.reduce((s, n) => s + glc[n], 0) / ${frames} * 100) / 100 };
+  out.perFrame = { gl: div(glc), perList: pf, dynPipelineRecords: div(dynPl), multiDrawExt: div(out.multiDrawExt), glDrawTotal: Math.round((names.reduce((s, n) => s + glc[n], 0) + mdCalls) / ${frames} * 100) / 100 };
   return out;
 })()`;
 }

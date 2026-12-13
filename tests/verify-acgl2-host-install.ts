@@ -24,7 +24,7 @@ describe('acgl2 executor switches (?acgl2exec)', () => {
     ['', ACGL2_EXEC_DEFAULT], ['?acgl2=1', ACGL2_EXEC_DEFAULT], ['?acgl2exec=', ACGL2_EXEC_DEFAULT], ['?acgl2exec=bogus', ACGL2_EXEC_DEFAULT], ['?acgl2exec=coalesce,bogus', ACGL2_EXEC_DEFAULT],
     ['?acgl2exec=coalesce', { coalesce: true, multidraw: false }], ['?acgl2exec=multidraw', { coalesce: false, multidraw: true }],
     ['?acgl2exec=both', { coalesce: true, multidraw: true }], ['?acgl2exec=COALESCE,multidraw', { coalesce: true, multidraw: true }],
-    ['?acgl2exec=off', { coalesce: false, multidraw: false }], ['?acgl2exec=none', { coalesce: false, multidraw: false }],
+    ['?acgl2exec=off,both', { coalesce: true, multidraw: true }], ['?acgl2exec=off', { coalesce: false, multidraw: false }], ['?acgl2exec=none', { coalesce: false, multidraw: false }],
   ])('%s -> %j', (search, want) => { expect(acgl2ExecFromSearch(search)).toEqual(want); });
 
   it('the instance is built with the switches the URL names (what the core receives)', async () => {

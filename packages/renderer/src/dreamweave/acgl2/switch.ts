@@ -19,7 +19,7 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
  * The draw executor's two run-merging switches (acgl2 `Executor.ts`): `coalesce` turns consecutive records of one mesh over consecutive part rows into one
  * instanced draw, `multidraw` turns consecutive records sharing (pipeline, bucket, surface) into one WEBGL_multi_draw call and quietly falls back to the plain
  * draw loop where the extension is missing. `?acgl2exec=` picks them: `coalesce`, `multidraw`, `both` (or a comma list of those), `off` / `none` for neither; absent or
- * anything else keeps `ACGL2_EXEC_DEFAULT`.
+ * anything else keeps `ACGL2_EXEC_DEFAULT`. In a list the named switches win over `off` / `none` (`off,both` resolves to both).
  */
 export interface Acgl2ExecSwitches {
   coalesce: boolean;
