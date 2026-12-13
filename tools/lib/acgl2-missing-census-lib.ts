@@ -379,7 +379,7 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
     case 'shadows': {
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
       const key = Object.keys(ws).find((k) => /shadow/i.test(k) && Number(ws[k]) > 0);
-      return key ? { state: 'yes', why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { state: 'unknown', why: `no shadow caster was drawn: the debug world stats count none this frame (knobs.shadow is ${String(knobs['shadow'])}, knobs.threeOff is ${String(knobs['threeOff'])}; acgl2 draws a shadow under threeOff at the High tier unless ?acgl2shadow=0, and while three draws the frame only with ?acgl2shadow=1)` };
+      return key ? { state: 'yes', why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { state: 'unknown', why: `unmeasurable by this tool: the debug world stats carry no shadow count (knobs.shadow is ${String(knobs['shadow'])}${knobs['shadow'] === true ? '' : '; acgl2 draws no shadow while it is off, its default, ?acgl2shadow=1'})` };
     }
     default: return { state: 'unknown', why: 'no acgl2 counterpart is known for this category' };
   }
