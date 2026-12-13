@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, mean, pairedDelta, quantile, sampleSd, summarizeArms, validateArms,
+  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
   type ChunkRecord,
 } from '../tools/lib/acgl2-ab-lib.ts';
 
@@ -249,5 +249,177 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     (f.win as unknown as { __twin: unknown }).__twin = undefined;
     expect(f.run('three', 1, 1).out).toEqual({ ok: false, why: 'no game loop hook' });
+  });
+});
+
+/** Records for `three` and `acgl2` from per-rep deltas (acgl2 - three): the three arm sits at 5 ms CPU and 9 ms CPU+sync. */
+function paired(cpuDeltas: number[], totalDeltas: number[]): ChunkRecord[] {
+  const out: ChunkRecord[] = [];
+  cpuDeltas.forEach((dc, rep) => {
+    out.push({ rep, arm: 'three', cpu: [5, 5], total: [9, 9] });
+    out.push({ rep, arm: 'acgl2', cpu: [5 + dc, 5 + dc], total: [9 + totalDeltas[rep], 9 + totalDeltas[rep]] });
+  });
+  return out;
+}
+
+describe('tCritical95', () => {
+  it('is the one-sided 95% t table up to 30 df and the Cornish-Fisher expansion above, and NaN below 1', () => {
+    expect(tCritical95(1)).toBe(6.3138);
+    expect(tCritical95(7)).toBe(1.8946);
+    expect(tCritical95(23)).toBe(1.7139);
+    expect(tCritical95(30)).toBe(1.6973);
+    expect(tCritical95(40)).toBeCloseTo(1.6839, 3); // published table value
+    expect(tCritical95(120)).toBeCloseTo(1.6577, 3);
+    expect(tCritical95(1e6)).toBeCloseTo(1.6449, 3);
+    expect(Number.isNaN(tCritical95(0))).toBe(true);
+  });
+});
+
+describe('verdictFor', () => {
+  // 8 reps: deltas -1.0 -0.9 -1.1 -1.0 -0.8 -1.2 -1.0 -1.0 => mean -1, sd ~0.1195, upper95 = -1 + 1.8946 * sd / sqrt(8)
+  const D = [-1.0, -0.9, -1.1, -1.0, -0.8, -1.2, -1.0, -1.0];
+  const G = [-0.5, -0.4, -0.6, -0.5, -0.3, -0.7, -0.5, -0.5];
+  it('computes the paired delta, sd, the t upper bound and k of n for both columns (golden values from the formula by hand)', () => {
+    const v = verdictFor(paired(D, G), 'three', 'acgl2');
+    const sd = Math.sqrt((0 + 0.01 + 0.01 + 0 + 0.04 + 0.04 + 0 + 0) / 7);
+    expect(v.cpu.reps).toBe(8);
+    expect(v.cpu.mean).toBeCloseTo(-1, 10);
+    expect(v.cpu.sd).toBeCloseTo(sd, 10);
+    expect(v.cpu.upper95).toBeCloseTo(-1 + 1.8946 * sd / Math.sqrt(8), 10);
+    expect(v.cpu.bFaster).toBe(8);
+    expect(v.cpu.needFaster).toBe(6); // ceil(0.75 * 8)
+    expect(v.cpuGpu.mean).toBeCloseTo(-0.5, 10);
+    expect(v.cpuGpu.upper95).toBeCloseTo(-0.5 + 1.8946 * sd / Math.sqrt(8), 10);
+    expect(v.rule).toBe('cpu');
+    expect(v.gpuToleranceMs).toBe(0.2);
+  });
+  it('passes a clearly faster candidate under both rules', () => {
+    expect(verdictFor(paired(D, G), 'three', 'acgl2').pass).toBe(true);
+    const both = verdictFor(paired(D, G), 'three', 'acgl2', { rule: 'cpuGpu' });
+    expect(both.pass).toBe(true);
+    expect(both.cpu.pass && both.cpuGpu.pass).toBe(true);
+  });
+  it('fails on the mean: a candidate that is slower on average (upper bound above 0) fails even when k passes', () => {
+    // 6 of 8 reps faster by 0.1, 2 reps slower by 2: k = 6 meets ceil(0.75 * 8), but the mean is +0.425
+    const c = [-0.1, -0.1, -0.1, -0.1, -0.1, -0.1, 2, 2];
+    const v = verdictFor(paired(c, c), 'three', 'acgl2');
+    expect(v.cpu.bFaster).toBe(6);
+    expect(v.cpu.bFaster).toBeGreaterThanOrEqual(v.cpu.needFaster);
+    expect(v.cpu.upper95).toBeGreaterThan(0);
+    expect(v.cpu.pass).toBe(false);
+    expect(v.pass).toBe(false);
+  });
+  it('fails on k of n: a faster mean with too few winning reps fails, and 6 of 8 is the line', () => {
+    // 5 of 8 faster by 1, 3 slower by 0.05: mean about -0.6 and the upper bound below 0, but k = 5 < 6
+    const c = [-1, -1, -1, -1, -1, 0.05, 0.05, 0.05];
+    const v = verdictFor(paired(c, c), 'three', 'acgl2');
+    expect(v.cpu.upper95).toBeLessThan(0);
+    expect(v.cpu.bFaster).toBe(5);
+    expect(v.cpu.pass).toBe(false);
+    expect(v.pass).toBe(false);
+    // one more winning rep (6 of 8) passes
+    const c6 = [-1, -1, -1, -1, -1, -1, 0.05, 0.05];
+    expect(verdictFor(paired(c6, c6), 'three', 'acgl2').cpu.pass).toBe(true);
+  });
+  it('k needed is exact where 0.75 * n is an integer (n = 20 needs 15, not 16)', () => {
+    const c = Array.from({ length: 20 }, (_, i) => (i < 15 ? -1 : 0.01));
+    const v = verdictFor(paired(c, c), 'three', 'acgl2');
+    expect(v.cpu.needFaster).toBe(15);
+    expect(v.cpu.pass).toBe(true);
+  });
+  it('fails on the GPU column only when the GPU rule is on: CPU faster, CPU+sync slower than the tolerance', () => {
+    const slowGpu = D.map((d) => -d * 0.9); // +0.9 ms every rep on the CPU+sync column (sd 0.1 scale)
+    const recs = paired(D, slowGpu);
+    const cpuOnly = verdictFor(recs, 'three', 'acgl2');
+    expect(cpuOnly.cpu.pass).toBe(true);
+    expect(cpuOnly.cpuGpu.pass).toBe(false); // reported either way
+    expect(cpuOnly.pass).toBe(true); // but not counted by default
+    const withGpu = verdictFor(recs, 'three', 'acgl2', { rule: 'cpuGpu' });
+    expect(withGpu.cpu.pass).toBe(true);
+    expect(withGpu.cpuGpu.upper95).toBeGreaterThan(0.2);
+    expect(withGpu.pass).toBe(false);
+  });
+  it('the GPU tolerance is a parameter and the bound is inclusive (exactly representable values: 8, 8.25, tolerance 0.25)', () => {
+    const exact = (cpu: number, total: number): ChunkRecord[] => {
+      const out: ChunkRecord[] = [];
+      for (let rep = 0; rep < 4; rep++) { out.push({ rep, arm: 'three', cpu: [8, 8], total: [8, 8] }, { rep, arm: 'acgl2', cpu: [8 + cpu, 8 + cpu], total: [8 + total, 8 + total] }); }
+      return out;
+    };
+    const at = verdictFor(exact(-1, 0.25), 'three', 'acgl2', { rule: 'cpuGpu', gpuToleranceMs: 0.25 });
+    expect(at.cpuGpu.mean).toBe(0.25);
+    expect(at.cpuGpu.sd).toBe(0);
+    expect(at.cpuGpu.upper95).toBe(0.25); // exactly on the bound: passes only under <=
+    expect(at.cpuGpu.pass).toBe(true);
+    expect(verdictFor(exact(-1, 0.5), 'three', 'acgl2', { rule: 'cpuGpu', gpuToleranceMs: 0.25 }).cpuGpu.pass).toBe(false);
+    expect(verdictFor(exact(-1, 0.25), 'three', 'acgl2', { rule: 'cpuGpu' }).cpuGpu.pass).toBe(false); // default 0.2 < 0.25
+    expect(verdictFor(exact(-1, 0.125), 'three', 'acgl2', { rule: 'cpuGpu' }).cpuGpu.pass).toBe(true);
+    // an upper bound of exactly 0 does not pass the CPU rule (here also because no rep is faster; a strict-vs-nonstrict `< 0` cannot be told apart by data, since a bound of exactly 0 with k met needs mean = -t*sd/sqrt(n))
+    const zero = verdictFor(exact(0, 0), 'three', 'acgl2');
+    expect(zero.cpu.upper95).toBe(0);
+    expect(zero.cpu.pass).toBe(false);
+  });
+  it('needs ceil(fraction * n) winning reps, also where the float product lands just above an integer (0.55 * 100)', () => {
+    expect(0.55 * 100).toBeGreaterThan(55); // the trap: 55.00000000000001
+    const c = Array.from({ length: 100 }, (_, i) => (i < 55 ? -1 : 0.01));
+    const v = verdictFor(paired(c, c), 'three', 'acgl2', { minFasterFraction: 0.55 });
+    expect(v.cpu.needFaster).toBe(55);
+    expect(v.cpu.bFaster).toBe(55);
+    expect(v.cpu.pass).toBe(true);
+  });
+  it('refuses records that repeat a (rep, arm), as joined runs would (reps restart at 0 in each run)', () => {
+    const run = paired(D, G);
+    expect(() => pairedDelta([...run, ...run], 'three', 'acgl2', 'cpu')).toThrow(/duplicate chunk for rep 0 arm 'three'/);
+    expect(() => verdictFor([...run, ...run], 'three', 'acgl2')).toThrow(/duplicate chunk/);
+  });
+  it('never passes with fewer than two paired reps', () => {
+    const one = verdictFor(paired([-5], [-5]), 'three', 'acgl2');
+    expect(one.cpu.reps).toBe(1);
+    expect(Number.isNaN(one.cpu.upper95)).toBe(true);
+    expect(one.pass).toBe(false);
+    expect(verdictFor([], 'three', 'acgl2').pass).toBe(false);
+  });
+  it('the direction is B - A: swapping the arms flips a pass into a fail', () => {
+    expect(verdictFor(paired(D, G), 'acgl2', 'three').pass).toBe(false);
+  });
+  it('prints one row per cell with each column and the overall verdict, and says which columns count', () => {
+    const ok = verdictFor(paired(D, G), 'three', 'acgl2');
+    const slow = verdictFor(paired(D, D.map((d) => -d)), 'three', 'acgl2', { rule: 'cpuGpu' });
+    const t1 = formatVerdictTable([{ cell: 'a9b4-census (high)', verdict: ok }]);
+    expect(t1).toContain('| a9b4-census (high) | 8 | -1.00, ');
+    expect(t1).toContain('| 8/8 (6) |');
+    expect(t1).toContain('(not counted)');
+    expect(t1.split('\n').find((l) => l.startsWith('| a9b4'))!.endsWith('| PASS |')).toBe(true);
+    const t2 = formatVerdictTable([{ cell: 'inn (low)', verdict: slow }]);
+    expect(t2.split('\n').find((l) => l.startsWith('| inn'))!.endsWith('| FAIL |')).toBe(true);
+    expect(t2).not.toContain('(not counted)');
+    expect(t2).toContain('CPU+sync passes when upper95 <= 0.2 ms');
+  });
+});
+
+describe('cellVerdict (the tool\'s whole decision) and parseToleranceMs', () => {
+  const D = [-1.0, -0.9, -1.1, -1.0, -0.8, -1.2, -1.0, -1.0];
+  const faster = paired(D, D.map((d) => d / 2));
+  const slower = paired(D.map((d) => -d), D.map((d) => -d / 2)); // acgl2 slower in every rep
+  it('exits 0 for a faster acgl2 and 4 for a slower one, and takes acgl2 as B and three as A', () => {
+    const f = cellVerdict(faster, { gpu: false, gpuToleranceMs: 0.2 });
+    expect(f.exitCode).toBe(0);
+    expect(f.verdict).toMatchObject({ a: 'three', b: 'acgl2', rule: 'cpu', pass: true });
+    const s = cellVerdict(slower, { gpu: false, gpuToleranceMs: 0.2 });
+    expect(s.exitCode).toBe(4);
+    expect(s.verdict.cpu.mean).toBeGreaterThan(0);
+    expect(s.verdict.pass).toBe(false);
+  });
+  it('--verdict-gpu (gpu: true) makes the GPU column count and passes the tolerance through', () => {
+    const cpuWinsGpuLoses = paired(D, D.map((d) => -d * 0.9));
+    expect(cellVerdict(cpuWinsGpuLoses, { gpu: false, gpuToleranceMs: 0.2 }).exitCode).toBe(0);
+    const g = cellVerdict(cpuWinsGpuLoses, { gpu: true, gpuToleranceMs: 0.2 });
+    expect(g.exitCode).toBe(4);
+    expect(g.verdict.rule).toBe('cpuGpu');
+    expect(cellVerdict(cpuWinsGpuLoses, { gpu: true, gpuToleranceMs: 5 }).exitCode).toBe(0); // the tolerance reaches the rule
+  });
+  it('parses the tolerance: a number >= 0, anything else throws with the flag name', () => {
+    expect(parseToleranceMs('0.2')).toBe(0.2);
+    expect(parseToleranceMs('0')).toBe(0);
+    for (const bad of ['abc', '', ' ', '-0.1', 'NaN', 'Infinity']) expect(() => parseToleranceMs(bad), bad).toThrow(/--gpu-tolerance-ms must be a number >= 0/);
   });
 });
