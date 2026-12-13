@@ -247,7 +247,7 @@ import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
-/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (debug builds with ?acgl2=1). */
+/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (any build, `?acgl2=1`; knobs diagnostics-only). */
 const acgl2SkyWeather = new SkyWeatherEmitters();
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
@@ -2755,7 +2755,7 @@ async function main() {
   // move through instanceMatrix) — freeze them once attached (the per-cell
   // furniture pools under an EnvCell group are NOT frozen here: their parent
   // is placed after the mesh exists).
-  // DreamWeave acgl2 (dreamweave/acgl2, debug builds only; the page never carries any of it otherwise): the pooled scenery and
+  // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
   // M6: the URL switch `?acgl2=1` works in a release build too (default OFF); every other `?acgl2*` knob and the acDebug hooks stay diagnostics-only
   // (`acgl2DiagTools`): `acgl2SearchFor` hands the install nothing but the switch unless the diagnostics build has its debug tools on.
@@ -24229,7 +24229,7 @@ async function main() {
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
-  let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
+  let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (any build)
   let examineFigurePoser: ExamineFigurePoser | null = null;
   // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
   const paperdollFigure = createPaperdollFigureSource({
