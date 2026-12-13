@@ -390,6 +390,29 @@ describe('the instance buffer: it grows, and what still does not fit goes back t
   });
 });
 
+describe('F1: the hand-back back-off doubles while the drops keep coming', () => {
+  it('an emitter acgl2 keeps dropping is retried after 120 frames, then about 240, then about 480 (a full buffer does not flap it every frame)', () => {
+    let next = 1;
+    const dropping: WorldParticleManager = { adopt: () => next++, setAdoptedDrawn: () => true, destroy: () => true, wasDropped: () => true, roomFor: () => true };
+    const { fx, adopter } = world(dropping);
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
+    const rises: number[] = [];
+    let was = false;
+    for (let i = 0; i < 1200; i++) {
+      fx.update(1 / 60); adopter.frame(dropping);
+      if (sys.isExternalDraw && !was) rises.push(i);
+      was = sys.isExternalDraw;
+    }
+    // Frame 0 adopts and the first drop report comes in the same visit, so acgl2 never holds it past that frame: the first retry is HANDBACK_FRAMES later.
+    expect(rises.length).toBeGreaterThanOrEqual(3);
+    expect(rises[0]).toBeGreaterThanOrEqual(HANDBACK_FRAMES - 2);
+    expect(rises[0]).toBeLessThanOrEqual(HANDBACK_FRAMES + 2);
+    const gaps = rises.slice(1).map((r, k) => r - rises[k]);
+    expect(gaps[0]).toBeGreaterThan(HANDBACK_FRAMES * 1.9); // doubled: ~241
+    expect(gaps[1]).toBeGreaterThan(gaps[0] * 1.9); // and again: ~481
+  });
+});
+
 describe('F2: what acgl2 refused is asked again by a new manager', () => {
   const refusing: WorldParticleManager = { adopt: () => 0, setAdoptedDrawn: () => false, destroy: () => false };
   it('adopt fails on manager 1 and succeeds after a swap (and after a release)', () => {

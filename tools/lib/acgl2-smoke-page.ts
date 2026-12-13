@@ -976,6 +976,15 @@ function main(): unknown {
     results.push({ name: 'particles: an adopted emitter\'s frame is byte-identical to the emitter acgl2 started itself from the same state', samples: [], ok: ba.length === b1.length && ba.every((v, i) => v === b1[i]) });
     adopted.setAdoptedDrawn(adoptedH, false, true);
     checkAt('particles: an adopted emitter its owner says is not drawn draws nothing', pdraw(adopted, 0), centreP[0], centreP[1], [0, 0, 0]);
+    // The world layer's instance buffer grows (A4.4c review F1): a one-instance layer holding one emitter, then a second emitter arrives, and the GPU buffer is re-allocated at the upload.
+    const grow = new Particles(phost, { getFileData: () => null }, 1);
+    grow.start(emitter({}), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const g1 = pdraw(grow, 0);
+    checkAt('particles: a one-instance buffer draws its one particle', g1, centreP[0], centreP[1], r3);
+    grow.start(emitter({}), { matrix: translate(WORLD + 0.6, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
+    const g2 = pdraw(grow, 0);
+    checkAt('particles: a second emitter grows the buffer (and its GPU copy) and both draw: the first', g2, centreP[0], centreP[1], r3, `grown ${grow.stats.grown}, dropped ${grow.stats.dropped}, instances ${grow.instanceCount}`);
+    checkAt('particles: ... and the second', g2, mp[0], mp[1], r3);
     const fade = new Particles(phost, { getFileData: () => null });
     fade.start(emitter({ startTrans: 0.5, finalTrans: 0.5 }), { matrix: translate(WORLD, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: true });
     results.push({ name: 'particles: a fading emitter has no opaque-pass record (its batches go to the blended pipeline)', samples: [], ok: (() => { pdraw(fade, 0); return fade.recordCount(0) === 0 && fade.recordCount(1) === 1; })() });
