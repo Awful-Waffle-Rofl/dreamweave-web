@@ -180,6 +180,75 @@ describe('githooks/pre-push: TypeScript detection survives big diffs', () => {
   });
 });
 
+describe('githooks/pre-push + tools/sim-tsc.sh: a sim-queue tsc pass stands in for the local run', () => {
+  const SIM_TSC = join(ROOT, 'tools', 'sim-tsc.sh');
+  const GATE_LIB = join(ROOT, 'tools', 'lib', 'deploy-gate.sh');
+  function tsRepo() {
+    const repo = newRepo();
+    const base = git(repo, 'rev-parse', 'HEAD').trim();
+    write(repo, 'src/a.ts', 'export const a = 1;\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'ts');
+    return { repo, base, head: git(repo, 'rev-parse', 'HEAD').trim() };
+  }
+  /** Runs the hook with a fake npx that records whether the local tsc ran and exits `npxCode`. */
+  function prePush(repo: string, lines: string, npxCode = 0) {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const marker = join(dir, 'tsc-ran');
+    rmSync(marker, { force: true });
+    writeFileSync(join(bin, 'npx'), `#!/bin/bash\ntouch '${marker}'\nexit ${npxCode}\n`);
+    chmodSync(join(bin, 'npx'), 0o755);
+    const env = { ...process.env, ...GIT_ENV, DREAMWEAVE_PRIVACY_NO_FETCH: '1', PATH: `${bin}:${process.env.PATH}` };
+    const r = spawnSync('bash', [PREPUSH], { cwd: repo, input: lines, encoding: 'utf8', env });
+    return { code: r.status, tsc: existsSync(marker), err: r.stderr };
+  }
+  /** Runs tools/sim-tsc.sh in `repo` (which gets a copy of deploy-gate.sh) with a fake `sim` exiting `simCode`. */
+  function simTsc(repo: string, simCode: number) {
+    mkdirSync(join(repo, 'tools', 'lib'), { recursive: true });
+    writeFileSync(join(repo, 'tools', 'lib', 'deploy-gate.sh'), execFileSync('cat', [GATE_LIB], { encoding: 'utf8' }));
+    const args = join(dir, 'sim-args');
+    const sim = join(dir, 'fake-sim');
+    writeFileSync(sim, `#!/bin/bash\nprintf '%s\\n' "$@" > '${args}'\nexit ${simCode}\n`);
+    chmodSync(sim, 0o755);
+    const r = spawnSync('bash', [SIM_TSC], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV, SIM_TSC_BIN: sim } });
+    return { code: r.status, out: r.stdout + r.stderr, args: existsSync(args) ? execFileSync('cat', [args], { encoding: 'utf8' }) : '' };
+  }
+
+  it('a passing queue job stamps the tree, and the hook then skips the local tsc', () => {
+    const { repo, base, head } = tsRepo();
+    const s = simTsc(repo, 0);
+    expect(s.code).toBe(0);
+    expect(s.args).toContain(`commit:${head}`); // the committed tree, never the working tree
+    expect(s.args).not.toContain('--machine');
+    const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 1);
+    expect(r.code).toBe(0);
+    expect(r.tsc).toBe(false);
+    expect(r.err).toContain('sim queue');
+  });
+
+  it('a failing queue job records nothing: the hook runs the local tsc and blocks on its failure, naming sim-tsc.sh', () => {
+    const { repo, base, head } = tsRepo();
+    expect(simTsc(repo, 1).code).toBe(1);
+    const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 1);
+    expect(r.code).toBe(1);
+    expect(r.tsc).toBe(true);
+    expect(r.err).toContain('tools/sim-tsc.sh');
+  });
+
+  it('a stamp for another tree does not count: a later commit runs the local tsc again', () => {
+    const { repo, base } = tsRepo();
+    expect(simTsc(repo, 0).code).toBe(0);
+    write(repo, 'src/b.ts', 'export const b = 2;\n');
+    git(repo, 'add', 'src/b.ts');
+    git(repo, 'commit', '-q', '-m', 'more');
+    const head2 = git(repo, 'rev-parse', 'HEAD').trim();
+    const r = prePush(repo, `refs/heads/feature ${head2} refs/heads/feature ${base}\n`, 0);
+    expect(r.code).toBe(0);
+    expect(r.tsc).toBe(true);
+  });
+});
+
 describe('lockfile-drift (tools/ci-local.sh dependency check)', () => {
   const lock = {
     packages: {

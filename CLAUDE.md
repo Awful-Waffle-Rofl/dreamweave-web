@@ -95,6 +95,9 @@ Read `NOTICE.md` for what this fork is and is not.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
   alone before treating it as a regression.
 - A new worktree has no `node_modules`: run `npm ci` in it first.
+- The pre-push hook's `tsc -b` does not need a local install: `bash tools/sim-tsc.sh [<rev>]` (in the background)
+  type-checks the committed tree on the sim queue and records the pass by tree, and the hook then skips its local
+  run for a pushed commit with that exact tree (owner, 2026-12-12). Commit first; a later commit needs a new run.
 - To run tests on another PC through the sim queue, use `tools/sim-vitest.sh`: it finds the dats on whichever machine
   runs it (`$ACJS_DAT_DIR`, then `/mnt/c/Turbine/Asheron's Call`, then `~/ace-dats`; exit 3 if none), runs `npm ci` when
   `node_modules` is missing, sets `ACJS_TEST_LOCK=0`, and prints `VITEST_EXIT=<code>` last (`--tsc` runs
