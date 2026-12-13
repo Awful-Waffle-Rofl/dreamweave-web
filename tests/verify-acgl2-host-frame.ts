@@ -44,6 +44,7 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
       renderer.renders.push({ visible: state(), autoClear: autoClearNow, rt: currentRt !== null, bg: scene.background !== null });
     },
     getDrawingBufferSize: (t) => t.set(800, 600),
+    getContext: () => ({ RASTERIZER_DISCARD: 0x8c89, SCISSOR_TEST: 0x0c11, enable: (c: number) => log.push(`gl.enable(${c})`), disable: (c: number) => log.push(`gl.disable(${c})`), scissor: (x: number, y: number, w: number, h: number) => log.push(`gl.scissor(${x},${y},${w},${h})`) }) as unknown as WebGL2RenderingContext,
   };
   const acgl2: Acgl2FrameApi = {
     beginFrame: (f) => { log.push(`beginFrame(srgb=${f.outputSrgb})`); if (opts.throwIn === 'beginFrame') throw new Error('boom beginFrame'); },
@@ -52,7 +53,8 @@ function rig(opts: { rt?: THREE.WebGLRenderTarget | null; throwIn?: 'beginFrame'
     invalidateGlState: () => { log.push('invalidateGlState'); },
   };
   const builder = new FrameInputBuilder({ scene, camera, sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1.25, degMul: () => 0.5, degradeDistance: () => 37, landscapeTexScale: () => 2, anisotropy: () => 1 });
-  const run = (o: { skyScene?: boolean } = {}) => drawAcgl2Frame({
+  const run = (o: { skyScene?: boolean; gpuProbe?: 'none' | 'discard' | 'scissor' } = {}) => drawAcgl2Frame({
+    ...(o.gpuProbe ? { gpuProbe: o.gpuProbe } : {}),
     renderer, scene, camera, acgl2,
     sky: [sky, skyGroup], ported: [terrain, building, punch], skyScene: o.skyScene ? skyScene : null,
     input: (srgb) => builder.build(srgb),
@@ -77,6 +79,25 @@ const CANVAS_FRAME = [
 ];
 
 describe('acgl2 host frame order', () => {
+  it('gpuProbe discard wraps acgl2\'s opaque and alpha draws (and only those) in RASTERIZER_DISCARD; scissor in a 1x1 scissor; none touches no GL state', () => {
+    const d = rig(); d.run({ gpuProbe: 'discard' });
+    const at = (log: string[], k: string): number => log.findIndex((x) => x.startsWith(k));
+    expect(d.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(35977)', 'gl.disable(35977)', 'gl.enable(35977)', 'gl.disable(35977)']);
+    expect(at(d.log, 'gl.enable') < at(d.log, 'drawOpaque') && at(d.log, 'drawOpaque') < at(d.log, 'gl.disable')).toBe(true);
+    const a = d.log.indexOf(d.log.filter((x) => x.startsWith('drawAlpha'))[0]);
+    expect(d.log.indexOf('gl.enable(35977)', at(d.log, 'gl.disable') + 1) < a && a < d.log.lastIndexOf('gl.disable(35977)')).toBe(true);
+    const s = rig(); s.run({ gpuProbe: 'scissor' });
+    expect(s.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(3089)', 'gl.scissor(0,0,1,1)', 'gl.disable(3089)', 'gl.enable(3089)', 'gl.scissor(0,0,1,1)', 'gl.disable(3089)']);
+    const n = rig(); n.run({ gpuProbe: 'none' });
+    expect(n.log.some((x) => x.startsWith('gl.'))).toBe(false);
+  });
+
+  it('gpuProbe is turned back off when the probed draw throws', () => {
+    const r = rig({ throwIn: 'drawOpaque' });
+    expect(() => r.run({ gpuProbe: 'discard' })).toThrow();
+    expect(r.log.filter((x) => x.startsWith('gl.'))).toEqual(['gl.enable(35977)', 'gl.disable(35977)']);
+  });
+
   it('draws sky -> acgl2 opaque -> three main (autoClear off, sky and ported hidden) -> acgl2 alpha, resetting state and the target between', () => {
     const r = rig();
     r.run();

@@ -27,6 +27,11 @@ describe('arm table', () => {
     expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
+    // the GPU-bisect arms (H5) are the only ones with a probe, and each sets exactly the probe it names; every other arm leaves it 'none'
+    expect(ARM_SPECS.filter((a) => a.gpuProbe !== undefined).map((a) => `${a.name}:${a.gpuProbe}`)).toEqual(['opaque-discard:discard', 'opaque-scissor:scissor', 'acgl2-discard:discard']);
+    expect(armSpec('opaque-discard')).toMatchObject({ on: true, stopAfter: 'opaque', noPorted: false, legacy: false });
+    expect(chunkTaskJs('opaque-discard', 2, 3)).toContain('probe = "discard"');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('probe = "none"');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);
@@ -165,7 +170,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const seenTimes: number[] = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none' };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
