@@ -380,6 +380,9 @@ export class Viewport {
   private variantCull = false;
   /** Whether the render in progress draws into an image target (`ViewportTarget.image`): read by `pipelines()`, which the particle layer calls too. */
   private imageMode = false;
+  /** The pixel size of the target the render in progress draws into (the rect, or the whole image target): ints in fields, because a double passed to `prepareFrame` would box. */
+  private renderW = 1;
+  private renderH = 1;
   private off: ViewportOffscreen | null = null;
 
   // draw lists
@@ -500,8 +503,9 @@ export class Viewport {
 
   // ------------------------------------------------------------------------------------------------------------- frame
   /** Write the Frame inputs of this viewport (camera matrices, light and ambient) into `lastFrame`; `render` calls it. */
-  private prepareFrame(timeSec: number, aspect: number, image: boolean): void {
+  private prepareFrame(timeSec: number, image: boolean): void {
     const f = this.lastFrame;
+    const aspect = this.renderW / this.renderH;
     const lens = resolveLensInto(this.resolved, this.lens, aspect);
     f.fovDeg = lens.fovDeg; f.near = lens.near; f.aspect = aspect;
     const pose = creatureCameraPoseInto(this.pose, this.cameraPos, this.rollDeg);
@@ -550,7 +554,8 @@ export class Viewport {
     if (this.ubos === null) this.ubos = new FrameUbos(gl, cache, 1);
     const r = this.rect;
     const rx = image ? 0 : r.x, ry = image ? 0 : r.y, rw = image ? target.width! : r.width, rh = image ? target.height! : r.height;
-    this.prepareFrame(timeSec, rw / rh, image);
+    this.renderW = rw; this.renderH = rh;
+    this.prepareFrame(timeSec, image);
     this.fill();
     // Bring the shared GPU data up to date (the same set the world's passes flush).
     cache.bindDrawFramebuffer(fb);
