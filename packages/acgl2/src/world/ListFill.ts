@@ -31,7 +31,7 @@ import {
 } from '@ac/world-geom';
 import { REC_INTS } from '../draw/Executor.js';
 import {
-  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
+  CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH,
 } from '../draw/Pipelines.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import type { BatchTable } from './ModelLib.js';
@@ -55,7 +55,6 @@ function rankOf(pipeline: number): number {
     case PIPE_LAND: return 0;
     case PIPE_PUNCH: return 1;
     case PIPE_MESH_OPAQUE: return 2;
-    case PIPE_MESH_OPAQUE_LEQUAL: return 3;
     case PIPE_CELL: return CELL_RANK_BASE;
     case PIPE_CELL_CLIP: return CELL_RANK_BASE + 1;
     default: return TAIL_RANK;

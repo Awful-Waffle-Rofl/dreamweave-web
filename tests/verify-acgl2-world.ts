@@ -258,6 +258,42 @@ describe('acgl2 world: list order', () => {
   });
 });
 
+describe('acgl2 world: building punch side gate (retail ConstructView @ 005a59a0 returns before DrawPortalPolyInternal @ 0059bc90 on the wrong side)', () => {
+  // Two doorway polygons of one building, both on the part-local plane x = 0 (normal +x): polygon 0 (indices 0..6) is portal_side 0 (the viewer must be on +x),
+  // polygon 1 (indices 6..12) is portal_side 1 (the viewer must be on -x). [offset, count, nx, ny, nz, d, requirePositive]
+  const SIDES = [0, 6, 1, 0, 0, 0, 1, 6, 6, 1, 0, 0, 0, 0];
+  const punchRecords = (r: Rig, cam: [number, number, number], m: Float64Array, sides: number[] | null): number[][] => {
+    const slot = r.w.addBlock(0x00000000);
+    const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
+    const c = addChain(r, [mesh]);
+    const pun = r.w.addPunchMesh(100, 12, sides);
+    r.w.addPart(slot, c, m, m[12], m[13], m[14], 0, pun);
+    r.w.cull(frame(cam));
+    return records(r.w.opaqueList, r.w.opaqueCount).filter((x) => x[0] === PIPE_PUNCH).map((x) => x.slice(1));
+  };
+
+  it('pushes only the polygons whose enterable side the camera is on', () => {
+    // Part at world x = 96: its plane is x = 96. Camera at x = 116 is on +x: polygon 0 only. Camera at x = 76 is on -x: polygon 1 only.
+    expect(punchRecords(rig(), [116, 3, 60], matrix(96, 0, 100), SIDES)).toEqual([[-1, 0, 0, 100, 6]]);
+    expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), SIDES)).toEqual([[-1, 0, 0, 106, 6]]);
+  });
+
+  it('a camera in the plane passes both sides (the retail epsilon), and a part without sides always draws its whole range', () => {
+    expect(punchRecords(rig(), [96, 3, 60], matrix(96, 0, 100), SIDES)).toEqual([[-1, 0, 0, 100, 6], [-1, 0, 0, 106, 6]]);
+    expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), null)).toEqual([[-1, 0, 0, 100, 12]]);
+  });
+
+  it('places the plane by the part matrix: a building turned half way round faces the other way', () => {
+    const turned = matrix(96, 0, 100); turned[0] = -1; turned[10] = -1; // 180 degrees about the up axis
+    expect(punchRecords(rig(), [116, 3, 60], turned, SIDES)).toEqual([[-1, 0, 0, 106, 6]]);
+    expect(punchRecords(rig(), [76, 3, 60], turned, SIDES)).toEqual([[-1, 0, 0, 100, 6]]);
+  });
+
+  it('a back-facing portal pushes no PIPE_PUNCH at all', () => {
+    expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), [0, 12, 1, 0, 0, 0, 1])).toEqual([]);
+  });
+});
+
 describe('acgl2 world: per-frame cost', () => {
   it('works without growing any pool or list once warm, and allocates nothing per frame', () => {
     const r = rig();
