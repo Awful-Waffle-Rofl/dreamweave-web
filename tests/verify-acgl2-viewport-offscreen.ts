@@ -252,6 +252,23 @@ describe('OffscreenView.read', () => {
   });
 });
 
+describe('Viewport.placeAtOrigin (the host seam\'s pose call)', () => {
+  it('poses the object with the entry creatureEntryInto gives at the origin for the heading, and the frames it was handed', () => {
+    const { vp, h } = rig();
+    const seen: Array<{ entry: number[]; frames: unknown }> = [];
+    const real = vp.objects.setPose.bind(vp.objects);
+    vp.objects.setPose = (hh, entry, frames) => { seen.push({ entry: Array.from(entry as ArrayLike<number>), frames }); return real(hh, entry, frames); };
+    const frames = [null];
+    expect(vp.placeAtOrigin(h, 191.3679, frames)).toBe(true);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].entry).toEqual(Array.from(creatureEntryInto(new Float64Array(16), [0, 0, 0], 191.3679)));
+    expect(seen[0].frames).toBe(frames);
+    vp.placeAtOrigin(h, 90);
+    expect(seen[1].entry).toEqual(Array.from(creatureEntryInto(new Float64Array(16), [0, 0, 0], 90)));
+    expect(vp.placeAtOrigin(h + 1000, 0)).toBe(false); // a dead handle
+  });
+});
+
 const CELL_TO_MESH = new Map<number, number>([PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD].map((m) => [CELL_PIPELINE_OF[m], m]));
 
 describe('imageBlend: the alpha factors of an image target, per pipeline of the standard table', () => {

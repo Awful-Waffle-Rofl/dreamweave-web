@@ -1,3 +1,5 @@
+import { viewKnobsFromSearch, type Acgl2ViewKnobs } from './creatureViews.js';
+
 /** The URL spellings of the acgl2 switch: `?acgl2=1` (also `true`, `on`, `yes`) turns it on, anything else (or no parameter) is off. */
 export function acgl2Requested(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2');
@@ -78,6 +80,8 @@ export interface Acgl2Handle {
 }
 
 export interface Acgl2Knobs {
+  /** The CreatureMode views (A4.8c.2): which kinds acgl2 draws, see creatureViews.ts `Acgl2ViewKnobs`. */
+  views: Acgl2ViewKnobs;
   /** Do not hide the ported roots from three's main pass (three draws its own world as well as acgl2). With the cell feed attached acgl2 still draws the cells, and three's cell drawables are not hidden either, so every cell renders twice: a debug A/B only. */
   noPorted: boolean;
   /** Return from the frame early, after the named step (the rest of the frame is not drawn): what the frame holds at that point. */
@@ -100,7 +104,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
