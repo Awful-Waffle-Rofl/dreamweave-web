@@ -3,10 +3,13 @@
  * Page task and classification: tools/lib/acgl2-three-census-lib.ts. Needs a debug build (acgl2 is installed only there), so run it
  * through the live wrapper, which serves this worktree with Vite:
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero]
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero] [--advance 16]
  *
  * M6: every three render in a frame counts (hook-time renders, shadow pass, sky pre-pass, post quads, main pass); only the four tagged overlays
- * are exempt. The acgl2 arm prints the per-source residue; --expect-zero exits 1 when any measured frame of an acgl2-on arm has a non-overlay draw.
+ * are exempt. The acgl2 arm prints the per-source residue and the hooks' own counters. --expect-zero fails closed (exit 1): no acgl2-on arm, fewer measured
+ * frames than --frames, no draw sampled, a frame without a main pass entry, a hook that rendered what the census did not count, or any non-overlay
+ * draw. --advance <ms> moves the frozen clock (and so dt) on by that much per frame instead of holding it still (default 0, frozen). A clean gate
+ * means clean in the steady state that was sampled (this scene, this tier, these frames), not that no hook ever renders.
  * Crowd scenarios run through tools/crowd-spot-lock.sh like every crowd job. Output: <runs-dir>/<label>/census.json (every draw of every frame
  * of every arm, plus the per-render() passes and acgl2's stats) and the per-frame table on stdout.
  */
@@ -17,7 +20,7 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { validateArms, armSpec } from './lib/acgl2-ab-lib.ts';
-import { censusTaskJs, formatCensus, formatResidue, residueOf, summarizeCensus, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -31,7 +34,8 @@ async function main(): Promise<number> {
   const arms = arg('arms', 'acgl2,three').split(',').filter(Boolean);
   const frames = Number(arg('frames', '2')), warm = Number(arg('warm', '30'));
   const expectZero = process.argv.includes('--expect-zero');
-  let residueFailed = false;
+  const advance = Number(arg('advance', '0'));
+  const evidence: ArmEvidence[] = [];
   validateArms(arms);
   const log = (s: string): void => { console.error(s); };
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
@@ -56,23 +60,29 @@ async function main(): Promise<number> {
       const results: Array<CensusFrameResult & { arm: string }> = [];
       for (const arm of arms) {
         const spec = armSpec(arm);
-        const r = await page.evaluate(censusTaskJs(spec.on, arm, warm, frames)) as CensusFrameResult;
+        const r = await page.evaluate(censusTaskJs(spec.on, arm, warm, frames, advance)) as CensusFrameResult;
         if (!r.ok) { log(`[census] ${arm}: ${r.why ?? 'failed'}`); return 3; }
         if (spec.on && r.enabledSeen !== true) { log(`[census] arm ${arm}: acgl2 was not enabled after the frames`); return 3; }
         results.push({ ...r, arm });
         const rows = r.rows ?? [];
         console.log(`\n## ${scenarioName} arm ${arm} (acgl2 ${r.enabledSeen}): ${rows.length} draws over ${frames} frames; world ${JSON.stringify(r.world)}; info ${JSON.stringify(r.info)}; acgl2 stats ${JSON.stringify(r.stats)}`);
-        for (const p of r.passes ?? []) if (p.frame === 0) console.log(`  render() pass frame ${p.frame}: ${p.scene} calls ${p.calls} triangles ${p.triangles}`);
+        for (const p of r.passes ?? []) if (p.frame === 0) console.log(`  render() pass frame ${p.frame}: ${p.scene} draws (innermost) ${p.calls} triangles ${p.triangles}`);
         console.log(`\n${formatCensus(summarizeCensus(rows, 0))}`);
         const perFrame = Array.from({ length: frames }, (_, f) => residueOf(rows, f));
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
-        if (expectZero && spec.on && perFrame.some((x) => x.total > 0)) residueFailed = true;
+        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null });
+        for (const h of r.hooks?.after ?? []) console.log(`  hook counter ${h.path}: renders ${h.renders}, refreshes ${h.refreshes}, faces ${h.faces}, reason ${h.reason}`);
         await page.waitForTimeout(300);
       }
       writeFileSync(join(dir, 'census.json'), JSON.stringify({ scenario: scenarioName, preset: scenario.preset, at: new Date().toISOString(), frames, warm, results }) + '\n');
       log(`[census] wrote ${join(dir, 'census.json')}`);
-      if (residueFailed) { log(`[census] --expect-zero: three still draws non-overlay residue under acgl2 (breakdown above)`); return 1; }
+      if (expectZero) {
+        const v = expectZeroVerdict(evidence, frames);
+        for (const n of v.notes) console.log(`  note: ${n}`);
+        if (!v.ok) { for (const f of v.failures) log(`[census] --expect-zero FAIL: ${f}`); return 1; }
+        log('[census] --expect-zero: clean in the sampled steady state');
+      }
       return 0;
     } finally {
       try { if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {

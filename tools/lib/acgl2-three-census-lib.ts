@@ -58,6 +58,9 @@ export interface CensusRow {
   batch: { shown: number; roots: number; rootsDrawnByAcgl2: number; partsUnderDrawnRoots: number; sample: string[] } | null;
 }
 
+/** One hook counter found on the page (a capture's refreshes / faces, a mirror's renders / reason). */
+export interface HookCounter { path: string; renders: number | null; refreshes: number | null; faces: number | null; reason: string | null }
+
 export interface CensusPass { frame: number; scene: string; calls: number; triangles: number }
 
 export interface CensusFrameResult {
@@ -68,8 +71,10 @@ export interface CensusFrameResult {
   enabledSeen?: boolean | null;
   frames?: number;
   rows?: CensusRow[];
-  /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). */
+  /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). A draw is attributed to the INNERMOST render() it ran in, so the entries sum to the rows (a shadow draw inside the main render() counts for the main entry). */
   passes?: CensusPass[];
+  /** The hooks' own counters before and after the measured frames (best effort: empty when the host handle exposes none). */
+  hooks?: { before: HookCounter[]; after: HookCounter[] | null } | null;
   /** acgl2's own stats after the last frame. */
   stats?: Record<string, number> | null;
   /** Server objects, drawn roots (newest stamp), batch totals. */
@@ -82,7 +87,8 @@ export interface CensusFrameResult {
  * The page task: `warm` unmeasured frames, then `frames` census frames, with `arm` set the way the A/B tool sets it (`on`: acgl2 switch).
  * Time, Math.random and the camera are held still, like the A/B chunk. No backtick may appear in this string.
  */
-export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number): string {
+export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number, advanceMs = 0): string {
+  const adv = Number.isFinite(advanceMs) && advanceMs > 0 ? advanceMs : 0;
   return `(() => {
   const on = ${JSON.stringify(on)}, armName = ${JSON.stringify(arm)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
@@ -91,7 +97,8 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const perf = window.performance, realNow = perf.now.bind(perf);
   const ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  const t0 = realNow(), d0 = Date.now();
+  const t0 = realNow(), d0 = Date.now(), adv = ${adv};
+  let tick = 0;
   let seed = 0;
   const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -99,13 +106,33 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, stats: null, world: null, info: null };
   dbg.setAcgl2(on);
-  Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0;
+  Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
   const rootOf = (o) => { let n = o; while (n.parent && !n.parent.isScene) n = n.parent; return n; };
   const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
+  // The hooks' own counters (capture refreshes / faces, mirror renders / reason), found by a bounded walk of the host handle: any object with a numeric
+  // renders or refreshes. Snapshotted around the measured frames so the verdict can fail a hook that rendered what the census did not see.
+  const probeHooks = () => {
+    const found = [], seen = new Set(); let visited = 0;
+    const skipKey = /^(scene|renderer|camera|parent|domElement|children|canvas|gl|context)$/;
+    const walk = (o, path, d) => {
+      if (!o || typeof o !== 'object' || seen.has(o) || d > 4 || visited > 4000) return;
+      if (o === window || o.isObject3D || o.isMaterial || o.isBufferGeometry || o.isTexture || o.isWebGLRenderer || o.nodeType || ArrayBuffer.isView(o)) return;
+      seen.add(o); visited++;
+      let keys; try { keys = Object.keys(o); } catch (e) { return; }
+      const num = (k) => { try { return typeof o[k] === 'number' ? o[k] : null; } catch (e) { return null; } };
+      if (num('renders') !== null || num('refreshes') !== null) {
+        let reason = null; try { reason = typeof o.reason === 'string' ? o.reason : null; } catch (e) { reason = null; }
+        found.push({ path, renders: num('renders'), refreshes: num('refreshes'), faces: num('faces'), reason });
+      }
+      for (const k of keys.slice(0, 80)) { if (skipKey.test(k)) continue; let v; try { v = o[k]; } catch (e) { continue; } if (v && typeof v === 'object') walk(v, path + '.' + k, d + 1); }
+    };
+    try { walk(ac, 'ac', 0); } catch (e) { /* best effort */ }
+    return found;
+  };
   let frameNo = 0, measuring = false;
   const pending = [];
   const stack = [];
@@ -119,7 +146,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       return prevRender.apply(this, arguments);
     };
     const one = () => {
-      reseed();
+      reseed(); tick++;
       window.requestAnimationFrame = () => 0;
       try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; }
     };
@@ -131,7 +158,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       if (measuring) {
         const tris = r.info.render.triangles - t0c;
         pending.push({ frame: frameNo, pass: tagOf(scene), object, material, camera, calls: 1, tris, rt: r.getRenderTarget() !== null });
-        for (const e of stack) { e.draws += 1; e.tris += tris; }
+        if (stack.length) { const e = stack[stack.length - 1]; e.draws += 1; e.tris += tris; }
       }
       return res;
     };
@@ -142,9 +169,11 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
         if (measuring) { stack.pop(); out.passes.push({ frame: ent.frame, scene: ent.scene, calls: ent.draws, triangles: ent.tris }); }
       }
     };
+    out.hooks = { before: probeHooks(), after: null };
     measuring = true;
     for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); }
     measuring = false;
+    out.hooks.after = probeHooks();
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     // The roots acgl2 posed in its newest object update carry the newest stamp: those are the roots acgl2 drew this frame.
     let max = -1, drawnRoots = 0;
@@ -221,7 +250,16 @@ export type Owner =
  * their scene children, warmups included. A draw whose root (or any ancestor) carries one is the only exemption from the M6 residue count.
  * The names are copied here on purpose (the census does not import the overlay modules): a rename turns the overlay into residue, which is loud.
  */
-export const OVERLAY_ROOT_RE = /^(quest-marker|pin-beam|pin-pool|pin-label|nav-beam|nav-ring|nav-label|patrol-markers)/;
+export const OVERLAY_ROOT_RE = /^(quest-marker|pin-beam|pin-pool|pin-label|nav-beam|nav-ring|nav-label|patrol-markers)(-warmup)?$/;
+
+/**
+ * A row is an overlay draw when its ROOT node carries an overlay name, or it is a direct child of a root that is not a server object and the child
+ * carries one. An overlay name on a deeper descendant, or under a server-object root, is not exempt (it would hide real residue).
+ */
+export function isOverlayRow(row: Pick<CensusRow, 'guid' | 'chain' | 'rootName'>): boolean {
+  if (OVERLAY_ROOT_RE.test(row.rootName)) return true;
+  return row.guid === null && row.chain.length === 2 && OVERLAY_ROOT_RE.test(row.chain[0]);
+}
 
 /** The census class of a draw: A double draw (acgl2 also drew it), B not yet ported (an M6 work item), C intended three (UI or overlay). */
 export type Verdict = 'A' | 'B' | 'C';
@@ -239,11 +277,11 @@ const RULES: ReadonlyArray<readonly [Owner, RegExp]> = [
 /** The owner of a row, from what the page recorded (rules are checked on the chain names, nearest ancestor first). */
 export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'name' | 'rootName' | 'chain' | 'batch' | 'pass' | 'material'>): Owner {
   // The four tagged overlays are the only exemption; a looser name match (label, ring, marker) would hide real residue.
-  if ([row.rootName, ...row.chain].some((n) => OVERLAY_ROOT_RE.test(n))) return 'ui-overlay';
+  if (isOverlayRow(row)) return 'ui-overlay';
   // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain; they count as residue.
-  if (row.pass.startsWith('other:Mesh')) return 'post-process';
+  if (row.pass === 'other:Mesh') return 'post-process';
   // The one unnamed ShaderMaterial mesh in the sky pre-pass scene is the sky dome (SkyboxRenderer): acgl2 does not draw it.
-  if (row.pass.startsWith('other:Scene') && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
+  if (row.pass === 'other:Scene' && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
   if (row.batch) return 'object-batch';
   if (row.player) return row.wielded ? 'wielded' : 'player';
   if (row.guid !== null) return row.wielded ? 'wielded' : 'server-object';
@@ -290,16 +328,17 @@ export function formatCensus(lines: readonly CensusLine[]): string {
 
 /**
  * The source of a draw for the M6 residue breakdown: which three render made it. 'overlay' is the exemption; every other source counts.
- * shadow-pass (scene null), post-composite (a FullScreenQuad mesh), sky-prepass (the sky scene), hook:<scene> (a named offscreen scene a
+ * shadow-pass (scene null), post-composite (exactly the scene tag other:Mesh, a FullScreenQuad), sky-prepass (exactly other:Scene), hook:main-rt (a main-scene pass into an offscreen target), hook:<scene> (a named offscreen scene a
  * frame hook rendered: water mirror, sky capture, haze probe), main:<owner> (the main scene, by who owns the draw).
  */
 export function sourceOf(row: CensusRow): string {
   const owner = ownerOf(row);
   if (owner === 'ui-overlay') return 'overlay';
   if (row.pass === 'shadow') return 'shadow-pass';
-  if (row.pass.startsWith('other:Mesh')) return 'post-composite';
-  if (row.pass.startsWith('other:Scene')) return 'sky-prepass';
+  if (row.pass === 'other:Mesh') return 'post-composite';
+  if (row.pass === 'other:Scene') return 'sky-prepass';
   if (row.pass.startsWith('other:')) return `hook:${row.pass.slice('other:'.length)}`;
+  if (row.rt) return 'hook:main-rt';
   return `main:${owner}`;
 }
 
@@ -330,4 +369,58 @@ export function residueOf(rows: readonly CensusRow[], frame: number): Residue {
 export function formatResidue(res: Residue): string {
   const head = `residue ${res.total} draws (overlay exempt: ${res.overlay})`;
   return [head, ...res.bySource.map((s) => `  ${s.source}: ${s.draws} draws, ${s.triangles} triangles`)].join('\n');
+}
+
+/** The evidence one measured arm leaves for the --expect-zero verdict. */
+export interface ArmEvidence {
+  arm: string;
+  /** acgl2 was switched on for this arm. */
+  on: boolean;
+  /** Frames the page reports it measured. */
+  frames: number;
+  rows: readonly CensusRow[];
+  passes: readonly CensusPass[];
+  hooks?: { before: readonly HookCounter[]; after: readonly HookCounter[] | null } | null;
+}
+
+/** Hook counters that moved over the measured frames but left no matching three render in the census (a hollow sample). */
+export function hookVerdict(ev: Pick<ArmEvidence, 'rows' | 'hooks'>): { failures: string[]; notes: string[] } {
+  const failures: string[] = [], notes: string[] = [];
+  const h = ev.hooks;
+  if (!h || !h.after || h.after.length === 0) { notes.push('no hook counters reachable from the page: a clean gate says nothing about hooks that did not render here'); return { failures, notes }; }
+  const hookRows = (re: RegExp): number => ev.rows.filter((r) => re.test(r.pass)).length;
+  const anyHook = ev.rows.filter((r) => r.pass.startsWith('other:') && r.pass !== 'other:Mesh' && r.pass !== 'other:Scene').length;
+  for (const a of h.after) {
+    const b = h.before.find((x) => x.path === a.path);
+    const dr = (a.renders ?? 0) - (b?.renders ?? 0), df = (a.refreshes ?? 0) - (b?.refreshes ?? 0);
+    notes.push(`${a.path}: renders ${b?.renders ?? '-'} -> ${a.renders ?? '-'}, refreshes ${b?.refreshes ?? '-'} -> ${a.refreshes ?? '-'}, faces ${a.faces ?? '-'}, reason ${a.reason ?? '-'}`);
+    if (dr > 0 && /mirror/i.test(a.path) && hookRows(/^other:dwWaMirror\.carrier$/) === 0) failures.push(`${a.path} reports ${dr} render(s) but the census saw no other:dwWaMirror.carrier draw`);
+    else if ((dr > 0 || df > 0) && !/mirror/i.test(a.path) && anyHook === 0 && hookRows(/^shadow$/) === 0) failures.push(`${a.path} reports ${dr} render(s) / ${df} refresh(es) but the census saw no hook-time draw`);
+  }
+  return { failures, notes };
+}
+
+/**
+ * The --expect-zero verdict, fail closed: no acgl2-on arm, an on-arm that measured fewer (or other) frames than asked, no rows at all, a frame with no
+ * main pass entry, a hook that rendered unseen, or any non-overlay draw all fail. A pass means clean in the steady state that was measured.
+ */
+export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: number): { ok: boolean; failures: string[]; notes: string[] } {
+  const failures: string[] = [], notes: string[] = [];
+  const on = arms.filter((a) => a.on);
+  if (on.length === 0) failures.push('no acgl2-on arm was measured (--arms must include one that switches acgl2 on)');
+  if (!(wantFrames >= 1)) failures.push(`--frames must be at least 1 (got ${wantFrames})`);
+  for (const a of on) {
+    if (a.frames < 1) failures.push(`${a.arm}: measured ${a.frames} frames`);
+    else if (a.frames !== wantFrames) failures.push(`${a.arm}: measured ${a.frames} frames, asked for ${wantFrames}`);
+    if (a.rows.length === 0) failures.push(`${a.arm}: the census recorded no draw at all (nothing was sampled)`);
+    for (let f = 0; f < wantFrames; f++) {
+      if (!a.passes.some((p) => p.frame === f && p.scene === 'main')) failures.push(`${a.arm}: frame ${f} has no main pass entry`);
+      const res = residueOf(a.rows, f);
+      if (res.total > 0) failures.push(`${a.arm}: frame ${f} ${formatResidue(res).replace(/\n/g, '; ')}`);
+    }
+    const hv = hookVerdict(a);
+    failures.push(...hv.failures.map((x) => `${a.arm}: ${x}`));
+    notes.push(...hv.notes.map((x) => `${a.arm}: ${x}`));
+  }
+  return { ok: failures.length === 0, failures, notes };
 }
