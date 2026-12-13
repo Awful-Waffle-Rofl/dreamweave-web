@@ -34,7 +34,7 @@ import {
 } from '../packages/renderer/src/dreamweave/perf/cutoutBatch.js';
 import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
 import {
-  CLIP_AFTER_BATCH_RENDER_ORDER, CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, cloneLiveCharacter, clipLatchFrames, type CharacterRule, type MaterialBatchGate,
+  CLIP_AFTER_BATCH_RENDER_ORDER, CLIP_BATCH_RENDER_ORDER, CLIP_LATCH_FRAMES, DETACHED_SWEEP_MS, CLIP_LATCH_MAX_DOUBLINGS, ObjectBatchRegistry, cloneLiveCharacter, clipLatchFrames, type CharacterRule, type MaterialBatchGate,
 } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OBJECT_BATCH_PROXY_LAYER } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
 import { cloneForExamine } from '../packages/renderer/src/ui/examineFigureBase.js';
@@ -921,6 +921,24 @@ describe('cut-out batch: the foreign guard is local', () => {
     C.registry.beginFrame();
     expect(C.registry.isBatched(C.member)).toBe(false);
     expect(P2.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
+  });
+
+  it('a character part whose model is detached is dropped by the idle sweep and gets its own render order back', () => {
+    let model: THREE.Group | null = null;
+    const L = localRig(new THREE.Vector3(-4, 0, 0), { localRoots: () => (model ? [model] : []) });
+    const P = localPlayer(L, new THREE.Vector3(-4, 0, 3));
+    model = P.model;
+    L.registry.beginFrame();
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    expect(L.registry.stats().clipCharacterParts).toBe(1);
+    // Control: attached, so an idle pass leaves it (and its order) alone.
+    expect(L.registry.sweepDetached(5_000_000)).toBe(0);
+    expect(L.registry.stats().clipCharacterParts).toBe(1);
+    expect(P.part.renderOrder).toBe(CLIP_AFTER_BATCH_RENDER_ORDER);
+    P.model.removeFromParent();
+    L.registry.sweepDetached(5_000_000 + DETACHED_SWEEP_MS);
+    expect(L.registry.stats().clipCharacterParts).toBe(0);
+    expect(P.part.renderOrder).toBe(CLIP_LIST_RENDER_ORDER);
   });
 
   it('the part keeps its original order whenever the batch is not drawing: Classic, the switch off, another conflict; it follows the batch back on', () => {

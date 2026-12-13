@@ -45,6 +45,9 @@ import { OBJECT_BATCH_PROXY_LAYER, PROXY_ONLY_MASK, acquireProxyLayer, releasePr
 import { MAX_REGISTRY_ARRAY_BYTES, TextureArrayGroup, startBytesFor, type LayerRecord } from './textureArrayGroup.js';
 import type { ClipMemberSource, ForeignDiagnostics } from './clipOrderGuard.js';
 
+/** Wall-clock gap (ms) between two `sweepDetached` passes: the pass walks every registered part, so it is not run on every undrawn step. */
+export const DETACHED_SWEEP_MS = 1000;
+
 /** A frame count: an entry not met for this many frames is released (its object is gone, or hidden for good). */
 export const RELEASE_AFTER_UNSEEN_FRAMES = 120;
 /** A class (and, after it, its texture array) with no part for this many frames is disposed: a sampler change moves parts to a new class. */
@@ -999,6 +1002,52 @@ export class ObjectBatchRegistry {
       for (const c of this.classes.values()) if (c.group) used.add(c.group);
       for (const [key, g] of this.groups) if (g.layerCount === 0 && !used.has(g)) { g.dispose(); this.groups.delete(key); }
     }
+  }
+
+  private lastDetachedSweepMs = -Infinity;
+
+  /**
+   * Release the parts whose mesh left the scene, without a draw. `sweep` ages an entry by FRAMES, and `frame` only advances in
+   * `beginFrame`, which runs only on a frame that draws the world (SceneManager.render's pre-draw hook). A page that draws rarely
+   * (the agent test build's no-draw mode draws only to take a screenshot; a hidden tab steps without drawing) never reaches
+   * RELEASE_AFTER_UNSEEN_FRAMES, so every part registered by one draw stayed in `live` (and with it the whole mesh, materials,
+   * geometry and the object's animation data) after its object was deleted: about 45 MB a minute of live heap in a playtest tab.
+   * An entry whose mesh is no longer under the scene can never be drawn again, so it goes at once. There is no offscreen-suppressed
+   * exception here (unlike `sweep`): suppression only hides a root for the draw and leaves it attached, so a root that is detached
+   * is a deleted one, whatever its flag says (the flag is cleared only by a drawn frame's decide). Throttled to
+   * DETACHED_SWEEP_MS by the caller's clock. Returns how many entries were released.
+   */
+  sweepDetached(nowMs: number): number {
+    if (this.disposed || this.failed || nowMs - this.lastDetachedSweepMs < DETACHED_SWEEP_MS) return 0;
+    this.lastDetachedSweepMs = nowMs;
+    const scene = this.opts.scene;
+    let n = 0;
+    try {
+      for (const e of this.live) {
+        if (isUnder(e.mesh, scene)) continue;
+        if (e.cls !== null) this.unregister(e, true);
+        else e.mesh.layers.mask = e.origMask;
+        this.live.delete(e);
+        this.entries.delete(e.mesh);
+        n++;
+      }
+      // Same hand-back as applyCharacterOrder / restoreCharacterOrder: a part left at the after-batch order gets its own back.
+      for (const [m, v] of this.charParts) {
+        if (isUnder(m, scene)) continue;
+        if (m.renderOrder === CLIP_AFTER_BATCH_RENDER_ORDER) m.renderOrder = v.orig;
+        this.charParts.delete(m);
+      }
+    } catch (err) {
+      // Same stance as beginFrame: a failure never reaches the frame; the registry stops and every part draws itself.
+      this.failed = true;
+      this.wasActive = false;
+      console.error('[dw] object batch failed in the idle sweep; every part draws itself (further failures not logged)', err);
+      try { this.releaseAll(); } catch { /* the last resort below */ }
+      try { this.restoreCharacterOrder(); } catch { /* nothing more to do */ }
+      for (const e of this.live) e.mesh.layers.mask = e.origMask;
+      try { for (const c of this.classes.values()) c.mesh.visible = false; } catch { /* nothing more to do */ }
+    }
+    return n;
   }
 
   /** Every part draws itself again; every batch is hidden. */

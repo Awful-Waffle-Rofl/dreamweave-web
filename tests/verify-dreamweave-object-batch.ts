@@ -27,7 +27,7 @@ import { applySamplerBias } from '../packages/renderer/src/models/TextureSampler
 import { setObjectClipCell } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { OBJECT_BATCH_DREAMWEAVE_DEFAULT, installObjectBatch, objectBatchOn } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
-import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, RELEASE_AFTER_UNSEEN_FRAMES, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
+import { DETACHED_SWEEP_MS, EMPTY_CLASS_FRAMES, ObjectBatchRegistry, RELEASE_AFTER_UNSEEN_FRAMES, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, proxyLayerInUse, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
@@ -395,6 +395,101 @@ describe('object batch: degrade levels and geometry swaps', () => {
   });
 });
 
+// ---- parts of deleted objects, with no draw to age them out -----------------------------------------------------------
+
+describe('object batch: parts of deleted objects are released without a draw (no-draw pages, hidden tabs)', () => {
+  /** One draw (the way a norender page draws: a screenshot), then the object is deleted and the page only steps (SceneManager.skipDraw). */
+  function drawnOnceThenDeleted() {
+    const w = worldRig();
+    const gone = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 31), 16, 16)));
+    const kept = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 32), 16, 16)));
+    const goneRoot = new THREE.Group(); goneRoot.add(gone); w.sm.scene.add(goneRoot);
+    const keptRoot = new THREE.Group(); keptRoot.add(kept); w.sm.scene.add(keptRoot);
+    const later = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 33), 16, 16)));
+    const laterRoot = new THREE.Group(); laterRoot.add(later); w.sm.scene.add(laterRoot);
+    const roots = [{ mesh: goneRoot as THREE.Object3D }, { mesh: keptRoot as THREE.Object3D }, { mesh: laterRoot as THREE.Object3D }];
+    const registry = track(installObjectBatch(w.sm, () => roots));
+    w.sm.render();
+    for (const m of [gone, kept, later]) expect(registry.isBatched(m)).toBe(true);
+    const frameAfterDraw = registry.stats().frame;
+    roots.shift();
+    goneRoot.removeFromParent(); // ServerObjectManager.deleteObject: scene.remove(mesh); the part meshes keep their parent group
+    return { w, registry, gone, goneRoot, kept, keptRoot, later, laterRoot, roots, frameAfterDraw };
+  }
+
+  it('skipDraw alone releases the deleted object\'s parts: layer back, texture layer freed, entry dropped; an attached part is untouched', () => {
+    const { w, registry, gone, kept, frameAfterDraw } = drawnOnceThenDeleted();
+    expect(registry.stats().textureLayers).toBe(3);
+    w.sm.skipDraw();
+    expect(registry.stats().frame).toBe(frameAfterDraw); // nothing drew: the frame-count sweep did not run, this is the idle path
+    expect(registry.isBatched(gone)).toBe(false);
+    expect(gone.layers.mask).toBe(1);
+    expect(registry.stats().textureLayers).toBe(2);
+    expect(registry.isBatched(kept)).toBe(true);
+    expect(kept.layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER);
+  });
+
+  it('is throttled: a deletion right after a pass waits for DETACHED_SWEEP_MS, then goes', () => {
+    const { registry, gone, later, laterRoot } = drawnOnceThenDeleted();
+    const t0 = 1_000_000; // a whole number: a fractional clock makes `(t0 + a) - (t0 + b)` land a hair under the interval
+    expect(registry.sweepDetached(t0 + 5_000)).toBe(1);
+    expect(registry.isBatched(gone)).toBe(false);
+    laterRoot.removeFromParent();
+    expect(registry.sweepDetached(t0 + 5_000 + DETACHED_SWEEP_MS - 1)).toBe(0);
+    expect(registry.isBatched(later)).toBe(true);
+    expect(registry.sweepDetached(t0 + 5_000 + DETACHED_SWEEP_MS)).toBe(1);
+    expect(registry.isBatched(later)).toBe(false);
+    expect(later.layers.mask).toBe(1);
+  });
+
+  it('positive control: with nothing deleted, idle steps over many intervals release nothing and leave every part batched', () => {
+    const w = worldRig();
+    const meshes = [1, 2, 3].map((k) => new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 40 + k), 16, 16))));
+    const roots = meshes.map((m) => { const g = new THREE.Group(); g.add(m); w.sm.scene.add(g); return { mesh: g as THREE.Object3D }; });
+    const registry = track(installObjectBatch(w.sm, () => roots));
+    w.sm.render();
+    const before = registry.stats();
+    let released = 0;
+    for (let k = 1; k <= 5; k++) released += registry.sweepDetached(2_000_000 + k * DETACHED_SWEEP_MS);
+    w.sm.skipDraw();
+    expect(released).toBe(0);
+    for (const m of meshes) { expect(registry.isBatched(m)).toBe(true); expect(m.layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER); }
+    expect(registry.stats().textureLayers).toBe(before.textureLayers);
+  });
+
+  it('a later drawn frame after an idle release is clean: no throw, the entry stays gone, the rest stay batched, stats agree', () => {
+    const { w, registry, gone, kept, later } = drawnOnceThenDeleted();
+    w.sm.skipDraw();
+    expect(registry.isBatched(gone)).toBe(false);
+    const f = registry.stats().frame;
+    expect(() => { w.sm.render(); w.sm.render(); }).not.toThrow();
+    expect(registry.stats().frame).toBe(f + 2);
+    expect(registry.isBatched(gone)).toBe(false);
+    expect(gone.layers.mask).toBe(1);
+    expect(registry.isBatched(kept)).toBe(true);
+    expect(registry.isBatched(later)).toBe(true);
+    expect(registry.stats().textureLayers).toBe(2);
+  });
+
+  it('a root re-attached before the next idle pass keeps its entry; one re-attached after the release registers again on the next draw', () => {
+    const { w, registry, gone, goneRoot, roots } = drawnOnceThenDeleted();
+    // Re-attached in time: nothing to release.
+    w.sm.scene.add(goneRoot);
+    expect(registry.sweepDetached(3_000_000)).toBe(0);
+    expect(registry.isBatched(gone)).toBe(true);
+    // Detached again, released, then re-attached and listed: the next draw batches it afresh.
+    goneRoot.removeFromParent();
+    expect(registry.sweepDetached(3_000_000 + DETACHED_SWEEP_MS)).toBe(1);
+    expect(registry.isBatched(gone)).toBe(false);
+    expect(gone.layers.mask).toBe(1);
+    w.sm.scene.add(goneRoot);
+    roots.push({ mesh: goneRoot as THREE.Object3D });
+    w.sm.render();
+    expect(registry.isBatched(gone)).toBe(true);
+    expect(gone.layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER);
+  });
+});
+
 // ---- the real draw --------------------------------------------------------------------------------------------------
 
 function worldRig() {
@@ -567,6 +662,7 @@ describe('object batch: the flag', () => {
   it('a SceneManager nobody installed it on has no hook, and a draw puts nothing on the proxy layer', () => {
     const w = worldRig();
     expect(w.sm.preDrawHook).toBeNull();
+    expect(w.sm.idleHook).toBeNull();
     const mesh = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 26), 16, 16)));
     w.sm.scene.add(mesh);
     w.sm.render();
@@ -941,6 +1037,33 @@ describe('object batch: a root suppressed off screen (dreamweave/perf/offscreenO
     cam.updateMatrixWorld();
     return cam;
   };
+
+  it('a root that was offscreen-suppressed at its last draw and is then deleted is released by the idle sweep (the flag does not keep it)', () => {
+    setOffscreenObjectsOverride(true);
+    try {
+      const r = rig();
+      installHiddenSubtreeMatrixSkip(r.scene);
+      const a = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 61), 16, 16)));
+      const b = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 62), 16, 16)));
+      const behind = addObject(r, [a], new THREE.Vector3(0, 0, 10));
+      const ahead = addObject(r, [b], new THREE.Vector3(0, 0, -10));
+      const list = r.roots.map((x) => ({ mesh: x.mesh, itemType: 0x10 }));
+      const off = new OffscreenObjects({ scene: r.scene, objects: () => list, hooks: { setVisibleQuiet, refreshSubtree } });
+      const step = (cam: THREE.PerspectiveCamera): void => { off.decide(cam); off.draw(cam, false, () => { r.registry.beginFrame(); }); };
+      step(camera(1)); step(camera(-1));
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      expect(r.registry.isBatched(a)).toBe(true);
+      // Deleted while suppressed (the flag is only cleared by the next drawn frame's decide, which a no-draw page never runs).
+      behind.removeFromParent();
+      r.roots.splice(r.roots.findIndex((x) => x.mesh === behind), 1);
+      expect(isOffscreenSuppressed(behind)).toBe(true);
+      expect(r.registry.sweepDetached(4_000_000)).toBe(1);
+      expect(r.registry.isBatched(a)).toBe(false);
+      expect(a.layers.mask).toBe(1);
+      expect(r.registry.isBatched(b)).toBe(true);
+      expect(ahead.parent).toBe(r.scene);
+    } finally { setOffscreenObjectsOverride(null); }
+  });
 
   it('keeps its parts registered however long it is off screen: turning back re-registers nothing; a real hide still releases', () => {
     setOffscreenObjectsOverride(true);
