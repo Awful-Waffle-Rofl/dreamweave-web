@@ -26,7 +26,7 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
-import { applyViewerFade, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
+import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
@@ -1359,6 +1359,12 @@ describe('the local player (A4.7b)', () => {
     applyViewerFade(model, 0); r.run(6);
     expect(tWrites(r, h)).toEqual([tWrites(r, h)[0], 1, 0]);
     expect(model.visible).toBe(true);
+    // the integer mirror the feed compares (no boxed double per frame) follows every level applyViewerFade writes, the lift of withoutViewerFade included
+    for (const t of [0.5, 1, 0.123457, 0]) { applyViewerFade(model, t); expect(viewerFadeLevelQ(model)).toBe(Math.round(t * 1e6)); }
+    applyViewerFade(model, 0.5);
+    withoutViewerFade(model, () => { expect(viewerFadeLevelQ(model)).toBe(0); });
+    expect(viewerFadeLevelQ(model)).toBe(500000);
+    applyViewerFade(model, 0); r.run(2);
     expect(r.layer.creates).toBe(1);
   });
 

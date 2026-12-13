@@ -3,7 +3,7 @@ import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { objectLightsOf } from '../../effects/ObjectLights.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
-import { viewerFadeLevel } from '../../scene/ViewerFade.js';
+import { viewerFadeLevel, viewerFadeLevelQ } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
@@ -165,6 +165,9 @@ class MatState {
   lit: LightingLevels | null = null;
   /** The translucency last written (initialised with a number, so the store never boxes a double). */
   t = 0;
+  /** The integer inputs (parts' and viewer's translucency in millionths) `t` was computed from; -1 = not computed yet. While both are unchanged the frame does no double arithmetic at all. */
+  qp = -1;
+  qv = -1;
 }
 
 class HeldRec {
@@ -242,7 +245,7 @@ export const HIDE_MASK = PhysicsState.NoDraw;
  * Whether the object carries per-part state acgl2 does not draw yet. A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
  * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): the whole object stays on three. When every
  * part is at ONE translucency (`CPhysicsObj::SetTranslucencyInternal @ 0050f960` writes the same value to every part; at 1 each part also carries the
- * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, and `out[1]` is the number of parts seen (an object with no `part_N`
+ * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, `out[2]` the same value in millionths (an integer, compared without a boxed double), and `out[1]` is the number of parts seen (an object with no `part_N`
  * child keeps the root-level rule in `wants`). Reads, allocates nothing.
  */
 function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
@@ -261,7 +264,7 @@ function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
     const kids = part.children;
     for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true && !hidden) return true;
   }
-  out[0] = t0 / 1e6; out[1] = n;
+  out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
   return false;
 }
 
@@ -298,9 +301,9 @@ export class Acgl2ObjectFeed {
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
   /** partStateOf's result: [uniform part translucency, parts seen]. */
-  private readonly partScratch = new Float64Array(2);
+  private readonly partScratch = new Float64Array(3);
   /** The same for a held copy (the holder's `partScratch` is still needed after the copies are synced). */
-  private readonly heldScratch = new Float64Array(2);
+  private readonly heldScratch = new Float64Array(3);
   private creates = 0;
   private removes = 0;
   private faults = 0;
@@ -515,6 +518,9 @@ export class Acgl2ObjectFeed {
 
   /** Write the object's translucency: the parts' one value and the root's viewer fade, as `1 - (1 - tp) (1 - tv)`. */
   private fadeOf(t: Acgl2ObjectTarget, h: number, mat: MatState, parts: Float64Array, root: THREE.Object3D): void {
+    const qp = parts[2] | 0, qv = viewerFadeLevelQ(root);
+    if (qp === mat.qp && qv === mat.qv) return;
+    mat.qp = qp; mat.qv = qv;
     const tp = parts[0], tv = viewerFadeLevel(root);
     const fade = tv > 0 ? 1 - (1 - tp) * (1 - tv) : tp;
     if (fade !== mat.t) { mat.t = fade; t.setTranslucency(h, -1, fade); }
@@ -543,7 +549,7 @@ export class Acgl2ObjectFeed {
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
-    rec.mat.lit = null; rec.mat.t = 0; // a new layer object starts from the defaults
+    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; // a new layer object starts from the defaults
     return true;
   }
 
@@ -678,7 +684,7 @@ export class Acgl2ObjectFeed {
       h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item, physicsState: stateOf(item) });
       if (h >= 0) {
         hr.h = h;
-        hr.mat.lit = null; hr.mat.t = 0;
+        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1;
         if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
