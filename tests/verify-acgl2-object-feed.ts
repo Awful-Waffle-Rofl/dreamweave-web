@@ -1047,10 +1047,45 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true); // a Setup that later loads is still taken
   });
 
-  it('a Setup slowed as missing while others create fine is asked soon again once the layer takes a create after a quiet stretch (the band was the cause): the waiting creatures are drawn within OBJECT_REFUSED_RETRY_FRAMES + 2 frames', () => {
-    const crs = Array.from({ length: 3 }, (_, i) => plain(0x80000d00 + i, 0x02000081, ItemType.Creature, 10 + i));
+  it('twenty players on one Setup, five of them created and the band then full for 500 frames: the five that were taken are no evidence against the other fifteen, which are all drawn within CHARACTER_REFUSED_RETRY_MAX + 1 frames of the band freeing', () => {
+    const players = Array.from({ length: 20 }, (_, i) => ({ ...plain(0x50000e00 + i, 0x02000090, ItemType.Creature, 10 + i), objectDescFlags: ObjectDescriptionFlag.Player } as Fed));
+    const r = rig(players);
+    let taken = 0, full = false;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { if (full || taken >= 5) { full = true; return -1; } taken++; return create(init); };
+    r.run(500); // counting the five as evidence would have the fifteen asked at 1, 31, 91, 211, 451, 931 ...
+    expect(players.filter((p) => r.feed.isDrawn(p.guid)).length).toBe(5);
+    r.layer.create = create; // the band frees
+    r.run(CHARACTER_REFUSED_RETRY_MAX + 1);
+    expect(players.every((p) => r.feed.isDrawn(p.guid))).toBe(true);
+  });
+
+  it('a missing Setup in a quiet world (one other spawn every 300 frames, each after a quiet stretch) stays slowed: the reset leaves a Setup the layer never took alone, so 5000 frames cost a bounded number of creates', () => {
+    const crs = Array.from({ length: 5 }, (_, i) => plain(0x80000f00 + i, 0x02000081, ItemType.Creature, 10 + i));
     const r = rig(crs);
     r.layer.refuseSetups.add(0x02000081);
+    let creates = 0;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { if (init.setupId === 0x02000081) creates++; return create(init); };
+    let n = 0;
+    for (let f = 0; f < 5000; f++) {
+      if (f % 300 === 0) { const g = plain(0x80004000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; }
+      r.run(1);
+    }
+    expect(creates).toBeLessThan(5 * 5000 / CHARACTER_REFUSED_RETRY_MAX / 3); // 69 would be a ask-every-300 reset storm; the slowed waits cost about 50
+    r.layer.refuseSetups.clear();
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true);
+  });
+
+  it('a Setup the layer has taken before, slowed while others create fine, is asked soon again once the layer takes a create after a quiet stretch (the band was the cause): the waiting creatures are drawn within OBJECT_REFUSED_RETRY_FRAMES + 2 frames', () => {
+    const crs = Array.from({ length: 3 }, (_, i) => plain(0x80000d00 + i, 0x02000081, ItemType.Creature, 10 + i));
+    const seed = plain(0x80000dff, 0x02000081, ItemType.Creature, 5);
+    const r = rig([seed]);
+    r.run(2);
+    expect(r.feed.isDrawn(seed.guid)).toBe(true); // the layer has taken this Setup once
+    r.layer.refuseSetups.add(0x02000081);
+    for (const c of crs) r.world.set(c.guid, c);
     let n = 0;
     for (let f = 0; f < 1500; f++) {
       if (f % 50 === 0) { const g = plain(0x80003000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; }
@@ -1060,7 +1095,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     r.run(STORM_EVIDENCE_FRAMES + 20); // nothing is created for a while: the band was the cause
     r.layer.refuseSetups.clear();
     const g = plain(0x80003fff, 0x02000091, ItemType.Creature, 300); r.world.set(g.guid, g); // the first create the layer takes after the quiet stretch
-    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 18); // the reset is staggered by guid & 15
     expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true);
   });
 

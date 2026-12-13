@@ -309,6 +309,8 @@ class ObjRec {
   physicsState = 0;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  /** The Setup the last refused create asked for (-1: none yet): what the quiet-stretch reset looks at. */
+  wantSetup = -1;
   readonly held: HeldRec[] = [];
   /** Faults of this record (the layer threw on a later call): a record that keeps faulting escalates to the long wait, and the count starts again after FAULT_QUIET_FRAMES quiet frames. */
   faultN = 0;
@@ -454,7 +456,9 @@ export class Acgl2ObjectFeed {
   /** Consecutive create refusals by Setup id, cleared when the layer takes that Setup (see RETRY_STORM_AFTER). */
   private readonly setupRefusals = new Map<number, number>();
   /** The frame the layer last took a create (any Setup): the evidence that a refusal is about the Setup and not about a full band. */
-  private lastCreateOkFrame = -1e9;
+  private readonly takenAt = new Map<number, number>();
+  /** Every Setup the layer has taken a create of: one of these is not missing from the dats, so a refusal of it is about the band (see `createTaken`). */
+  private readonly everTaken = new Set<number>();
   /** This frame's decline tally by `FeedWhy` (a per-frame integer increment; cleared at the top of `update`). */
   private readonly declinedNow = new Uint32Array(FEED_WHY_NAMES.length);
   /** What the last `wants` answered (`FeedWhy.Drawn` when it wanted the object). */
@@ -890,7 +894,8 @@ export class Acgl2ObjectFeed {
     let n = 0;
     if (setupId >= 0) {
       n = this.setupRefusals.get(setupId) ?? 0;
-      if (this.frame - this.lastCreateOkFrame <= STORM_EVIDENCE_FRAMES) { n++; this.setupRefusals.set(setupId, n); }
+      rec.wantSetup = setupId;
+      if (this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); }
     } else {
       if (this.frame - rec.lastFaultFrame > FAULT_QUIET_FRAMES) rec.faultN = 0;
       rec.lastFaultFrame = this.frame;
@@ -903,20 +908,39 @@ export class Acgl2ObjectFeed {
     rec.retryDelay = nextRetryDelay(rec.retryDelay, character, n);
   }
 
+  /** Whether a create of a Setup OTHER than `setupId` was taken within STORM_EVIDENCE_FRAMES (the Setup's own creates say nothing: 5 of 20 players taken and the band full is not evidence against the other 15). */
+  private otherSetupTaken(setupId: number): boolean {
+    let found = false;
+    const from = this.frame - STORM_EVIDENCE_FRAMES;
+    this.takenAt.forEach((at, id) => { if (id !== setupId && at >= from) found = true; });
+    return found;
+  }
+
   /**
-   * The layer took a create. This Setup is not a permanent refusal. After a stretch with no create taken at all (a band that was full and is not now) every waiting
-   * record goes back to the short wait: what it learned about its Setup in that stretch was about the band.
+   * The layer took a create. This Setup is not a permanent refusal. After a stretch with no create taken at all (a band that was full and is not now) the records
+   * waiting on a Setup the layer has taken before go back to the short wait, staggered by guid so a crowd is not all asked in one frame: what they learned in that
+   * stretch was about the band. A Setup the layer has never taken keeps its slow wait (a quiet world must not undo the protection against a Setup missing from the dats).
    */
   private createTaken(setupId: number): void {
-    const quiet = this.frame - this.lastCreateOkFrame > STORM_EVIDENCE_FRAMES;
-    this.lastCreateOkFrame = this.frame;
+    let quiet = true;
+    const from = this.frame - STORM_EVIDENCE_FRAMES;
+    this.takenAt.forEach((at) => { if (at >= from) quiet = false; });
+    this.takenAt.set(setupId, this.frame);
+    this.everTaken.add(setupId);
     this.setupRefusals.delete(setupId);
     if (!quiet) return;
-    this.setupRefusals.clear();
+    this.setupRefusals.forEach((_n, id) => { if (this.everTaken.has(id)) this.setupRefusals.delete(id); });
     const soon = this.frame + OBJECT_REFUSED_RETRY_FRAMES;
-    this.recs.forEach((r) => { if (r.h < 0 && r.retryDelay > OBJECT_REFUSED_RETRY_FRAMES) { r.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; if (r.retryAt > soon) r.retryAt = soon; } });
+    this.recs.forEach((r, guid) => this.soonAgain(r, guid, soon));
     const sr = this.selfRec;
-    if (sr !== null && sr.h < 0 && sr.retryDelay > OBJECT_REFUSED_RETRY_FRAMES) { sr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; if (sr.retryAt > soon) sr.retryAt = soon; }
+    if (sr !== null) this.soonAgain(sr, sr.selfGuid, soon);
+  }
+
+  private soonAgain(r: ObjRec, guid: number, soon: number): void {
+    if (r.h >= 0 || r.retryDelay <= OBJECT_REFUSED_RETRY_FRAMES || !this.everTaken.has(r.wantSetup)) return;
+    r.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+    const at = soon + (guid & 15);
+    if (r.retryAt > at) r.retryAt = at;
   }
 
   /** The caster rule's character mark (a creature, a player, the local player, and what they hold; items alone are not). A fault leaves the object unmarked. */
@@ -972,6 +996,7 @@ export class Acgl2ObjectFeed {
     if (self !== null) { for (let i = 0; i < self.held.length; i++) { this.unmark(self.held[i]); this.dropMemo(self.held[i].memo); } this.dropMemo(self.memo); }
     this.recs.clear();
     this.setupRefusals.clear();
+    this.takenAt.clear(); this.everTaken.clear();
     this.selfRec = null;
     this.player = null;
     this.guidOfHandle.clear();
@@ -1131,7 +1156,7 @@ export class Acgl2ObjectFeed {
         // The holder is a character in every frame that matters: a copy dressed in part is attached (and dressed again later), not left to take the holder with it.
         if ((dressed === DRESS_FULL || (dressed === DRESS_PARTIAL && rec.character)) && t.attach(rec.h, h, loc, place)) {
           hr.ok = true; this.markCharacter(t, h, rec.character);
-          hr.partial = dressed === DRESS_PARTIAL; hr.redressAt = this.frame + OBJECT_REFUSED_RETRY_FRAMES; hr.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.redressFails = 0; hr.redressFails = 0;
+          hr.partial = dressed === DRESS_PARTIAL; hr.redressAt = this.frame + OBJECT_REFUSED_RETRY_FRAMES; hr.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.redressFails = 0;
         }
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
