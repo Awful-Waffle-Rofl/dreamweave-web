@@ -37,7 +37,9 @@ export function noRenderRequested(urlSearch: string, agentBuild: boolean): boole
  * mis-wired at the call site). A player bundle, and vitest, where the define is absent, answer false for any URL.
  */
 export function noRenderMode(urlSearch: string): boolean {
-  return noRenderRequested(urlSearch, DW_AGENT_BUILD);
+  // `DW_AGENT_BUILD &&` as an inline constant: after the define Rollup folds it to false in a player bundle and drops the call, so
+  // noRenderRequested and the param name leave the bundle (tools/check-built-assets.mjs checks the literal is gone).
+  return DW_AGENT_BUILD && noRenderRequested(urlSearch, DW_AGENT_BUILD);
 }
 
 /**

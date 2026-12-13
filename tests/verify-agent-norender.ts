@@ -32,6 +32,9 @@ afterEach(() => {
   vi.resetModules();
 });
 
+// Not pinnable here: that noRenderMode is written `DW_AGENT_BUILD && ...` (so a player build folds it away and the param name leaves the
+// bundle). Vitest cannot tell that shape from a plain call; tools/agent-build-proof.sh and check-built-assets.mjs do, on the built output
+// (the `norender` literal must be absent from a player bundle). The two tests below pin the behaviour on both sides of the define.
 describe('noRenderMode (main.ts\'s call: the build gate is read inside it)', () => {
   it('a bundle without the agent-test define (a player bundle; vitest) ignores ?norender=1', () => {
     expect(noRenderMode('?ace&agent&norender=1')).toBe(false);
