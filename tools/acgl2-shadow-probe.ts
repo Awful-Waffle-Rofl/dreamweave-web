@@ -53,7 +53,7 @@ const compareJs = (a: string, b: string): string => `(() => {
 
 const READ_JS = `(() => {
   const h = window.__ac.acgl2, inst = h && h.debugInstance && h.debugInstance();
-  const g = window.gfxDebug && window.gfxDebug.info ? window.gfxDebug.info() : null;
+  const gd = (window.__ac && window.__ac.gfxDebug) || window.gfxDebug, g = gd && gd.info ? gd.info() : null;
   if (!inst) return { err: 'no instance', knobs: h ? h.knobs : null };
   const w = inst.world, cf = w ? w.casterFlags : null;
   let near = 0, far = 0, clip = 0, total = 0;
