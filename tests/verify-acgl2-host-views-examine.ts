@@ -37,12 +37,14 @@ interface Rig {
   lights: Array<{ dir: readonly number[]; intensity: number }>;
   renders: number;
   closed: number;
+  dressOk: boolean;
+  placeOk: boolean;
 }
 
 function rig(): Rig {
   const r: Rig = {
     host: null as unknown as CreatureViewsHost, knobs: { paperdoll: true, examine: true, chargen: true, barber: true }, opens: 0,
-    created: [], dressed: [], translucency: [], places: [], cameras: [], lights: [], renders: 0, closed: 0,
+    created: [], dressed: [], translucency: [], places: [], cameras: [], lights: [], renders: 0, closed: 0, dressOk: true, placeOk: true,
   };
   const target = {};
   const vp: Acgl2ViewportLike = {
@@ -55,7 +57,7 @@ function rig(): Rig {
     },
     setCamera: (pos, roll) => { r.cameras.push({ pos, roll }); },
     setLight: (dir, intensity) => { r.lights.push({ dir, intensity }); },
-    placeAtOrigin: (_h, heading, frames) => { r.places.push({ heading, frames }); return true; },
+    placeAtOrigin: (_h, heading, frames) => { r.places.push({ heading, frames }); return r.placeOk; },
     offscreen: () => ({ target, read: () => true }),
     render: () => { r.renders++; return null; },
     dispose: () => { r.closed++; },
@@ -63,7 +65,7 @@ function rig(): Rig {
   const deps: CreatureViewHostDeps = {
     instance: () => ({
       viewports: { create: () => { r.opens++; return vp; } },
-      appearance: { set: (h, input) => { r.dressed.push({ h, input }); return true; }, complete: () => true },
+      appearance: { set: (h, input) => { r.dressed.push({ h, input }); return true; }, complete: () => r.dressOk },
       invalidateGlState: () => {},
     }),
     wanted: () => true,
@@ -206,7 +208,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     expect(threeRenders).toBe(1);
   });
 
-  it('a view whose draw is false (a lost context) runs the three.js draw', () => {
+  it('a view whose draw is false (here: a throw inside the GL-state call) runs the three.js draw', () => {
     const base = (r.host as unknown as { deps: CreatureViewHostDeps }).deps;
     const lost = new CreatureViewsHost({ ...base, contextLost: () => false, instance: () => ({ ...base.instance()!, invalidateGlState: () => { throw new Error('boom'); } }) });
     views = lost;
@@ -232,5 +234,44 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     ui.renderExaminePreview(canvas(), figure());
     expect(r.opens).toBe(1);
     expect(threeRenders).toBe(1); // only the first, refused, draw
+  });
+
+  it('a view closed under the caller (the switch went off: closeAll) is replaced by a new one on the next draw', () => {
+    ui.renderExaminePreview(canvas(), figure());
+    expect(r.opens).toBe(1);
+    r.host.closeAll(true);
+    expect(r.closed).toBe(1);
+    ui.renderExaminePreview(canvas(), figure());
+    expect(r.opens).toBe(2);
+    expect(r.created).toHaveLength(2);
+    expect(r.renders).toBe(2);
+    expect(threeRenders).toBe(0);
+  });
+
+  it('the examination window\'s own close (its onClose) gives the viewport back', () => {
+    let opts: { onClose?: () => void } | null = null;
+    ui.layoutRenderer = { renderPanel: (_layout: unknown, _into: unknown, o: { onClose?: () => void }) => { opts = o; return null; } };
+    ui.showExaminationWindow({ guid: GUID, title: 't', page: 'item' });
+    expect(opts).not.toBeNull();
+    ui.renderExaminePreview(canvas(), figure());
+    expect(r.opens).toBe(1);
+    expect(r.closed).toBe(0);
+    opts!.onClose!();
+    expect(r.closed).toBe(1);
+    ui.layoutRenderer = null;
+  });
+
+  it('a partly dressed figure (setFigure false) draws nothing in acgl2 and runs the three.js draw', () => {
+    r.dressOk = false;
+    ui.renderExaminePreview(canvas(), figure());
+    expect(r.renders).toBe(0);
+    expect(threeRenders).toBe(1);
+  });
+
+  it('a pose the view refuses (setPose false) draws nothing in acgl2 and runs the three.js draw', () => {
+    r.placeOk = false;
+    ui.renderExaminePreview(canvas(), figure());
+    expect(r.renders).toBe(0);
+    expect(threeRenders).toBe(1);
   });
 });
