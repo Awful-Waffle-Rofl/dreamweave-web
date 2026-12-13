@@ -113,7 +113,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
+  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
@@ -136,7 +136,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
       const c = realNow();
-      if (measure) { out.cpu.push(b - a); out.total.push(c - a); }
+      if (measure) {
+        out.cpu.push(b - a); out.total.push(c - a);
+        // acgl2's per-frame stats, summed over the measured frames (divide by acc.n): the draw counts the extras of uncapped.json carry per chunk (the same shape as the exec-knob branch).
+        const st = ac.acgl2 && ac.acgl2.stats;
+        if (st) { const q = out.acc; q.n++; q.cullMs += st.cullMs || 0; q.submitMs += st.submitMs || 0; q.draws += st.draws || 0; q.glCalls += st.glCalls || 0; q.partsTested += st.partsTested || 0; q.partsDrawn += st.partsDrawn || 0; q.triangles += st.triangles || 0; }
+      }
     };
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
