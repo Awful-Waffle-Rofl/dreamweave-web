@@ -58,8 +58,8 @@ export class ParticleEmitter {
     if (r === PARENT_POSED) {
       // The frame goes into the sim's own fields, the way `setFrameQuat` / `setFrameOrigin` / `setFrameCell` write them (THREE axes in, AC axes stored: y and z swap):
       // those take 4, 3 and 3 doubles read from the typed arrays, and a call V8 does not inline boxes a computed double argument (16 B each). Measured with inlining
-      // off (tests/verify-acgl2-particles-alloc.ts): `setFrameOrigin` alone cost 32 B per emitter per frame; the quaternion and cell calls read 0 B there, but the
-      // test's parent never turns, so a rotating parent's quaternion is [?] unmeasured: all three are written in place.
+      // off (tests/verify-acgl2-particles-alloc-noinline.ts): `setFrameOrigin` alone cost 32 B per emitter per frame; the quaternion and cell calls read 0 B there, but the
+      // test's parent never turns, so a rotating parent's quaternion allocation is not measured (its values are covered by the readFrame equivalence test in tests/verify-acgl2-particles.ts): all three are written in place.
       const sim = this.sim, q = sim.frameQuat, o = sim.frameOrigin, c = sim.frameCell;
       q.x = f.quat[0]; q.y = f.quat[1]; q.z = f.quat[2]; q.w = f.quat[3];
       o.x = f.pos[0]; o.y = f.pos[2]; o.z = f.pos[1];

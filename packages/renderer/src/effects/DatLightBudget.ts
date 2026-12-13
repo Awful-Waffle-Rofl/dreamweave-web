@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ac1999LightCapsOf } from '@ac/world-geom';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { ObjectLightCarrier, objectLightCarrierOf } from './ObjectLights.js';
 
@@ -163,11 +164,7 @@ export const AC1999_MAX_LIGHT_CAPS: Readonly<LightCaps> = Object.freeze({ maxSta
 
 /** 1999 `Render_SetDegradeLevelInternal` @ 0x43ffd0's light caps for the degrade level L (−1..1). */
 export function ac1999LightCaps(degMul: number): LightCaps {
-  const p = Math.max(-1, Math.min(1, degMul));
-  return {
-    maxStaticLights: Math.trunc(20 + 10 * p),
-    maxDynamicLights: Math.trunc(p >= 0 ? 7 + 3 * p : 7 + 2 * p),
-  };
+  return ac1999LightCapsOf(degMul);
 }
 
 /** `Render::curLightUsage[8]` — hardware slots re-picked per object draw (documented, not modelled). */

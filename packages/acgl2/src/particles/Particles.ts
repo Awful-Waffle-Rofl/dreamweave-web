@@ -181,7 +181,7 @@ interface Slot {
 const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
 /**
  * Position and unit orientation of an affine column-major matrix, the arithmetic of `Matrix4.decompose` (the same as `world/Billboard.ts decomposeInto`) with the
- * column lengths taken by `Math.sqrt`: `Math.hypot` boxes its result on every call and this runs per emitter per update (tests/verify-acgl2-particles-alloc.ts).
+ * column lengths taken by `Math.sqrt`: `Math.hypot` boxes its result on every call and this runs per emitter per update (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments).
  */
 function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: number; z: number; w: number }): void {
   let sx = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
@@ -209,8 +209,6 @@ function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: numb
     q.w = (m21 - m12) / s; q.x = (m13 + m31) / s; q.y = (m23 + m32) / s; q.z = 0.25 * s;
   }
 }
-
-/** Euclidean length. Not `Math.hypot`: V8 does not inline it, and the boxed result it returns allocates per call (measured by tests/verify-acgl2-particles-alloc.ts). */
 
 /** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
 function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
@@ -670,14 +668,13 @@ export class Particles {
     let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
     let sharedDist = 0;
     const heading = this.headingSrc;
-    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules")
+    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules"); not `Math.hypot` either, which V8 does not inline and whose boxed result allocates per call (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments)
     const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
-    const dx = ex;
     let cellDist = 0;
     if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
     let cyPt = emitterDist;
     if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { shared = 2; sharedDist = cellDist; cyPt = cellDist; }
-    else if (dx * dx + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }
+    else if (ex * ex + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }
     if (this.scope === null && cyPt > model.maxDegradeDistance) return; // ShouldDrawParticles (always true in a viewport layer)
     const nm = model.meshes.length;
     s.count.fill(0);
