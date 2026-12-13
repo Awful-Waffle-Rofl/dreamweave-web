@@ -69,16 +69,29 @@ interface OpfsSyncHandle {
   close(): unknown;
 }
 
+/**
+ * The browser refused its private file storage: Firefox private windows (getDirectory throws SecurityError, "Security
+ * error when calling GetDirectory") and sites whose storage is blocked. Shown in place of the browser's own text.
+ */
+export const STORAGE_REFUSED_TEXT = 'This browser window can\'t save the game files: private windows, and sites whose storage is blocked, can\'t keep them. Open DreamWeave in a normal window and sign in again.';
+
+const isStorageRefused = (e: unknown) => { const n = (e as { name?: string })?.name; return n === 'SecurityError' || n === 'NotAllowedError'; };
+
 const isNotFound = (e: unknown) => (e as { name?: string })?.name === 'NotFoundError' || (e as { name?: string })?.name === 'TypeMismatchError';
 
 export class OpfsGameFileStore implements GameFileStore {
   private constructor(private readonly root: OpfsDir, readonly canMove: boolean) {}
 
   /** Requires a dedicated worker (createSyncAccessHandle is not exposed to windows). */
-  static async open(): Promise<OpfsGameFileStore> {
-    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) throw new Error('this browser has no private file storage (OPFS)');
+  static async open(getDirectory?: () => Promise<unknown>): Promise<OpfsGameFileStore> {
+    if (!getDirectory && (typeof navigator === 'undefined' || !navigator.storage?.getDirectory)) throw new Error('this browser has no private file storage (OPFS)');
     const canMove = typeof FileSystemFileHandle !== 'undefined' && typeof (FileSystemFileHandle.prototype as unknown as OpfsFile).move === 'function';
-    return new OpfsGameFileStore(await navigator.storage.getDirectory() as unknown as OpfsDir, canMove);
+    let root: unknown;
+    try { root = await (getDirectory ?? (() => navigator.storage.getDirectory()))(); } catch (e) {
+      if (isStorageRefused(e)) throw new Error(STORAGE_REFUSED_TEXT);
+      throw e;
+    }
+    return new OpfsGameFileStore(root as OpfsDir, canMove);
   }
 
   /** Over a given OPFS root (tests pass a fake). */
