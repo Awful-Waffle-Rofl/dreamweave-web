@@ -287,11 +287,12 @@ function grazing(p: ArrayLike<number>, ia: number, ib: number, ic: number): bool
   const e1x = p[ib] - p[ia], e1y = p[ib + 1] - p[ia + 1], e1z = p[ib + 2] - p[ia + 2];
   const e2x = p[ic] - p[ia], e2y = p[ic + 1] - p[ia + 1], e2z = p[ic + 2] - p[ia + 2];
   const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= GRAZE_CUT * Math.sqrt(nx * nx + ny * ny + nz * nz));
+  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= GRAZE_CUT[0] * Math.sqrt(nx * nx + ny * ny + nz * nz));
 }
 
-/** The grazing cut of the retail-rule test in flight, on the cosine of the unit local direction (see `grazing`). */
-let GRAZE_CUT = 0;
+/** The grazing cut of the retail-rule test in flight, on the cosine of the unit local direction (see `grazing`). A Float64Array slot: a double stored in a
+ * module `let` is a fresh heap number per store. */
+const GRAZE_CUT = new Float64Array(1);
 
 /** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
 let RETAIL_BOTH: ArrayLike<number> | null = null;
@@ -312,7 +313,7 @@ export function rayPartFirstHitBuf(ray: ArrayLike<number>, part: PickPart, bothS
   RETAIL_BOTH = bothSides;
   // sqrt(sx^2 + sy^2 + sz^2): the sum of the squared lengths of the part's three axis columns.
   const w = part.world;
-  GRAZE_CUT = 0.0002 * Math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[4] * w[4] + w[5] * w[5] + w[6] * w[6] + w[8] * w[8] + w[9] * w[9] + w[10] * w[10]);
+  GRAZE_CUT[0] = 0.0002 * Math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[4] * w[4] + w[5] * w[5] + w[6] * w[6] + w[8] * w[8] + w[9] * w[9] + w[10] * w[10]);
   try { rayPartCore(part, -Infinity, 0); } finally { RETAIL_BOTH = null; }
   out[0] = DIST[0];
 }
