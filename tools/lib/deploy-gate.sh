@@ -68,6 +68,24 @@ gate_stamped_tree() { # repo sha
   return 1
 }
 
+# A `tsc -b` pass on the sim queue (tools/sim-tsc.sh, owner 2026-12-12): acjs-gate/tsc/<root tree of the
+# commit>. Keyed by the whole tree (package-lock.json included), so any commit with the same content keeps it.
+# tools/githooks/pre-push takes it in place of its local `tsc -b` run.
+tsc_stamp() { # repo sha
+  local dir tree
+  dir="$(gate_dir "$1")/tsc"
+  tree="$(git -C "$1" rev-parse -q --verify "$2^{tree}")" || return 1
+  mkdir -p "$dir"
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" > "$dir/$tree"
+}
+
+# 0 when <sha>'s tree has a sim-queue `tsc -b` pass (tsc_stamp).
+tsc_stamped() { # repo sha
+  local tree
+  tree="$(git -C "$1" rev-parse -q --verify "$2^{tree}" 2>/dev/null)" || return 1
+  [ -s "$(gate_dir "$1")/tsc/$tree" ]
+}
+
 # Append an override to docs/deploy-overrides.md (once per kind + commit per process tree: deploy-aws.sh
 # runs build-push-images.sh, which checks again).
 gate_log_override() { # repo flag sha reason

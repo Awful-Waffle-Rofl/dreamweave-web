@@ -19,6 +19,8 @@ export interface ArmSpec {
   readonly legacy: boolean;
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
+  /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
+  readonly exec: 'default' | 'off' | 'on';
   /** `knobs.objects.detach` true (`?acgl2detach=1`): the host hides drawn objects' roots and the object batch leaves them out. */
   readonly detach?: boolean;
   /** `knobs.objects.batchSkip` true (`?acgl2batchskip=1`): only the object batch leaves out the roots acgl2 drew. */
@@ -28,16 +30,18 @@ export interface ArmSpec {
 
 /** Every arm the tool knows. `three` and `acgl2` are the A/B itself; the others split the acgl2 frame into stages. */
 export const ARM_SPECS: readonly ArmSpec[] = [
-  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, what: 'three.js draws the whole frame (the baseline)' },
-  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
-  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
-  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
-  { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },
-  { name: 'acgl2-batchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, batchSkip: true, what: 'the acgl2 frame with the object batch leaving out the objects acgl2 drew (no root detach): hypothesis H2b, the batch double draw' },
-  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
-  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
-  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
-  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
+  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'three.js draws the whole frame (the baseline)' },
+  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
+  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, exec: 'default', what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
+  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },
+  { name: 'acgl2-batchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchSkip: true, what: 'the acgl2 frame with the object batch leaving out the objects acgl2 drew (no root detach): hypothesis H2b, the batch double draw' },
+  { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
+  { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
+  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
+  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
+  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
+  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, exec: 'default', what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
 ];
 
 export const DEFAULT_ARMS: readonly string[] = ['three', 'acgl2', 'acgl2-legacy', 'sky', 'main', 'nop'];
@@ -100,7 +104,7 @@ export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
 export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const s = armSpec(arm);
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -114,8 +118,15 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
+  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
+  const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+  if (inst && on) {
+    if (!window.__acgl2ExecDefault) window.__acgl2ExecDefault = { coalesce: inst.executor.options.coalesce, multidraw: inst.executor.options.multidraw };
+    const want = exec === 'on' ? { coalesce: true, multidraw: true } : exec === 'off' ? { coalesce: false, multidraw: false } : window.__acgl2ExecDefault;
+    inst.setExecutorOptions(want);
+    if (want.multidraw) inst.finishPrograms();
+  }
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.detach = detach; ac.acgl2.knobs.objects.batchSkip = batchSkip; } }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
@@ -137,18 +148,15 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
       const c = realNow();
-      if (measure) { out.cpu.push(b - a); out.total.push(c - a); }
+      if (measure) {
+        out.cpu.push(b - a); out.total.push(c - a);
+        const st = ac.acgl2 && ac.acgl2.stats;
+        if (st) { const q = out.acc; q.n++; q.cullMs += st.cullMs || 0; q.submitMs += st.submitMs || 0; q.draws += st.draws || 0; q.glCalls += st.glCalls || 0; q.partsTested += st.partsTested || 0; q.partsDrawn += st.partsDrawn || 0; q.triangles += st.triangles || 0; }
+      }
     };
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
     for (let i = 0; i < ${n}; i++) one(true);
-    { // Pixel hash of the last frame (FNV-1a over the whole drawing buffer): arms that must not change a pixel must agree within a rep.
-      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      let hash = 0x811c9dc5 | 0;
-      for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
-      out.hash = (hash >>> 0).toString(16);
-    }
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
@@ -162,8 +170,16 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       if (out.enabledSeen) for (const [root, v] of stamps) if (v === max) { drawnRoots++; const n = window.__acObjectBatch.shownPartsUnder(root); if (n > 0) rootsWithShown++; shownUnder += n; }
       ov = { drawnRoots, rootsWithShown, shownUnder };
     }
+    { // Pixel hash of the last frame (FNV-1a over the whole drawing buffer): arms that must not change a pixel must agree within a rep.
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let hash = 0x811c9dc5 | 0;
+      for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
+      out.hash = (hash >>> 0).toString(16);
+    }
     out.info = { overlap: ov, calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
   } finally {
+    if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
     if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.detach = false; ac.acgl2.knobs.objects.batchSkip = false; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
