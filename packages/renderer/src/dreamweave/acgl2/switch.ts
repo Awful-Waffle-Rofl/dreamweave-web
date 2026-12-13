@@ -199,8 +199,9 @@ export interface Acgl2Knobs {
   /** The world markers (M6): acgl2 draws the quest glyphs, pin and Nav beams, labels and Patrol's rings after its alpha pass (default on). `?acgl2markers=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
   markers: boolean;
   /**
-   * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default OFF). `?acgl2sky=1`
-   * (also `on`, `true`, `yes`) turns it on; off keeps the gradient and the pre-pass on three (the sky objects stay acgl2's: `threeSky` is the knob for those); read every frame.
+   * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default ON). `?acgl2sky=0`
+   * (also `off`, `false`, `no`) turns it off (a diagnostic, debug builds only): the gradient and the pre-pass stay on three (the sky objects stay acgl2's: `threeSky` is the knob for those).
+   * Under `threeOff` it is forced on whatever the knob says (three has no pre-pass to keep the gradient in); read every frame.
    */
   sky: boolean;
   /**
@@ -210,18 +211,18 @@ export interface Acgl2Knobs {
    */
   shadow: boolean;
   /**
-   * The cloud detail (M6, a sky layer port): acgl2 draws DreamWeave's `clouds` effect on the cloud layers of the sky objects (default OFF until proven). `?acgl2skyclouds=1` (also `on`,
-   * `true`, `yes`) turns it on; off keeps the sky on three whenever the `clouds` layer is on; read every frame.
+   * The cloud detail (M6, a sky layer port): acgl2 draws DreamWeave's `clouds` effect on the cloud layers of the sky objects (default ON). `?acgl2skyclouds=0` (also `off`,
+   * `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `clouds` layer is on. Forced on under `threeOff`; read every frame.
    */
   skyClouds: boolean;
   /**
-   * The sky detail (M6, a sky layer port): acgl2 draws DreamWeave's `skydetail` effect (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale; default OFF until
-   * proven). `?acgl2skydetail=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `skydetail` layer is on; read every frame.
+   * The sky detail (M6, a sky layer port): acgl2 draws DreamWeave's `skydetail` effect (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale; default ON).
+   * `?acgl2skydetail=0` (also `off`, `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `skydetail` layer is on. Forced on under `threeOff`; read every frame.
    */
   skyDetail: boolean;
   /**
-   * The Veil (M6, a sky layer port): acgl2 draws DreamWeave's `sky` effect (the Veil night sky: the baked cube sphere and the star points) at the retail star dome's place (default OFF until
-   * proven). `?acgl2skyveil=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `sky` layer is on; read every frame.
+   * The Veil (M6, a sky layer port): acgl2 draws DreamWeave's `sky` effect (the Veil night sky: the baked cube sphere and the star points) at the retail star dome's place (default ON).
+   * `?acgl2skyveil=0` (also `off`, `false`, `no`) turns it off (a diagnostic): the sky stays on three whenever the `sky` layer is on. Forced on under `threeOff`; read every frame.
    */
   skyVeil: boolean;
   /**
@@ -238,28 +239,28 @@ export function acgl2ThreeOffFromSearch(search: string): boolean {
   return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
-/** `?acgl2skyveil=1` (also `on`, `true`, `yes`) lets acgl2 draw the Veil; anything else, or no parameter, keeps the sky on three while the `sky` layer is on. */
+/** `?acgl2skyveil=0` (also `off`, `false`, `no`) keeps the sky on three while the `sky` layer is on; anything else, or no parameter, lets acgl2 draw the Veil. */
 export function acgl2SkyVeilFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2skyveil');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
-/** `?acgl2skydetail=1` (also `on`, `true`, `yes`) lets acgl2 draw the sky detail; anything else, or no parameter, keeps the sky on three while the `skydetail` layer is on. */
+/** `?acgl2skydetail=0` (also `off`, `false`, `no`) keeps the sky on three while the `skydetail` layer is on; anything else, or no parameter, lets acgl2 draw the sky detail. */
 export function acgl2SkyDetailFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2skydetail');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
-/** `?acgl2skyclouds=1` (also `on`, `true`, `yes`) lets acgl2 draw the cloud detail; anything else, or no parameter, keeps the sky on three while the `clouds` layer is on. */
+/** `?acgl2skyclouds=0` (also `off`, `false`, `no`) keeps the sky on three while the `clouds` layer is on; anything else, or no parameter, lets acgl2 draw the cloud detail. */
 export function acgl2SkyCloudsFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2skyclouds');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
-/** `?acgl2sky=1` (also `on`, `true`, `yes`) lets acgl2 take the sky gradient and the pre-pass; anything else, or no parameter, keeps them on three (default OFF until the live frozen-state twin is clean, see README "Sky gradient"). */
+/** `?acgl2sky=0` (also `off`, `false`, `no`) keeps the sky gradient and the pre-pass on three; anything else, or no parameter, lets acgl2 take them (under `threeOff` the takeover is forced on regardless). */
 export function acgl2SkyFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2sky');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
 /** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */

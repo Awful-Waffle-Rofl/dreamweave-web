@@ -356,9 +356,9 @@ describe('SkyDetailAdopter', () => {
 });
 
 describe('the knob', () => {
-  it('?acgl2skydetail=1 turns the port on; the default is off', () => {
-    expect(acgl2SkyDetailFromSearch('')).toBe(false);
-    expect(acgl2SkyDetailFromSearch('?acgl2skydetail=0')).toBe(false);
+  it('?acgl2skydetail=0 (also off, false, no) turns the port off; the default is on', () => {
+    expect(acgl2SkyDetailFromSearch('')).toBe(true);
+    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyDetailFromSearch(`?acgl2skydetail=${v}`)).toBe(false);
     for (const v of ['1', 'on', 'TRUE', 'yes']) expect(acgl2SkyDetailFromSearch(`?acgl2skydetail=${v}`)).toBe(true);
   });
 });

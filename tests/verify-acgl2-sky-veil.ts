@@ -264,9 +264,9 @@ describe('SkyVeilAdopter', () => {
 });
 
 describe('the knob', () => {
-  it('?acgl2skyveil=1 turns the port on; the default is off', () => {
-    expect(acgl2SkyVeilFromSearch('')).toBe(false);
-    expect(acgl2SkyVeilFromSearch('?acgl2skyveil=0')).toBe(false);
+  it('?acgl2skyveil=0 (also off, false, no) turns the port off; the default is on', () => {
+    expect(acgl2SkyVeilFromSearch('')).toBe(true);
+    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyVeilFromSearch(`?acgl2skyveil=${v}`)).toBe(false);
     for (const v of ['1', 'on', 'TRUE', 'yes']) expect(acgl2SkyVeilFromSearch(`?acgl2skyveil=${v}`)).toBe(true);
   });
 });
