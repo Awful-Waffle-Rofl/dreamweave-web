@@ -539,6 +539,7 @@ import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
+import type { PaperdollFigureSource } from './ui/UIHost.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
@@ -24195,9 +24196,24 @@ async function main() {
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
   let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
+  // The paperdoll's acgl2 figure (A4.8c.3): the player has no ServerObject, so it is the model's setup, scale and DRAWN look. One scratch object; the look's appearance is recomputed only when the drawn ObjDesc is another object.
+  const paperdollFigureNow: PaperdollFigureSource = { setupId: 0, objScale: 1, desc: { animPartChanges: [], textureChanges: [], subPalettes: [] }, appearance: null };
+  let paperdollFigureDesc: AppearanceData | null = null;
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    paperdollFigure: () => {
+      const app = playerAppearanceDrawn;
+      if (!playerModel || !app || !playerSetupId) return null;
+      paperdollFigureNow.setupId = playerSetupId;
+      paperdollFigureNow.objScale = playerModel.scale.x || 1;
+      if (paperdollFigureDesc !== app) {
+        paperdollFigureDesc = app;
+        paperdollFigureNow.desc = app;
+        paperdollFigureNow.appearance = serverObjectManager?.appearanceOf(app) ?? null;
+      }
+      return paperdollFigureNow;
+    },
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats

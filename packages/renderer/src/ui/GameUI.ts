@@ -454,7 +454,8 @@ import {
 } from './ChatFont.js';
 import { withoutViewerFade } from '../scene/ViewerFade.js';
 import { cloneLiveCharacter } from '../dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
-import { buildPaperdollCamera, paperdollFigureRotationY, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
+import { buildPaperdollCamera, paperdollFigureRotationY, resolvePaperdollCamera, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
+import type { CreatureView } from '../dreamweave/acgl2/creatureViews.js';
 import {
   loadPaperdollHitTestDid, paperdollItemAt, partSelectionFlipLevels, partsForSelectionMask, selectionMaskFromObject,
   type HitTestImage, type WornPlacement,
@@ -1643,6 +1644,14 @@ interface FloatyChatInstance {
   historyIndex: number;
 }
 
+/** The same blink parts: both the whole figure (null), or the same Setup part indexes in the same order. */
+function sameParts(a: readonly number[] | null, b: readonly number[] | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -2413,6 +2422,11 @@ export class GameUI {
   // CORE.17.m — HeritageGroup of the paperdoll figure (camera table).
   private paperdollHeritage = 0;
   private paperdollPoser: PaperdollPoser | null = null;
+  /** A4.8c.3: the paperdoll's acgl2 view (one per portrait canvas), what it was last set up with, and the parts a blink has lit on it. */
+  private paperdollView: CreatureView | null = null;
+  private paperdollViewCanvas: HTMLCanvasElement | null = null;
+  private paperdollViewSet: { view: CreatureView; setupId: number; objScale: number; desc: unknown; appearance: unknown; heritage: number } | null = null;
+  private readonly paperdollViewLit: { on: boolean; parts: number[] | null } = { on: false, parts: null };
   // CORE.17.o — main-pack ItemsCapacity (layout 0x21000021 el 0x100001c6
   // prop 0x10000015 = 102 = ACE player default) — the grid's fixed cell count.
   private inventoryItemsCapacity = 102;
@@ -6305,6 +6319,7 @@ export class GameUI {
   /* ================================================================ */
 
   showCharacterSelect(characters: CharacterSlot[] = [], slotCount?: number, opts: { selectId?: string } = {}): void {
+    this.closePaperdollView(); // logout: the doll's figure leaves the world's band
     // MakeDialogInCurrentUI dialogs belong to the UI they were made in: a
     // server PopupString from the world (the Society Greeter's welcome) goes
     // with gmGamePlayUI at logoff, as UIFlow::UseNewMode destroys it.
@@ -15656,6 +15671,7 @@ export class GameUI {
         this.inventoryPanel.remove();
       }
       this.inventoryPanel = null;
+      this.closePaperdollView();
       this.inventoryBurdenReadout = null;
       this.panelsWindowFrameHandle = null;
       // REND.gameui-listener-observer-leaks — the closed panel's scrollbars.
@@ -16044,6 +16060,94 @@ export class GameUI {
   }
 
   /**
+   * Show a drawn portrait canvas in `container` and note what it shows (shared by the acgl2 and three.js draws).
+   *
+   * CORE.17.m - no 2D re-centering: retail places the figure with the camera alone (the 0.12 m lateral offset puts it left of centre, under the drag band 0x100001d6
+   * centred at x=101 of 224). VISUAL.42's mass-centroid shift is superseded by the retail camera.
+   */
+  private placePaperdollCanvas(container: HTMLElement, canvas: HTMLCanvasElement, width: number, height: number, playerModel: THREE.Group, blinking: boolean): void {
+    // Display at 1x CSS size
+    Object.assign(canvas.style, {
+      position: 'absolute', left: '0', top: '0',
+      width: `${width}px`, height: `${height}px`,
+      pointerEvents: 'none', imageRendering: 'auto',
+      zIndex: '0',
+    });
+    // A re-render (the part blink) replaces the previous frame in place.
+    canvas.dataset.paperdollPortrait = '';
+    const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
+    if (previous === canvas) { /* the acgl2 view redrew its own canvas in place */ }
+    else if (previous) previous.replaceWith(canvas);
+    else container.appendChild(canvas);
+    // PERF.inventory-equip-rebuild - what the portrait now shows (onPlayerObjDescChanged's gate) and, for a
+    // plain draw, the canvas a panel rebuild may show again (showPaperdollPortrait). A part-blink frame is not one.
+    if (this.paperdollDrawnModel !== playerModel) {
+      // Another figure (a relog): the last event's look key named the old one.
+      this.paperdollDrawnModel = playerModel;
+      this.playerLookKey = null;
+    }
+    const sampling = paperdollSamplingKey();
+    this.paperdollDrawnSampling = sampling;
+    this.paperdollCanvasCache = blinking ? null
+      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
+  }
+
+  /**
+   * A4.8c.3 - the doll drawn by acgl2's creature view (retail's CreatureMode in a second viewport): the player's setup, scale and drawn look, the held PaperDollAnimation
+   * frame at heading 191.3679, the heritage's camera and the doll's light (ambient is the viewport's own 0.3, PAPERDOLL_AMBIENT). Returns the canvas it drew into, or null
+   * when it drew nothing, and the caller then draws with three.js unchanged. No other fallback.
+   */
+  private drawPaperdollWithAcgl2(width: number, height: number, partLighting?: { parts: number[] | null; levels: LightingLevels }): HTMLCanvasElement | null {
+    const host = this.uiHost;
+    const views = host?.creatureViews;
+    const figure = views && host?.paperdollFigure ? host.paperdollFigure() : null;
+    if (!views || !figure) return null;
+    const heritage = this.paperdollHeritage;
+    const frames = (this.paperdollPoser ??= new PaperdollPoser(this.portalDb, this.uiPortalDb)).framesFor(heritage);
+    if (!frames) return null;
+    // The documented reopen rule: a closed view is asked for again; a null answer means three.js for now.
+    let view = this.paperdollView;
+    if (view === null || view.closed) view = this.paperdollView = views.open('paperdoll');
+    if (view === null) { this.paperdollViewSet = null; return null; }
+    const set = this.paperdollViewSet;
+    if (set === null || set.view !== view || set.setupId !== figure.setupId || set.objScale !== figure.objScale
+      || set.desc !== figure.desc || set.appearance !== figure.appearance || set.heritage !== heritage) {
+      // A new figure (the look, the scale or the heritage changed, or the view is a new one): dress, pose and frame it. A blink on the old one went with it.
+      this.paperdollViewSet = null;
+      this.paperdollViewLit.on = false;
+      if (!view.setFigure({ setupId: figure.setupId, objScale: figure.objScale, desc: figure.desc, appearance: figure.appearance })) return null;
+      const cam = resolvePaperdollCamera(heritage);
+      view.setCamera([cam.x, cam.y, cam.z]);
+      view.setLight(PAPERDOLL_LIGHT_DIRECTION, PAPERDOLL_DISTANT_LIGHT);
+      if (!view.setPose(frames, PAPERDOLL_HEADING_DEG)) return null;
+      this.paperdollViewSet = { view, setupId: figure.setupId, objScale: figure.objScale, desc: figure.desc, appearance: figure.appearance, heritage };
+    }
+    // gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0 / EndPartSelectionLighting (RestoreLighting): the blink's levels on the selected parts, the figure's own after.
+    const lit = this.paperdollViewLit;
+    if (lit.on && (!partLighting || !sameParts(lit.parts, partLighting.parts))) {
+      lit.on = false;
+      if (!view.setPartLighting(lit.parts, null)) return null;
+    }
+    if (partLighting) {
+      lit.on = true;
+      lit.parts = partLighting.parts;
+      if (!view.setPartLighting(partLighting.parts, partLighting.levels)) return null;
+    }
+    const canvas = (this.paperdollViewCanvas ??= document.createElement('canvas'));
+    if (canvas.width !== width * 2 || canvas.height !== height * 2) { canvas.width = width * 2; canvas.height = height * 2; }
+    return view.draw(canvas) ? canvas : null;
+  }
+
+  /** The paperdoll's acgl2 view goes (the portrait canvas is gone, or the session ends): its figure holds band rows the world shares. */
+  private closePaperdollView(): void {
+    this.paperdollView?.close();
+    this.paperdollView = null;
+    this.paperdollViewSet = null;
+    this.paperdollViewLit.on = false;
+    this.paperdollViewCanvas = null;
+  }
+
+  /**
    * Render the player model into a paperdoll portrait view.
    * Uses Three.js render-to-texture: clones the player model into a separate scene,
    * renders it from a portrait camera, and displays the result as a canvas.
@@ -16055,6 +16159,13 @@ export class GameUI {
     const playerModel = this.uiHost?.playerModel;
     const renderer = this.uiHost?.renderer;
     if (!playerModel || !renderer) return;
+
+    // A4.8c.3: acgl2 draws the doll when it can (the retail CreatureMode in a second viewport); anything it does not draw, three.js draws below, unchanged.
+    const viewCanvas = this.drawPaperdollWithAcgl2(width, height, partLighting);
+    if (viewCanvas) {
+      this.placePaperdollCanvas(container, viewCanvas, width, height, playerModel, !!partLighting);
+      return;
+    }
 
     // Clone the player model so we can position it independently.
     // CORE.17.m — retail (gmPaperDollUI::RedressCreature @ 004a3bc0) clones
@@ -16181,33 +16292,7 @@ export class GameUI {
     copyRenderTargetToImageData(pixels, width * 2, height * 2, imageData.data);
     ctx.putImageData(imageData, 0, 0);
 
-    // CORE.17.m — no 2D re-centering: retail places the figure with the
-    // camera alone (the 0.12 m lateral offset puts it left of centre, under
-    // the drag band 0x100001d6 centred at x=101 of 224). VISUAL.42's
-    // mass-centroid shift is superseded by the retail camera.
-    // Display at 1x CSS size
-    Object.assign(canvas.style, {
-      position: 'absolute', left: '0', top: '0',
-      width: `${width}px`, height: `${height}px`,
-      pointerEvents: 'none', imageRendering: 'auto',
-      zIndex: '0',
-    });
-    // A re-render (the part blink) replaces the previous frame in place.
-    canvas.dataset.paperdollPortrait = '';
-    const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
-    if (previous) previous.replaceWith(canvas);
-    else container.appendChild(canvas);
-    // PERF.inventory-equip-rebuild - what the portrait now shows (onPlayerObjDescChanged's gate) and, for a
-    // plain draw, the canvas a panel rebuild may show again (showPaperdollPortrait). A part-blink frame is not one.
-    if (this.paperdollDrawnModel !== playerModel) {
-      // Another figure (a relog): the last event's look key named the old one.
-      this.paperdollDrawnModel = playerModel;
-      this.playerLookKey = null;
-    }
-    const sampling = paperdollSamplingKey();
-    this.paperdollDrawnSampling = sampling;
-    this.paperdollCanvasCache = partLighting ? null
-      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey, sampling };
+    this.placePaperdollCanvas(container, canvas, width, height, playerModel, !!partLighting);
 
     // Cleanup
     renderTarget.dispose();
@@ -18552,6 +18637,7 @@ export class GameUI {
         this.inventoryVisible = false;
         this.inventoryPanelHandle = null;
         this.inventoryPanel = null;
+        this.closePaperdollView();
         this.inventoryBurdenReadout = null;
         this.panelsWindowFrameHandle = null;
         this.inventoryLive = null;

@@ -14,6 +14,7 @@ import type * as THREE from 'three';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
+import type { FeedAppearance, FeedDesc } from '../dreamweave/acgl2/objectFeed.js';
 
 /** The camera-controller fields the Config tab's camera / mouse-look rows write (VISUAL3.69, CORE.17.h.g). */
 export interface UIHostCameraConfig {
@@ -23,6 +24,16 @@ export interface UIHostCameraConfig {
   setStiffness?: (s: number) => void;
   adjustmentSpeed?: number;
   alignToSlope?: boolean;
+}
+
+/** The local player's figure as the paperdoll's acgl2 view takes it (A4.8c.3): what the model shows now. Read at every draw, so the host hands back the same object while nothing changed. */
+export interface PaperdollFigureSource {
+  setupId: number;
+  objScale: number;
+  /** The ObjDesc the model shows (part changes; the same object until the look changes). */
+  desc: FeedDesc;
+  /** `ServerObjectManager.appearanceOf(desc)`: the palette and texture changes (null: the model's own surfaces). */
+  appearance: FeedAppearance | null;
 }
 
 export interface UIHost {
@@ -42,9 +53,11 @@ export interface UIHost {
   readonly appearanceManager?: AppearanceManager | null;
   /**
    * The CreatureMode views drawn by acgl2 (A4.8c.2; a debug build with `?acgl2=1` only): a view's `open(kind)` is null, and its `draw(canvas)` false, whenever the
-   * caller should draw with three.js as it always did. No caller uses it yet (A4.8c.3 to 5).
+   * caller should draw with three.js as it always did. The paperdoll draws through it (A4.8c.3); examine, chargen and barber do not yet (A4.8c.4 and 5).
    */
   readonly creatureViews?: Acgl2CreatureViews | null;
+  /** The local player's figure for the paperdoll's acgl2 view (the player has no ServerObject: its setup, scale and drawn look come from the model). Null before the model is built. */
+  paperdollFigure?(): PaperdollFigureSource | null;
   /** The player's live model, cloned into the paperdoll (CORE.17.m). */
   readonly playerModel?: THREE.Group | null;
   /** The live camera controller the Config camera rows write (VISUAL3.69). */
