@@ -151,7 +151,7 @@ export interface ObjectBatchOptions {
   /** Asked once per walk, before any `skipRoot` call: false leaves `skipRoot` unasked (nothing is skipped this frame). It carries the answer's per-frame part so `skipRoot` is only per-root. Absent: always open. */
   skipOpen?: () => boolean;
   /**
-   * `?acgl2batchempty=1` (dreamweave/acgl2): true hides a class's BatchedMesh while none of its instances is shown. A BatchedMesh that shows nothing still goes through three's
+   * `?acgl2batchempty` (dreamweave/acgl2; default ON, `=0` turns it off): true hides a class's BatchedMesh while none of its instances is shown. A BatchedMesh that shows nothing still goes through three's
    * draw path (program, material and uniform setup) and draws zero triangles; once `skipRoot` leaves every root of a class out, that is one empty draw per class per frame.
    * Pixel-neutral by construction (a draw of no instance writes no pixel). Asked once per frame (end of the walk) and once per reveal. Absent: a class with parts stays visible.
    */
