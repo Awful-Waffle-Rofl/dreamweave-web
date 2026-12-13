@@ -115,4 +115,3 @@ describe('which renderer draws the sky objects (skyDrawnByAcgl2)', () => {
     expect(src().follow).toBe(false);
   });
 });
-});
