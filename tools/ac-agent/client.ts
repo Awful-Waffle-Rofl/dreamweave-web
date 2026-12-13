@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, openSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type DaemonInfo, accountForProfile, listInfos, logFile, readInfo, STATE_DIR } from './state.ts';
 import { agentEra, eraAccount } from './eras.ts';
@@ -54,6 +54,8 @@ export interface StartOptions {
    * refusal names one (accountClaim.ts).
    */
   account?: string;
+  /** Test seam: the function that spawns the daemon (default node's spawn). */
+  spawnProcess?: typeof spawn;
 }
 
 export const AGENT_CHROME_PORT = 9222;
@@ -131,6 +133,18 @@ export function startAccount(profile: string, base: string, eraKey: string | und
   return account;
 }
 
+/**
+ * The command that starts a daemon: this node running tools/ac-agent/daemon.ts through tsx's loader (`node --import tsx`), not `npx tsx`. The npx form puts
+ * an npm wrapper and tsx's own launcher process (about 100-130 MB each, measured 2026-12-12) between the caller and the daemon for the life of the session;
+ * this one is the daemon itself, so its pid in the state file is the process that holds the memory. `npx` also put node_modules/.bin on the PATH of what it
+ * ran, so the PATH here gets it too. `rest` is the daemon's own arguments (after the script).
+ */
+export function daemonCommand(rest: string[], root: string, execPath: string = process.execPath, env: NodeJS.ProcessEnv = process.env): { cmd: string; args: string[]; env: NodeJS.ProcessEnv } {
+  const bin = join(root, 'node_modules', '.bin');
+  const path = (env.PATH ?? '').split(delimiter).includes(bin) ? env.PATH : `${bin}${delimiter}${env.PATH ?? ''}`;
+  return { cmd: execPath, args: ['--import', 'tsx', 'tools/ac-agent/daemon.ts', ...rest], env: { ...env, PATH: path } };
+}
+
 export async function startDaemon(opts: StartOptions = {}): Promise<{ info: DaemonInfo; started: boolean }> {
   const era = opts.era && opts.era !== 'eor' ? opts.era : undefined;
   const base = opts.profile ?? DEFAULT_PROFILE;
@@ -138,7 +152,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<{ info: Daem
   const existing = readInfo(profile);
   if (existing) return { info: existing, started: false };
   const account = opts.attach ? null : startAccount(profile, base, era, opts.account);
-  const args = ['tsx', 'tools/ac-agent/daemon.ts', '--profile', profile];
+  const args = ['--profile', profile];
   if (opts.attach) args.push('--attach', opts.attach === 'chrome' ? await ensureAgentChrome() : opts.attach);
   if (opts.attach && opts.attachCharacter) args.push('--attach-character', opts.attachCharacter);
   // The character and account come from the base profile, not the era-suffixed session name.
@@ -153,7 +167,8 @@ export async function startDaemon(opts: StartOptions = {}): Promise<{ info: Daem
   // Only this start's lines explain its failure; the log keeps every earlier run's errors.
   const logStart = existsSync(logFile(profile)) ? statSync(logFile(profile)).size : 0;
   const out = openSync(logFile(profile), 'a');
-  const child = spawn('npx', args, { cwd: repoRoot(), detached: true, stdio: ['ignore', out, out] });
+  const cmd = daemonCommand(args, repoRoot());
+  const child = (opts.spawnProcess ?? spawn)(cmd.cmd, cmd.args, { cwd: repoRoot(), detached: true, stdio: ['ignore', out, out], env: cmd.env });
   child.unref();
   const deadline = Date.now() + (opts.timeoutMs ?? 300_000);
   while (Date.now() < deadline) {

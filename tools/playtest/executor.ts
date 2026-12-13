@@ -673,7 +673,7 @@ export interface BatchResult {
  * 2 aborted | 1 a guide failed | 4 (NOTHING_VERIFIED) guides were selected and none held: every one was skipped, so a green exit would say nothing was
  * checked while looking like a pass | 0 otherwise.
  */
-function exitFor(guides: readonly GuideRecord[], aborted: Report['aborted']): number {
+export function exitFor(guides: readonly GuideRecord[], aborted: Report['aborted']): number {
   if (aborted) return EXIT.SETUP;
   if (guides.some((g) => g.result === 'fail')) return EXIT.STEP_FAILED;
   if (guides.length > 0 && !guides.some((g) => g.result === 'pass' || g.result === 'wired')) return EXIT.NOTHING_VERIFIED;

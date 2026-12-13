@@ -1,0 +1,87 @@
+/**
+ * Opening the sessions of a run: the shared page and browser (when there is one), then each session's tab. Used by run-guides and by the parallel probe
+ * (tools/playtest/parallel-probe.ts), so both open exactly the same way.
+ *
+ * One session with no `--dist` is the original open: openPlaytestSession serves Vite (or reads AC_BASE) and launches its own browser. Two or more sessions, or
+ * `--dist`, use the shared form: the agent test bundle built once and served by ONE static server (one origin, so the game files are imported into the browser
+ * once), ONE browser, one tab per session. The first session boots alone (it is the one that imports the game files); the others boot together afterwards.
+ */
+import { REPO } from '../lib/game-session.ts';
+import { ensureAgentBundle, serveBundle } from './bundle.ts';
+import type { SessionLogin, Viewport } from './parallel.ts';
+import { EXIT } from './runner-core.ts';
+import { openBrowserHost, openPlaytestSession, SessionResources, type BrowserHost, type PlaytestSession } from './session.ts';
+
+export interface SessionSpecLite { k: number; profile: string; login: SessionLogin | null }
+
+export interface OpenAllOptions {
+  specs: readonly SessionSpecLite[];
+  /** The character of a single run (no logins); with logins each session's own. */
+  character: string;
+  attach: string | undefined;
+  /** Vite's first port (one session), or the static server's first port (shared). */
+  port: number;
+  viewport: Viewport | undefined;
+  /** Serve this built bundle (shared form with any number of sessions). */
+  dist: string | null;
+  rebuild: boolean;
+  chatSource: 'daemon' | 'page';
+  command: string;
+  signal?: { expired: boolean };
+  buildHint?: string;
+  /** What every session uses: the static server and the launched browser. */
+  shared: SessionResources;
+  /** One per session: its tab and daemon. */
+  sessionRes: readonly SessionResources[];
+  log?: (line: string) => void;
+  mask?: (text: string) => string;
+}
+
+export interface OpenedSession { spec: SessionSpecLite; session: PlaytestSession; bootMs: number }
+
+export type OpenAllResult = { ok: true; sessions: OpenedSession[]; base: string | undefined } | { ok: false; exit: number };
+
+export const sessionTag = (k: number, n: number): string => (n > 1 ? `[s${k}]` : '');
+
+export async function openAllSessions(o: OpenAllOptions): Promise<OpenAllResult> {
+  const log = o.log ?? ((l: string) => console.log(l));
+  const mask = o.mask ?? ((t: string) => t);
+  const n = o.specs.length;
+  const shared = n > 1 || o.dist !== null;
+  let host: BrowserHost | undefined;
+  let base: string | undefined;
+  if (shared) {
+    if (process.env.AC_BASE) {
+      base = process.env.AC_BASE;
+      log(`[run] using the page at AC_BASE=${base} (it must be the agent TEST build; the identity check decides)`);
+    } else {
+      let dir: string;
+      try { dir = (await ensureAgentBundle({ repo: REPO, dist: o.dist, rebuild: o.rebuild, log })).dir; } catch (e) {
+        console.error(`cannot prepare the agent test bundle: ${(e as Error).message}`);
+        return { ok: false, exit: EXIT.SETUP };
+      }
+      const server = await serveBundle(dir, o.port);
+      o.shared.server = server;
+      base = `http://127.0.0.1:${server.port}/`;
+      log(`[run] serving the agent test build on ${base} (one origin for ${n} session${n === 1 ? '' : 's'})`);
+    }
+    host = await openBrowserHost({ attach: o.attach, viewport: o.viewport, resources: o.shared });
+  }
+  const open = async (sp: SessionSpecLite): Promise<{ ok: true; opened: OpenedSession } | { ok: false; exit: number }> => {
+    const t0 = Date.now();
+    const r = await openPlaytestSession({
+      port: o.port, attach: o.attach, profile: sp.profile, character: sp.login ? sp.login.character : o.character, chatSource: o.chatSource, command: o.command,
+      resources: o.sessionRes[sp.k - 1], signal: o.signal, buildHint: o.buildHint, ...(o.viewport ? { viewport: o.viewport } : {}), ...(host ? { host, base } : {}),
+      ...(sp.login ? { login: { account: sp.login.account, password: sp.login.password }, tag: sessionTag(sp.k, n) } : {}),
+    });
+    return r.ok ? { ok: true, opened: { spec: sp, session: r.session, bootMs: Date.now() - t0 } } : r;
+  };
+  const first = await open(o.specs[0]);
+  if (!first.ok) return first;
+  const sessions: OpenedSession[] = [first.opened];
+  if (n > 1) {
+    const rest = await Promise.all(o.specs.slice(1).map((sp) => open(sp).catch((e: unknown) => { console.error(mask(`${sessionTag(sp.k, n)} open failed: ${(e as Error).stack ?? e}`)); return { ok: false as const, exit: EXIT.SETUP }; })));
+    for (const r of rest) { if (!r.ok) return r; sessions.push(r.opened); }
+  }
+  return { ok: true, sessions, base };
+}

@@ -13,7 +13,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
-import { gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
+import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
+import { createRunProfile, envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
+import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
@@ -63,24 +65,47 @@ export function makeAgentPort(profile: string): AgentPort {
 export class SessionResources {
   readonly children: ChildProcess[] = [];
   browser: Browser | null = null;
-  /** Shut down the daemon of `profile` (if any), close the browser and kill the Vite children. Never throws. */
+  /** A temporary browser profile this run made (deleted after the browser closes); null with a persistent profile or an attached browser. */
+  profile: TempProfile | null = null;
+  /** Closes this session's own tab (a tab of a shared browser, or an attached browser's page). */
+  tab: (() => Promise<unknown>) | null = null;
+  /** A static server this run started (parallel runs serve a built bundle). */
+  server: { close(): Promise<unknown> } | null = null;
+  /** Shut down the daemon of `profile` (if any), close the tab and the browser, delete a temporary profile and kill the Vite children. Never throws. */
   async close(profile: string): Promise<void> {
     const d = findDaemon(profile);
     if (d) await new AgentClient(d).shutdown().catch(() => undefined);
+    await this.closeShared();
+  }
+
+  /** Everything but a daemon: the tab, the browser, the temporary profile, the static server and the Vite children. A parallel run closes its shared browser this way after every session's own close. */
+  async closeShared(): Promise<void> {
+    await this.tab?.().catch(() => undefined);
     await this.browser?.close().catch(() => undefined);
+    await this.profile?.dispose().catch(() => undefined);
+    await this.server?.close().catch(() => undefined);
     for (const c of this.children) if (c.pid) { try { process.kill(c.pid); } catch { /* already gone */ } }
   }
 }
 
+/**
+ * The query params every playtest page opens with, on top of the login (`gameUrl` adds `tips=0` after them).
+ * NORENDER MERGE POINT: the `norender=1` no-draw option (branch playtest-norender, packages/renderer/src/main.ts + tools/lib/game-session.ts) goes here as one more
+ * pair, or through `PlaytestSessionOptions.urlParams` when a run asks for it; nothing else in this file needs to change for it.
+ */
+export const PLAYTEST_URL_PARAMS: ReadonlyArray<readonly [string, string]> = [['agent', '1'], ['debug', '1'], ['diag', '1']];
+
+export interface Viewport { width: number; height: number }
+
 export interface PlaytestSessionOptions {
-  /** First port to try for Vite (a free one at or above it is used). */
+  /** First port to try for Vite (a free one at or above it is used). Unused when `base` is given. */
   port: number;
   /** A CDP URL of a browser to attach to, or undefined to launch one. */
   attach: string | undefined;
   /** The ac-agent daemon profile. */
   profile: string;
-  /** The character the daemon attaches as. */
-  character: string;
+  /** The character the daemon attaches as; null = whichever character the tab enters (the account's only one), read from the page. */
+  character: string | null;
   chatSource: 'daemon' | 'page';
   /** `@test` or `/test`. */
   command: string;
@@ -91,6 +116,18 @@ export interface PlaytestSessionOptions {
   /** The run deadline's signal: once expired, no new phase starts and the open returns `{ ok: false, exit: SETUP }`. */
   signal?: { expired: boolean };
   log?: (line: string) => void;
+  /** The browser window size (a launched browser at launch, an attached one per tab). Unset = game-session.ts's DEFAULT_VIEWPORT, as before. */
+  viewport?: Viewport;
+  /** A parallel run: the page is already served here (one static server for every tab), so no Vite starts and AC_BASE is not read or set. */
+  base?: string;
+  /** A parallel run: the one shared browser; this session takes its next tab. Unset = this session launches (or attaches to) its own browser. */
+  host?: BrowserHost;
+  /** A parallel run: this session's own login. Unset = AC_ACCOUNT / AC_PASSWORD from the environment. */
+  login?: { account: string; password: string };
+  /** Prefix for this session's log lines (`[s2]`). */
+  tag?: string;
+  /** URL params of the game page; default PLAYTEST_URL_PARAMS. */
+  urlParams?: Array<[string, string]>;
 }
 
 /** What every open gives a runner: the page handles and the agent port. */
@@ -104,6 +141,8 @@ export interface PlaytestSessionBase {
   resources: SessionResources;
   /** `close()` is `resources.close(profile)`. */
   close: () => Promise<void>;
+  /** The character the daemon drives (the one asked for, else the one the tab entered); '' for a page-only open with none asked for. */
+  character: string;
 }
 
 /** A full open (page booted into the world, daemon attached): the shard control exists. */
@@ -122,8 +161,69 @@ export interface PageOnlySession extends PlaytestSessionBase {
 export type OpenResult<S = PlaytestSession | PageOnlySession> = { ok: true; session: S } | { ok: false; exit: number };
 
 /**
+ * A browser for one or several sessions. `cdp` is the endpoint the daemons attach to. Each `openTab` is one more tab of it: a launched browser opens a page in its
+ * one context (the first call hands out the page the browser started with), so every tab shares one origin's file system; an attached browser is connected
+ * once per tab, as the single-session open always did. `close` ends the tab only; the browser itself is closed by the `SessionResources` it was opened with.
+ */
+export interface BrowserHost {
+  cdp: string;
+  openTab(viewport?: Viewport): Promise<{ page: Page; close: () => Promise<unknown> }>;
+}
+
+/** The slice of a Playwright page a launched browser's extra tab needs to be wired like openSession's. */
+const wireExtraPage = (page: Page, browser: Browser): void => {
+  claimOnGoto(page, browser, false);
+  page.setDefaultTimeout(120_000);
+  page.on('dialog', (d) => void d.dismiss());
+  attachCrashAlarms(page);
+};
+
+/**
+ * Open the browser of a run. Attached: nothing starts (each tab connects over CDP). Launched: one browser through openSession, in the persistent profile
+ * (AC_BROWSER_PROFILE_DIR) or a temporary one made here, started with `--remote-debugging-port=0` so the BROWSER picks its DevTools port and reports it in
+ * `<profile>/DevToolsActivePort` (devtools-port.ts); the old probe-then-release of a fixed port let two runs started together attach to each other's browser.
+ */
+export async function openBrowserHost(o: { attach?: string; viewport?: Viewport; resources: SessionResources }): Promise<BrowserHost> {
+  if (o.attach) {
+    const attach = o.attach;
+    return { cdp: attach, openTab: async (viewport) => { const s = await openSession({ attach, timeoutMs: 120_000, ...(viewport ?? o.viewport ? { viewport: (viewport ?? o.viewport)! } : {}) }); return { page: s.page, close: () => s.browser.close() }; } };
+  }
+  const persist = envProfileDir();
+  const tmp = persist ? null : createRunProfile('dw-playtest-', { tool: 'run-guides' });
+  o.resources.profile = tmp;
+  const dir = persist ?? tmp!.dir;
+  const since = Date.now() - 1000;
+  const s = await openSession({ userDataDir: dir, extraArgs: [DEVTOOLS_PORT_ARG], timeoutMs: 120_000, ...(o.viewport ? { viewport: o.viewport } : {}) });
+  o.resources.browser = s.browser;
+  const cdp = devToolsUrl(await waitForDevToolsPort(dir, since));
+  let first = true;
+  return {
+    cdp,
+    openTab: async () => {
+      if (first) { first = false; return { page: s.page, close: () => s.page.close() }; }
+      const page = await s.page.context().newPage();
+      wireExtraPage(page, s.browser);
+      return { page, close: () => page.close() };
+    },
+  };
+}
+
+const SELF_NAME_JS = '(() => { const a = window.__acAgent; const me = a && a.self && a.self(); return me ? me.name : null; })()';
+
+/** The name of the character the tab is in the world as, polled for `ms` (the agent API's self() is null for a moment after entry); null when it never answers. */
+export async function readSelfName(page: Page, ms = 30_000): Promise<string | null> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await page.evaluate(SELF_NAME_JS).catch(() => null);
+    if (typeof v === 'string' && v !== '') return v;
+    if (Date.now() >= end) return null;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/**
  * The phases of the Phase 0 gate's main(), in order and with the same messages and exit codes:
- * 1. the page (AC_BASE, or Vite on this worktree) 2. the browser 3. goto -> identity -> game-file import -> in world 4. the ac-agent daemon, ShardControl.
+ * 1. the page (AC_BASE, or Vite on this worktree, or `base`) 2. the browser 3. goto -> identity -> game-file import -> in world 4. the ac-agent daemon, ShardControl.
  * `buildHint` is wrongBuildHint(process.env, !!process.env.AC_BASE) read by the caller BEFORE this runs (this sets AC_BASE when it serves Vite).
  */
 export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string; pageOnly: true }): Promise<OpenResult<PageOnlySession>>;
@@ -131,14 +231,17 @@ export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: st
 export function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string }): Promise<OpenResult>;
 export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHint?: string }): Promise<OpenResult> {
   const log = o.log ?? ((l: string) => console.log(l));
+  const say = (l: string): void => log(o.tag ? `${o.tag} ${l}` : l);
   const resources = o.resources ?? new SessionResources();
   const buildHint = o.buildHint ?? '';
   // At every phase boundary: once the run deadline has fired, start nothing new (the cleanup waits for the caller to settle, then shuts down what exists).
   const expiredAt = (phase: string): boolean => { if (o.signal?.expired) console.error(`[gate] run deadline reached before ${phase}`); return !!o.signal?.expired; };
   const fail = (exit: number): { ok: false; exit: number } => ({ ok: false, exit });
 
-  // 1. The page: an already served TEST build (AC_BASE, a sim grant), or this worktree on a free port.
-  if (!process.env.AC_BASE) {
+  // 1. The page: an already served TEST build (a parallel run's `base`, AC_BASE, a sim grant), or this worktree on a free port.
+  if (o.base !== undefined) {
+    // served by the caller, once for every session
+  } else if (!process.env.AC_BASE) {
     const dat = ((): boolean => { try { return lstatSync(join(REPO, 'dat')).isSymbolicLink(); } catch { return false; } })();
     const datProblem = datLinkProblem(dat);
     if (datProblem) { console.error(datProblem); return fail(EXIT.SETUP); }
@@ -158,13 +261,13 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   } else log(`[gate] using the page at AC_BASE=${process.env.AC_BASE} (it must be the agent TEST build; the identity check decides)`);
 
   // 2. The browser, through openSession like every live tool: persistent profile (AC_BROWSER_PROFILE_DIR) with its lock when we launch it, or the
-  //    attached browser's own. A DevTools port lets the ac-agent daemon attach to the same tab.
+  //    attached browser's own. A DevTools port lets the ac-agent daemon attach to the same tab (openBrowserHost: the browser picks it).
   if (expiredAt('launching the browser')) return fail(EXIT.SETUP);
-  const devtoolsPort = o.attach ? 0 : await freePort(9360);
-  const cdp = o.attach ?? `http://127.0.0.1:${devtoolsPort}`;
-  const s = await openSession(o.attach ? { attach: o.attach, timeoutMs: 120_000 } : { extraArgs: [`--remote-debugging-port=${devtoolsPort}`], timeoutMs: 120_000 });
-  resources.browser = s.browser;
-  const page = s.page;
+  const host = o.host ?? await openBrowserHost({ attach: o.attach, viewport: o.viewport, resources });
+  const tab = await host.openTab(o.viewport);
+  resources.tab = tab.close;
+  const cdp = host.cdp;
+  const page = tab.page;
   // Page errors and agent lines, kept for a failed daemon attach (see daemonAttachDiagnostics).
   const pageNotes: string[] = [];
   const note = (t: string): void => { pageNotes.push(redactSecrets(t.slice(0, 400))); if (pageNotes.length > 60) pageNotes.shift(); };
@@ -174,26 +277,31 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const agent = makeAgentPort(o.profile);
   const close = (): Promise<void> => resources.close(o.profile);
 
-  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, control: null, agent, chatLog: '' as const, resources, close } };
+  if (o.pageOnly) return { ok: true, session: { page, readIdentity, pageNotes, control: null, agent, chatLog: '' as const, resources, close, character: o.character ?? '' } };
 
   // 3. goto -> identity -> import the game files -> in world (bootPage fixes that order; a fresh profile sits on the first-run screen without the import).
-  const url = gameUrl({ params: [['agent', '1'], ['debug', '1'], ['diag', '1']] });
+  const env = o.login || o.base !== undefined ? { ...process.env, ...(o.base !== undefined ? { AC_BASE: o.base } : {}), ...(o.login ? { AC_ACCOUNT: o.login.account, AC_PASSWORD: o.login.password } : {}) } : undefined;
+  const url = gameUrl({ params: o.urlParams ?? PLAYTEST_URL_PARAMS.map(([k, v]): [string, string] => [k, v]), ...(env ? { env } : {}) });
   const urlRefused = shardTargetProblem([{ label: 'login URL', value: url }]);
   if (urlRefused) { console.error(urlRefused); return fail(EXIT.SETUP); }
-  log(`[gate] opening ${url.replace(/(password=)[^&]*/, '$1***')}`);
+  say(`[gate] opening ${url.replace(/(password=)[^&]*/, '$1***')}`);
   if (expiredAt('opening the page')) return fail(EXIT.SETUP);
   const boot = await bootPage({
     goto: async () => { await page.goto(url, { waitUntil: 'domcontentloaded' }); },
     readIdentity,
     importFiles: () => importDreamWeaveFilesIfRequested(page, { attached: !!o.attach }),
     inWorld: () => isTrue(page, IN_WORLD_JS),
-    log: (l) => console.log(l),
+    log: (l) => say(l),
   });
   if (boot) { console.error(boot.exit === EXIT.WRONG_BUILD ? boot.message + buildHint : boot.message); return fail(boot.exit); }
 
+  // The character the daemon drives: the one asked for, else the one this tab is in the world as.
+  const character = o.character ?? await readSelfName(page);
+  if (character === null) { console.error(`${o.tag ? `${o.tag} ` : ''}could not read which character the tab entered (window.__acAgent.self() never answered): name it with --character / AC_CHARACTER[_n]`); return fail(EXIT.SETUP); }
+
   if (expiredAt('starting the daemon')) return fail(EXIT.SETUP);
   // 4. The ac-agent daemon attaches to this tab (an attached daemon never logs in).
-  const { info } = await startDaemon({ profile: o.profile, attach: cdp, attachCharacter: o.character, timeoutMs: 120_000 }).catch(async (e: unknown) => {
+  const { info } = await startDaemon({ profile: o.profile, attach: cdp, attachCharacter: character, timeoutMs: 120_000 }).catch(async (e: unknown) => {
     // The daemon's log stays on the machine that ran the job; say here what its tab search would have seen.
     console.error(await daemonAttachDiagnostics(cdp, page, pageNotes).catch((d: unknown) => redactSecrets(`(attach diagnostics failed: ${d instanceof Error ? d.message : String(d)})`)));
     throw e;
@@ -202,5 +310,5 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
   const chatLog = info.logFile.replace(/\.log$/, '.chat.log');
   const chat: ChatSource = o.chatSource === 'page' ? new PageConsoleChatSource(page) : new FileChatTail(chatLog);
   const control = new ShardControl({ send: acDebugSender(page as unknown as Parameters<typeof acDebugSender>[0]), chat, command: o.command });
-  return { ok: true, session: { page, readIdentity, pageNotes, control, agent, chatLog, resources, close } };
+  return { ok: true, session: { page, readIdentity, pageNotes, control, agent, chatLog, resources, close, character } };
 }
