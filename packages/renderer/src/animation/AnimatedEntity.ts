@@ -129,6 +129,9 @@ export class AnimatedEntity {
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
 
+    // This write is not the held pose: an object that drops out of the quantised path (the catch-all loop's `update`) must not leave its
+    // held copy behind for `posedFrames` to hand the acgl2 feed while the nodes show something newer.
+    this.dropHeld();
     this.applyPartTransforms(transforms);
   }
 

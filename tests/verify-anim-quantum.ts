@@ -67,6 +67,18 @@ describe('animquantum: pose recompose quantum', () => {
     expect(e.posedFrames()[0].origin.x).toBe(3);
   });
 
+  it('an object that drops from updateQuantised to the plain update does not leave a stale held pose', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    expect(e.posedFrames()[0].origin.x).toBe(1);
+    pose.x = 2; e.update(0.001); // the catch-all loop: nodes pose live, far below any quantum
+    expect(part.position.x).toBe(2);
+    expect(e.posedFrames()[0].origin.x).toBe(2); // equals the live frames, not the held 1
+    pose.x = 3; e.updateQuantised(0.001); // back on the quantised path: nothing held, so it poses at once
+    expect(part.position.x).toBe(3);
+  });
+
   it('with the knob off posedFrames is the player live frames', () => {
     const { e, pose } = rig();
     pose.x = 7;
