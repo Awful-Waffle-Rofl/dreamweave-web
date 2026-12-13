@@ -98,11 +98,13 @@ describe('instanced parts: the list fill', () => {
     const plainRecs = [];
     for (let k = 0; k < r.w.opaqueCount; k++) if (r.w.opaqueList[k * REC_INTS + 2] >= 0) plainRecs.push(r.w.opaqueList[k * REC_INTS + 2]);
     expect(plainRecs).toEqual([st]);
-    // every run's members share the run record's bucket
+    // every run's members are parts whose PLAIN record sat in the run's bucket (the plain list is the independent source of each part's bucket)
+    const bucketOfPart = new Map(plain.map((x) => [x.part, x.bucket]));
     for (let k = 0; k < r.w.opaqueCount; k++) {
       const o = k * REC_INTS;
       if (r.w.opaqueList[o + 2] >= 0) continue;
-      expect(e.filter((x) => x.bucket === r.w.opaqueList[o + 1]).length).toBe(r.w.instList[-r.w.opaqueList[o + 2] - 1]);
+      const at = -r.w.opaqueList[o + 2] - 1;
+      for (let m = 0; m < r.w.instList[at]; m++) expect(bucketOfPart.get(r.w.instList[at + 1 + 2 * m])).toBe(r.w.opaqueList[o + 1]);
     }
   });
 
