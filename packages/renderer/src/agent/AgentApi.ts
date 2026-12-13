@@ -2259,15 +2259,18 @@ export class AgentApi {
 
   /** Your attack orders by target: guid → the newest event seq when ac_attack (or a chained attack) went at it. */
   private attackOrders = new Map<number, number>();
-  /** The event seq at which each creature was last made the target of an attack or a cast (guid -> seq), newest 200: what `lastFightSeq` answers. */
+  /** A counter bumped each time a creature is made the target of an attack or a cast, and the value each creature was last bumped to (guid -> fight number), newest 200: what `lastFightSeq` answers. It is its own clock because the event seq does not move between a run starting and its first attack when no event lands in between. */
+  private fightN = 0;
   private fightSeqs = new Map<number, number>();
   private noteFight(guid: number): void {
     const g = guid >>> 0;
     this.fightSeqs.delete(g);
-    this.fightSeqs.set(g, this.seqN);
+    this.fightSeqs.set(g, ++this.fightN);
     if (this.fightSeqs.size > 200) this.fightSeqs.delete(this.fightSeqs.keys().next().value!);
   }
-  /** The event seq at which `guid` was last attacked or cast at by this agent (0: never, or not for the last 200 targets). The strict playtest's Auto Fight bridge counts a death only after the run went for the creature. */
+  /** The fight clock: the number of attack or cast targetings so far. A creature fought after a moment M has `lastFightSeq` above the clock read at M. */
+  fightClock(): number { return this.fightN; }
+  /** The fight number at which `guid` was last attacked or cast at by this agent (0: never, or not for the last 200 targets); compare it with `fightClock()` read at a run's start. The strict playtest's Auto Fight bridge counts a death only after the run went for the creature. */
   lastFightSeq(guid: number): number { return this.fightSeqs.get(guid >>> 0) ?? 0; }
   /** The attack orders (as attackOrders) the player's own surface calls sent, not a routine's. */
   private handAttackOrders = new Map<number, number>();

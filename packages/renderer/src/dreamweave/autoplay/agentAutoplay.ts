@@ -33,7 +33,9 @@ export interface AutoplayDriver {
 /** The slice of AgentApi it reads: the event ring (`target-died`, with the creature's guid). */
 export interface AutoplayEvents {
   currentSeq(): number;
-  /** The event seq at which the agent last attacked or cast at this creature (0: never); a death counts only for a creature the run went for. */
+  /** The fight clock: how many attack or cast targetings the agent has made so far; read when a run starts. */
+  fightClock(): number;
+  /** The fight number at which the agent last attacked or cast at this creature (0: never); a death counts only when it is above the clock read at the run's start. */
   lastFightSeq(guid: number): number;
   eventsSince(seq: number): Array<{ seq: number; type: string; guid?: number }>;
 }
@@ -81,8 +83,8 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   let engaged = new Set<number>();
   let died = new Set<number>();
   let mark = d.events.currentSeq();
-  /** The event seq when the run was last started from off: a creature fought before it is not this run's. */
-  let runStart = mark;
+  /** The fight clock when the run was last started from off: a creature fought before it is not this run's. */
+  let runStart = d.events.fightClock();
   let stopPoll: (() => void) | null = null;
 
   const readDeaths = (): void => {
@@ -125,7 +127,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       if (rule === null) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
     }
     const wasActive = c.state.fight || c.state.patrol;
-    if (!wasActive) { engaged = new Set(); died = new Set(); mark = d.events.currentSeq(); runStart = mark; }
+    if (!wasActive) { engaged = new Set(); died = new Set(); mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
     readDeaths();
     // Every creature that reaches the controller's filter's second half has passed the engage rule; with no quest list the recorder alone is set.
     const recording: QuestTargetMatch = (guid) => {

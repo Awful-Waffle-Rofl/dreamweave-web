@@ -253,6 +253,24 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 0 });
     });
 
+    it('a creature the run attacks counts even when no event lands between the start and the attack (the fight clock, not the event seq)', async () => {
+      monster(GOLEM, 5);
+      const c = controller();
+      const autoplay = bridge(c);
+      const seq0 = api.currentSeq();
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(3000);
+      expect(attacked(GOLEM)).toBe(true);
+      // Nothing in the event ring moved between the start and the attack: only the death below is new.
+      expect(api.eventsSince(seq0).filter((e) => e.type !== 'target-died')).toEqual([]);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 1 });
+      // The same golem fought by that run is an earlier run's creature in the next one.
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 0 });
+    });
+
     it('a start while a run goes keeps the count; a fresh start resets it', async () => {
       monster(GOLEM, 5);
       const c = controller();
