@@ -256,14 +256,14 @@ const CELL_TO_MESH = new Map<number, number>([PIPE_MESH_CLIP, PIPE_MESH_ALPHA, P
 
 describe('imageBlend: the alpha factors of an image target, per pipeline of the standard table', () => {
   const programs = { get: () => ({}), programs: new Map() } as unknown as ProgramSet;
-  it('every blended pipeline: a source-alpha blend gets coverage alpha, the rest keep the colour factors (inverse-alpha is NOT modelled and keeps them)', () => {
+  it('every blended pipeline: the factors an image target wants (source-alpha and clip premultiply the colour, additive-only adds no coverage; inverse-alpha is NOT modelled and keeps the colour factors)', () => {
     const { gl } = rig();
     const table = makeStandardPipelines(gl, programs);
     const want = new Map<number, [number, number, number, number]>([
-      [PIPE_MESH_CLIP, [gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]],
+      [PIPE_MESH_CLIP, [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]],
       [PIPE_MESH_ALPHA, [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]],
       [PIPE_MESH_ALPHA_ADD, [gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE]],
-      [PIPE_MESH_ADD_ONE, [gl.ONE, gl.ONE, gl.ONE, gl.ONE]],
+      [PIPE_MESH_ADD_ONE, [gl.ONE, gl.ONE, gl.ZERO, gl.ONE]],
       [PIPE_MESH_INVALPHA, [gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA]],
       [PIPE_MESH_INVALPHA_ADD, [gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE]],
     ]);
@@ -277,5 +277,21 @@ describe('imageBlend: the alpha factors of an image target, per pipeline of the 
       expect([b.src, b.dst, b.srcA ?? b.src, b.dstA ?? b.dst], `pipeline ${i}`).toEqual(w);
     });
     expect(blended).toBe(12); // six mesh blends and their six cell twins
+  });
+
+  it('invariant: in an image target every blended pipeline either premultiplies its colour (colour factor SRC_ALPHA, so `read`\'s un-premultiply returns the straight colour), or adds no coverage (alpha factor ZERO on the source), or is listed as NOT modelled', () => {
+    const { gl } = rig();
+    const table = makeStandardPipelines(gl, programs);
+    const notModelled = new Set<number>([PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, CELL_PIPELINE_OF[PIPE_MESH_INVALPHA], CELL_PIPELINE_OF[PIPE_MESH_INVALPHA_ADD]]);
+    let checked = 0;
+    table.forEach((p, i) => {
+      if (p === undefined || p.blend === null || notModelled.has(i)) return;
+      checked++;
+      const b = imageBlend(gl, p.blend);
+      const premultiplied = b.src === gl.SRC_ALPHA;
+      const addsNoCoverage = (b.srcA ?? b.src) === gl.ZERO;
+      expect(premultiplied || addsNoCoverage, `pipeline ${i}: colour factor ${b.src}, alpha factor ${b.srcA ?? b.src}`).toBe(true);
+    });
+    expect(checked).toBe(8); // clip, alpha, alpha-add, add-one and their four cell twins
   });
 });

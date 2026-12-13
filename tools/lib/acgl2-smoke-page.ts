@@ -698,16 +698,23 @@ function main(): unknown {
     const imgA = ga.textures!.acquire('vp-alpha', { width: 4, height: 4 }, solid(200, 40, 40, 128))!;
     ga.surfaces!.set(7, { bucket: imgA.bucket, layer: imgA.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
     const bA = ga.arena!.add(geo, () => ({ slot: 7, list: 'alpha' })).batches[0];
+    // and a third through the CLIP pipeline (an alpha-tested cutout, texel alpha 160 kept by ref 0.2): its colour must read back straight, not brightened by 255 / 160
+    const imgC = ga.textures!.acquire('vp-cutout', { width: 4, height: 4 }, solid(200, 40, 40, 160))!;
+    ga.surfaces!.set(8, { bucket: imgC.bucket, layer: imgC.layer, alphaRef: 0.2, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const bC = ga.arena!.add(geo, () => ({ slot: 8, list: 'clip' })).batches[0];
     const batches = new BatchTable();
     batches.push(PIPE_MESH_OPAQUE, img.bucket, 0, b.firstIndex, b.count);
     batches.push(PIPE_MESH_ALPHA, imgA.bucket, 7, bA.firstIndex, bA.count);
-    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }, { batchStart: 1, batchEnd: 2, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
+    batches.push(PIPE_MESH_CLIP, imgC.bucket, 8, bC.firstIndex, bC.count);
+    const meshes = [{ batchStart: 0, batchEnd: 1, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }, { batchStart: 1, batchEnd: 2, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }, { batchStart: 2, batchEnd: 3, ordered: false, cx: 0, cy: 0, cz: 0, radius: 2, triangles: 1 }];
     const chains = [{ gfxId: 0x01000001, degrades: null, levelMesh: Int32Array.from([0]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 1, dead: false },
-      { gfxId: 0x01000002, degrades: null, levelMesh: Int32Array.from([1]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 1, key: 1, refs: 1, dead: false }];
+      { gfxId: 0x01000002, degrades: null, levelMesh: Int32Array.from([1]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 1, key: 1, refs: 1, dead: false },
+      { gfxId: 0x01000003, degrades: null, levelMesh: Int32Array.from([2]), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 2, key: 2, refs: 1, dead: false }];
     ga.world!.store = { batches, meshes, chains } as never;
     const rec: ObjectRec = { objId: 0x01000001, parts: [{ gfxId: 0x01000001, chain: 0, local: Float64Array.from(ident()), index: 0, scale: null }], key: 1, refs: 0 };
     const recA: ObjectRec = { objId: 0x01000002, parts: [{ gfxId: 0x01000002, chain: 1, local: Float64Array.from(ident()), index: 0, scale: null }], key: 2, refs: 0 };
-    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: (id: number) => (id === 0x01000002 ? recA : rec), objectForParts: () => null } as unknown as ModelLib;
+    const recC: ObjectRec = { objId: 0x01000003, parts: [{ gfxId: 0x01000003, chain: 2, local: Float64Array.from(ident()), index: 0, scale: null }], key: 3, refs: 0 };
+    const lib = { batches, meshes, chains, setupOf: () => null, objectFor: (id: number) => (id === 0x01000002 ? recA : id === 0x01000003 ? recC : rec), objectForParts: () => null } as unknown as ModelLib;
     const host: ViewportHost = {
       gl, cache: ga.cache, executor: ga.executor, world: ga.world!, dyn: ga.world!.dyn!, lib,
       arena: ga.arena!, textures: ga.textures!, parts: ga.parts!, surfaces: ga.surfaces!, detail: ga.detail, lights: ga.lights,
@@ -873,6 +880,22 @@ function main(): unknown {
       const sa = [s4('translucent figure: alpha is coverage (128), colour straight (the lit colour, un-premultiplied by read)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 128])];
       results.push({ name: 'viewport offscreen: an alpha-blended surface over the transparent clear keeps alpha = coverage', samples: sa, ok: okA && sa.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpA.dispose();
+
+      // an alpha-tested cutout (texel alpha 160, kept by the ref) at the same place: GL's colour is the straight lit colour with alpha 160 (the clip blend premultiplies it
+      // in an image target), and `read` un-premultiplies, so the bytes are the straight lit colour; the old (ONE, ONE_MINUS_SRC_ALPHA) mapping read back 255 / 160 too bright
+      const vpC = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
+      vpC.setCamera([0, -3, 0], 0);
+      vpC.setLight([0, 1, 0], 0.5);
+      const hC = vpC.objects.create({ setupId: 0x01000003, objScale: 0.6 });
+      vpC.objects.setPose(hC, creatureEntryInto(new Float64Array(16), [0, 0, 0], 0));
+      const offC = vpC.offscreen(OW, OH);
+      ga.invalidateGlState(); ga.cache.resetFrame();
+      vpC.render(offC.target, 0);
+      g.err('viewport offscreen cutout render');
+      const okC = offC.read(into);
+      const sc = [s4('cutout figure: alpha is the texel alpha (160), colour straight (the lit colour, not brightened by 255 / 160)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 160])];
+      results.push({ name: 'viewport offscreen: an alpha-tested (clip) surface keeps its straight colour at its fractional alpha', samples: sc, ok: okC && sc.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
+      vpC.dispose();
     }
     ga.dispose();
   }

@@ -14,7 +14,7 @@
  *  - alpha is COVERAGE: an opaque surface writes 255 and an alpha-blended one accumulates `a + (1 - a) * dst.a` (separate alpha factors, `imageBlend`),
  *    where the canvas path's plain factors would give a * a. Over the transparent clear the GL colour of a translucent pixel is premultiplied by its alpha
  *    (SRC_ALPHA blending); `read` un-premultiplies it, so the bytes are STRAIGHT alpha (what `putImageData` takes) and compositing them over a background gives
- *    `a * c + (1 - a) * bg`, retail's blend. Not modelled: inverse-alpha surfaces (see `imageBlend`).
+ *    `a * c + (1 - a) * bg`, retail's blend. Not modelled: inverse-alpha surfaces (see `imageBlend`, which also says how the clip and additive blends are kept consistent with it).
  *
  * GL state: building the objects binds a framebuffer and renderbuffers, so the call that builds them (`offscreen`, or the first `target.framebuffer` after a
  * lost context, which `render` makes) belongs between `renderer.resetState()` and `invalidateGlState()` like `render` itself. `read` binds the READ framebuffer
@@ -23,16 +23,24 @@
 import type { GlStateCache } from '../gl/GlStateCache.js';
 
 /**
- * The blend of a pipeline as an image target wants it (alpha is COVERAGE, see the header): a source-alpha blend writes alpha with (ONE, ONE_MINUS_SRC_ALPHA) -
- * `a + (1 - a) * dst.a`, where the colour's own factors would give `a * a` - and an additive source-alpha one (dst ONE) saturates it (ONE, ONE). Every other
- * blend keeps the colour factors on alpha: ONE / ONE (add) is already a sum, and ONE / ONE_MINUS_SRC_ALPHA (a clip) is already coverage.
+ * The blend of a pipeline as an image target wants it. The RULE every blended pipeline must satisfy in an image target, because `OffscreenView.read`
+ * un-premultiplies every pixel with 0 < alpha < 255: over the transparent clear the GL pixel is (alpha * straight colour, coverage alpha).
+ *  - a source-alpha blend (colour SRC_ALPHA) already writes a * c; alpha gets (ONE, ONE_MINUS_SRC_ALPHA) - `a + (1 - a) * dst.a`, where the colour's own
+ *    factors would give `a * a` - and an additive source-alpha one (dst ONE) saturates it (ONE, ONE);
+ *  - the clip blend (ONE, ONE_MINUS_SRC_ALPHA, the alpha-tested pass: its fractional alpha is the filtered texel's, at a cutout edge) writes the STRAIGHT colour
+ *    with ONE, which `read` would then brighten by 1 / alpha: it takes the source-alpha colour factor instead, which is the same "over" operator with the
+ *    colour premultiplied (a * c + (1 - a) * dst), and reads back as exactly c;
+ *  - the additive-only blend (ONE, ONE: light added to the picture) has no coverage to give: its alpha factors are (ZERO, ONE), so the glow adds colour to what
+ *    is drawn already and leaves the alpha alone (a glow over nothing stays alpha 0 and `read` passes it through untouched, where (c, a) would be brightened).
  * NOT MODELLED: the inverse-alpha blends (src ONE_MINUS_SRC_ALPHA: retail's InvAlpha, `PIPE_MESH_INVALPHA` and `_ADD`) weight the colour by `1 - a`, and no
- * alpha factor turns the written alpha `a` into the coverage `1 - a`, so they keep the colour factors: their alpha is `(1 - a) * a + ...`, which is not
- * their coverage, and a pixel only they touched reads back with that alpha. Pinned by `tests/verify-acgl2-viewport-offscreen.ts`.
+ * alpha factor turns the written alpha `a` into the coverage `1 - a`, so they keep the colour factors: over the clear they write ((1 - a) * c, a * (1 - a)),
+ * which `read` then un-premultiplies (to c / a, capped), so a pixel only they touched is wrong. Pinned by `tests/verify-acgl2-viewport-offscreen.ts`.
  */
 export function imageBlend(gl: WebGL2RenderingContext, b: { src: number; dst: number; srcA?: number; dstA?: number }): { src: number; dst: number; srcA?: number; dstA?: number } {
-  if (b.src !== gl.SRC_ALPHA) return b;
-  return { src: b.src, dst: b.dst, srcA: gl.ONE, dstA: b.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA };
+  if (b.src === gl.SRC_ALPHA) return { src: b.src, dst: b.dst, srcA: gl.ONE, dstA: b.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA };
+  if (b.src === gl.ONE && b.dst === gl.ONE_MINUS_SRC_ALPHA) return { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA };
+  if (b.src === gl.ONE && b.dst === gl.ONE) return { src: b.src, dst: b.dst, srcA: gl.ZERO, dstA: gl.ONE };
+  return b;
 }
 
 /** Where a viewport draws: the host's framebuffer (null = the canvas). The rect is in its pixels. */
