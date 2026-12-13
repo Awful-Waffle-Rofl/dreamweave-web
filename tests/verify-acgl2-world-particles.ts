@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { Particles, particleHostOf, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { ParticleFrameSource, ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
+import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { WorldParticleAdopter, type WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { acgl2ParticlesFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
@@ -32,10 +33,15 @@ function info(over: Record<string, unknown> = {}): ParticleEmitterInfo {
   } as unknown as ParticleEmitterInfo;
 }
 
-function acgl2Side(pipelines: number[] = [PIPE_MESH_OPAQUE]): { p: Particles } {
+/** The emitter's sprite as three draws it: the square with no degrade chain (`PLAIN`, a level-0 quad), or with the billboard level (the fallback's own chain, mode 2). */
+const PLAIN = { gfx: { ...fallbackParticleGfx(1), degrades: [] } };
+const BILLBOARD = { gfx: fallbackParticleGfx(1) };
+const BIG = 3.4028234663852886e38;
+
+function acgl2Side(pipelines: number[] = [PIPE_MESH_OPAQUE], billboard = false): { p: Particles } {
   const r = rig();
   const mesh = addMesh(r, pipelines);
-  const rec = makeRec(HW, [addChain(r, [mesh])]);
+  const rec = makeRec(HW, [addChain(r, [mesh], billboard ? [{ gfxObjId: 1, degradeMode: 2, minDist: BIG, idealDist: BIG, maxDist: BIG }] as never : null)]);
   const lib = {
     batches: r.batches, meshes: r.meshes, chains: r.chains,
     objectFor: (id: number) => (id === HW ? rec : null),
@@ -74,14 +80,14 @@ afterEach(() => { vi.restoreAllMocks(); });
 describe('the twin: acgl2 lays out the particles three would have drawn, and three draws none of them', () => {
   // Instances are matched as sets (sorted by position): a fading emitter's batches are blended, and acgl2 files those far to near (README "Particles" difference 6), where three's
   // layout order is the particle index. Which particles are drawn and how each one looks is what must agree.
-  for (const [name, over] of [['an opaque emitter', {}], ['a fading emitter (start / final translucency)', { startTrans: 0.1, finalTrans: 0.5 }], ['an emitter with no translucency at all', { startTrans: 0, finalTrans: 0 }]] as const) {
+  for (const [name, over, billboard] of [['an opaque emitter', {}, false], ['a fading emitter (start / final translucency)', { startTrans: 0.1, finalTrans: 0.5 }, false], ['an emitter with no translucency at all', { startTrans: 0, finalTrans: 0 }, false], ['a billboarded emitter (degrade mode 2: re-oriented against the viewer)', {}, true]] as const) {
     it(`per particle: position, size, orientation and opacity of acgl2's instances equal three's own layout of the same simulation state (${name}), and three draws none of them`, () => {
       seed = 12345;
       vi.spyOn(Math, 'random').mockImplementation(seeded);
-      const { p } = acgl2Side();
+      const { p } = acgl2Side([PIPE_MESH_OPAQUE], billboard);
       const { fx, adopter } = world(p);
       const parent = movingParent();
-      const sys = fx.spawnParticleEffect(info(over), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: parent.src });
+      const sys = fx.spawnParticleEffect(info(over), { x: 0, y: 0, z: 0 }, undefined, billboard ? BILLBOARD : PLAIN, undefined, { frameSource: parent.src });
       for (let i = 0; i < 40; i++) { parent.tick(1 / 60); fx.update(1 / 60); }
       expect(sys.activeCount).toBeGreaterThan(4); // a real stream: births, ageing, the parent moving and turning
       // What three's own layout wrote for this state (before acgl2 takes the draw).
@@ -100,7 +106,7 @@ describe('the twin: acgl2 lays out the particles three would have drawn, and thr
       adopter.frame(p);
       expect(adopter.adoptedCount).toBe(1);
       const cam = new Float64Array([38, 3, 50]);
-      p.beginFrame({ cameraPos: cam, degMul: 0 });
+      p.beginFrame({ cameraPos: cam, degMul: 0, particleDistance2dSq: 16 }); // the host hands acgl2 the controller's value, which three reads too
       expect(p.instanceCount).toBe(n);
       const inst = p.instanceData;
       const acgl: Array<{ pos: number[]; scale: number; quat: number[]; alpha: number }> = [];
@@ -136,7 +142,7 @@ describe('the twin: acgl2 lays out the particles three would have drawn, and thr
     const { p } = acgl2Side();
     const { fx, adopter } = world(p);
     const parent = movingParent();
-    const sys = fx.spawnParticleEffect(info({ birthrate: 0.02 }), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: parent.src });
+    const sys = fx.spawnParticleEffect(info({ birthrate: 0.02 }), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: parent.src });
     adopter.frame(p);
     const before = sys.totalEmittedCount;
     p.update(0.5); // acgl2's step, a long one: nothing may happen to the adopted simulation
@@ -153,7 +159,7 @@ describe('the hand-off: total in both directions', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
     const parent = movingParent();
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: parent.src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: parent.src });
     for (let i = 0; i < 12; i++) { parent.tick(1 / 60); step(); }
     expect(sys.isExternalDraw).toBe(true);
     const live = sys.activeCount;
@@ -177,7 +183,7 @@ describe('the hand-off: total in both directions', () => {
   it('every system is adopted exactly once, however many frames pass', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const systems = [0, 1, 2].map(() => fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src }));
+    const systems = [0, 1, 2].map(() => fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src }));
     for (let i = 0; i < 5; i++) step();
     expect(adopter.adoptedCount).toBe(3);
     p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
@@ -188,7 +194,7 @@ describe('the hand-off: total in both directions', () => {
   it('a manager swap (a second attachDats): the systems go back to three for the swap frame and the new manager adopts them', () => {
     const a = acgl2Side().p, b = acgl2Side().p;
     const { fx, adopter } = world(a);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     fx.update(1 / 60); adopter.frame(a);
     expect(sys.isExternalDraw).toBe(true);
     fx.update(1 / 60); adopter.frame(b);
@@ -202,7 +208,7 @@ describe('the hand-off: total in both directions', () => {
   it('no manager (acgl2 has no particles, or the knob is off) is a release', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     step(); expect(sys.isExternalDraw).toBe(true);
     adopter.frame(null);
     expect(sys.isExternalDraw).toBe(false);
@@ -216,7 +222,7 @@ describe('the lifecycle three owns still holds', () => {
   it('a hidden owner (the script player\'s hide, the unreached-cell gate) draws nothing in acgl2 and the simulation goes on; shown again it draws', () => {
     const { p } = acgl2Side();
     const { fx, step } = world(p);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     for (let i = 0; i < 6; i++) step();
     expect(draws(p)).toBeGreaterThan(0);
     sys.object3D.visible = false;
@@ -234,7 +240,7 @@ describe('the lifecycle three owns still holds', () => {
     const { fx, step } = world(p);
     const far = view(4000, 3, 4000); // no degrade chain: 100 m
     fx.setParticleView(far);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     for (let i = 0; i < 4; i++) step();
     expect(sys.isDegradedOut).toBe(true);
     expect(draws(p)).toBe(0);
@@ -247,7 +253,7 @@ describe('the lifecycle three owns still holds', () => {
   it('a stopped emitter plays out in acgl2, and when it is done (three removes it) acgl2\'s copy goes with it', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const sys = fx.spawnParticleEffect(info({ lifespan: 0.2, lifespanRand: 0 }), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info({ lifespan: 0.2, lifespanRand: 0 }), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     for (let i = 0; i < 4; i++) step();
     sys.stop();
     step();
@@ -262,7 +268,7 @@ describe('the lifecycle three owns still holds', () => {
   it('a removed system (the owner went away: removeParticleSystem) is released from acgl2 on the next frame', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     step(); step();
     expect(adopter.adoptedCount).toBe(1);
     fx.removeParticleSystem(sys);
@@ -277,7 +283,7 @@ describe('the lifecycle three owns still holds', () => {
     let land = true;
     const parent = movingParent();
     parent.src.inLandCell = () => land;
-    fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: parent.src });
+    fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: parent.src });
     step();
     p.beginFrame({ cameraPos: new Float64Array([38, 3, 50]), degMul: 0 });
     expect(p.recordCount(1)).toBe(1);
@@ -294,9 +300,9 @@ describe('what acgl2 cannot draw stays three\'s', () => {
   it('an emitter with no hardware GfxObj model, a bare emitter and a sky-pass emitter are never adopted, and three keeps drawing them', () => {
     const { p } = acgl2Side();
     const { fx, adopter, step } = world(p);
-    const noModel = fx.spawnParticleEffect(info({ hwGfxObjId: 0x01000888 }), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const noModel = fx.spawnParticleEffect(info({ hwGfxObjId: 0x01000888 }), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     const bare = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 });
-    const sky = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: movingParent().src });
+    const sky = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
     sky.setSkyPass({ renderOrder: 1, afterWorld: false, viewScale: 0.25 });
     for (let i = 0; i < 4; i++) step();
     expect(adopter.adoptedCount).toBe(0);
