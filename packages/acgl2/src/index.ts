@@ -366,6 +366,7 @@ export class Acgl2 {
   /** The instanced-run program is compiled (H9); `instWanted` is the last `setInstancedParts` request. */
   private instBuilt = false;
   private instWanted = false;
+  private instMode = 0;
 
   private readonly initOpts: Acgl2Init;
 
@@ -494,8 +495,11 @@ export class Acgl2 {
    * (bucket, mesh piece) go out as one instanced draw each. The first switch-on compiles the `meshInst` program (poll `programsReady()` or call `finishPrograms()`) and rebuilds the
    * pipeline table; until the program is linked the lists are built without runs. Cheap to call every frame.
    */
-  setInstancedParts(on: boolean): void {
-    if (on === this.instWanted) return;
+  setInstancedParts(mode: boolean | number): void {
+    const m = mode === true ? 1 : mode === false ? 0 : mode;
+    const on = m !== 0;
+    if (m === this.instMode) return;
+    this.instMode = m;
     this.instWanted = on;
     if (on && !this.instBuilt && this.programs) {
       this.instBuilt = true;
@@ -503,7 +507,7 @@ export class Acgl2 {
       this.programsDone = false;
       this.pipelines = null;
     }
-    if (this.world) this.world.setInstParts(on);
+    if (this.world) this.world.setInstParts(m);
   }
 
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */
@@ -1148,7 +1152,7 @@ export class Acgl2 {
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
-    this.instBuilt = false; if (this.instWanted) { this.instWanted = false; this.setInstancedParts(true); } // the meshInst program died with the context
+    this.instBuilt = false; if (this.instWanted) { const m = this.instMode; this.instMode = 0; this.setInstancedParts(m); } // the meshInst program died with the context
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

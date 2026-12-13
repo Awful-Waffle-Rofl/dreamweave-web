@@ -124,7 +124,7 @@ export interface Acgl2Knobs {
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
   /** Instanced-part runs (H9, `?acgl2instparts=1`, default off; A/B arm `acgl2-instparts`): opaque creature-part records that share a mesh piece and texture bucket go out as ONE instanced draw. */
-  instParts?: boolean;
+  instParts?: boolean | number;
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -136,10 +136,12 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-/** `?acgl2instparts=1` (also true/on/yes): the instanced-part runs. Default off. */
-export function instPartsFromSearch(search: string): boolean {
+/** `?acgl2instparts=1` (also true/on/yes): the instanced-part runs, grouped per flush segment; `=2`: also across segments with no clip surface between. Default off. */
+export function instPartsFromSearch(search: string): false | 1 | 2 {
   const v = new URLSearchParams(search).get('acgl2instparts');
-  return v !== null && /^(1|true|on|yes)$/i.test(v.trim());
+  if (v === null) return false;
+  if (v.trim() === '2') return 2;
+  return /^(1|true|on|yes)$/i.test(v.trim()) ? 1 : false;
 }
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {

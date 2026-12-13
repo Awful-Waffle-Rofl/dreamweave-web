@@ -251,7 +251,10 @@ export class World {
   alphaList = new Int32Array(REC_INTS * 1024);
   alphaCount = 0;
   /** Turn the instanced-part runs of the list fill on or off (Acgl2.setInstancedParts). */
-  setInstParts(on: boolean): void { this.fill.instParts = on; }
+  setInstParts(mode: number): void { this.fill.instParts = mode; }
+  /** Debug (census tools): record each opaque record's flush segment (`listSegOf`). */
+  setListCensus(on: boolean): void { this.fill.census = on; }
+  get listSegOf(): Int32Array { return this.fill.recordSeg; }
   /** The instance table the opaque list's run records index (H9, `ListFill.instParts`; see Executor.ts "Instanced-part runs"). */
   instList = new Int32Array(1024);
   /** Per alpha record (parallel to `alphaList`), the part's CYpt (viewer distance, before the degrade rule's 1 / scale): what `Acgl2.drawAlpha` interleaves the particle draws by. */

@@ -5,7 +5,7 @@
  * its fallback without the instanced program, (4) that the knob defaults to the old list. No dats: hand-built models on the fake GL.
  */
 import { describe, expect, it } from 'vitest';
-import { PIPE_MESH_OPAQUE, REC_INTS, SurfaceRemap } from '../packages/acgl2/src/index.js';
+import { PART_BUILDING, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, SurfaceRemap } from '../packages/acgl2/src/index.js';
 import { INST_MAX_RUN } from '../packages/acgl2/src/shaders/common.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import type { LinkedProgram } from '../packages/acgl2/src/gl/ProgramSet.js';
@@ -62,7 +62,7 @@ describe('instanced parts: the list fill', () => {
     r.w.cull(cam());
     const plain = expanded(r);
     expect(plain.length).toBe(12);
-    r.w.setInstParts(true);
+    r.w.setInstParts(1);
     r.w.cull(cam());
     expect(r.w.opaqueCount).toBe(2); // two mesh pieces (batches), six instances each
     expect(r.w.listStats.instRuns).toBe(2);
@@ -88,7 +88,7 @@ describe('instanced parts: the list fill', () => {
     r.w.cull(cam());
     const plain = expanded(r);
     expect(plain.length).toBe(6);
-    r.w.setInstParts(true);
+    r.w.setInstParts(1);
     r.w.cull(cam());
     // chain a x3 (bucket 1) -> one run; chain b x2 (bucket 2) -> one run; the static part stays a plain record
     expect(r.w.opaqueCount).toBe(3);
@@ -118,7 +118,7 @@ describe('instanced parts: the list fill', () => {
     r.w.cull(cam());
     const plain = expanded(r);
     expect(new Set(plain.map((x) => x.slot)).size).toBe(3);
-    r.w.setInstParts(true);
+    r.w.setInstParts(1);
     r.w.cull(cam());
     expect(r.w.opaqueCount).toBe(1);
     expect(sortedKeys(expanded(r))).toEqual(sortedKeys(plain));
@@ -133,7 +133,7 @@ describe('instanced parts: the list fill', () => {
     const r = rig();
     const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
     crowd(r, [c], INST_MAX_RUN + 6);
-    r.w.setInstParts(true);
+    r.w.setInstParts(1);
     r.w.cull(cam());
     const e = expanded(r);
     expect(e.length).toBe(INST_MAX_RUN + 6);
@@ -147,11 +147,57 @@ describe('instanced parts: the list fill', () => {
     const r = rig();
     const c = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
     crowd(r, [c], 1);
-    r.w.setInstParts(true);
+    r.w.setInstParts(1);
     r.w.cull(cam());
     expect(r.w.opaqueCount).toBe(1);
     expect(r.w.opaqueList[2]).toBeGreaterThanOrEqual(0);
     expect(r.w.listStats.instRuns).toBe(0);
+  });
+});
+
+describe('instanced parts: mode 2 merges across flush segments with no clip entry between them', () => {
+  const BX = 0x0a, BY = 0x0b, OX = BX * 192, OZ = BY * 192;
+  const camPos: [number, number, number] = [OX + 12, 2, OZ + 1];
+  /** Creatures in the near and far cell of one column, a building in a cell between them (the building is a hard flush), optionally a clip part there too. */
+  function scene(withClip: boolean): Rig {
+    const r = rig();
+    const slot = r.w.addBlock(blockId(BX, BY));
+    const dyn = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2, bucket: 3 })]);
+    const bld = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2, bucket: 5 })]);
+    r.w.addPart(slot, bld, matrix(OX + 12, 2, OZ + 3 * 24 + 12), OX + 12, 2, OZ + 3 * 24 + 12, PART_BUILDING);
+    if (withClip) {
+      const clip = addChain(r, [addMesh(r, [PIPE_MESH_CLIP], { radius: 2, bucket: 6 })]);
+      r.w.addPart(slot, clip, matrix(OX + 12, 2, OZ + 3 * 24 + 14), OX + 12, 2, OZ + 3 * 24 + 14);
+    }
+    for (const [i, cellRow] of [0, 0, 6, 6].entries()) {
+      const h = r.w.dyn!.addObject(makeRec(300 + i, [dyn]));
+      r.w.dyn!.setObjectPose(h, matrix(OX + 12, 2, OZ + cellRow * 24 + 12 + (i % 2) * 0.5));
+    }
+    r.w.cull(frame(camPos));
+    return r;
+  }
+  const runSizes = (r: Rig): number[] => {
+    const out: number[] = [];
+    for (let k = 0; k < r.w.opaqueCount; k++) { const p = r.w.opaqueList[k * REC_INTS + 2]; if (p < 0) out.push(r.w.instList[-p - 1]); }
+    return out.sort();
+  };
+
+  it('a building flush splits the creature records into two segments; mode 1 keeps two runs, mode 2 makes one, and the expanded list is the plain list', () => {
+    const r = scene(false);
+    const plain = expanded(r);
+    expect(r.w.listStats.segments).toBeGreaterThan(1);
+    r.w.setInstParts(1); r.w.cull(frame(camPos));
+    expect(runSizes(r)).toEqual([2, 2]);
+    r.w.setInstParts(2); r.w.cull(frame(camPos));
+    expect(runSizes(r)).toEqual([4]);
+    expect(sortedKeys(expanded(r))).toEqual(sortedKeys(plain));
+  });
+
+  it('a clip entry between the two segments keeps them apart in mode 2 (an opaque immediate and a clip surface do not commute)', () => {
+    const r = scene(true);
+    r.w.setInstParts(2); r.w.cull(frame(camPos));
+    expect(r.w.listStats.clip).toBeGreaterThan(0);
+    expect(runSizes(r)).toEqual([2, 2]);
   });
 });
 

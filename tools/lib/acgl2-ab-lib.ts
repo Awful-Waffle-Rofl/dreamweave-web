@@ -20,7 +20,7 @@ export interface ArmSpec {
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
   /** The instanced-part runs (`knobs.instParts`, `?acgl2instparts=1`): opaque creature parts that share a mesh piece and bucket go out as one instanced draw. */
-  readonly instParts?: boolean;
+  readonly instParts?: 1 | 2;
   /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
   readonly exec: 'default' | 'off' | 'on';
   readonly what: string;
@@ -34,7 +34,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
   { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
   { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
-  { name: 'acgl2-instparts', on: true, stopAfter: 'none', noPorted: false, legacy: false, instParts: true, exec: 'default', what: 'the acgl2 frame with opaque creature parts drawn as instanced runs (one draw per mesh piece and texture bucket)' },
+  { name: 'acgl2-instparts', on: true, stopAfter: 'none', noPorted: false, legacy: false, instParts: 1, exec: 'default', what: 'the acgl2 frame with opaque creature parts drawn as instanced runs (one draw per mesh piece and texture bucket, per flush segment)' },
+  { name: 'acgl2-instparts2', on: true, stopAfter: 'none', noPorted: false, legacy: false, instParts: 2, exec: 'default', what: 'instanced runs that also merge across flush segments with no clip surface between them (outdoors)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -101,10 +102,10 @@ export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
 export const CENSUS_FRAMES = 3;
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
-export function chunkTaskJs(arm: string, warm: number, n: number): string {
+export function chunkTaskJs(arm: string, warm: number, n: number, postJs = ''): string {
   const s = armSpec(arm);
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, instParts = ${JSON.stringify(s.instParts === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, instParts = ${JSON.stringify(s.instParts ?? 0)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -127,7 +128,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.instParts = instParts; }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.instParts = instParts === 0 ? false : instParts; }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -183,6 +184,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       return { frames: ${CENSUS_FRAMES}, drawCalls: draw / ${CENSUS_FRAMES}, instanced: ((counts.drawElementsInstanced || 0) + (counts.drawArraysInstanced || 0)) / ${CENSUS_FRAMES}, instances: instances / ${CENSUS_FRAMES}, multi: ((counts.multiDrawElementsWEBGL || 0) + (counts.multiDrawElementsInstancedWEBGL || 0)) / ${CENSUS_FRAMES}, glCalls: total / ${CENSUS_FRAMES}, byName: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v / ${CENSUS_FRAMES}])) };
     })();
     if (out.gl === undefined) out.gl = null;
+    ${postJs}
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
@@ -419,3 +421,56 @@ export function formatGlCensusTable(chunks: readonly ChunkRecord[]): string {
   for (const [arm, a] of by) lines.push(`| ${arm} | ${f(a.draw)} | ${f(a.inst)} | ${f(a.instances)} | ${f(a.calls)} | ${f(a.accDraws)} |`);
   return lines.join('\n');
 }
+
+/**
+ * Page code for the instanced-part coverage census (`tools/acgl2-ab-uncapped.ts --census`), run inside a chunk after the measured frames (`one`, `out`, `ac` and `gl` are in scope).
+ * It draws one frame with the plain list and reads the opaque list: how many records are creature (dynamic) opaque, static, clip, terrain; how many distinct
+ * (bucket, firstIndex, count) keys the dynamic opaque records fall into per flush segment, across all segments, and across clip-free segment groups; how many are singletons.
+ */
+export const CENSUS_POST_JS = `
+    out.census = (() => {
+      const inst = ac.acgl2.debugInstance(), w = inst.world;
+      ac.acgl2.knobs.instParts = false; w.setListCensus(true); one(false);
+      const L = w.opaqueList, n = w.opaqueCount, seg = w.listSegOf, dynCap = w.dynCap, st = w.listStats;
+      const clipSegs = new Set(); for (let k = 0; k < n; k++) if (L[k * 6] === 1) clipSegs.add(seg[k]);
+      const maxSeg = st.segments;
+      const group = new Int32Array(maxSeg + 2); for (let s = 0; s < maxSeg + 1; s++) group[s + 1] = group[s] + (clipSegs.has(s) ? 1 : 0);
+      const cls = { dynOpaque: 0, staticOpaque: 0, clip: 0, landPunch: 0, other: 0 };
+      const keys = { seg: new Map(), all: new Map(), group: new Map() };
+      const perSeg = new Map(), buckets = new Set(), pieces = new Set();
+      for (let k = 0; k < n; k++) {
+        const o = k * 6, pl = L[o], bucket = L[o + 1], part = L[o + 2], first = L[o + 4], count = L[o + 5];
+        if (pl === 0 && part < dynCap) {
+          cls.dynOpaque++;
+          const base = bucket + '/' + first + '/' + count;
+          for (const [name, tag] of [['seg', seg[k]], ['all', 0], ['group', group[seg[k]]]]) { const key = tag + ':' + base; keys[name].set(key, (keys[name].get(key) || 0) + 1); }
+          perSeg.set(seg[k], (perSeg.get(seg[k]) || 0) + 1); buckets.add(bucket); pieces.add(first + '/' + count);
+        } else if (pl === 0 || pl === 5) cls.staticOpaque++;
+        else if (pl === 1) cls.clip++;
+        else if (pl === 3 || pl === 4) cls.landPunch++;
+        else cls.other++;
+      }
+      const summarize = (m) => { let single = 0, big = 0, max = 0; for (const v of m.values()) { if (v === 1) single++; else big += v; if (v > max) max = v; } return { keys: m.size, singletonKeys: single, recordsInRuns: big, maxRun: max, drawsAfter: m.size }; };
+      return { records: n, classes: cls, segments: maxSeg, clipSegments: clipSegs.size, dynPerSegment: [...perSeg.entries()].sort((a, b) => a[0] - b[0]).map(([s, c]) => s + ':' + c).join(' '),
+        distinctBuckets: buckets.size, distinctPieces: pieces.size, perSegment: summarize(keys.seg), acrossAll: summarize(keys.all), acrossClipFreeGroups: summarize(keys.group),
+        flushes: { building: st.buildingFlushes, threshold: st.thresholdFlushes, landscape: st.landscapeFlushes, frameEnd: st.frameEndFlushes } };
+    })();
+    ac.acgl2.debugInstance().world.setListCensus(false);
+`;
+
+/**
+ * Page code for the pixel proof (`--pixels`): the same frame drawn with the plain list, per-segment runs and cross-segment runs (the clock, Math.random and the camera are held by the
+ * chunk, so the three frames hold the same state); the full drawing buffer is read each time and compared byte by byte.
+ */
+export const PIXELS_POST_JS = `
+    out.pixels = (() => {
+      const inst = ac.acgl2.debugInstance();
+      const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
+      const grab = (mode) => { ac.acgl2.knobs.instParts = mode; one(false); const b = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };
+      const a = grab(false), b1 = grab(1), b2 = grab(2), a2 = grab(false);
+      const diff = (x, y) => { let n = 0, mx = 0, px = 0; for (let i = 0; i < x.length; i += 4) { let d = 0; for (let c = 0; c < 4; c++) { const e = Math.abs(x[i + c] - y[i + c]); if (e > d) d = e; } if (d > 0) px++; n += d > 0 ? 1 : 0; if (d > mx) mx = d; } return { differingPixels: px, maxChannelDiff: mx }; };
+      let nonBlack = 0; for (let i = 0; i < a.length; i += 4) if (a[i] | a[i + 1] | a[i + 2]) nonBlack++;
+      ac.acgl2.knobs.instParts = false;
+      return { width: W, height: H, nonBlackPixels: nonBlack, plainVsPlainAgain: diff(a, a2), plainVsPerSegment: diff(a, b1), plainVsAcrossSegments: diff(a, b2) };
+    })();
+`;

@@ -27,7 +27,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, formatGlCensusTable, verdictFor, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { CENSUS_POST_JS, PIXELS_POST_JS, DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, formatGlCensusTable, verdictFor, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -95,13 +95,21 @@ async function main(): Promise<number> {
       }
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
+      // --census / --pixels: one extra untimed chunk with the instanced-part coverage census and the plain-vs-instanced pixel diff (see lib CENSUS_POST_JS / PIXELS_POST_JS).
+      if (process.argv.includes('--census') || process.argv.includes('--pixels')) {
+        const post = (process.argv.includes('--census') ? CENSUS_POST_JS : '') + (process.argv.includes('--pixels') ? PIXELS_POST_JS : '');
+        const r = await page.evaluate(chunkTaskJs('acgl2', 20, 3, post)) as { ok: boolean; why?: string; census?: unknown; pixels?: unknown };
+        if (!r.ok) { log(`[ab] census chunk: ${r.why ?? 'failed'}`); return 3; }
+        writeFileSync(join(dir, 'census.json'), JSON.stringify({ census: r.census ?? null, pixels: r.pixels ?? null }, null, 1) + '\n');
+        console.log(`\nCENSUS ${JSON.stringify(r.census ?? null)}\nPIXELS ${JSON.stringify(r.pixels ?? null)}`);
+      }
       writeFileSync(join(dir, 'uncapped.json'), JSON.stringify({ scenario: scenarioName, chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records, extras }) + '\n');
       console.log(`${scenarioName} (${label}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
       const glTable = formatGlCensusTable(records);
       if (glTable) console.log(`\nGL-level census (3 untimed frames at the end of every chunk, mean over chunks):\n\n${glTable}`);
       // The instanced-part arm, when present, is also paired against three and against plain acgl2 (reported, never counted in the exit code).
-      if (arms.includes('acgl2-instparts')) {
-        const rows = [['three', 'acgl2-instparts'], ['acgl2', 'acgl2-instparts']].filter(([a]) => arms.includes(a)).map(([a, b]) => ({ cell: `${scenarioName} (${scenario.preset}): ${b} vs ${a}`, verdict: verdictFor(records, a, b, { rule: 'cpuGpu', gpuToleranceMs }) }));
+      if (arms.includes('acgl2-instparts') || arms.includes('acgl2-instparts2')) {
+        const rows = (['acgl2-instparts', 'acgl2-instparts2'] as const).filter((b) => arms.includes(b)).flatMap((b) => [['three', b], ['acgl2', b]]).filter(([a]) => arms.includes(a)).map(([a, b]) => ({ cell: `${scenarioName} (${scenario.preset}): ${b} vs ${a}`, verdict: verdictFor(records, a, b, { rule: 'cpuGpu', gpuToleranceMs }) }));
         console.log(`\n${formatVerdictTable(rows)}`);
       }
       let verdictExit = 0;

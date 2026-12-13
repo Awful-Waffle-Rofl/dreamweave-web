@@ -183,8 +183,15 @@ export class ListFill {
    * `?acgl2instparts=1`: opaque records of DYNAMIC parts (rows below `dynCap`) that share (segment, bucket, firstIndex, count) become ONE run record, drawn as one
    * instanced call (Executor.ts "Instanced-part runs"). Members may differ in part row and surface slot (a palette-remapped look keeps its own slot). Opaque immediates
    * of one segment draw in any order with the same pixels (see the header), so a member moves to its run's place in the list. Default off: the list is as before.
+   * Mode 1 groups per flush segment. Mode 2 also groups across segments with no CLIP entry between them (outdoors only): an opaque immediate and a clip surface are the one pair
+   * whose order matters (a clip surface blends and writes depth), so with none between two segments their immediates are order-free across the segment boundary too.
    */
-  instParts = false;
+  instParts = 0;
+  /** Debug (census tools only): fill `recordSeg` with the flush segment of every opaque-list record. */
+  census = false;
+  recordSeg = new Int32Array(0);
+  /** Per segment: the number of earlier flushes that carry a clip entry. Two segments with the same value have NO clip entry between them (mode 2 merges across them). */
+  private segGroup = new Int32Array(64);
   /** Rows [0, dynCap) are the dynamic band (set by the World). */
   dynCap = 0;
   private static readonly HASH_SIZE = 16384;
@@ -285,15 +292,18 @@ export class ListFill {
    * second turns it into a run (its `part` field becomes `-(1 + run id)` for now, the table offset after the sort) and joins both; a full run (INST_MAX_RUN) closes and the
    * next record of the key starts a new one.
    */
+  private keySeg(seg: number): number { return this.instParts === 2 && this.indoorN === 0 ? this.segGroup[seg] : seg; }
+
   private pushInst(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number, seg: number, rank: number): void {
     const mask = ListFill.HASH_SIZE - 1;
-    let h = (Math.imul(bucket + 1, 0x9e3779b1) ^ Math.imul(first, 0x85ebca6b) ^ Math.imul(count, 0xc2b2ae35) ^ Math.imul(seg + 1, 0x27d4eb2f)) >>> 0 & mask;
+    const ks = this.keySeg(seg);
+    let h = (Math.imul(bucket + 1, 0x9e3779b1) ^ Math.imul(first, 0x85ebca6b) ^ Math.imul(count, 0xc2b2ae35) ^ Math.imul(ks + 1, 0x27d4eb2f)) >>> 0 & mask;
     const r = this.opRec;
     for (;;) {
       const e = this.instHash[h];
       if (e === 0) break;
       const op = e - 1, o = op * REC_INTS;
-      if (this.opSeg[op] === seg && r[o + 1] === bucket && r[o + 4] === first && r[o + 5] === count) {
+      if (this.keySeg(this.opSeg[op]) === ks && r[o + 1] === bucket && r[o + 4] === first && r[o + 5] === count) {
         let run = this.instRunOf[op];
         if (run < 0) {
           run = this.runN++;
@@ -496,6 +506,15 @@ export class ListFill {
       if (r === FLUSH_BUILDING) s.buildingFlushes++; else if (r === FLUSH_CELL_THRESHOLD) s.thresholdFlushes++;
       else if (r === FLUSH_LANDSCAPE_END) s.landscapeFlushes++; else if (r === FLUSH_FRAME_END) s.frameEndFlushes++;
     }
+    if (this.instParts === 2) {
+      if (this.segGroup.length < fc + 2) this.segGroup = new Int32Array((fc + 2) * 2);
+      this.segGroup[0] = 0;
+      for (let f = 0; f < fc; f++) {
+        let hasClip = 0;
+        for (let k = plan.flushStart[f]; k < plan.flushEnd[f]; k++) if (plan.kinds[k] === ENTRY_CLIP) { hasClip = 1; break; }
+        this.segGroup[f + 1] = this.segGroup[f] + hasClip;
+      }
+    }
     // 1. the immediate entries become records of their segment
     let e = 0;
     for (let seg = 0; seg <= fc; seg++) {
@@ -542,12 +561,13 @@ export class ListFill {
         for (; k < to; k++) if (rankOf(src[k * REC_INTS]) >= CELL_RANK_BASE) break;
         if (k < to) { split = p + (k - from); asplit = an; }
       }
+      if (this.census) { if (this.recordSeg.length < n + nClip + 8) this.recordSeg = new Int32Array((n + nClip + 8) * 2); for (let k = 0; k < to - from; k++) this.recordSeg[p + k] = seg; }
       for (let k = from * REC_INTS, o = p * REC_INTS, e2 = to * REC_INTS; k < e2; k++) dst[o++] = src[k]; // a loop, not set(subarray): the view would allocate per segment
       p += to - from;
       if (seg === fc) break;
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_FRAME_END) { split = p; asplit = an; }
       for (let k = plan.flushStart[seg]; k < plan.flushEnd[seg]; k++) {
-        if (plan.kinds[k] === ENTRY_CLIP) p = this.emit(plan, k, batches, dst, p);
+        if (plan.kinds[k] === ENTRY_CLIP) { if (this.census) this.recordSeg[p] = seg; p = this.emit(plan, k, batches, dst, p); }
         else {
           const part = this.partOf(plan, k), rec = this.partObj[part];
           out.alphaKey[an] = rec === undefined ? 0 : rec.sortKey;
@@ -610,7 +630,7 @@ export class ListFill {
     // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record (whatever the mesh says) ranks by its program.
     const rank = !cell && this.orderedFlag[part] !== 0 ? TAIL_RANK : rankOf(pl);
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
-    if (this.instParts && part < this.dynCap && pl === PIPE_MESH_OPAQUE && !cell && rank !== TAIL_RANK) this.pushInst(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
+    if (this.instParts !== 0 && part < this.dynCap && pl === PIPE_MESH_OPAQUE && !cell && rank !== TAIL_RANK) this.pushInst(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
     else this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
   }
 }
