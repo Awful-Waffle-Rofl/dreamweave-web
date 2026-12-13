@@ -192,6 +192,8 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(h.isDone).toBe(true);
     live.add(1);
     h.releaseAcgl2();
+    h.releaseAcgl2(); // the script player releases from both of its tables
+    expect(t.particles.destroy).toHaveBeenCalledTimes(1);
     expect(t.particles.destroy).toHaveBeenCalledWith(1);
     expect(h.isDisposed).toBe(true);
   });
@@ -201,7 +203,7 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
   function script(steps: Array<{ t: number; hook: object }>) { return { id: 0x330007db, steps: steps.map((s) => ({ startTime: s.t, hook: s.hook as never })) } as never; }
   const create = { hookType: AnimationHookType.CreateParticle, direction: 0, emitterInfoId: 0x32000455, partIndex: 0, offset: { origin: { x: 0, y: 0, z: 250 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, emitterId: 7 };
   function mk(sink: (a: THREE.Object3D, i: ParticleEmitterInfo, o: { x: number; y: number; z: number }) => unknown) {
-    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, object3D: new THREE.Object3D(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
+    const spawn = vi.fn(() => ({ isDone: false, isDisposed: false, object3D: (() => { const o = new THREE.Object3D(); new THREE.Group().add(o); return o; })(), stop: vi.fn(), setSkyPass: vi.fn(), setFogEnabled: vi.fn(), rebindParent: vi.fn() }) as never);
     const remove = vi.fn();
     const player = new PhysicsScriptPlayer({
       spellEffects: { spawnParticleEffect: spawn, removeParticleSystem: remove } as never,
@@ -228,7 +230,7 @@ describe('PhysicsScriptPlayer: a sky carrier\'s emitter through the sink', () =>
     player.update(0.1);
     expect(taken.stop).toHaveBeenCalledTimes(1);
     player.stopForAnchor(anchor);
-    expect(taken.releaseAcgl2).toHaveBeenCalledTimes(1);
+    expect(taken.releaseAcgl2).toHaveBeenCalled(); // (the player releases an emitter from both of its tables: the real handle is idempotent, see the handle test)
     expect(remove).not.toHaveBeenCalled();
   });
 
