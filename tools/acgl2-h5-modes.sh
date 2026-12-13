@@ -12,9 +12,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 [ $# -ge 1 ] || { echo "usage: acgl2-h5-modes.sh <scenario> [mode ...]"; exit 64; }
 scn=$1; shift
 modes=("$@"); [ ${#modes[@]} -gt 0 ] || modes=(base gpuflags)
-port=9461
+# One fixed port per mode name, used for both the stale-Edge cleanup and the launch.
+port_of() { case "$1" in base) echo 9462 ;; gpuflags) echo 9463 ;; headed) echo 9464 ;; esac; }
 # Edges an earlier failed start may have left (cold starts on a standard-user PC take over a minute): stop them first; a refusal (not ours) is fine.
-i=0; for old in base gpuflags headed; do i=$((i + 1)); npx tsx tools/perf-edge.ts stop --port "$((9461 + i))" --profile "h5m-$old" >/dev/null 2>&1; done
+for old in base gpuflags headed; do npx tsx tools/perf-edge.ts stop --port "$(port_of "$old")" --profile "h5m-$old" >/dev/null 2>&1; done
 for mode in "${modes[@]}"; do
   case "$mode" in
     base) export PERF_EDGE_HEADED=0 PERF_EDGE_EXTRA_ARGS="" ;;
@@ -22,7 +23,7 @@ for mode in "${modes[@]}"; do
     headed) export PERF_EDGE_HEADED=1 PERF_EDGE_EXTRA_ARGS="" ;;
     *) echo "unknown mode $mode"; continue ;;
   esac
-  port=$((port + 1))
+  port=$(port_of "$mode")
   npx tsx tools/perf-edge.ts --machine main --port "$port" --profile "h5m-$mode" --wait-s 240
   rc=$?
   if [ "$rc" != 0 ]; then echo "MODE_EXIT $mode=edge-start-$rc"; npx tsx tools/perf-edge.ts stop --port "$port" --profile "h5m-$mode"; continue; fi

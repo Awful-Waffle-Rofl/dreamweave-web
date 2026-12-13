@@ -16,6 +16,15 @@
  * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails.
  * Output: <runs-dir>/<label>/uncapped.json (every chunk, frame by frame) and the markdown table on stdout.
  *
+ * `--time frozen|live|both` (default frozen): `live` leaves performance.now / Date.now running in the timed reps (and the profile), so the creatures animate as they do in play; `both` runs the
+ * whole rep set twice, frozen then live (uncapped.json, uncapped-live.json). Time is pinned by default (the frame is repeatable), which freezes every pose: a knob that only helps an
+ * unchanged pose then shows its best case. `--sample <arms>` (default none): after the timed reps,
+ * `--sample-frames` (default 100) frames per arm in each of the two time modes read acgl2's per-frame upload bytes / runs and the dynamic band's posed / skipped / refiled
+ * counts; <runs-dir>/<label>/samples.json holds the per-frame means (frozen time, then live time).
+ *
+ * After a `--time live` (or `both`) run the page is SPENT: the live clock leaves the game's frame clock ahead of the real one, so the page's own loop steps nothing until real
+ * time catches up. Open a fresh page (a new job) for any other measurement.
+ *
  * `--profile <arms>`: after the timing reps, a CDP CPU profile of `--profile-chunks` chunks (default 5) per named arm, written to
  * <runs-dir>/<label>/profile-<arm>.json as the top self and inclusive ms per frame by function. Profiling perturbs timing, so it never
  * shares a window with the timed reps.
@@ -27,7 +36,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -47,6 +56,11 @@ async function main(): Promise<number> {
   const arms = arg('arms', DEFAULT_ARMS.join(',')).split(',').filter(Boolean);
   const profileArms = arg('profile', '').split(',').filter(Boolean);
   const profileChunks = Number(arg('profile-chunks', '5'));
+  const timeArg = arg('time', 'frozen');
+  const timeModes = timeModesOf(timeArg);
+  if (timeModes === null) { console.error('[ab] --time is frozen, live or both'); return 2; }
+  const sampleArms = arg('sample', '').split(',').filter(Boolean);
+  const sampleFrames = Number(arg('sample-frames', '100'));
   validateArms(arms);
   const verdictGpu = process.argv.includes('--verdict-gpu');
   const verdict = verdictGpu || process.argv.includes('--verdict');
@@ -54,8 +68,10 @@ async function main(): Promise<number> {
   let gpuToleranceMs = 0.2;
   try { gpuToleranceMs = parseToleranceMs(arg('gpu-tolerance-ms', '0.2')); } catch (e) { console.error(`[ab] ${(e as Error).message}`); return 2; }
   if (profileArms.length > 0) validateArms(profileArms);
+  if (sampleArms.length > 0) validateArms(sampleArms);
   const reps = balancedReps(reps0, arms.length);
-  const budgetMin = Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length))));
+  // one rep set per time mode: the default ceiling (and an explicit --budget-min is per mode too) scales with the number of modes
+  const budgetMin = budgetForModes(Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length)))), timeModes.length);
   const log = (s: string): void => { console.error(s); };
   if (reps !== reps0) log(`[ab] --reps ${reps0} rounded up to ${reps} (a whole number of Williams squares for ${arms.length} arms)`);
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
@@ -76,34 +92,58 @@ async function main(): Promise<number> {
       const built = await prebuildAcgl2(page, log);
       if (built !== 'built') { log('[ab] acgl2 not built'); return 3; }
       if (profileArms.length > 0 && !session.rawPage) { log('[ab] --profile needs the Edge session (no raw page on this lane)'); return 3; }
-      const records: ChunkRecord[] = [];
-      const extras: Array<{ rep: number; arm: string; acc: unknown; stats: unknown; info: unknown }> = [];
-      const started = Date.now();
-      const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
-      for (let rep = 0; rep < reps; rep++) {
-        for (const arm of armOrder(rep, arms)) {
-          if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; acc: unknown; stats: unknown; info: unknown };
-          if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
-          // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
-          if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
-          records.push({ rep, arm, cpu: r.cpu, total: r.total });
-          extras.push({ rep, arm, acc: r.acc, stats: r.stats, info: r.info });
-          log(`[ab] rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms`);
-          await page.waitForTimeout(200);
-        }
-      }
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'uncapped.json'), JSON.stringify({ scenario: scenarioName, chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records, extras }) + '\n');
-      console.log(`${scenarioName} (${label}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
+      const started = Date.now();
+      const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
       let verdictExit = 0;
-      if (verdict) {
-        const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
-        console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset})`, verdict: cv.verdict }])}`);
-        verdictExit = cv.exitCode;
+      for (const live of timeModes) {
+        const records: ChunkRecord[] = [];
+        const extras: Array<{ rep: number; arm: string; acc: unknown; stats: unknown; info: unknown }> = [];
+        for (let rep = 0; rep < reps; rep++) {
+          for (const arm of armOrder(rep, arms)) {
+            if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
+            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; worldParticles: number | null; acc: unknown; stats: ({ draws?: number; glCalls?: number } & Record<string, unknown>) | null; info: unknown; split: { scans: number; scanned: number; memoHits: number } | null; particles: { emitters: number; particles: number; instances: number; records: number; culled: number; dropped: number; grown: number } | null };
+            if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
+            // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
+            if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
+            records.push({ rep, arm, cpu: r.cpu, total: r.total });
+            extras.push({ rep, arm, acc: r.acc, stats: r.stats, info: r.info });
+            log(`[ab] ${live ? 'live' : 'frozen'} rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms${r.worldParticles === null ? '' : `, world emitters adopted ${r.worldParticles}`}${r.stats ? `, draws ${r.stats.draws} glCalls ${r.stats.glCalls}` : ''}${r.split ? `, split scans ${r.split.scans} read ${r.split.scanned} memo ${r.split.memoHits}` : ''}${r.particles ? `, particles ${r.particles.instances}/${r.particles.particles} inst, ${r.particles.records} rec, culled ${r.particles.culled}, dropped ${r.particles.dropped}, grown ${r.particles.grown}` : ''}`);
+            await page.waitForTimeout(200);
+          }
+        }
+        writeFileSync(join(dir, live ? 'uncapped-live.json' : 'uncapped.json'), JSON.stringify({ scenario: scenarioName, time: live ? 'live' : 'frozen', chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records, extras }) + '\n');
+        console.log(`${scenarioName} (${label}, ${live ? 'live time' : 'frozen time'}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
+        if (verdict) {
+          const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
+          console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'})`, verdict: cv.verdict }])}`);
+          verdictExit = Math.max(verdictExit, cv.exitCode);
+        }
+        for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {
+          if (arms.includes('acgl2')) {
+            const d = pairedDelta(records, 'acgl2', other, 'cpu'), t = pairedDelta(records, 'acgl2', other, 'total');
+            console.log(`${live ? 'live' : 'frozen'}: ${other} - acgl2 paired CPU ${d.mean >= 0 ? '+' : ''}${d.mean.toFixed(3)} ms (sd ${d.sd.toFixed(3)}, ${other} faster in ${d.bFaster}/${d.reps}); CPU+sync ${t.mean >= 0 ? '+' : ''}${t.mean.toFixed(3)} ms`);
+          }
+        }
       }
-      for (const arm of profileArms) {
+      if (sampleArms.length > 0) {
+        const cols = ['partBytes', 'partRuns', 'partFullUploads', 'posed', 'skipped', 'refiles', 'parts', 'objects'];
+        const rows: Array<Record<string, unknown>> = [];
+        for (const arm of sampleArms) {
+          for (const live of [false, true]) {
+            const r = await page.evaluate(chunkTaskJs(arm, warm, sampleFrames, { liveTime: live, sample: true })) as { ok: boolean; why?: string; samples: number[][] };
+            if (!r.ok) { log(`[ab] sample ${arm}: ${r.why ?? 'chunk failed'}`); return 3; }
+            const row: Record<string, unknown> = { arm, time: live ? 'live' : 'frozen', frames: r.samples.length };
+            cols.forEach((c, j) => { row[c] = Math.round(mean(r.samples.map((x) => x[j])) * 100) / 100; });
+            rows.push(row);
+            log(`[ab] sample ${JSON.stringify(row)}`);
+          }
+        }
+        mkdirSync(join(runsDir, label), { recursive: true });
+        writeFileSync(join(runsDir, label, 'samples.json'), JSON.stringify({ scenario: scenarioName, rows }, null, 1) + '\n');
+      }
+      for (const arm of profileArms) for (const live of timeModes) {
         const real = session.rawPage as Page;
         const cdp = await real.context().newCDPSession(real);
         try {
@@ -112,14 +152,14 @@ async function main(): Promise<number> {
           await cdp.send('Profiler.start');
           for (let i = 0; i < profileChunks; i++) {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent while profiling ${arm}: stopping`); return 3; }
-            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; enabledSeen: boolean | null };
+            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; enabledSeen: boolean | null };
             if (!r.ok) { log(`[ab] profile ${arm}: ${r.why ?? 'chunk failed'}`); return 3; }
             if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] profile ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           }
           const { profile } = await cdp.send('Profiler.stop') as { profile: CpuProfile };
           const frames = profileChunks * (warm + chunk);
-          writeFileSync(join(dir, `profile-${arm}.json`), JSON.stringify({ arm, frames, self: topRows(selfMsPerFrame(profile, frames), 60), inclusive: topRows(inclusiveMsPerFrame(profile, frames), 80) }, null, 1) + '\n');
-          log(`[ab] profile ${arm}: ${frames} frames -> ${join(dir, `profile-${arm}.json`)}`);
+          writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}.json`), JSON.stringify({ arm, time: live ? 'live' : 'frozen', frames, self: topRows(selfMsPerFrame(profile, frames), 60), inclusive: topRows(inclusiveMsPerFrame(profile, frames), 80) }, null, 1) + '\n');
+          log(`[ab] profile ${arm}: ${frames} frames -> ${join(dir, `profile-${arm}${live ? '-live' : ''}.json`)}`);
         } finally {
           await cdp.send('Profiler.disable').catch(() => undefined);
           await cdp.detach().catch(() => undefined);

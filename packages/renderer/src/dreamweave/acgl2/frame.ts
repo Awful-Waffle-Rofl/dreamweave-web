@@ -59,7 +59,7 @@ export interface Acgl2FrameDeps {
   setVisible?(o: THREE.Object3D, v: boolean): void;
   /** Debug (the live probe): return right after the named step; the later steps are not drawn. */
   stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
-  /** GPU bisect (knobs.gpuProbe): what acgl2's own draws run under. Default 'none'. */
+  /** GPU bisect (knobs.gpuProbe): what acgl2's sky pass 0, opaque pass and alpha pass run under (not sky pass 1). Default 'none'. */
   gpuProbe?: 'none' | 'discard' | 'scissor';
 }
 

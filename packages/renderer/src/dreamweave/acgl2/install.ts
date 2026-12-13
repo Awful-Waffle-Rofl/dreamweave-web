@@ -3,6 +3,7 @@ import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
 import { casterExclusion } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
+import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
@@ -40,6 +41,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   clearCellFrame?(): void;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it and three keeps drawing every server object). */
   readonly serverObjects?: Acgl2ObjectTarget | null;
+  /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
+  setDynFeed?(level: number): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -50,6 +53,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
    */
   updateStatics?(nowSec: number): void;
   readonly statics?: Acgl2HeldStatics | null;
+  /** The world particle manager (A4.4c; optional: an older core lacks `adopt` and three keeps drawing every world emitter): see worldParticles.ts. */
+  readonly particles?: WorldParticleManager | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -103,6 +108,11 @@ export interface Acgl2InstallDeps {
    * before `beginFrame`, released with the instance. The script player's `skyEmitterSink` is its `sink`.
    */
   skyWeather?: SkyWeatherEmitters;
+  /**
+   * The world emitters (A4.4c; optional): the three.js particle systems of statics, scenery, server objects and the player are DRAWN by acgl2 on every frame it draws
+   * (`?acgl2particles=0` / `knobs.particles` false keeps them on three), handed back to three on every frame it does not. See worldParticles.ts.
+   */
+  worldParticles?: WorldParticleAdopter;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
@@ -258,6 +268,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const camArr: number[] = [0, 0, 0];
   const fail = (reason: string, err?: unknown): void => {
     deps.skyWeather?.release();
+    deps.worldParticles?.release(); // three draws every world emitter again
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
@@ -314,6 +325,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     a.profile = true; // cullMs / submitMs for the perf tools (a debug page)
     instance = a;
     handle.forceAllObjects = () => hub.forceObjects();
+    handle.worldParticles = () => deps.worldParticles?.adoptedCount ?? 0;
     handle.debugInstance = () => instance;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     renderer.resetState(); // the loader's uploads issued raw GL
@@ -377,6 +389,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
+      deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       plain();
       return;
     }
@@ -399,6 +412,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
+      a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
       try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); objectsDrawn = true; } catch (err) {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }
@@ -420,6 +434,13 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (objectsDrawn) deps.objects!.feed.drawables(hidden);
       if (staticsDrawn) deps.statics!.drawables(held!, hidden);
       ported = hidden;
+    }
+    // The world emitters: three stepped its systems already (the frame loop); acgl2 draws them from here on, or three does (the knob).
+    if (deps.worldParticles) {
+      try { deps.worldParticles.frame(handle.knobs.particles ? a.particles ?? null : null); } catch (err) {
+        log('[acgl2] world particles threw', err);
+        try { deps.worldParticles.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
     }
     const skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null);
     if (deps.skyWeather) {
@@ -457,6 +478,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       copyStats(handle.stats, ZERO_STATS);
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
+      deps.worldParticles?.release(); // the world emitters go back to three's draw
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
