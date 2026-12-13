@@ -47,6 +47,8 @@ export interface Acgl2FrameDeps {
    * script emitter): the pre-pass is then a bare clear (the private scene holds no children, only the background), not a render of the sky roots and the lights. Needs `acglSkyPivots`.
    */
   skyTakeover?: boolean;
+  /** The Veil's root while acgl2 draws the Veil (M6): it stays out of three's pre-pass (the main pass hides every sky root as before). */
+  acglVeil?: THREE.Object3D | null;
   /** Roots acgl2 draws instead (terrain, statics, buildings, scenery, punch): hidden from three's main pass for this call only. */
   ported: readonly THREE.Object3D[];
   /** The FrameInput for this frame; `outputSrgb` is known only once the target is. `sky` is true when acgl2 draws the sky objects (`acglSkyPivots` set): the input then carries the sky state. */
@@ -184,7 +186,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
       kids.length = 0;
       if (!(d.skyTakeover === true && skyPivots)) {
         for (const child of scene.children) if ((child as THREE.Light).isLight) kids.push(child);
-        for (const o of sky) kids.push(o);
+        for (const o of sky) if (o !== d.acglVeil) kids.push(o);
       }
       skyScene.background = scene.background;
       skyScene.fog = scene.fog;

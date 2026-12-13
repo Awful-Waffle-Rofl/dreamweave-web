@@ -62,6 +62,12 @@ describe('arm table', () => {
     expect(ARM_SPECS.filter((a) => a.sky === true).map((a) => a.name)).toEqual(['acgl2-sky']);
     expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('sky = false');
     expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('sky = true');
+    // The sky arm also forces the three Enhanced layer ports on (a High session is taken by acgl2 whole only with all of them); no other arm does, and the page's own values come back.
+    expect(ARM_SPECS.filter((a) => a.skyLayers === true).map((a) => a.name)).toEqual(['acgl2-sky']);
+    expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('skyLayers = true');
+    expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('skyLayers = false');
+    expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('__acgl2SkyLayersDefault');
+    expect(chunkTaskJs('acgl2-sky', 2, 3)).not.toContain('`');
     // every other arm leaves the page's own value (the shipped default): it must not force the knob
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('sky = null');
     expect(chunkTaskJs('three', 2, 3)).toContain('sky = null');
