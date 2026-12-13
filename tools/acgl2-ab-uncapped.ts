@@ -27,6 +27,7 @@
  * After a `--time live` (or `both`) run the page is SPENT: the live clock leaves the game's frame clock ahead of the real one, so the page's own loop steps nothing until real
  * time catches up. Open a fresh page (a new job) for any other measurement.
  *
+ * `--profile-lines <regex>` (default `(acgl2|world-geom)`): which served files get line-level self time; `--profile-line-rows <n>` (default 120) how many rows.
  * `--profile <arms>`: after the timing reps, a CDP CPU profile of `--profile-chunks` chunks (default 5) per named arm, written to
  * <runs-dir>/<label>/profile-<arm>.json as the top self and inclusive ms per frame by function. Profiling perturbs timing, so it never
  * shares a window with the timed reps.
@@ -196,15 +197,16 @@ async function main(): Promise<number> {
             const nodes = profile.nodes as Array<{ callFrame: { functionName: string; url?: string }; positionTicks?: Array<{ line: number; ticks: number }> }>;
             const usPerTick = profile.samples.length > 0 ? profile.timeDeltas.reduce((a, b) => a + b, 0) / profile.samples.length : 0;
             const byLine = new Map<string, number>();
+            const linesRe = new RegExp(arg('profile-lines', '(acgl2|world-geom)'));
             for (const n of nodes) {
               const url = n.callFrame.url ?? '';
-              if (!n.positionTicks || !/(acgl2|world-geom)/.test(url)) continue;
+              if (!n.positionTicks || !linesRe.test(url)) continue;
               for (const t of n.positionTicks) {
                 const k = `${(url.split('/').pop() ?? url).replace(/[?#].*$/, '')}:${t.line} ${n.callFrame.functionName}`;
                 byLine.set(k, (byLine.get(k) ?? 0) + (t.ticks * usPerTick) / 1000 / frames);
               }
             }
-            writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}-lines.json`), JSON.stringify({ arm, frames, lines: topRows(byLine, 120) }, null, 1) + '\n');
+            writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}-lines.json`), JSON.stringify({ arm, frames, lines: topRows(byLine, Number(arg('profile-line-rows', '120'))) }, null, 1) + '\n');
           }
         } finally {
           await cdp.send('Profiler.disable').catch(() => undefined);

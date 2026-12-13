@@ -18502,6 +18502,13 @@ async function main() {
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
       setFurnitureClip: (on: boolean) => { furnitureClipDebugOn = !!on; applyDoorwayRectCull(); return { on: furnitureClipDebugOn, ...doorwayRectCull.stats }; },
+      /** DreamWeave perf - probe: time the doorway cull's `update` by section. `on` true starts a fresh tally; no argument reads it (ms per update, by section: prelude, union and flood, walls, furniture, parts, restore) and leaves it running. */
+      doorwayCullTiming: (on?: boolean) => {
+        const c = doorwayRectCull;
+        if (on !== undefined) { c.timing = on; c.sectionMs.fill(0); c.timingFrames = 0; }
+        const n = Math.max(1, c.timingFrames);
+        return { frames: c.timingFrames, msPerUpdate: Array.from(c.sectionMs.subarray(0, 6), (x) => Math.round((x / n) * 1000) / 1000), stats: { ...c.stats } };
+      },
       setObjectClip: (on: boolean) => { objectClipDebugOn = !!on; applyDoorwayRectCull(); return { on: objectClipDebugOn, ...doorwayRectCull.stats }; },
       /**
        * DreamWeave perf - A/B: the doorway flood (dreamweave/world/doorwayFlood.ts): walls, furniture and object parts tested against the rectangles of the retail portal walk
