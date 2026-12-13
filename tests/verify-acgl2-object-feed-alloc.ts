@@ -191,7 +191,7 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
 });
 
 describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () => {
-  it('acgl2FindUnderRay over a real feed (80 holders, 8 held copies) resolves every handle to its guid by lookup: the feed pick allocates under 8 B per pick, the whole host find under 64 B (measured about 36 B, was 75 B before the filter closure moved out of drawnFilterOf); positive control', () => {
+  it('acgl2FindUnderRay over a real feed (80 holders, 8 held copies) resolves every handle to its guid by lookup: the feed pick allocates under 8 B per pick, the whole host find under 24 B (allocPerFrame: 16 B, open: guid key boxing, was about 75 B by youngGrowth before the filter closure moved out of drawnFilterOf); positive control', () => {
     const target = new PickTarget();
     const r = build('held', false, target);
     const n = target.next - 1;
@@ -208,8 +208,9 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     const pickOnce = (): void => { if (acgl2FindUnderRay(r.feed, objects, rc) !== null) found++; };
     const PICKS = 20_000;
     for (let i = 0; i < 2000; i++) pickOnce();
-    let a = -Infinity;
-    for (let k = 0; k < 4; k++) a = Math.max(a, youngGrowth(pickOnce, PICKS));
+    // The whole find with the real feed, through allocPerFrame (it discards windows that scavenged; youngGrowth read about 2x higher on this loop: 36.7 vs 16.0).
+    const whole = allocPerFrame(pickOnce, { frames: 2000, windows: 8, warmup: 30000 });
+    const a = whole.bytesPerFrame * PICKS;
     let keep: number[] | null = null;
     const control = Math.max(...[0, 1, 2, 3].map(() => youngGrowth(() => { pickOnce(); keep = new Array<number>(16).fill(1.5); }, PICKS)));
     void keep;
@@ -231,9 +232,10 @@ describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () =
     expect(control).toBeGreaterThan(PICKS * 64);
     // The feed's half (the handle -> guid lookup that replaced a closure walk of every record) is the pinned zero: under 8 B (measured 3.2 B).
     expect(feedOnly / PICKS).toBeLessThan(8);
-    // The per-pick filter closure's context (~40 B) is fixed (pick.ts makeDrawnFilter; the stubbed find reads 0 B in verify-acgl2-pick-host-alloc.ts). What is left here
-    // is this fixture's: the real feed's pick (printed above) and the harness's own loop; a bare Map.get with a guid above 2^31 reads 19 B in this loop (hypothesis: the
-    // fixture's call is not inlined, so the key boxes; the stubbed find does not show it). The 64 B ceiling is a tripwire for a NEW per-pick allocation, not the target.
-    expect(a / PICKS).toBeLessThan(64);
+    // The per-pick filter closure's context (~40 B) is fixed (pick.ts makeDrawnFilter; the stubbed find reads 0 B in verify-acgl2-pick-host-alloc.ts). About 16 B per pick
+    // REMAINS with the real feed and is production-side, not the fixture's: the stubbed find reads 0, and a bare Map.get with a guid above 2^30 reads 19 B in this loop.
+    // Likely cause (hypothesis, not proven): the feed's reused pick-record guid field is reassigned, so passing it to Map.get boxes a heap number, where the stub's constant
+    // field does not. OPEN item, no fix here (one find per mouse move). The ceiling is a tripwire for a NEW per-pick allocation, not the target.
+    expect(whole.bytesPerFrame, describeAlloc(whole)).toBeLessThan(24);
   });
 });

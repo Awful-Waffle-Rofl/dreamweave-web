@@ -395,13 +395,15 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     expect(at(cut * 1.9)?.handle).toBe(item);
   });
 
-  it('retail rule 3, non-uniform scale (1, 2, 3): the cut is 0.0002 * sqrt(1 + 4 + 9), the Frobenius norm of the part matrix (retail\'s sqrt(sx^2 + sy^2 + sz^2))', () => {
+  it('retail rule 3, non-uniform scale (1, 2, 3): the cut is 0.0002 * sqrt(1 + 4 + 9), the Frobenius norm of the part matrix (retail\'s norm, applied to acgl2\'s model-space cosine; not identical to retail\'s rotated world direction)', () => {
     const s = scene();
     const q = gfxMesh(s, [{ sides: 1, y: 0 }]);
     defineOne(s, 0x02000090, 90, [q.mi]);
     const h = s.so.create({ setupId: 0x02000090 });
     expect(s.so.setPose(h, Float64Array.from([1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 90, 1.5, 30, 1]))).toBe(true);
     drawFrame(s);
+    // The NORM is retail's. What it multiplies is acgl2's cosine of the normalised MODEL-space direction; retail's own direction is the rotated WORLD direction times 1 / |scale|,
+    // which is not model-space under a non-uniform scale, so for (1, 2, 3) the two cuts are the same order of magnitude, not equal. This pins acgl2's convention.
     const cut = 0.0002 * Math.sqrt(14); // 0.000748: the largest axis scale alone (3) would give 0.0006, the mean 0.0004, a unit-scale cut 0.000346
     // The quad's normal is local z. A LOCAL direction (cos a, 0, sin a) is the world direction (cos a, 0, 3 sin a) (z scaled by 3), and its cosine with the normal is sin a.
     const at = (a: number) => {
