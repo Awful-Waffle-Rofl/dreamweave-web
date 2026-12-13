@@ -18,6 +18,9 @@ import { freshTipsState, loadTipsState, saveTipsState, type TipsState } from './
 import { renderArt, type KeyLookup } from './art.js';
 import { RETAIL_DEFAULT_KEYBINDS } from '../../input/KeybindDefaults.generated.js';
 import { createTipsView, type TipsView } from './view.js';
+import { tipsOffByUrl } from './urlOverride.js';
+import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import { DW_AGENT_BUILD } from '../agentBuild.js';
 
 export { TIPS, tipById, ANCHOR_SELECTORS } from './catalog.js';
 export type { TipEvent, TipId, AnchorKey } from './catalog.js';
@@ -50,6 +53,11 @@ export interface TipsHostDeps {
   keys?: KeyLookup;
   /** A modal dialog is up. Default: a visible `.ac-dialog-plate` (every GameUI dialog is built on one). */
   modalOpen?: () => boolean;
+  /**
+   * Start with the tips disabled for this page load, whatever the stored state says, and write nothing (the `?tips=0`
+   * override, urlOverride.ts). A later explicit action (the Options row, the card's checkbox) works as usual.
+   */
+  forceDisabled?: boolean;
 }
 
 export class TipsHost {
@@ -63,7 +71,8 @@ export class TipsHost {
   private noticeShowing = false;
 
   constructor(private readonly deps: TipsHostDeps) {
-    this.engine = new TipEngine(loadTipsState(deps.storage), (s) => saveTipsState(deps.storage, s));
+    const stored = loadTipsState(deps.storage);
+    this.engine = new TipEngine(deps.forceDisabled ? { ...stored, disabled: true } : stored, (s) => saveTipsState(deps.storage, s));
     this.view = createTipsView(deps.doc, {
       onGotIt: () => this.dismiss(),
       onDisable: (checked) => this.setDisabled(checked),
@@ -144,6 +153,9 @@ export class TipsHost {
 
   setDisabled(disabled: boolean): void {
     this.engine.setDisabled(disabled, this.deps.now());
+    // Under the `?tips=0` override the engine already reads disabled, so a "tips off" is no change to it and nothing is saved: write it,
+    // as the same click does with no host (setTipsEnabled). "Tips on" is a real change and the engine saves it.
+    if (disabled && this.deps.forceDisabled) saveTipsState(this.deps.storage, this.engine.snapshot());
     if (!this.noticeShowing) this.hideCard(); // the notice ignores the tips switch
     this.pump();
   }
@@ -225,9 +237,26 @@ function browserStorage(): Storage | null {
   try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
 }
 
+/** An explicit "tips on" before the host exists (the Options row) ends the `?tips=0` override for this page. */
+let urlOverrideEnded = false;
+
+/** `?tips=0` on this page in a build that honours it (dev or agent build; never the player build), and not ended since. */
+function tipsUrlOff(): boolean {
+  if (urlOverrideEnded || typeof window === 'undefined') return false;
+  try {
+    return tipsOffByUrl(window.location.search, { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD });
+  } catch { return false; }
+}
+
+/** The `?tips=0` override is on for this page (honoured build, param present, not ended by an explicit "tips on"). */
+export function tipsUrlOverrideActive(): boolean {
+  return tipsUrlOff();
+}
+
 function defaultDeps(): TipsHostDeps | null {
   if (typeof document === 'undefined' || typeof window === 'undefined') return null;
   return {
+    forceDisabled: tipsUrlOff(),
     doc: document,
     storage: browserStorage,
     now: () => performance.now(),
@@ -255,6 +284,7 @@ export function resetTipsHost(): void {
   host = null;
   targetProbe = null;
   keyRegistrySource = () => null;
+  urlOverrideEnded = false;
 }
 
 /**
@@ -323,11 +353,12 @@ export const TIPS_RESET_LABEL = 'Show all tips again';
 
 /** The Options "Show new-player tips" row's value: tips are on. Read from the host, else from storage. */
 export function tipsEnabled(): boolean {
-  return host ? !host.engine.isDisabled : !loadTipsState(browserStorage).disabled;
+  return host ? !host.engine.isDisabled : !loadTipsState(browserStorage).disabled && !tipsUrlOff();
 }
 
 export function setTipsEnabled(on: boolean): void {
   if (host) { host.setDisabled(!on); return; }
+  if (on) urlOverrideEnded = true;
   const s = loadTipsState(browserStorage);
   saveTipsState(browserStorage, { ...s, disabled: !on });
 }
@@ -335,5 +366,6 @@ export function setTipsEnabled(on: boolean): void {
 /** "Show all tips again": forget what was seen and turn tips on. */
 export function resetTips(): void {
   if (host) { host.resetSeen(); return; }
+  urlOverrideEnded = true;
   saveTipsState(browserStorage, freshTipsState() satisfies TipsState);
 }

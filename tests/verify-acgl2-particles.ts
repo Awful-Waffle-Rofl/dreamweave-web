@@ -11,10 +11,13 @@
  * The sim itself is pinned by verify-acgl2-particles-golden.ts.
  */
 import { describe, expect, it } from 'vitest';
+import { ParticleEmitterSim, landCellCenterInto, selectDegradeLevel, selectDegradeLevelIn } from '@ac/world-geom';
 import { ParticleSplitter, particleSplit } from '../packages/acgl2/src/draw/ParticleSplit.js';
-import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
+import { ParticleEmitter, PARENT_POSED, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Particles, PARTICLE_MAX_QUANTUM, particleHostOf, type ParticleHost } from '../packages/acgl2/src/index.js';
 import type { ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
+import { meshFragment } from '../packages/acgl2/src/shaders/mesh.js';
+import { particleFragment } from '../packages/acgl2/src/shaders/particle.js';
 import { PART_CELL } from '../packages/acgl2/src/world/World.js';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
@@ -181,6 +184,19 @@ describe('acgl2 particles - the particle distance cut-off (A5.4)', () => {
     expect(pdOf(s.p)).toBe(64);
     s.p.beginFrame(cam(0, 0, 0, 1)); // the same degMul as the frame before the host value: the derived value must come back
     expect(pdOf(s.p)).toBe(625);
+  });
+
+  it('the level pick\'s inputs (selectDegradeLevelIn) keep the frame\'s degMul as the bias and the degrade distance, whether or not the host gives a particle distance: only the 2-D distance cut-off comes from the controller', () => {
+    const s = setup();
+    const lvlOf = (): number[] => Array.from((s.p as unknown as { lvl: Float64Array }).lvl);
+    s.p.beginFrame({ ...cam(0, 0, 0, -1), degradeDistance: 70, particleDistance2dSq: 16 });
+    expect(lvlOf().slice(1)).toEqual([70, -1]);
+    expect(pdOf(s.p)).toBe(16);
+    s.p.beginFrame({ ...cam(0, 0, 0, 1), degradeDistance: 30, particleDistance2dSq: 16 }); // the host value unchanged, the slider moved: the bias follows the slider
+    expect(lvlOf().slice(1)).toEqual([30, 1]);
+    expect(pdOf(s.p)).toBe(16);
+    s.p.beginFrame({ ...cam(0, 0, 0, 0.5), degradeDistance: 50 }); // no host value
+    expect(lvlOf().slice(1)).toEqual([50, 0.5]);
   });
 });
 
@@ -672,5 +688,84 @@ describe('acgl2 particles - the manager', () => {
     s.p.beginFrame(cam(0, 0, 5));
     expect(s.p.draw(1)).toBe(1);
     expect(s.r.fake.count('createVertexArray')).toBe(vaos + 1);
+  });
+});
+
+describe('acgl2 particles - texture LOD bias and the splitter over a list range (A4.4b)', () => {
+  it('the particle program\'s colour sample takes the same sampler LOD bias as the mesh program\'s (RenderDeviceD3D::BeginScene sets it on every stage once per scene)', () => {
+    const P = { partsPerRow: 256, surfacesPerRow: 512 };
+    const sample = (src: string): string => src.split('\n').filter((l) => l.includes('texture(u_tex'))[0].trim();
+    const mesh = sample(meshFragment(P)), particle = sample(particleFragment(P));
+    expect(mesh).toContain('u_sunColor.w)'); // the reference: the mesh program passes the bias as the third argument
+    expect(particle).toContain('texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w)');
+    expect(particle.replace(/^.*texture\(/, 'texture(')).toBe(mesh.replace(/^.*texture\(/, 'texture('));
+  });
+
+  it('ParticleSplitter answers over a list range [from, count) exactly as particleSplit does (the landscape / cell halves of the split alpha list), for keys above, inside and below the range', () => {
+    const wk = Float32Array.from([90, 10, 80, 20, 70, 30, 60, 40, 50, 55]); // not monotone, like the planner's order
+    const keys = Float64Array.from([200, 85, 45, 35, 5]);
+    for (const [lo, count] of [[0, 10], [4, 10], [3, 7]] as const) {
+      const sp = new ParticleSplitter();
+      sp.prepare(wk, count);
+      for (let r = 0; r < keys.length; r++) expect(sp.split(r, lo, count, keys, wk), `lo ${lo} count ${count} key ${keys[r]}`).toBe(particleSplit(r, lo, count, keys, wk));
+    }
+  });
+});
+
+describe('acgl2 particles - the allocation-free inlined forms equal the calls they replaced (A4.4b)', () => {
+  const info = {
+    emitterType: 1, particleType: 4, birthrate: 1, maxParticles: 4, initialParticles: 0, totalParticles: 0, totalSeconds: 0, lifespan: 5, lifespanRand: 0,
+    offsetDir: { x: 0, y: 0, z: 1 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+    startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 1, hwGfxObjId: 1, gfxObjId: 0,
+  } as unknown as ParticleEmitterInfo;
+
+  it('ParticleEmitter.readFrame leaves the sim\'s frame (origin, quaternion, cell, frameValid) exactly as the setFrame* setters do, for moving and turning parents', () => {
+    const frames = [
+      { pos: [1, 2, 3], quat: [0, 0, 0, 1], cell: [0, 0, 0] },
+      { pos: [-250.5, 17.25, 9000.125], quat: [0.1, -0.2, 0.3, Math.sqrt(1 - 0.14)], cell: [576, 0, 960] },
+      { pos: [0.001, -3, -77.5], quat: [-0.5, 0.5, 0.5, -0.5], cell: [-192, 0, 384] },
+    ];
+    for (const fr of frames) {
+      const reader = (f: { pos: Float64Array; quat: Float64Array; cell: Float64Array }): typeof PARENT_POSED => { f.pos.set(fr.pos); f.quat.set(fr.quat); f.cell.set(fr.cell); return PARENT_POSED; };
+      const offset = { x: 0.1, y: 0, z: 0.5 };
+      const e = new ParticleEmitter(info, () => 0.5, offset, reader);
+      e.prepare(0.016);
+      const ref = new ParticleEmitterSim(info, () => 0.5, offset);
+      ref.setFrameQuat(fr.quat[0], fr.quat[1], fr.quat[2], fr.quat[3]);
+      ref.setFrameOrigin(fr.pos[0], fr.pos[1], fr.pos[2]);
+      ref.setFrameCell(fr.cell[0], fr.cell[1], fr.cell[2]);
+      expect(e.sim.frameOrigin).toEqual(ref.frameOrigin);
+      expect(e.sim.frameQuat).toEqual(ref.frameQuat);
+      expect(e.sim.frameCell).toEqual(ref.frameCell);
+      expect(e.sim.frameValid).toBe(true);
+      expect(e.sim.frameValid).toBe(ref.frameValid);
+    }
+  });
+
+  it('Particles.landCell equals landCellCenterInto (+ the viewer height and the 2-D distance) for points in every quadrant and on cell edges', () => {
+    const r = rig();
+    const p = new Particles(particleHostOf(r.a, {} as ModelLib), { getFileData: () => null });
+    const priv = p as unknown as { landCell(pos: unknown, viewer: unknown, out: { x: number; y: number; z: number }): void; cellDist: number };
+    const viewer = { x: 13.5, y: 7.25, z: -40.75 };
+    for (const [x, z] of [[0, 0], [23.999, 24], [-0.001, -24], [-23.5, 100.25], [191.9, -191.9], [-5000.5, 7777.125], [48, -48]]) {
+      const out = { x: 0, y: 0, z: 0 };
+      priv.landCell({ x, y: 3, z }, viewer, out);
+      const ref = landCellCenterInto(x, z, { x: 0, y: 0, z: 0 });
+      expect(out).toEqual({ x: ref.x, y: viewer.y, z: ref.z });
+      expect(priv.cellDist).toBe(Math.sqrt((ref.x - viewer.x) ** 2 + (ref.z - viewer.z) ** 2));
+    }
+  });
+
+  it('selectDegradeLevelIn equals selectDegradeLevel (no force, not disabled) over distances, biases and degrade distances, both bias signs', () => {
+    const chain = [
+      { gfxObjId: 1, degradeMode: 1, minDist: 0, idealDist: 25, maxDist: 25 }, { gfxObjId: 2, degradeMode: 1, minDist: 25, idealDist: 50, maxDist: 100 },
+      { gfxObjId: 3, degradeMode: 2, minDist: 50, idealDist: 1e9, maxDist: 1e9 },
+    ] as never;
+    const p = new Float64Array(3);
+    for (const bias of [-1, -0.5, 0, 0.25, 1]) for (const dd of [0, 50, 125]) for (const dist of [-30, 0, 10, 24.99, 25, 74.99, 75, 130, 400, 1e7]) {
+      p[0] = dist; p[1] = dd; p[2] = bias;
+      expect(selectDegradeLevelIn(chain, p), `dist ${dist} dd ${dd} bias ${bias}`).toBe(selectDegradeLevel(chain, dist, dd, bias));
+    }
+    expect(selectDegradeLevelIn([], p)).toBe(0);
   });
 });

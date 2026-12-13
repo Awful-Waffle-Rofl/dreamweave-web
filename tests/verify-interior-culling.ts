@@ -105,14 +105,14 @@ describe('DECOMP.interior-objects-culled — objects draw with their cell', () =
     expect(npc.mesh!.visible).toBe(true);
   });
 
-  it('Hidden / NoDraw still hide an object in a drawn cell', () => {
+  it('NoDraw hides an object in a drawn cell; a Hidden-only one is drawn (retail: set_hidden no-draws only its children)', () => {
     const som = makeSOM();
     const a = obj(5, cellOf(0x0100), PhysicsState.Hidden);
     const b = obj(6, cellOf(0x0100), PhysicsState.NoDraw);
     som.getAllObjects().set(5, a);
     som.getAllObjects().set(6, b);
     som.updateInteriorVisibility(() => true);
-    expect(a.mesh!.visible).toBe(false);
+    expect(a.mesh!.visible).toBe(true);
     expect(b.mesh!.visible).toBe(false);
   });
 });
