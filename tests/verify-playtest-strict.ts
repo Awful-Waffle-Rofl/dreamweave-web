@@ -380,6 +380,18 @@ describe('strict budget, retries and extra setup', () => {
   });
 });
 
+describe('fight actions (step 6 fills them)', () => {
+  it.each([
+    ['fight', { kind: 'fight', creature: 12698, count: 1 }],
+    ['fightLoot', { kind: 'fightLoot', creature: 12698, item: 12709, cap: 3 }],
+  ] as const)('%s still fails as "not implemented" in the strict executor', async (_n, action) => {
+    const { ports } = rig();
+    const rec = await runPlan(planOf([stepOf('s0', [action as Action])]), ports, { strict: true, retries: 0 });
+    expect(rec.result).toBe('fail');
+    expect(rec.failure?.reason).toMatch(/not implemented/);
+  });
+});
+
 describe('strict pickups', () => {
   const pick = (): Action => ({ kind: 'agent', op: 'pickUp', target: { wcid: 12709, name: 'Academy Token' }, fallback: shard('give 12709') });
 
