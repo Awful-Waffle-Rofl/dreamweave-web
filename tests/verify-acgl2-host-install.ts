@@ -45,7 +45,7 @@ describe('__ac.acgl2 handle', () => {
 describe('the local player\'s kill switch (A4.7b)', () => {
   it('?acgl2skip=self is `knobs.objects.skipSelf` and nothing else: the other-player kind knob and the rest stay as they were', () => {
     const on = createAcgl2Handle('?acgl2=1&acgl2skip=self').knobs.objects;
-    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true });
+    expect(on).toEqual({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: true, recolour: true, keepThreePose: false });
     const both = createAcgl2Handle('?acgl2skip=Self, player').knobs.objects;
     expect(both.skipSelf).toBe(true);
     expect(both.skipPlayer).toBe(true);

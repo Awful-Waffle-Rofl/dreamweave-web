@@ -143,7 +143,7 @@ describe('the feed skips and wakes three\'s pose', () => {
       r.run(2);
       expect(isThreePoseSkipped(oldMesh), name).toBe(true);
       act(r, a.obj);
-      r.run(1);
+      if (name !== 'release' && name !== 'detach') r.run(1); // release and detach act at once; the feed would take the object again on a later update
       expect(isThreePoseSkipped(oldMesh), name).toBe(false);
       expect(a.poses.n, name).toBe(1);
       expect(oldMesh.getObjectByName('part_1')!.position.x, name).toBe(frameAt(1, 7).origin.x);
