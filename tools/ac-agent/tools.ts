@@ -76,6 +76,8 @@ export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isErro
 
 /** ac_travel's default budget (seconds): the playtest planner's TRAVEL_TIMEOUT_MS. */
 export const DEFAULT_TRAVEL_S = 120;
+/** The longest trip budget ac_travel accepts: the daemon answers an acting call after 240 s (callDeadline.ts), and a walk must end, with its own outcome, before that. */
+export const MAX_TRAVEL_S = 200;
 
 /** The page's TravelOutcome (dreamweave/autoplay/travelController.ts) as far as a caller reads it. */
 export interface TravelOutcomeData { result: 'arrived' | 'failed'; reason: string | null; stepsDone: number; elapsedMs: number; detail: string }
@@ -798,7 +800,7 @@ export const TOOLS: AgentTool[] = [
     props: {
       ...PROFILE_PROP,
       indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
-      timeout_s: { type: 'number', description: `The whole trip's budget, seconds (default ${DEFAULT_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout.` },
+      timeout_s: { type: 'number', description: `The whole trip's budget, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout.` },
     },
     async run(a) {
       const c = callerFor(a.profile);
@@ -806,8 +808,11 @@ export const TOOLS: AgentTool[] = [
       const budgetS = a.timeout_s === undefined || a.timeout_s === '' ? DEFAULT_TRAVEL_S : Number(a.timeout_s);
       if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return { text: 'indicator must be an integer 0-5', isError: true };
       if (!Number.isFinite(budgetS) || budgetS < 1) return { text: 'timeout_s must be a number of at least 1', isError: true };
-      const raw = await c.call<unknown>('travel', [indicator, { timeoutMs: Math.round(budgetS * 1000) }], Math.round(budgetS * 1000) + 30_000);
-      return withNotice(c, travelOutput(raw));
+      const ms = Math.round(Math.min(budgetS, MAX_TRAVEL_S) * 1000);
+      const raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms }], ms + 30_000);
+      const cut = budgetS > MAX_TRAVEL_S ? `\n(timeout_s=${budgetS} was cut to ${MAX_TRAVEL_S} s, the longest one trip runs: call ac_travel again to keep going)` : '';
+      const out = travelOutput(raw);
+      return withNotice(c, { ...out, text: out.text + cut });
     },
   },
   act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Claude Bulwark hi, there" goes to "Claude Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),

@@ -44,6 +44,9 @@ export async function vitePortFor(from: number, strict: boolean, free: (port: nu
   throw new Error(`no free port from ${from}`);
 }
 
+/** A busy Vite port is an error (not the next free port) when this run launches the browser in the shared default profile: no --attach, no AC_BROWSER_PROFILE_DIR. The same rule as parallel-open.ts. */
+export const strictVitePort = (attach: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean => !attach && envProfileDir(env) === undefined;
+
 export const readIdentityOf = (page: Page): Promise<BuildIdentity> => page.evaluate(IDENTITY_JS) as Promise<BuildIdentity>;
 
 /** The gate's view of a failed daemon attach: see collectAttachDiagnostics. The CDP connection gets a 5 s connect timeout. */
@@ -284,7 +287,7 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
     if (datProblem) { console.error(datProblem); return fail(EXIT.SETUP); }
     if (expiredAt('serving Vite')) return fail(EXIT.SETUP);
     let port: number;
-    try { port = await vitePortFor(o.port, !o.attach && envProfileDir() === undefined); } catch (e) {
+    try { port = await vitePortFor(o.port, strictVitePort(o.attach)); } catch (e) {
       if (!(e instanceof PortBusyError)) throw e;
       console.error(e.message);
       return fail(EXIT.SETUP);

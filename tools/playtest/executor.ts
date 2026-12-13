@@ -429,6 +429,18 @@ class Attempt implements AttemptApi {
     }
   }
 
+  /**
+   * A travel or pickUp port call whose failure of any kind is data, not an abort: the real port THROWS when the daemon answers an error
+   * (`unknown agent method: travel` on an attached tab without the call), and the fallback must still run. A daemon loss (AbortBatch, from agentCall)
+   * and a guide failure (the deadline) still propagate.
+   */
+  private async fallibleAgentCall<T extends { ok: boolean; text: string }>(fn: () => Promise<T>): Promise<T | { ok: false; text: string }> {
+    try { return await this.agentCall(fn); } catch (e) {
+      if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
+      return { ok: false, text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
     // travel / pickUp have their own procedures (doTravel, doPickUp); one reaching here is a fallback that is itself a travel or pickup, which no plan has.
     if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} cannot run as a fallback`);
@@ -498,14 +510,14 @@ class Attempt implements AttemptApi {
     }
     let elapsedMs = 0;
     if (reason === null) {
-      const r = await this.agentCall(() => this.ports.agent.travel(a.timeoutMs));
-      elapsedMs = r.elapsedMs ?? this.now() - t0;
+      const r = await this.fallibleAgentCall(() => this.ports.agent.travel(a.timeoutMs));
+      elapsedMs = ('elapsedMs' in r ? r.elapsedMs : undefined) ?? this.now() - t0;
       if (r.ok) {
         (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs });
         this.note(rec, `${describeAction(a)} => arrived: ${r.text.slice(0, 160)}`);
         return;
       }
-      reason = r.reason !== undefined && r.reason !== null ? r.reason : 'error';
+      reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
     const trace: TravelTrace = { outcome: 'failed', reason: reasonToken(reason), fallbackUsed: true, elapsedMs: elapsedMs || this.now() - t0 };
@@ -561,7 +573,7 @@ class Attempt implements AttemptApi {
 
     const name = this.nameOf(a.target, false);
     const before = await this.stamps();
-    const r = await this.agentCall(() => this.ports.agent.pickUp(name));
+    const r = await this.fallibleAgentCall(() => this.ports.agent.pickUp(name));
     const after = before === null ? null : await this.stamps();
     const diff = before !== null && after !== null ? diffStamps(before, after) : [];
     if (before !== null && after !== null) rec.stampDiff = mergeDiffs(rec.stampDiff, diff);

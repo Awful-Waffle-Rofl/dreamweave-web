@@ -1296,6 +1296,16 @@ describe('travel: navto, then the agent follows the route', () => {
     expect(rec.result).toBe('wired');
   });
 
+  it('the real port THROWS when the daemon answers an error (unknown agent method on an attached tab): that is a failed travel, the fallback runs, the step is wired', async () => {
+    const r = rig();
+    completes(r, 's0');
+    r.agent.travel = async () => { throw new Error('unknown agent method: travel'); };
+    const rec = await runPlan(planOf([stepOf('s0', travelSteps(), { travel: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'error', fallbackUsed: true });
+    expect(r.w.sent.filter((l) => l.startsWith('goto '))).not.toEqual([]);
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
   it('stuck walking after a travel re-teleports with the travel\'s fallback goto (the step has no goto of its own), once; the guide is wired', async () => {
     let r = rig();
     r.w.required = ['s0'];
@@ -1473,6 +1483,25 @@ describe('pickups: locate, respawn once, pick up for real, check the stamp', () 
     expect(r.w.sent).toContain('give 5');
     expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
     expect(computeTotals([rec]).pickups).toEqual({ real: 0, fallback: 1, held: 0 });
+  });
+
+  it('the agent pickup THROWS (the daemon answered an error): the fallback runs and the step is wired, as for a refused pickup', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickUp = async () => { throw new Error('agent API not loaded'); };
+    r.w.required = ['s0'];
+    r.w.override = (line, w) => { if (line === 'give 5') w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 });
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback', reason: 'pickup', fallbackUsed: true });
+    expect(r.w.sent).toContain('give 5');
+    expect(rec).toMatchObject({ result: 'wired', fallbackSteps: ['s0'] });
+  });
+
+  it('a pickup that throws a daemon loss still aborts the batch', async () => {
+    const r = rig();
+    r.w.ground.set('5', { kind: 'live', live: true });
+    r.agent.pickUp = async () => { throw new Error('ECONNREFUSED'); };
+    await expect(runPlan(planOf([stepOf('s0', itemSteps(5), { pickup: true })]), r.ports, { retries: 0 })).rejects.toThrow(/lost the agent daemon/);
   });
 
   it('expectStamp: the pickup works and the stamp appears: real, no fallback; the stamp diff is recorded', async () => {

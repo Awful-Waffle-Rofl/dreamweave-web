@@ -14,8 +14,8 @@ import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, type AgentTravelNav } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
-import { formatTravelOutcome, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
-import { makeAgentPort, vitePortFor } from '../tools/playtest/session.ts';
+import { formatTravelOutcome, MAX_TRAVEL_S, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
+import { makeAgentPort, strictVitePort, vitePortFor } from '../tools/playtest/session.ts';
 import { PortBusyError } from '../tools/playtest/bundle.ts';
 import { parseArgs, planOptions } from '../tools/playtest/run-guides.ts';
 import { coverageRowFor, planGuide } from '../tools/playtest/planner.ts';
@@ -168,6 +168,17 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(TOOL_BY_NAME.get('ac_travel')!.description).toContain('AGENT TEST BUILD ONLY');
   });
 
+  it('clamps timeout_s to MAX_TRAVEL_S so the trip ends, with its own outcome, before the daemon\'s 240 s reply deadline; the reply says it was cut', async () => {
+    expect(MAX_TRAVEL_S).toBe(200);
+    const r = await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 900 }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 200_000 }], 230_000]]);
+    expect(r.text).toContain('timeout_s=900 was cut to 200 s');
+    calls.length = 0;
+    const exact = await TOOL_CALLER.run(caller, () => TOOL_BY_NAME.get('ac_travel')!.run({ timeout_s: 200 }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 200_000 }], 230_000]]);
+    expect(exact.text).not.toContain('was cut');
+  });
+
   it('refuses an indicator outside 0-5 and a budget under 1 s without calling the page', async () => {
     const tool = TOOL_BY_NAME.get('ac_travel')!;
     expect((await TOOL_CALLER.run(caller, () => tool.run({ indicator: 9 }))).isError).toBe(true);
@@ -222,6 +233,13 @@ describe('run-guides --travel / --pickups', () => {
 // ------------------------------------------------------------------------------------------------------------------------ the single-session port
 
 describe('the single-session Vite port', () => {
+  it('strictVitePort: strict only for a launched browser in the shared default profile (no --attach, no AC_BROWSER_PROFILE_DIR); a blank dir counts as unset', () => {
+    expect(strictVitePort(undefined, {})).toBe(true);
+    expect(strictVitePort('http://127.0.0.1:9222', {})).toBe(false);
+    expect(strictVitePort(undefined, { AC_BROWSER_PROFILE_DIR: '/data/prof' })).toBe(false);
+    expect(strictVitePort(undefined, { AC_BROWSER_PROFILE_DIR: '   ' })).toBe(true);
+    expect(strictVitePort('http://127.0.0.1:9222', { AC_BROWSER_PROFILE_DIR: '/data/prof' })).toBe(false);
+  });
   const busy = (...ports: number[]) => async (p: number) => !ports.includes(p);
   it('free: that port, strict or not', async () => {
     expect(await vitePortFor(3231, true, busy())).toBe(3231);
