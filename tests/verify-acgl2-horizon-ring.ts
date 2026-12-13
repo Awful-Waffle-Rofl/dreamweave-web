@@ -4,12 +4,12 @@
  */
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS } from '../packages/acgl2/src/index.js';
+import { IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS } from '../packages/acgl2/src/index.js';
 import { HorizonAdopter, type HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const TARGET = { framebuffer: null, width: 64, height: 48 };
-const tri = (): { p: number[]; n: number[]; c: number[]; i: number[] } => ({ p: [0, 0, 0, 10, 0, 0, 0, 0, 10], n: [0, 1, 0, 0, 1, 0, 0, 1, 0], c: [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], i: [0, 1, 2] });
+const tri = (): { p: number[]; n: number[]; c: number[]; i: number[] } => ({ p: [0, 0, -100, 10, 0, -100, 0, 10, -100], n: [0, 1, 0, 0, 1, 0, 0, 1, 0], c: [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], i: [0, 1, 2] });
 
 function setup() {
   const r = rig();
@@ -39,7 +39,7 @@ describe('HorizonRing draws what the host hands it', () => {
     add(1);
     drawFrame(); drawFrame();
     expect(ring.stats.uploads).toBe(1);
-    add(1, { ...tri(), p: [0, 0, 0, 20, 0, 0, 0, 0, 20] });
+    add(1, { ...tri(), p: [0, 0, -100, 20, 0, -100, 0, 20, -100] });
     drawFrame();
     expect(ring.stats.uploads).toBe(2);
     const before = r.fake.deleted('vao').length;
@@ -89,6 +89,36 @@ describe('HorizonRing draws what the host hands it', () => {
     expect(Array.from(u4!.args[1] as Float32Array).map((v) => Math.round(v * 100) / 100)).toEqual([0.6, 0, 1, 0]);
     expect(r.fake.count('bindTexture')).toBeGreaterThan(0);
     drawFrame();
+  });
+});
+
+describe('HorizonRing per-sector cull and idle release', () => {
+  it('skips a sector whose bounding sphere is outside the frustum; draws all when the host gave no view', () => {
+    const { r, ring, add, drawFrame } = setup();
+    ring.active = true;
+    add(1); // near the origin
+    add(2, { ...tri(), p: [100000, 0, 100000, 100010, 0, 100000, 100000, 0, 100010] }); // far outside every frustum the rig builds
+    expect(drawFrame()).toBe(1);
+    expect(ring.stats.culledSectors).toBe(1);
+    ring.beginFrame(undefined, undefined);
+    r.fake.log.length = 0;
+    r.a.drawOpaque(TARGET);
+    expect(r.fake.count('drawElements')).toBe(2);
+  });
+
+  it('frees the GPU objects of a ring handed back for a long while and re-uploads them when it draws again', () => {
+    const { r, ring, add, drawFrame } = setup();
+    ring.active = true;
+    add(1);
+    drawFrame();
+    expect(ring.stats.uploads).toBe(1);
+    ring.active = false;
+    const before = r.fake.deleted('vao').length;
+    for (let i = 0; i < IDLE_FREE_FRAMES + 2; i++) { r.a.beginFrame(frame([5, 50, 5])); r.a.drawOpaque(TARGET); }
+    expect(r.fake.deleted('vao').length).toBe(before + 1);
+    ring.active = true;
+    expect(drawFrame()).toBe(1);
+    expect(ring.stats.uploads).toBe(2);
   });
 });
 
@@ -160,15 +190,31 @@ describe('HorizonAdopter mirrors the three ring root into acgl2', () => {
     expect(new HorizonAdopter(source(detached)).frame(t)).toBeNull(); // not in a scene: three is not drawing it either
   });
 
-  it('after a hand-back the next adopting frame copies every sector again (the target may be new)', () => {
+  it('after a hand-back the same target resuming copies nothing again; a different target gets every sector', () => {
     const { root } = scene();
     mesh(root);
     const ad = new HorizonAdopter(source(root));
     const t = target();
     ad.frame(t);
     ad.frame(null);
+    expect(ad.frame(t)).toBe(root);
+    expect(t.sets.length).toBe(1);
     const t2 = target();
     expect(ad.frame(t2)).toBe(root);
     expect(t2.sets.length).toBe(1);
+    expect(t.active).toBe(false);
+  });
+
+  it('a sector that left the root while the ring was handed back is removed when the target resumes', () => {
+    const { root } = scene();
+    const m = mesh(root); mesh(root);
+    const ad = new HorizonAdopter(source(root));
+    const t = target();
+    ad.frame(t);
+    ad.frame(null);
+    root.remove(m);
+    ad.frame(t);
+    expect(t.removed.length).toBe(1);
+    expect(ad.sectors).toBe(1);
   });
 });

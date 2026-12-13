@@ -13,12 +13,17 @@
  * Winding: the host's sector indices are wound for three's unmirrored right-handed view (front faces +y); acgl2's view carries the AC mirror and
  * keeps CCW front, so `set` swaps two indices per triangle (the same swap `ModelLib.addMesh` does).
  *
+ * Culling: each sector carries a bounding sphere (from its positions) tested against the frame's view frustum, like three's per-mesh cull; a frame where the host gave
+ * no view / projection draws every sector. GPU objects of a ring nobody has drawn for `IDLE_FREE_FRAMES` frames (handed back to three for a while) are freed and re-uploaded
+ * from the CPU copies when drawing resumes.
+ *
  * Allocation: a frame allocates nothing once the sectors are uploaded; `set` allocates its interleaved copy (a sector rebuild is rare).
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_HAZE } from '../gl/Units.js';
+import { Frustum, sphereVisibleIn } from './Frustum.js';
 
 /** Floats per vertex of the interleaved buffer: position, normal, colour. */
 const FLOATS = 9;
@@ -26,6 +31,8 @@ const STRIDE = FLOATS * 4;
 /** Polygon offset of the three material (`createRingMaterial`): where the ring meets real terrain, the terrain wins the depth test. */
 export const RING_POLY_OFFSET_FACTOR = 1;
 export const RING_POLY_OFFSET_UNITS = 4;
+/** Frames the ring may sit inactive (handed back to three) before its GPU objects are freed. */
+export const IDLE_FREE_FRAMES = 600;
 
 interface Sector {
   key: number;
@@ -36,6 +43,8 @@ interface Sector {
   vbo: WebGLBuffer | null;
   ibo: WebGLBuffer | null;
   dirty: boolean;
+  /** Bounding sphere (x, y, z, radius) in the ring's world space, for the per-sector frustum cull (three culled each sector mesh the same way). */
+  bound: Float64Array;
 }
 
 export interface HorizonRingDeps {
@@ -55,6 +64,8 @@ export interface HorizonRingStats {
   uploads: number;
   /** Triangles `draw` issued in the last call (0 while inactive). */
   drawnTriangles: number;
+  /** Sectors the last `draw` skipped as outside the view frustum. */
+  culledSectors: number;
 }
 
 export class HorizonRing {
@@ -73,32 +84,48 @@ export class HorizonRing {
   private drawnTris = 0;
   private uploads = 0;
   private tris = 0;
+  private readonly frustum = new Frustum();
+  private frustumKnown = false;
+  private idle = 0;
+  private culled = 0;
 
   constructor(private readonly d: HorizonRingDeps) {}
+
+  /** The frame's view (world to camera, f64) and projection, for the per-sector cull (called from `Acgl2.beginFrame`); either missing = draw every sector. */
+  beginFrame(view: ArrayLike<number> | undefined, proj: ArrayLike<number> | undefined): void {
+    this.frustumKnown = view !== undefined && proj !== undefined;
+    if (this.frustumKnown) this.frustum.setFromViewProj(view!, proj!);
+  }
 
   /** Replace sector `key`'s geometry (positions, normals, colours: float triples; indices: triangles wound for the unmirrored view). Copies everything. */
   set(key: number, positions: ArrayLike<number>, normals: ArrayLike<number>, colors: ArrayLike<number>, indices: ArrayLike<number>): boolean {
     const n = (positions.length / 3) | 0;
     if (n === 0 || indices.length === 0 || indices.length % 3 !== 0 || normals.length < n * 3 || colors.length < n * 3) { this.remove(key); return false; }
     const verts = new Float32Array(n * FLOATS);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let i = 0, o = 0; i < n; i++, o += FLOATS) {
       const p = i * 3;
       verts[o] = positions[p]; verts[o + 1] = positions[p + 1]; verts[o + 2] = positions[p + 2];
       verts[o + 3] = normals[p]; verts[o + 4] = normals[p + 1]; verts[o + 5] = normals[p + 2];
       verts[o + 6] = colors[p]; verts[o + 7] = colors[p + 1]; verts[o + 8] = colors[p + 2];
+      const px = verts[o], py = verts[o + 1], pz = verts[o + 2];
+      if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py; if (pz < z0) z0 = pz; if (pz > z1) z1 = pz;
     }
+    const bound = new Float64Array(4);
+    bound[0] = (x0 + x1) / 2; bound[1] = (y0 + y1) / 2; bound[2] = (z0 + z1) / 2;
+    bound[3] = Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 1;
     const idx = new Uint32Array(indices.length);
     for (let i = 0; i < indices.length; i += 3) { idx[i] = indices[i]; idx[i + 1] = indices[i + 2]; idx[i + 2] = indices[i + 1]; }
     let s = this.byKey.get(key);
     if (!s) {
-      s = { key, verts, idx, vao: null, vbo: null, ibo: null, dirty: true };
+      s = { key, verts, idx, vao: null, vbo: null, ibo: null, dirty: true, bound };
       this.byKey.set(key, s);
       this.list.push(s);
       this.tris += idx.length / 3;
       return true;
     }
     this.tris += (idx.length - s.idx.length) / 3;
-    s.verts = verts; s.idx = idx; s.dirty = true;
+    s.verts = verts; s.idx = idx; s.dirty = true; s.bound = bound;
     return true;
   }
 
@@ -125,7 +152,7 @@ export class HorizonRing {
   }
 
   get stats(): HorizonRingStats {
-    return { sectors: this.list.length, triangles: this.tris, uploads: this.uploads, drawnTriangles: this.drawnTris };
+    return { sectors: this.list.length, triangles: this.tris, uploads: this.uploads, drawnTriangles: this.drawnTris, culledSectors: this.culled };
   }
 
   has(key: number): boolean { return this.byKey.has(key); }
@@ -161,8 +188,13 @@ export class HorizonRing {
    */
   draw(cam: Float64Array): number {
     for (let i = this.garbage.length - 1; i >= 0; i--) this.free(this.garbage.pop()!);
-    this.drawnTris = 0;
-    if (!this.active || this.list.length === 0) return 0;
+    this.drawnTris = 0; this.culled = 0;
+    if (!this.active || this.list.length === 0) {
+      // Handed back for a long while: give the GPU memory back (the CPU copies re-upload when drawing resumes).
+      if (!this.active && this.idle < IDLE_FREE_FRAMES && ++this.idle === IDLE_FREE_FRAMES) for (let i = 0; i < this.list.length; i++) { this.free(this.list[i]); this.list[i].dirty = true; }
+      return 0;
+    }
+    this.idle = 0;
     const prog = this.d.program();
     if (!prog) return 0;
     const gl = this.d.gl, cache = this.d.cache;
@@ -185,6 +217,7 @@ export class HorizonRing {
     let tris = 0;
     for (let i = 0; i < this.list.length; i++) {
       const s = this.list[i];
+      if (this.frustumKnown && !sphereVisibleIn(this.frustum, s.bound)) { this.culled++; continue; }
       cache.bindVertexArray(s.vao);
       cache.drawElements(gl.TRIANGLES, s.idx.length, gl.UNSIGNED_INT, 0);
       tris += s.idx.length / 3;

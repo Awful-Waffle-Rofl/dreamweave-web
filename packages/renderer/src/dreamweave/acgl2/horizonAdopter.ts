@@ -40,6 +40,8 @@ const hazeU = HAZE_STEP.uniforms as unknown as Record<string, { value: unknown }
 
 export class HorizonAdopter {
   private target: HorizonRingTarget | null = null;
+  /** The target whose copies `entries` describes: a hand-back keeps them, so the same target resuming skips the full re-copy (its idle GPU objects are its own to free). */
+  private mirroredInto: HorizonRingTarget | null = null;
   private readonly entries: Entry[] = [];
   private readonly byMesh = new Map<THREE.Object3D, Entry>();
   private epoch = 0;
@@ -61,7 +63,11 @@ export class HorizonAdopter {
    */
   frame(target: HorizonRingTarget | null): THREE.Object3D | null {
     if (target === null) { this.release(); return null; }
-    if (this.target !== target) { this.release(); this.target = target; }
+    if (this.target !== target) {
+      if (this.target) this.target.active = false;
+      if (this.mirroredInto !== target) this.forget(); // a different instance starts empty: copy everything again
+      this.target = target; this.mirroredInto = target;
+    }
     const root = this.source.root();
     if (root === null || root.parent === null || !root.visible) { target.active = false; return null; }
     const kids = root.children;
@@ -109,11 +115,14 @@ export class HorizonAdopter {
     return ok;
   }
 
-  /** Hand every sector back to three: acgl2 stops drawing the ring (its copies are kept and are checked again on the next adopting frame). */
+  /** Hand every sector back to three: acgl2 stops drawing the ring. Its copies stay (the next adopting frame checks each sector's geometry identity; a sector that left the root meanwhile is removed then). */
   release(): void {
     if (this.target) this.target.active = false;
     this.target = null;
-    // The copies live in the old target: a new target starts empty, so forget what was mirrored.
+  }
+
+  /** Forget what was mirrored (the next target has none of it). */
+  private forget(): void {
     for (let i = 0; i < this.entries.length; i++) this.entries[i].geo = null;
   }
 }
