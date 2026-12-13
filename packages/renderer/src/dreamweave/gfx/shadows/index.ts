@@ -8,7 +8,8 @@
  *   phase the CHOSEN effects, so the debounce stands in for "shadows not chosen". The near-only set is pruned of
  *   meshes no longer in the scene every SH_PRUNE_EVERY_FRAMES frames, whatever the gate.
  * - The pass (pass.ts): two private cascade lights, drawn by three's caster renderer once per Enhanced frame in
- *   this phase's frame hook `before`; `after` turns the receiver off.
+ *   this phase's frame hook `before`; `after` turns the receiver off. In a frame acgl2 draws alone (`ctx.threeOff`) the
+ *   hook is split: the near cascade fit still runs (acgl2 draws its own shadow with it) and three renders nothing.
  * - The receiver (receiver.ts): step `shadows`, compiled only while the chosen preset has shadows.
  * - Debug: switch `shadowAlphaCasters` (gfx-ab `fx:shadows-opaque`) and report `shadows` (per-cascade draw calls
  *   and triangles, read by gfx-ab's cost phase).
@@ -79,8 +80,11 @@ export function createShadowsPhase(opts: ShadowFrameOptions = {}): {
       if (ctx.frame % SH_PRUNE_EVERY_FRAMES === 0) pruneNearOnly(ctx.scene);
       if (ctx.effects.shadows) {
         hookOffSince = null;
-        casters.frame(ctx.scene);
-        resolveCasters(ctx.scene, ctx.env);
+        // Three's caster flags serve three's caster pass; a threeOff frame has none (acgl2 mirrors the caster rule itself, PartCaster.ts), so its traversal and resolve wait for a frame three draws.
+        if (ctx.threeOff !== true) {
+          casters.frame(ctx.scene);
+          resolveCasters(ctx.scene, ctx.env);
+        }
       } else if (casters.installed) {
         // Shadows are out of the effects in force: a shed keeps the hook for the debounce (so a restore does not
         // traverse again); past it, as when the player chose a preset without shadows, the hook goes.
@@ -107,7 +111,8 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   const phase = createShadowsPhase();
   phases.set(rt, phase);
   rt.shader.add(createShadowsStep(phase.frame.uniforms, (ctx) => phase.frame.gate(ctx)));
-  rt.pipeline.addFrameHook({ id: 'shadows', rendersWithThree: true, before: (ctx) => phase.before(ctx), after: () => phase.after() });
+  // Not `rendersWithThree`: in a threeOff frame it still runs, as the cascade FIT alone (pass.ts fitOnly); three's caster render is skipped inside it.
+  rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after() });
   rt.onEffects((e) => phase.effects(e));
   rt.debugSwitch('shadowAlphaCasters', (on) => { casterSwitches.alphaCasters = on; });
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { phase.frame.indoorSkipDebug = on; });

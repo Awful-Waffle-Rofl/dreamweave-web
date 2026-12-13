@@ -98,7 +98,7 @@ export interface GfxFrameContext {
 /** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
 export interface GfxFrameHook {
   readonly id: string;
-  /** The hook's work IS three.js rendering (shadow maps, the water mirror and sky capture): it does not run, `before` or `after`, in a frame acgl2 draws alone (`knobs.threeOff`). */
+  /** The hook's work IS three.js rendering (the water mirror and sky capture): it does not run, `before` or `after`, in a frame acgl2 draws alone (`knobs.threeOff`). A hook that is only partly three rendering (the shadows hook: its cascade fit is data acgl2 reads) is not flagged and checks `ctx.threeOff` itself. */
   readonly rendersWithThree?: boolean;
   /** Before the scene target is chosen and the world is drawn (inside the frame's try). */
   before?(ctx: GfxFrameContext): void;

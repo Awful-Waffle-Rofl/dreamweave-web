@@ -306,6 +306,8 @@ export interface Acgl2ThreeOffDeps {
   /** The overlay hook: runs after the alpha pass with the target current. Absent = nothing. A throw is reported through `onOverlayError` and costs only the overlay. */
   overlay?: (f: Acgl2OverlayFrame) => void;
   onOverlayError?: (err: unknown) => void;
+  /** M6 sun shadow: run right after `acgl2.beginFrame`, before sky pass 0 and the opaque pass (the same place as the three frame's). Absent: no shadow work. */
+  shadow?: () => void;
 }
 
 const RAW_BG = new THREE.Color();
@@ -394,6 +396,7 @@ export function drawAcgl2FrameThreeOff(d: Acgl2ThreeOffDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
+    d.shadow?.();
     const probeOn = probeBegin(renderer, d.gpuProbe);
     try {
       if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }

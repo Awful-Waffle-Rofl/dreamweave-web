@@ -45,7 +45,13 @@ export const acgl2ShadowRecord = {
    * null = three's pass as ever.
    */
   takeover: null as (() => boolean) | null,
-  valid: false, map: new Float64Array(16), sx: 0, sy: 1, sz: 0, strength: 0, offset: 0, bias: 0, size: 0, target: null as unknown };
+  valid: false, map: new Float64Array(16), sx: 0, sy: 1, sz: 0, strength: 0, offset: 0, bias: 0, size: 0, target: null as unknown,
+  /**
+   * Whether acgl2 drew its near-cascade casters in the LAST frame it drew (written by the acgl2 install each frame: reset when the host hook starts, set when `drawShadowCasters` cleared and drew).
+   * Read between frames, like `shadowPassGate`, by code that must know whether a shadow caster is still needed: under `threeOffOn()` it replaces three's gates, which are stale there
+   * (`casterShadowsLive`).
+   */
+  drawn: false };
 
 /**
  * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward
@@ -104,3 +110,9 @@ export function threeOffFrameCount(): number { return threeOffGate.frames; }
 
 /** Whether the frame being drawn now is one acgl2 draws alone (see `threeOffGate`). */
 export function threeOffOn(): boolean { return threeOffGate.active !== null && threeOffGate.active(); }
+
+/**
+ * Whether shadow casters are live for the frame about to be drawn, by whoever draws them: three's caster pass (the effects in force carry `shadows`, `sunShadowsLive`) or, while acgl2 draws the
+ * frame alone, acgl2's own near-cascade draw of the last frame (`acgl2ShadowRecord.drawn`). Three's gates say nothing under threeOff: its pass does not run there.
+ */
+export function casterShadowsLive(): boolean { return threeOffOn() ? acgl2ShadowRecord.drawn : sunShadowsLive.on; }

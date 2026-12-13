@@ -9,7 +9,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
 import { GfxPipeline, REALLOC_DEBOUNCE_MS, type GfxPass } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
-import { installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { GFX_FEATURES, installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { createSkyInstaller, installSky, type SkyFeature } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { REPLACED_GFX_IDS } from '../packages/renderer/src/dreamweave/gfx/sky/constants.js';
 import {
   GFX_DEBUG_HANDLE, GFX_PRESET_ORDER, NO_EFFECTS,
   type GfxController, type GfxEffects, type GfxPreset, type GfxState,
@@ -510,10 +514,23 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     registry.dispose();
   });
 
-  it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included', () => {
+  it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included; the Veil build it starts goes straight to ready without compileAsync', async () => {
     const h = host();
-    const ctrl = fakeController('classic');
-    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn() });
+    const ctrl = fakeController('classic', presetEffects('high')); // the effects High carries (the fake controller does not derive them from the preset), so every feature's hooks are live
+    // The real feature set with the Veil's bake swapped for a tiny one (the default bakes 512 cube faces in a worker) and a world env that carries a star dome, so the Veil's build runs in this frame.
+    const dome = new THREE.Group();
+    const pivot = new THREE.Group();
+    pivot.userData.skyStaticOverlay = true; pivot.userData.skyGfxId = REPLACED_GFX_IDS[0];
+    pivot.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ transparent: false, fog: false })));
+    dome.add(pivot);
+    let veil: SkyFeature | null = null;
+    const skyInstaller = createSkyInstaller({
+      bake: async () => ({ faces: Array.from({ length: 6 }, () => new Uint8Array(2 * 2 * 4).fill(40)), stars: { count: 1, dir: new Float32Array([0, 1, 0]), color: new Float32Array([1, 1, 1]), sigma: new Float32Array([0.6]), halo: new Float32Array([0]) } }),
+      size: 2,
+    }, (f) => { veil = f; });
+    const features = GFX_FEATURES.map((f) => (f === installSky ? skyInstaller : f));
+    expect(features).toContain(skyInstaller);
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn(), features, env: { ...NULL_ENV, skyObjects: () => dome } });
     ctrl.setPreset('high', { persist: false });
     const leaks: string[] = [];
     const boom = (name: string) => () => { leaks.push(name); throw new Error(`three ${name} leaked into a threeOff frame`); };
@@ -529,14 +546,18 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     h.frameHook!(asRenderer(r), () => {
       drawAcgl2FrameThreeOff({ renderer: frameRenderer as never, scene: h.scene, camera: h.camera, acgl2: acgl2 as never, sky: false, input: () => ({ env: { fog: null } }) as never, readFramebuffer: () => null, now: () => 0 });
     });
-    expect(leaks).toEqual([]);
     expect(passes).toEqual(['begin', 'opaque', 'alpha']);
+    // The Veil's build started in the sky hook's `before` of that frame (state baking); let it finish. Its compile step is skipped in a threeOff frame.
+    expect(veil!.state === 'baking' || veil!.state === 'compiling').toBe(true);
+    await veil!.building;
+    expect(veil!.state).toBe('ready');
+    expect(leaks).toEqual([]);
   });
 
-  it('the real feature set flags exactly the hooks whose work is a three render (the sun shadow pass, the water mirror and sky capture) and no data hook', () => {
+  it('the real feature set flags exactly the hooks whose work is a three render (the water mirror and sky capture) and no data hook; the sun shadow hook is not one', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
-    expect(inst.pipeline.threeRenderingHookIds).toEqual(['shadows', 'water']);
+    expect(inst.pipeline.threeRenderingHookIds).toEqual(['water']); // the shadows hook is split (its cascade fit runs in a threeOff frame), so only the water mirror and sky capture are three renders
     expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze', 'water']));
   });
 

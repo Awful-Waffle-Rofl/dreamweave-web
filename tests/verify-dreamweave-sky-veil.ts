@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
@@ -198,6 +199,19 @@ describe('Veil: constants and wiring', () => {
 // ---------------------------------------------------------------- lifecycle
 
 describe('Veil: lifecycle', () => {
+  it('threeOff (the live gate, read after the bake awaits, not the frame context): the build compiles nothing and still goes ready; with the gate off the same build compiles once', async () => {
+    const off = rig({ preset: 'low' });
+    threeOffGate.active = () => true; // the context the build starts in does not say threeOff (ctx.threeOff is absent): only the gate does
+    try {
+      await ready(off);
+      expect(off.renderer.compiled).toHaveLength(0);
+      expect(off.feature().objects).not.toBeNull();
+    } finally { threeOffGate.active = null; }
+    const on = rig({ preset: 'low' });
+    await ready(on);
+    expect(on.renderer.compiled).toHaveLength(1);
+  });
+
   it('Classic attaches no hook and adds nothing; Low builds and adds the root; back to Classic removes and disposes everything', async () => {
     const r = rig({ preset: 'classic' });
     try {
