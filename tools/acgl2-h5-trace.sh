@@ -16,7 +16,7 @@ for scn in "$@"; do
   i=0
   for arm in ${H5_ORDER:-three acgl2 acgl2 three}; do
     i=$((i + 1))
-    label="h5-${scn}-${arm}-${i}"
+    label="${H5_LABEL_PREFIX:-h5-}${scn}-${arm}-${i}"
     extra=()
     [ "$arm" = acgl2 ] && extra=(--param acgl2=1)
     # shellcheck disable=SC2086
