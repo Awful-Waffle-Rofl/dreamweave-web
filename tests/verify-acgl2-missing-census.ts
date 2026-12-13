@@ -7,7 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
 import {
-  MISSING_ARMS, acgl2Evidence, buildSceneReport, expandRun, reportOfRun, trimRun, type SavedRun, type SceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
+  MISSING_ARMS, acgl2Evidence, isSavedRun, buildSceneReport, expandRun, reportOfRun, trimRun, type SavedRun, type SceneReport, describeItem, examplesOf, formatSceneReport, inventoryJs, itemOfRow, knobsJs, objectItems, rulingOf, scenarioAtPreset, summarizeScene, threeItems,
   type Inventory, type MissingArmData, type ObjectInv,
 } from '../tools/lib/acgl2-missing-census-lib.ts';
 
@@ -413,6 +413,23 @@ describe('objects held offscreen', () => {
   });
   it('the inventory page task reads the offscreen suppression mark', () => {
     expect(inventoryJs({ itemTypeCreature: 16, descFlagPlayer: 8 })).toContain('dwOffscreenSuppressed');
+  });
+});
+
+describe('saved-run detection (the report script skips stray JSON)', () => {
+  it('a saved run is accepted; a probe dump, an empty object, arms that are not an array and a non-object are not', () => {
+    const run: SavedRun = { scenario: 's', preset: 'high', arms: [] };
+    expect(isSavedRun(run)).toBe(true);
+    expect(isSavedRun({ scenario: 'eastham-square', preset: 'high', hooked: { ok: true }, threeoff: {} })).toBe(false);
+    expect(isSavedRun({})).toBe(false);
+    expect(isSavedRun({ scenario: 's', arms: 'x' })).toBe(false);
+    expect(isSavedRun({ arms: [] })).toBe(false);
+    expect(isSavedRun(null)).toBe(false);
+    expect(isSavedRun([run])).toBe(false);
+  });
+  it('every committed trimmed run is a saved run', () => {
+    const dataDir = new URL('../docs/acgl2-missing-census-data/', import.meta.url);
+    for (const f of readdirSync(dataDir).filter((n) => n.endsWith('.json'))) expect(isSavedRun(JSON.parse(readFileSync(new URL(f, dataDir), 'utf8'))), f).toBe(true);
   });
 });
 

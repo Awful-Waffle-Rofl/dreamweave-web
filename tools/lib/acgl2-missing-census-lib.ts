@@ -628,6 +628,11 @@ export function formatSceneReport(r: SceneReport): string {
 /** A saved run (missing-census.json, or a trimmed copy under docs/acgl2-missing-census-data). */
 export interface SavedRun { scenario: string; preset: string; timeOfDay?: number | null; at?: string; frames?: number; warm?: number; arms: MissingArmData[] }
 
+/** True for a parsed JSON value that is a saved run (has a scenario and an `arms` array); anything else (a probe dump, a stray file) is not one. */
+export function isSavedRun(v: unknown): v is SavedRun {
+  return typeof v === 'object' && v !== null && typeof (v as { scenario?: unknown }).scenario === 'string' && Array.isArray((v as { arms?: unknown }).arms);
+}
+
 /** A trimmed row: only what the join reads, with `n` identical rows folded into one. */
 type TrimRow = Partial<CensusRow> & { n?: number };
 
