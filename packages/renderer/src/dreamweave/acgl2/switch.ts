@@ -191,6 +191,12 @@ export interface Acgl2Knobs {
    */
   sky: boolean;
   /**
+   * The lightweight sun shadow (M6, default OFF): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one
+   * hardware-PCF tap. On a frame where it runs, three's shadow pass does not run at all (no far cascade, no caster draws, no traversal); the host fits the near cascade
+   * itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`); read every frame.
+   */
+  shadow: boolean;
+  /**
    * The cloud detail (M6, a sky layer port): acgl2 draws DreamWeave's `clouds` effect on the cloud layers of the sky objects (default OFF until proven). `?acgl2skyclouds=1` (also `on`,
    * `true`, `yes`) turns it on; off keeps the sky on three whenever the `clouds` layer is on; read every frame.
    */
@@ -231,6 +237,12 @@ export function acgl2SkyFromSearch(search: string): boolean {
   return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
+/** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
+export function acgl2ShadowFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2shadow');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+}
+
 /** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */
 export function acgl2HorizonFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2horizon');
@@ -259,7 +271,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

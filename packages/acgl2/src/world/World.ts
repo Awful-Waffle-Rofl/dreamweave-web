@@ -29,6 +29,7 @@ import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
+import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
@@ -69,6 +70,10 @@ export interface ModelStore {
   releaseObject?(rec: ObjectRec): void;
   /** Free what no live part references any more (called after parts are freed). */
   collect?(): void;
+  /** M6 S1: the part-level caster bits (`PartCaster.ts`) of a chain; `character` = a creature's or the player's part. Absent: nothing casts. */
+  casterBits?(chain: number, character: boolean): number;
+  /** M6: the caster class (PartCaster.ts SURF_*) of batch row `row`. Absent: nothing casts. */
+  batchCaster?(row: number): number;
 }
 
 export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
@@ -163,6 +168,11 @@ export class World {
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
   objOf!: Int32Array;
   flags!: Uint8Array; alive!: Uint8Array;
+  /**
+   * M6 S1: per part row, the shadow-caster bits (`PartCaster.ts`: CASTER_NEAR / CASTER_FAR / CASTER_CLIP), set when the row is made (and for a dynamic
+   * row when its object is marked a character). Read by the `casters` query, which the sun shadow pass (`ShadowPass.build`) walks; with the shadow off nothing reads them.
+   */
+  casterFlags!: Uint8Array;
   /** Per part row: how many times the row was freed. A holder of a row (a particle emitter's parent) keeps the value it saw and compares: a freed row is reused by `freeParts.pop()`, so `alive` alone cannot tell the old part from its replacement. */
   partGen!: Uint32Array;
   private partTop = 0;
@@ -452,7 +462,7 @@ export class World {
     this.rad = f32(this.rad); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
-    this.flags = u8(this.flags); this.alive = u8(this.alive);
+    this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
     this.cap = cap;
@@ -580,6 +590,9 @@ export class World {
     this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
     this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1; this.reuseGen[i] = 0;
+    // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
+    // would land on cell floors, which do not receive. Every other object part is classified like the host's.
+    this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
@@ -1558,6 +1571,11 @@ export class World {
     return out;
   }
 
+  /**
+   * The shadow-caster query (M6 S1, read-only, allocation-free): `casters.begin(CASCADE_NEAR | CASCADE_FAR)`, then `while ((i = casters.next()) >= 0)` reads part row `i`
+   * and `casters.flags`. See `PartCaster.ts` for the rule and what the list is (every live caster, before any frustum test).
+   */
+  readonly casters = new CasterCursor(this);
   /** Highest part index in use + 1 (iterate 0..partTop and test `alive`). */
   get partLimit(): number { return this.partTop; }
 

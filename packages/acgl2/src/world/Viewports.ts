@@ -286,6 +286,8 @@ class ViewportBand implements ServerObjectBand {
   }
   /** `DynamicParts.setObjectNoDegrade` (A5.4). A viewport draws every object at level 0 (degrades_disabled), so the flag changes nothing here; it is kept so one `ServerObjects` API serves both bands. */
   setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
+  /** `DynamicParts.setObjectCharacter` (M6 S1): a viewport's objects cast no shadow, so there is nothing to mark; true for a live handle, like the call it stands in for. */
+  setObjectCharacter(h: number, _on: boolean): boolean { return this.isLive(h); }
   /**
    * Part diffuse (A4.7), as `DynamicParts.setPartDiffuse`. Retail's paper doll uses it: `gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0` calls
    * `CPhysicsObj::SetPartLighting` (or `SetLighting` for the whole doll) on its `m_pInventoryObject` with a luminosity and a diffuse, the same
@@ -331,6 +333,12 @@ export interface ViewportHost {
   readonly particles?: Particles | null;
   /** The standard pipeline table (finishes the programs first); null when the core is unusable. */
   standardPipelines(): readonly ExecPipeline[] | null;
+  /**
+   * M6 sun shadow: a viewport is never shadowed (its camera is not the world's): `shadowOff` before its draws, `shadowLeave` after (`Acgl2.shadowOff` / `shadowLeave`).
+   * Required, not optional: the land and mesh programs declare a `sampler2DShadow`, and a draw with nothing valid bound to its unit is a GL error (INVALID_OPERATION).
+   */
+  shadowOff(): void;
+  shadowLeave(): void;
 }
 
 export interface ViewportInit {
@@ -609,6 +617,7 @@ export class Viewport {
     this.clearTarget(rx, ry, rw, rh, image);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
+    h.shadowOff();
     // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
     const layer = this.layer !== null && this.layerOwner === (h.particles ?? null) ? this.layer : null;
     if (layer !== null) {
@@ -620,6 +629,7 @@ export class Viewport {
     if (layer !== null) layer.draw(0); // the particles' opaque and clip batches after the objects' own (all of one cell list in retail, depth-tested)
     if (layer !== null && layer.recordCount(1) > 0 && layer.prepareDraw(1)) this.drawAlphaWithParticles(layer, ctx);
     else if (this.alN > 0) h.executor.execute(this.alphaList, this.alN, ctx);
+    h.shadowLeave();
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
     return this.drawn;
