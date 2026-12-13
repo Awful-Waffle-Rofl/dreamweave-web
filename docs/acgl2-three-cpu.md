@@ -2,6 +2,14 @@
 
 Under `?acgl2threeoff=1` (`threeOffOn()`, `gfx/shadows/live.ts`) three draws nothing, and the census gate (`tools/acgl2-three-census.ts --expect-zero`) proves it. This note answers the follow-up question: of the CPU the host still spends per frame, how much exists only to serve three's draw? Short answer: very little of it, and none of the larger items can be dropped on the evidence available. No skip is shipped with this note; the tools that produced the numbers are.
 
+## Sources
+
+Sim jobs (run `sim artifacts <id>` for the pulled files; the numbers below are copied into `docs/acgl2-three-cpu-data/`, credential-scanned, the lab character's name redacted):
+- clean profile, both scenarios: job `20261213212636-c3b45a` (label `m6-cpu-profile2`, machine midrange1) -> `profile-eastham-square.json`, `profile-inn-a9b4.json`; the CPU means (8.0 / 5.6 ms) come from the same job's `uncapped-live.json`;
+- matrix-walk probe, both scenarios: job `20261213213100-cdf454` (label `m6-walk-probe`, machine main) -> `walk-probe-eastham-square.json`, `walk-probe-inn-a9b4.json` (top 40 children by cost; the totals are the file's `visibleTotals`, `hiddenTotals`, `sceneWalkMs`);
+- the first profile, job `20261213212120-441748`, was contaminated by the tool's pixel proofs and is not used for any figure here.
+Note the probe ran on a different machine than the profile (which is why the walk's 0.30 ms hot-loop figure and the profile's 1.5 ms in-frame figure are not the same measurement).
+
 ## Method
 
 - Profile: `tools/acgl2-ab-uncapped.ts --arms acgl2-threeoff --profile acgl2-threeoff --profile-chunks 8 --time live`, run as a sim job under `tools/acgl2-live-twin.sh`, scenarios `eastham-square` and `inn-a9b4` (both High). 960 profiled game frames per scenario, 100 us sampling.

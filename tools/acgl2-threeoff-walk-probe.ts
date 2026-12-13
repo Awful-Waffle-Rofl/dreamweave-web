@@ -4,8 +4,8 @@
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-threeoff-walk-probe.ts [--scenario eastham-square] [--label walk-probe] [--runs-dir runs-acgl2]
  *
  * Switches acgl2 on with threeOff forced, lets the world stream in, then for every top-level child of the world scene reports its class, name, visibility, node count and
- * the time of `child.updateMatrixWorld(false)` (mean of 200 calls; a call re-composes every matrixAutoUpdate node, which is what the frame's walk does). Read-only: nothing is
- * changed in the game beyond the knob, which is put back. Output: <runs-dir>/<label>/walk-probe.json.
+ * the time of `child.updateMatrixWorld(false)` (mean of 200 calls; a call re-composes every matrixAutoUpdate node, which is what the frame's walk does). It refreshes matrixWorld on
+ * every scene node, hidden ones included; puts the knob back; run in a throwaway session. Output: <runs-dir>/<label>/walk-probe.json.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
