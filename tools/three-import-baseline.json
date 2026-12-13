@@ -1,0 +1,9 @@
+{
+  "comment": "Files importing three, per bucket. A ratchet: tests/verify-three-import-ratchet.ts fails when a count rises; lower it with `npx tsx tools/three-import-count.ts --write` when files stop importing three.",
+  "counts": {
+    "packages": 185,
+    "tools": 34,
+    "tests": 504,
+    "root": 0
+  }
+}
