@@ -16,7 +16,7 @@ describe('the horizon ring allocates nothing per frame once uploaded', () => {
     const r = rig();
     const ring = r.a.horizon!;
     ring.active = true;
-    for (let k = 0; k < 20; k++) ring.set(k, [0, 0, -100, 10, 0, -100, 0, 10, -100], [0, 1, 0, 0, 1, 0, 0, 1, 0], [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], [0, 1, 2]);
+    for (let k = 0; k < 20; k++) ring.set(k, [0, 0, 1000, 10, 0, 1000, 0, 10, 1000], [0, 1, 0, 0, 1, 0, 0, 1, 0], [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], [0, 1, 2]);
     const f = frame([5, 50, 5]);
     r.a.beginFrame(f);
     r.a.drawOpaque(TARGET); // uploads

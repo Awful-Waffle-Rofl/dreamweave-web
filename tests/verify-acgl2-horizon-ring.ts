@@ -9,7 +9,7 @@ import { HorizonAdopter, type HorizonRingTarget } from '../packages/renderer/src
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const TARGET = { framebuffer: null, width: 64, height: 48 };
-const tri = (): { p: number[]; n: number[]; c: number[]; i: number[] } => ({ p: [0, 0, -100, 10, 0, -100, 0, 10, -100], n: [0, 1, 0, 0, 1, 0, 0, 1, 0], c: [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], i: [0, 1, 2] });
+const tri = (): { p: number[]; n: number[]; c: number[]; i: number[] } => ({ p: [0, 0, 1000, 10, 0, 1000, 0, 10, 1000], n: [0, 1, 0, 0, 1, 0, 0, 1, 0], c: [0.2, 0.4, 0.1, 0.2, 0.4, 0.1, 0.2, 0.4, 0.1], i: [0, 1, 2] });
 
 function setup() {
   const r = rig();
@@ -39,7 +39,7 @@ describe('HorizonRing draws what the host hands it', () => {
     add(1);
     drawFrame(); drawFrame();
     expect(ring.stats.uploads).toBe(1);
-    add(1, { ...tri(), p: [0, 0, -100, 20, 0, -100, 0, 20, -100] });
+    add(1, { ...tri(), p: [0, 0, 1000, 20, 0, 1000, 0, 20, 1000] });
     drawFrame();
     expect(ring.stats.uploads).toBe(2);
     const before = r.fake.deleted('vao').length;
