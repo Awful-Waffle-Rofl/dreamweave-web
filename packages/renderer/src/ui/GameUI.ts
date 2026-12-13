@@ -350,6 +350,7 @@ import {
 } from './ChargenAppearanceView.js';
 import { mirrorCameraX } from '../scene/WorldMirror.js';
 import { buildCreatureModeScene, renderSceneToCanvas, rendererContextLost } from './CreatureViewRender.js';
+import { ExamineAcgl2View } from './ExamineCreatureView.js';
 import { BarberModel, BARBER_STRINGS, type BarberData, type BarberApplyResult } from './BarberModel.js';
 import { BarberPanel, barberPreviewRenderer } from './BarberPanel.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
@@ -9243,6 +9244,10 @@ export class GameUI {
     if (!renderer) return;
     const w = canvas.width, h = canvas.height;
 
+    // A4.8c.4 — acgl2 draws the examined object's own figure when it can; the clone is then only the CPU-side bounding box that frames the camera. A false
+    // (no view, no figure, a refusal) runs the three.js draw below unchanged.
+    if (this.uiHost?.creatureViews && this.drawExamineWithAcgl2(canvas, model)) return;
+
     // CORE.18.f — BasicCreatureExamineUI::Init @ 004ab9c0: the clone is
     // headed 191.3679 (square-on to the camera, turned 11.37° past it), lit
     // by CreatureMode's ambient 0.3 + SetLight(DISTANT_LIGHT, 2.0,
@@ -9271,6 +9276,27 @@ export class GameUI {
     // held: every examine redraw would relink them, as the paperdoll did (renderPaperdollToElement).
     this.uiHost?.retainPrograms?.();
     for (const m of copies) m.dispose();
+  }
+
+  /** A4.8c.4 — the examine portrait's acgl2 view (one, created lazily on the first draw, closed with the panel). */
+  private examineAcgl2: ExamineAcgl2View | null = null;
+  private readonly examineBox = new THREE.Box3();
+  private readonly examineMinAc: [number, number, number] = [0, 0, 0];
+  private readonly examineMaxAc: [number, number, number] = [0, 0, 0];
+
+  /** Draw the examined figure through acgl2's creature views; false = the caller draws `model` with three.js. */
+  private drawExamineWithAcgl2(canvas: HTMLCanvasElement, model: THREE.Group): boolean {
+    const host = this.uiHost;
+    if (!host?.examineFigureOf) return false;
+    this.examineAcgl2 ??= new ExamineAcgl2View({ views: () => this.uiHost?.creatureViews, figureOf: (guid) => this.uiHost?.examineFigureOf?.(guid) });
+    // CPU only: the headed clone's box, seeded at the origin (CPartArray::GetBoundingBox), in AC axes. No three.js draw.
+    model.rotation.set(0, headingToModelYaw(EXAMINE_HEADING_DEG), 0);
+    model.updateMatrixWorld(true);
+    const box = this.examineBox.setFromObject(model);
+    const mn = this.examineMinAc, mx = this.examineMaxAc;
+    mn[0] = Math.min(box.min.x, 0); mn[1] = Math.min(box.min.z, 0); mn[2] = Math.min(box.min.y, 0);
+    mx[0] = Math.max(box.max.x, 0); mx[1] = Math.max(box.max.z, 0); mx[2] = Math.max(box.max.y, 0);
+    return this.examineAcgl2.draw(canvas, this.examineCurrentGuid, mn, mx);
   }
 
   /**
@@ -39122,6 +39148,7 @@ export class GameUI {
       onClose: () => {
         this.examinePanelHandle = null;
         this.examinePanel = null;
+        this.examineAcgl2?.close();
       },
     });
     if (!handle) return;
@@ -39521,6 +39548,7 @@ export class GameUI {
       this.examinePanelHandle = null;
     }
     this.examinePanel = null;
+    this.examineAcgl2?.close();
   }
 
   /* ================================================================ */

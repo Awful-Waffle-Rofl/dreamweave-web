@@ -10701,7 +10701,6 @@ async function main() {
       radarMotionOf = (guid) => som.getAnimated(guid)?.motionManager;
       radarFeedCtx.holderOf = (guid) => som.getObject(guid);
     }
-    let examineFigurePoser: ExamineFigurePoser | null = null;
     /** The examination viewport's figure: a clone of the live world mesh, normalized and posed. */
     const examineFigureClone = (mesh: THREE.Object3D, motionTableId: number): THREE.Group => {
       const previewMesh = cloneForExamine(mesh, setupModelRenderer);
@@ -24195,9 +24194,22 @@ async function main() {
   // instead of read back from window.__ac. Installed at the same point the
   // __ac bridge below is, so GameUI sees them exactly when it used to.
   let acgl2CreatureViews: Acgl2CreatureViews | null = null; // set where acgl2 is installed (a debug build)
+  let examineFigurePoser: ExamineFigurePoser | null = null;
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
     get creatureViews() { return acgl2CreatureViews; },
+    // A4.8c.4 - the examine portrait's figure for acgl2: the ServerObject's own look (the local player has none: it stays on three.js).
+    examineFigureOf: (guid) => {
+      const som = serverObjectManager;
+      const obj = som?.getObject(guid);
+      if (!som || !obj || !obj.setupId) return null;
+      // The figure stands in its motion table's default state (BUG.examine-copies-live-pose), as the clone does; its live frames only when that is unavailable.
+      const frames = (examineFigurePoser ??= new ExamineFigurePoser(worldPortalDb)).restFrames(obj.motionTableId) ?? som.partFramesOf(guid);
+      return {
+        figure: { setupId: obj.setupId, objScale: obj.mesh?.scale.x ?? obj.physics?.scale ?? 1, desc: obj, appearance: som.appearanceOf(obj), translucency: obj.translucency ?? 0 },
+        frames,
+      };
+    },
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats
