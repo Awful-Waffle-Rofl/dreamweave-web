@@ -25,6 +25,8 @@ const LOOK: CharacterLook = {
   paletteColors: [0xff112233, 0xff445566],
 };
 
+const LOOK_B: CharacterLook = { ...LOOK, partChanges: new Map([[2, 0x01000077]]) };
+
 interface Rig {
   host: CreatureViewsHost;
   log: string[];
@@ -91,24 +93,25 @@ describe('GameUI chargen views through acgl2', () => {
   });
   afterAll(() => restoreDomGlobals(DOM_GLOBALS, saved));
 
-  function makeUI(r: Rig, opts: { frames?: unknown[]; missing?: { on: boolean } } = {}) {
+  function makeUI(r: Rig, opts: { frames?: unknown[]; missing?: { on: boolean }; look?: { cur: CharacterLook } } = {}) {
     domWindow.document.body.innerHTML = '';
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUICtor(container);
     const calls = { look: 0, model: 0 };
     const builder = {
-      buildCharacterLook: () => { calls.look++; if (opts.missing?.on) noteDatMiss(); return LOOK; },
+      buildCharacterLook: () => { calls.look++; if (opts.missing?.on) noteDatMiss(); return opts.look?.cur ?? LOOK; },
       buildCharacterModel: () => { calls.model++; return null; },
       getSexCG: () => null,
     };
     ui.uiHost = { characterModelBuilder: builder, renderer: {}, creatureViews: r.host };
     const frames = opts.frames ?? POSE;
     const binds: unknown[] = [];
-    const animator = { bind(g: unknown) { binds.push(g); }, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
+    const bindHeritages: unknown[] = [];
+    const animator = { bind(g: unknown, h: unknown) { binds.push(g); bindHeritages.push(h); }, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
     ui.chargenViewAnimator = animator;
     ui.chargenSummaryAnimator = animator;
-    return { ui, calls, animator, binds };
+    return { ui, calls, animator, binds, bindHeritages };
   }
   const anim = { view: 'appearance' as const, idle: true, key: 'appearance:0' };
 
@@ -231,6 +234,51 @@ describe('GameUI chargen views through acgl2', () => {
       expect(binds).toHaveLength(1);
     });
 
+    it('a new look is offered at once even while a refusal is being throttled (the retry counter resets with the look)', () => {
+      const r = rig();
+      r.state.complete = false;
+      const look = { cur: LOOK };
+      const { ui } = makeUI(r, { look });
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      for (let i = 0; i < 5; i++) ui.renderChargenModelInto(r.canvas(), false, CAM, anim); // refused, 25 ticks of throttle left
+      r.state.complete = true;
+      look.cur = LOOK_B;
+      r.log.length = 0;
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim); // the new look arrives on this very call
+      expect(r.log).toContain('put');
+      expect(r.created[r.created.length - 1].desc).toEqual({ animPartChanges: [{ partIndex: 2, partId: 0x01000077 }] });
+    });
+
+    it('a reopened view is offered the figure at once even while a refusal is being throttled (the retry counter resets with the reopen)', () => {
+      const r = rig();
+      r.state.complete = false;
+      const { ui } = makeUI(r);
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      for (let i = 0; i < 5; i++) ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      r.state.complete = true;
+      r.host.closeAll(true);
+      r.log.length = 0;
+      ui.renderChargenModelInto(r.canvas(), false, CAM, anim); // reopens and offers on this call
+      expect(r.state.opens).toBe(2);
+      expect(r.log).toContain('put');
+    });
+
+    it('a second figure rebinds the animator, with the heritage then in force (a heritage change is followed)', () => {
+      const r = rig();
+      const look = { cur: LOOK };
+      const { ui, binds, bindHeritages } = makeUI(r, { look });
+      const first = ui.wizard.heritage;
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      expect(binds).toHaveLength(1);
+      expect(bindHeritages[0]).toBe(first);
+      ui.wizard.heritage = first === 2 ? 3 : 2;
+      look.cur = LOOK_B;
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      expect(binds).toHaveLength(2);
+      expect(bindHeritages[1]).toBe(ui.wizard.heritage);
+    });
+
     it('a look still held when the session ends is dropped: the files arriving later do not bring it back', async () => {
       const r = rig();
       const missing = { on: true };
@@ -332,13 +380,13 @@ describe('GameUI chargen views through acgl2', () => {
 });
 
 describe('the barber through acgl2', () => {
-  function model() {
-    return { viewRevision: 1, view: { heading: 180 }, heritage: 1, gender: 1, appearanceInfo: () => ({}), previewSetupId: 0x02000099, camera: [0, -0.65, 1.7] } as never;
+  function model(revision = 1) {
+    return { viewRevision: revision, view: { heading: 180 }, heritage: 1, gender: 1, appearanceInfo: () => ({}), previewSetupId: 0x02000099, camera: [0, -0.65, 1.7] } as never;
   }
-  async function renderer(r: Rig, calls: { look: number; model: number }) {
+  async function renderer(r: Rig, calls: { look: number; model: number }, getLook: () => CharacterLook = () => LOOK) {
     const { barberPreviewRenderer } = await import('../packages/renderer/src/ui/BarberPanel.js');
     const host = {
-      characterModelBuilder: { buildCharacterLook: () => { calls.look++; return LOOK; }, buildCharacterModel: () => { calls.model++; return null; } },
+      characterModelBuilder: { buildCharacterLook: () => { calls.look++; return getLook(); }, buildCharacterModel: () => { calls.model++; return null; } },
       renderer: {},
       creatureViews: r.host,
     } as never;
@@ -405,6 +453,20 @@ describe('the barber through acgl2', () => {
     for (let i = 0; i < 31 && !r.log.includes('put'); i++) draw(r.canvas(), model());
     expect(r.log).toContain('put');
     expect(r.state.opens).toBe(1);
+  });
+
+  it('a new look (the face changed) is offered to the view, so the new face is what draws', async () => {
+    const r = rig();
+    let cur = LOOK;
+    const draw = await renderer(r, { look: 0, model: 0 }, () => cur);
+    draw(r.canvas(), model(1));
+    expect(r.created).toHaveLength(1);
+    cur = LOOK_B;
+    r.log.length = 0;
+    draw(r.canvas(), model(2));
+    expect(r.created).toHaveLength(2);
+    expect(r.created[1].desc).toEqual({ animPartChanges: [{ partIndex: 2, partId: 0x01000077 }] });
+    expect(r.log).toContain('put');
   });
 
   it('a setPose that answers false is the three.js draw for that call only', async () => {
