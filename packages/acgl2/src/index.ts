@@ -18,6 +18,7 @@ import { multiProgramSources, programSources, type ShaderParams } from './shader
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
+import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
@@ -55,6 +56,8 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export * from './draw/ShadowPass.js';
+export { CASCADE_FAR, CASCADE_NEAR, CASTER_CLIP, CASTER_FADED, CASTER_FAR, CASTER_NEAR, CasterCursor, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, partCasterBits, surfaceCasterClass } from './world/PartCaster.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
@@ -445,6 +448,8 @@ export class Acgl2 {
       get vao() { return self.arena!.vertexArray; },
       get particles() { return self.particles; },
       standardPipelines: () => this.standardPipelines(),
+      shadowOff: () => { this.shadowOff(); },
+      shadowLeave: () => { this.shadowLeave(); },
     };
   }
 
@@ -489,8 +494,59 @@ export class Acgl2 {
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs);
+    this.shadowPass?.dispose();
+    this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
     return null;
   }
+
+  /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
+  private shadowPass: ShadowPass | null = null;
+  /** Before a draw of your own (a viewport) that must not be shadowed: receiver off, a valid placeholder on the shadow unit. Pair with `shadowLeave`. */
+  shadowOff(): void { this.shadowPass?.enterOff(); }
+  /** After it: the compare sampler leaves the shadow unit. */
+  shadowLeave(): void { this.shadowPass?.leave(); }
+
+  /** What the last `drawShadowCasters` did (diagnostics). */
+  get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
+
+  /**
+   * M6 sun shadows, step 1 of 2 (call after `beginFrame`, before `drawOpaque`): clear the host's cascade map `framebuffer` (size x size) and draw the NEAR-cascade casters (`world.casters`)
+   * depth-only into it; `map` is world -> [0,1]^3 (column-major f64, the host's `shadow.matrix`). The host's own shadow pass does not run on such a frame. The caller's
+   * GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was cleared and nothing is in the light box), or -1 when it did NOT clear and draw
+   * (the world or programs are not ready, acgl2 is unhealthy, or no frame has begun): the host then must not set a receiver, because the map holds nothing of this frame.
+   */
+  drawShadowCasters(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number {
+    const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
+    if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
+    const n = sp.build(w, map, this.frameCamera);
+    // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
+    this.cache.bindDrawFramebuffer(framebuffer);
+    this.cache.viewport(0, 0, size, size);
+    this.cache.setScissorTest(false);
+    this.cache.depthMask(true);
+    this.gl.clearDepth(1);
+    this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
+    this.cache.note(2);
+    if (n === 0) return 0;
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
+    this.ubos.bind();
+    sp.applyLight();
+    const ctx = this.execCtx;
+    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    this.executor.execute(sp.list, n, ctx);
+    return n;
+  }
+
+  /**
+   * M6 sun shadows, step 2 of 2 (call after `beginFrame`): the receiver state the `land` and `mesh` programs sample this frame, or null for none (the default, and what a
+   * frame that never calls it gets). `r.map` is the same matrix `drawShadowCasters` was given.
+   */
+  setShadowReceiver(r: ShadowReceiverInput | null): void { this.shadowPass?.setReceiver(r, this.frameCamera); }
 
   private wantsMulti(o?: Partial<ExecOptions>): boolean {
     return !!(o?.multidraw && this.caps.multiDraw);
@@ -521,7 +577,7 @@ export class Acgl2 {
    * Execute a caller-built draw list (Executor.ts layout) against the arena, the data textures and the texture arrays: uploads
    * whatever is dirty, binds the data textures and the uniform buffers through the cache, then runs the list.
    */
-  drawList(list: Int32Array, recordCount: number, pipelines?: readonly ExecPipeline[]): ExecSummary {
+  drawList(list: Int32Array, recordCount: number, pipelines?: readonly ExecPipeline[], shadowed = false): ExecSummary {
     const pl = pipelines ?? this.standardPipelines();
     if (!this.healthState.ok || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos) {
       throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
@@ -536,7 +592,8 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const tex = this.textures;
-    return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
+    if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
+    try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
   }
 
   /**
@@ -958,6 +1015,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
+    this.shadowPass?.beginFrame();
     this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
@@ -1038,6 +1096,8 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    this.shadowPass?.enterWorld();
+    try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
@@ -1062,6 +1122,7 @@ export class Acgl2 {
       this.executor.execute(list, count, ctx, splitAt);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
+    } finally { this.shadowPass?.leave(); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 

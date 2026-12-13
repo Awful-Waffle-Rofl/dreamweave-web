@@ -60,6 +60,9 @@ describe('arm table', () => {
     // the sky takeover arm (M6): acgl2 with the gradient and the pre-pass on three, nothing else changed
     expect(ARM_SPECS.filter((a) => a.sky === false).map((a) => a.name).sort()).toEqual(['acgl2-nosky', 'opaque', 'opaque-discard', 'opaque-scissor', 'sky']); // the arms that stop early never take the takeover
     expect(ARM_SPECS.filter((a) => a.sky === true).map((a) => a.name)).toEqual(['acgl2-sky']);
+    expect(ARM_SPECS.filter((a) => a.shadow === true).map((a) => a.name)).toEqual(['acgl2-shadow']); // the M6 lightweight sun shadow arm (knobs.shadow)
+    expect(chunkTaskJs('acgl2-shadow', 2, 3)).toContain('shadow = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('shadow = null'); // every other arm leaves the page's own value
     expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('sky = false');
     expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('sky = true');
     // The sky arm also forces the three Enhanced layer ports on (a High session is taken by acgl2 whole only with all of them); no other arm does, and the page's own values come back.

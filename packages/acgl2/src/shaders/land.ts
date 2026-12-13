@@ -19,6 +19,7 @@
  * per-quad normal three recomputes for an overlay). Gradients come from the continuous block-local position, so mip selection has no seam at a cell edge.
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
+import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
@@ -29,7 +30,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 ${GLSL_BLOCKS}${GLSL_BLOCK_OFFSETS}uniform ivec2 u_draw;
-${GLSL_VERTEX_FOG}${vertexLight('1.0')}out vec2 v_local;
+${GLSL_VERTEX_FOG}${vertexLight('1.0')}${GLSL_SHADOW_VERTEX}out vec2 v_local;
 out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
@@ -43,6 +44,8 @@ void main() {
   vec3 rel = a_pos + bo.xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
+  v_sh = shadowCoord(rel, normalize(a_normal));
+  v_sunShare = sunShareD(normalize(a_normal), 1.0);
   v_light = vertexLight(normalize(a_normal));
   v_local = a_pos.xz;
   v_uv = a_uv;
@@ -55,7 +58,7 @@ void main() {
 
 export function landFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
-${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;
 uniform sampler2DArray u_alpha;
 uniform usampler2D u_cells;
@@ -95,7 +98,7 @@ void main() {
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w, v_fog, false), 1.0);
+${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, shadedLight(v_light), s0.w, v_fog, false), 1.0);
     return;
   }
   float side = float(v_side);
@@ -138,7 +141,7 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColor(texel0.rgb, v_light, s0.w
     }
   }
   vec4 texel = vec4(c, 1.0);
-  o_color = vec4(retailColor(texel.rgb, v_light, 0.0, v_fog, false), 1.0);
+  o_color = vec4(retailColor(texel.rgb, shadedLight(v_light), 0.0, v_fog, false), 1.0);
 }
 `;
 }
