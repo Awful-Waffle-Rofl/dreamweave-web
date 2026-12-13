@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { acgl2ShadowRecord, casterExclusion, casterShadowsLive, nearCasterHook, nearCasterRecord, sunShadowsLive, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
-import { installEnhancedGraphics } from '../packages/renderer/src/dreamweave/gfx/install.ts';
+import { installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 import { installShadows, installSunAim } from '../packages/renderer/src/dreamweave/gfx/shadows/index.ts';
 import { SH_MAP_SIZE } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -147,7 +147,9 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     const frame = (): void => {
       calls.length = 0; r.leaks.length = 0;
       const rend = r.host.renderer!;
-      r.host.frameHook!(rend, () => r.host.worldDrawHook!(rend, r.host.scene, r.host.camera, () => undefined));
+      // The one host object is both the acgl2 scene host and the gfx scene host (SceneManager is both).
+      const h = r.host as Acgl2SceneHost & GfxSceneHost;
+      h.frameHook!(rend, () => h.worldDrawHook!(rend, h.scene, h.camera, () => undefined));
     };
     return { ...r, gfx, frame };
   }
