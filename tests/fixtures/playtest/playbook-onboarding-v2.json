@@ -1302,8 +1302,8 @@
   "13239": [
    {
     "kind": "create",
-    "source": "Academy Cap Giver",
-    "destination": "pack"
+    "source": 30992,
+    "destination": 0
    },
    {
     "kind": "placed",
@@ -1313,8 +1313,8 @@
   "13240": [
    {
     "kind": "create",
-    "source": "Academy Gauntlets Giver",
-    "destination": "pack"
+    "source": 30993,
+    "destination": 0
    },
    {
     "kind": "placed",
@@ -1324,8 +1324,8 @@
   "13241": [
    {
     "kind": "create",
-    "source": "Academy Leggings Giver",
-    "destination": "pack"
+    "source": 30994,
+    "destination": 0
    },
    {
     "kind": "placed",
@@ -1335,8 +1335,12 @@
   "29336": [
    {
     "kind": "create",
-    "source": "Academy Trainer",
-    "destination": "pack"
+    "source": 30995,
+    "destination": 0
+   },
+   {
+    "kind": "quantum",
+    "detail": "unmodelled source"
    }
   ]
  }

@@ -58,11 +58,11 @@ TrainingAcademy tier=A mode=wired
   [1] armor shortcut
       pre  assert step TrainingAcademy armor notdone
       shard goto item 13239
-      agent pickUp 13239 [fallback: shard stamp set CapAcademyPickup]
+      agent pickUp 13239 (expects stamp CapAcademyPickup) [fallback: shard stamp set CapAcademyPickup]
       shard goto item 13241
-      agent pickUp 13241 [fallback: shard stamp set LeggingsAcademyPickUp]
+      agent pickUp 13241 (expects stamp LeggingsAcademyPickUp) [fallback: shard stamp set LeggingsAcademyPickUp]
       shard goto item 13240
-      agent pickUp 13240 [fallback: shard stamp set GauntletsAcademyPickUp]
+      agent pickUp 13240 (expects stamp GauntletsAcademyPickUp) [fallback: shard stamp set GauntletsAcademyPickUp]
       post assert step TrainingAcademy armor done
   [2] training real
       pre  assert step TrainingAcademy training notdone

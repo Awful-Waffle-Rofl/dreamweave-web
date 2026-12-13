@@ -123,7 +123,7 @@ export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>):
     const npcs = new Set<number>();
     const g = pb.guides[guideId];
     if (g?.giver) npcs.add(g.giver.wcid);
-    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel') npcs.add(a.target.wcid);
+    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel' && a.op !== 'pickUp') npcs.add(a.target.wcid);
     const out = Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k).sort();
     cache.set(guideId, out);
     return out;

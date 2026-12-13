@@ -63,8 +63,12 @@ export type Action =
    * A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack
    * `target`. pickUp: pick up the ground item `target` (by wcid or name); its `fallback` is the exact Phase 1 action (a stamp set or a give ifMissing)
    * the executor runs when the pickup fails.
+   * `expectStamp` (a stamp-leaf pickup): the server stamps only generator-spawned items (Player_Inventory ~1516-1530) and a `placed` source cannot be told
+   * from a bare static spawn, so when the pickup succeeds but this stamp is still absent the executor runs the fallback too.
+   * `ifMissing` (a hasItem pickup): the executor skips the pickup when `assert item <target.wcid> >=1` already passes (a preceding `wait` gives the
+   * real path, a create or give source, time to deliver the item).
    */
-  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action }
+  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true }
   /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails. */
   | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback: Action }
   | { kind: 'wait'; ms: number };
@@ -380,11 +384,19 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
   }
 }
 
-/** The carrier item for `stamp`: the lowest wcid among `carriers[stamp]` that has a placed or generated source, or null. */
+/**
+ * The carrier item for `stamp`, or null: among `carriers[stamp]` with a placed or generated source, a `generated` carrier beats a `placed` one (the server
+ * stamps generator-spawned items only), then the lowest wcid.
+ */
 export function pickCarrier(pb: Playbook, stamp: string): number | null {
   const list = pb.carriers?.[stamp.toLowerCase()] ?? [];
   let best: number | null = null;
-  for (const w of list) if (hasGroundSource(pb, w) && (best === null || w < best)) best = w;
+  let bestGen = false;
+  for (const w of list) {
+    if (!hasGroundSource(pb, w)) continue;
+    const gen = (pb.items?.[String(w)] ?? []).some((s) => s.kind === 'generated');
+    if (best === null || (gen && !bestGen) || (gen === bestGen && w < best)) { best = w; bestGen = gen; }
+  }
   return best;
 }
 
@@ -394,12 +406,15 @@ export function hasGroundSource(pb: Playbook, wcid: number): boolean {
 }
 
 /** A pickup leaf: walk to the item (`navto` + `travel`, or a teleporting `goto` when travel is off), pick it up; `fallback` is the Phase 1 action. */
-function pickupActions(ctx: Ctx, wcid: number, fallback: Action): Action[] {
+function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expectStamp?: string; ifMissing?: true; wait?: boolean } = {}): Action[] {
   const gotoItem = shard(VERBS.gotoItem(wcid));
   const walk: Action[] = ctx.opts.travel
     ? [shard(VERBS.navtoItem(wcid)), { kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS, fallback: gotoItem }]
     : [gotoItem];
-  return [...walk, { kind: 'agent', op: 'pickUp', target: target(ctx.pb, wcid), fallback }];
+  const pick: Action = { kind: 'agent', op: 'pickUp', target: target(ctx.pb, wcid), fallback };
+  if (extra.expectStamp !== undefined) pick.expectStamp = extra.expectStamp;
+  if (extra.ifMissing) pick.ifMissing = true;
+  return [...(extra.wait ? [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS } as Action] : []), ...walk, pick];
 }
 
 function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
@@ -410,7 +425,7 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
     const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
     if (ctx.opts.pickups) {
       const carrier = pickCarrier(ctx.pb, name);
-      if (carrier !== null) return leaf('shortcut', pickupActions(ctx, carrier, stampSet(name)), notes, true, [stampEffect(name)]);
+      if (carrier !== null) return leaf('shortcut', pickupActions(ctx, carrier, stampSet(name), { expectStamp: name }), notes, true, [stampEffect(name)]);
     }
     return leaf('shortcut', [stampSet(name)], notes, true, [stampEffect(name)]);
   }
@@ -435,7 +450,9 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
   if ('hasItem' in c) {
     if (ctx.opts.pickups && (c.count ?? 1) === 1 && hasGroundSource(ctx.pb, c.hasItem)) {
-      return leaf('shortcut', pickupActions(ctx, c.hasItem, shard(`give ${c.hasItem}`, true)), [], true, [{ kind: 'item', wcid: c.hasItem, n: 1, consumed: false, ifMissing: true }]);
+      // The Phase 1 wait stays when the item also has a create or give source: that real path may deliver it while the wait runs, and ifMissing skips the pickup.
+      const wait = (ctx.pb.items?.[String(c.hasItem)] ?? []).some((s) => s.kind === 'create' || s.kind === 'give');
+      return leaf('shortcut', pickupActions(ctx, c.hasItem, shard(`give ${c.hasItem}`, true), { ifMissing: true, wait }), [], true, [{ kind: 'item', wcid: c.hasItem, n: 1, consumed: false, ifMissing: true }]);
     }
     return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
@@ -747,7 +764,7 @@ export function describeAction(a: Action): string {
       return `wait ${a.ms}ms`;
     case 'agent': {
       if (a.op === 'travel') return `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]`;
-      const fb = a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : '';
+      const fb = `${a.ifMissing ? ' (if missing)' : ''}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}${a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : ''}`;
       const t = `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
       if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}${fb}`;
       return `agent ${a.op} ${t}${fb}`;

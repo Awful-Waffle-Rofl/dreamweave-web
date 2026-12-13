@@ -16,6 +16,7 @@ import {
   type Action, type Plan, type PlannedStep, type StepMode,
 } from '../tools/playtest/planner.ts';
 import { formatCoverage, parseArgs, run, UsageError } from '../tools/playtest/plan-guides.ts';
+import { gateStampReader } from '../tools/playtest/run-data.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, 'fixtures', 'playtest', 'playbook-onboarding.json');
@@ -896,7 +897,7 @@ describe('playbook schema 2', () => {
     expect('carriers' in a || 'items' in a).toBe(false);
     expect(b.schema).toBe(2);
     expect(b.carriers).toEqual({ capacademypickup: [13239], gauntletsacademypickup: [13240], leggingsacademypickup: [13241] });
-    expect(b.items?.['29336']).toEqual([{ kind: 'create', source: 'Academy Trainer', destination: 'pack' }]);
+    expect(b.items?.['29336']).toEqual([{ kind: 'create', source: 30995, destination: 0 }, { kind: 'quantum', detail: 'unmodelled source' }]);
     expect(loadPlaybookFile(FIXTURE_V2).guides).toEqual(a.guides);
   });
 
@@ -980,13 +981,13 @@ describe('travel and pickups', () => {
     const pb = v2pb([step('a', stamp('Foo'))], { carriers: { foo: [500] }, items: { '500': [src('placed', { landblock: '0x0363' })] } });
     const phase1 = planOf(pb).steps[0];
     const plan = planOf(pb, { pickups: true }).steps[0];
-    expect(plan.actions).toEqual([{ kind: 'shard', verb: 'goto item 500' }, { kind: 'agent', op: 'pickUp', target: { wcid: 500 }, fallback: phase1.actions[0] }]);
+    expect(plan.actions).toEqual([{ kind: 'shard', verb: 'goto item 500' }, { kind: 'agent', op: 'pickUp', target: { wcid: 500 }, fallback: phase1.actions[0], expectStamp: 'Foo' }]);
     expect(phase1.actions).toEqual([{ kind: 'shard', verb: 'stamp set Foo' }]);
     expect(plan.mode).toBe('shortcut');
     expect(plan.pickup).toBe(true);
     expect(plan.travel).toBeUndefined();
     const both = planOf(pb, { pickups: true, travel: true }).steps[0];
-    expect(both.actions.map(describeAction)).toEqual(['shard navto item 500', `agent travel (${TRAVEL_TIMEOUT_MS}ms) [fallback: shard goto item 500]`, 'agent pickUp 500 [fallback: shard stamp set Foo]']);
+    expect(both.actions.map(describeAction)).toEqual(['shard navto item 500', `agent travel (${TRAVEL_TIMEOUT_MS}ms) [fallback: shard goto item 500]`, 'agent pickUp 500 (expects stamp Foo) [fallback: shard stamp set Foo]']);
   });
 
   it('pickups: a stamp with a usable writer keeps the writer route', () => {
@@ -1020,7 +1021,7 @@ describe('travel and pickups', () => {
     const phase1 = planOf(pb).steps[0];
     const plan = planOf(pb, { pickups: true }).steps[0];
     expect(phase1.actions.map(describeAction)).toEqual(['wait 5000ms', 'shard give 800 (if missing)']);
-    expect(plan.actions).toEqual([{ kind: 'shard', verb: 'goto item 800' }, { kind: 'agent', op: 'pickUp', target: { wcid: 800, name: 'Thing' }, fallback: phase1.actions[1] }]);
+    expect(plan.actions).toEqual([{ kind: 'shard', verb: 'goto item 800' }, { kind: 'agent', op: 'pickUp', target: { wcid: 800, name: 'Thing' }, fallback: phase1.actions[1], ifMissing: true }]);
     const treasureOnly = v2pb([step('a', { hasItem: 800 })], { items: { '800': [src('treasure', { source: 's', profile: 'p' })] } });
     expect(planOf(treasureOnly, { pickups: true })).toEqual(planOf(treasureOnly));
     const stack = v2pb([step('a', { hasItem: 800, count: 3 })], { items: { '800': [src('placed')] } });
@@ -1049,8 +1050,56 @@ describe('travel and pickups', () => {
     expect(table[0]).toMatch(/gap {2}travel$/);
   });
 
+  it('pickups: a placed-only carrier is still a pickup, flagged expectStamp so the executor can fall back when the stamp does not appear', () => {
+    const pb = v2pb([step('a', stamp('Foo'))], { carriers: { foo: [500] }, items: { '500': [src('placed', { landblock: '0x0363' })] } });
+    expect(planOf(pb, { pickups: true }).steps[0].actions[1]).toMatchObject({ op: 'pickUp', expectStamp: 'Foo', fallback: { verb: 'stamp set Foo' } });
+  });
+
+  it('pickups: a generated carrier beats a placed one, then the lowest wcid wins', () => {
+    const items = { '100': [src('placed')], '200': [src('placed')], '700': [src('generated', { source: 'g' })], '800': [src('generated', { source: 'g' })] };
+    expect(pickCarrier(v2pb([], { carriers: { foo: [100, 200, 800, 700] }, items }), 'foo')).toBe(700);
+    expect(pickCarrier(v2pb([], { carriers: { foo: [200, 100] }, items }), 'foo')).toBe(100);
+    expect(pickCarrier(v2pb([], { carriers: { foo: [800, 100] }, items }), 'foo')).toBe(800);
+    expect(pickCarrier(v2pb([], { carriers: { foo: [100] }, items: { '100': [src('placed'), src('generated', { source: 'g' })], '50': [src('placed')] } }), 'foo')).toBe(100);
+  });
+
+  it('pickups: a hasItem item that also has a create or give source keeps the Phase 1 wait before an ifMissing pickup', () => {
+    for (const other of [src('create', { source: 1, destination: 0 }), src('give', { source: 1 })]) {
+      const pb = v2pb([step('a', { hasItem: 800 })], { items: { '800': [other, src('placed')] } });
+      const acts = planOf(pb, { pickups: true }).steps[0].actions;
+      expect(acts.map(describeAction)).toEqual(['wait 5000ms', 'shard goto item 800', 'agent pickUp 800 (if missing) [fallback: shard give 800 (if missing)]']);
+    }
+    const placedOnly = v2pb([step('a', { hasItem: 800 })], { items: { '800': [src('placed')] } });
+    expect(planOf(placedOnly, { pickups: true }).steps[0].actions.some((a) => a.kind === 'wait')).toBe(false);
+  });
+
+  it('hasItem + travel + pickups: wait, navto item, travel (goto item fallback), ifMissing pickUp', () => {
+    const pb = v2pb([step('a', { hasItem: 800 })], { items: { '800': [src('create', { source: 1, destination: 0 }), src('generated', { source: 'g' })] } });
+    expect(planOf(pb, { pickups: true, travel: true }).steps[0].actions.map(describeAction)).toEqual([
+      'wait 5000ms', 'shard navto item 800', `agent travel (${TRAVEL_TIMEOUT_MS}ms) [fallback: shard goto item 800]`, 'agent pickUp 800 (if missing) [fallback: shard give 800 (if missing)]',
+    ]);
+  });
+
+  it('--pickups on a schema 1 playbook prints a one-line stderr notice and still plans', () => {
+    const err: string[] = [];
+    const code = run(['--playbook', 'x', '--guide', 'TrainingAcademy', '--pickups'], { out: () => {}, err: (l) => err.push(l) }, () => loadPlaybookFile(FIXTURE));
+    expect(code).toBe(0);
+    expect(err).toEqual([expect.stringMatching(/^note: --pickups has no effect on a schema 1 playbook/)]);
+    const err2: string[] = [];
+    run(['--playbook', 'x', '--guide', 'TrainingAcademy', '--pickups'], { out: () => {}, err: (l) => err2.push(l) }, () => loadPlaybookFile(FIXTURE_V2));
+    expect(err2).toEqual([]);
+  });
+
+  it('gateStampReader ignores pickUp and travel targets: an item wcid is not an NPC whose writers get erased', () => {
+    const pb = v2pb([step('a', stamp('Foo'))], { carriers: { foo: [500] }, items: { '500': [src('placed')] } }, { zzz: [writer(500, 'Use')] });
+    const plan = planOf(pb, { pickups: true, travel: true });
+    expect(plan.steps[0].actions.some((a) => a.kind === 'agent' && a.op === 'pickUp')).toBe(true);
+    expect(gateStampReader(pb, new Map([['G', plan]]))('G')).toEqual([]);
+  });
+
   it('describeAction renders travel and pickUp with their fallbacks', () => {
     expect(describeAction({ kind: 'agent', op: 'travel', timeoutMs: 5, fallback: { kind: 'shard', verb: 'goto npc 1' } })).toBe('agent travel (5ms) [fallback: shard goto npc 1]');
     expect(describeAction({ kind: 'agent', op: 'pickUp', target: { wcid: 4, name: 'Cap' }, fallback: { kind: 'shard', verb: 'give 4', ifMissing: true } })).toBe('agent pickUp 4 "Cap" [fallback: shard give 4 (if missing)]');
+    expect(describeAction({ kind: 'agent', op: 'pickUp', target: { wcid: 4 }, ifMissing: true, expectStamp: 'S', fallback: { kind: 'shard', verb: 'stamp set S' } })).toBe('agent pickUp 4 (if missing) (expects stamp S) [fallback: shard stamp set S]');
   });
 });

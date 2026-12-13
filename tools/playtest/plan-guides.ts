@@ -133,6 +133,7 @@ export function run(argv: string[], io: Io, load: (path: string) => Playbook = l
     io.err(e instanceof PlaybookError ? `${args.playbook}: ${e.message}` : `cannot read ${args.playbook}: ${(e as Error).message}`);
     return 2;
   }
+  if (args.pickups && pb.schema < 2) io.err('note: --pickups has no effect on a schema 1 playbook (no carriers or items)');
   const opts: PlanOptions = { includeOptional: args.optional };
   if (args.travel) opts.travel = true;
   if (args.pickups) opts.pickups = true;

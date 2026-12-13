@@ -415,6 +415,8 @@ class Attempt implements AttemptApi {
 
   // ---------------------------------------------------------------------------------------------------------------------------------- steps
 
+  // TODO(executor port): the stuck-walk retry below scans for a shard `goto ` before the stuck agent action. A travel plan has none (the goto is the
+  // `fallback` of the `travel` action), so it throws "no goto to retry from"; the port must also look inside `travel` fallbacks.
   private async runActions(step: PlannedStep, rec: StepRecord): Promise<void> {
     let reteleported = false;
     for (let i = 0; i < step.actions.length; i++) {
