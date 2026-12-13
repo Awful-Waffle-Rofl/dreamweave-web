@@ -16,6 +16,8 @@
  *                  evidence that acgl2 draws something; this variant only shows what an item does when the page's own default is changed.
  *   threeoff-last  the threeoff arm again, last: its draws, partsDrawn (5%), worldParticles, per-item evidence and drawn objects must match the first threeoff's, or arm order (warm-up) biased the result; the first threeoff arm gets 4x the warm-up frames. The takeover arms' warm-up is NOT isolated: they run after the first threeoff, once, with the normal warm-up.
  *
+ * `offscreen-held`: a server object three draws, which the feed declines as `not-live` because the host's offscreen-objects decision holds its root outside the frustum (no pixel;
+ * three draws it only because that feature keeps every non-creature while a sun-shadow pass is expected). Traced on eastham-square High (wcid 475 and 412).
  * Status of a three-side item: `drawn` (the feed or a counter says acgl2 draws it in the three-off frame), `absent-by-ruling` (an Enhanced feature dropped on
  * purpose, docs/acgl2-dropped-enhanced.md), `absent-unexpected` (measured: acgl2 declines it or reports none) or `not-verified` (three stops drawing it, but this
  * tool has no counter that says acgl2 draws it: never counted as drawn). A category with no three item in a scene is `not exercised`, which is not clean.
@@ -24,7 +26,7 @@ import { ownerOf, type CensusRow, type CensusFrameResult } from './acgl2-three-c
 
 export const CATEGORIES = ['statics', 'server-objects', 'particles', 'sky', 'water', 'markers', 'nameplates', 'shadows', 'other'] as const;
 export type Category = (typeof CATEGORIES)[number];
-export type Status = 'drawn' | 'absent-by-ruling' | 'absent-unexpected' | 'not-verified';
+export type Status = 'drawn' | 'absent-by-ruling' | 'absent-unexpected' | 'not-verified' | 'offscreen-held';
 
 export const CATEGORY_TITLES: Readonly<Record<Category, string>> = {
   statics: 'statics and landblock objects (terrain, cells, buildings, scenery)',
@@ -103,12 +105,19 @@ export interface ObjectInv {
   guid: number; wcid: number | null; name: string; setupId: number | null; kind: 'player' | 'creature' | 'item'; wielderId: number;
   /** The feed stamped the object's root as posed this frame (acgl2 holds and draws it). */
   drawn: boolean; why: string | null; hasMesh: boolean; rootVisible: boolean; inBatch: boolean;
+  /** The offscreen-objects decision holds the root suppressed (outside the frustum) as of the last frame; absent in data saved before the field existed. */
+  offscreen?: boolean;
+  /** The env-cell index (low 16 bits of the root's `objCellId`): 0x100 and above is an interior cell, where the offscreen decision can also suppress an in-frustum root the cell flood does not reach. */
+  cell?: number;
 }
 
 export interface Inventory {
   objects: ObjectInv[];
   objectsTotal: number;
-  player: { present: boolean; drawn: boolean; visible: boolean } | null;
+  /** `guids`: the local player's own guids (`serverObjectManager.ownGuids()`), absent in data saved before the field existed. */
+  player: { present: boolean; drawn: boolean; visible: boolean; guids?: number[] } | null;
+  /** The offscreen decision's counters for this arm (read and reset by this inventory: they run since the previous arm's inventory). `unreached` counts roots suppressed because their env cell was not reached by the flood while IN the frustum. */
+  offscreenStats?: { on: boolean; unreached: number; skipped: number; tested: number } | null;
   scene: SceneGroup[];
   /** Special node types anywhere under the scene (Sprite, Points, Line, CSS label objects): count and example chains. */
   special: Record<string, { count: number; visible: number; examples: string[] }>;
@@ -126,7 +135,7 @@ export interface Inventory {
 export function inventoryJs(c: PageConsts, maxObjects = 800): string {
   return `(() => {
   const ac = window.__ac, T = window.__twin, sm = ac.sceneManager;
-  const out = { ok: true, objects: [], objectsTotal: 0, player: null, scene: [], special: {}, feed: null, acgl2: null, gfx: null };
+  const out = { ok: true, objects: [], objectsTotal: 0, player: null, offscreenStats: null, scene: [], special: {}, feed: null, acgl2: null, gfx: null };
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
   const realRaf = window.requestAnimationFrame;
   const h = ac.acgl2, feed = h && typeof h.objectFeed === 'function' ? h.objectFeed() : null;
@@ -137,6 +146,7 @@ export function inventoryJs(c: PageConsts, maxObjects = 800): string {
     const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
     let max = -1;
     for (const root of sm.scene.children) { const v = stampOf(root); if (v !== undefined && v > max) max = v; }
+    const suppressedBy = (r) => { for (const sym of Object.getOwnPropertySymbols(r)) { if (String(sym.description) === 'dwOffscreenSuppressed') return r[sym] === true; } return false; };
     const visChain = (o) => { for (let n = o; n; n = n.parent) if (n.visible === false) return false; return true; };
     const drawable = (n) => n.isMesh || n.isPoints || n.isLine || n.isSprite || n.isInstancedMesh || n.isBatchedMesh;
     // The roots the object batch shows (a BatchedMesh draw stands for many roots).
@@ -152,10 +162,11 @@ export function inventoryJs(c: PageConsts, maxObjects = 800): string {
       const kind = (flags & ${c.descFlagPlayer}) !== 0 ? 'player' : ((it & ${c.itemTypeCreature}) !== 0 ? 'creature' : 'item');
       const stamp = root ? stampOf(root) : undefined;
       out.objects.push({ guid, wcid: typeof o.weenieClassId === 'number' ? o.weenieClassId : null, name: String(o.name || ''), setupId: typeof o.setupId === 'number' ? o.setupId : null, kind,
-        wielderId: o.wielderId || 0, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null, hasMesh: !!root, rootVisible: root ? visChain(root) : false, inBatch: root ? inBatch.has(root) : false });
+        wielderId: o.wielderId || 0, drawn: stamp !== undefined && stamp === max && max >= 0, why: w >= 0 ? NAMES[w] : null, hasMesh: !!root, rootVisible: root ? visChain(root) : false, inBatch: root ? inBatch.has(root) : false, offscreen: root ? suppressedBy(root) : false, cell: root && root.userData && typeof root.userData.objCellId === 'number' ? (root.userData.objCellId & 0xffff) : undefined });
     }
     const pm = ac.playerModel;
-    if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0, visible: visChain(pm) }; }
+    if (pm) { const s = stampOf(pm); out.player = { present: true, drawn: s !== undefined && s === max && max >= 0, visible: visChain(pm), guids: som && typeof som.ownGuids === 'function' ? Array.from(som.ownGuids()) : [] }; }
+    try { const so = window.acDebug && typeof window.acDebug.setOffscreenObjects === 'function' ? window.acDebug.setOffscreenObjects() : null; out.offscreenStats = so ? { on: so.on === true, unreached: Number(so.unreached || 0), skipped: Number(so.skipped || 0), tested: Number(so.tested || 0) } : null; } catch (e) { out.offscreenStats = null; }
     // Scene graph: the top-level children grouped by folded name (server roots by their own group), with drawable counts and examples.
     const groups = new Map();
     for (const ch of sm.scene.children) {
@@ -363,7 +374,7 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
       return wp > 0 ? { state: 'yes', why: `acgl2.worldParticles() ${wp} emitters adopted` } : { state: 'no', why: 'acgl2.worldParticles() is 0: no emitter is adopted' };
     }
     case 'sky':
-      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on, but there is no acgl2 sky-gradient counter (a knob is not evidence)' };
+      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on; there is no acgl2 sky-gradient counter (a knob is not evidence)' };
       return draws > 0 ? { state: 'yes', why: `acgl2 draws the sky objects under threeOff (draws ${draws}, aggregate)` } : { state: 'no', why: 'acgl2 reports no draws' };
     case 'shadows': {
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
@@ -385,7 +396,23 @@ export function drawnKeys(arm: MissingArmData | undefined, frame: number): Set<s
   return s;
 }
 
-function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null, byGuid: Map<number, ObjectInv>): { status: Status; reason: string } {
+/**
+ * Why a not-live decline may be classed `offscreen-held`, or null when it may not. The offscreen decision suppresses a root that is OUTSIDE the frustum, and also an IN-frustum root whose env cell the cell flood does not
+ * reach, and the per-object mark cannot tell the two apart. So: the root carries the mark in this arm; the same guid is on the three arm WITHOUT the mark (a root three itself holds is not a gap to excuse); and it is either in
+ * a land cell (the flood never judges one: only the frustum can have suppressed it) or the decision ran this arm (on, tested above 0) and its counter of in-frustum unreached suppressions is exactly 0.
+ */
+function offscreenHeldReason(t: ObjectInv, inv: Inventory | null, threeBy: Map<number, ObjectInv>): string | null {
+  if (t.why !== 'not-live' || t.offscreen !== true) return null;
+  const th = threeBy.get(t.guid);
+  if (!th || th.offscreen === true) return null;
+  const interior = t.cell === undefined || t.cell >= 0x100;
+  const st = inv?.offscreenStats;
+  // An interior root also needs proof that the decision ran this arm (on, and it tested roots) and counted no in-frustum unreached suppression; a decision that never ran (tested 0) proves nothing.
+  if (interior && !(st && st.on === true && st.tested > 0 && st.unreached === 0)) return null;
+  return `the offscreen-objects decision holds the root outside the frustum (no pixel${interior ? '; unreached count 0 in this arm' : '; land cell'}); three draws it only for the sun-shadow exemption`;
+}
+
+function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null, byGuid: Map<number, ObjectInv>, threeBy: Map<number, ObjectInv>): { status: Status; reason: string } {
   if (o.key === 'player-model') {
     const p = inv?.player ?? null;
     return p && p.drawn ? { status: 'drawn', reason: 'the feed posed the player root' } : { status: 'absent-unexpected', reason: p ? 'the feed did not pose the player root' : 'no player model on the page' };
@@ -396,10 +423,14 @@ function judgeObject(o: Item, out: Map<number, ObjectInv>, inv: Inventory | null
   if (o.sub === 'held item') {
     const holder = byGuid.get(t.wielderId);
     const refused = inv?.feed?.copiesRefused ?? 0;
+    if (holder && !holder.drawn) { const hr = offscreenHeldReason(holder, inv, threeBy); if (hr) return { status: 'offscreen-held', reason: `holder held offscreen: ${hr}` }; }
     if (!holder || !holder.drawn) return { status: 'absent-unexpected', reason: `holder ${holder ? `not drawn (${holder.why ?? 'unseen'})` : 'unknown'}` };
     return refused > 0 ? { status: 'absent-unexpected', reason: `holder drawn, but the feed refused ${refused} held cop${refused === 1 ? 'y' : 'ies'} (not resolved per item)` } : { status: 'drawn', reason: 'holder drawn, no held copy refused' };
   }
-  return t.drawn ? { status: 'drawn', reason: 'the feed posed the root' } : { status: 'absent-unexpected', reason: `feed decline: ${t.why ?? (t.hasMesh ? 'unseen' : 'no mesh')}` };
+  if (t.drawn) return { status: 'drawn', reason: 'the feed posed the root' };
+  const held = offscreenHeldReason(t, inv, threeBy);
+  if (held) return { status: 'offscreen-held', reason: `feed decline not-live: ${held}` };
+  return { status: 'absent-unexpected', reason: `feed decline: ${t.why ?? (t.hasMesh ? 'unseen' : 'no mesh')}` };
 }
 
 export interface SceneReport {
@@ -458,13 +489,14 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     if (evidenceDiff.length) failures.push(`threeoff vs threeoff-last: the evidence for ${evidenceDiff.slice(0, 5).join('; ')} changed (warm-up or arm-order bias)`);
     if (tOff.inventory && tLast.inventory) {
       const last = new Map(tLast.inventory.objects.map((o) => [o.guid, o] as const));
-      const shown = new Set((three?.inventory?.objects ?? []).filter((o) => o.drawn).map((o) => o.guid));
+      // Three-shown objects as the join judges them (a draw row for the guid, or the object batch), not the stale acgl2 `drawn` stamp the three arm carries from the prebuild.
+      const shownKeys = new Set(objectItems(three?.census.rows ?? [], frame, three?.inventory ?? null).map((i) => i.key));
       const onShown: string[] = [], changed: string[] = [];
       for (const o of tOff.inventory.objects) {
         const l = last.get(o.guid);
         if (!l || l.drawn === o.drawn) continue;
         const text = `${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`;
-        if (shown.has(o.guid)) onShown.push(text);
+        if (shownKeys.has(`guid:${o.guid}`) || (shownKeys.has('player-model') && (three?.inventory?.player?.guids ?? []).includes(o.guid))) onShown.push(text);
         else if (o.why === 'not-live' || l.why === 'not-live') liveChange.push(text);
         else changed.push(text);
       }
@@ -500,10 +532,11 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     const m = new Map((a?.inventory?.objects ?? []).map((o) => [o.guid, o] as const));
     return { map: m, byGuid: m };
   };
+  const threeBy = new Map((three?.inventory?.objects ?? []).map((o) => [o.guid, o] as const));
   const off = mk(threeoff), offK = mk(threeoffK);
   for (const it of objectItems(rows3, frame, three?.inventory ?? null)) {
-    const d = judgeObject(it, off.map, threeoff?.inventory ?? null, off.byGuid);
-    const k = judgeObject(it, offK.map, threeoffK?.inventory ?? null, offK.byGuid);
+    const d = judgeObject(it, off.map, threeoff?.inventory ?? null, off.byGuid, threeBy);
+    const k = judgeObject(it, offK.map, threeoffK?.inventory ?? null, offK.byGuid, threeBy);
     verdicts['server-objects'].push({ ...it, status: d.status, reason: d.reason, statusKnobs: k.status, reasonKnobs: k.reason });
   }
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
@@ -560,14 +593,14 @@ export function sceneNotes(three: MissingArmData | undefined, off: MissingArmDat
   return out;
 }
 
-export interface CategorySummary { category: Category; items: number; drawn: number; byRuling: number; unexpected: number; notVerified: number; unexpectedKnobs: number; draws: number; notExercised: boolean }
+export interface CategorySummary { category: Category; items: number; drawn: number; byRuling: number; unexpected: number; notVerified: number; offscreenHeld: number; unexpectedKnobs: number; draws: number; notExercised: boolean }
 
 export function summarizeScene(r: SceneReport): CategorySummary[] {
   return CATEGORIES.map((category) => {
     const v = r.verdicts[category];
     return {
       category, items: v.length, drawn: v.filter((x) => x.status === 'drawn').length, byRuling: v.filter((x) => x.status === 'absent-by-ruling').length,
-      unexpected: v.filter((x) => x.status === 'absent-unexpected').length, notVerified: v.filter((x) => x.status === 'not-verified').length,
+      unexpected: v.filter((x) => x.status === 'absent-unexpected').length, notVerified: v.filter((x) => x.status === 'not-verified').length, offscreenHeld: v.filter((x) => x.status === 'offscreen-held').length,
       unexpectedKnobs: v.filter((x) => x.statusKnobs === 'absent-unexpected').length, draws: v.reduce((n, x) => n + x.count, 0), notExercised: v.length === 0,
     };
   });
@@ -584,9 +617,9 @@ export function describeItem(i: Pick<Item, 'wcid' | 'setupId' | 'label' | 'key'>
 
 /** Up to `n` examples of the non-drawn items of a category (unexpected first), as table-safe text. */
 export function examplesOf(items: readonly ItemVerdict[], n = 10): string {
-  const rank = (s: Status): number => (s === 'absent-unexpected' ? 0 : s === 'not-verified' ? 1 : s === 'absent-by-ruling' ? 2 : 3);
+  const rank = (s: Status): number => (s === 'absent-unexpected' ? 0 : s === 'not-verified' ? 1 : s === 'offscreen-held' ? 2 : s === 'absent-by-ruling' ? 3 : 4);
   const pick = [...items].filter((x) => x.status !== 'drawn').sort((a, b) => rank(a.status) - rank(b.status)).slice(0, n);
-  return pick.map((x) => `${describeItem(x)} [${x.status === 'absent-unexpected' ? 'unexpected' : x.status === 'not-verified' ? 'not verified' : 'ruling'}: ${x.reason}]`).join('; ') || '-';
+  return pick.map((x) => `${describeItem(x)} [${x.status === 'absent-unexpected' ? 'unexpected' : x.status === 'not-verified' ? 'not verified' : x.status === 'offscreen-held' ? 'held offscreen' : 'ruling'}: ${x.reason}]`).join('; ') || '-';
 }
 
 /** The markdown tables for one scene. */
@@ -596,9 +629,9 @@ export function formatSceneReport(r: SceneReport): string {
   out.push('');
   out.push(`Time of day: ${r.night.label}${r.night.timeOfDay === null ? '' : ` (pinned ${r.night.timeOfDay})`}, three star layer visible nodes ${r.night.starsVisible}${r.night.label === 'night' ? '' : '; the night sky layers are not exercised in this scene'}.`);
   out.push('');
-  out.push('| category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | not verified | unexpected with takeover knobs on |');
-  out.push('|---|---|---|---|---|---|---|---|');
-  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.notExercised ? '0 (not exercised)' : s.items} | ${s.draws} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.notVerified} | ${s.unexpectedKnobs} |`);
+  out.push('| category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | not verified | held offscreen | unexpected with takeover knobs on |');
+  out.push('|---|---|---|---|---|---|---|---|---|');
+  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.notExercised ? '0 (not exercised)' : s.items} | ${s.draws} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.notVerified} | ${s.offscreenHeld} | ${s.unexpectedKnobs} |`);
   out.push('');
   const sub = new Map<string, number>();
   for (const v of r.verdicts['server-objects']) { const k = `${v.sub}: ${v.status}`; sub.set(k, (sub.get(k) ?? 0) + 1); }
@@ -620,6 +653,11 @@ export function formatSceneReport(r: SceneReport): string {
 /** A saved run (missing-census.json, or a trimmed copy under docs/acgl2-missing-census-data). */
 export interface SavedRun { scenario: string; preset: string; timeOfDay?: number | null; at?: string; frames?: number; warm?: number; arms: MissingArmData[] }
 
+/** True for a parsed JSON value that is a saved run (has a scenario and an `arms` array); anything else (a probe dump, a stray file) is not one. */
+export function isSavedRun(v: unknown): v is SavedRun {
+  return typeof v === 'object' && v !== null && typeof (v as { scenario?: unknown }).scenario === 'string' && Array.isArray((v as { arms?: unknown }).arms);
+}
+
 /** A trimmed row: only what the join reads, with `n` identical rows folded into one. */
 type TrimRow = Partial<CensusRow> & { n?: number };
 
@@ -632,12 +670,18 @@ const redact = (v: string): string => v.replace(REDACT_PLAYER, '$1+<name>');
  * other player's name replaced, the page's free-form gfx report and scene examples dropped. No host path, address or login survives (none is collected).
  */
 export function trimRun(r: SavedRun): SavedRun {
+  // Player guids (the character's persistent id) are replaced by stable placeholders, the same one everywhere in the run (object lists, wielders, draw rows, the local player's guids), so every join still works.
+  const players = new Set<number>();
+  for (const a of r.arms) { for (const o of a.inventory?.objects ?? []) if (o.kind === 'player') players.add(o.guid); for (const g of a.inventory?.player?.guids ?? []) players.add(g); }
+  const alias = new Map([...players].sort((x, y) => x - y).map((g, i) => [g, 0x7e000001 + i] as const));
+  const gid = (g: number): number => alias.get(g) ?? g;
+  const gidn = (g: number | null): number | null => (g === null ? null : gid(g));
   const arms = r.arms.map((a): MissingArmData => {
     const folded = new Map<string, TrimRow>();
     for (const row of a.census.rows ?? []) {
       if (row.frame !== 0) continue;
       const t: TrimRow = {
-        frame: 0, pass: row.pass, type: row.type, name: redact(row.name), chain: row.chain.map(redact), rootName: redact(row.rootName), guid: row.guid, player: row.player, wielded: row.wielded,
+        frame: 0, pass: row.pass, type: row.type, name: redact(row.name), chain: row.chain.map(redact), rootName: redact(row.rootName), guid: gidn(row.guid), player: row.player, wielded: row.wielded,
         material: row.material, renderOrder: row.renderOrder, rt: row.rt, batch: row.batch ? { shown: row.batch.shown, roots: row.batch.roots, rootsDrawnByAcgl2: row.batch.rootsDrawnByAcgl2, partsUnderDrawnRoots: row.batch.partsUnderDrawnRoots, sample: [] } : null,
       };
       const k = JSON.stringify(t);
@@ -646,7 +690,7 @@ export function trimRun(r: SavedRun): SavedRun {
     }
     const iv = a.inventory;
     const inventory: Inventory | null = iv ? {
-      objects: iv.objects.map((o) => ({ ...o, name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player,
+      objects: iv.objects.map((o) => ({ ...o, guid: gid(o.guid), wielderId: gid(o.wielderId), name: o.kind === 'player' ? '<player>' : o.name })), objectsTotal: iv.objectsTotal, player: iv.player ? { ...iv.player, guids: iv.player.guids?.map(gid) } : iv.player, offscreenStats: iv.offscreenStats ?? null,
       scene: iv.scene.map((g) => ({ ...g, name: redact(g.name), examples: [] })), special: Object.fromEntries(Object.entries(iv.special).map(([k, v]) => [k, { ...v, examples: v.examples.map(redact) }])),
       feed: iv.feed, acgl2: iv.acgl2 ? { ...iv.acgl2, instanceKeys: [], worldKeys: [] } : null, gfx: null,
     } : null;
