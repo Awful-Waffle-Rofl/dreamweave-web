@@ -15,8 +15,8 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 
 /**
  * The server-object feed's switches (objectFeed.ts). `?acgl2objects=0` (also `off`, `false`, `no`) turns the whole feed off: acgl2 draws no server object and three draws them all;
- * `?acgl2skip=creature,player,item,held` leaves the named kinds on three (a creature is any non-player Creature, an item is everything else in the world, held is
- * what a creature carries); `?acgl2recolour=0` is the kill switch for the appearance layer (A3.1): objects that carry palette or texture changes
+ * `?acgl2skip=creature,player,item,held,self` leaves the named kinds on three (a creature is any non-player Creature, player is every OTHER player, an item is everything else in the world, held is
+ * what a creature carries, self is the local player and what it holds: A4.7b); `?acgl2recolour=0` is the kill switch for the appearance layer (A3.1): objects that carry palette or texture changes
  * then stay on three (default on: acgl2 dresses them through `acgl2.appearance`). All of them are also `__ac.acgl2.knobs.objects`, read every frame.
  */
 export interface Acgl2ObjectKnobs {
@@ -25,6 +25,8 @@ export interface Acgl2ObjectKnobs {
   skipCreature: boolean;
   skipItem: boolean;
   skipHeld: boolean;
+  /** The local player (A4.7b): `?acgl2skip=self` leaves it, and its viewer fade, on three. */
+  skipSelf: boolean;
   recolour: boolean;
 }
 
@@ -40,6 +42,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipCreature: skip.has('creature'),
     skipItem: skip.has('item'),
     skipHeld: skip.has('held'),
+    skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
   };
 }

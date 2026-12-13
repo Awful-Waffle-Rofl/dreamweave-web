@@ -201,6 +201,8 @@ import { acgl2FrameSources } from './dreamweave/acgl2/optionSources.js';
 import { installAcgl2, type Acgl2Installation } from './dreamweave/acgl2/install.js';
 import { Acgl2CellFeedHub } from './dreamweave/acgl2/cellFeed.js';
 import { Acgl2ObjectFeed } from './dreamweave/acgl2/objectFeed.js';
+import { SelfFeedSource } from './dreamweave/acgl2/selfSource.js';
+import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2/selfGlue.js';
 import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
 import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
 import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
@@ -541,7 +543,7 @@ import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPub
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
-import { SelectionLighting, SearchReason, lightingLevelsForMode, applyPlayerModelLighting, type LightingCopies } from './world/SelectionLighting.js';
+import { SelectionLighting, SearchReason, type LightingCopies } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
 import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
@@ -3595,23 +3597,24 @@ async function main() {
   const playerLightingCopies: LightingCopies = new Map();
   /** The lit copies of items held in our own hand, by item guid. */
   const ownHeldLightingCopies = new Map<number, LightingCopies>();
+  /** acgl2's feed of the local player and what it holds (A4.7b; built with the acgl2 install, null on a page without it): the selection blink is told in beside three's lit copies. */
+  let acgl2Self: SelfFeedSource | null = null;
   const selectionLighting = new SelectionLighting({
-    applyLighting: (guid, mode) => {
-      if (guid !== 0 && guid === myPlayerGuid) { applyPlayerModelLighting(playerModel, mode, playerLightingCopies); return; }
-      // An item in our own hand is no ServerObject: its copy on our model blinks.
-      const ownCopy = guid && playerModel && !serverObjectManager?.getObject(guid) ? heldCopiesUnder(playerModel, guid)[0] : undefined;
-      if (ownCopy || ownHeldLightingCopies.has(guid)) {
-        const copies = ownHeldLightingCopies.get(guid) ?? new Map();
-        ownHeldLightingCopies.set(guid, copies);
-        applyPlayerModelLighting(ownCopy, mode, copies);
-        if (!copies.size) ownHeldLightingCopies.delete(guid);
-        return;
-      }
-      if (!serverObjectManager) return;
-      const levels = lightingLevelsForMode(mode);
-      if (levels) serverObjectManager.setLighting(guid, levels);
-      else serverObjectManager.restoreLighting(guid);
-    },
+    // The blink on three's lit copies and, for the player and what it holds, on acgl2's levels (dreamweave/acgl2/selfGlue.ts, tested).
+    applyLighting: createSelectionApplier({
+      myPlayerGuid: () => myPlayerGuid,
+      playerModel: () => playerModel,
+      playerCopies: playerLightingCopies,
+      heldCopies: ownHeldLightingCopies,
+      ownHeldCopy: (guid) => playerModel && !serverObjectManager?.getObject(guid) ? heldCopiesUnder(playerModel, guid)[0] : undefined,
+      self: () => acgl2Self,
+      setWorldLighting: (guid, levels) => {
+        if (!serverObjectManager) return false;
+        if (levels) serverObjectManager.setLighting(guid, levels);
+        else serverObjectManager.restoreLighting(guid);
+        return true;
+      },
+    }),
   });
   /** `Timer::cur_time` for the selection blink — seconds. */
   const selectionNow = (): number => performance.now() / 1000;
@@ -3876,6 +3879,7 @@ async function main() {
         // FX.player-transplant-kills-part-emitters — same CPhysicsObj, same parts:
         // its part emitters, UV scroll and script values follow the new nodes.
         physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+        playerAppearanceDrawn = data;
         playerModelRebuilds++;
         playerAnimated?.refreshParts();
         // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 →
@@ -3900,6 +3904,8 @@ async function main() {
    * from the current appearance once the files land.
    */
   let playerAppearance: AppearanceData | null = null;
+  /** The look the player MODEL shows now: `playerAppearance` once the model wears it (the hold in applyPlayerAppearance releases a new look only when its files are resident). acgl2's copy follows this, so it never shows a look three would not. */
+  let playerAppearanceDrawn: AppearanceData | null = null;
   /** Streamed DATs: run a player-model build; when it missed files, rebuild in place once they (and the appearance closure) land. */
   function streamedPlayerBuild<T>(build: () => T): T {
     const sd = worldStreamingDats;
@@ -3920,6 +3926,7 @@ async function main() {
     })();
     if (!rebuilt || !playerModel) return;
     physicsScriptPlayer.transferParts(playerModel, transplantPartChildren(playerModel, rebuilt));
+    playerAppearanceDrawn = app;
     playerModelRebuilds++;
     playerAnimated?.refreshParts();
     gameUI.onPlayerObjDescChanged();
@@ -4234,7 +4241,7 @@ async function main() {
   let playerInDungeon = false;
   /** CORE.17.h.g.c.c.b probe hook: force the viewer light's active state (null = retail rule). */
   let viewerLightOverride: boolean | null = null;
-  let dungeonLandblockId = 0;              // 0xXXYYFFFF format
+  let dungeonLandblockId = 0;              // the player's current interior cell id, full (0xXXYYNNNN; never 0xXXYYFFFF: every writer stores an env cell id); 0 outdoors
   let activeDungeonGroup: THREE.Group | null = null;
   let dungeonFloorY = 0;                   // server-provided height (AC Z → Three.js Y)
   let dungeonCollision: DungeonCollision | null = null;
@@ -21487,6 +21494,7 @@ async function main() {
                 // RELEASE.streaming-regression-gate — a build that missed
                 // streamed files rebuilds in place once they land.
                 playerAppearance = obj;
+                playerAppearanceDrawn = obj; // the model is built from it just below
                 playerSetupId = obj.setupId;
                 const priorModel = playerModel;
                 // BUG.server-object-placement-default-vs-set-description — the
@@ -24431,6 +24439,21 @@ async function main() {
   // DreamWeave acgl2 (dreamweave/acgl2/install.ts), debug builds only, default OFF: `?acgl2=1` or `acDebug.setAcgl2(bool)` draws outdoor
   // frames with the three-free @ac/acgl2 core sharing this renderer's GL context. After __ac exists (it is replaced above), like __ac.gfx.
   if (DW_DIAG_BUILD && acgl2Hub && acgl2CellHub) {
+    // The local player has no ServerObject: its model, its own part frames, the cell its movement knows and the items in its hand are handed to the object feed here (A4.7b).
+    const selfSource = new SelfFeedSource(createSelfSourceDeps({
+      aceCharGuid: () => aceCharGuid,
+      playerModel: () => playerModel,
+      playerSetupId: () => playerSetupId,
+      playerAppearanceDrawn: () => playerAppearanceDrawn,
+      playerPlacement: () => playerPlacement,
+      playerPhysicsState: () => playerPhysicsState,
+      playerAnimated: () => playerAnimated,
+      playerInDungeon: () => playerInDungeon,
+      dungeonLandblockId: () => dungeonLandblockId,
+      currentSurfaceCellId: () => currentSurfaceCellId,
+      equipment: () => playerState.equipment.getAll(),
+    }));
+    acgl2Self = selfSource;
     const acgl2Install: Acgl2Installation = installAcgl2({
       host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       setVisible: setVisibleQuiet,
@@ -24495,6 +24518,7 @@ async function main() {
           cellHeld: (id) => acgl2CellHub.holds(id),
           cellVersion: () => acgl2CellHub.version,
           appearanceOf: (obj) => serverObjectManager?.appearanceOf(obj) ?? null,
+          player: selfSource.read,
         }, (where, err) => console.warn(`[acgl2] object feed ${where} failed`, err))),
       },
       // Default-animation statics (A4.3): acgl2 loops the ones it holds; their three.js part meshes (per-object groups the streamer built) skip three's main pass.

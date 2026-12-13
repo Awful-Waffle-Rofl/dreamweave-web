@@ -11,7 +11,8 @@ import type { Acgl2PickRay } from './objectFeed.js';
  * three's raycast answers for the objects still on three; the nearest of the two is the find. Then retail's UI-hidden rule (`RecvNotice_SmartBoxObjectFound @ 004e5ad0`):
  * a nearest object that is UI-hidden is NOTHING found, it never falls through to what is behind it.
  *
- * The local player is not fed to acgl2 yet: `findUnderRay` still tests its model on three's own path against the distance this returns.
+ * The local player (A4.7b) is in the feed but is no ServerObject: when it is acgl2's nearest hit, this returns null (nothing is looked up for its guid) and `findUnderRay`
+ * tests the player's model on three's own path (`selfHitUnderRay`, the parts are visible during a pick), against the distance this returns when something nearer was found.
  */
 
 /** What the find needs of acgl2's object feed. */
