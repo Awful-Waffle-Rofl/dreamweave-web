@@ -34,7 +34,7 @@ function corpusObjects(): CreateObj[] {
   const events: ConnectionEvent[] = [];
   const conn = new ClientConnection('ws://replay-not-connected');
   (conn as unknown as { lastAccount: string }).lastAccount = 'replay';
-  (conn as unknown as { lastPassword: string }).lastPassword = 'replay';
+  (conn as unknown as { lastPassword: string }).lastPassword = 'replay'; // placeholder, not a credential. privacy-scan: allow lastPassword=replay
   conn.on((e) => events.push(e));
   (conn as unknown as { ws: unknown }).ws = { readyState: 1, send: () => {}, close: () => {} };
   for (const f of frames) { try { (conn as unknown as { handlePacket(p: Uint8Array): void }).handlePacket(f); } catch { /* a throwing frame is the replay test's business */ } }

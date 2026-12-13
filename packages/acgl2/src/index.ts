@@ -380,8 +380,15 @@ export class Acgl2 {
       get detail() { return self.detail; },
       get lights() { return self.lights; },
       get vao() { return self.arena!.vertexArray; },
+      get particles() { return self.particles; },
       standardPipelines: () => this.standardPipelines(),
     };
+  }
+
+  /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
+  scopeFor(h: number): Particles | null {
+    const vp = this.viewports?.ownerOf(h) ?? null;
+    return vp ? vp.particleLayer() : null;
   }
 
   /**
@@ -902,7 +909,7 @@ export class Acgl2 {
   }
 
   /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
-  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false): void {
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false, from = 0): void {
     const w = this.world;
     const pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
@@ -930,19 +937,23 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
-    if (mixParticles) this.executeWithParticles(list, count, ctx, w);
-    else if (splitAt < 0) this.executor.execute(list, count, ctx);
+    if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
+    else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
       this.executor.execute(list, splitAt, ctx);
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
-      // Both lists: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth, so a
-      // land-cell emitter's ALPHA records (fire, smoke, sparks) go in before the clear as well; `drawAlpha` then leaves them out.
+      // And the alpha list: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth.
+      // So the landscape's own alpha entries (`World.alphaSplit`: water, glass roofs) draw here, before the clear and against the landscape's depth, with the land-cell
+      // emitters' alpha records (fire, smoke, sparks) merged into them by distance; `drawAlpha` then runs only the cells' alpha entries and the env-cell records.
       const ps = this.particles;
       const backdrop = ps !== null && ps.recordCount(0) > 0 && ps.prepareDraw(0);
-      const backdropAlpha = ps !== null && ps.recordCount(1) > 0 && ps.prepareDraw(1);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 1);
-      if (backdropAlpha) { ps!.drawRecords(1, 0, ps!.recordCount(1), 1); this.landAlphaDrawn = true; }
+      const aSplit = w.alphaSplit < w.alphaCount ? w.alphaSplit : w.alphaCount;
+      this.landAlphaDrawn = true;
+      this.alphaFrom = aSplit;
+      if (ps !== null && ps.recordCount(1) > 0) this.executeWithParticles(w.alphaList, 0, aSplit, ctx, w, 1);
+      else this.executor.execute(w.alphaList, aSplit, ctx);
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
@@ -954,6 +965,8 @@ export class Acgl2 {
 
   /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
   private landAlphaDrawn = false;
+  /** With `landAlphaDrawn`: the first alpha record `drawAlpha` still has to run (`World.alphaSplit`; the records before it went in before the depth clear). */
+  private alphaFrom = 0;
   private readonly splitter = new ParticleSplitter();
 
   /**
@@ -963,25 +976,26 @@ export class Acgl2 {
    * The planner's order is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order, but one
    * outlier record cannot drag a particle in front of the farther records behind it. Records of the world list are never reordered among themselves, and several
    * particle records at one split are drawn in one call.
+   * Runs the world records `[lo, count)`. `land` filters the particle records: -1 = all, 1 / 0 = only those of land-cell / env-cell emitters (the indoor view's two
+   * flushes: the landscape's before the depth clear takes `land` 1 over `[0, alphaSplit)`, the cells' after it `land` 0 over `[alphaSplit, count)`).
    */
-  private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
+  private executeWithParticles(list: Int32Array, lo: number, count: number, ctx: ExecContext, w: World, land: number): void {
     const ps = this.particles;
-    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
+    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx, lo); return; }
     const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey, lands = ps.alphaLand;
-    const land = this.landAlphaDrawn ? 0 : -1; // the land-cell records already went in before the depth clear
     const sp = this.splitter;
     sp.prepare(wk, count);
-    let from = 0;
+    let from = lo;
     let r = 0;
     for (;;) {
-      while (r < n && land === 0 && lands[r] === 1) r++; // a record the filter drops takes no part in the split
+      while (r < n && land >= 0 && lands[r] !== land) r++; // a record the filter drops takes no part in the split
       if (r >= n) break;
       const at = sp.split(r, from, count, keys, wk);
       if (at > from) this.executor.execute(list, at, ctx, from);
       from = at;
       let e = r + 1;
       while (e < n) {
-        if (land === 0 && lands[e] === 1) { e++; continue; }
+        if (land >= 0 && lands[e] !== land) { e++; continue; }
         if (sp.split(e, from, count, keys, wk) !== at) break;
         e++;
       }
@@ -1006,7 +1020,7 @@ export class Acgl2 {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
-    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0);
+    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
   }
 
   /**

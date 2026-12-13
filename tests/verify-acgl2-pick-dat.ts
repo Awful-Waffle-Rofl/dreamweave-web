@@ -121,25 +121,15 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     // BASE GfxObj meshes hidden beside the `lod_<n>` holder it draws (DegradeLod.attachPart), so three's raycast also hits geometry it does not draw. Retail tests
     // only what it draws (RenderDeviceD3D::DrawMesh @ 005a0860 hands the drawn CGfxObj to Render::GfxObjUnderSelectionRay @ 0054c740), as acgl2 does. The oracle
     // is therefore three's own pick with every node that has a hidden ancestor-or-self taken off the ray's layer; the full raycast is kept to count the difference.
-    // A Hidden-only root (PhysicsState 0x4000 without NoDraw 0x20): retail still draws it (`set_hidden @ 00514c60` gives only its children NoDraw) and picks it
-    // (`CPhysicsPart::Draw @ 0050d7a0` sets `check_curr_object` from the object's id alone), and acgl2's feed draws it. three on this branch still hides the root;
-    // main's #495 (`world/HiddenDraw.ts`, PHYSICS_NODRAW_MASK) makes three draw it, and reaches acgl2 through #497. Until then the oracle shows such a root
-    // the way #495 does; once #497 is merged this is a no-op (the root is already visible).
-    const hiddenOnlyRoots: THREE.Object3D[] = [];
-    for (const ob of som.getAllObjects().values()) {
-      const ps = ob.physicsState ?? 0;
-      if (ob.mesh && !ob.mesh.visible && (ps & 0x4000) !== 0 && (ps & 0x20) === 0) hiddenOnlyRoots.push(ob.mesh);
-    }
     const hidden: Array<{ node: THREE.Object3D; mask: number }> = [];
     for (const ob of som.getAllObjects().values()) {
-      const rootShown = ob.mesh !== null && hiddenOnlyRoots.includes(ob.mesh);
       ob.mesh?.traverse((n) => {
         let hid = false;
-        for (let q: THREE.Object3D | null = n; q !== null && !hid; q = q === ob.mesh ? null : q.parent) if (!q.visible && !(rootShown && q === ob.mesh)) hid = true;
+        for (let q: THREE.Object3D | null = n; q !== null && !hid; q = q === ob.mesh ? null : q.parent) if (!q.visible) hid = true;
         if (hid && n !== ob.mesh) hidden.push({ node: n, mask: n.layers.mask });
       });
     }
-    const drawnOnlyRays = (on: boolean): void => { for (const h of hidden) h.node.layers.mask = on ? 0 : h.mask; for (const r of hiddenOnlyRoots) r.visible = on; };
+    const drawnOnlyRays = (on: boolean): void => { for (const h of hidden) h.node.layers.mask = on ? 0 : h.mask; };
     const isHidden = (n: THREE.Object3D): boolean => hidden.some((h) => h.node === n);
     // One mismatched ray, both sides: every three hit on the object (its node path, hidden flags, face, sidedness, and pickGeom's arithmetic run over three's OWN
     // buffers) and, per acgl2 part, the drawn level, the mesh's GfxObj and the distance pickGeom gives over acgl2's pick geometry.
@@ -213,8 +203,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
           // Explained only when three's full nearest hit is on a hidden node (a mesh three does not draw).
           const first = full ? som.getAllObjects().get(full.obj.wielderId || full.obj.guid)?.mesh : undefined;
           const hit = first ? rc.intersectObject(first, true)[0] : undefined;
-          const shownRoot = refAll !== null && refAll.obj.mesh !== null && hiddenOnlyRoots.includes(refAll.obj.mesh); // the drawn-only answer is a Hidden-only root (#495)
-          if (!shownRoot && (!full || !hit || !isHidden(hit.object))) unexplained.push(`${o.guid.toString(16)} ray (${ix},${iy}): full three ${full ? full.obj.guid.toString(16) + '@' + full.distance.toFixed(6) : 'none'} vs drawn-only ${refAll ? refAll.obj.guid.toString(16) + '@' + refAll.distance.toFixed(6) : 'none'}`);
+          if (!full || !hit || !isHidden(hit.object)) unexplained.push(`${o.guid.toString(16)} ray (${ix},${iy}): full three ${full ? full.obj.guid.toString(16) + '@' + full.distance.toFixed(6) : 'none'} vs drawn-only ${refAll ? refAll.obj.guid.toString(16) + '@' + refAll.distance.toFixed(6) : 'none'}`);
         }
         // The END-TO-END find the host runs equals three's pick over what three draws.
         if ((ref?.obj.guid ?? 0) !== (merged?.obj.guid ?? 0) || Math.abs((ref?.distance ?? 0) - (merged?.distance ?? 0)) > EPS) {
@@ -231,7 +220,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       }
     }
     // eslint-disable-next-line no-console
-    console.log(`[a53] rays ${rays}, three (drawn-only) hits ${threeHits}, acgl2 answered ${acglAnswers}, agree ${agreeAcgl}, frames with objects drawn ${drawnFrames}, hidden nodes ${hidden.length}, Hidden-only roots shown as #495 draws them ${hiddenOnlyRoots.length}, rays where three's full raycast differs (hidden-mesh hits) ${hiddenOnly}, differences ${diffs.length}`);
+    console.log(`[a53] rays ${rays}, three (drawn-only) hits ${threeHits}, acgl2 answered ${acglAnswers}, agree ${agreeAcgl}, frames with objects drawn ${drawnFrames}, hidden nodes ${hidden.length}, rays where three's full raycast differs (hidden-mesh hits) ${hiddenOnly}, differences ${diffs.length}`);
     for (const d of diffs.slice(0, 25)) console.log(`[a53] diff ${d}`); // eslint-disable-line no-console
     for (const d of unexplained.slice(0, 25)) console.log(`[a53] unexplained ${d}`); // eslint-disable-line no-console
     expect(diffs).toEqual([]);

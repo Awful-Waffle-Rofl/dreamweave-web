@@ -5,17 +5,19 @@
  */
 import { runInNewContext } from 'node:vm';
 import {
-  DEFAULT_STOP_NAMES, EXIT_INCONCLUSIVE, EXIT_OK, EXIT_STUCK, MISS_PROBE_JS, aggregateMisses, judge, missType, normalizeProbe, parseSweepArgs, resolveStops, stuckOf,
-  type StopRecord,
+  DEFAULT_STOP_NAMES, EXIT_INCONCLUSIVE, EXIT_OK, EXIT_STUCK, MISS_PROBE_JS, aggregateMisses, browserPlan, judge, missType, normalizeProbe, parseSweepArgs, resolveStops, stuckOf,
+  type StopRecord, type StoreSnapshot,
 } from './dw-local-stream-sweep-lib.ts';
 
-function stop(name: string, o: { stuck?: number | null; source?: StopRecord['unresolved']['source']; misses?: number } = {}): StopRecord {
+const HEALTHY: StoreSnapshot = { failed: false, stats: { failures: 0 }, counters: null, missesByType: null };
+
+function stop(name: string, o: { stuck?: number | null; source?: StopRecord['unresolved']['source']; misses?: number; store?: StoreSnapshot } = {}): StopRecord {
   const total = o.misses ?? 0;
   return {
     name, kind: 'teleport', cmd: '@telepoi X', startedAt: '2026-01-01T00:00:00.000Z', settleMs: 1000, early: null,
     misses: { total, unique: total, byType: {}, byCaller: [] }, resolved: { count: total, exact: true },
     unresolved: { source: o.source ?? 'fn', atSettle: o.stuck ?? 0, stuck: o.stuck ?? 0, basis: 'keys', keys: [], keysTruncated: false, byType: {} },
-    consoleErrors: { count: 0, first: [] }, screenshot: null, error: null,
+    consoleErrors: { count: 0, first: [] }, store: o.store ?? HEALTHY, storeDelta: {}, screenshot: null, error: null,
   };
 }
 
@@ -50,6 +52,13 @@ export function runSelftest(log: (s: string) => void = console.log): number {
   check('judge fails a stuck miss', judge([stop('a', { stuck: 1, misses: 3 })], null, opt, true).exit === EXIT_STUCK);
   check('judge is inconclusive when misses are unreadable', judge([stop('a', { source: 'none', stuck: null, misses: 3 })], null, opt, true).exit === EXIT_INCONCLUSIVE);
   check('judge is inconclusive when the store never showed', judge([stop('a')], null, opt, false).exit === EXIT_INCONCLUSIVE);
+
+  const dead = runInNewContext(MISS_PROBE_JS, { window: { __missTrace: [], __missUnresolved: () => [], __datStream: { store: { failed: true, stats: { failures: 1 } } } } });
+  const deadProbe = normalizeProbe(dead);
+  check('probe reads a failed store', deadProbe.store.failed === true && deadProbe.store.stats?.failures === 1);
+  check('judge fails a failed store that reads zero unresolved', judge([stop('a', { misses: 1, store: deadProbe.store })], null, opt, true).exit === EXIT_STUCK);
+  const plan = browserPlan({ AC_ATTACH: 'http://127.0.0.1:9401' }, true, false);
+  check('inside a grant the granted browser is attached; outside, launched', plan.mode === 'attach' && browserPlan({ AC_ATTACH: 'http://127.0.0.1:9401' }, false, false).mode === 'launch');
 
   log(failed === 0 ? 'selftest: all checks passed' : `selftest: ${failed} check(s) FAILED`);
   return failed === 0 ? 0 : 1;

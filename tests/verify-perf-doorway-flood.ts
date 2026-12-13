@@ -693,7 +693,9 @@ describe.skipIf(!HAS_DATS)('doorway flood: Holtburg 0xA9B4 (DATs)', () => {
     const registry = world.landblockObjects.surfaceCellRegistry;
     run = (heading, rules = {}, mode = 'on') => {
       placeCamera(world, { kind: 'rig', x: PARK.x, z: PARK.z, yaw: headingYaw(heading, 12) }, feetY);
-      frameStep(world, { playerX: PARK.x, playerZ: PARK.z, feetY, surfaceCellId: 0, objects: null, doorwayCull: false });
+      // The far-interior rule (#390) is OFF here: the park spot is 130-150 m from the town buildings, past their level-0 range, so with it on it
+      // closes doorway gates (floodGates fell to 3 at heading 7, 4 in the per-gate walk) and the walk counts below fail. The rule has its own tests (verify-far-building-interior.ts).
+      frameStep(world, { playerX: PARK.x, playerZ: PARK.z, feetY, surfaceCellId: 0, objects: null, doorwayCull: false, farInterior: false });
       last?.release();
       const cull = new DoorwayRectCull();
       last = cull;

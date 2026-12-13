@@ -56,6 +56,7 @@ import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenS
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
 import { syncObjectLights, releaseObjectLightsIn, setObjectNoDraw, type ObjectLightTint } from '../effects/ObjectLights.js';
+import { firstDrawnHit, HIDDEN_DRAW_ACTIVE_KEY, syncHeldCopiesForHidden } from './HiddenDraw.js';
 import { SOUND_TABLE_KEY } from '../audio/RetailSound.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
@@ -606,17 +607,22 @@ export function isSequenceNewer(newSeq: number, lastSeq: number): boolean {
 }
 
 /**
- * PhysicsState bits that stop the mesh from being drawn.
+ * The PhysicsState bit that stops an object's OWN parts from being drawn.
  *
- * BUG.physicsstate-nodraw-ignored — NoDraw (0x20) hides the object exactly
- * like Hidden (0x4000) does in the retail client (CPhysicsObj::set_nodraw,
- * client-eol demangled.txt:70648). ACE relies on it for empty house hooks
- * with hooks hidden (Hook.cs:247 UpdateHookVisibility → NoDraw=true +
- * EnqueueBroadcastPhysicsState) and @cloak'd admins (Player_Tracking.cs:200);
- * both stay alive server-side, so the client must keep the object but stop
- * drawing it.
+ * BUG.physicsstate-nodraw-ignored — NoDraw (0x20) hides the object like the
+ * retail client does (CPhysicsObj::set_nodraw @ 0050fca0 ->
+ * CPartArray::SetNoDrawInternal @ 00518300). ACE relies on it for empty house
+ * hooks with hooks hidden (Hook.cs UpdateHookVisibility -> NoDraw=true +
+ * EnqueueBroadcastPhysicsState) and @cloak'd admins (Player_Tracking.cs
+ * HandleCloak); both stay alive server-side, so the client must keep the
+ * object but stop drawing it.
+ *
+ * Hidden (0x4000) is NOT in this mask: a Hidden-only object is drawn, frozen
+ * (UpdatePositionInternal @ 00512c30 skips its part update and physics step),
+ * and only the items it holds are no-drawn (CPhysicsObj::set_hidden @
+ * 00514c60). See world/HiddenDraw.ts.
  */
-export const PHYSICS_HIDE_MASK = PhysicsState.Hidden | PhysicsState.NoDraw;
+export const PHYSICS_NODRAW_MASK = PhysicsState.NoDraw;
 
 /** Why an object left the table (the removal journal, ServerObjectManager.onBulkRemoval). */
 export type ObjectRemovalReason =
@@ -2464,7 +2470,7 @@ export class ServerObjectManager {
     // CPhysicsObj::set_state → calc_acceleration (Gravity may have flipped).
     obj.physics?.setState(state);
 
-    // Handle visibility — Hidden and NoDraw both gate server-driven hide
+    // Handle visibility — NoDraw hides the object's own parts, Hidden its held items (applyVisibility)
     if (obj.mesh) {
       this.applyVisibility(obj);
     }
@@ -2484,21 +2490,29 @@ export class ServerObjectManager {
   }
 
   /**
-   * The mesh is drawn unless its PhysicsState has Hidden / NoDraw or its
-   * cell is culled. A Hidden / NoDraw object is still in the world, so it is
+   * The mesh is drawn unless its PhysicsState has NoDraw or its cell is culled. A NoDraw object is still in the world, so it is
    * flagged not-drawn and keeps its Setup lights
    * (BUG.hidden-object-lights-leave-pool — `set_hidden` @ 00514c60 leaves
    * the LIGHTOBJs in the cell); a cell-culled one is not.
+   *
+   * A Hidden-only object IS drawn, frozen (retail has no draw test on 0x4000:
+   * `set_hidden` @ 00514c60 no-draws only its children, and
+   * `UpdatePositionInternal` @ 00512c30 stops its animation and physics; see
+   * updateAnimations); only the items it holds are no-drawn (world/HiddenDraw.ts). NoDraw
+   * still hides the whole root: retail leaves a NoDraw holder's held items drawn, three
+   * cannot (they hang under the holder's part meshes), so that half is not done.
    */
   private applyVisibility(obj: ServerObject): void {
     if (!obj.mesh) return;
-    const hidden = (obj.physicsState & PHYSICS_HIDE_MASK) !== 0;
+    const noDraw = (obj.physicsState & PHYSICS_NODRAW_MASK) !== 0;
+    // set_hidden @ 00514c60: a Hidden holder's held items are no-drawn (and drawn again when the bit clears).
+    syncHeldCopiesForHidden(obj.mesh, (obj.physicsState & PhysicsState.Hidden) !== 0);
     // A lost-cell object (BUG.teleport-leaves-stale-objects) is out of every
     // cell: not drawn and its lights leave the lists, like a culled one.
     // An object that left the world (PickupEvent / ParentEvent) is in no
     // cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
-    obj.mesh.visible = !hidden && !culled;
+    obj.mesh.visible = !noDraw && !culled;
     // The invariant DegradeLod.updateParts relies on is the frame order, in main.ts: updateInteriorVisibility, then
     // updateParts, then render. No path raises a marked root's `visible` between updateParts and render: the other
     // writers (ViewerFade on the player, PhysicsScriptPlayer's no-server-object fallback, IndoorView's hide-and-restore
@@ -2506,7 +2520,7 @@ export class ServerObjectManager {
     // shown, or touch other nodes. So updateParts may leave a hidden object's parts at their last level:
     // UpdateObjCell @ 005a0690 updates only the cells DrawBlock @ 005a17c0 draws.
     if (obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] !== true) obj.mesh.userData[DegradeLod.DRAW_GATE_KEY] = true;
-    setObjectNoDraw(obj.mesh, hidden && !culled);
+    setObjectNoDraw(obj.mesh, noDraw && !culled);
   }
 
   /**
@@ -2880,7 +2894,7 @@ export class ServerObjectManager {
    * building cells, dungeon cells): true / false, or undefined when no
    * renderer holds the cell (then nothing is culled). Land-cell objects are
    * never culled here. Call once per frame after the cell visibility pass.
-   * Still respects PHYSICS_HIDE_MASK (Hidden 0x4000 | NoDraw 0x20).
+   * Still respects PhysicsState NoDraw (PHYSICS_NODRAW_MASK) and Hidden (the held copies).
    */
   updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void {
     for (const obj of this.objects.values()) {
@@ -2895,7 +2909,7 @@ export class ServerObjectManager {
       obj.mesh.userData.emitterCellId = this.projectiles.has(obj.guid) ? 0 : objCellId;
       obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
         && cellDrawn(objCellId) === false;
-      // Combine with the physicsState hide bits (Hidden | NoDraw).
+      // Combine with the physicsState draw bits (NoDraw hides the parts, Hidden the held items).
       this.applyVisibility(obj);
     }
   }
@@ -2975,9 +2989,12 @@ export class ServerObjectManager {
       // DreamWeave PERF.hover-pick-prefilter: skip a root three's raycast cannot hit (exact; dreamweave/perf/pickRootPrefilter.ts).
       if (prefilter && !rootMayBeHit(obj.mesh, raycaster)) continue;
       const intersections = raycaster.intersectObject(obj.mesh, true);
-      if (intersections.length > 0 && intersections[0].distance < closestDist) {
-        closestDist = intersections[0].distance;
-        const held = heldCopyGuidAt(intersections[0].object, obj.mesh);
+      // A part the object's PhysicsState no-drew (a Hidden holder's held items, a NoDraw holder's own parts) is not drawn,
+      // so retail's select pass (CPhysicsPart::Draw @ 0050d7a0) cannot find it: three's raycast ignores `visible`, so skip it here.
+      const hit = obj.mesh.userData[HIDDEN_DRAW_ACTIVE_KEY] === true ? firstDrawnHit(intersections, obj.mesh) : intersections[0];
+      if (hit && hit.distance < closestDist) {
+        closestDist = hit.distance;
+        const held = heldCopyGuidAt(hit.object, obj.mesh);
         closestObj = (held && this.objects.get(held)) || obj;
       }
     }
@@ -3512,11 +3529,16 @@ export class ServerObjectManager {
         const motion = { frame: identityFrame(), velocity: physics.velocity, omega: physics.omega };
         // MOVE.chunked-motion-judder — how the sequence stepped, for the draw lag.
         const player = mm.animationPlayer as AnimationPlayer | undefined;
-        player?.takeSteps();
-        anim.update(deltaTime, motion);
-        if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
-        offset = motion.frame;
-        if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
+        // A Hidden object is drawn but frozen: UpdatePositionInternal @ 00512c30 skips CPartArray::Update @ 00517db0 (the
+        // sequence step, its root motion and its hooks) and the physics step while 0x4000 is set. It stays in `stepped` so
+        // the catch-all loop below does not advance it either; the body still runs (it takes no offset while Hidden).
+        if ((obj.physicsState & PhysicsState.Hidden) === 0) {
+          player?.takeSteps();
+          anim.update(deltaTime, motion);
+          if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
+          offset = motion.frame;
+          if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
+        }
         stepped.add(obj.guid);
       }
       body.update(deltaTime, offset, env, now, seqStep);
@@ -3532,6 +3554,8 @@ export class ServerObjectManager {
       if (!o?.mesh || this.animatedObjects.has(guid)) { this.defaultAnims.delete(guid); continue; }
       if (o.lostCell || o.outOfWorld) continue;
       if (d.mesh !== o.mesh) { d.mesh = o.mesh; d.parts = collectPartObjects(o.mesh); setPartHost(o.mesh, defaultAnimPartHost(d)); }
+      // Frozen while Hidden: UpdatePositionInternal @ 00512c30 skips CPartArray::Update.
+      if ((o.physicsState & PhysicsState.Hidden) !== 0) continue;
       d.player.update(deltaTime);
       applyPartTransforms(d.parts, d.player.getPartTransforms());
     }

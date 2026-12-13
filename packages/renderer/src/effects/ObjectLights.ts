@@ -56,8 +56,10 @@ export interface ObjectLightSink {
 
 /**
  * userData flag on an object root: the object is invisible because it is
- * NOT DRAWN — PhysicsState Hidden / NoDraw, a NoDraw hook, the viewer
- * fade — while it is still in the world, so its lights stay lit.
+ * NOT DRAWN — PhysicsState NoDraw, a NoDraw hook, the viewer fade — while
+ * it is still in the world, so its lights stay lit. (A Hidden-only object is
+ * drawn, frozen, so its root is visible and needs no flag; its held items are
+ * hidden by world/HiddenDraw.)
  *
  * BUG.hidden-object-lights-leave-pool — retail keeps a hidden object's
  * LIGHTOBJs in its cell: `CPhysicsObj::set_hidden` @ 00514c60 and
@@ -192,7 +194,7 @@ export function initObjectLights(
   const made: THREE.PointLight[] = [];
   // BUG.hidden-object-lights-leave-pool — with a scene light parent the
   // lights hang off a carrier that follows the object, not off the object:
-  // a Hidden / NoDraw object keeps them lit.
+  // a NoDraw (or Hidden) object keeps them lit.
   let holder: THREE.Object3D = root;
   const lightParent = sink?.lightParent;
   // The root carries the object's scale (ObjScale); the light offset is

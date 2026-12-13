@@ -12,7 +12,10 @@
  *   3. It resolves each ranged role's file the way `readLocalDat` does (a usable bound folder, else OPFS gated by state.json),
  *      builds its directory by slices (directory.ts), and opens the LocalDatStore, which loads the eager sets.
  *   4. It puts a `DatClosure` over the store and returns a `StreamingDats` with nothing left to wait for: `worldPacks`
- *      already resolved, no UI art roots (portal is whole, so the HUD's art is resident), no chargen split.
+ *      already resolved, no chargen split. With the portal whole (phase 1) there are no UI art roots, the HUD's art being
+ *      resident. With the portal ranged (phase 2) Textures and Waves are not, so between the eager load and the return it
+ *      makes resident every portal file the pre-world code reads synchronously (roots.ts names them), the way the
+ *      hosted set's boot, world and ui packs do; the patch splash is built from a small early read before the eager load.
  *
  * Any failure while opening is a LocalGameFileError, which the boot already words for the player (PatchScreen
  * patchFailureText). A read failure LATER (a second error after a re-open) goes to `onFailed`, once. highres is optional:
@@ -20,10 +23,13 @@
  */
 import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
+import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import type { DatName } from '@ac/dat-parser/streaming/DatSetFormat.js';
 import { DatClosure } from '../../dat/streaming/DatClosure.js';
-import { type FileKey, FetchPriority } from '../../dat/streaming/DatStore.js';
+import { type FileKey, FetchPriority, fileKey, splitFileKey } from '../../dat/streaming/DatStore.js';
 import { type StreamBootPhases, type StreamingBootReport, type StreamingDats, rebuildOnArrival, whenResident } from '../../dat/streaming/StreamingDats.js';
+import { inWorldLayoutIds } from '../../dat/streaming/WorldSplit.js';
+import { layoutArtIds } from '../../dat/streaming/DatClosure.js';
 import { folderProblemText, resolveActiveSource, type ActiveSource } from '../files/datSource.js';
 import { exposeDebugGlobal } from '../../utils/debugGlobals.js';
 import { LocalGameFileError } from '../files/localGameFileError.js';
@@ -37,14 +43,24 @@ import { type IndexCacheDir, dropDatIndex, loadDatIndex, opfsDatIdentity, saveDa
 import { sampleFingerprint, type SampleableFile } from '../files/sampleFingerprint.js';
 import { createLocalChainReader } from './reader.js';
 import { registerLocalFilesSession } from './session.js';
+import { planKeys, planPortalRoots, readSplashSubset, registerMasterProperty, terrainRootIds } from './roots.js';
 import { LocalDatStore, type RangedDatInput } from './store.js';
 import type { DatSlices, LocalChainReader, LocalDatDirectory, LocalDatHeader } from './types.js';
 
 export interface OpenLocalStreamingOptions {
   /** One role's whole bytes (main.ts: `loadEraDat(eraDatPlan.sources[role], ...)`). Called for every role the phase keeps whole. */
   readWhole(role: LocalDatRole): Promise<ArrayBuffer>;
-  /** The whole portal is parsed: the boot can draw its splash while the ranged dats open. */
-  onPortal?(portal: DatDatabase): void;
+  /**
+   * The portal's splash files are readable: the boot can draw its splash while the rest opens. Phase 1: the whole portal,
+   * parsed. Phase 2: a small set read straight from the file (`readSplashSubset`) before the eager load, which is long.
+   */
+  onPortal?(portal: DatFileSource): void;
+  /** Whether the Very High texture level is wanted now (main.ts's own `wantsHighRes`): the prefetch then also takes each texture's highres level. */
+  wantsHighRes?: () => boolean;
+  /** GameUI's preload art ids (`GameUI.preloadTextureIds`), prefetched in phase 2. */
+  preloadTextureIds?: () => readonly number[];
+  /** Phase 2: what the portal prefetch made resident (the sweep tool and the tests read it). */
+  onPrefetch?(report: PortalPrefetchReport): void;
   /** A read failed twice after the store opened: the player must reload. Runs once. */
   onFailed?(err: LocalGameFileError): void;
   /** The boot's own abort (the patch Cancel): ends the wait for the files' lock. */
@@ -218,7 +234,7 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
 
   const rangedRoles = rolesWithMode(phase, 'ranged');
   const ranged: Partial<Record<DatName, RangedDatInput>> = {};
-  const toSave: Array<{ role: DatRole; identity: string; directory: LocalDatDirectory }> = [];
+  const toSave: Array<{ role: DatRole; identity: string; directory: LocalDatDirectory; withEager: boolean }> = [];
   let held: HeldLock | null = null;
   try {
     if (rangedRoles.length > 0) {
@@ -247,7 +263,14 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
             // delete the entry now, so the next boot rebuilds from the file instead of failing the same way again.
             ...(got.cachedAs ? { onReadError: () => { void dropDatIndex(role, got.cachedAs!, deps.indexRoot); } } : {}),
           };
-          if (got.saveAs) toSave.push({ role, identity: got.saveAs, directory });
+          if (got.saveAs) toSave.push({ role, identity: got.saveAs, directory, withEager: phase[role].cacheEagerBytes !== false });
+          // Phase 2: the splash draws from a small read of its own files, now, while the eager set below loads.
+          if (role === 'portal' && phase.portal.prefetchRoots && opts.onPortal) {
+            const reader = ranged[role]!.reader;
+            try { opts.onPortal(await readSplashSubset(directory, reader)); } catch (e) {
+              console.warn('[AC:LocalDats] the early splash read failed; the splash waits for the prefetch:', e);
+            }
+          }
         } catch (e) {
           // highres is optional: without it the dat is empty and Very High draws the High level, as with no file today.
           if (role === 'highres') console.warn(`[AC:LocalDats] ${DAT_FILE_NAMES[role]} is not available (${(e as Error)?.message ?? e}); it will read as an empty dat`);
@@ -272,7 +295,14 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
     // The front door's Move to a folder / Remove browser copy run in this tab: it closes the store before them (session.ts).
     registerLocalFilesSession({ close: async () => { store.close(); await lock?.released; } });
     scheduleIndexSaves(store, toSave, deps.indexRoot);
-    return localStreamingDats(store, t0);
+    const sd = localStreamingDats(store, t0, { wantsHighRes: opts.wantsHighRes, portalRanged: ranged.portal !== undefined });
+    if (ranged.portal && phase.portal.prefetchRoots) {
+      // Awaited first, then reported: `opts.onPrefetch?.(await ...)` would skip the prefetch itself when no one listens.
+      let report: PortalPrefetchReport;
+      try { report = await prefetchPortalRoots(sd, opts, (keys) => store.pin(keys)); } catch (e) { store.close(); throw e; }
+      opts.onPrefetch?.(report);
+    }
+    return sd;
   } catch (e) {
     held?.release();
     throw e;
@@ -284,12 +314,13 @@ export async function openLocalStreamingDats(opts: OpenLocalStreamingOptions): P
  * task, never awaited, and any failure is swallowed (a full quota or a busy file only means the next boot builds again).
  */
 function scheduleIndexSaves(
-  store: LocalDatStore, list: ReadonlyArray<{ role: DatRole; identity: string; directory: LocalDatDirectory }>, root: IndexCacheDir | undefined,
+  store: LocalDatStore, list: ReadonlyArray<{ role: DatRole; identity: string; directory: LocalDatDirectory; withEager: boolean }>, root: IndexCacheDir | undefined,
 ): void {
-  for (const { role, identity, directory } of list) {
+  for (const { role, identity, directory, withEager } of list) {
     setTimeout(() => {
       try {
-        void saveDatIndex(role, identity, directory, store.eagerSnapshot(role), root).catch(() => { /* an optimisation only */ });
+        // `withEager` false (phase 2's portal): the directory only; a boot then reads the eager files from the dat itself.
+        void saveDatIndex(role, identity, directory, withEager ? store.eagerSnapshot(role) : new Map(), root).catch(() => { /* an optimisation only */ });
       } catch { /* the snapshot itself failed: the same */ }
     }, 0);
   }
@@ -301,10 +332,130 @@ export function exposeMissUnresolved(store: Pick<LocalDatStore, 'unresolvedMissK
   return target === undefined ? exposeDebugGlobal('__missUnresolved', read) : exposeDebugGlobal('__missUnresolved', read, target);
 }
 
+export interface LocalStreamingDatsOptions {
+  /** The boot's own answer to "is the highres level wanted" until main.ts wires `setWantsHighRes`. */
+  wantsHighRes?: (() => boolean) | undefined;
+  /** The portal is ranged (phase 2): the HUD's art is not resident by itself, so `uiArtRoots` names it (as the hosted set does). */
+  portalRanged?: boolean;
+}
+
+/**
+ * What the portal prefetch (phase 2) makes resident before the open returns, and what it cost: logged once, and the
+ * numbers the sweep tool reads back. Counts are files and payload bytes the store held before and after, so an eager
+ * file or one already resident counts nothing.
+ */
+export interface PortalPrefetchReport {
+  roots: number;
+  splashRoots: number;
+  preworldRoots: number;
+  worldRoots: number;
+  files: number;
+  bytes: number;
+  /** The store's pinned bytes after the prefetch (`LocalDatStore.stats.pinnedBytes`; 0 for a store that cannot pin). */
+  pinnedBytes: number;
+  ms: number;
+  /** A group that could not be planned or an ensure that failed; the boot goes on and those files stream on first miss. */
+  problems: string[];
+}
+
+/**
+ * Every file the closure walk reaches from these roots that is resident now (a breadth-first walk over the cached edges; a
+ * file that is not resident has no edges, so what is missing ends the branch). `complete` is false when any reached file is
+ * not resident. Used after a failed walk: `ensure` returns nothing when it rejects, but what did land must still be pinned.
+ */
+function reachedResident(sd: StreamingDats, roots: Iterable<FileKey>): { keys: Set<FileKey>; complete: boolean } {
+  const keys = new Set<FileKey>();
+  let complete = true;
+  const queue = [...roots];
+  for (let i = 0; i < queue.length; i++) {
+    const k = queue[i];
+    if (keys.has(k)) continue;
+    const { dat, id } = splitFileKey(k);
+    if (!sd.store.isResident(dat, id)) { complete = false; continue; }
+    keys.add(k);
+    for (const c of sd.closure.edges(k)) queue.push(c);
+  }
+  return { keys, complete };
+}
+
+/**
+ * Phase 2: make resident every portal file the pre-world code reads synchronously (roots.ts), then return. A problem is
+ * logged and never fails the boot: what is missing streams on its first miss, through the hooks the hosted set already has.
+ * The one exception is the terrain: TerrainRenderer builds its materials once, from what is resident at that moment, and never
+ * again, so a terrain root that did not make it fails the open as a LocalGameFileError (loud) instead of drawing flat ground.
+ */
+export async function prefetchPortalRoots(
+  sd: StreamingDats, opts: Pick<OpenLocalStreamingOptions, 'preloadTextureIds' | 'wantsHighRes'>, pin: (keys: Iterable<FileKey>) => void = () => undefined,
+): Promise<PortalPrefetchReport> {
+  const t0 = performance.now();
+  const problems: string[] = [];
+  let terrainUnplanned = false;
+  const plan = planPortalRoots(
+    { portal: sd.portal, local: sd.local, ...(opts.preloadTextureIds ? { preloadTextureIds: opts.preloadTextureIds } : {}) },
+    (group, err) => {
+      if (group === 'terrain' || group === 'landscape') terrainUnplanned = true;
+      problems.push(`${group}: ${(err as Error)?.message ?? err}`); console.warn(`[AC:LocalDats] prefetch: ${group} could not be planned:`, err);
+    },
+  );
+  const keys = planKeys(plan);
+  const before = { files: sd.store.stats.cacheObjects, bytes: sd.store.stats.cacheBytes };
+  // Pinned: these are one-shot consumers' inputs (pre-world screens, chargen after a logout, a terrain rebuild on a settings
+  // toggle) that read them synchronously long after the boot and re-ensure nothing, so the LRU must never take them.
+  // The Very High walk takes level 0 of every texture it reaches, but the landscape kind never draws that level: those roots
+  // are walked first with the highres level off, so their (large) level-0 files are neither fetched nor pinned.
+  const landscape = new Set(plan.landscape.map((id) => fileKey('portal', id)));
+  const wantsHigh = opts.wantsHighRes?.() === true;
+  const batches: FileKey[][] = wantsHigh && landscape.size > 0 ? [[...landscape], keys.filter((k) => !landscape.has(k))] : [keys];
+  const reached = new Set<FileKey>();
+  let failed = false;
+  for (const [i, batch] of batches.entries()) {
+    const highresOff = wantsHigh && batches.length === 2 && i === 0;
+    if (highresOff) sd.setWantsHighRes(() => false);
+    try {
+      const walked = await sd.closure.ensure(batch, FetchPriority.Prefetch); // the hosted set's prefetch priority for these
+      for (const k of walked.keys) reached.add(k);
+    } catch (e) {
+      failed = true;
+      problems.push(`ensure: ${(e as Error)?.message ?? e}`);
+      console.warn('[AC:LocalDats] prefetch: a read failed; the files not resident stream on first use', e);
+      // ensure() hands back nothing when it rejects: pin the roots (a unit not landed yet is pinned when it does) and every
+      // file the walk got to, so a partial prefetch is not evicted by the first overfill.
+      pin(batch);
+      for (const k of reachedResident(sd, batch).keys) reached.add(k);
+    } finally {
+      if (highresOff) sd.setWantsHighRes(opts.wantsHighRes ?? (() => false));
+    }
+  }
+  pin(reached);
+  if (terrainUnplanned || (failed && !reachedResident(sd, terrainRootIds(sd.portal).map((id) => fileKey('portal', id))).complete)) {
+    throw new LocalGameFileError(`the terrain textures could not be read from your game files (${problems.join('; ')})`, 'unreadable');
+  }
+  const report: PortalPrefetchReport = {
+    roots: keys.length, splashRoots: plan.splash.length, preworldRoots: plan.preworld.length, worldRoots: plan.world.length,
+    files: sd.store.stats.cacheObjects - before.files, bytes: sd.store.stats.cacheBytes - before.bytes,
+    pinnedBytes: (sd.store.stats as { pinnedBytes?: number }).pinnedBytes ?? 0,
+    ms: Math.round(performance.now() - t0), problems,
+  };
+  console.log(`[AC:LocalDats] portal prefetch: ${report.roots} roots (splash ${report.splashRoots}, pre-world ${report.preworldRoots}, world ${report.worldRoots}) -> ${report.files} files, ${report.bytes} B (${report.pinnedBytes} B pinned) in ${report.ms} ms${problems.length ? `; ${problems.length} problem(s)` : ''}`);
+  return report;
+}
+
+/** The in-world layouts' art as closure roots, computed once (StreamingDats.uiArtRoots; the hosted set's own derivation). */
+function uiArtRootsOf(store: LocalDatStore): () => readonly FileKey[] {
+  let memo: FileKey[] | null = null;
+  return () => {
+    if (memo) return memo;
+    registerMasterProperty(store.db('portal'));
+    const local = store.db('local');
+    memo = layoutArtIds(local, inWorldLayoutIds(local)).filter((id) => store.exists('portal', id)).map((id) => fileKey('portal', id));
+    return memo;
+  };
+}
+
 /** The StreamingDats over an open store: the hosted set's surface, with nothing left to download or wait for. */
-export function localStreamingDats(store: LocalDatStore, t0 = performance.now()): StreamingDats {
+export function localStreamingDats(store: LocalDatStore, t0 = performance.now(), opts: LocalStreamingDatsOptions = {}): StreamingDats {
   let region: RegionDesc | null = null;
-  let wantsHighRes: () => boolean = () => false;
+  let wantsHighRes: () => boolean = opts.wantsHighRes ?? (() => false);
   const closure = new DatClosure(store, { regionDesc: () => region, wantsHighRes: () => wantsHighRes() });
   const phases: StreamBootPhases = { ...ZERO_PHASES };
   const bootReport: StreamingBootReport = {
@@ -330,8 +481,10 @@ export function localStreamingDats(store: LocalDatStore, t0 = performance.now())
       if (!scope.missed) return null;
       return Promise.all([whenResident(store, scope), closure.ensure(roots, FetchPriority.Critical)]).then(() => undefined);
     },
-    // The portal is whole, so every panel's art is resident already: there are no UI art roots to wait for.
-    uiArtRoots: () => [],
+    // Phase 1: the portal is whole, so every panel's art is resident already: there are no UI art roots to wait for.
+    // Phase 2: the in-world layouts' art (textures are on disk), as the hosted set names it: the login gate holds for these
+    // until they are resident, which also refetches any the LRU dropped since the prefetch.
+    uiArtRoots: opts.portalRanged ? uiArtRootsOf(store) : () => [],
     chargenArtReady: null,
     wantChargenArt: () => undefined,
     chargenArtDeferred: () => false,

@@ -29,7 +29,7 @@
  * No per-frame allocation once the emitters exist: the instance staging, the draw records and the per-emitter scratch are typed arrays sized at start / by capacity.
  */
 import {
-  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, landCellCenterInto, selectDegradeLevel, type ParticleVec3,
+  MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevelIn, type ParticleVec3,
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -97,6 +97,22 @@ export interface ParticleHost {
   readonly lib: ModelLib | null;
   readonly world: World | null;
   standardPipelines(): readonly ExecPipeline[] | null;
+  /**
+   * The particle layer of the second viewport that holds the dynamic-object handle `parent`, or null when it is a world object (A4.8b). `Particles.start`
+   * hands a viewport object's emitter to that layer: the world's `partWorldInto` never poses a viewport row, and the layer is laid out and drawn by the
+   * viewport's own render, with its own camera.
+   */
+  scopeFor?(parent: number): Particles | null;
+}
+
+/**
+ * The dynamic-object source a particle layer reads its parents from: `DynamicParts` for the world, a second viewport's band for that viewport (A4.8b).
+ * `partWorldInto` is the part's f64 matrix in the layer's own space (Y up), false for an object that is not posed (the emitter then holds).
+ */
+export interface ParticleScope {
+  isLive(h: number): boolean;
+  rowsOf(h: number, out: { first: number; count: number }): boolean;
+  partWorldInto(h: number, k: number, out: { [i: number]: number }): boolean;
 }
 
 /** A `ParticleHost` over `a` (an `Acgl2`, or anything shaped like one) whose model library is `lib`: for a host that builds `Particles` itself (tests, tools); `Acgl2` passes itself. Reads `a` live (getters), so a context restore is seen. */
@@ -106,6 +122,7 @@ export function particleHostOf(a: ParticleHost, lib: ModelLib | null): ParticleH
     get textures() { return a.textures; }, get surfaces() { return a.surfaces; }, get parts() { return a.parts; }, get ubos() { return a.ubos; },
     get programs() { return a.programs; }, get lib() { return lib; }, get world() { return a.world; },
     standardPipelines: () => a.standardPipelines(),
+    scopeFor: a.scopeFor ? (h: number) => a.scopeFor!(h) : undefined,
   };
 }
 
@@ -192,7 +209,6 @@ function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: numb
 }
 
 /** Euclidean length. Not `Math.hypot`: V8 does not inline it, and the boxed result it returns allocates per call (measured by tests/verify-acgl2-particles-alloc.ts). */
-function len3(x: number, y: number, z: number): number { return Math.sqrt(x * x + y * y + z * z); }
 
 /** SetSurface's state for a fading part (`CMaterial::CheckAlphaValues` @ 005396a0): an opaque or clip batch becomes SRCALPHA/INVSRCALPHA with the test off and depth writes off. */
 function fadedPipeline(p: number): number { return p === PIPE_MESH_OPAQUE || p === PIPE_MESH_CLIP ? PIPE_MESH_ALPHA : p; }
@@ -206,7 +222,10 @@ export class Particles {
   private readonly byHandle = new Map<number, Slot>();
   private readonly models = new Map<number, Model>();
   private readonly infos = new Map<number, ParticleEmitterInfo | null>();
-  private nextHandle = 1;
+  /** The emitter handle sequence, shared with the viewport layers so a handle names one emitter across all of them (`stop` / `destroy` find the layer by it). */
+  private readonly seq: { next: number };
+  /** The viewport layers (A4.8b): emitters of a second viewport's objects, simulated here by `update` and laid out and drawn by that viewport's render. */
+  private readonly layers: Particles[] = [];
   /** Seconds the host has given `update` that no step has consumed yet (the remainder `update_object` carries). */
   private pending = 0;
 
@@ -214,6 +233,8 @@ export class Particles {
   private readonly viewer = v3();
   private viewerKnown = false;
   private degradeDistance = 50;
+  /** `selectDegradeLevelIn`'s inputs: [distance, degrade distance, bias]. Written per frame / per particle; never a call argument (a computed double passed to a call V8 does not inline is boxed). */
+  private readonly lvl = new Float64Array(3);
   private degMul = 0;
   private degMulKnown = false;
   private particleDistance2dSq = 16;
@@ -266,10 +287,56 @@ export class Particles {
   private readonly decQ = { x: 0, y: 0, z: 0, w: 1 };
   private readonly zero: ParticleVec3 = { x: 0, y: 0, z: 0 };
 
-  constructor(private readonly host: ParticleHost, private readonly portal: Pick<DatFileSource, 'getFileData'>, capacity = DEFAULT_INSTANCE_CAPACITY) {
+  /**
+   * `scope` makes a viewport layer (A4.8b; `createLayer` builds one): parents are read from `scope`, never from the world, and the emitters follow
+   * `CreatureMode::Render @ 004529d0`: `degrades_disabled = 1` (level 0 of every GfxObj chain, `GfxObjDegradeInfo::get_degrade @ 0051e4b0`) and every emitter draws
+   * (`CPhysicsObj::ShouldDrawParticles @ 0050fe60` is true for an examination object, which the paperdoll, the examine view and character creation objects are).
+   */
+  constructor(private readonly host: ParticleHost, private readonly portal: Pick<DatFileSource, 'getFileData'>, capacity = DEFAULT_INSTANCE_CAPACITY,
+    private readonly scope: ParticleScope | null = null, seq?: { next: number }) {
     this.capacity = capacity;
     this.inst = new Float32Array(capacity * INSTANCE_FLOATS);
+    this.seq = seq ?? { next: 1 };
   }
+
+  /**
+   * A particle layer for a second viewport's objects (A4.8b): `scope` reads their parent matrices, `ubos` is the viewport's own Frame block (the draw binds it
+   * where the world's layer binds the world's) and `pipelines` its pipeline table (a no-cull viewport's included). The layer shares this manager's handle
+   * sequence, models and simulation; `update(dt)` here advances it too. The viewport lays it out (`beginFrame` with its own camera) and draws it.
+   */
+  createLayer(scope: ParticleScope, ubos: () => FrameUbos | null, pipelines: () => readonly ExecPipeline[] | null, capacity: number): Particles {
+    const base = this.host;
+    const host: ParticleHost = {
+      get gl() { return base.gl; }, get cache() { return base.cache; }, get executor() { return base.executor; }, get arena() { return base.arena; },
+      get textures() { return base.textures; }, get surfaces() { return base.surfaces; }, get parts() { return base.parts; }, get ubos() { return ubos(); },
+      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; },
+      standardPipelines: pipelines,
+    };
+    const layer = new Particles(host, this.portal, capacity, scope, this.seq);
+    this.layers.push(layer);
+    return layer;
+  }
+
+  /** Dispose a layer made by `createLayer` (its emitters and its GL objects go with it). */
+  removeLayer(layer: Particles): void {
+    const i = this.layers.indexOf(layer);
+    if (i < 0) return; // not (or no longer) this manager's: already disposed with it (a second `attachDats` disposes every layer, and the viewport still names its old one)
+    this.layers.splice(i, 1);
+    layer.dispose();
+  }
+
+  /** Particles the viewport layers dropped for want of staging capacity (`VIEWPORT_PARTICLE_CAPACITY` instances each; `stats.dropped` of each layer is the per-layer figure). */
+  get layerDropped(): number {
+    let n = 0;
+    for (let i = 0; i < this.layers.length; i++) n += this.layers[i].stats.dropped;
+    return n;
+  }
+
+  /** The degrade multiplier of the last world `beginFrame` (0 before the first): a viewport layer reads the same `particle_distance` rule. */
+  get frameDegMul(): number { return this.degMulKnown ? this.degMul : 0; }
+
+  /** Viewport layers this manager holds (tests, diagnostics). */
+  get layerCount(): number { return this.layers.length; }
 
   // ------------------------------------------------------------------------------------------------------------------ emitters
 
@@ -331,6 +398,11 @@ export class Particles {
     if (parent !== null && (typeof parent === 'number' || 'matrix' in parent) && opts.inLandCell === undefined) {
       throw new Error('acgl2 particles: start needs opts.inLandCell for a dynamic-object or matrix parent (it carries no cell)');
     }
+    if (typeof parent === 'number' && this.scope === null) {
+      // A viewport object's handle: its emitter belongs to that viewport's layer (the world never poses its rows).
+      const layer = this.host.scopeFor?.(parent) ?? null;
+      if (layer !== null) return layer.start(emitterInfo, parent, partIndex, offset, opts as ParticleStartOptionsCell);
+    }
     const info = typeof emitterInfo === 'number' ? this.infoOf(emitterInfo) : emitterInfo;
     if (!info) { this.stats.refused++; return 0; }
     const model = this.modelFor(info);
@@ -343,7 +415,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.nextHandle++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell),
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell),
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -354,6 +426,7 @@ export class Particles {
 
   /** `opts.inLandCell` when given; else derived from a static part (an env-cell part carries `PART_CELL`); true for no parent. */
   private inLandCellOf(parent: ParticleParent | null, given: boolean | undefined): boolean {
+    if (this.scope) return false; // a viewport object is in the creature cell, an env cell: the plain 3-D distance
     if (given !== undefined) return given;
     if (parent !== null && typeof parent === 'object' && 'staticPart' in parent) {
       const w = this.host.world;
@@ -365,7 +438,7 @@ export class Particles {
   /** The StopParticle hook (`ParticleManager::StopParticleEmitter` @ 0051b7b0): no new particles, the live ones play out. */
   stop(h: number): boolean {
     const s = this.byHandle.get(h);
-    if (!s) return false;
+    if (!s) { for (let i = 0; i < this.layers.length; i++) if (this.layers[i].stop(h)) return true; return false; }
     s.emitter.stop();
     return true;
   }
@@ -373,13 +446,18 @@ export class Particles {
   /** The DestroyParticle hook / the owner went away (`ParticleManager::DestroyParticleEmitter` @ 0051b770): the emitter and its particles vanish at once. */
   destroy(h: number): boolean {
     const s = this.byHandle.get(h);
-    if (!s) return false;
+    if (!s) { for (let i = 0; i < this.layers.length; i++) if (this.layers[i].destroy(h)) return true; return false; }
     this.remove(s);
     return true;
   }
 
   /** The emitter (tests, diagnostics). */
-  emitterOf(h: number): ParticleEmitter | undefined { return this.byHandle.get(h)?.emitter; }
+  emitterOf(h: number): ParticleEmitter | undefined {
+    const s = this.byHandle.get(h);
+    if (s) return s.emitter;
+    for (let i = 0; i < this.layers.length; i++) { const e = this.layers[i].emitterOf(h); if (e) return e; }
+    return undefined;
+  }
 
   private remove(s: Slot): void {
     const i = this.slots.indexOf(s);
@@ -391,7 +469,10 @@ export class Particles {
     }
   }
 
-  /** Remove every emitter (the owner's teardown). */
+  /**
+   * Remove every emitter of THIS manager (the world's teardown). The viewport layers are left alone on purpose: a viewport and its objects outlive a world reset (a
+   * teleport, a landblock clear), so its emitters go with the viewport (`Viewport.dispose`) or with `dispose()`, not with this.
+   */
   clear(): void {
     while (this.slots.length > 0) this.remove(this.slots[this.slots.length - 1]);
   }
@@ -409,7 +490,7 @@ export class Particles {
       return PARENT_POSED;
     };
     if (typeof parent === 'number') {
-      const dyn = w?.dyn;
+      const dyn = this.scope ?? w?.dyn;
       if (!dyn || !dyn.isLive(parent)) return null;
       const k = partIndex < 0 ? 0 : partIndex;
       const rows = { first: 0, count: 0 };
@@ -419,6 +500,7 @@ export class Particles {
       return (f) => !dyn.isLive(parent) ? PARENT_GONE : dyn.partWorldInto(parent, k, M) ? out(f) : PARENT_WAIT;
     }
     if ('staticPart' in parent) {
+      if (this.scope) return null; // a viewport has no world parts
       const i = parent.staticPart;
       // Rows below `dynCap` are the dynamic band (DynamicParts frees them without bumping `partGen`): a band row is reached through its handle, never as a static part.
       if (!w || !pm || !(i >= w.dynCap && i < w.partLimit)) return null;
@@ -450,6 +532,11 @@ export class Particles {
    * after the parents were posed and before `beginFrame`. Finished emitters (stopped, every particle dead) are removed.
    */
   update(dt: number): void {
+    this.updateSelf(dt);
+    for (let i = 0; i < this.layers.length; i++) this.layers[i].update(dt);
+  }
+
+  private updateSelf(dt: number): void {
     if (!(dt > 0)) return;
     // The ordinary frame (nothing carried, 0.0002 s .. 0.2 s): the rule below with d = dt. Taken first so the steady state passes the caller's own number on: a
     // sum computed here and handed to `step` would be boxed on every frame (tests/verify-acgl2-particles-alloc.ts).
@@ -483,7 +570,9 @@ export class Particles {
 
   /** `landCellViewerDistanceInto` of `@ac/world-geom` with the distance left in `cellDist`; the cell centre (at the viewer's height) goes to `outCenter`. */
   private landCell(pos: { x: number; y: number; z: number }, viewer: { x: number; y: number; z: number }, outCenter: { x: number; y: number; z: number }): void {
-    landCellCenterInto(pos.x, pos.z, outCenter);
+    // `landCellCenterInto`'s arithmetic, inline: that call takes two computed doubles, and a call V8 does not inline boxes each one (16 B apiece, per emitter per frame; README "Allocation rules")
+    outCenter.x = (Math.floor(pos.x / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE;
+    outCenter.z = (Math.floor(pos.z / LAND_CELL_SIZE) + 0.5) * LAND_CELL_SIZE;
     outCenter.y = viewer.y;
     const dx = outCenter.x - viewer.x, dz = outCenter.z - viewer.z;
     this.cellDist = Math.sqrt(dx * dx + dz * dz);
@@ -491,7 +580,7 @@ export class Particles {
 
   /** CPhysicsObj::ShouldDrawParticles @ 0050fe60, its distance half (the in-view half is not modelled: README "Particles"): the emitter object within the emitter's degrade distance. */
   private shouldDraw(s: Slot): boolean {
-    if (!this.viewerKnown) return true;
+    if (this.scope !== null || !this.viewerKnown) return true; // a viewport layer: an examination object, always drawn (see the constructor)
     const ep = this.emitterPositionOf(s, this.emitterPos);
     const viewer = this.viewer;
     const ex = ep.x - viewer.x, ey = ep.y - viewer.y, ez = ep.z - viewer.z; // inline: a call with computed doubles boxes them unless V8 inlines it (the stage probe showed 57 B per call here)
@@ -539,6 +628,7 @@ export class Particles {
     this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
     this.viewerKnown = true;
     this.degradeDistance = f.degradeDistance ?? 50;
+    this.lvl[1] = this.degradeDistance; this.lvl[2] = f.degMul;
     if (f.degMul !== this.degMul || !this.degMulKnown) {
       this.degMul = f.degMul;
       this.degMulKnown = true;
@@ -574,14 +664,15 @@ export class Particles {
     let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
     let sharedDist = 0;
     const heading = this.headingSrc;
-    const emitterDist = len3(emitter.x - viewer.x, emitter.y - viewer.y, emitter.z - viewer.z);
-    const dx = emitter.x - viewer.x, dz = emitter.z - viewer.z;
+    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules")
+    const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
+    const dx = ex;
     let cellDist = 0;
     if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
     let cyPt = emitterDist;
     if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { shared = 2; sharedDist = cellDist; cyPt = cellDist; }
     else if (dx * dx + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }
-    if (cyPt > model.maxDegradeDistance) return; // ShouldDrawParticles
+    if (this.scope === null && cyPt > model.maxDegradeDistance) return; // ShouldDrawParticles (always true in a viewport layer)
     const nm = model.meshes.length;
     s.count.fill(0);
     const hasSort = chain.sortX !== 0 || chain.sortY !== 0 || chain.sortZ !== 0;
@@ -606,9 +697,12 @@ export class Particles {
             const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
             sx += vx + qw * tx + qy * tz - qz * ty; sy += vy + qw * ty + qz * tx - qx * tz; sz += vz + qw * tz + qx * ty - qy * tx;
           }
-          dist = len3(sx - viewer.x, sy - viewer.y, sz - viewer.z);
+          const lx = sx - viewer.x, ly = sy - viewer.y, lz = sz - viewer.z;
+          dist = Math.sqrt(lx * lx + ly * ly + lz * lz);
         }
-        level = selectDegradeLevel(dg, sc > 0 ? dist / sc : dist, this.degradeDistance, this.degMul);
+        // degrades_disabled (CreatureMode::Render): `get_degrade @ 0051e4b0` returns level 0 and level 0's own mode
+        if (this.scope !== null) level = 0;
+        else { this.lvl[0] = sc > 0 ? dist / sc : dist; level = selectDegradeLevelIn(dg, this.lvl); }
         const mode = dg[level].degradeMode;
         if (isBillboardMode(mode)) { src.x = sx; src.y = sy; src.z = sz; billboardRotationInto(mode, base, src, viewer, dq); drawQ = dq; }
       }
@@ -616,7 +710,8 @@ export class Particles {
       if (k < 0) continue; // INVALID_DID at this distance: nothing drawn
       s.slot[i] = k;
       s.count[k]++;
-      s.key[i] = len3(px - viewer.x, py - viewer.y, pz - viewer.z);
+      const kx = px - viewer.x, ky = py - viewer.y, kz = pz - viewer.z;
+      s.key[i] = Math.sqrt(kx * kx + ky * ky + kz * kz);
       const o = i * 4;
       s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
     }
@@ -703,10 +798,12 @@ export class Particles {
 
   /** Context loss: every GL object here is gone (the CPU records stay). Call after the host's own restore. */
   contextLost(): void {
+    for (let i = 0; i < this.layers.length; i++) this.layers[i].contextLost();
     this.vao = null; this.ibuf = null; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false;
   }
 
   dispose(): void {
+    while (this.layers.length > 0) this.removeLayer(this.layers[this.layers.length - 1]);
     const gl = this.host.gl;
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.ibuf) gl.deleteBuffer(this.ibuf);
