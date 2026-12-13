@@ -36,7 +36,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armSpec, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, emptyProofFailures, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armSpec, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, emptyProofFailures, emptyProofNotJudged, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -191,6 +191,10 @@ async function main(): Promise<number> {
       if (proof.checked > 0 || proof.unsettled > 0) log(`[ab] empty-batch pixel proof: ${proof.checked} checked, ${proof.failures.length} with emptyDiff > emptyCtl, ${proof.unsettled} unsettled (not judged)`);
       if (proof.failures.length > 0) {
         for (const f of proof.failures) log(`[ab] PIXEL PROOF FAILED rep ${f.rep} ${f.arm}: emptyDiff ${f.emptyDiff} > emptyCtl ${f.emptyCtl}`);
+        verdictExit = Math.max(verdictExit, 4);
+      }
+      if (emptyProofNotJudged(proof)) {
+        log(`[ab] PIXEL PROOF NOT JUDGED: all ${proof.unsettled} chunks that ran it were unsettled, so the empty-batch hide has no verdict`);
         verdictExit = Math.max(verdictExit, 4);
       }
       return verdictExit;

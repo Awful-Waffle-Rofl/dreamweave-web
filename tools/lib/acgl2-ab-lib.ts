@@ -442,6 +442,7 @@ export const EMPTY_PROOF_SETTLE_CAP = 10;
  * The page-side core of the empty-batch pixel proof, inlined into `chunkTaskJs` and run on its own by the tests with a stubbed `shot`. `shot(buf)` renders one frame into `buf` and returns its hash;
  * `setEmpty(v)` flips the knob. Each of the three settings (off, on, off again) is SETTLED: shots repeat until two consecutive hashes match (at most `cap`), and the settled frame is the sample.
  * A single frame is sometimes a one-frame glitch (about 1% of the pixels, scattered, also seen between settings the knob does not touch), so a single-shot compare failed on noise.
+ * Limit (the old proof had it too): a hide that first shows on the third frame or later after the flip is not seen, because settling stops at the first two matching frames.
  * A setting that does not settle in `cap` shots makes the whole proof `unsettled` (counted, diff and ctl null): that is information, never a verdict. No backticks here: the text sits inside the page task.
  */
 export const EMPTY_PROOF_JS = `const runEmptyProof = (shot, setEmpty, mk, w, h, cap) => {
@@ -478,6 +479,14 @@ export function emptyProofFailures(records: readonly EmptyProofRecord[]): { chec
     if (r.emptyDiff > Math.max(r.emptyCtl, floor)) failures.push(r);
   }
   return { checked, failures, unsettled };
+}
+
+/**
+ * The fail-open guard of the proof: true when it ran (some chunk was unsettled) yet judged nothing (no chunk settled), so the run has no verdict on the hide and must not read as a pass.
+ * `tools/acgl2-ab-uncapped.ts` logs PIXEL PROOF NOT JUDGED and exits 4 on it. A run with no proof records at all (the three arm only) is not this case.
+ */
+export function emptyProofNotJudged(proof: { checked: number; unsettled: number }): boolean {
+  return proof.checked === 0 && proof.unsettled > 0;
 }
 
 /** One measured chunk as the tool stores it. */

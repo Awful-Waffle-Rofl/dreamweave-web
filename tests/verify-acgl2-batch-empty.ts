@@ -9,7 +9,7 @@ import { applyRetailLighting } from '../packages/renderer/src/models/RetailLight
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.ts';
 import { ObjectBatchRegistry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.ts';
 import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { ARM_SPECS, EMPTY_PROOF_JS, EMPTY_PROOF_SETTLE_CAP, armSpec, chunkTaskJs, emptyProofFailures } from '../tools/lib/acgl2-ab-lib.ts';
+import { ARM_SPECS, EMPTY_PROOF_JS, EMPTY_PROOF_SETTLE_CAP, armSpec, chunkTaskJs, emptyProofFailures, emptyProofNotJudged } from '../tools/lib/acgl2-ab-lib.ts';
 
 const made: ObjectBatchRegistry[] = [];
 afterEach(() => { while (made.length) made.pop()!.dispose(); });
@@ -176,6 +176,8 @@ describe('the empty-batch proof settles before it measures', () => {
     expect(res.emptyCtl).toBe(0);
     expect(verdict.checked).toBe(1);
     expect(verdict.failures).toHaveLength(1);
+    // a difference that is already there on the second frame after the flip is seen too
+    expect(run((c) => (c.on && c.since >= 1 ? 50 : 0)).verdict.failures).toHaveLength(1);
     // a glitch frame on top of the real difference changes nothing
     expect(run((c) => (c.on ? 50 : 0) + (c.since === 0 ? 900 : 0)).verdict.failures).toHaveLength(1);
   });
@@ -186,5 +188,13 @@ describe('the empty-batch proof settles before it measures', () => {
     expect(res.emptyDiff).toBeNull();
     expect(res.shots).toBe(3 * EMPTY_PROOF_SETTLE_CAP);
     expect(verdict).toEqual({ checked: 0, failures: [], unsettled: 1 });
+  });
+
+  it('a run where every chunk was unsettled has no verdict (fail-open guard)', () => {
+    expect(emptyProofNotJudged({ checked: 0, unsettled: 4 })).toBe(true);
+    expect(emptyProofNotJudged({ checked: 1, unsettled: 4 })).toBe(false); // some chunks judged
+    expect(emptyProofNotJudged({ checked: 0, unsettled: 0 })).toBe(false); // the proof never ran (the three arm only)
+    const never = run((c) => 100 + (c.call % 2) * 400).verdict;
+    expect(emptyProofNotJudged(never)).toBe(true);
   });
 });
