@@ -1957,6 +1957,48 @@ describe('Phase 4: casters of deleted objects are pruned without a draw (norende
     }
   });
 
+  it('the idle prune runs every SH_PRUNE_EVERY_FRAMES undrawn steps, not sooner', () => {
+    const { sm, inst, gone, goneParts } = noDrawWorld();
+    try {
+      // Prime: the parts were flagged in epoch 0, so the first prune (step 120) skips them and opens epoch 1.
+      for (let i = 0; i < SH_PRUNE_EVERY_FRAMES; i++) sm.skipDraw();
+      sm.scene.remove(gone);
+      const held = () => goneParts.filter((m) => pendingCasters.has(m) || nearOnlyCasters.has(m)).length;
+      for (let i = 0; i < SH_PRUNE_EVERY_FRAMES - 1; i++) sm.skipDraw();
+      expect(held()).toBe(2); // step 239: no prune since step 120
+      sm.skipDraw();
+      expect(held()).toBe(0); // step 240
+    } finally {
+      inst.uninstall();
+      clearNearOnly();
+    }
+  });
+
+  it('switching to Classic clears both hooks; Low keeps the pipeline (and its idle) attached', () => {
+    clearNearOnly();
+    const sm = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
+    let state = { chosen: 'high', active: 'high', effects: { ...presetEffects('high') }, chosenEffects: { ...presetEffects('high') } } as GfxState;
+    const subs = new Set<(s: GfxState) => void>();
+    const ctrl: GfxController = {
+      get: () => state, subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
+      setPreset: (p) => { const fx = p === 'classic' ? { ...NO_EFFECTS } : { ...presetEffects(p) }; state = { chosen: p, active: p, effects: fx, chosenEffects: fx }; for (const f of [...subs]) f(state); },
+      setEffects: () => {}, shed: () => false, restore: () => false,
+    };
+    const inst = installEnhancedGraphics({ sceneManager: sm, controller: ctrl, setShaderExtension: () => {}, debugBag: {}, features: [installShadows] });
+    try {
+      expect([sm.frameHook, sm.frameIdleHook].map((f) => f !== null)).toEqual([true, true]);
+      ctrl.setPreset('low');
+      expect([sm.frameHook, sm.frameIdleHook].map((f) => f !== null)).toEqual([true, true]);
+      ctrl.setPreset('classic');
+      expect([sm.frameHook, sm.frameIdleHook]).toEqual([null, null]);
+      ctrl.setPreset('high');
+      expect([sm.frameHook, sm.frameIdleHook].map((f) => f !== null)).toEqual([true, true]);
+    } finally {
+      inst.uninstall();
+      clearNearOnly();
+    }
+  });
+
   it('uninstall clears the idle hook with the frame hook', () => {
     const { sm, inst } = noDrawWorld();
     inst.uninstall();

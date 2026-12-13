@@ -431,3 +431,19 @@ describe('Enhanced Graphics P0: SceneManager hook points', () => {
     expect(dyn.sheds).toBe(1);
   });
 });
+
+describe('frame hook errors: logged once per hook AND phase', () => {
+  it('a hook whose before threw once still reports its idle failure (once)', () => {
+    const h = host(); const r = fakeRenderer();
+    const ctrl = fakeController('high');
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: () => {} });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      inst.pipeline.addFrameHook({ id: 'boom', before: () => { throw new Error('b'); }, idle: () => { throw new Error('i'); } });
+      frame(h, r); frame(h, r);
+      inst.pipeline.idle(); inst.pipeline.idle();
+      const boom = err.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("'boom'"));
+      expect(boom).toEqual(["[gfx] frame hook 'boom' before failed", "[gfx] frame hook 'boom' idle failed"]);
+    } finally { err.mockRestore(); inst.uninstall(); }
+  });
+});
