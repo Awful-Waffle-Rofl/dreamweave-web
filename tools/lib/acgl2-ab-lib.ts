@@ -27,6 +27,10 @@ export interface ArmSpec {
   readonly exec: 'default' | 'off' | 'on';
   /** GPU bisect (H5): acgl2's draws run with RASTERIZER_DISCARD (`discard`) or a 1x1 scissor (`scissor`); see Acgl2Knobs.gpuProbe. */
   readonly gpuProbe?: 'discard' | 'scissor';
+  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
+  readonly animQuantum?: boolean;
+  /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
+  readonly noPoseBlend?: boolean;
   readonly what: string;
 }
 
@@ -44,6 +48,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'opaque-scissor', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'scissor', what: 'opaque with a 1x1 scissor: vertex, setup and clipping, almost no fragments' },
   { name: 'acgl2-discard', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'the whole acgl2 frame with acgl2 fragments discarded (three then shades more: no acgl2 depth for early-Z)' },
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
+  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --time live)' },
+  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -135,7 +141,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -154,6 +160,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null, split: null, particles: null, samples: [], acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
+  const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
+  if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
+  if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
+  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(!npb);
   const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
   if (inst && on) {
     if (!window.__acgl2ExecDefault) window.__acgl2ExecDefault = { coalesce: inst.executor.options.coalesce, multidraw: inst.executor.options.multidraw };
@@ -207,6 +217,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
+    if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
+    if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
     if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;

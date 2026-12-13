@@ -43,6 +43,12 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
     expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('dynFeed = 0');
+    // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
+    expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);
+    expect(ARM_SPECS.filter((a) => a.noPoseBlend === true).map((a) => a.name)).toEqual(['acgl2-aq-npb']);
+    expect(chunkTaskJs('acgl2-aq', 2, 3)).toContain('aq = true, npb = false');
+    expect(chunkTaskJs('acgl2-aq-npb', 2, 3)).toContain('aq = true, npb = true');
+    for (const a of ['three', 'acgl2']) expect(chunkTaskJs(a, 2, 3)).toContain('aq = false, npb = false');
     expect(chunkTaskJs('acgl2', 2, 3, { liveTime: true, sample: true })).toContain('liveTime = true, sample = true');
     // only the no-particles arm keeps the world emitters on three (A4.4c); it is acgl2 with nothing else changed
     expect(ARM_SPECS.filter((x) => x.noParticles === true).map((x) => x.name)).toEqual(['acgl2-noparticles']);
@@ -189,6 +195,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
   const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true };
+  const anim = { quantum: false, blend: true };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
   const sm: { camera: typeof cam; renderer: unknown; render?: () => void } = {
@@ -212,7 +219,11 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
       },
     },
     __ac: { sceneManager: sm, acgl2 },
-    acDebug: { setAcgl2: (on: boolean) => { acgl2.enabled = on; calls.push(`setAcgl2(${on})`); } },
+    acDebug: {
+      setAcgl2: (on: boolean) => { acgl2.enabled = on; calls.push(`setAcgl2(${on})`); },
+      setAnimQuantum: (on?: boolean) => { if (on !== undefined) anim.quantum = on; return anim.quantum; },
+      setPoseBlend: (on?: boolean) => { if (on !== undefined) anim.blend = on; return anim.blend; },
+    },
   };
   const origRandom = Math.random;
   const origNow = Date.now;
@@ -223,7 +234,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
       return { out: new Function('window', `return ${js}`)(win) as Record<string, unknown>, error: null };
     } catch (error) { return { out: null, error }; }
   };
-  return { win, run, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
+  return { win, run, anim, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
 }
 
 describe('time modes', () => {
@@ -287,6 +298,12 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
+  });
+  it('an H8 arm sets the animation knobs for the loop and puts them back after', () => {
+    const f = fakePage();
+    f.anim.blend = true; f.anim.quantum = false;
+    f.run('acgl2-aq-npb', 1, 2);
+    expect(f.anim).toEqual({ quantum: false, blend: true });
   });
   it('the legacy arm sets both legacy knobs and the three-sky knob for the loop (the frame as it was before A4.5) and clears them after', () => {
     const f = fakePage();
