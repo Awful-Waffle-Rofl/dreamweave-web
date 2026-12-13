@@ -5,6 +5,9 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero] [--advance 16]
  *
+ * --arms accepts only three, acgl2 and acgl2-threeoff (the last sets knobs.threeOff itself and the verdict fails "threeOff not on" if the page reports it off); any other A/B arm name exits 2 before a session
+ * opens, because this tool applies no other arm field (use --param for those knobs).
+ *
  * M6: every three render in a frame counts (hook-time renders, shadow pass, sky pre-pass, post quads, main pass); only the four tagged overlays
  * are exempt. The acgl2 arm prints the per-source residue and the hooks' own counters. --expect-zero fails closed (exit 1): no acgl2-on arm, fewer measured
  * frames than --frames, a self-test draw the page's wrapper did not see, a frame without a main pass entry, a hook that rendered what the census did not count, or any non-overlay

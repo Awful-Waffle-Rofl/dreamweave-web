@@ -438,6 +438,16 @@ describe('the three-off arm applies its own knob and the gate refuses an arm who
     expect(knobs.threeOff).toBe(false); // restored
     expect(expectZeroVerdict([evidenceOf(out, true)], 2).failures).toEqual([]);
   });
+  it('restores the page knob when T.loop throws on the first measured frame', () => {
+    const f = fakeFrame({ knobStartsOff: true });
+    const w = f.win as unknown as { __ac: { acgl2: { knobs: { threeOff: boolean } } }; __twin: { loop: (ts?: number) => void } };
+    let calls = 0;
+    const real = w.__twin.loop;
+    w.__twin.loop = (ts?: number) => { calls++; if (calls > 1) throw new Error('boom'); real(ts); }; // call 1 is the warm frame, call 2 the first measured one
+    expect(() => f.run(1, 2, true)).toThrow('boom');
+    expect(calls).toBe(2);
+    expect(w.__ac.acgl2.knobs.threeOff).toBe(false);
+  });
   it('without forceThreeOff the same page reports the knob off, and a threeoff-named arm FAILS with "threeOff not on" instead of reading hybrid residue', () => {
     const out = fakeFrame({ knobStartsOff: true }).run(1, 2, false);
     expect(out.threeOff).toBe(false);

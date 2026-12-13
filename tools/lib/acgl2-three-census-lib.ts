@@ -122,10 +122,9 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
   const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, acgl2Draws: [], cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
-  // forceThreeOff: the arm's own knobs.threeOff (what ?acgl2threeoff=1 sets), applied before the warm frames; the page's value is put back in the finally.
+  // forceThreeOff: the arm's own knobs.threeOff (what ?acgl2threeoff=1 sets), set at the top of the try (before the warm frames); the page's value is put back in the finally.
   const forceOff = ${JSON.stringify(forceThreeOff === true)};
   const kn0 = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null, offWas = kn0 ? kn0.threeOff : undefined;
-  if (forceOff && kn0) kn0.threeOff = true;
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
@@ -150,6 +149,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const pending = [];
   const stack = [];
   try {
+    if (forceOff && kn0) kn0.threeOff = true; // inside the try, so a throw anywhere after this still restores the page value
     sm.render = function () {
       const c = sm.camera;
       if (c === cam0 && c.position && c.quaternion) {
