@@ -207,7 +207,7 @@ describe('report', () => {
   it('totals count each result, flaky guides and the classification of everything that did not pass', () => {
     const t = computeTotals([rec(), rec({ id: 'B', result: 'wired' }), rec({ id: 'C', result: 'fail', classification: 'content', failure: { step: 's', reason: 'r', dumpDir: '/d' } }), rec({ id: 'D', result: 'skipped', classification: 'env' }), rec({ id: 'E', flaky: true, attempt: 2 })]);
     expect(t).toMatchObject({ guides: 5, pass: 2, wired: 1, fail: 1, skipped: 1, flaky: 1, ms: 7500 });
-    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1 });
+    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1, strict: 0 });
   });
 
   it('roundStats: null without repeat; a held round, a failed round and a pending round break the streak at the right place', () => {

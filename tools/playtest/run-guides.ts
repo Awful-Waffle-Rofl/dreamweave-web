@@ -4,7 +4,7 @@
  *
  * Usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file>
  *          (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)
- *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
+ *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
  *          [--resume <report.json>] [--plan-only] [--allow-unknown-sha] [--label <name>] [--out <dir>]
  *          [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <vite port>] [--chat-source daemon|page] [--run-timeout-s <n>]
  *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--help]
@@ -20,6 +20,9 @@
  *   --travel         in-step gotos become a real walk: `/test navto` plus the agent following the route (the goto stays as the fallback and runs when the walk fails;
  *                    setup gotos stay teleports). --pickups: stamp and hasItem leaves that have a known ground source (schema 2 playbook) are picked up for real (`locate item`,
  *                    `regen item` once, `ac_pick_up`); the Phase 1 action stays as the fallback. A step where a fallback ran makes its guide `wired`, never `pass`.
+ *   --strict         STRICT run (tools/playtest/strict.ts): implies --travel --pickups --optional. After setup no skip verb (goto, give, spawn, kill, stamp, regen, reset) is sent, no
+ *                    fallback runs (it fails the guide as class `strict`, reason `fallback:<why>`), a stuck walk fails instead of re-teleporting, and a missing pickup waits up to
+ *                    120 s for the item (`locate item`) instead of respawning it. The report is labelled STRICT. Not combinable with --chain (a hand-over is a goto).
  *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions) plus 300 per travel action, at most 3600. --step-timeout-s: how long one assertion is polled (default 90).
  *   --resume <report.json>  keep that report's guide records and run only the selected guides it lacks (use it after exit 2).
  *   --plan-only      print the plans and the coverage table and exit 0: no browser, no shard, no character needed.
@@ -79,6 +82,8 @@ export interface RunArgs {
   travel: boolean;
   /** `--pickups`: stamp and hasItem leaves with a known ground source become a real pickup (the Phase 1 action stays as the fallback). */
   pickups: boolean;
+  /** `--strict`: no shortcut after setup (see strict.ts); implies optional, travel and pickups. */
+  strict: boolean;
   shard: { i: number; n: number } | null;
   retries: number;
   guideTimeoutS: number | null;
@@ -109,12 +114,15 @@ export interface RunArgs {
   help: boolean;
 }
 
-/** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given (step 3's `--strict` joins it). */
-export function wantsDialogPolicy(args: Pick<RunArgs, 'dialogRules'>): boolean { return args.dialogRules !== null; }
+/** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given, or the run is `--strict` (a strict run answers every popup). */
+export function wantsDialogPolicy(args: Pick<RunArgs, 'dialogRules' | 'strict'>): boolean { return args.dialogRules !== null || args.strict; }
+
+/** A session whose dialog policy could not be set: a warning for a plain run (popups are simply not handled), a SETUP failure for a strict one (a strict pass would hide unanswered popups). */
+export function dialogPolicyFailureIsSetup(args: Pick<RunArgs, 'strict'>): boolean { return args.strict; }
 
 export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
-  '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
+  '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
   '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
@@ -122,7 +130,7 @@ export const USAGE = [
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -186,9 +194,10 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     chain: get('chain') ?? null,
     repeat: get('repeat') === undefined ? 1 : intFlag('repeat', get('repeat')!, 1, 100),
     stopOnFail: bools.has('stop-on-fail'),
-    optional: bools.has('optional'),
-    travel: bools.has('travel'),
-    pickups: bools.has('pickups'),
+    optional: bools.has('optional') || bools.has('strict'),
+    travel: bools.has('travel') || bools.has('strict'),
+    pickups: bools.has('pickups') || bools.has('strict'),
+    strict: bools.has('strict'),
     shard: null,
     retries: get('retries') === undefined ? 1 : intFlag('retries', get('retries')!, 0, 5),
     guideTimeoutS: get('guide-timeout-s') === undefined ? null : numFlag('guide-timeout-s', get('guide-timeout-s')!, 10),
@@ -227,15 +236,22 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   if (out.chain !== null) {
     if (out.shard !== null) throw new UsageError('--chain cannot be combined with --shard: the guides depend on each other');
     if (out.resume !== null) throw new UsageError('--chain cannot be combined with --resume: a chain starts again from its first guide');
+    if (out.strict) throw new UsageError('--chain cannot be combined with --strict: a chain hand-over is a goto, which a strict run refuses');
     if (out.optional) throw new UsageError('--chain cannot be combined with --optional');
     if (out.sessions > 1 && out.repeat < 2) throw new UsageError(`--chain with --sessions ${out.sessions} runs the whole chain on every session and splits the rounds between them: give --repeat of at least 2 (a single round cannot be shared)`);
   }
   return out;
 }
 
+/** A resumed report keeps its guide records, so it must have the same strictness as this run: a strict label over plain records (or the reverse) would misstate what `pass` means. */
+export function resumeMatchesStrict(resume: Pick<Report, 'strict'>, args: Pick<RunArgs, 'strict'>): boolean {
+  return (resume.strict === true) === args.strict;
+}
+
 /** The planner's options for a run's flags (a chain overrides includeOptional: it never plans optional steps). */
-export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'>): PlanOptions {
-  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}) };
+export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'> & { strict?: boolean }): PlanOptions {
+  // No `weaponWcid`: the kit is not known at plan time. The kit `give` is spliced into every attempt's setup by the executor (`ExecOptions.extraSetup`, before the gate's phase flips to play) once the runner has read the character's skills.
+  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}) };
 }
 
 /** The guide ids to run, in order: the selection, then this shard's share. `readFile` is injectable for tests. */
@@ -256,8 +272,8 @@ export function stampReaders(pb: Playbook, plans: readonly Plan[]): Pick<BatchOp
   return { readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))), guideReads: guideReadStamps(pb) };
 }
 
-export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'>): number {
-  const per = plans.reduce((s, p) => s + (args.guideTimeoutS !== null ? args.guideTimeoutS * 1000 : defaultGuideTimeoutMs(p)), 0);
+export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'> & { strict?: boolean }): number {
+  const per = plans.reduce((s, p) => s + (args.guideTimeoutS !== null ? args.guideTimeoutS * 1000 : defaultGuideTimeoutMs(p, args.strict === true)), 0);
   return Math.min(8 * 3600, Math.ceil((per * (args.retries + 1) * args.repeat) / 1000) + 900);
 }
 
@@ -311,6 +327,7 @@ async function main(): Promise<number> {
   let resume: Report | null = null;
   if (args.resume !== null) {
     try { resume = loadReport(args.resume); } catch (e) { console.error(`cannot resume from ${args.resume}: ${e instanceof ReportError ? e.message : (e as Error).message}`); return EXIT.SETUP; }
+    if (!resumeMatchesStrict(resume, args)) { console.error(`${args.resume} was a ${resume.strict === true ? 'STRICT' : 'plain'} run, so --resume must ${resume.strict === true ? 'also pass' : 'not pass'} --strict: its records would otherwise carry the wrong label`); return EXIT.SETUP; }
     if (resume.server.playbookSha !== pb.guidesSha) { console.error(`${args.resume} was made from playbook ${resume.server.playbookSha}, but this playbook is ${pb.guidesSha}: its records do not describe these guides`); return EXIT.SETUP; }
   }
   const buildHint = wrongBuildHint(process.env, !!process.env.AC_BASE);
@@ -331,12 +348,12 @@ async function main(): Promise<number> {
     if (findDaemon(sp.profile)) { console.error(`a daemon for profile "${sp.profile}" is already running: stop it first (npx tsx tools/ac-agent/cli.ts stop --profile ${sp.profile}) or pass --profile`); return EXIT.SETUP; }
   }
 
-  const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS }));
+  const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS, strict: args.strict }));
   const runMs = (args.runTimeoutS ?? Math.min(8 * 3600, Math.max(...perSessionS) + 300 * (n - 1))) * 1000;
   const runDir = args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
   const startedAt = new Date().toISOString();
   const viewport = effectiveViewport(args.viewport, n);
-  const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character };
+  const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character, ...(args.strict ? { strict: true } : {}) };
   const tag = (k: number): string => sessionTag(k, n);
   const mask = (t: string): string => redactSecrets(n > 1 ? maskLogins(t, logins) : t);
 
@@ -366,14 +383,17 @@ async function main(): Promise<number> {
         if (noSend) { console.error(`${tag(specs[i].k)} cannot send /test lines: ${noSend}`); return EXIT.SETUP; }
       }
       // Popups: the page answers them by itself once its policy is set (OK-only at once, Yes/No by these rules, else No; Book and Examine closed).
-      // Only a run that asks for it (--dialog-rules; step 3's --strict will set `wantsDialogPolicy` too): every other run is exactly as before. A page without the policy
+      // Only a run that asks for it (--dialog-rules, or --strict, which a failed policy turns into a setup failure): every other run is exactly as before. A page without the policy
       // (a bundle that predates it, or a non-test build) is a warning for that session, not a setup failure.
       const policySessions = new Set<number>();
       if (wantsDialogPolicy(args)) {
         let dialogRules: ReturnType<typeof loadDialogRules>;
         try { dialogRules = args.dialogRules === null ? [] : loadDialogRules(args.dialogRules); } catch (e) { console.error((e as Error).message); return EXIT.SETUP; }
         for (let i = 0; i < opened.length; i++) {
-          try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) { console.warn(mask(`${tag(specs[i].k)} WARNING: no dialog policy for this session, popups are not handled: ${(e as Error).message}`)); }
+          try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) {
+            if (dialogPolicyFailureIsSetup(args)) { console.error(mask(`${tag(specs[i].k)} cannot set the dialog policy, and a strict run needs it (popups would go unanswered): ${(e as Error).message}`)); return EXIT.SETUP; }
+            console.warn(mask(`${tag(specs[i].k)} WARNING: no dialog policy for this session, popups are not handled: ${(e as Error).message}`));
+          }
         }
       }
 
@@ -400,7 +420,7 @@ async function main(): Promise<number> {
         const opts: BatchOptions = {
           playbookSha: pb.guidesSha, allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
           resume: resume === null ? null : n > 1 ? resumeSlice(resume, ids, sp.k, n) : resume, retries: args.retries,
-          stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
+          ...(args.strict ? { strict: true } : {}), stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },
         };
         return chainSpec !== null

@@ -13,6 +13,8 @@
  *   content     the agent's action succeeded, no stamp the guide reads was written, and the post assertion stays FAIL; a kill credit that did not
  *               complete its step; the chain did not track the next guide
  *   runner      an exception, an agent tool error, stuck walking after a re-teleport, or the guide timeout
+ *   strict      (strict runs only, tools/playtest/strict.ts) the gate refused a skip verb (`skip:<verb>`), a fallback would have run (`fallback:<why>`), or a pickup's item
+ *               never appeared (`notpresent`); the failure message starts with that token
  *   env         the server did not answer a command (but still answers a ping), PEND that never cleared, a track refused as `outofseason` or `notinarea`
  * A server that answers neither the command nor a ping, a closed `/test` gate and a page that cannot send chat abort the whole batch (`AbortBatch`):
  * the report names the guide it was on and `--resume` runs it again.
@@ -29,10 +31,11 @@ import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control
 import type { ShardControl, ShardResult } from './shard-control.ts';
 import type { AgentPort } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
-import { describeAction } from './planner.ts';
+import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
-import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
+import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
+import { StrictGate, StrictViolation } from './strict.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -79,11 +82,24 @@ export interface ExecOptions {
   afterFinal?: (a: AttemptApi) => Promise<void>;
   /** The round, when the run repeats the selection. */
   repeat?: number;
+  /**
+   * Strict mode (tools/playtest/strict.ts): after setup no skip verb is sent, no fallback runs (it fails the guide as `strict`, reason `fallback:<why>`), a stuck walk
+   * fails instead of re-teleporting, and a missing pickup waits for the item (`locate item`, up to STRICT_LOCATE_MS) instead of respawning it.
+   */
+  strict?: boolean;
+  /**
+   * Extra setup actions (the strict kit `give`, chosen by the runner after reading the character's skills), spliced into a COPY of the setup of EVERY attempt, a
+   * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
+   */
+  extraSetup?: Action[];
 }
 
 export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
 const PING_MS = 8000;
+/** Strict mode: how long a pickup waits for its item to appear on the ground, and how often it looks. */
+export const STRICT_LOCATE_MS = 120_000;
+const STRICT_LOCATE_POLL_MS = 3000;
 /** How long a `navto` waits for its reply: the server plans the route before it answers (more than a goto's instant teleport). */
 const NAVTO_REPLY_MS = 30_000;
 
@@ -93,12 +109,14 @@ export const TRAVEL_BUDGET_CAP_S = 3600;
 
 /**
  * `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions, plus TRAVEL_BUDGET_S for every `travel` action in the
- * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly.
+ * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly. `strict`: a pickup may wait STRICT_LOCATE_MS for its item, so
+ * each `pickUp` action adds that too (else a slow pickup would end as a runner timeout instead of strict `notpresent`).
  */
-export function defaultGuideTimeoutMs(plan: Plan): number {
+export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const n = plan.setup.length + plan.steps.reduce((k, s) => k + s.actions.length, 0);
   const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels) * 1000;
+  const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -272,6 +290,9 @@ class Attempt implements AttemptApi {
   private lastGotoName: string | null = null;
   readonly stepMs: number;
   private readonly walkTries: number;
+  /** Strict mode: the gate every shard call goes through (null in a plain run). */
+  readonly gate: StrictGate | null;
+  private readonly control: ExecPorts['control'];
   /** The post assertion of the step whose actions are running (null outside a step, or when the step has none): `reach` asks it after a failed act. */
   private stepPost: string[] | null = null;
   /** Set by `reach` when a failed act was credited by the shard (the agent's error text); `runAgent` reads and clears it to word the note and flag the step. */
@@ -287,10 +308,12 @@ class Attempt implements AttemptApi {
   constructor(readonly plan: Plan, private readonly ports: ExecPorts, private readonly o: ExecOptions, private readonly setup: Action[]) {
     this.sleep = ports.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
     this.now = ports.now ?? Date.now;
-    this.deadline = this.now() + (o.guideTimeoutMs ?? defaultGuideTimeoutMs(plan));
+    this.deadline = this.now() + (o.guideTimeoutMs ?? defaultGuideTimeoutMs(plan, o.strict === true));
     this.names = o.names ?? new Map();
     this.stepMs = o.stepMs ?? DEFAULT_STEP_MS;
     this.walkTries = o.walkTries ?? DEFAULT_WALK_TRIES;
+    this.gate = o.strict === true ? new StrictGate() : null;
+    this.control = this.gate === null ? ports.control : this.gate.wrap(ports.control);
   }
 
   private log(line: string): void { this.ports.log(redactSecrets(`[run] ${this.plan.guideId} ${line}`)); }
@@ -298,7 +321,7 @@ class Attempt implements AttemptApi {
   private timedOut = (): boolean => this.now() > this.deadline;
 
   private checkDeadline(label: string): void {
-    if (this.timedOut()) throw new GuideFailure(label, 'runner', `guide timeout (${Math.round((this.o.guideTimeoutMs ?? defaultGuideTimeoutMs(this.plan)) / 1000)} s) passed`);
+    if (this.timedOut()) throw new GuideFailure(label, 'runner', `guide timeout (${Math.round((this.o.guideTimeoutMs ?? defaultGuideTimeoutMs(this.plan, this.o.strict === true)) / 1000)} s) passed`);
   }
 
   /** Run a shard call; a timeout is checked against a ping: no ping answer either means the server is gone (abort), otherwise this one command is lost (env). */
@@ -307,9 +330,10 @@ class Attempt implements AttemptApi {
     try {
       return await fn();
     } catch (e) {
+      if (e instanceof StrictViolation) throw new GuideFailure(label, 'strict', `${e.reason}: ${e.message}`);
       if (e instanceof SenderUnavailable) throw new AbortBatch('setup', `cannot send /test lines: ${e.message}`);
       if (e instanceof ShardTimeout) {
-        const alive = await this.ports.control.call('ping', [], { timeoutMs: PING_MS }).then(() => true, () => false);
+        const alive = await this.control.call('ping', [], { timeoutMs: PING_MS }).then(() => true, () => false);
         if (!alive) throw new AbortBatch('env', `lost the server: no reply to "${what}" or to a following ping`);
         throw new GuideFailure(label, 'env', `no reply to ${what}: ${e.message}`);
       }
@@ -319,14 +343,14 @@ class Attempt implements AttemptApi {
   }
 
   private shardCall(label: string, verb: string, args: string[], timeoutMs?: number): Promise<ShardResult> {
-    return this.guard(label, [verb, ...args].join(' '), () => this.ports.control.call(verb, args, {
+    return this.guard(label, [verb, ...args].join(' '), () => this.control.call(verb, args, {
       pendRetries: this.o.pendRetries ?? 5, pendDelayMs: this.o.pendDelayMs ?? 1500, cancelled: this.timedOut, ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     }));
   }
 
   until(args: string[], timeoutMs: number, label: string): Promise<ShardResult> {
     // An ERR (unknownstep, unknownguide) is final: polling it for the whole timeout only floods the chat. PEND is not final (the cache warms), so it keeps polling.
-    return this.guard(label, `assert ${args.join(' ')}`, () => this.ports.control.until('assert', args, { timeoutMs, cancelled: this.timedOut, stopOn: ['ERR'] }));
+    return this.guard(label, `assert ${args.join(' ')}`, () => this.control.until('assert', args, { timeoutMs, cancelled: this.timedOut, stopOn: ['ERR'] }));
   }
 
   record(rec: StepRecord): void { this.steps.push(rec); }
@@ -385,7 +409,7 @@ class Attempt implements AttemptApi {
 
   private async stamps(): Promise<Map<string, number> | null> {
     try {
-      const r = await this.ports.control.call('snapshot', ['stamps'], { cancelled: this.timedOut });
+      const r = await this.control.call('snapshot', ['stamps'], { cancelled: this.timedOut });
       return r.status === 'OK' ? parseStampList(r.kv.stamps ?? '') : null;
     } catch { return null; }
   }
@@ -577,9 +601,11 @@ class Attempt implements AttemptApi {
     await this.runAgent(a, label, rec);
   }
 
-  /** Mark the step as one where a fallback ran, then run it. `fb` absent is a plan defect. */
-  private async runFallback(fb: Action | undefined, label: string, rec: StepRecord, why: string): Promise<void> {
+  /** Mark the step as one where a fallback ran, then run it. `fb` absent is a plan defect. In strict mode it throws instead (`token` is the `fallback:<token>` reason). */
+  private async runFallback(fb: Action | undefined, label: string, rec: StepRecord, why: string, token: string): Promise<void> {
     if (!this.fallbackSteps.includes(label)) this.fallbackSteps.push(label);
+    // Strict: a fallback is a shortcut. It never runs; the guide fails with the reason the real path gave up (`fallback:<why>`).
+    if (this.gate !== null) throw new GuideFailure(label, 'strict', `fallback:${token}: ${why}${fb === undefined ? '' : `; the fallback ${describeAction(fb)} is not run in strict mode`}`);
     if (fb === undefined) throw new GuideFailure(label, 'runner', `${why}, and the action has no fallback to run`);
     this.log(`step ${label}: ${why}; running the fallback ${describeAction(fb)}`);
     await this.runPlain(fb, label, rec);
@@ -609,10 +635,10 @@ class Attempt implements AttemptApi {
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
-    const trace: TravelTrace = { outcome: 'failed', reason: reasonToken(reason), fallbackUsed: true, elapsedMs: elapsedMs || this.now() - t0 };
+    const trace: TravelTrace = { outcome: 'failed', reason: reasonToken(reason), fallbackUsed: this.gate === null, elapsedMs: elapsedMs || this.now() - t0 };
     (rec.travel ??= []).push(trace);
     this.note(rec, `${describeAction(a)} => failed (${reason}): ${detail}`);
-    await this.runFallback(a.fallback, label, rec, `travel failed (${reason})`);
+    await this.runFallback(a.fallback, label, rec, `travel failed (${reason})`, reasonToken(reason));
   }
 
   /** Walk to item `wcid` the way the plan did: `navto item` + travel (the plan's own travel action, for its budget) when the step travels, else the teleporting `goto item`. */
@@ -630,6 +656,18 @@ class Attempt implements AttemptApi {
     return { kind: r.kv.kind ?? 'unknown', nostamp: r.kv.nostamp === '1' };
   }
 
+  /** Strict mode: `locate item` every STRICT_LOCATE_POLL_MS until the item reads `live` or STRICT_LOCATE_MS passes; returns the last reading. */
+  private async waitForGround(wcid: number, label: string, first: { kind: string; nostamp: boolean }): Promise<{ kind: string; nostamp: boolean } | { fail: string }> {
+    const t0 = this.now();
+    let loc: { kind: string; nostamp: boolean } | { fail: string } = first;
+    while ('kind' in loc && loc.kind !== 'live' && this.now() - t0 < STRICT_LOCATE_MS) {
+      this.checkDeadline(label);
+      await this.sleep(STRICT_LOCATE_POLL_MS);
+      loc = await this.locate(wcid, label);
+    }
+    return loc;
+  }
+
   /**
    * Pick up a ground item for real: locate it, respawn it once from its generator when it is a generator or linked item that is not on the ground, walk to it
    * again after a respawn, pick it up, and (stamp leaf) check the stamp it was to write appeared. Every failure, and a pickup that wrote no expected stamp,
@@ -640,14 +678,25 @@ class Attempt implements AttemptApi {
     const wcid = a.target.wcid;
     let regen = false;
     const finish = async (outcome: PickupTrace['outcome'], reason: string | null, line: string): Promise<void> => {
-      (rec.pickups ??= []).push({ outcome, reason: reason === null ? null : reasonToken(reason), fallbackUsed: outcome === 'fallback', regen, elapsedMs: this.now() - t0 });
+      (rec.pickups ??= []).push({ outcome, reason: reason === null ? null : reasonToken(reason), fallbackUsed: outcome === 'fallback' && this.gate === null, regen, elapsedMs: this.now() - t0 });
       this.note(rec, `${describeAction(a)} => ${line}`);
-      if (outcome === 'fallback') await this.runFallback(a.fallback, label, rec, `pickup of ${wcid} failed (${reason})`);
+      if (outcome === 'fallback') await this.runFallback(a.fallback, label, rec, `pickup of ${wcid} failed (${reason})`, reasonToken(reason ?? 'unknown'));
     };
 
     let loc = await this.locate(wcid, label);
     if ('fail' in loc) return finish('fallback', loc.fail, `fallback: ${loc.fail}`);
-    if (loc.kind !== 'live') {
+    if (loc.kind !== 'live' && this.gate !== null) {
+      // Strict: no respawn. Wait for the item to appear on the ground (a generator or the world puts it there), and fail `notpresent` when it never does.
+      const seen = await this.waitForGround(wcid, label, loc);
+      if ('fail' in seen) return finish('fallback', seen.fail, `fallback: ${seen.fail}`);
+      if (seen.kind !== 'live') {
+        (rec.pickups ??= []).push({ outcome: 'fallback', reason: 'notpresent', fallbackUsed: false, regen: false, elapsedMs: this.now() - t0 });
+        this.note(rec, `${describeAction(a)} => ${wcid} never appeared on the ground (kind=${seen.kind}) within ${Math.round(STRICT_LOCATE_MS / 1000)} s`);
+        if (!this.fallbackSteps.includes(label)) this.fallbackSteps.push(label);
+        throw new GuideFailure(label, 'strict', `notpresent: item ${wcid} was not on the ground (kind=${seen.kind}) after ${Math.round(STRICT_LOCATE_MS / 1000)} s of waiting; strict mode never respawns it`);
+      }
+      loc = seen;
+    } else if (loc.kind !== 'live') {
       if (loc.kind !== 'generator' && loc.kind !== 'linked') return finish('fallback', 'notpresent', `fallback: ${wcid} is not on the ground (kind=${loc.kind}) and no generator can respawn it`);
       regen = true;
       const rg = await this.shReply(`regen item ${wcid}`, label);
@@ -735,6 +784,8 @@ class Attempt implements AttemptApi {
         else await this.runAgent(a, step.id, rec);
       } catch (e) {
         if (!(e instanceof StuckWalking)) throw e;
+        // Strict: no re-teleport. A walk that cannot reach its target is the finding.
+        if (this.gate !== null) throw new GuideFailure(step.id, 'strict', `fallback:stuckwalk: ${e.message}; strict mode does not re-teleport`);
         // Stuck: put the character back with the step's own goto (or the goto a travel carries as its fallback) and try the agent action once more.
         let g: ShardAction | null = null;
         let viaTravelFallback = false;
@@ -869,6 +920,7 @@ class Attempt implements AttemptApi {
         await this.sweepPopups('setup', setupRec);
       }
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
+    this.gate?.beginPlay();
     // The setup record is kept only in the log: the report's steps are the plan's steps.
     this.log(`setup ok: ${setupRec.actions.length} actions`);
     for (const step of plan.steps) await this.runStep(step);
@@ -928,6 +980,24 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   }
 }
 
+/** The kit the run's `extraSetup` gave (`give <wcid> [n]` actions), as setup items: named from what the server called them when it is known. */
+function extraSetupItems(extra: readonly Action[], names: ReadonlyMap<string, string> | undefined): SetupItem[] {
+  const out: SetupItem[] = [];
+  for (const a of extra) {
+    const t = a.kind === 'shard' ? a.verb.trim().split(/\s+/) : [];
+    if (t[0] !== 'give' || !/^\d+$/.test(t[1] ?? '')) continue;
+    out.push({ wcid: Number(t[1]), name: names?.get(t[1]) ?? null, step: 'kit' });
+  }
+  return out;
+}
+
+/** `extra` spliced into a copy of `setup` right before its first `goto` (the kit is given before the character is moved), else appended. `setup` is not changed. */
+export function withExtraSetup(setup: readonly Action[], extra: readonly Action[]): Action[] {
+  if (extra.length === 0) return [...setup];
+  const at = setup.findIndex((a) => a.kind === 'shard' && a.verb.startsWith('goto '));
+  return at < 0 ? [...setup, ...extra] : [...setup.slice(0, at), ...extra, ...setup.slice(at)];
+}
+
 /** `stamp erase <name>` for each of `names`, put right after the plan's `reset inv` (its `reset quests` when it has no `reset inv`); unchanged when it has neither. */
 export function withGateErases(setup: Action[], names: readonly string[]): Action[] {
   if (names.length === 0) return setup;
@@ -947,10 +1017,13 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
   let first: FailureInfo | undefined;
   let total = 0;
   for (let attempt = 1; ; attempt++) {
-    const setup = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
+    const base = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
+    const setup = withExtraSetup(base, o.extraSetup ?? []);
     const out = await attemptOnce(plan, ports, o, setup, attempt);
     total += out.ms;
-    const retry = out.result === 'fail' && out.classification !== 'guide-data' && attempt <= retries;
+    // A gate refusal (`skip:<verb>`) is a plan defect a fresh setup cannot change; the other strict reasons (fallback, notpresent) can be luck, so they retry.
+    const gateRefusal = out.classification === 'strict' && (out.failure?.reason.startsWith('skip:') ?? false);
+    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && attempt <= retries;
     if (retry) { first ??= out.failure ?? undefined; ports.log(`[run] ${plan.guideId} retrying with fresh setup`); continue; }
     const held = out.result === 'pass' || out.result === 'wired';
     const rec: GuideRecord = {
@@ -958,6 +1031,9 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     };
     if (o.repeat !== undefined && o.repeat > 1) rec.repeat = o.repeat;
     if (rec.flaky && first) rec.firstFailure = first;
+    const items = [...distinctSetupItems(plan)];
+    for (const k of extraSetupItems(o.extraSetup ?? [], o.names)) if (!items.some((i) => i.wcid === k.wcid)) items.push(k);
+    if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
     if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;
     return rec;
