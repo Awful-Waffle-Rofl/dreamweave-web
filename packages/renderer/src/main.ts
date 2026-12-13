@@ -10461,7 +10461,6 @@ async function main() {
   });
   // The maps redraw the route when it changes (the pin store and the quest pin already refresh them).
   navSession.store.subscribe(() => { if (isDreamWeave()) refreshMapPins(); });
-  if (debugGlobalsEnabled()) debugBag().navStore = navSession.store; // diagnostics: tools/acgl2-three-census.ts --nav-waypoint sets a route here to show the waypoint
   // DreamWeave UI window snapping (dreamweave/ui/snap): the saved window layout, requested at PlayerDescription and
   // LoginComplete. The session end cancels a held save before it can reach the next character.
   if (isDreamWeave()) {
@@ -24314,6 +24313,8 @@ async function main() {
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },
+    /** Diagnostics: the Nav-to store (tools/acgl2-three-census.ts --nav-waypoint sets a route here to show the waypoint). */
+    get navStore() { return navSession?.store ?? null; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */
     get arrival() { return arrivalRing.debugReadings; },
     /** DreamWeave perf (HUD build split) - the last HUD-first build's steps, slices and times. */
