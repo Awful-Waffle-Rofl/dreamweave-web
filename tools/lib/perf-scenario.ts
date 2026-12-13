@@ -21,6 +21,7 @@ import { cameraZoomToJs } from './camera-pins.ts';
 import { farLimitBoom } from '../../packages/renderer/src/dreamweave/perf/cameraFarLimit.ts';
 import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 // crowd-spawn imports this file back; every use is inside a function, so the cycle never reads a binding before it exists.
+import { applyCrowdSpot, crowdSpotFromEnv } from './crowd-spots.ts';
 import { CrowdTargetError, assertLocalCrowdPage, crowdPlanProblems, godOwedPath, restoreOwedPath } from './crowd-spawn.ts';
 import { HIDE_SKY_EMITTERS_JS, TIER_OPTIONS_JS, textureTierSettledJs } from './gfx-ab-lib.ts';
 import { RealmError, enterRealmTask, readRealmTask, restoreRealmTask, runPrepTask, uninstallChatTapJs } from './perf-realm.ts';
@@ -423,7 +424,8 @@ export function loadScenario(name: string, dir = SCENARIO_DIR): PerfScenario {
   if (!existsSync(p)) throw new Error(`no scenario "${name}" (${listScenarioNames(dir).join(', ') || 'none present'})`);
   const s = parseScenario(readFileSync(p, 'utf8'), `scenario ${name}`);
   if (s.name !== name) throw new Error(`scenario ${name}: the file's "name" is ${JSON.stringify(s.name)}, it must equal the file name`);
-  return s;
+  // CROWD_SPOT=1..3 moves a crowd-ml scenario to another spot of the plateau (crowd-spots.ts); unset or 0 returns the committed scenario unchanged.
+  return applyCrowdSpot(s, crowdSpotFromEnv());
 }
 
 export interface SetsFile { schema: 1; sets: Record<string, string[] | '*'> }
