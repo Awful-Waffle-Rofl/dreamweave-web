@@ -32,6 +32,7 @@
  *    main-loop radar populate routes through it.
  */
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
 import { ObjectDescriptionFlag, RadarBehavior } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 import {
@@ -70,16 +71,13 @@ function fakeMesh(): object {
   };
 }
 
-/** A raycaster stub whose intersectObject reports a fixed hit distance per
- *  mesh (executes the real getObjectAtScreenPos closest-hit logic). */
-function fakeRaycaster(distances: Map<object, number>): { intersectObject: (m: object, r: boolean) => { distance: number }[] } {
-  return {
-    intersectObject: (mesh: object) => {
-      const d = distances.get(mesh);
-      return d === undefined ? [] : [{ distance: d }];
-    },
-  };
-}
+/**
+ * A REAL raycaster down +z from the origin, and (distMesh) a real double-sided plane `d` metres along it: the pick runs
+ * the same traversal and Mesh.raycast the live client does (a stub raycaster with only intersectObject would not carry
+ * the `layers` the drawn-only pick reads).
+ */
+function rayAlongZ(): THREE.Raycaster { return new THREE.Raycaster(new THREE.Vector3(0.1, 0.1, 0), new THREE.Vector3(0, 0, 1)); }
+function distMesh(): THREE.Mesh { return new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })); }
 
 describe('BUG.uihidden-never-read — create-time seeding', () => {
   it('an object arriving with ObjectDescriptionFlag.UiHidden (0x80) is marked uiHidden', () => {
@@ -100,38 +98,35 @@ describe('BUG.uihidden-never-read — create-time seeding', () => {
 });
 
 describe('BUG.uihidden-never-read — getObjectAtScreenPos (retail 004e5ad0 guard)', () => {
-  function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean): ServerObject {
+  /** An object whose mesh is a plane `dist` metres along rayAlongZ(). */
+  function addObj(som: ServerObjectManager, guid: number, uiHidden: boolean, dist: number): ServerObject {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (som as any).buildMesh = () => fakeMesh();
+    (som as any).buildMesh = () => distMesh();
     const obj = som.createObject(makeCreateData(guid, uiHidden ? ObjectDescriptionFlag.UiHidden : 0))!;
+    obj.mesh!.position.set(0, 0, dist);
+    obj.mesh!.updateMatrixWorld(true);
     return obj;
   }
 
   it('a uiHidden closest hit yields NOTHING found (null), not the object behind it', () => {
     const som = makeSOM();
-    const hidden = addObj(som, 1, true);
-    const behind = addObj(som, 2, false);
-    const ray = fakeRaycaster(new Map([[hidden.mesh as object, 1.0], [behind.mesh as object, 5.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)).toBeNull();
+    addObj(som, 1, true, 1.0);
+    addObj(som, 2, false, 5.0);
+    expect(som.getObjectAtScreenPos(rayAlongZ())).toBeNull();
   });
 
   it('a normal closest hit is still returned', () => {
     const som = makeSOM();
-    const front = addObj(som, 1, false);
-    const behind = addObj(som, 2, false);
-    const ray = fakeRaycaster(new Map([[front.mesh as object, 1.0], [behind.mesh as object, 5.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)?.guid).toBe(1);
+    addObj(som, 1, false, 1.0);
+    addObj(som, 2, false, 5.0);
+    expect(som.getObjectAtScreenPos(rayAlongZ())?.guid).toBe(1);
   });
 
   it('a live PropertyBool.UiHidden=false update makes the object pickable again (OnStatUpdated case 0x18)', () => {
     const som = makeSOM();
-    const obj = addObj(som, 1, true);
+    const obj = addObj(som, 1, true, 1.0);
     obj.uiHidden = false; // what the onPublicUpdatePropertyBool handler writes
-    const ray = fakeRaycaster(new Map([[obj.mesh as object, 1.0]]));
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    expect(som.getObjectAtScreenPos(ray as any)?.guid).toBe(1);
+    expect(som.getObjectAtScreenPos(rayAlongZ())?.guid).toBe(1);
   });
 });
 

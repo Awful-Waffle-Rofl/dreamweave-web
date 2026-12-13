@@ -20,13 +20,19 @@ export interface TestPart extends PickPart {
   mesh: THREE.Mesh;
 }
 
-/** The meshes three's recursive raycast of `root` visits, in its order (Raycaster.intersectObject: preorder, layer-tested). */
-function meshesOf(root: THREE.Object3D, layers: THREE.Layers): THREE.Mesh[] {
+/**
+ * The meshes the pick tests, in its order (DrawnPick.intersectDrawn: preorder, layer-tested, a hidden node skipped with its subtree).
+ * `rootExempt`: do not read the root's own `visible` (the player's model, whose visibility the caller applies).
+ */
+function meshesOf(root: THREE.Object3D, layers: THREE.Layers, rootExempt = false): THREE.Mesh[] {
   const out: THREE.Mesh[] = [];
-  root.traverse((o) => {
+  const walk = (o: THREE.Object3D, isRoot: boolean): void => {
+    if (!o.visible && !(isRoot && rootExempt)) return;
     const m = o as THREE.Mesh;
     if (m.raycast === MESH_RAYCAST && layers.test(m.layers)) out.push(m);
-  });
+    for (const c of o.children) walk(c, false);
+  };
+  walk(root, true);
   return out;
 }
 
@@ -67,7 +73,7 @@ export function partsOfScene(scene: PickScene, layers = new THREE.Raycaster().la
     }
   }
   const self: TestPart[] = [];
-  for (const m of meshesOf(scene.self, layers)) {
+  for (const m of meshesOf(scene.self, layers, true)) {
     const rec = recordOf(m, heldCopyGuidAt(m, scene.self), false) as TestPart;
     rec.owner = 0; rec.rootVisible = true; rec.mesh = m;
     self.push(rec);
