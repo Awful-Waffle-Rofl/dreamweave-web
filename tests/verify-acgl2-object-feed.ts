@@ -24,7 +24,7 @@ import {
   ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
-import { HELD_REFRESH_MS, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
+import { CLOCK_EVERY, HELD_REFRESH_MS, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
 import { LIGHT_HIGH, LIGHT_LOW } from '../packages/renderer/src/world/SelectionLighting.ts';
 import { applyViewerFade, viewerFadeLevelQ, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
@@ -1584,9 +1584,9 @@ describe('the local player (A4.7b)', () => {
       const v2 = { ...w.visuals.get(0x80000011)! };
       w.visuals.set(0x80000011, v2);
       expect(a.heldItem(0x80000011)).toBe(item); // the host is not asked every frame
-      clk.t += HELD_REFRESH_MS - 1; src.read();
+      clk.t += HELD_REFRESH_MS - 1; for (let i = 0; i < CLOCK_EVERY; i++) src.read();
       expect(a.heldItem(0x80000011)).toBe(item); // still inside the refresh time, whatever the frame rate
-      clk.t += 2; src.read();
+      clk.t += 2; for (let i = 0; i < CLOCK_EVERY; i++) src.read();
       expect(a.heldItem(0x80000011)).not.toBe(item); // an ObjDescEvent on the item reaches acgl2 within HELD_REFRESH_MS: made again
       expect(a.heldItem(0x80000011)!.lightLevels).toBe(LIGHT_HIGH);
       expect(a.heldItem(0x80000012)).toBeUndefined();

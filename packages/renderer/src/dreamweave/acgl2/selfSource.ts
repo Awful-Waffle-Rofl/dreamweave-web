@@ -53,6 +53,8 @@ export interface SelfSourceDeps {
 
 /** How long (ms) a looked-up desc (or a miss) is trusted before the host is asked again: the host's lookup scans its equipment and allocates, so it is not run every frame. */
 export const HELD_REFRESH_MS = 500;
+/** The clock is read once per this many frames (a power of two): `performance.now()` returned a boxed double, 16 B on every frame it was read (measured on sim, node 22). The refresh is late by at most this many frames. */
+export const CLOCK_EVERY = 16;
 
 interface HeldEntry { visual: SelfHeldVisual | null; obj: Mutable<FeedObject> | null; at: number }
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -68,6 +70,7 @@ export class SelfFeedSource {
   private readonly clock = new Float64Array(1);
   /** Whether `read` last answered a player (a switch to null drops every held slice and level, so a logout needs no call from the host). */
   private live = false;
+  private reads = 0;
 
   constructor(private readonly deps: SelfSourceDeps, private readonly now: () => number = () => performance.now()) {
     this.obj = {
@@ -96,8 +99,8 @@ export class SelfFeedSource {
       if (this.live) { this.live = false; this.reset(); }
       return null;
     }
+    if (!this.live || (++this.reads & (CLOCK_EVERY - 1)) === 0) this.clock[0] = this.now();
     this.live = true;
-    this.clock[0] = this.now();
     const o = this.obj;
     if (o.guid !== guid) o.guid = guid;
     if (o.mesh !== model) o.mesh = model;
