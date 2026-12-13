@@ -4,7 +4,7 @@ import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { objectLightsOf } from '../../effects/ObjectLights.js';
 import { DegradeLod } from '../../models/DegradeLod.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
-import { viewerFadeLevel } from '../../scene/ViewerFade.js';
+import { viewerFadeLevel, viewerFadeLevelQ } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
@@ -36,10 +36,18 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *     and diffuse (`setLuminosity` / `setDiffuse`, every part of that object, a held item is its own object), written only when the levels change;
  *   - a whole-object fade: when every part of the object is at one translucency (what `CPhysicsObj::SetTranslucencyInternal @ 0050f960` leaves, the server's
  *     Translucency, a fade script, a cloak) that value is written with `setTranslucency`, combined with the camera's viewer fade on the root
- *     (`CameraSet::UpdateCamera @ 00458ae0`, the player only: the local player is not fed, so that fade still runs on three);
+ *     (`CameraSet::UpdateCamera @ 00458ae0`, the player only: the LOCAL player, which the host feeds through `sources.player`, A4.7b);
  *   - hidden state, as retail has it (`CPhysicsObj::set_state @ 00514dd0`): a NoDraw root draws nothing (`set_nodraw @ 0050fca0` sets the object's own parts'
  *     no-draw bit), the root is unfiled. A Hidden-only root (0x4000) is still DRAWN (`set_hidden @ 00514c60` gives only its CHILDREN, the held items, NoDraw), so
  *     its held copies are taken out of acgl2 and the holder stays; three's `mesh.visible` is ignored for it (since #495 three draws a Hidden-only object too, frozen, via PHYSICS_NODRAW_MASK and HiddenDraw.ts).
+ *
+ * THE LOCAL PLAYER (A4.7b): it has no ServerObject, so `sources.player` hands the feed its model root, its own part-frame array, its env cell and a held-item lookup
+ * (its held copies hang under the model like any holder's, but the items are not ServerObjects). It is ONE record, created once, posed every frame from the
+ * frames the source gives that frame (never kept), rebuilt when its appearance changes and removed when the source answers null (logout). Every rule above applies
+ * to it, with these differences: the player kind knob (`skipPlayer`, other players) is not consulted, `skipSelf` is; three's root `visible` is false at a full viewer
+ * fade, which acgl2 reads as the fade (translucency 1: parts not drawn, not picked), not as a reason to unfile; and the held copies take the PLAYER's viewer fade
+ * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state acgl2 cannot draw keeps the whole player on
+ * three, which still poses its meshes (picking reads them) and still runs its own viewer fade.
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
@@ -136,6 +144,22 @@ export interface ObjectFeedSources {
   cellVersion?(): number;
   /** The object's palette and texture changes in the shape `appearance.set` takes (null: none). Called once per create, never per frame. Absent: recoloured objects stay on three. */
   appearanceOf?(obj: FeedObject): FeedAppearance | null;
+  /** The local player (A4.7b), or null (no character, logged out). Called once per frame; the answer is ONE object the host rewrites in place (nothing is allocated per call). Absent: three draws the player. */
+  player?(): FeedPlayer | null;
+}
+
+/** The local player as the host gives it to the feed (see ObjectFeedSources.player). */
+export interface FeedPlayer {
+  /** The player's guid. It is never a key of `objects()`. */
+  readonly guid: number;
+  /** The player as a world object: `mesh` is its model root (null = nothing to draw), `subPalettes` / `textureChanges` / `animPartChanges` / `placement` its look (a new array rebuilds it), `physicsState` its own. */
+  readonly obj: FeedObject;
+  /** The player's own animation part frames now (indexed by Setup part index), null = rest pose. Read when posing, never kept. */
+  readonly frames: ArrayLike<FeedFrame | null | undefined> | null;
+  /** The env cell the player stands in as an int32 (the id's bits), 0 outdoors, -1 indoors with no env cell id (the player then stays on three): the model root carries no `objCellId`, the host knows it from the player's own movement. */
+  readonly cell: number;
+  /** The item held in the player's hand by guid (a `wielded_*` copy's `wieldedGuid`), or undefined: it is not a ServerObject, the host builds the slice from its equipment. */
+  heldItem(guid: number): FeedObject | undefined;
 }
 
 export interface ObjectFeedCounts {
@@ -153,6 +177,9 @@ class MatState {
   lit: LightingLevels | null = null;
   /** The translucency last written (initialised with a number, so the store never boxes a double). */
   t = 0;
+  /** The integer inputs (parts' and viewer's translucency in millionths) `t` was computed from; -1 = not computed yet. While both are unchanged the frame does no double arithmetic at all. */
+  qp = -1;
+  qv = -1;
 }
 
 class HeldRec {
@@ -179,6 +206,10 @@ class HeldRec {
 
 class ObjRec {
   h = -1;
+  /** The local player's record (A4.7b): kept outside `recs`, never swept by the guid walk. */
+  self = false;
+  /** The player's guid, set once when the record is made (a test and debug read). */
+  selfGuid = 0;
   readonly mat = new MatState();
   gen = 0;
   kind: ObjectKind = 'item';
@@ -226,7 +257,7 @@ export const HIDE_MASK = PhysicsState.NoDraw;
  * Whether the object carries per-part state acgl2 does not draw yet. A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
  * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): the whole object stays on three. When every
  * part is at ONE translucency (`CPhysicsObj::SetTranslucencyInternal @ 0050f960` writes the same value to every part; at 1 each part also carries the
- * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, and `out[1]` is the number of parts seen (an object with no `part_N`
+ * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, `out[2]` the same value in millionths (an integer, compared without a boxed double), and `out[1]` is the number of parts seen (an object with no `part_N`
  * child keeps the root-level rule in `wants`). Reads, allocates nothing.
  */
 function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
@@ -245,12 +276,12 @@ function partStateOf(mesh: THREE.Object3D, out: Float64Array): boolean {
     const kids = part.children;
     for (let k = 0; k < kids.length; k++) if (kids[k].userData[PART_UNDRAWN_KEY] === true && !hidden) return true;
   }
-  out[0] = t0 / 1e6; out[1] = n;
+  out[0] = t0 / 1e6; out[1] = n; out[2] = t0;
   return false;
 }
 
 /** A cell id names an env cell (a building interior or a dungeon room) when its low 16 bits are 0x0100..0xFFFE. */
-function isEnvCell(id: number): boolean {
+export function isEnvCell(id: number): boolean {
   const c = id & 0xffff;
   return c >= 0x0100 && c < 0xffff;
 }
@@ -269,9 +300,12 @@ function wieldedLocationOf(name: string): number {
 export class Acgl2ObjectFeed {
   private target: Acgl2ObjectTarget | null = null;
   private readonly recs = new Map<number, ObjRec>();
+  /** The local player's record (A4.7b) and this frame's answer of `sources.player` (null when absent or opted out). */
+  private selfRec: ObjRec | null = null;
+  private player: FeedPlayer | null = null;
   private frame = 0;
   private gen = 0;
-  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
   private dresser: Acgl2ObjectDresser | null = null;
   /** The records drawn this frame (posed and filed, in walk order; the host hides their parts): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
   private readonly drawnRecs: ObjRec[] = [];
@@ -279,9 +313,9 @@ export class Acgl2ObjectFeed {
   private readonly entry = new Float64Array(16);
   private readonly cellBuf = new Int32Array(1);
   /** partStateOf's result: [uniform part translucency, parts seen]. */
-  private readonly partScratch = new Float64Array(2);
+  private readonly partScratch = new Float64Array(3);
   /** The same for a held copy (the holder's `partScratch` is still needed after the copies are synced). */
-  private readonly heldScratch = new Float64Array(2);
+  private readonly heldScratch = new Float64Array(3);
   private creates = 0;
   private removes = 0;
   private faults = 0;
@@ -311,6 +345,7 @@ export class Acgl2ObjectFeed {
     const t = this.target;
     if (t) {
       this.recs.forEach((rec) => { if (rec.h >= 0) this.removeFrom(t, rec.h); });
+      if (this.selfRec && this.selfRec.h >= 0) this.removeFrom(t, this.selfRec.h);
     }
     this.forgetAll();
   }
@@ -320,18 +355,20 @@ export class Acgl2ObjectFeed {
   get counts(): ObjectFeedCounts {
     let held = 0;
     this.recs.forEach((r) => { if (r.h >= 0) held++; });
+    const self = this.selfRec;
+    if (self && self.h >= 0) held++;
     return {
-      tracked: this.recs.size, held, drawn: this.drawnN, refused: this.refusedNow,
+      tracked: this.recs.size + (self ? 1 : 0), held, drawn: this.drawnN, refused: this.refusedNow,
       copies: this.copiesNow, copiesRefused: this.copiesRefusedNow,
       creates: this.creates, removes: this.removes, faults: this.faults,
     };
   }
 
   /** Whether acgl2 holds an acgl2 object for this guid (a test and debug read). */
-  handleOf(guid: number): number { return this.recs.get(guid)?.h ?? -1; }
+  handleOf(guid: number): number { const s = this.selfRec; return s !== null && s.selfGuid === guid ? s.h : (this.recs.get(guid)?.h ?? -1); }
 
   /** Whether the object's parts are hidden from three this frame (acgl2 drew it). */
-  isDrawn(guid: number): boolean { return this.recs.get(guid)?.posed === true; }
+  isDrawn(guid: number): boolean { const s = this.selfRec; return s !== null && s.selfGuid === guid ? s.posed : this.recs.get(guid)?.posed === true; }
 
   /**
    * The guid of the world object acgl2's object `h` stands for: an object the feed created, or a held copy it attached (the item's own guid, so a hit on a
@@ -381,6 +418,7 @@ export class Acgl2ObjectFeed {
     this.gen++;
     this.sources.objects().forEach(this.visit);
     this.recs.forEach(this.dropStale);
+    this.visitSelf(knobs);
   }
 
   /** Append the three.js nodes acgl2 drew this frame (the `part_N` children of each drawn object) to `out`: the host hides them for three's main pass. */
@@ -415,23 +453,48 @@ export class Acgl2ObjectFeed {
     }
   };
 
-  private visitOne(obj: FeedObject, guid: number, mesh: THREE.Object3D, rec0: ObjRec | undefined): void {
+  /** The local player (A4.7b): one record, outside the guid walk. Absent, opted out (`skipSelf`) or without a model, it is taken out of acgl2 and three draws it. */
+  private visitSelf(knobs: Acgl2ObjectKnobs): void {
+    const src = this.sources.player;
+    const p = src !== undefined && !knobs.skipSelf ? src() : null;
+    this.player = p;
+    const mesh = p !== null ? p.obj.mesh : null;
+    const rec = this.selfRec;
+    if (p === null || !mesh) {
+      if (rec) { this.teardown(rec); this.selfRec = null; }
+      return;
+    }
+    try {
+      this.visitOne(p.obj, p.guid, mesh, rec ?? undefined, true);
+    } catch (err) {
+      this.faults++;
+      this.onError('self', err);
+      const now = this.selfRec;
+      if (now) this.fault(now);
+    }
+  }
+
+  private visitOne(obj: FeedObject, guid: number, mesh: THREE.Object3D, rec0: ObjRec | undefined, self = false): void {
     let rec = rec0;
     const t = this.target!;
-    if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; this.recs.delete(guid); }
+    if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
-    const take = this.wants(kind, obj, mesh);
+    const take = this.wants(kind, obj, mesh, self);
     const ps0 = stateOf(obj);
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
     // Hidden-only: retail draws the frozen object (three does too since #495), so `mesh.visible` is not read for it; only the host's cell / world / viewer-fade reasons count.
-    const visible = (ps0 & PhysicsState.Hidden) !== 0 ? placed && viewerFadeLevel(mesh) < 1 : mesh.visible && placed;
+    // The local player's root is hidden by three at a full viewer fade (`applyViewerFade`): acgl2 draws that as translucency 1 (fadeOf), so it is not a reason to unfile.
+    const visible = (ps0 & PhysicsState.Hidden) !== 0 ? placed && (self || viewerFadeLevel(mesh) < 1) : (mesh.visible || (self && viewerFadeLevel(mesh) >= 1)) && placed;
     const live = visible && (ps0 & HIDE_MASK) === 0;
     if (!take || !live) {
       // Not drawn by acgl2 this frame: whatever it holds is unfiled (three draws it, or nobody should).
       if (rec) { rec.gen = this.gen; this.unfile(rec); }
       return;
     }
-    if (!rec) { rec = new ObjRec(); rec.gen = this.gen; this.recs.set(guid, rec); }
+    if (!rec) {
+      rec = new ObjRec(); rec.gen = this.gen;
+      if (self) { rec.self = true; rec.selfGuid = guid; this.selfRec = rec; } else this.recs.set(guid, rec);
+    }
     if (rec.h < 0) {
       if (this.frame < rec.retryAt) { this.refusedNow++; return; }
       if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; return; } // later frames: the cap is per frame, not a backoff
@@ -440,7 +503,8 @@ export class Acgl2ObjectFeed {
     // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
     const complete = this.syncCopies(t, rec, obj, mesh);
     if (!complete) { this.unfile(rec); return; }
-    const cell = this.cellOf(mesh);
+    const cell = self ? this.selfCellOf() : this.cellOf(mesh);
+    if (cell === -1) { this.unfile(rec); return; } // the host says the player is indoors but names no env cell: filed outdoors it would draw in the wrong place, so three keeps it
     if (cell !== 0 && this.sources.cellHeld) {
       // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
       const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
@@ -454,7 +518,7 @@ export class Acgl2ObjectFeed {
     const sc = scaleOf(mesh.scale.x);
     if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
-    const ok = t.setPose(rec.h, this.entry, this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
+    const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch);
     rec.posed = true;
@@ -470,9 +534,10 @@ export class Acgl2ObjectFeed {
   // ---- policy --------------------------------------------------------------------------------------------------------------------
 
   /** Whether acgl2 should draw this object (the knobs, and the looks it cannot reproduce yet). */
-  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D): boolean {
+  private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D, self: boolean): boolean {
     const k = this.knobs;
-    if (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem) return false;
+    // The local player answers to `skipSelf` (checked before it is read), not to the kind knob for other players.
+    if (!self && (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem)) return false;
     if (recoloured(obj) && !this.canDress(k)) return false;
     if (partStateOf(mesh, this.partScratch)) return false;
     // A root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see.
@@ -500,6 +565,9 @@ export class Acgl2ObjectFeed {
 
   /** Write the object's translucency: the parts' one value and the root's viewer fade, as `1 - (1 - tp) (1 - tv)`. */
   private fadeOf(t: Acgl2ObjectTarget, h: number, mat: MatState, parts: Float64Array, root: THREE.Object3D): void {
+    const qp = parts[2] | 0, qv = viewerFadeLevelQ(root);
+    if (qp === mat.qp && qv === mat.qv) return;
+    mat.qp = qp; mat.qv = qv;
     const tp = parts[0], tv = viewerFadeLevel(root);
     const fade = tv > 0 ? 1 - (1 - tp) * (1 - tv) : tp;
     if (fade !== mat.t) { mat.t = fade; t.setTranslucency(h, -1, fade); }
@@ -517,7 +585,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: mesh.userData[DegradeLod.NO_DEGRADE_KEY] === true });
+      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rec.self || mesh.userData[DegradeLod.NO_DEGRADE_KEY] === true });
     } catch (err) { this.faults++; this.onError('create', err); }
     if (h < 0) {
       rec.retryAt = this.frame + rec.retryDelay;
@@ -529,7 +597,7 @@ export class Acgl2ObjectFeed {
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
-    rec.mat.lit = null; rec.mat.t = 0; // a new layer object starts from the defaults
+    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; // a new layer object starts from the defaults
     return true;
   }
 
@@ -565,6 +633,8 @@ export class Acgl2ObjectFeed {
 
   private forgetAll(): void {
     this.recs.clear();
+    this.selfRec = null;
+    this.player = null;
     this.guidOfHandle.clear();
     this.drawnRecs.length = 0;
     this.drawnN = 0;
@@ -600,7 +670,7 @@ export class Acgl2ObjectFeed {
         // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy leaves acgl2 (and stays under the holder's hidden-for-three part), the holder stays drawn.
         if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; continue; }
         // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
-        const item = this.sources.objects().get(hr.guid as number);
+        const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
         const eligible = this.heldEligible(item, node);
         if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
         // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
@@ -611,7 +681,8 @@ export class Acgl2ObjectFeed {
         hr.wasEligible = eligible;
         if (hr.ok && item) {
           const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
-          this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, node, this.heldScratch); // heldEligible left this frame's walk of the copy in heldScratch
+          // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
+          this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch);
         }
         if (hr.ok) this.copiesNow++; else { this.copiesRefusedNow++; complete = false; }
       }
@@ -666,7 +737,7 @@ export class Acgl2ObjectFeed {
       if (h >= 0) {
         hr.h = h;
         this.guidOfHandle.set(h, hr.guid as number);
-        hr.mat.lit = null; hr.mat.t = 0;
+        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1;
         if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
@@ -687,6 +758,12 @@ export class Acgl2ObjectFeed {
     if (typeof id !== 'number') return 0;
     const c = id | 0; // int32 first: an id above 2^31 is a heap number, and passing it on as a double allocates
     return isEnvCell(c) ? c : 0;
+  }
+
+  /** The local player's env cell as the host gives it (an int32): 0 = outdoors, an env cell id as it is, -1 = indoors with no env cell id (the player stays on three). An id that is neither (a land cell) is outdoors. */
+  private selfCellOf(): number {
+    const c = this.player!.cell | 0;
+    return c === -1 ? -1 : isEnvCell(c) ? c : 0;
   }
 
   /** The root's position and rotation as a column-major Y-up matrix (no scale: acgl2's layer multiplies the ObjScale in). */

@@ -51,7 +51,7 @@ function recordedCreateObjects(): CreateObjectData[] {
   return events.filter((e) => e.type === 'objectCreate').map((e) => (e as unknown as { data: CreateObjectData }).data);
 }
 
-const KNOBS = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, recolour: true };
+const KNOBS = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const EPS = 1e-6;
 

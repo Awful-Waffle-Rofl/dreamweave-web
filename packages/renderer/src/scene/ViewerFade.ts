@@ -19,6 +19,7 @@ interface FadeState {
 
 const FADE_KEY = 'viewerFade';
 const LEVEL_KEY = 'viewerFadeLevel';
+const LEVEL_Q_KEY = 'viewerFadeLevelQ';
 
 function cloneForFade(m: THREE.Material): THREE.Material {
   const c = m.clone();
@@ -31,6 +32,7 @@ export function applyViewerFade(root: THREE.Object3D, translucency: number): voi
   const t = Math.max(0, Math.min(1, translucency));
   if (root.userData[LEVEL_KEY] === t) return;
   root.userData[LEVEL_KEY] = t;
+  root.userData[LEVEL_Q_KEY] = Math.round(t * 1e6);
   root.visible = t < 1;
   // Fully faded = not drawn, still in the world: a held torch stays lit
   // (BUG.hidden-object-lights-leave-pool).
@@ -57,6 +59,11 @@ export function applyViewerFade(root: THREE.Object3D, translucency: number): voi
     if (Array.isArray(s.faded)) s.faded.forEach(apply); else apply(s.faded);
     child.material = s.faded;
   });
+}
+
+/** `viewerFadeLevel` in millionths, as an integer: a per-frame reader compares it without touching a boxed double (the acgl2 object feed). */
+export function viewerFadeLevelQ(root: THREE.Object3D): number {
+  return (root.userData[LEVEL_Q_KEY] as number | undefined) ?? 0;
 }
 
 /** The fade level last applied to `root` (0 when never faded). */
