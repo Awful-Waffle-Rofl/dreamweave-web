@@ -118,10 +118,10 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   // It shares nothing with acgl2's pick but the drawn rows (handle, level, world matrix) and the dat: no world-geom triangles, no pickGeom arithmetic.
   interface RetailPoly { side: number; nx: number; ny: number; nz: number; d: number; v: number[]; dev: number; len: number }
   interface Row { h: number; level: number; polys: RetailPoly[]; inv: ArrayLike<number> }
-  interface Rules { firstInList: boolean; st2BothSides: boolean; tol: number }
-  const RETAIL: Rules = { firstInList: true, st2BothSides: true, tol: 0 };
-  /** three's rules (nearest triangle, a SidesType 2 polygon front-only), for classifying where acgl2 differs from three on purpose. */
-  const THREE_LIKE: Rules = { firstInList: false, st2BothSides: false, tol: 0 };
+  interface Rules { firstInList: boolean; st2BothSides: boolean; grazing: boolean; tol: number }
+  const RETAIL: Rules = { firstInList: true, st2BothSides: true, grazing: true, tol: 0 };
+  /** three's rules (nearest triangle, a SidesType 2 polygon front-only, a ray in the polygon's plane still hits), for classifying where acgl2 differs from three on purpose. */
+  const THREE_LIKE: Rules = { firstInList: false, st2BothSides: false, grazing: false, tol: 0 };
   const polyCache = new Map<number, RetailPoly[]>();
   const retailPolys = (gfxId: number): RetailPoly[] => {
     const have = polyCache.get(gfxId);
@@ -185,7 +185,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       const dn = dx * p.nx + dy * p.ny + dz * p.nz;
       const both = p.side === 1 || (p.side === 2 && rules.st2BothSides);
       if (!both && dn > 0) continue;
-      if (Math.abs(dn) < 0.0002) continue;
+      if (rules.grazing ? Math.abs(dn) < 0.0002 : dn === 0) continue;
       const t = -(ox * p.nx + oy * p.ny + oz * p.nz + p.d) / dn;
       if (t < 0) continue;
       const px = ox + t * dx, py = oy + t * dy, pz = oz + t * dz;
@@ -254,7 +254,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   const fmt = (g: number, d: number): string => (g ? `${g.toString(16)}@${d.toFixed(6)}` : 'none');
   /** Edge rays: acgl2 tests world-geom's fan TRIANGLES, retail the polygon, so a ray within EDGE m of a polygon edge may legitimately go either way. */
   const EDGE = 1e-4;
-  const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, threeAgree: 0, threeOnPurpose: 0, threeEdge: 0 });
+  const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, grazingRays: 0, threeAgree: 0, threeOnPurpose: 0, threeEdge: 0 });
   type Tally = ReturnType<typeof tally>;
   /**
    * One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray), and against three's answer `three` (guid, distance): where they
@@ -279,6 +279,8 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     const nearest = oracle(rows, o, d, { ...RETAIL, firstInList: false }), st2Front = oracle(rows, o, d, { ...RETAIL, st2BothSides: false });
     if (!same(g(nearest.h), nearest.t, g(r.h), r.t)) n.firstInListRays++;
     if (!same(g(st2Front.h), st2Front.t, g(r.h), r.t)) n.st2BackRays++;
+    const graze = oracle(rows, o, d, { ...RETAIL, grazing: false });
+    if (!same(g(graze.h), graze.t, g(r.h), r.t)) n.grazingRays++;
     if (same(mg, md, three.guid, three.distance)) n.threeAgree++;
     else {
       const tl = oracle(rows, o, d, THREE_LIKE);

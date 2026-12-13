@@ -259,6 +259,7 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
       ? triangle(positions, ic, ib, ia, true)
       : triangle(positions, ia, ib, ic, backfaceCulling);
     if (!hit) continue;
+    if (retail !== null && grazing(positions, ia, ib, ic)) continue;
     // Vector3.applyMatrix4 of the local hit point, then the distance from the world ray origin.
     const hx = HIT[0], hy = HIT[1], hz = HIT[2];
     const w = 1 / (e[3] * hx + e[7] * hy + e[11] * hz + e[15]);
@@ -275,6 +276,18 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
   DIST[0] = best;
 }
 
+/**
+ * Retail's grazing-ray rule: `Plane::compute_time_of_intersection @ 00538320` takes no hit when |dir . N| < 0.0002, a ray all but lying in the polygon's
+ * plane (three's watertight test still finds one there, at a distance set by rounding). LOC's direction is unit; retail's is 1 / |scale| long, the same for
+ * the unit scales objects use.
+ */
+function grazing(p: ArrayLike<number>, ia: number, ib: number, ic: number): boolean {
+  const e1x = p[ib] - p[ia], e1y = p[ib + 1] - p[ia + 1], e1z = p[ib + 2] - p[ia + 2];
+  const e2x = p[ic] - p[ia], e2y = p[ic + 1] - p[ia + 1], e2z = p[ic + 2] - p[ia + 2];
+  const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= 0.0002 * Math.sqrt(nx * nx + ny * ny + nz * nz));
+}
+
 /** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
 let RETAIL_BOTH: ArrayLike<number> | null = null;
 
@@ -285,7 +298,8 @@ let RETAIL_BOTH: ArrayLike<number> | null = null;
  *     list order and stops at the first `CPolygon::polygon_hits_ray` that returns a hit (a polygon's fan triangles are consecutive, so the first triangle hit
  *     belongs to the first polygon hit);
  *   - sidedness is per triangle: `bothSides[t]` nonzero is hit from either side, zero from the front only (`CPolygon::polygon_hits_ray @ 005395e0` rejects a
- *     back-facing polygon only when its `sides_type` is 0). `part.side` is ignored.
+ *     back-facing polygon only when its `sides_type` is 0). `part.side` is ignored;
+ *   - a ray within 0.0002 of the triangle's plane (|dir . N|) does not hit it (`grazing`).
  * The answer is written to `out[0]` (Infinity for none). Allocates nothing.
  */
 export function rayPartFirstHitBuf(ray: ArrayLike<number>, part: PickPart, bothSides: ArrayLike<number>, out: Float64Array): void {

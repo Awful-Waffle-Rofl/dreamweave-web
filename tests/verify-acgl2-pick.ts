@@ -350,6 +350,20 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     // side only (README "Picking").
   });
 
+  it('retail rule 3: a ray all but lying in a polygon\'s plane (|dir . N| < 0.0002) does not hit it (Plane::compute_time_of_intersection @ 00538320)', () => {
+    const s = scene();
+    const q = gfxMesh(s, [{ sides: 1, y: 0 }]);
+    defineOne(s, 0x02000070, 70, [q.mi]);
+    const h = place(s, 0x02000070, 90, 1.5, 30);
+    drawFrame(s);
+    // Along +x, crossing the quad's plane (z = 30) at x = 90, the middle of the quad: tilted 1e-5 (grazing, no hit) and 1e-3 (a hit at 10 m).
+    const tilted = (k: number): Ray => { const n = Math.hypot(1, k); return ray([80, 1.5, 30 - 10 * k], [1 / n, 0, k / n]); };
+    expect(s.so.pick(tilted(1e-5))).toBeNull();
+    const hit = s.so.pick(tilted(1e-3))!;
+    expect(hit.handle).toBe(h);
+    expect(hit.distance).toBeCloseTo(10 * Math.hypot(1, 1e-3), 6);
+  });
+
   it('allocates nothing per pick once warm (hits and misses over 20 objects); the probe sees an allocation when one is added', () => {
     const s = scene();
     const m = quadMesh(s, 1, true), m2 = quadMesh(s, 1, false);
