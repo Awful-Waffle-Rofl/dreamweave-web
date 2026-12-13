@@ -180,6 +180,7 @@ import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, door
 import { DoorwayQueries, applyQuerySuspension, chooseDoorwayQueries, queryRuleForced, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
 import { cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive } from './dreamweave/gfx/shadows/live.js';
+import { ensureThreePoseFor } from './dreamweave/perf/threePose.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
@@ -18055,6 +18056,7 @@ async function main() {
       objectScreenPoint: (guid: number): { x: number; y: number; found: number } | null => {
         const obj = serverObjectManager?.getObject(guid);
         if (!obj?.mesh || !sceneManager.renderer) return null;
+        ensureThreePoseFor(obj.mesh); // A5.5: see threePose.ts
         const c = new THREE.Box3().setFromObject(obj.mesh).getCenter(new THREE.Vector3()).project(sceneManager.camera);
         if (c.z > 1) return null;
         const rect = sceneManager.renderer.domElement.getBoundingClientRect();
@@ -22540,6 +22542,7 @@ async function main() {
   const nametagMeshHeight = (guid: number, mesh: THREE.Object3D): number => {
     let h = nametagHeights.get(guid);
     if (h === undefined) {
+      ensureThreePoseFor(mesh); // A5.5: the box composes from the parts' local poses, which three does not write for an object acgl2 draws
       nametagBox.setFromObject(mesh);
       // Not drawn yet (its parts still loading): no height to keep; measured again next time.
       if (nametagBox.isEmpty()) return 0;

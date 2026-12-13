@@ -4,6 +4,7 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { MotionManager } from './MotionManager.js';
 import type { SequenceMotion } from './SequenceFrame.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
+import { clearThreePoseSource, isThreePoseSkipped, registerThreePoseSource } from '../dreamweave/perf/threePose.js';
 
 /**
  * Collect a setup group's DIRECT `part_N` children, indexed by N (holes are
@@ -79,6 +80,8 @@ export class AnimatedEntity {
     // Collect part children sorted by part index
     this.collectParts();
     setPartHost(group, this.partHost);
+    // A5.5: how to pose the parts from the sequence's current frame when the acgl2 feed gives the object back to three (threePose.ts).
+    registerThreePoseSource(group, () => this.poseCurrent());
   }
 
   /**
@@ -100,6 +103,10 @@ export class AnimatedEntity {
    */
   update(deltaTime: number, motion?: SequenceMotion): void {
     this.motionManager.update(deltaTime, motion);
+
+    // A5.5: acgl2 draws this object and nothing reads its three.js part nodes (threePose.ts): the step above ran (hooks, root motion, the part frames
+    // the acgl2 feed poses from), the write onto the part nodes did not.
+    if (isThreePoseSkipped(this.group)) return;
 
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
@@ -148,9 +155,11 @@ export class AnimatedEntity {
    */
   rebind(group: THREE.Group): void {
     setPartHost(this.group, null);
+    clearThreePoseSource(this.group);
     this.group = group;
     this.collectParts();
     setPartHost(group, this.partHost);
+    registerThreePoseSource(group, () => this.poseCurrent());
   }
 
   /**

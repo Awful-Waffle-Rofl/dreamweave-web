@@ -17,7 +17,7 @@ import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { LIGHT_HIGH } from '../packages/renderer/src/world/SelectionLighting.ts';
 
 const N = 80, PARTS = 6, FRAMES = 1500;
-const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: false };
+const K: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: false, keepThreePose: false };
 
 /** A target that accepts everything and keeps nothing per call (no map writes: its own cost must not be in the window). */
 class NullTarget implements Acgl2ObjectTarget {

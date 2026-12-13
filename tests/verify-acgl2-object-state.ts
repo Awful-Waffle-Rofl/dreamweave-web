@@ -39,7 +39,7 @@ import { addChain, addMesh, blockId, makeRec, matrix, rig as worldRig } from './
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
-const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
+const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, keepThreePose: false };
 
 // ---------------------------------------------------------------------------------------------------------------- the recording layer
 

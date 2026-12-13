@@ -155,7 +155,7 @@ if (MODE === 'acgl2') {
   for (let bx = 0xa8; bx <= 0xaa; bx++) for (let by = 0xb3; by <= 0xb5; by++) a.world!.addBlock(((bx << 24) | (by << 16)) >>> 0);
   const feed = new Acgl2ObjectFeed({ objects: () => som.getAllObjects(), frames: (g) => som.partFramesOf(g), appearanceOf: (o) => som.appearanceOf(o) });
   feed.attach(a.serverObjects as never, a.appearance as never);
-  const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
+  const knobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, keepThreePose: false };
   const TARGET = { framebuffer: null, width: 1568, height: 775 };
   const rayLike = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
   const arms: Record<string, () => unknown> = {

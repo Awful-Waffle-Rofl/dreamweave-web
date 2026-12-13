@@ -10,6 +10,8 @@ import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
 import type { Acgl2ObjectKnobs } from './switch.js';
+import { nearCasterPoseNet } from '../gfx/shadows/live.js';
+import { hasThreePoseSource, mayCastShadow, setThreePoseSkipped, wakeAllThreePose, wakeThreePose } from '../perf/threePose.js';
 
 /**
  * The host's server-object feed for acgl2 (M3, A3.3): creatures, NPCs, players, items on the ground and the items they hold are POSED into acgl2's
@@ -225,6 +227,8 @@ class ObjRec {
   animPartChanges: unknown = null;
   /** Posed and filed on the last update: three's part nodes are hidden this frame. */
   posed = false;
+  /** three's pose and matrix walk of this object's part nodes are skipped (A5.5, threePose.ts). */
+  poseSkipped = false;
   /** The env cell id last asked about, the hub version it was asked at and the answer. */
   cellId = 0;
   cellVer = -1;
@@ -305,7 +309,7 @@ export class Acgl2ObjectFeed {
   private player: FeedPlayer | null = null;
   private frame = 0;
   private gen = 0;
-  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
+  private knobs: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, keepThreePose: false };
   private dresser: Acgl2ObjectDresser | null = null;
   /** The records drawn this frame (posed and filed, in walk order; the host hides their parts): `drawnRecs[0..drawnN)`. Written by index, never cleared with `length = 0` (that frees the backing store and the next frame's pushes grow it again). */
   private readonly drawnRecs: ObjRec[] = [];
@@ -332,12 +336,14 @@ export class Acgl2ObjectFeed {
     if (this.target !== null && this.target !== target) this.forgetAll();
     this.target = target;
     this.dresser = dresser;
+    nearCasterPoseNet.fn = this.poseNet;
   }
 
   /** Stop feeding and drop the books WITHOUT calling the target (it is gone or failed). */
   detach(): void {
     this.target = null;
     this.forgetAll();
+    if (nearCasterPoseNet.fn === this.poseNet) nearCasterPoseNet.fn = null;
   }
 
   /** Take every object back out of acgl2 (the switch went off): the target stays attached and the next `update` builds them again. */
@@ -415,6 +421,7 @@ export class Acgl2ObjectFeed {
     this.knobs = knobs;
     if (!this.target) return;
     if (knobs.off) { this.release(); return; }
+    if (knobs.keepThreePose) this.wakePoses();
     this.gen++;
     this.sources.objects().forEach(this.visit);
     this.recs.forEach(this.dropStale);
@@ -523,12 +530,54 @@ export class Acgl2ObjectFeed {
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch);
     rec.posed = true;
     this.drawnRecs[this.drawnN++] = rec;
+    this.decidePose(rec, mesh, obj, self);
   }
 
   private readonly dropStale = (rec: ObjRec, guid: number): void => {
     if (rec.gen === this.gen) return;
     this.recs.delete(guid);
     this.teardown(rec);
+  };
+
+  // ---- three's pose (A5.5) ---------------------------------------------------------------------------------------------------------
+
+  /**
+   * Whether three may stop posing and walking this object's part nodes (threePose.ts has the reader audit). Not for the local player (the camera, the
+   * first-person fade and the equipment code read its model), not under the `keepThreePose` knob, not for a root with no pose source (an object that
+   * is not an AnimatedEntity: its parts are never re-posed anyway), not for a root with object lights (the carrier follows the owner) and not for a
+   * root three's sun shadow pass may draw as a caster this frame.
+   */
+  private decidePose(rec: ObjRec, mesh: THREE.Object3D, obj: FeedObject, self: boolean): void {
+    const skip = !self && !this.knobs.keepThreePose && hasThreePoseSource(mesh) && objectLightsOf(mesh).length === 0
+      && !mayCastShadow(mesh, (obj.itemType & ItemType.Creature) !== 0);
+    if (skip) { rec.poseSkipped = setThreePoseSkipped(mesh, true); return; }
+    this.wakePose(rec);
+  }
+
+  /** Give the object's part nodes back to three: posed from the animation's current frame, matrices refreshed (no-op when it was not skipped). */
+  private wakePose(rec: ObjRec): void {
+    if (!rec.poseSkipped) return;
+    rec.poseSkipped = false;
+    if (rec.mesh) wakeThreePose(rec.mesh);
+  }
+
+  private wakePoses(): void {
+    this.recs.forEach(this.wakeRecPose);
+    if (this.selfRec) this.wakePose(this.selfRec);
+  }
+
+  private readonly wakeRecPose = (rec: ObjRec): void => { this.wakePose(rec); };
+
+  /**
+   * The shadow pass fitted its near cascade and is about to draw casters (nearCasterPoseNet): wake every skipped object that may cast into it. Never throws:
+   * a failure wakes everything, so no caster is drawn from a stale pose.
+   */
+  private readonly poseNet = (): void => {
+    try { this.recs.forEach(this.netOne); } catch (err) { this.faults++; this.onError('pose-net', err); wakeAllThreePose(); }
+  };
+
+  private readonly netOne = (rec: ObjRec): void => {
+    if (rec.poseSkipped && rec.mesh && mayCastShadow(rec.mesh, rec.kind !== 'item')) this.wakePose(rec);
   };
 
   // ---- policy --------------------------------------------------------------------------------------------------------------------
@@ -603,6 +652,7 @@ export class Acgl2ObjectFeed {
 
   /** Take the object (and, with it, its held copies) out of acgl2. */
   private teardown(rec: ObjRec): void {
+    this.wakePose(rec);
     const t = this.target;
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
@@ -625,6 +675,7 @@ export class Acgl2ObjectFeed {
 
   /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
   private unfile(rec: ObjRec): void {
+    this.wakePose(rec);
     if (!rec.posed) return;
     rec.posed = false;
     const t = this.target;
@@ -632,6 +683,7 @@ export class Acgl2ObjectFeed {
   }
 
   private forgetAll(): void {
+    wakeAllThreePose();
     this.recs.clear();
     this.selfRec = null;
     this.player = null;

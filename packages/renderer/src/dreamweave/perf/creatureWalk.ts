@@ -30,6 +30,7 @@
 import * as THREE from 'three';
 import { pagePerfSwitch } from './perfSwitch.js';
 import { isDreamWeave } from '../edition.js';
+import { isThreePoseSkipped } from './threePose.js';
 
 /** Marks a root whose updateMatrixWorld is the owned walk (not a behaviour of its own): skip-when-hidden and the invariant treat it as plain. */
 export const OWNED_WALK: unique symbol = Symbol('dwOwnedWalk');
@@ -47,7 +48,7 @@ export function creatureWalkOverride(): boolean | null { return override; }
 export function creatureWalkOn(): boolean { return override ?? creatureWalkPage(); }
 
 /** Owned-walk calls since the last read (the perf-lab control counts them per frame). */
-export const creatureWalkStats = { walks: 0 };
+export const creatureWalkStats = { walks: 0, poseSkippedWalks: 0 };
 
 const baseUpdateMatrixWorld = THREE.Object3D.prototype.updateMatrixWorld;
 
@@ -163,10 +164,43 @@ function captureRest(n: THREE.Object3D, r: Float64Array): void {
   for (let i = 0; i < 16; i++) r[12 + i] = e[i];
 }
 
+/** A `part_N` node (a direct child of a server object's root): what the pose skip (threePose.ts) leaves out of the walk. */
+function isPartNode(c: THREE.Object3D): boolean { return c.name.length > 5 && c.name.startsWith('part_'); }
+
+/**
+ * walkOwned for a root whose part poses are skipped (A5.3 -> A5.5, threePose.ts): the root's own matrices and every child that is not a `part_N`
+ * node (object lights, anchors) are walked as ever; the part subtrees are left as they were, stale until the root wakes.
+ */
+function walkOwnedSkippingParts(n: THREE.Object3D, force: boolean): void {
+  if (n.matrixAutoUpdate) n.updateMatrix();
+  if (n.matrixWorldNeedsUpdate || force) {
+    if (n.matrixWorldAutoUpdate === true) {
+      if (n.parent === null) n.matrixWorld.copy(n.matrix);
+      else n.matrixWorld.multiplyMatrices(n.parent.matrixWorld, n.matrix);
+    }
+    n.matrixWorldNeedsUpdate = false;
+    force = true;
+  }
+  const children = n.children;
+  for (let i = 0, l = children.length; i < l; i++) {
+    const c = children[i];
+    if (isPartNode(c)) continue;
+    if (delegates(c)) { c.updateMatrixWorld(force); continue; }
+    walkOwned(c, force);
+  }
+}
+
 function ownedUpdateMatrixWorld(this: THREE.Object3D, force?: boolean): void {
   if (!creatureWalkOn()) { baseUpdateMatrixWorld.call(this, force); return; }
   creatureWalkStats.walks++;
   const rest = (this as Owned)[FROZEN_REST];
+  if (isThreePoseSkipped(this)) {
+    creatureWalkStats.poseSkippedWalks++;
+    walkOwnedSkippingParts(this, force === true);
+    // The part world matrices are no longer what the rest capture says: the first walk after the wake must be a full one.
+    if (rest !== undefined) rest[0] = 0;
+    return;
+  }
   if (rest !== undefined) {
     // A held root at rest (same local transform and parent world as its last walk): its world matrix is current whatever force it was handed,
     // so skip its compose and multiply, and with them the forced multiply of every held node below it. Anything else walks as a stock root does.

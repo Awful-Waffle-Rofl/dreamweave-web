@@ -26,6 +26,7 @@ import { DegradeLod } from '../models/DegradeLod.js';
 import { CELL_LIGHTING_KEY } from '../models/RetailLighting.js';
 import { PART_SCRIPT_MATERIAL_KEY, setPartMaterialValue, type PartScriptMaterial } from '../models/PartMaterialState.js';
 import { partOrMaterialize } from '../models/ElidedParts.js';
+import { ensureThreePoseFor } from '../dreamweave/perf/threePose.js';
 import { TRANSLUCENCY_KEY, DEFAULT_TRANSLUCENCY, carryPartTranslucency, objectPart, objectParts, partMeshes, setObjectTranslucency, setPartTranslucency } from '../models/ObjectTranslucency.js';
 
 /**
@@ -173,6 +174,8 @@ export function makeEmitterFrameSource(node: THREE.Object3D, offset: { x: number
       // mid-login left those bubbles standing where the player had been.
       if (!wasInScene) wasInScene = inScene();
       else if (!inScene()) return false;
+      // A5.5: the parts of an object acgl2 draws are not posed on three; an emitter that rides one needs the pose (threePose.ts).
+      ensureThreePoseFor(node);
       node.updateWorldMatrix(true, false);
       node.matrixWorld.decompose(outPos, outQuat, EMITTER_SCALE_SCRATCH);
       return true;

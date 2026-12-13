@@ -43,6 +43,11 @@ export const nearCasterRecord = { valid: false, cx: 0, cy: 0, cz: 0, sx: 0, sy: 
  * offscreen-objects safety net wakes any suppressed creature inside the volume actually fitted.
  */
 export const nearCasterHook: { fn: (() => void) | null } = { fn: null };
+/**
+ * A5.5 (dreamweave/perf/threePose.ts): called by `callNearCasterHook` before `nearCasterHook`, whether or not that one is installed. The acgl2 object feed
+ * wakes the server objects whose three.js pose it skipped that the shadow pass is about to draw as casters. The listener must not throw.
+ */
+export const nearCasterPoseNet: { fn: (() => void) | null } = { fn: null };
 
 /**
  * Publish the near cascade the shadow pass just fitted into nearCasterRecord (pass.ts recordNear): `center` is the fit's
@@ -66,6 +71,9 @@ export function publishNearCaster(
  * not take the shadows down (the offscreen-objects wiring catches its own failures and turns itself off first).
  */
 export function callNearCasterHook(): void {
+  // A5.5: the acgl2 feed's pose net runs first (it wakes a pose-skipped creature inside the volume just fitted); it never throws.
+  const poseNet = nearCasterPoseNet.fn;
+  if (poseNet) poseNet();
   const fn = nearCasterHook.fn;
   if (!fn) return;
   try { fn(); } catch (err) {

@@ -11,7 +11,7 @@ import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObjec
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { LIGHT_HIGH, LIGHT_LOW, type LightingCopies } from '../packages/renderer/src/world/SelectionLighting.ts';
 
-const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true };
+const KNOBS: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, keepThreePose: false };
 
 function model(): THREE.Group {
   const g = new THREE.Group();

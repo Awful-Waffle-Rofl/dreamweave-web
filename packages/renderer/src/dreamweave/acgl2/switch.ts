@@ -30,6 +30,12 @@ export interface Acgl2ObjectKnobs {
   /** The local player (A4.7b): `?acgl2skip=self` leaves it, and its viewer fade, on three. */
   skipSelf: boolean;
   recolour: boolean;
+  /**
+   * A5.5 (dreamweave/perf/threePose.ts): keep posing and walking the three.js part nodes of the objects acgl2 draws, as before A5.5 (the A/B arm `keepThreePose`).
+   * Default off: three does no per-part work for an object acgl2 draws, unless something reads it (the reader audit is the header of threePose.ts).
+   * `?acgl2keepthreepose=1`.
+   */
+  keepThreePose: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -46,6 +52,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipHeld: skip.has('held'),
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
+    keepThreePose: flag(q.get('acgl2keepthreepose')),
   };
 }
 
