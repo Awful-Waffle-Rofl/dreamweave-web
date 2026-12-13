@@ -181,7 +181,7 @@ interface Slot {
 const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
 /**
  * Position and unit orientation of an affine column-major matrix, the arithmetic of `Matrix4.decompose` (the same as `world/Billboard.ts decomposeInto`) with the
- * column lengths taken by `Math.sqrt`: `Math.hypot` boxes its result on every call and this runs per emitter per update (tests/verify-acgl2-particles-alloc.ts).
+ * column lengths taken by `Math.sqrt`: `Math.hypot` boxes its result on every call and this runs per emitter per update (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments).
  */
 function poseOf(m: ArrayLike<number>, pos: Float64Array, q: { x: number; y: number; z: number; w: number }): void {
   let sx = Math.sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
@@ -668,7 +668,7 @@ export class Particles {
     let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
     let sharedDist = 0;
     const heading = this.headingSrc;
-    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules"); not `Math.hypot` either, which V8 does not inline and whose boxed result allocates per call (tests/verify-acgl2-particles-alloc-noinline.ts)
+    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules"); not `Math.hypot` either, which V8 does not inline and whose boxed result allocates per call (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments)
     const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
     let cellDist = 0;
     if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
