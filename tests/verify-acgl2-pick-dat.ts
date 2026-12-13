@@ -116,7 +116,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   // |dir . N| >= 0.0002 and t >= 0, then CPolygon::point_in_polygon @ 00538d90 needs (p - prev) . (N x edge) >= 0 on every edge. The plane is
   // CPolygon::make_plane @ 005383d0's: the fan's summed cross products, normalised, d = -(mean of N . v). Across parts the strictly nearer hit wins.
   // It shares nothing with acgl2's pick but the drawn rows (handle, level, world matrix) and the dat: no world-geom triangles, no pickGeom arithmetic.
-  interface RetailPoly { side: number; nx: number; ny: number; nz: number; d: number; v: number[] }
+  interface RetailPoly { side: number; nx: number; ny: number; nz: number; d: number; v: number[]; dev: number; len: number }
   interface Row { h: number; level: number; polys: RetailPoly[]; inv: ArrayLike<number> }
   interface Rules { firstInList: boolean; st2BothSides: boolean; tol: number }
   const RETAIL: Rules = { firstInList: true, st2BothSides: true, tol: 0 };
@@ -145,7 +145,9 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       nx /= len; ny /= len; nz /= len;
       let dd = 0;
       for (let i = 0; i < n; i++) dd += nx * v[i * 3] + ny * v[i * 3 + 1] + nz * v[i * 3 + 2];
-      out.push({ side: p.sidesType, nx, ny, nz, d: -dd / n, v });
+      let dev = 0;
+      for (let i = 0; i < n; i++) dev = Math.max(dev, Math.abs(nx * v[i * 3] + ny * v[i * 3 + 1] + nz * v[i * 3 + 2] - dd / n));
+      out.push({ side: p.sidesType, nx, ny, nz, d: -dd / n, v, dev, len });
     }
     polyCache.set(gfxId, out);
     return out;
@@ -170,6 +172,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     }
     return out;
   };
+  let partSlack = 0;
   /** The part's answer under `rules`: the world distance of its first (or nearest) polygon hit, Infinity for none. */
   const partT = (r: Row, o: THREE.Vector3, d: THREE.Vector3, rules: Rules): number => {
     const e = r.inv;
@@ -195,22 +198,63 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
         if (s < -rules.tol * Math.hypot(ex, ey, ez)) inside = false;
       }
       if (!inside) continue;
-      if (rules.firstInList) return t;
-      if (t < best) best = t;
+      // How far the polygon's fan triangles can lie from its plane along this ray (a non-planar polygon: acgl2 tests the triangles, retail the plane).
+      if (rules.firstInList) { partSlack = p.dev / Math.abs(dn); return t; }
+      if (t < best) { best = t; partSlack = p.dev / Math.abs(dn); }
     }
     return best;
   };
-  const oracle = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, rules: Rules): { h: number; t: number; level: number } => {
-    let t = Infinity, h = -1, level = -1;
-    for (const r of rows) { const pt = partT(r, o, d, rules); if (pt < t) { t = pt; h = r.h; level = r.level; } }
-    return { h, t, level };
+  /** Diagnostic for a ray acgl2 answers on object `h` where the oracle does not: every polygon of `h` whose fan triangles the ray crosses, and why the oracle passes it. */
+  const whyMiss = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, h: number, label: string): void => {
+    const lines: string[] = [`[a53b] WHY ${label} handle ${h}`];
+    for (const r of rows) {
+      if (r.h !== h) continue;
+      const e = r.inv;
+      const qx = e[0] * o.x + e[4] * o.y + e[8] * o.z + e[12], qy = e[1] * o.x + e[5] * o.y + e[9] * o.z + e[13], qz = e[2] * o.x + e[6] * o.y + e[10] * o.z + e[14];
+      const rx = e[0] * d.x + e[4] * d.y + e[8] * d.z, ry = e[1] * d.x + e[5] * d.y + e[9] * d.z, rz = e[2] * d.x + e[6] * d.y + e[10] * d.z;
+      const O = [qx, qz, qy], D = [rx, rz, ry];
+      r.polys.forEach((p, pi) => {
+        const n = p.v.length / 3;
+        for (let i = 1; i + 1 < n; i++) {
+          const A = [p.v[0], p.v[1], p.v[2]], B = [p.v[i * 3], p.v[i * 3 + 1], p.v[i * 3 + 2]], C = [p.v[i * 3 + 3], p.v[i * 3 + 4], p.v[i * 3 + 5]];
+          const e1 = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], e2 = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+          const pv = [D[1] * e2[2] - D[2] * e2[1], D[2] * e2[0] - D[0] * e2[2], D[0] * e2[1] - D[1] * e2[0]];
+          const det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+          if (Math.abs(det) < 1e-12) continue;
+          const tv = [O[0] - A[0], O[1] - A[1], O[2] - A[2]];
+          const u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det;
+          const qv = [tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]];
+          const w = (D[0] * qv[0] + D[1] * qv[1] + D[2] * qv[2]) / det;
+          if (u < 0 || w < 0 || u + w > 1) continue;
+          const t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det;
+          if (t < 0) continue;
+          const dn = D[0] * p.nx + D[1] * p.ny + D[2] * p.nz;
+          const tp = -(O[0] * p.nx + O[1] * p.ny + O[2] * p.nz + p.d) / dn;
+          const edges: string[] = [];
+          for (let k = 0, j = n - 1; k < n; j = k++) {
+            const ex = p.v[k * 3] - p.v[j * 3], ey = p.v[k * 3 + 1] - p.v[j * 3 + 1], ez = p.v[k * 3 + 2] - p.v[j * 3 + 2];
+            const px = O[0] + tp * D[0], py = O[1] + tp * D[1], pz = O[2] + tp * D[2];
+            const sv = (px - p.v[j * 3]) * (ez * p.ny - ey * p.nz) + (py - p.v[j * 3 + 1]) * (ex * p.nz - ez * p.nx) + (pz - p.v[j * 3 + 2]) * (ey * p.nx - ex * p.ny);
+            edges.push((sv / (Math.hypot(ex, ey, ez) || 1)).toExponential(2));
+          }
+          lines.push(`  poly ${pi} n=${n} sides=${p.side} level=${r.level} fanTri=${i} tFan=${t.toFixed(6)} tPlane=${tp.toFixed(6)} dn=${dn.toExponential(3)} dev=${p.dev.toExponential(2)} len=${p.len.toExponential(2)} edgeDist=[${edges.join(',')}] verts=${JSON.stringify(p.v.map((x) => +x.toFixed(4)))}`);
+        }
+      });
+    }
+    console.log(lines.slice(0, 12).join('\n')); // eslint-disable-line no-console
+  };
+  let whyCount = 0;
+  const oracle = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, rules: Rules): { h: number; t: number; level: number; slack: number } => {
+    let t = Infinity, h = -1, level = -1, slack = 0;
+    for (const r of rows) { const pt = partT(r, o, d, rules); if (pt < t) { t = pt; h = r.h; level = r.level; slack = partSlack; } }
+    return { h, t, level, slack };
   };
   const EPS_R = 1e-5;
   const same = (g1: number, d1: number, g2: number, d2: number): boolean => g1 === g2 && (g1 === 0 || Math.abs(d1 - d2) <= EPS_R);
   const fmt = (g: number, d: number): string => (g ? `${g.toString(16)}@${d.toFixed(6)}` : 'none');
   /** Edge rays: acgl2 tests world-geom's fan TRIANGLES, retail the polygon, so a ray within EDGE m of a polygon edge may legitimately go either way. */
   const EDGE = 1e-4;
-  const tally = () => ({ rays: 0, answers: 0, agree: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, threeAgree: 0, threeOnPurpose: 0, threeEdge: 0 });
+  const tally = () => ({ rays: 0, answers: 0, agree: 0, nonPlanar: 0, edge: 0, firstInListRays: 0, st2BackRays: 0, threeAgree: 0, threeOnPurpose: 0, threeEdge: 0 });
   type Tally = ReturnType<typeof tally>;
   /**
    * One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray), and against three's answer `three` (guid, distance): where they
@@ -223,10 +267,14 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     n.rays++;
     if (mine) n.answers++;
     if (same(mg, md, g(r.h), r.t)) n.agree++;
+    else if (mine && mg === g(r.h) && r.slack > 0 && Math.abs(md - r.t) <= r.slack + EPS_R) n.nonPlanar++;
     else {
       const wide = oracle(rows, o, d, { ...RETAIL, tol: EDGE }), narrow = oracle(rows, o, d, { ...RETAIL, tol: -EDGE });
       if (same(mg, md, g(wide.h), wide.t) || same(mg, md, g(narrow.h), narrow.t)) n.edge++;
-      else diffs.push(`${label}: acgl2 ${fmt(mg, md)} vs retail ${fmt(g(r.h), r.t)}`);
+      else {
+        diffs.push(`${label}: acgl2 ${fmt(mg, md)} vs retail ${fmt(g(r.h), r.t)}`);
+        if (mine && (mg !== g(r.h)) && whyCount < 6) { whyCount++; whyMiss(rows, o, d, feed.handleOf(mg), label); }
+      }
     }
     const nearest = oracle(rows, o, d, { ...RETAIL, firstInList: false }), st2Front = oracle(rows, o, d, { ...RETAIL, st2BothSides: false });
     if (!same(g(nearest.h), nearest.t, g(r.h), r.t)) n.firstInListRays++;
@@ -238,7 +286,10 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       else {
         const wide = oracle(rows, o, d, { ...THREE_LIKE, tol: EDGE }), narrow = oracle(rows, o, d, { ...THREE_LIKE, tol: -EDGE });
         if (same(three.guid, three.distance, g(wide.h), wide.t) || same(three.guid, three.distance, g(narrow.h), narrow.t)) n.threeEdge++;
-        else threeDiffs.push(`${label}: three ${fmt(three.guid, three.distance)} vs three's rules over the dat ${fmt(g(tl.h), tl.t)} (acgl2 ${fmt(mg, md)})`);
+        else {
+          threeDiffs.push(`${label}: three ${fmt(three.guid, three.distance)} vs three's rules over the dat ${fmt(g(tl.h), tl.t)} (acgl2 ${fmt(mg, md)})`);
+          if (three.guid && whyCount < 8) { whyCount++; whyMiss(rows, o, d, feed.handleOf(three.guid), label + ' (three)'); }
+        }
       }
     }
     return r;
