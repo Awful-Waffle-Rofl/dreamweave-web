@@ -639,6 +639,9 @@ export class Acgl2 {
 
   unloadBlock(landblockId: number): void { this.loader?.unloadBlock(landblockId); }
 
+  /** H12 (`?acgl2listfix=1`): reuse a static landscape part's visit result while the camera state is unchanged (`World.reuseStatic`). Output-identical either way. */
+  setListFix(on: boolean): void { const w = this.world; if (w) w.reuseStatic = on; }
+
   /** H4: the dynamic band's pose mode. 0 = every part composed and re-filed on every change (default), 1 = `skipUnchanged`, 2 = also `paddedFiling`. A world without a band ignores it. */
   setDynFeed(level: number): void { const d = this.world?.dyn; if (d) { d.skipUnchanged = level >= 1; d.paddedFiling = level >= 2; } }
 

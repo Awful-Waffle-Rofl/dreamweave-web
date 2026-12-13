@@ -413,6 +413,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
       a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
+      a.setListFix?.(handle.knobs.objects.listFix === true); // H12: likewise
       try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); objectsDrawn = true; } catch (err) {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }

@@ -233,6 +233,18 @@ export class World {
   // ------------------------------------------------------------------------------------------------------- frame
   private readonly frustum = new Frustum();
   private frameStamp = 0;
+  /**
+   * H12 (`?acgl2listfix=1`, default off): a STATIC landscape part's visit (frustum, retail degrade level, CYpt, surface kinds) depends on the camera, the frame's degrade inputs
+   * and the part alone, so while those are bit-identical to the last frame the part's previous result still stands and `visitPart` is skipped (the part's `ListFill` row keeps what
+   * its last visit wrote). `camGen` names one such camera state (it moves when any frustum plane or degrade input differs from the last frame); `reuseGen[i]` is the `camGen` part
+   * `i` was last really visited under by the landscape walk (0 = never, a dynamic row, or last visited by the cell walk). The lists are re-filed every frame either way.
+   */
+  reuseStatic = false;
+  private reuseGen: Int32Array = new Int32Array(0);
+  /** Parts whose visit `reuseStatic` skipped, cumulative (tests, diagnostics). */
+  reuseHits = 0;
+  private camGen = 1;
+  private readonly camKey = new Float64Array(30);
   private viewerBX = -9999;
   private viewerBY = -9999;
   private lodDirty = true;
@@ -408,6 +420,7 @@ export class World {
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
     this.flags = u8(this.flags); this.alive = u8(this.alive);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
+    { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
     this.cap = cap;
     this.fill?.ensure(cap);
   }
@@ -532,7 +545,7 @@ export class World {
     this.sz[i] = m[2] * c.sortX + m[6] * c.sortY + m[10] * c.sortZ + m[14];
     this.ox[i] = originX; this.oy[i] = originY; this.oz[i] = originZ;
     this.invScale[i] = sy > 1e-6 ? 1 / sy : 1;
-    this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1;
+    this.chainOf[i] = chain; this.blockOf[i] = slot; this.flags[i] = flags; this.alive[i] = 1; this.stamp[i] = -1; this.reuseGen[i] = 0;
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
@@ -1132,6 +1145,7 @@ export class World {
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd;
     // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
     // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
+    if (this.reuseStatic) this.noteCameraState();
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     if (this.landscapeDraws) this.cullLandscape(stampNow);
     if (cells) this.cullCells(stampNow);
@@ -1210,6 +1224,16 @@ export class World {
   private readonly fv = new Float64Array(8);
   private ownCell = 0;
 
+  /** H12: does this frame's camera state (the six frustum planes and the frame's degrade doubles) equal the last frame's? If not, a new `camGen` (no part's last visit counts any more). */
+  private noteCameraState(): void {
+    const k = this.camKey, pl = this.frustum.planes, fv = this.fv;
+    let same = true;
+    for (let a = 0; a < 24; a++) if (k[a] !== pl[a]) { same = false; k[a] = pl[a]; }
+    for (let a = 0; a < 6; a++) if (k[24 + a] !== fv[a]) { same = false; k[24 + a] = fv[a]; }
+    if (same) return;
+    if (++this.camGen > 0x3fffffff) { this.reuseGen.fill(0); this.camGen = 1; }
+  }
+
   /**
    * The landscape half of `cull`: every active block's terrain, punch and 24 m grid parts. A method of its own (not inline in `cull`) so the optimizer's inlining
    * budget is spent per half: with both halves in one body a call in the hot loop stopped being inlined and boxed a number per frame (measured, A2.5).
@@ -1242,7 +1266,11 @@ export class World {
           else {
             this.stamp[i] = stampNow;
             st.partsTested++;
-            vis = this.visitPart(i, false);
+            if (this.reuseStatic && this.reuseGen[i] === this.camGen) { vis = fill.visible(i); if (vis) st.partsDrawn++; this.reuseHits++; } // H12: the camera state this part was last visited under is this one
+            else {
+              vis = this.visitPart(i, false);
+              if (this.reuseStatic) this.reuseGen[i] = i >= this.dynCap ? this.camGen : 0;
+            }
             if (vis) {
               const pun = this.punchOf[i];
               if (pun >= 0) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
@@ -1294,6 +1322,7 @@ export class World {
           this.stamp[i] = stampNow;
           st.partsTested++;
           vis = this.visitPart(i, true);
+          this.reuseGen[i] = 0; // the cell walk rewrote the part's fill row (cell flag): the landscape walk must visit it again
           if (vis) {
             this.parts.setLightSetFast(i, this.partLightSet(i, isMesh, meshSet, objSet, picker));
             const pun = this.punchOf[i];

@@ -60,6 +60,8 @@ export interface Acgl2ObjectKnobs {
    * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
    */
   dynFeed?: 0 | 1 | 2;
+  /** H12 (`?acgl2listfix=1`, or true here): a static landscape part's visit (frustum, level, CYpt) is skipped while the camera state is the last frame's (`World.reuseStatic`); the lists are the same either way (A/B arm `acgl2-listfix`). Default off. */
+  listFix?: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -69,6 +71,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const recolourParam = q.get('acgl2recolour');
   const watchParam = q.get('acgl2partwatch');
   const dynFeedParam = q.get('acgl2dynfeed');
+  const listFixParam = q.get('acgl2listfix');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -80,6 +83,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
+    listFix: flag(listFixParam),
   };
 }
 
