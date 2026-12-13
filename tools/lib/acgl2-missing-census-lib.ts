@@ -14,7 +14,7 @@
  *   threeoff       acgl2 on with `knobs.threeOff` (the same switch `?acgl2threeoff=1` sets), the page's other knobs as shipped: what the owner sees.
  *   acgl2-knobs / threeoff-knobs  the same two with the default-off takeover knobs forced on (sky, sky layers, shadow). A knob the TOOL forced on is never
  *                  evidence that acgl2 draws something; this variant only shows what an item does when the page's own default is changed.
- *   threeoff-last  the threeoff arm again, last: its drawn set must equal the first threeoff's, or arm order (warm-up) biased the result.
+ *   threeoff-last  the threeoff arm again, last: its draws, partsDrawn (5%), worldParticles, per-item evidence and drawn objects must match the first threeoff's, or arm order (warm-up) biased the result; the first threeoff arm gets 4x the warm-up frames. The takeover arms' warm-up is NOT isolated: they run after the first threeoff, once, with the normal warm-up.
  *
  * Status of a three-side item: `drawn` (the feed or a counter says acgl2 draws it in the three-off frame), `absent-by-ruling` (an Enhanced feature dropped on
  * purpose, docs/acgl2-dropped-enhanced.md), `absent-unexpected` (measured: acgl2 declines it or reports none) or `not-verified` (three stops drawing it, but this
@@ -39,11 +39,17 @@ export const CATEGORY_TITLES: Readonly<Record<Category, string>> = {
 };
 
 /** The arms the tool runs, in order. `on`: acgl2 switch; `threeOff`: `knobs.threeOff`; `takeover`: the default-off takeover knobs forced on. */
-export interface MissingArmSpec { name: string; on: boolean; threeOff: boolean; takeover: boolean }
+/** `warmFactor` multiplies the tool's warm-up frames for that arm (the first three-off arm needs more: its own warm-up effect showed in the repeat arm). */
+export interface MissingArmSpec { name: string; on: boolean; threeOff: boolean; takeover: boolean; warmFactor?: number }
+/** The first and last three-off arms must agree on draws and partsDrawn within this fraction. */
+export const REPEAT_ARM_TOLERANCE = 0.05;
+/** At most this many objects three did not show may go live or not-live between them. */
+export const REPEAT_ARM_MAX_LIVE_FLIPS = 3;
+
 export const MISSING_ARMS: readonly MissingArmSpec[] = [
   { name: 'three', on: false, threeOff: false, takeover: false },
   { name: 'acgl2', on: true, threeOff: false, takeover: false },
-  { name: 'threeoff', on: true, threeOff: true, takeover: false },
+  { name: 'threeoff', on: true, threeOff: true, takeover: false, warmFactor: 4 },
   { name: 'acgl2-knobs', on: true, threeOff: false, takeover: true },
   { name: 'threeoff-knobs', on: true, threeOff: true, takeover: true },
   { name: 'threeoff-last', on: true, threeOff: true, takeover: false },
@@ -428,19 +434,44 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   // The arms must have run against the same world: the same server object count in every arm, and the repeated three-off arm must draw the same set as the first.
   const totals = MISSING_ARMS.map((m) => arms[m.name]?.inventory?.objectsTotal).filter((n): n is number => typeof n === 'number');
   if (new Set(totals).size > 1) failures.push(`objectsTotal differs across arms (${MISSING_ARMS.map((m) => `${m.name} ${arms[m.name]?.inventory?.objectsTotal ?? '-'}`).join(', ')}): the arms did not see the same world`);
-  // An object going live or not-live between arms is the world moving (another player's cell change), not the feed: it is a note, and only a change in an object that stayed live fails.
+  // The repeated three-off arm is the order-bias control: the same frame, last. A warm-up effect (the Eastham Classic data showed draws 1007 and partsDrawn 604 against 1042 and 624, and the local player
+  // going not-live to drawn) must fail the run, not become a note. The first three-off arm gets extra warm-up frames (`warmFactor`); this control proves the result.
   const liveChange: string[] = [];
   const tOff = arms['threeoff'], tLast = arms['threeoff-last'];
-  if (tOff?.inventory && tLast?.inventory) {
-    const last = new Map(tLast.inventory.objects.map((o) => [o.guid, o] as const));
-    const changed: string[] = [];
-    for (const o of tOff.inventory.objects) {
-      const l = last.get(o.guid);
-      if (!l || l.drawn === o.drawn) continue;
-      if (o.why === 'not-live' || l.why === 'not-live') liveChange.push(`${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`);
-      else changed.push(`${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`);
+  if (tOff && tLast) {
+    const stOff = tOff.inventory?.acgl2?.stats ?? tOff.census.stats ?? null, stLast = tLast.inventory?.acgl2?.stats ?? tLast.census.stats ?? null;
+    if (stOff && stLast) {
+      for (const k of ['draws', 'partsDrawn'] as const) {
+        const x = Number(stOff[k] ?? 0), y = Number(stLast[k] ?? 0), hi = Math.max(x, y);
+        if (hi > 0 && Math.abs(x - y) / hi > REPEAT_ARM_TOLERANCE) failures.push(`threeoff vs threeoff-last: ${k} ${x} vs ${y} differs by more than ${REPEAT_ARM_TOLERANCE * 100}% (warm-up or arm-order bias)`);
+      }
     }
-    if (changed.length) failures.push(`threeoff vs threeoff-last: the feed's verdict changed for live objects between the first and the last arm (warm-up or arm-order bias): ${changed.slice(0, 5).join('; ')}`);
+    const wpOff = tOff.inventory?.acgl2?.worldParticles ?? null, wpLast = tLast.inventory?.acgl2?.worldParticles ?? null;
+    if (wpOff !== wpLast) failures.push(`threeoff vs threeoff-last: worldParticles ${wpOff} vs ${wpLast} (must be equal: warm-up or arm-order bias)`);
+    // The per-item evidence of every three-shown item must read the same in both arms.
+    const evidenceDiff: string[] = [];
+    for (const it of threeItems(three?.census.rows ?? [], frame)) {
+      if (it.category === 'server-objects') continue;
+      const e1 = acgl2Evidence(it, tOff), e2 = acgl2Evidence(it, tLast);
+      if (e1.state !== e2.state) evidenceDiff.push(`${it.category}|${it.key} ${e1.state} -> ${e2.state}`);
+    }
+    if (evidenceDiff.length) failures.push(`threeoff vs threeoff-last: the evidence for ${evidenceDiff.slice(0, 5).join('; ')} changed (warm-up or arm-order bias)`);
+    if (tOff.inventory && tLast.inventory) {
+      const last = new Map(tLast.inventory.objects.map((o) => [o.guid, o] as const));
+      const shown = new Set((three?.inventory?.objects ?? []).filter((o) => o.drawn).map((o) => o.guid));
+      const onShown: string[] = [], changed: string[] = [];
+      for (const o of tOff.inventory.objects) {
+        const l = last.get(o.guid);
+        if (!l || l.drawn === o.drawn) continue;
+        const text = `${o.kind} guid ${o.guid} ${o.why ?? 'drawn'} -> ${l.why ?? 'drawn'}`;
+        if (shown.has(o.guid)) onShown.push(text);
+        else if (o.why === 'not-live' || l.why === 'not-live') liveChange.push(text);
+        else changed.push(text);
+      }
+      if (onShown.length) failures.push(`threeoff vs threeoff-last: the feed's verdict flipped for object(s) three showed (warm-up or arm-order bias): ${onShown.slice(0, 5).join('; ')}`);
+      if (changed.length) failures.push(`threeoff vs threeoff-last: the feed's verdict changed for live objects between the first and the last arm (warm-up or arm-order bias): ${changed.slice(0, 5).join('; ')}`);
+      if (liveChange.length > REPEAT_ARM_MAX_LIVE_FLIPS) failures.push(`threeoff vs threeoff-last: ${liveChange.length} objects went live or not-live between the arms (more than ${REPEAT_ARM_MAX_LIVE_FLIPS}): ${liveChange.slice(0, 5).join('; ')}`);
+    }
   }
   const rows3 = three?.census.rows ?? [];
   if (three && rows3.filter((r) => r.frame === frame).length === 0) failures.push('three: the reference arm drew nothing (no draws recorded)');
@@ -477,7 +508,7 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   }
   if (!threeoff?.inventory) failures.push('threeoff: no inventory (the feed verdicts for server objects are unknown)');
   if (three && three.inventory && three.inventory.objectsTotal > three.inventory.objects.length) notes.push(`object list capped at ${three.inventory.objects.length} of ${three.inventory.objectsTotal}`);
-  if (liveChange.length) notes.push(`control: ${liveChange.length} object(s) went live or not-live between the first and the last three-off arm (the world moved, not the feed): ${liveChange.slice(0, 5).join('; ')}`);
+  if (liveChange.length) notes.push(`control: ${liveChange.length} object(s) NOT shown by three went live or not-live between the first and the last three-off arm (within the threshold of ${REPEAT_ARM_MAX_LIVE_FLIPS}; the cause is not established): ${liveChange.slice(0, 5).join('; ')}`);
   notes.push(...sceneNotes(three, threeoff, frame));
   // Statics are judged on an aggregate (draws and partsDrawn); when the world reports no block and no cell walked, that aggregate is the only evidence.
   const ws0 = (threeoff?.inventory?.acgl2?.worldStats ?? null) as Record<string, unknown> | null;
@@ -593,7 +624,7 @@ export interface SavedRun { scenario: string; preset: string; timeOfDay?: number
 type TrimRow = Partial<CensusRow> & { n?: number };
 
 // A player's root and server object carry the character name after a plus sign (`player_+Name`, `server_#_+Name`).
-const REDACT_PLAYER = /(player_|server_#_)\+[^"]*/;
+const REDACT_PLAYER = /(player_|server_#_)\+[^"]*/g;
 const redact = (v: string): string => v.replace(REDACT_PLAYER, '$1+<name>');
 
 /**

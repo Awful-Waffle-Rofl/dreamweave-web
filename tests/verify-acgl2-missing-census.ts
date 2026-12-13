@@ -230,7 +230,7 @@ describe('landblock names and the sky gradient', () => {
     expect(itemOfRow(GRAD_MAIN).key).toBe('sky-gradient');
     expect(itemOfRow(GRAD_PRE).key).toBe('sky-gradient');
   });
-  it('under threeoff the gradient is unexpected-absent while knobs.sky is off and drawn with the takeover knobs on', () => {
+  it('under threeoff the gradient is unexpected-absent while knobs.sky is off and not verified (never drawn) with the takeover knobs on', () => {
     const a = scene({ residue: [GRAD_PRE] });
     a['three'] = arm('three', [GRAD_MAIN, STATIC, OBJ(7)], inv([obj({ guid: 7, kind: 'creature' })]));
     const r = buildSceneReport('s', 'high', a);
@@ -317,11 +317,55 @@ describe('evidence that is not hollow', () => {
     expect(buildSceneReport('s', 'high', scene()).controls.ok).toBe(true);
     // An object that went not-live between the arms is the world moving: a note, not a failure.
     const c = scene();
+    c['three'].inventory!.objects = c['three'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false } : o)); // three did not show it
     c['threeoff'].inventory!.objects = c['threeoff'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: false, why: 'not-live' } : o));
     c['threeoff-last'].inventory!.objects = c['threeoff-last'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: true, why: 'drawn' } : o));
     const rc = buildSceneReport('s', 'high', c);
     expect(rc.controls.ok).toBe(true);
     expect(rc.notes.join('\n')).toContain('went live or not-live');
+  });
+  const withStats = (a: Record<string, MissingArmData>, name: string, stats: Record<string, number>, wp?: number): void => {
+    const m = a[name].inventory!;
+    a[name].inventory = { ...m, acgl2: { ...m.acgl2!, stats, worldParticles: wp ?? m.acgl2!.worldParticles } };
+  };
+  it('the repeat arm must match on draws and partsDrawn within 5%: +15% partsDrawn fails (the Eastham Classic warm-up), +3% passes', () => {
+    const bad = scene();
+    withStats(bad, 'threeoff-last', { draws: 50, partsDrawn: 46 });
+    const rb = buildSceneReport('s', 'high', bad);
+    expect(rb.controls.ok).toBe(false);
+    expect(rb.controls.failures.join(' ')).toContain('partsDrawn 40 vs 46');
+    const ok = scene();
+    withStats(ok, 'threeoff-last', { draws: 51, partsDrawn: 41 });
+    expect(buildSceneReport('s', 'high', ok).controls.ok).toBe(true);
+  });
+  it('the repeat arm must match on worldParticles exactly, and the per-item evidence must agree', () => {
+    const a = scene();
+    withStats(a, 'threeoff-last', { draws: 50, partsDrawn: 40 }, 6);
+    expect(buildSceneReport('s', 'high', a).controls.failures.join(' ')).toContain('worldParticles 5 vs 6');
+    const b = scene();
+    withStats(b, 'threeoff-last', { draws: 0, partsDrawn: 0 });
+    const f = buildSceneReport('s', 'high', b).controls.failures.join(' ');
+    expect(f).toContain('the evidence for');
+    expect(f).toContain('draws 50 vs 0');
+  });
+  it('a not-live flip on an object three showed fails the controls; more than 3 flips on other objects fail too', () => {
+    const shown = scene();
+    shown['threeoff'].inventory!.objects = shown['threeoff'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false, why: 'not-live' } : o));
+    shown['threeoff-last'].inventory!.objects = shown['threeoff-last'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: true, why: 'drawn' } : o));
+    const rs = buildSceneReport('s', 'high', shown);
+    expect(rs.controls.ok).toBe(false);
+    expect(rs.controls.failures.join(' ')).toContain('flipped for object(s) three showed');
+    const many = scene();
+    const ids = [20, 21, 22, 23];
+    const mk = (live: boolean): ObjectInv[] => ids.map((g) => obj({ guid: g, drawn: live, why: live ? 'drawn' : 'not-live' }));
+    many['threeoff'].inventory = { ...many['threeoff'].inventory!, objects: [...many['threeoff'].inventory!.objects, ...mk(false)], objectsTotal: 7 };
+    many['threeoff-last'].inventory = { ...many['threeoff-last'].inventory!, objects: [...many['threeoff-last'].inventory!.objects, ...mk(true)], objectsTotal: 7 };
+    for (const n of ['three', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) many[n].inventory = { ...many[n].inventory!, objectsTotal: 7 };
+    expect(buildSceneReport('s', 'high', many).controls.failures.join(' ')).toContain('4 objects went live or not-live');
+  });
+  it('the first three-off arm gets extra warm-up frames', () => {
+    expect(MISSING_ARMS.find((m) => m.name === 'threeoff')!.warmFactor).toBeGreaterThan(1);
+    expect(MISSING_ARMS.find((m) => m.name === 'threeoff-last')!.warmFactor ?? 1).toBe(1);
   });
 });
 

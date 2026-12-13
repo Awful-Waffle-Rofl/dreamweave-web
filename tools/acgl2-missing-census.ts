@@ -59,7 +59,7 @@ async function main(): Promise<number> {
         for (const spec of MISSING_ARMS) {
           const k = await page.evaluate(knobsJs({ threeOff: spec.threeOff, takeover: spec.takeover })) as { ok: boolean; why?: string; now?: unknown };
           if (!k.ok) { log(`[missing-census] ${spec.name}: ${k.why}`); return 3; }
-          const r = await page.evaluate(censusTaskJs(spec.on, spec.name, warm, frames, 0)) as CensusFrameResult;
+          const r = await page.evaluate(censusTaskJs(spec.on, spec.name, warm * (spec.warmFactor ?? 1), frames, 0)) as CensusFrameResult;
           if (!r.ok) { log(`[missing-census] ${spec.name}: ${r.why ?? 'failed'}`); return 3; }
           const iv = await page.evaluate(inventoryJs(consts)) as Inventory & { ok: boolean };
           const rows = r.rows ?? [];
