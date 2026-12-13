@@ -441,10 +441,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The server objects: posed into acgl2 now (before beginFrame), and only the ones it drew are hidden from three. Only with the world fed (an object acgl2
     // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
+    a.setListFix?.(handle.knobs.objects.listFix !== false); // H12: read every frame, so the A/B arm can flip it live; independent of the object feed (static landscape parts only)
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
       a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
-      a.setListFix?.(handle.knobs.objects.listFix !== false); // H12: likewise
       try { deps.objects.feed.update(++objectFrameNo, handle.knobs.objects); objectsDrawn = true; } catch (err) {
         log('[acgl2] object feed update threw', err);
         try { deps.objects.feed.release(); } catch { /* the feed forgets its books regardless */ }

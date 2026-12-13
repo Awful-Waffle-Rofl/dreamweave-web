@@ -234,12 +234,15 @@ export class World {
   private readonly frustum = new Frustum();
   private frameStamp = 0;
   /**
-   * H12 (`?acgl2listfix=1`, default off): a STATIC landscape part's visit (frustum, retail degrade level, CYpt, surface kinds) depends on the camera, the frame's degrade inputs
+   * H12 (the host turns it on by default, `?acgl2listfix=0` off; `World.reuseStatic` itself starts false): a STATIC landscape part's visit (frustum, retail degrade level, CYpt, surface kinds) depends on the camera, the frame's degrade inputs
    * and the part alone, so while those are bit-identical to the last frame the part's previous result still stands and `visitPart` is skipped (the part's `ListFill` row keeps what
    * its last visit wrote). `camGen` names one such camera state (it moves when any frustum plane or degrade input differs from the last frame); `reuseGen[i]` is the `camGen` part
    * `i` was last really visited under by the landscape walk (0 = never, a dynamic row, or last visited by the cell walk). The lists are re-filed every frame either way.
    */
-  reuseStatic = false;
+  private reuseOn = false;
+  get reuseStatic(): boolean { return this.reuseOn; }
+  /** Any change of the switch drops every remembered visit: while it was off `camGen` and the fill rows moved on without it, so a camera that returns to the last state seen while on must not count. */
+  set reuseStatic(on: boolean) { if (on !== this.reuseOn) { this.reuseOn = on; this.camKey[0] = NaN; } }
   private reuseGen: Int32Array = new Int32Array(0);
   /** Parts whose visit `reuseStatic` skipped, cumulative (tests, diagnostics). */
   reuseHits = 0;
