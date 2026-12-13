@@ -185,6 +185,11 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(c.state).toEqual({ fight: false, patrol: true });
       expect(c.hasQuestTarget).toBe(true);
       expect(probe(WASP)).toBe(false);
+      // Nav only straight to Attack plus Nav (the old run is stopped inside setRun, which clears the rule it must then set again).
+      await c.setRun(true, true, (g) => g === GOLEM);
+      expect(c.state).toEqual({ fight: true, patrol: true });
+      expect(c.hasQuestTarget).toBe(true);
+      expect(probe(WASP)).toBe(false);
       c.stop('player');
       expect(c.hasQuestTarget).toBe(false);
     });
