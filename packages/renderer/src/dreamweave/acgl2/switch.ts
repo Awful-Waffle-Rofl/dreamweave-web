@@ -218,6 +218,18 @@ export interface Acgl2Knobs {
    * proven). `?acgl2skyveil=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `sky` layer is on; read every frame.
    */
   skyVeil: boolean;
+  /**
+   * M6 step 5: three.js renders NOTHING in the world frame (default OFF). `?acgl2threeoff=1` (also `on`, `true`, `yes`) turns it on; read every frame. The frame is the matrix walk, an acgl2 clear
+   * to the fog colour, the sky, the world and the overlay hook; what acgl2 cannot draw is absent that frame and is never handed to three (no `plain()` hand-back, no hide lists, no pre-pass,
+   * no Enhanced scene target or composite). `threeSky` and `legacyPrepass` have no meaning under it.
+   */
+  threeOff: boolean;
+}
+
+/** `?acgl2threeoff=1` (also `on`, `true`, `yes`) makes acgl2 the only drawer of the world frame; anything else, or no parameter, keeps three in the frame. */
+export function acgl2ThreeOffFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2threeoff');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
 /** `?acgl2skyveil=1` (also `on`, `true`, `yes`) lets acgl2 draw the Veil; anything else, or no parameter, keeps the sky on three while the `sky` layer is on. */
@@ -272,7 +284,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

@@ -93,10 +93,31 @@
  */
 import * as THREE from 'three';
 import { debugGlobalsEnabled } from '../utils/debugGlobals.js';
+import { threeOffOn } from '../dreamweave/gfx/shadows/live.js';
 import { WarmupTimeline, WHY, SERVER_OBJECT_KEY, type TimelineRecord, type StepName } from './WarmupTimeline.js';
 
 /** The queue key suffix of each variant kind (variantFor, cellVariantFor, cellFadedVariantFor): one compile per programSignature per kind. */
 const VARIANT_KEY_SUFFIX = ['', '|cell', '|cellfaded'] as const;
+
+/**
+ * acgl2 threeOff (M6 step 5): three draws nothing in the world frame, so the work that only feeds three's draw (program compiles, texture uploads, the 1x1 sweep and
+ * upload renders) is wasted on every arrival. The warmup drives three through this wrapper: while `threeOffOn()` the four calls that compile, upload or render do nothing
+ * (compileAsync resolves at once); every other member reads through to the renderer, and with the gate off the wrapper changes nothing.
+ */
+export function gateWarmupRenderer(r: WarmupRenderer): WarmupRenderer {
+  const gated = new Set<PropertyKey>(['compile', 'compileAsync', 'initTexture', 'render']);
+  return new Proxy(r, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop, target) as unknown;
+      if (typeof v !== 'function') return v;
+      if (!gated.has(prop)) return (v as (...a: unknown[]) => unknown).bind(target);
+      return (...args: unknown[]) => {
+        if (threeOffOn()) return prop === 'compileAsync' ? Promise.resolve() : undefined;
+        return (v as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+}
 
 /** The subset of THREE.WebGLRenderer the warmup drives (fakeable in tests). */
 export interface WarmupRenderer {
@@ -648,12 +669,15 @@ export class RendererWarmup {
    */
   private readonly tl: WarmupTimeline | null;
 
+  private readonly renderer: WarmupRenderer;
+
   constructor(
-    private readonly renderer: WarmupRenderer,
+    renderer: WarmupRenderer,
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
     private readonly opts: RendererWarmupOptions,
   ) {
+    this.renderer = gateWarmupRenderer(renderer);
     this.uploadRoot.matrixWorldAutoUpdate = false;
     this.uploadRoot.overrideMaterial = this.uploadMaterial;
     this.clock = opts.clock ?? (() => performance.now());

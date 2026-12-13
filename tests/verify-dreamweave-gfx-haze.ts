@@ -1104,13 +1104,13 @@ describe('haze colour: installHaze wiring', () => {
     let t = 0;
     createHazeInstaller(() => t)(rt as never);
     const f = fakeRenderer();
-    const ctx = { renderer: f.r, scene, camera, env, effects: presetFx('low'), frame: 0 };
+    const ctx: { renderer: unknown; scene: unknown; camera: unknown; env: unknown; effects: unknown; frame: number; threeOff?: boolean } = { renderer: f.r, scene, camera, env, effects: presetFx('low'), frame: 0 };
     const u = () => steps[0]!.uniforms! as Record<string, THREE.IUniform>;
     const frame = (dt = 0.05): void => { t += dt; for (const h of hooks) h.before?.(ctx); };
     const end = (): void => { for (const h of [...hooks].reverse()) h.after?.(ctx); };
     const refreshes = (): number => f.calls.length / 6;
     return {
-      scene, camera, skyGroup, gradient, w, f, u, frame, end, refreshes, switches, infos, hooks,
+      scene, camera, skyGroup, gradient, w, f, u, frame, end, refreshes, switches, infos, hooks, ctx,
       enable: () => listener!(presetFx('low'), env), classic: () => listener!(NO_FX, env), noHaze: () => listener!({ ...presetFx('low'), haze: false }, env),
     };
   }
@@ -1138,6 +1138,18 @@ describe('haze colour: installHaze wiring', () => {
     r.w.group = 1;
     r.frame(0.05);
     expect(r.refreshes()).toBe(4);
+  });
+
+  it('acgl2 threeOff: the probe is three.js rendering, so no refresh while ctx.threeOff is set (the fog reach half still runs); it refreshes again once the flag is gone', () => {
+    const r = colourRig();
+    r.enable();
+    r.ctx.threeOff = true;
+    for (let i = 0; i < 12; i++) r.frame(0.05);
+    expect(r.refreshes()).toBe(0);
+    expect(r.f.calls.length).toBe(0);
+    r.ctx.threeOff = false;
+    r.frame(0.05);
+    expect(r.refreshes()).toBe(1);
   });
 
   it('the probe draws the sky layers (gradient, sky group, the Veil when in the scene) and sky light proxies, never the scene', () => {
