@@ -51,6 +51,10 @@ function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
 }
 
 /**
+ * `threeOff` (M6, `knobs.threeOff`): three draws nothing in the world frame, so an object acgl2 did not draw is absent, and three's raycast over objects is not asked at all
+ * while the feed is attached (the nearest-of merge then has acgl2's answer alone). With the feed detached acgl2 is not drawing and three still answers everything. The
+ * local player's own hit (`selfHitUnderRay`, main.ts) is a separate raycast over three's player model and is kept either way.
+ *
  * `ServerObjectManager.pickAtScreenPos` for a host that draws some objects with acgl2: acgl2 answers for the objects its feed drew, three for the rest.
  * With the feed detached (or drawing nothing) this is exactly `pickAtScreenPos`. When acgl2's answer wins, the returned find is a reused record: read it at once.
  * acgl2's half allocates nothing per call (three's raycast for the rest allocates as it always has).
@@ -59,9 +63,10 @@ export function acgl2FindUnderRay(
   feed: Acgl2PickFeed | null,
   objects: Acgl2PickObjects,
   raycaster: THREE.Raycaster,
+  threeOff = false,
 ): { obj: ServerObject; distance: number } | null {
   const isDrawn = feed !== null && feed.attached ? drawnFilterOf(feed) : undefined;
-  const three = objects.pickNearest(raycaster, isDrawn);
+  const three = threeOff && isDrawn !== undefined ? null : objects.pickNearest(raycaster, isDrawn);
   let hit: { obj: ServerObject; distance: number } | null = null;
   if (feed !== null && feed.attached) {
     // The raycaster's own vectors by reference (a double copied into a reused object's field can box a heap number per store), and near / far stored only

@@ -75,4 +75,25 @@ describe('acgl2 pick, host merge', () => {
     const behind = fixture(new Set([1]), { guid: 1, distance: 9 }, { obj: H, distance: 6 });
     expect(acgl2FindUnderRay(behind.feed, behind.objects, new THREE.Raycaster())).toBeNull();
   });
+
+  it('threeOff: an object acgl2 did not draw is not found through three, and a drawn object still is (positive control)', () => {
+    const rc = new THREE.Raycaster();
+    // B is on three only (not drawn by acgl2): with threeOff on it is absent, and three's raycast is never asked.
+    const off = fixture(new Set([1]), null, { obj: B, distance: 6 });
+    expect(acgl2FindUnderRay(off.feed, off.objects, rc, true)).toBeNull();
+    expect(off.calls.skipGiven).toBeUndefined();
+    // the same page with threeOff off still finds B on three (the knob is what removes it)
+    const on = fixture(new Set([1]), null, { obj: B, distance: 6 });
+    expect(acgl2FindUnderRay(on.feed, on.objects, rc, false)!.obj).toBe(B);
+    // positive control: A is drawn by acgl2, and is found with threeOff on
+    const drawn = fixture(new Set([1]), { guid: 1, distance: 4 }, { obj: B, distance: 2 });
+    expect(acgl2FindUnderRay(drawn.feed, drawn.objects, rc, true)!.obj).toBe(A);
+    expect(acgl2FindUnderRay(drawn.feed, drawn.objects, rc, true)!.distance).toBe(4);
+  });
+
+  it('threeOff with the feed detached or absent: acgl2 is not drawing, so three still answers everything', () => {
+    const detached = fixture(new Set([1]), null, { obj: B, distance: 6 }, false);
+    expect(acgl2FindUnderRay(detached.feed, detached.objects, new THREE.Raycaster(), true)!.obj).toBe(B);
+    expect(acgl2FindUnderRay(null, detached.objects, new THREE.Raycaster(), true)!.obj).toBe(B);
+  });
 });
