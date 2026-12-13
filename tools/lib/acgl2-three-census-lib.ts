@@ -82,6 +82,8 @@ export interface CensusFrameResult {
   probeSeen?: boolean;
   /** `ac.acgl2.knobs.threeOff` after the measured frames: three renders nothing in the world frame, so a frame has no main pass at all. */
   threeOff?: boolean;
+  /** acgl2's own `stats.draws` after each measured frame (null: not reachable). Under threeOff a frame that draws 0 is a clear, not a clean frame. */
+  acgl2Draws?: Array<number | null>;
   /** Why the self-test draw was or was not seen: the mesh it drew (null: no plain mesh found), the error it threw, how many scene nodes were scanned. */
   probeInfo?: { mesh: string | null; error: string | null; scanned: number } | null;
   /** The skybox's cloudTime (seconds) after each measured frame: rises when the clock advances (--advance), constant when frozen; null where not reachable. */
@@ -118,7 +120,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, cloudTimes: [], stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, acgl2Draws: [], cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
@@ -205,6 +207,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       out.hooks.frames.push({ frame: i, snap: hookSnap() });
       let ct = null; try { ct = ac.skybox && typeof ac.skybox.cloudTime === 'number' ? ac.skybox.cloudTime : null; } catch (e) { ct = null; }
       out.cloudTimes.push(ct);
+      out.acgl2Draws.push(ac.acgl2 && ac.acgl2.stats && typeof ac.acgl2.stats.draws === 'number' ? ac.acgl2.stats.draws : null);
     }
     measuring = false;
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
@@ -419,6 +422,8 @@ export interface ArmEvidence {
   probeSeen?: boolean;
   /** The page reported `knobs.threeOff`: the main-pass-entry requirement is replaced by zero rows and zero three render() calls. */
   threeOff?: boolean;
+  /** acgl2's `stats.draws` after each measured frame; under threeOff every entry must be above 0 (a clear frame records zero rows too). */
+  acgl2Draws?: ReadonlyArray<number | null>;
 }
 
 /** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
@@ -477,6 +482,13 @@ export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: numb
         failures.push(`${a.arm}: threeOff is on but three drew ${a.rows.length} draw(s): ${[...by].map(([k, v]) => `${k}=${v}`).join(', ')}`);
       }
       if (a.passes.length > 0) failures.push(`${a.arm}: threeOff is on but three made ${a.passes.length} render() call(s)`);
+      // Zero rows is also what a CLEAR frame records (context lost, camera not outdoors or attached, inputs not mirrored): acgl2 must have drawn.
+      const d = a.acgl2Draws ?? [];
+      if (d.length !== wantFrames) failures.push(`${a.arm}: threeOff is on but acgl2 reported draws for ${d.length} of ${wantFrames} frames`);
+      for (let f = 0; f < wantFrames; f++) {
+        const n = d[f];
+        if (typeof n !== 'number' || !(n > 0)) failures.push(`${a.arm}: threeOff is on but acgl2 drew nothing in frame ${f}`);
+      }
     } else {
       for (let f = 0; f < wantFrames; f++) {
         if (!a.passes.some((p) => p.frame === f && p.scene === 'main')) failures.push(`${a.arm}: frame ${f} has no main pass entry`);
