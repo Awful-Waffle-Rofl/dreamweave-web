@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
+import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { installEnhancedGraphics, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -582,8 +583,8 @@ function lakeBlock(): GfxTerrainBlock {
 }
 
 describe('water installer: the field, the patch and the mirror wired together', () => {
-  function wiredRig(opts: WaterInstallerOptions = {}, grid = 0) {
-    const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
+  function wiredRig(opts: WaterInstallerOptions = {}, grid = 0, sceneHost?: GfxSceneHost) {
+    const host = sceneHost ?? { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost;
     const ctrl = fakeController('classic');
     // grid > 0: a (2 grid + 1)^2 square of lake blocks around 0x7f7f instead of the one.
     const ids = grid > 0 ? Array.from({ length: (2 * grid + 1) ** 2 }, (_, i) => ((((0x7f - grid + (i % (2 * grid + 1))) << 24) | ((0x7f - grid + Math.floor(i / (2 * grid + 1))) << 16) | 0xffff) >>> 0)) : [0x7f7fffff];
@@ -645,6 +646,23 @@ describe('water installer: the field, the patch and the mirror wired together', 
       expect(f.field.blockCount()).toBe(2);
       r.env.blocks.delete(0x7e7fffff);
       r.inst.pipeline.idle();
+      expect([f.field.blockCount(), f.queued]).toEqual([1, 0]);
+    } finally { r.inst.uninstall(); }
+  });
+
+  it('SceneManager.skipDraw drives the water drain (skipDraw -> frameIdleHook -> pipeline idle -> water idle)', () => {
+    const sm = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
+    const r = wiredRig({}, 0, sm);
+    try {
+      r.ctrl.setPreset('medium');
+      const f = r.feature().field!;
+      expect(f.field.blockCount()).toBe(0);
+      sm.skipDraw();
+      expect([f.field.blockCount(), f.queued]).toEqual([1, 0]);
+      r.env.blocks.set(0x7e7fffff, lakeBlock());
+      sm.skipDraw();
+      r.env.blocks.delete(0x7e7fffff);
+      sm.skipDraw();
       expect([f.field.blockCount(), f.queued]).toEqual([1, 0]);
     } finally { r.inst.uninstall(); }
   });

@@ -299,12 +299,14 @@ export class GfxPipeline {
     return () => { const i = this.hooks.indexOf(hook); if (i >= 0) this.hooks.splice(i, 1); };
   }
 
-  /** Hook ids whose `before` already threw (logged once each). */
+  /** `<hook id>:<phase>` pairs that already threw (logged once each). */
   private readonly hookErrorsLogged = new Set<string>();
 
   private reportHookError(id: string, where: string, err: unknown): void {
-    if (this.hookErrorsLogged.has(id)) return;
-    this.hookErrorsLogged.add(id);
+    // Keyed by hook AND phase: a hook whose `before` failed once still reports a later `idle` failure.
+    const key = `${id}:${where}`;
+    if (this.hookErrorsLogged.has(key)) return;
+    this.hookErrorsLogged.add(key);
     console.error(`[gfx] frame hook '${id}' ${where} failed`, err);
   }
 
