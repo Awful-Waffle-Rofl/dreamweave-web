@@ -227,16 +227,17 @@ describe('a fade reaches acgl2 as part translucency', () => {
     expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
-  it('per-part translucency (a PartTranslucency hook on one part) stays on three; uniform again, it comes back', () => {
+  it('per-part translucency (a PartTranslucency hook on one part) is drawn, that part written alone; uniform again, the one whole-object value', () => {
     const a = creature(0x80000022), b = creature(0x80000023, 40);
     const r = rig([a, b]);
     r.run(1);
     setPartTranslucency(a.mesh.getObjectByName('part_2')!, 0.5); r.run(1);
-    expect(r.feed.isDrawn(a.guid)).toBe(false);
-    expect(new Set(r.drawn())).toEqual(new Set(b.mesh.children));
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(new Set(r.drawn())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    expect(r.layer.log.filter((e) => e[0] === 't' && e[1] === r.feed.handleOf(a.guid) && e[2] === 2 && e[3] === 0.5).length).toBe(1);
     setObjectTranslucency(a.mesh, 0.5); r.run(2);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
-    expect(valuesOf(r.layer, 't', r.feed.handleOf(a.guid))).toEqual([0.5]);
+    expect(valuesOf(r.layer, 't', r.feed.handleOf(a.guid)).slice(-1)).toEqual([0.5]);
   });
 
   it('the viewer fade (the camera\'s translucency on a fed object\'s root) is written as the retail value, and combines with the parts\' own', () => {

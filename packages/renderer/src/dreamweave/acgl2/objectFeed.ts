@@ -1,12 +1,12 @@
 import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
-import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { NO_DRAW_KEY, objectLightsOf, setObjectNoDraw } from '../../effects/ObjectLights.js';
 import { DegradeLod } from '../../models/DegradeLod.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
 import { viewerFadeLevel, viewerFadeLevelQ } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
-import { PART_SCRIPT_MATERIAL_KEY } from '../../models/PartMaterialState.js';
+import { PART_SCRIPT_MATERIAL_KEY, type PartScriptMaterial } from '../../models/PartMaterialState.js';
 import { TRANSLUCENCY_KEY } from '../../models/ObjectTranslucency.js';
 import { WIELDED_PLACEMENT_KEY } from '../../models/WieldedItemVisual.js';
 import { watchPartState, type PartWatch } from '../../models/PartStateWatch.js';
@@ -23,13 +23,21 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  * holder's holding location (the layer follows the holder from then on).
  *
  * WHAT STAYS ON THREE (never hidden, so never lost):
- *   - an object acgl2 refused (`create` returned -1 or threw: unknown Setup, no drawable part, band full), retried on a backoff;
+ *   - an object acgl2 refused (`create` returned -1 or threw: unknown Setup, no drawable part, band full), retried on a backoff (a character's wait is capped at
+ *     CHARACTER_REFUSED_RETRY_MAX until RETRY_STORM_AFTER refusals of the same Setup in a row, then it is OBJECT_REFUSED_RETRY_MAX: a Setup that is not in the dats
+ *     is not asked every two seconds for the rest of the session). A refused create is the one capability gap a character has: acgl2 cannot draw what it cannot build;
  *   - an object whose pose acgl2 could not file (its sphere touches no loaded block, or the env cell it stands in is not one acgl2 holds);
- *   - a holder that has a held copy acgl2 did not take (the copy is drawn by hanging under the holder's part: hiding the part hides the copy), and
- *     a held copy that carries a light (hiding its part would put the light out);
- *   - an object whose look acgl2 cannot reproduce: one whose dress the appearance layer refused or only partly bound (a recoloured / retextured
- *     one; `?acgl2recolour=0` keeps all of them on three) and per-part state three honours that is not one whole-object fade (a part with no draw or with
- *     script-set luminosity / diffusion, parts at different translucencies).
+ *   - an ITEM that holds a copy acgl2 did not take (the copy is drawn by hanging under the item's part: hiding the part hides the copy). A creature or player
+ *     is never kept on three for that: it is drawn and the copy it holds is left out (retried on the held backoff), except under `?acgl2skip=held` /
+ *     `?acgl2recolour=0`, the owner's switches, which keep the holder on three;
+ *   - an object whose look acgl2 cannot reproduce: one whose dress the appearance layer refused (a recoloured / retextured one; `?acgl2recolour=0` keeps all
+ *     of them on three), and an ITEM it only partly dressed. A creature or player (and what it holds) dressed in part is DRAWN, the refused surfaces in the
+ *     model's own colours, and dressed again on a doubling wait until the layer reports it complete (zero missing characters, in every frame).
+ *   PER-PART STATE is NOT one of them (M6 creatures): a part with no draw, script-set luminosity / diffusion, parts at different translucencies, and a root
+ *   with no `part_N` child that carries its own translucency are all drawn by acgl2, written through its per-part `setTranslucency` / `setLuminosity` /
+ *   `setDiffuse` (`syncParts`, retail `CPhysicsPart::SetTranslucency @ 0050e670`, `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`), so a creature mid
+ *   fade, mid script or cloaked never goes missing under a frame that has no three fallback. A held copy that carries a light, a translucent item or per-part
+ *   state is attached the same way (the light's carrier stays lit under the hidden part: the part is marked NO_DRAW, ObjectLights.ts).
  *   - every kind the knobs turned off.
  *
  * WHAT ACGL2 DRAWS WITH ITS OWN MATERIAL STATE (A4.7, retail-matched; the rules and addresses are in tests/verify-acgl2-object-state.ts):
@@ -47,8 +55,8 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  * frames the source gives that frame (never kept), rebuilt when its appearance changes and removed when the source answers null (logout). Every rule above applies
  * to it, with these differences: the player kind knob (`skipPlayer`, other players) is not consulted, `skipSelf` is; three's root `visible` is false at a full viewer
  * fade, which acgl2 reads as the fade (translucency 1: parts not drawn, not picked), not as a reason to unfile; and the held copies take the PLAYER's viewer fade
- * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state acgl2 cannot draw keeps the whole player on
- * three, which still poses its meshes (picking reads them) and still runs its own viewer fade.
+ * (`SetTranslucencyHierarchical` fades the children with it). A held torch, a translucent held item or a part state is drawn by acgl2 (the player stays on three only for the
+ * reasons in the list above), three still posing its meshes (picking reads them) and still running its own viewer fade.
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
@@ -65,6 +73,14 @@ export const ACGL2_DYNAMIC_PARTS = 4096;
 /** Frames before an object acgl2 refused is asked again; the wait doubles after each refusal up to OBJECT_REFUSED_RETRY_MAX. */
 export const OBJECT_REFUSED_RETRY_FRAMES = 30;
 export const OBJECT_REFUSED_RETRY_MAX = 960;
+/** The longest wait for a creature, a player (and what they hold): a character acgl2 refused (a full band, a texture room that frees) is asked again within this many frames, not up to OBJECT_REFUSED_RETRY_MAX. */
+export const CHARACTER_REFUSED_RETRY_MAX = 120;
+/** A character refused this many times in a row (a Setup that is not in the dats, a part the layer will not draw) is a permanent refusal, not a full band: it falls back to OBJECT_REFUSED_RETRY_MAX. */
+export const RETRY_STORM_AFTER = 8;
+/** A refusal counts toward RETRY_STORM_AFTER only when some create succeeded within this many frames: a full band refuses everything alike, and says nothing about one Setup. */
+export const STORM_EVIDENCE_FRAMES = 120;
+/** A record's fault counter starts again after this many frames without a fault. */
+export const FAULT_QUIET_FRAMES = 600;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
 export const DRESSES_PER_FRAME = 3;
 
@@ -195,6 +211,22 @@ class MatState {
   /** The integer inputs (parts' and viewer's translucency in millionths) `t` was computed from; -1 = not computed yet. While both are unchanged the frame does no double arithmetic at all. */
   qp = -1;
   qv = -1;
+  /** What the layer holds per part while the object has mixed per-part state (null: one whole-object value, the fields above). */
+  pm: PartMix | null = null;
+}
+
+/** The per-part values last written to the layer for an object whose parts differ (indexed by Setup part index; NaN = not written, so the next frame writes it). */
+class PartMix {
+  t = new Float64Array(32).fill(NaN);
+  l = new Float64Array(32).fill(NaN);
+  d = new Float64Array(32).fill(NaN);
+  fit(i: number): void {
+    if (i < this.t.length) return;
+    const n = Math.max(i + 1, this.t.length * 2);
+    const grow = (a: Float64Array<ArrayBuffer>): Float64Array<ArrayBuffer> => { const b = new Float64Array(n).fill(NaN); b.set(a); return b; };
+    this.t = grow(this.t); this.l = grow(this.l); this.d = grow(this.d);
+  }
+  forget(): void { this.t.fill(NaN); this.l.fill(NaN); this.d.fill(NaN); }
 }
 
 /**
@@ -229,6 +261,15 @@ class HeldRec {
   failed = false;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  /** Consecutive refusals of this copy's attach (a permanently refused one stops being asked quickly after RETRY_STORM_AFTER). */
+  refusals = 0;
+  /** The `part_N` node this copy's light-carrying state marked NO_DRAW (so its carrier stays lit under the part three hides), or null. Cleared when the copy leaves, stops carrying a light, or the holder is unfiled. */
+  marked: THREE.Object3D | null = null;
+  /** The copy is attached PARTLY dressed (the appearance layer refused some surfaces for want of texture room); it is dressed again at `redressAt`, on a doubling wait, until complete. */
+  partial = false;
+  redressAt = 0;
+  redressDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  redressFails = 0;
   /** The PhysicsState the copy's object got. */
   physicsState = 0;
   /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
@@ -268,14 +309,48 @@ class ObjRec {
   physicsState = 0;
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  /** The Setup the last refused create asked for (-1: none yet): what the quiet-stretch reset looks at. */
+  wantSetup = -1;
   readonly held: HeldRec[] = [];
+  /** Faults of this record (the layer threw on a later call): a record that keeps faulting escalates to the long wait, and the count starts again after FAULT_QUIET_FRAMES quiet frames. */
+  faultN = 0;
+  lastFaultFrame = -1;
+  /** Consecutive redresses that left the character partly dressed: after RETRY_STORM_AFTER the wait is the long one (the texture arrays are full for good, not for a moment). */
+  redressFails = 0;
+  /** A character drawn PARTLY dressed (some surfaces in the model's own colours): dressed again at `redressAt`, on a doubling wait, until the layer says complete. */
+  partial = false;
+  redressAt = 0;
+  redressDelay = OBJECT_REFUSED_RETRY_FRAMES;
 }
+
+/** What `dress` found: the layer refused / threw, dressed some surfaces only, or dressed everything. */
+const DRESS_FAILED = 0, DRESS_PARTIAL = 1, DRESS_FULL = 2;
+
+/** The wait after a refusal that waited `delay`: it doubles, up to the cap for the kind (a character's is the shorter one). */
+function nextRetryDelay(delay: number, character: boolean, refusals = 0): number { return Math.min(character && refusals < RETRY_STORM_AFTER ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, delay * 2); }
+
+/** How many held copies' light marks sit on a `part_N` node (see `unmark`). */
+const MARK_REFS = new WeakMap<THREE.Object3D, number>();
 
 const PART_PREFIX = 'part_';
 /** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). */
 const DRAWN_FRAME: unique symbol = Symbol('acgl2DrawnFrame');
 type DrawnStamped = THREE.Object3D & { [DRAWN_FRAME]?: number };
 const WIELDED_PREFIX = 'wielded_';
+
+/** The Setup part index of a `part_<n>` node name, or -1. Reads the characters; allocates nothing. */
+function partIndexOf(name: string): number {
+  let n = 0;
+  for (let i = PART_PREFIX.length; i < name.length; i++) {
+    const d = name.charCodeAt(i) - 48;
+    if (d < 0 || d > 9) return -1;
+    n = n * 10 + d;
+  }
+  return name.length > PART_PREFIX.length ? n : -1;
+}
+
+/** A `lit` no real `lightLevels` object can be: leaving per-part state makes the next `syncMaterial` rewrite every part's luminosity and diffuse. */
+const STALE_LIT: LightingLevels = { luminosity: NaN, diffuse: NaN } as LightingLevels;
 
 /** The host's PhysicsState as an int32 (0 when the object has none). */
 function stateOf(o: Pick<FeedObject, 'physicsState'>): number { const p = o.physicsState; return typeof p === 'number' ? p | 0 : 0; }
@@ -292,8 +367,9 @@ function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
 export const HIDE_MASK = PhysicsState.NoDraw;
 
 /**
- * Whether the object carries per-part state acgl2 does not draw yet. A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
- * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): the whole object stays on three. When every
+ * Whether the object's parts differ in a way one whole-object write cannot express (M6: such an object is drawn with per-part writes, `syncParts`, it no longer stays on
+ * three). A part with script-set luminosity / diffusion (PART_SCRIPT_MATERIAL), a mesh with no
+ * draw on a part that is not itself hidden, or parts at DIFFERENT translucencies (a PartTranslucency hook): true. When every
  * part is at ONE translucency (`CPhysicsObj::SetTranslucencyInternal @ 0050f960` writes the same value to every part; at 1 each part also carries the
  * no-draw bit) that value is left in `out[0]` for `setTranslucency(h, -1, t)`, `out[2]` the same value in millionths (an integer, compared without a boxed double), and `out[1]` is the number of parts seen (an object with no `part_N`
  * child keeps the root-level rule in `wants`). Reads, allocates nothing.
@@ -377,10 +453,19 @@ export class Acgl2ObjectFeed {
   private removes = 0;
   private faults = 0;
   private refusedNow = 0;
+  /** Consecutive create refusals by Setup id, cleared when the layer takes that Setup (see RETRY_STORM_AFTER). */
+  private readonly setupRefusals = new Map<number, number>();
+  /** The frame the layer last took a create (any Setup): the evidence that a refusal is about the Setup and not about a full band. */
+  private readonly takenAt = new Map<number, number>();
+  /** Every Setup the layer has taken a create of: one of these is not missing from the dats, so a refusal of it is about the band (see `createTaken`). */
+  private readonly everTaken = new Set<number>();
   /** This frame's decline tally by `FeedWhy` (a per-frame integer increment; cleared at the top of `update`). */
   private readonly declinedNow = new Uint32Array(FEED_WHY_NAMES.length);
   /** What the last `wants` answered (`FeedWhy.Drawn` when it wanted the object). */
   private wantWhy = 0;
+  /** Whether the object `wants` last looked at has parts that differ (written per part), and the same for the held copy `heldEligible` last looked at. */
+  private wantMixed = false;
+  private heldMixed = false;
   /** The last decline reason by guid, kept only while a probe has `traceWhy` on (off: null, nothing is written). */
   private whyByGuid: Map<number, number> | null = null;
   /** Recoloured objects dressed this frame (the cap `DRESSES_PER_FRAME` spreads a crowd's texture decodes over frames). */
@@ -575,6 +660,7 @@ export class Acgl2ObjectFeed {
     if (rec && rec.h >= 0 && this.changed(rec, obj, mesh)) { this.teardown(rec); rec = undefined; if (self) this.selfRec = null; else this.recs.delete(guid); }
     const kind = kindOf(obj);
     const take = this.wants(kind, obj, mesh, self, rec);
+    const mixed = this.wantMixed;
     const ps0 = stateOf(obj);
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
     // Hidden-only: retail draws the frozen object (three does too since #495), so `mesh.visible` is not read for it; only the host's cell / world / viewer-fade reasons count.
@@ -593,13 +679,19 @@ export class Acgl2ObjectFeed {
     }
     if (rec.h < 0) {
       if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
-      if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // later frames: the cap is per frame, not a backoff
+      if (this.dressesNow >= this.dressCap() && recoloured(obj) && !(self || kind !== 'item')) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // an item: later frames (the cap is per frame, not a backoff); a character is created undressed instead
       if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
+    if (rec.partial && this.frame >= rec.redressAt && this.dressesNow < this.dressCap()) {
+      if (this.dress(t, rec.h, obj) === DRESS_FULL) rec.partial = false;
+      else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
+    }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
-    // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
+    // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it, and three is the fallback); a character is always drawn:
+    // a copy acgl2 does not take (no desc for the item, a refused attach) is left out, never the creature or player holding it.
     const complete = this.syncCopies(t, rec, obj, mesh);
-    if (!complete) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
+    // The two opt-outs (held, recolour) are the owner's switches: they keep the holder on three.
+    if (!complete && (!rec.character || this.knobs.skipHeld || !this.knobs.recolour)) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
     const cell = self ? this.selfCellOf() : this.cellOf(mesh);
     if (cell === -1) { this.decline(FeedWhy.CellUnknown, guid); this.unfile(rec); return; } // the host says the player is indoors but names no env cell: filed outdoors it would draw in the wrong place, so three keeps it
     if (cell !== 0 && this.sources.cellHeld) {
@@ -617,7 +709,7 @@ export class Acgl2ObjectFeed {
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
-    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch);
+    this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch, mixed, mesh);
     rec.posed = true;
     (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
     this.drawnRecs[this.drawnN++] = rec;
@@ -640,17 +732,21 @@ export class Acgl2ObjectFeed {
     if (!self && (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem)) return false;
     this.wantWhy = FeedWhy.Recolour;
     if (recoloured(obj) && !this.canDress(k)) return false;
-    this.wantWhy = FeedWhy.PartState;
-    if (this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch)) return false;
-    this.wantWhy = FeedWhy.BareTranslucent;
-    // A root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see.
-    if (this.partScratch[1] === 0) {
-      if ((obj.translucency ?? 0) > 0) return false;
-      const live = mesh.userData[TRANSLUCENCY_KEY];
-      if (typeof live === 'number' && live > 0) return false;
-    }
+    // Per-part state is drawn, not declined (`FeedWhy.PartState` / `BareTranslucent` are never answered now): mixed parts are written per part by `syncParts`,
+    // and a root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see: `bareFade`.
+    const mixed = this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch);
+    this.wantMixed = mixed;
+    if (!mixed && this.partScratch[1] === 0) this.bareFade(obj, mesh, this.partScratch);
     this.wantWhy = FeedWhy.Drawn;
     return true;
+  }
+
+  /** A root with no `part_N` child: its fade is the root's own live translucency (`TRANSLUCENCY_KEY`, the server's value with the floor applied) or, before the host wrote one, the server's. Left in `out` like `partStateOf` does. */
+  private bareFade(obj: Pick<FeedObject, 'translucency'>, node: THREE.Object3D, out: Float64Array): void {
+    const live = node.userData[TRANSLUCENCY_KEY];
+    const v = typeof live === 'number' ? live : (obj.translucency ?? 0);
+    const tt = v > 0 ? (v > 1 ? 1 : v) : 0;
+    out[0] = tt; out[2] = Math.round(tt * 1e6);
   }
 
   /**
@@ -698,14 +794,50 @@ export class Acgl2ObjectFeed {
    * Make the layer's material state equal the host's for one object (A4.7): the selection levels by reference, the whole-object fade by value (`parts[0]`
    * was left by this frame's `wants` or `heldEligible`, combined with the camera's viewer fade on the root as three draws it: the two alphas multiply). Writes only on a change.
    */
-  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, root: THREE.Object3D, parts: Float64Array): void {
+  private syncMaterial(t: Acgl2ObjectTarget, h: number, mat: MatState, levels: LightingLevels | undefined, root: THREE.Object3D, parts: Float64Array, mixed: boolean, partsNode: THREE.Object3D): void {
     const lv = levels ?? null;
+    // Parts that agree again: the whole-object writes below overwrite every part's translucency, luminosity and diffuse (the per-part ones included).
+    if (!mixed && mat.pm !== null) { mat.pm = null; mat.lit = STALE_LIT; mat.t = NaN; mat.qp = -1; }
     if (lv !== mat.lit) {
       mat.lit = lv;
       if (lv) { t.setLuminosity(h, -1, lv.luminosity); t.setDiffuse(h, -1, lv.diffuse); }
       else { t.setLuminosity(h, -1, -1); t.setDiffuse(h, -1, 1); }
+      if (mat.pm !== null) { mat.pm.l.fill(NaN); mat.pm.d.fill(NaN); } // the whole-object write replaced every part's value
     }
-    this.fadeOf(t, h, mat, parts, root);
+    if (mixed) this.syncParts(t, h, mat, lv, root, partsNode);
+    else this.fadeOf(t, h, mat, parts, root);
+  }
+
+  /**
+   * An object whose parts differ (a part with no draw, parts at different translucencies, script luminosity / diffusion on a part): every `part_N` child of `node`
+   * is written to the layer by its Setup part index, only when the value changed. A part's translucency is 1 when it is hidden or has an undrawn mesh, else its
+   * own, combined with the root's viewer fade the way `fadeOf` does; its luminosity / diffuse are the script's, else the selection's. Retail:
+   * `CPhysicsPart::SetTranslucency @ 0050e670` (draw_state bit 1 at 1), `SetLuminosity @ 0050e5f0`, `SetLighting @ 0050e400`, all per CPhysicsPart.
+   */
+  private syncParts(t: Acgl2ObjectTarget, h: number, mat: MatState, lv: LightingLevels | null, root: THREE.Object3D, node: THREE.Object3D): void {
+    let pm = mat.pm;
+    if (pm === null) { pm = mat.pm = new PartMix(); mat.t = NaN; mat.qp = -1; } // a first mixed frame: the layer holds the whole-object values, so every part is written
+    const tv = viewerFadeLevel(root);
+    const kids = node.children;
+    for (let i = 0; i < kids.length; i++) {
+      const part = kids[i];
+      if (!part.name.startsWith(PART_PREFIX)) continue;
+      const idx = partIndexOf(part.name);
+      if (idx < 0) continue;
+      pm.fit(idx);
+      const ud = part.userData;
+      let undrawn = ud[PART_HIDDEN_KEY] === true;
+      if (!undrawn) { const sub = part.children; for (let k = 0; k < sub.length; k++) if (sub[k].userData[PART_UNDRAWN_KEY] === true) { undrawn = true; break; } }
+      let pt = 1;
+      if (!undrawn) { const q = ud[PART_TRANSLUCENCY_Q_KEY]; pt = typeof q === 'number' ? q / 1e6 : 0; }
+      const tt = tv > 0 ? 1 - (1 - pt) * (1 - tv) : pt;
+      if (tt !== pm.t[idx]) { pm.t[idx] = tt; t.setTranslucency(h, idx, tt); }
+      let lum = lv ? lv.luminosity : -1, dif = lv ? lv.diffuse : 1;
+      const sm = ud[PART_SCRIPT_MATERIAL_KEY] as PartScriptMaterial | undefined;
+      if (sm !== undefined) { if (typeof sm.luminous === 'number') lum = sm.luminous; if (typeof sm.diffuse === 'number') dif = sm.diffuse; }
+      if (lum !== pm.l[idx]) { pm.l[idx] = lum; t.setLuminosity(h, idx, lum); }
+      if (dif !== pm.d[idx]) { pm.d[idx] = dif; t.setDiffuse(h, idx, dif); }
+    }
   }
 
   /** Write the object's translucency: the parts' one value and the root's viewer fade, as `1 - (1 - tp) (1 - tv)`. */
@@ -732,20 +864,83 @@ export class Acgl2ObjectFeed {
     try {
       h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: rec.self || mesh.userData[DegradeLod.NO_DEGRADE_KEY] === true });
     } catch (err) { this.faults++; this.onError('create', err); }
-    if (h < 0) {
-      rec.retryAt = this.frame + rec.retryDelay;
-      rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
-      return false;
-    }
-    if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
+    const character = rec.self || kind !== 'item';
+    if (h < 0) { this.refuse(rec, character, obj.setupId); return false; }
+    this.createTaken(obj.setupId);
+    // A character over the dress cap is created UNDRESSED and drawn (zero missing characters); the redress below dresses it on a later frame, under the cap.
+    const deferDress = character && recoloured(obj) && this.canDress(this.knobs) && this.dressesNow >= this.dressCap();
+    let dressed = deferDress ? DRESS_PARTIAL : this.dress(t, h, obj);
+    if (character && dressed === DRESS_FAILED) dressed = DRESS_PARTIAL; // a refused dress (or a thrown one) leaves the model in its own colours: drawn, and dressed again on the backoff
+    // A character is drawn partly dressed rather than absent (zero missing creatures and players, in every frame): the surfaces the layer refused show the model's own, and it is dressed again below.
+    if (dressed !== DRESS_FULL && !character) { this.removeFrom(t, h); this.refuse(rec, character, obj.setupId); return false; }
+    rec.partial = dressed === DRESS_PARTIAL; rec.redressAt = this.frame + (deferDress ? 0 : OBJECT_REFUSED_RETRY_FRAMES); rec.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; rec.redressFails = 0;
     this.guidOfHandle.set(h, obj.guid);
     rec.character = rec.self || kind !== 'item';
     this.markCharacter(t, h, rec.character);
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
-    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; // a new layer object starts from the defaults
+    rec.mat.lit = null; rec.mat.t = 0; rec.mat.qp = -1; rec.mat.qv = -1; rec.mat.pm = null; // a new layer object starts from the defaults
     return true;
+  }
+
+  /**
+   * A create or dress the layer refused: asked again after the record's wait, which doubles up to the cap for the kind (a character's is the short one until
+   * RETRY_STORM_AFTER refusals in a row). The layer answers -1 for a full band and for a Setup it can never draw alike; a refusal says something about the SETUP
+   * only when another create succeeded within STORM_EVIDENCE_FRAMES (a full band refuses everything, so a whole crowd on one Setup would otherwise be slowed by one
+   * bad second). `setupId` -1 is a fault: the record's own fault count escalates it instead.
+   */
+  private refuse(rec: ObjRec, character: boolean, setupId: number): void {
+    let n = 0;
+    if (setupId >= 0) {
+      n = this.setupRefusals.get(setupId) ?? 0;
+      rec.wantSetup = setupId;
+      if (this.otherSetupTaken(setupId)) { n++; this.setupRefusals.set(setupId, n); }
+    } else {
+      if (this.frame - rec.lastFaultFrame > FAULT_QUIET_FRAMES) rec.faultN = 0;
+      rec.lastFaultFrame = this.frame;
+      n = ++rec.faultN;
+      // A rebuild resets `retryDelay`, so a record that builds fine and faults again is waited out by its fault count alone.
+      rec.retryAt = this.frame + Math.min(character && n < RETRY_STORM_AFTER ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_FRAMES * 2 ** Math.min(n - 1, 16));
+      return;
+    }
+    rec.retryAt = this.frame + rec.retryDelay;
+    rec.retryDelay = nextRetryDelay(rec.retryDelay, character, n);
+  }
+
+  /** Whether a create of a Setup OTHER than `setupId` was taken within STORM_EVIDENCE_FRAMES (the Setup's own creates say nothing: 5 of 20 players taken and the band full is not evidence against the other 15). */
+  private otherSetupTaken(setupId: number): boolean {
+    let found = false;
+    const from = this.frame - STORM_EVIDENCE_FRAMES;
+    this.takenAt.forEach((at, id) => { if (id !== setupId && at >= from) found = true; });
+    return found;
+  }
+
+  /**
+   * The layer took a create. This Setup is not a permanent refusal. After a stretch with no create taken at all (a band that was full and is not now) the records
+   * waiting on a Setup the layer has taken before go back to the short wait, staggered by guid so a crowd is not all asked in one frame: what they learned in that
+   * stretch was about the band. A Setup the layer has never taken keeps its slow wait (a quiet world must not undo the protection against a Setup missing from the dats).
+   */
+  private createTaken(setupId: number): void {
+    let quiet = true;
+    const from = this.frame - STORM_EVIDENCE_FRAMES;
+    this.takenAt.forEach((at) => { if (at >= from) quiet = false; });
+    this.takenAt.set(setupId, this.frame);
+    this.everTaken.add(setupId);
+    this.setupRefusals.delete(setupId);
+    if (!quiet) return;
+    this.setupRefusals.forEach((_n, id) => { if (this.everTaken.has(id)) this.setupRefusals.delete(id); });
+    const soon = this.frame + OBJECT_REFUSED_RETRY_FRAMES;
+    this.recs.forEach((r, guid) => this.soonAgain(r, guid, soon));
+    const sr = this.selfRec;
+    if (sr !== null) this.soonAgain(sr, sr.selfGuid, soon);
+  }
+
+  private soonAgain(r: ObjRec, guid: number, soon: number): void {
+    if (r.h >= 0 || r.retryDelay <= OBJECT_REFUSED_RETRY_FRAMES || !this.everTaken.has(r.wantSetup)) return;
+    r.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
+    const at = soon + (guid & 15);
+    if (r.retryAt > at) r.retryAt = at;
   }
 
   /** The caster rule's character mark (a creature, a player, the local player, and what they hold; items alone are not). A fault leaves the object unmarked. */
@@ -769,7 +964,7 @@ export class Acgl2ObjectFeed {
     const t = this.target;
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
     // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
-    for (let i = 0; i < rec.held.length; i++) { if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h); this.dropMemo(rec.held[i].memo); }
+    for (let i = 0; i < rec.held.length; i++) { if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h); this.unmark(rec.held[i]); this.dropMemo(rec.held[i].memo); }
     this.dropMemo(rec.memo);
     rec.h = -1; rec.posed = false; rec.held.length = 0;
   }
@@ -783,12 +978,12 @@ export class Acgl2ObjectFeed {
   /** The object threw: out of acgl2 (three draws it), asked again on the backoff. */
   private fault(rec: ObjRec): void {
     this.teardown(rec);
-    rec.retryAt = this.frame + rec.retryDelay;
-    rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2);
+    this.refuse(rec, rec.self || rec.kind !== 'item', -1);
   }
 
   /** Unfile the object (it draws nothing until its next pose) and let three keep its parts. */
   private unfile(rec: ObjRec): void {
+    for (let i = 0; i < rec.held.length; i++) if (rec.held[i].marked !== null) this.unmark(rec.held[i]);
     if (!rec.posed) return;
     rec.posed = false;
     const t = this.target;
@@ -796,10 +991,12 @@ export class Acgl2ObjectFeed {
   }
 
   private forgetAll(): void {
-    this.recs.forEach((rec) => { for (let i = 0; i < rec.held.length; i++) this.dropMemo(rec.held[i].memo); this.dropMemo(rec.memo); });
+    this.recs.forEach((rec) => { for (let i = 0; i < rec.held.length; i++) { this.unmark(rec.held[i]); this.dropMemo(rec.held[i].memo); } this.dropMemo(rec.memo); });
     const self = this.selfRec;
-    if (self !== null) { for (let i = 0; i < self.held.length; i++) this.dropMemo(self.held[i].memo); this.dropMemo(self.memo); }
+    if (self !== null) { for (let i = 0; i < self.held.length; i++) { this.unmark(self.held[i]); this.dropMemo(self.held[i].memo); } this.dropMemo(self.memo); }
     this.recs.clear();
+    this.setupRefusals.clear();
+    this.takenAt.clear(); this.everTaken.clear();
     this.selfRec = null;
     this.player = null;
     this.guidOfHandle.clear();
@@ -811,7 +1008,7 @@ export class Acgl2ObjectFeed {
 
   /**
    * Make acgl2's attachments equal the `wielded_*` copies hanging on the holder's parts. True when every copy is attached (so the holder may be drawn by
-   * acgl2 without losing one), false when one is not.
+   * acgl2 without losing one), false when one is not (an item holder then stays on three; a character is drawn without that copy).
    */
   private syncCopies(t: Acgl2ObjectTarget, rec: ObjRec, holder: FeedObject, mesh: THREE.Object3D): boolean {
     const hiddenHolder = (stateOf(holder) & PhysicsState.Hidden) !== 0;
@@ -840,6 +1037,7 @@ export class Acgl2ObjectFeed {
       const hr = held[i];
       if (hr.seen) continue;
       if (hr.h >= 0) this.removeFrom(t, hr.h);
+      this.unmark(hr);
       this.dropMemo(hr.memo);
       held.splice(i, 1);
     }
@@ -858,50 +1056,83 @@ export class Acgl2ObjectFeed {
     }
     hr.seen = true;
     // `set_hidden @ 00514c60` gives the holder's children NoDraw: the copy leaves acgl2 (and stays under the holder's hidden-for-three part), the holder stays drawn.
-    if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; return true; }
+    if (hiddenHolder) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; this.unmark(hr); return true; }
     // Re-evaluated every frame: the selection, a fade, a light added to the copy and the knobs can all change after the attach.
     const item = rec.self ? this.player!.heldItem(hr.guid as number) : this.sources.objects().get(hr.guid as number);
     const eligible = this.heldEligible(item, node, hr.memo);
     if (eligible && hr.ok && (hr.dressedSub !== item!.subPalettes || hr.dressedTex !== item!.textureChanges) && (recoloured(item!) || hr.dressedRecoloured)) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; hr.wasEligible = false; }
     // A first attempt and a retry whose backoff has run out are both an attach this frame, and both count against the dress cap.
     const due = eligible && (!hr.wasEligible || (hr.failed && this.frame >= hr.retryAt));
-    if (due && this.dressesNow >= DRESSES_PER_FRAME && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
+    if (due && this.dressesNow >= this.dressCap() && recoloured(item!)) { this.copiesRefusedNow++; return false; } // dressed on a later frame
     if (due) this.attachCopy(t, rec, hr, node, item!);
     else if (!eligible && hr.ok) { if (hr.h >= 0) this.removeFrom(t, hr.h); hr.h = -1; hr.ok = false; }
     hr.wasEligible = eligible;
+    if (hr.ok && hr.partial && item && this.frame >= hr.redressAt && this.dressesNow < this.dressCap()) {
+      if (this.dress(t, hr.h, item) === DRESS_FULL) hr.partial = false;
+      else { hr.redressAt = this.frame + hr.redressDelay; hr.redressDelay = nextRetryDelay(hr.redressDelay, true, ++hr.redressFails); }
+    }
     if (hr.ok && item) {
       const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
       // heldEligible left this frame's walk of the copy in heldScratch. The player's copies fade with the player (the viewer fade is on its root).
-      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch);
+      this.syncMaterial(t, hr.h, hr.mat, item.lightLevels, rec.self ? mesh : node, this.heldScratch, this.heldMixed, node);
     }
+    // A light the copy carries hangs off a carrier that is live while every node from the copy up is visible or NO_DRAW; the part it hangs under is hidden from three for
+    // the main pass, so that part is marked NO_DRAW (in the world, not drawn) for exactly as long as an attached copy carries a light.
+    if (hr.ok && objectLightsOf(node).length !== 0) {
+      const part = node.parent;
+      if (part !== null) {
+        if (hr.marked !== part) { this.unmark(hr); MARK_REFS.set(part, (MARK_REFS.get(part) ?? 0) + 1); hr.marked = part; }
+        if (part.userData[NO_DRAW_KEY] !== true) setObjectNoDraw(part, true);
+      }
+    } else if (hr.marked !== null) this.unmark(hr);
     if (hr.ok) { this.copiesNow++; return true; }
     this.copiesRefusedNow++;
     return false;
   }
 
+  /** Take back the NO_DRAW mark a light-carrying copy put on its part. */
+  private unmark(hr: HeldRec): void {
+    const p = hr.marked;
+    if (p === null) return;
+    hr.marked = null;
+    // Several lit copies can hang under one part: the mark stays until the last of them lets go.
+    const left = (MARK_REFS.get(p) ?? 1) - 1;
+    if (left > 0) { MARK_REFS.set(p, left); return; }
+    MARK_REFS.delete(p);
+    setObjectNoDraw(p, false);
+  }
+
+  /** The dresses allowed per frame: `knobs.dressCap` (`?acgl2dresscap=N`, a frame with no three fallback asks for more) or DRESSES_PER_FRAME. */
+  private dressCap(): number { const c = this.knobs.dressCap; return c !== undefined && c > 0 ? c : DRESSES_PER_FRAME; }
+
   /** Whether a recoloured object can go to acgl2: the kill switch is on its default, the appearance layer is there and the host can convert the ObjDesc. */
   private canDress(k: Acgl2ObjectKnobs): boolean { return k.recolour && this.dresser !== null && this.sources.appearanceOf !== undefined; }
 
-  /** Dress a just-created object with its palette and texture changes. False (the caller removes the object: it stays on three) when the layer refuses or throws. */
-  private dress(t: Acgl2ObjectTarget, h: number, obj: FeedObject): boolean {
+  /**
+   * Dress an object with its palette and texture changes: `DRESS_FAILED` when the layer refuses or throws (the caller removes the object), `DRESS_PARTIAL` when `set`
+   * answered true but `complete(h)` is false (refused surfaces show the model's own: a character is kept and dressed again, anything else is removed), else `DRESS_FULL`.
+   */
+  private dress(t: Acgl2ObjectTarget, h: number, obj: FeedObject): number {
     void t;
-    if (!recoloured(obj) || this.dresser === null || !this.sources.appearanceOf) return true;
+    if (!recoloured(obj) || this.dresser === null || !this.sources.appearanceOf) return DRESS_FULL;
     try {
       const input = this.sources.appearanceOf(obj);
-      if (input === null) return true;
+      if (input === null) return DRESS_FULL;
       this.dressesNow++;
-      // `set` is true for a partly dressed object too: refused pairs show the model's own surfaces, and three's parts would be hidden. Only a complete dress is kept.
-      return this.dresser.set(h, input) && (this.dresser.complete === undefined || this.dresser.complete(h));
-    } catch (err) { this.faults++; this.onError('appearance', err); return false; }
+      if (!this.dresser.set(h, input)) return DRESS_FAILED;
+      return this.dresser.complete === undefined || this.dresser.complete(h) ? DRESS_FULL : DRESS_PARTIAL;
+    } catch (err) { this.faults++; this.onError('appearance', err); return DRESS_FAILED; }
   }
 
   /** Whether acgl2 may draw this held copy as it is (otherwise the holder stays on three, which draws the copy under the holder's part). */
   private heldEligible(item: FeedObject | undefined, node: THREE.Object3D, memo: PartMemo): boolean {
     if (!item || this.knobs.skipHeld) return false;
     if (recoloured(item) && !this.canDress(this.knobs)) return false;
-    if (objectLightsOf(node).length !== 0) return false;
-    if (this.partState(node, memo, this.heldScratch)) return false;
-    return this.heldScratch[1] !== 0 || (item.translucency ?? 0) <= 0; // a copy with no `part_N` child keeps the item's own translucency rule
+    // A copy carrying a light is attached too (`syncCopy` marks its part NO_DRAW so the carrier stays lit while three hides the part).
+    const mixed = this.partState(node, memo, this.heldScratch);
+    this.heldMixed = mixed;
+    if (!mixed && this.heldScratch[1] === 0) this.bareFade(item, node, this.heldScratch); // a copy with no `part_N` child keeps the item's own translucency
+    return true;
   }
 
   /** Create acgl2's copy of a held item and attach it. A refusal leaves `ok` false until the copy turns ineligible and eligible again (or its node is rebuilt). */
@@ -920,13 +1151,18 @@ export class Acgl2ObjectFeed {
       if (h >= 0) {
         hr.h = h;
         this.guidOfHandle.set(h, hr.guid as number);
-        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1;
-        if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) { hr.ok = true; this.markCharacter(t, h, rec.character); }
+        hr.mat.lit = null; hr.mat.t = 0; hr.mat.qp = -1; hr.mat.qv = -1; hr.mat.pm = null;
+        const dressed = this.dress(t, h, item);
+        // The holder is a character in every frame that matters: a copy dressed in part is attached (and dressed again later), not left to take the holder with it.
+        if ((dressed === DRESS_FULL || (dressed === DRESS_PARTIAL && rec.character)) && t.attach(rec.h, h, loc, place)) {
+          hr.ok = true; this.markCharacter(t, h, rec.character);
+          hr.partial = dressed === DRESS_PARTIAL; hr.redressAt = this.frame + OBJECT_REFUSED_RETRY_FRAMES; hr.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.redressFails = 0;
+        }
       }
     } catch (err) { this.faults++; this.onError('attach', err); }
     if (!hr.ok && h >= 0) { this.removeFrom(t, h); hr.h = -1; }
-    if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; }
-    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, hr.retryDelay * 2); }
+    if (hr.ok) { hr.failed = false; hr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.refusals = 0; }
+    else { hr.failed = true; hr.retryAt = this.frame + hr.retryDelay; hr.refusals++; hr.retryDelay = nextRetryDelay(hr.retryDelay, rec.character, hr.refusals); }
   }
 
   // ---- pose inputs ---------------------------------------------------------------------------------------------------------------
