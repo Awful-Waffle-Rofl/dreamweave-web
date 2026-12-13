@@ -188,9 +188,13 @@ describe('acgl2 world markers: the host contract', () => {
     w.adopter.frame(w.target, []);
     const first = w.target.items.find((i) => i.shade === Adopter.SHADE_SPRITE)!.tex;
     expect(w.target.textures.has(first)).toBe(true);
+    const beamMesh = w.target.items.find((i) => i.mesh >= 0 && i.shade !== Adopter.SHADE_SPRITE)!.mesh;
+    expect(w.target.meshes.has(beamMesh)).toBe(true);
     w.adopter.frame(null, []); // ?acgl2markers=0 flipped, or acgl2 off: the adopter is released, acgl2 keeps its copies
     w.pins.update([pinEntry(1, 0, 14, 'Elsewhere')], viewer, false, w.camera); // the overlay disposes the old label texture now
     expect(w.target.textures.has(first)).toBe(false);
+    w.pins.beamOf(1)!.geometry.dispose(); // and a geometry disposed in the same window
+    expect(w.target.meshes.has(beamMesh)).toBe(false);
   });
 
   it('a geometry or texture disposed and then used again is listened to once: one removal per dispose', () => {
@@ -200,12 +204,16 @@ describe('acgl2 world markers: the host contract', () => {
     const label = w.pins.labelOf(1)!;
     const tex = label.material.map!;
     const beamGeo = w.pins.beamOf(1)!.geometry;
+    const listeners = (o: THREE.EventDispatcher<{ dispose: object }>): number => ((o as unknown as { _listeners?: { dispose?: unknown[] } })._listeners?.dispose?.length ?? 0); // three's own list
+    let texListeners = -1, geoListeners = -1;
     for (let round = 0; round < 3; round++) {
       w.target.removed.textures = 0; w.target.removed.meshes = 0;
       tex.dispose(); beamGeo.dispose(); // the adopter's records go, and the next frame defines them again
       expect(w.target.removed.textures).toBe(1);
       expect(w.target.removed.meshes).toBe(1);
       w.adopter.frame(w.target, []);
+      if (round === 0) { texListeners = listeners(tex as never); geoListeners = listeners(beamGeo as never); expect(texListeners).toBeGreaterThan(0); expect(geoListeners).toBeGreaterThan(0); }
+      else { expect(listeners(tex as never)).toBe(texListeners); expect(listeners(beamGeo as never)).toBe(geoListeners); } // no listener piles up per dispose
     }
   });
 
