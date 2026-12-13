@@ -214,7 +214,7 @@ export interface LocalStreamPlanInput {
   sources: Readonly<Record<LocalDatRole, { readonly kind: string }>>;
   /** `isDreamWeave()`. */
   dreamweave: boolean;
-  /** acgl2 is requested for this boot (`acgl2Requested`). It treats a null dat read as a permanently absent file, so streaming never applies with it on. */
+  /** acgl2 is requested for this boot (`acgl2Requested`). Not read: acgl2 follows the miss rule (a null read of a streamed file is "not yet", retried on arrival), so streaming and acgl2 coexist. Kept so the caller's argument list stays valid. */
   acgl2Enabled?: boolean;
   base?: boolean;
 }
@@ -225,7 +225,6 @@ export interface LocalStreamPlanInput {
  */
 export function localStreamApplies(input: LocalStreamPlanInput, phase: Readonly<Record<LocalDatRole, LocalDatRoleConfig>> = LOCAL_DAT_PHASE): boolean {
   if (!input.dreamweave || input.hostedSet || input.separateWorld) return false;
-  if (input.acgl2Enabled) return false; // acgl2 caches a missing file as absent, so a not-yet-read cell/highres file would lose geometry (see packages/acgl2/README.md, Known limitations)
   if (!localStreamEnabled(input.search, input.flags, input.base)) return false;
   return (['portal', 'cell', 'local', 'highres'] as const).every((r) => input.sources[r].kind === 'local') && rolesWithMode(phase, 'ranged').length > 0;
 }

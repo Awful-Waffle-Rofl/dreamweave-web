@@ -23,6 +23,7 @@ import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
 import { StaticAnimations } from './StaticAnimations.js';
 import { doorwaySide } from './PunchSides.js';
+import { MISS_GIVE_UP_MS, missNow, readStruct, structuralMisses } from './MissGate.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
 interface V3 { x: number; y: number; z: number }
@@ -68,6 +69,10 @@ export class WorldLoader {
   private readonly punchGeoms: MeshGeometryInput[] = [];
   private readonly physicsCache = new Map<number, ObjPhys | null>();
   private readonly sceneCache = new Map<number, Scene | null>();
+  /** Blocks whose terrain file has not arrived yet (streaming): id -> whether objects were asked for, and when it was first missed. Retried by `retryOnArrival`. */
+  private readonly pendingBlocks = new Map<number, { objects: boolean; since: number }>();
+  /** Blocks whose objects were built while a file was still on its way (a model, a LandblockInfo, a Scene): id -> when. Their objects are rebuilt by `retryOnArrival`. */
+  private readonly incompleteBlocks = new Map<number, number>();
 
   /**
    * Default-animation statics (A4.3): present when the world has a dynamic band and `opts.animatedStatics` is not false. A landblock static or scenery whose Setup
@@ -86,7 +91,7 @@ export class WorldLoader {
     opts: { animatedStatics?: boolean; staticMinQuantum?: number } = {},
   ) {
     this.statics = world.dyn && opts.animatedStatics !== false
-      ? new StaticAnimations(world.dyn, (id) => { const d = src.portal.getFileData(id); return d ? new Animation(new DatReader(d)) : null; }, opts.staticMinQuantum)
+      ? new StaticAnimations(world.dyn, (id) => { const d = readStruct(src.portal, id); return d ? new Animation(new DatReader(d)) : null; }, opts.staticMinQuantum)
       : null;
   }
 
@@ -94,7 +99,7 @@ export class WorldLoader {
   private defaultAnimOf(objId: number): number {
     if (((objId >>> 24) & 0xff) !== PortalFileType.Setup) return 0;
     let a = this.animIdOf.get(objId);
-    if (a === undefined) { a = this.lib.setupOf(objId)?.defaultAnimation ?? 0; this.animIdOf.set(objId, a); }
+    if (a === undefined) { const m = structuralMisses(); a = this.lib.setupOf(objId)?.defaultAnimation ?? 0; if (structuralMisses() === m) this.animIdOf.set(objId, a); } // a Setup still on its way is not cached as "no animation"
     return a;
   }
 
@@ -162,13 +167,19 @@ export class WorldLoader {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
     const have = this.loaded.get(id);
     if (have) { if (objects && have.parts === 0 && have.statics + have.buildings + have.scenery === 0) this.loadObjects(id); return have; }
-    const data = this.src.cell.getFileData(id);
-    if (!data) return null;
+    const missed = structuralMisses();
+    const data = readStruct(this.src.cell, id);
+    if (!data) {
+      // The terrain file is on its way (streaming): remember the request, `retryOnArrival` makes it. A file the dat lacks is not remembered.
+      if (structuralMisses() !== missed) this.pendingBlocks.set(id, { objects, since: this.pendingBlocks.get(id)?.since ?? missNow() });
+      return null;
+    }
     let lb: CellLandblock;
     try { lb = CellLandblock.read(new DatReader(data)); } catch { return null; }
     let slot = this.world.addBlock(id);
     if (slot < 0) slot = this.makeRoom(id);
     if (slot < 0) { this.refused++; return null; }
+    this.pendingBlocks.delete(id);
     this.world.setBlockTerrain(slot, { landblockId: id, heights: lb.heights, terrain: lb.terrain, landHeightTable: this.src.region.landDefs.landHeightTable });
     const info: LoadedBlockInfo = { landblockId: id, slot, statics: 0, buildings: 0, scenery: 0, parts: 0 };
     this.loaded.set(id, info);
@@ -179,7 +190,11 @@ export class WorldLoader {
 
   /** Drop a block's objects (statics, buildings, scenery) but keep its terrain: the object ring moved away. */
   unloadObjects(landblockId: number): void {
-    const info = this.loaded.get((landblockId & 0xffff0000 | 0xffff) >>> 0);
+    const uid = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    const want = this.pendingBlocks.get(uid);
+    if (want) want.objects = false;
+    this.incompleteBlocks.delete(uid);
+    const info = this.loaded.get(uid);
     if (!info) return;
     this.statics?.removeSlot(info.slot);
     this.world.clearObjects(info.slot);
@@ -188,6 +203,8 @@ export class WorldLoader {
 
   unloadBlock(landblockId: number): void {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    this.pendingBlocks.delete(id);
+    this.incompleteBlocks.delete(id);
     if (!this.loaded.has(id)) return;
     const gone = this.loaded.get(id)!;
     this.statics?.removeSlot(gone.slot);
@@ -195,23 +212,54 @@ export class WorldLoader {
     this.loaded.delete(id);
   }
 
+  /**
+   * A streamed file arrived (the dat store's `onDatMissResolved`): ask again for the blocks whose terrain had not arrived, and rebuild the objects of the blocks that were
+   * built while a model was still on its way. Free when nothing waits (always, with a whole-file dat). A block still waiting `MISS_GIVE_UP_MS` after its first miss is let go.
+   * Returns how many blocks were made or rebuilt.
+   */
+  retryOnArrival(): number {
+    if (this.pendingBlocks.size === 0 && this.incompleteBlocks.size === 0) return 0;
+    const now = missNow();
+    let n = 0;
+    for (const [id, want] of [...this.pendingBlocks]) {
+      if (now - want.since > MISS_GIVE_UP_MS) { this.pendingBlocks.delete(id); continue; }
+      if (this.loadBlock(id, want.objects) !== null) n++;
+    }
+    for (const [id, since] of [...this.incompleteBlocks]) {
+      if (now - since > MISS_GIVE_UP_MS) { this.incompleteBlocks.delete(id); continue; }
+      const info = this.loaded.get(id);
+      if (!info) { this.incompleteBlocks.delete(id); continue; }
+      this.unloadObjects(id); // clears the flag; loadObjects sets it again when a file is still on its way
+      this.loadObjects(id);
+      if (this.incompleteBlocks.has(id)) this.incompleteBlocks.set(id, since); else n++; // the give-up clock runs from the first miss, not from each rebuild
+    }
+    return n;
+  }
+
   /** Load the objects of an already loaded block (idempotent only if `unloadObjects` ran first). */
   loadObjects(landblockId: number): void {
     const id = (landblockId & 0xffff0000 | 0xffff) >>> 0;
+    if (!this.loaded.has(id)) return;
+    const missed = structuralMisses();
+    this.buildObjects(id);
+    if (structuralMisses() !== missed) { if (!this.incompleteBlocks.has(id)) this.incompleteBlocks.set(id, missNow()); } else this.incompleteBlocks.delete(id);
+  }
+
+  private buildObjects(id: number): void {
     const info = this.loaded.get(id);
     if (!info) return;
     this.lib.beginLoad();
     const slot = info.slot;
     const bx = (id >>> 24) & 0xff, by = (id >>> 16) & 0xff;
     const ox = bx * BLOCK_SIZE, oz = by * BLOCK_SIZE;
-    const data = this.src.cell.getFileData(id);
+    const data = readStruct(this.src.cell, id);
     if (!data) return;
     const lb = CellLandblock.read(new DatReader(data));
     const entry = new Float64Array(16);
     let li: LandblockInfo | null = null;
     if (lb.hasObjects) {
       const lid = ((id & 0xffff0000) | 0xfffe) >>> 0;
-      try { const d = this.src.cell.getFileData(lid); if (d) li = new LandblockInfo(new DatReader(d)); } catch { li = null; }
+      try { const d = readStruct(this.src.cell, lid); if (d) li = new LandblockInfo(new DatReader(d)); } catch { li = null; }
     }
     const world = this.world;
     const placeFrame = (objId: number, f: { origin: V3; orientation: { w: number; x: number; y: number; z: number } }, flags: number, punch: boolean, portalFlags: readonly number[]): boolean => {
@@ -247,8 +295,9 @@ export class WorldLoader {
       const c = this.sceneCache.get(sceneId);
       if (c !== undefined) return c;
       let sc: Scene | null = null;
-      try { const d = this.src.portal.getFileData(sceneId); sc = d ? Scene.read(new DatReader(d)) : null; } catch { sc = null; }
-      this.sceneCache.set(sceneId, sc);
+      const m = structuralMisses();
+      try { const d = readStruct(this.src.portal, sceneId); sc = d ? Scene.read(new DatReader(d)) : null; } catch { sc = null; }
+      if (structuralMisses() === m) this.sceneCache.set(sceneId, sc); // a Scene still on its way is not cached as absent
       return sc;
     };
     const placements = generateScenery(id, lb, this.src.region, loadScene, sampler, {
@@ -281,6 +330,7 @@ export class WorldLoader {
     const have = this.punchByGfx.get(key);
     if (have !== undefined) return have;
     let id = -1;
+    const missed = structuralMisses();
     try {
       const gfx = this.lib.gfxObj(gfxId);
       if (gfx?.drawingBSP && gfx.vertexArray) {
@@ -322,7 +372,7 @@ export class WorldLoader {
         }
       }
     } catch { id = -1; }
-    this.punchByGfx.set(key, id);
+    if (structuralMisses() === missed) this.punchByGfx.set(key, id); // a GfxObj still on its way: no punch cached as absent
     return id;
   }
 
@@ -330,6 +380,7 @@ export class WorldLoader {
   private physicsOf(objId: number): ObjPhys | null {
     const have = this.physicsCache.get(objId);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     let out: ObjPhys | null = null;
     const hi = (objId >>> 24) & 0xff;
     if (hi === PortalFileType.GraphicsObject) {
@@ -346,7 +397,7 @@ export class WorldLoader {
         out = { hasPhysicsBSP: phys, cyl: setup.cylSpheres, spheres: setup.spheres.length, sorting: setup.sortingSphere };
       }
     }
-    this.physicsCache.set(objId, out);
+    if (structuralMisses() === missed) this.physicsCache.set(objId, out); // a model still on its way is not cached as absent
     return out;
   }
 

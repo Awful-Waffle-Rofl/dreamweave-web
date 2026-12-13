@@ -24,6 +24,7 @@ import type { CellLib, CellRec, CellSource } from './CellLib.js';
 import type { ModelLib } from './ModelLib.js';
 import { BLOCK_SIZE, PART_CELL, PART_CELL_MESH, type World } from './World.js';
 import { CELL_LIGHT_FLOATS, type CellLightStore } from './CellLights.js';
+import { structuralMisses } from './MissGate.js';
 
 interface V3 { x: number; y: number; z: number }
 interface Q4 { w: number; x: number; y: number; z: number }
@@ -124,6 +125,8 @@ export class CellLoader {
     if ((id & 0xffff) < 0x100 || (id & 0xffff) === 0xffff) { this.stats.noData++; return false; }
     const data = this.read(id);
     if (!data) { this.stats.noData++; this.dropBlockCaches(id); return false; }
+    // A Surface of the cell has not arrived (streaming): the cell's mesh would bind the magenta missing layer for good. Not taken now; the host asks again.
+    if (this.lib.surfacesPending(data.source.surfaces)) { this.stats.noData++; this.dropBlockCaches(id); return false; }
     const slot = this.slots.slotForCell(id);
     if (slot < 0) { this.stats.refused++; this.dropBlockCaches(id); return false; }
     this.lib.beginLoad();
@@ -221,8 +224,9 @@ export class CellLoader {
     const have = cache.get(id);
     if (have !== undefined) return have;
     let d: CellData | null = null;
+    const missed = structuralMisses();
     try { d = this.reader.read(id); } catch { d = null; }
-    cache.set(id, d);
+    if (structuralMisses() === missed) cache.set(id, d); // a cell (or its Environment) still on its way is not cached as absent
     return d;
   }
 
@@ -252,6 +256,7 @@ export class CellLoader {
     const cache = this.blockCache(id).boxes;
     const have = cache.get(id);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     const d = this.read(id);
     let box: Box | null = null;
     if (d) {
@@ -266,13 +271,14 @@ export class CellLoader {
       }
       if (b.minX <= b.maxX) box = b;
     }
-    cache.set(id, box);
+    if (structuralMisses() === missed) cache.set(id, box); // a neighbour still on its way: no box cached as absent (the stab's spill would skip it for good)
     return box;
   }
 
   private gfxBox(gfxId: number): Box | null {
     const have = this.gfxBoxCache.get(gfxId);
     if (have !== undefined) return have;
+    const missed = structuralMisses();
     const g = this.lib.gfxObj(gfxId);
     let box: Box | null = null;
     if (g?.vertexArray && g.vertexArray.vertices.size > 0) {
@@ -284,7 +290,7 @@ export class CellLoader {
         if (o.z < box.minZ) box.minZ = o.z; if (o.z > box.maxZ) box.maxZ = o.z;
       }
     }
-    return remember(this.gfxBoxCache, gfxId, box);
+    return structuralMisses() === missed ? remember(this.gfxBoxCache, gfxId, box) : box; // a GfxObj still on its way is not cached as absent
   }
 
   /** What a stab's model is: whether its Setup animates or scripts, and the boxes of its parts (a part with no geometry has none). Null: the id names neither a Setup nor a GfxObj. */
@@ -292,6 +298,7 @@ export class CellLoader {
     const have = this.stabCache.get(stabId);
     if (have !== undefined) return have;
     const hi = (stabId >>> 24) & 0xff;
+    const missed = structuralMisses();
     let info: StabInfo | null = null;
     if (hi === PortalFileType.GraphicsObject) {
       const box = this.gfxBox(stabId);
@@ -307,7 +314,7 @@ export class CellLoader {
         info = { animated: setup.defaultAnimation !== 0, scripted: setup.defaultScript !== 0, lights: setupLights(setup), parts };
       }
     }
-    return remember(this.stabCache, stabId, info);
+    return structuralMisses() === missed ? remember(this.stabCache, stabId, info) : info; // a model still on its way: not cached (its boxes would be missing parts for good)
   }
 }
 

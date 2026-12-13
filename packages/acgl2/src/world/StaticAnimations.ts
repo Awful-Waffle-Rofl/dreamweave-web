@@ -38,6 +38,7 @@
  * object (`PhysicsScriptPlayer`); an animation that is missing, empty or unreadable; a full band. Sounds, particles and lights of a held
  * static are still three's (its driver keeps running and fires the hooks).
  */
+import { structuralMisses } from './MissGate.js';
 import { StaticDefaultAnimation, staticStepAllowed } from '@ac/world-geom';
 import { AnimationHookType, type AnimationHook } from '@ac/dat-parser/file-types/AnimationHook.js';
 import type { Animation } from '@ac/dat-parser/file-types/Animation.js';
@@ -151,7 +152,7 @@ export class StaticAnimations {
   /** The Animation for an id, read once (a miss is remembered too). */
   private animationOf(id: number): Animation | null {
     let a = this.animCache.get(id);
-    if (a === undefined) { try { a = this.loadAnimation(id); } catch { a = null; } this.animCache.set(id, a); }
+    if (a === undefined) { const m = structuralMisses(); try { a = this.loadAnimation(id); } catch { a = null; } if (structuralMisses() === m) this.animCache.set(id, a); } // an Animation still on its way (streaming) is not cached as absent
     return a;
   }
 

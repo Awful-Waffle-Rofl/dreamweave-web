@@ -40,6 +40,7 @@ import { acFrameMatrix, buildCellGeometryData, retailPortalPunchDrawn } from '@a
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import type { ModelLib } from './ModelLib.js';
 import { doorwaySide } from './PunchSides.js';
+import { readStruct, structuralMisses } from './MissGate.js';
 
 /** What an EnvCell supplies beyond its structure. */
 export interface CellSource {
@@ -260,7 +261,7 @@ export class CellLib {
   read(id: number): { cellStruct: CellStruct; source: EnvCell } | null {
     let ec: EnvCell;
     try {
-      const d = this.dats.cell.getFileData(id);
+      const d = readStruct(this.dats.cell, id);
       if (!d) return null;
       ec = new EnvCell(new DatReader(d));
     } catch { return null; }
@@ -274,7 +275,9 @@ export class CellLib {
     const have = this.envs.get(id);
     if (have !== undefined) return have;
     let env: Environment | null = null;
-    try { const d = this.dats.portal.getFileData(id); env = d ? new Environment(new DatReader(d)) : null; } catch { env = null; }
+    const missed = structuralMisses();
+    try { const d = readStruct(this.dats.portal, id); env = d ? new Environment(new DatReader(d)) : null; } catch { env = null; }
+    if (structuralMisses() !== missed) return null; // the Environment is on its way (streaming): not cached as absent, the next read of a cell that uses it asks again
     if (this.envs.size >= ENV_CACHE) this.envs.delete(this.envs.keys().next().value as number);
     this.envs.set(id, env);
     return env;

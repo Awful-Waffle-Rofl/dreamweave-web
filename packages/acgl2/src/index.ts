@@ -41,6 +41,7 @@ import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from '.
 import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
+import { onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
 
@@ -615,6 +616,7 @@ export class Acgl2 {
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
     this.particles?.dispose();
     this.sky?.dispose();
+    this.offArrival?.();
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -642,7 +644,20 @@ export class Acgl2 {
     // The sky's weather carriers (A4.5b): two layers, before the world (`before_sky_cell`) and after it (props & 1), scaled with the sky objects.
     mutable.skyParticles = [mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY), mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY)];
     mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
+    // Local dat streaming (dreamweave/localDats): a file that read as "not yet" arrives later. The signal is coalesced by the store (one call per burst) and each retry below is
+    // free while nothing waits, so a whole-file dat (which never misses, so never signals) and a settled streamed one pay nothing.
+    this.offArrival = onDatMissResolved(() => this.retryAfterArrival());
     return this.loader!;
+  }
+  private offArrival: (() => void) | null = null;
+
+  /**
+   * A streamed dat file arrived: finish what was waiting for it. Texture bindings that fell to a flat colour take their texture, blocks whose terrain had not arrived are
+   * loaded, and blocks built while a model was on its way are rebuilt. Called by the dat store's arrival signal; public so a host (or a test) can drive it.
+   */
+  retryAfterArrival(): void {
+    this.lib?.retryOnArrival();
+    this.loader?.retryOnArrival();
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
 
@@ -1319,6 +1334,8 @@ export class Acgl2 {
   }
 
   dispose(): void {
+    this.offArrival?.();
+    this.offArrival = null;
     this.viewports?.dispose();
     this.particles?.dispose();
     this.sky?.dispose();
