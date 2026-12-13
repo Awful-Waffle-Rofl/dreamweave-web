@@ -13,7 +13,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { PLACEMENT_RESTING, acFrameMatrix, resolveSetupParts, type SetupPartsSource } from '../packages/world-geom/src/index.js';
+import { PLACEMENT_RESTING, acFrameMatrix, buildGfxObjGeometry, resolveSetupParts, type SetupPartsSource } from '../packages/world-geom/src/index.js';
+import type { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
 import {
   PIPE_MESH_OPAQUE, ServerObjects, buildPickGeometry, type ChainRec, type ObjectRec, type PickGeometry, type PoseFrame, type ServerObjectLib,
 } from '../packages/acgl2/src/index.js';
@@ -87,6 +88,26 @@ function quadMesh(s: Scene, half: number, double: boolean, at: [number, number, 
   s.threeGeoms.set(mi, { positions, double });
   return mi;
 }
+
+/**
+ * An arena mesh whose pick geometry is world-geom's OWN build of a synthetic GfxObj (AC Z-up): one 2x2 quad per entry, in list order, lying in the AC
+ * plane y = `y` (three's z after the Y/Z swap) with the given SidesType, stored as `ModelLib.addMesh` stores it ((a, c, b), `doubleSided`, `pickBothSides`).
+ */
+function gfxMesh(s: Scene, polys: Array<{ sides: number; y: number }>): GfxObjGeometryOut {
+  const vertices = new Map<number, unknown>();
+  const polygons = polys.map((p, i) => {
+    [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, z], j) => vertices.set(i * 4 + j, { origin: { x, y: p.y, z }, normal: { x: 0, y: -1, z: 0 }, uvs: [{ u: 0, v: 0 }] }));
+    const k = i * 4;
+    return { numPts: 4, stippling: 0, sidesType: p.sides, posSurface: 0, negSurface: 0, vertexIndices: [k, k + 1, k + 2, k + 3], posUVIndices: [0, 0, 0, 0], negUVIndices: [0, 0, 0, 0] };
+  });
+  const g = buildGfxObjGeometry({ vertexArray: { vertices }, polygons, surfaces: [] } as unknown as GfxObj);
+  const idx: number[] = [];
+  for (let t = 0; t * 3 < g.indices.length; t++) idx.push(g.indices[t * 3], g.indices[t * 3 + 2], g.indices[t * 3 + 1]);
+  const mi = addMesh(s.r, [PIPE_MESH_OPAQUE], { radius: 2 + Math.max(...polys.map((p) => Math.abs(p.y))) });
+  s.geoms.set(mi, buildPickGeometry({ positions: g.positions, indices: idx, doubleSided: g.doubleSided, pickBothSides: g.pickBothSides }));
+  return { mi, pickBothSides: g.pickBothSides };
+}
+type GfxObjGeometryOut = { mi: number; pickBothSides: boolean[] };
 
 /** A one-part Setup `id` drawing gfx `gfxN` with the given level meshes. */
 function defineOne(s: Scene, id: number, gfxN: number, levels: number[], degrades: ChainRec['degrades'] = null, holds: Record<number, { partId: number; frame: PoseFrame }> = {}): void {
@@ -276,6 +297,57 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     expect(threeDistance(s, a, 0, one, ray([96, 1.5, -20])) < Infinity).toBe(aFront);
     expect(threeDistance(s, a, 0, one, ray([96, 1.5, 80], [0, 0, -1])) < Infinity).toBe(aBack);
     void b;
+  });
+
+  it('retail rule 1: inside a part the FIRST polygon in list order that the ray hits answers, not the nearest (GfxObjUnderSelectionRay @ 0054c740)', () => {
+    const s = scene();
+    // One part, two parallel quads 4 m apart: polygon 0 at local three z +2, polygon 1 at -2. Placed at z = 100: polygon 0 at 102, polygon 1 at 98.
+    const firstFar = gfxMesh(s, [{ sides: 1, y: 2 }, { sides: 1, y: -2 }]).mi;
+    const firstNear = gfxMesh(s, [{ sides: 1, y: -2 }, { sides: 1, y: 2 }]).mi;
+    defineOne(s, 0x02000050, 50, [firstFar]);
+    defineOne(s, 0x02000051, 51, [firstNear]);
+    const a = place(s, 0x02000050, 96, 1.5, 100);
+    const b = place(s, 0x02000051, 120, 1.5, 100);
+    drawFrame(s);
+    // From z = -20 heading +z the ray meets polygon 1 (z 98) before polygon 0 (z 102): retail answers polygon 0, the first in the list, at 122; nearest would be 118.
+    const hitA = s.so.pick(ray([96, 1.5, -20]))!;
+    expect(hitA.handle).toBe(a);
+    expect(hitA.distance).toBeCloseTo(122, 9);
+    // The same quads listed the other way round: the first in the list is now the near one.
+    const hitB = s.so.pick(ray([120, 1.5, -20]))!;
+    expect(hitB.handle).toBe(b);
+    expect(hitB.distance).toBeCloseTo(118, 9);
+    // From behind (z = 150 heading -z) the first polygon of `a` is also the nearer one: 48.
+    expect(s.so.pick(ray([96, 1.5, 150], [0, 0, -1]))!.distance).toBeCloseTo(48, 9);
+    // Across parts the nearest still wins: another object's quad at z = 100 (distance 120) beats `a`'s first-polygon answer (122).
+    const m = quadMesh(s, 1, true);
+    defineOne(s, 0x02000052, 52, [m]);
+    const c = place(s, 0x02000052, 96, 1.5, 100);
+    drawFrame(s);
+    const hitC = s.so.pick(ray([96, 1.5, -20]))!;
+    expect(hitC.handle).toBe(c);
+    expect(hitC.distance).toBeCloseTo(120, 9);
+  });
+
+  it('retail rule 2: a SidesType 1 or 2 polygon is hit from either side, a SidesType 0 polygon from its front only (CPolygon::polygon_hits_ray @ 005395e0)', () => {
+    const s = scene();
+    const st0 = gfxMesh(s, [{ sides: 0, y: 0 }]), st1 = gfxMesh(s, [{ sides: 1, y: 0 }]), st2 = gfxMesh(s, [{ sides: 2, y: 0 }]);
+    // The flag world-geom hands the pick, per triangle: a SidesType 2 quad is its 2 front triangles plus the 2 of its negative copy, all hit from both sides.
+    expect(st0.pickBothSides).toEqual([false, false]);
+    expect(st1.pickBothSides).toEqual([true, true]);
+    expect(st2.pickBothSides).toEqual([true, true, true, true]);
+    defineOne(s, 0x02000060, 60, [st0.mi]);
+    defineOne(s, 0x02000061, 61, [st1.mi]);
+    defineOne(s, 0x02000062, 62, [st2.mi]);
+    const h0 = place(s, 0x02000060, 90, 1.5, 30), h1 = place(s, 0x02000061, 100, 1.5, 30), h2 = place(s, 0x02000062, 110, 1.5, 30);
+    drawFrame(s);
+    const pickFrom = (x: number, from: number, dz: number): number => s.so.pick(ray([x, 1.5, from], [0, 0, dz]))?.handle ?? -1;
+    const front0 = pickFrom(90, -20, 1) === h0, back0 = pickFrom(90, 80, -1) === h0;
+    expect(front0 !== back0, 'a SidesType 0 quad is hit from exactly one side').toBe(true);
+    expect([pickFrom(100, -20, 1), pickFrom(100, 80, -1)]).toEqual([h1, h1]);
+    expect([pickFrom(110, -20, 1), pickFrom(110, 80, -1)]).toEqual([h2, h2]);
+    // three's raycast differs here on purpose: it tests both SidesType 2 copies FrontSide with the same winding, so it hits that quad from the SidesType 0 quad's
+    // side only (README "Picking").
   });
 
   it('allocates nothing per pick once warm (hits and misses over 20 objects); the probe sees an allocation when one is added', () => {

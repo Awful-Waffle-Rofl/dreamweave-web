@@ -246,10 +246,12 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
 
   const indices = part.indices;
   const triangles = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
-  const backfaceCulling = part.side === PICK_FRONT_SIDE;
-  const flip = part.side === PICK_BACK_SIDE;
+  const retail = RETAIL_BOTH;
+  let backfaceCulling = part.side === PICK_FRONT_SIDE;
+  const flip = retail === null && part.side === PICK_BACK_SIDE;
   let best = Infinity;
   for (let t = 0; t < triangles; t++) {
+    if (retail !== null) backfaceCulling = retail[t] === 0;
     const a = indices ? indices[t * 3] : t * 3, b = indices ? indices[t * 3 + 1] : t * 3 + 1, c = indices ? indices[t * 3 + 2] : t * 3 + 2;
     const ia = a * 3, ib = b * 3, ic = c * 3;
     // BackSide tests the triangle reversed, with culling on.
@@ -267,9 +269,30 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
     const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (distance < near || distance > far) continue;
     if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
+    if (retail !== null) { best = distance; break; } // retail: the first polygon in list order that the ray hits, not the nearest
     if (distance < best) best = distance;
   }
   DIST[0] = best;
+}
+
+/** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
+let RETAIL_BOTH: ArrayLike<number> | null = null;
+
+/**
+ * The part test under RETAIL's rules, for a renderer that picks as acclient does (acgl2, A5.3b). Same ray, sphere gate, local transform, triangle arithmetic and
+ * world distance as `rayPartDistanceBuf`, with two differences:
+ *   - the FIRST triangle in index order that the ray hits answers, not the nearest: `Render::GfxObjUnderSelectionRay @ 0054c740` walks the GfxObj's polygons in
+ *     list order and stops at the first `CPolygon::polygon_hits_ray` that returns a hit (a polygon's fan triangles are consecutive, so the first triangle hit
+ *     belongs to the first polygon hit);
+ *   - sidedness is per triangle: `bothSides[t]` nonzero is hit from either side, zero from the front only (`CPolygon::polygon_hits_ray @ 005395e0` rejects a
+ *     back-facing polygon only when its `sides_type` is 0). `part.side` is ignored.
+ * The answer is written to `out[0]` (Infinity for none). Allocates nothing.
+ */
+export function rayPartFirstHitBuf(ray: ArrayLike<number>, part: PickPart, bothSides: ArrayLike<number>, out: Float64Array): void {
+  for (let k = 0; k < 8; k++) RAY[k] = ray[k];
+  RETAIL_BOTH = bothSides;
+  try { rayPartCore(part, -Infinity, 0); } finally { RETAIL_BOTH = null; }
+  out[0] = DIST[0];
 }
 
 /** The nearest hit over `parts` in the order given (the first wins a tie), or null. UI-hidden is NOT applied (see pickParts). */

@@ -11,31 +11,34 @@
  *
  * acgl2 does the same query after the fact. `World.visitPart` records the level of every dynamic part it draws (`DynamicParts.noteDrawnLevel`, cleared
  * each `beginFrame`); this walks the band's live objects and runs the carved three-free triangle test (`@ac/world-geom` pickGeom, the arithmetic of
- * three's `Mesh.raycast`) on the CPU geometry of that level's mesh with the part's world matrix as last posed. The nearest part wins; the first part
- * wins a tie (a strict `<`, as `nearestPartHit` does). A held item is its own band object, so a hit on it answers the ITEM's handle, never its holder's.
- * Inside a part the nearest triangle wins and a SidesType 2 polygon is front-only, as in three's raycast; retail differs on both only for a ray that crosses a part
- * twice or meets a SidesType 2 face from behind (README "Picking", Not modelled).
+ * three's `Mesh.raycast`) on the CPU geometry of that level's mesh with the part's world matrix as last posed, under retail's rules (A5.3b):
+ *   - inside a part the FIRST polygon in list order that the ray hits answers, not the nearest (`GfxObjUnderSelectionRay` breaks out of its polygon loop at
+ *     the first hit), via `rayPartFirstHitBuf`;
+ *   - a SidesType 1 or 2 polygon is hit from either side, a SidesType 0 polygon from the front only (`polygon_hits_ray`).
+ * Across parts the nearest wins; the first part wins a tie (a strict `<`, as retail's `fClosestPolygon` compare is). A held item is its own band object, so a
+ * hit on it answers the ITEM's handle, never its holder's. Where this differs from three's raycast on purpose (three takes the nearest triangle and draws
+ * a SidesType 2 polygon's back as a separate front-only copy): README "Picking".
  *
- * Triangles. The mesh's index buffer is stored in acgl2's winding (two indices swapped from world-geom's, see `ModelLib.addMesh`); the test needs the
- * order three tests, so `buildPickGeometry` swaps them back, and splits the triangles by facing: a SidesType 1 polygon (`doubleSided`) is tested from
- * both sides, every other triangle from the front only (three's FrontSide material of that surface).
+ * Triangles. The mesh's index buffer is stored in acgl2's winding (two indices swapped from world-geom's, see `ModelLib.addMesh`) and in the GfxObj's
+ * polygon order (a polygon's fan triangles consecutive, a SidesType 2 polygon's back copy right after its front); `buildPickGeometry` swaps the winding back
+ * and keeps the order, with the per-triangle sidedness `GfxObjGeometry.pickBothSides` carried through `ModelLib.addMesh`.
  *
  * Allocation: none per call once a mesh's pick geometry is built (once per mesh, lazily, on its first pick). The ray goes in and the answer comes out
  * through Float64Arrays, because a double passed to or returned from a call V8 does not inline is a heap number.
  */
 import {
-  PICK_DOUBLE_SIDE, PICK_FRONT_SIDE, computePickSphere, rayPartDistanceBuf,
+  PICK_FRONT_SIDE, computePickSphere, rayPartFirstHitBuf,
   type PickPart, type PickSphere,
 } from '@ac/world-geom';
 import type { World } from './World.js';
 
-/** What a pick tests of one mesh: the vertex positions (Y-up, xyz triples), the triangles in three's order split by facing, and the local bounding sphere. */
+/** What a pick tests of one mesh: the vertex positions (Y-up, xyz triples), the triangles in three's order and in the GfxObj's POLYGON order, per triangle whether it is hit from both sides, and the local bounding sphere. */
 export interface PickGeometry {
   positions: ArrayLike<number>;
-  /** Triangles tested from the front only (null when there are none). */
-  front: ArrayLike<number> | null;
-  /** Triangles tested from both sides (null when there are none). */
-  both: ArrayLike<number> | null;
+  /** Every triangle, in list order (a polygon's fan triangles are consecutive, polygons in the GfxObj's order). */
+  indices: ArrayLike<number>;
+  /** Per triangle: 1 = hit from either side (SidesType 1 or 2), 0 = front only (SidesType 0). */
+  bothSides: Uint8Array;
   sphere: PickSphere;
 }
 
@@ -46,21 +49,18 @@ export interface PickModels {
 }
 
 /**
- * Build a mesh's pick geometry from its CPU copy. `indices` is acgl2's stored order (world-geom's `(a, b, c)` stored as `(a, c, b)`), `doubleSided` the
- * per-triangle flag (absent = none). Done once per mesh.
+ * Build a mesh's pick geometry from its CPU copy. `indices` is acgl2's stored order (world-geom's `(a, b, c)` stored as `(a, c, b)`), kept in list order;
+ * `pickBothSides` the per-triangle retail sidedness (`GfxObjGeometry.pickBothSides`; absent: `doubleSided`, absent too: front only). Done once per mesh.
  */
-export function buildPickGeometry(geom: { positions: ArrayLike<number>; indices: ArrayLike<number>; doubleSided?: ArrayLike<boolean> }): PickGeometry {
-  const idx = geom.indices, dbl = geom.doubleSided;
+export function buildPickGeometry(geom: { positions: ArrayLike<number>; indices: ArrayLike<number>; doubleSided?: ArrayLike<boolean>; pickBothSides?: ArrayLike<boolean> }): PickGeometry {
+  const idx = geom.indices, sides = geom.pickBothSides ?? geom.doubleSided;
   const tris = Math.floor(idx.length / 3);
-  let nBoth = 0;
-  for (let t = 0; t < tris; t++) if (dbl && dbl[t]) nBoth++;
-  const front = new Uint32Array((tris - nBoth) * 3), both = new Uint32Array(nBoth * 3);
-  let f = 0, b = 0;
+  const indices = new Uint32Array(tris * 3), bothSides = new Uint8Array(tris);
   for (let t = 0; t < tris; t++) {
-    const a = idx[t * 3], c = idx[t * 3 + 1], d = idx[t * 3 + 2];
-    if (dbl && dbl[t]) { both[b++] = a; both[b++] = d; both[b++] = c; } else { front[f++] = a; front[f++] = d; front[f++] = c; }
+    indices[t * 3] = idx[t * 3]; indices[t * 3 + 1] = idx[t * 3 + 2]; indices[t * 3 + 2] = idx[t * 3 + 1];
+    bothSides[t] = sides && sides[t] ? 1 : 0;
   }
-  return { positions: geom.positions, front: front.length > 0 ? front : null, both: both.length > 0 ? both : null, sphere: computePickSphere(geom.positions) };
+  return { positions: geom.positions, indices, bothSides, sphere: computePickSphere(geom.positions) };
 }
 
 /** The answer of a pick. Reused: `pickDynamic` fills the one it is given and allocates nothing. */
@@ -113,16 +113,10 @@ export function pickDynamic(world: World, models: PickModels, ray: ArrayLike<num
       if (!dyn.rowWorldInto(row, world16)) continue;
       part.positions = g.positions;
       part.sphere = g.sphere;
-      if (g.front !== null) {
-        part.indices = g.front; part.side = PICK_FRONT_SIDE;
-        rayPartDistanceBuf(ray, part, dOut);
-        if (dOut[0] < bestD[0]) { bestD[0] = dOut[0]; bestH = h; bestPart = rec.parts[k].index; }
-      }
-      if (g.both !== null) {
-        part.indices = g.both; part.side = PICK_DOUBLE_SIDE;
-        rayPartDistanceBuf(ray, part, dOut);
-        if (dOut[0] < bestD[0]) { bestD[0] = dOut[0]; bestH = h; bestPart = rec.parts[k].index; }
-      }
+      part.indices = g.indices;
+      // Inside the part: the first triangle in polygon order that the ray hits (retail), per-triangle sidedness. Across parts: the nearest (strict `<`).
+      rayPartFirstHitBuf(ray, part, g.bothSides, dOut);
+      if (dOut[0] < bestD[0]) { bestD[0] = dOut[0]; bestH = h; bestPart = rec.parts[k].index; }
     }
   }
   if (bestH < 0) return false;

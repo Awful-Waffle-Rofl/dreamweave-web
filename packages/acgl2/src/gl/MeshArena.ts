@@ -62,6 +62,8 @@ export interface MeshGeometryInput {
   surfaceIndices: ArrayLike<number>;
   /** Per triangle: draw both faces. Omitted = none. */
   doubleSided?: ArrayLike<boolean>;
+  /** Per triangle: a pick hits it from either side (retail: SidesType != 0, `GfxObjGeometry.pickBothSides`). Pick-only, the arena ignores it. Omitted = `doubleSided`. */
+  pickBothSides?: ArrayLike<boolean>;
 }
 
 /** What a surface id resolves to: a row of the surface-record texture and the delayed list its batch belongs to. */
