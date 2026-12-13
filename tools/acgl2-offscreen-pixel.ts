@@ -40,16 +40,31 @@ const proofJs = (wcids: number[], warm: number): string => `(() => {
     dbg.setAcgl2(true);
     kn.threeOff = true;
     const settle = (n) => { for (let i = 0; i < n; i++) frame(); };
-    const A = mk(), B = mk(), A2 = mk();
+    const A = mk(), B = mk(), A2 = mk(), C = mk();
     dbg.setOffscreenObjects(null);
     settle(${warm});
     const sA = dbg.setOffscreenObjects();
     shot(A);
     out.heldOn = { suppressedNow: sA.suppressedNow, on: sA.on };
+    // The roots the feature holds in frame A (the mark persists until the next decide), with where they project, and which of them are the wanted wcids.
+    const wantSet = new Set(${JSON.stringify(wcids)});
+    const markOf = (m) => { for (const sym of Object.getOwnPropertySymbols(m)) { if (String(sym.description) === 'dwOffscreenSuppressed') return m[sym] === true; } return false; };
+    const suppressed = [];
+    for (const [guid, o] of ac.serverObjectManager.getAllObjects()) {
+      if (!o.mesh || !markOf(o.mesh)) continue;
+      const p = o.mesh.getWorldPosition(new o.mesh.position.constructor()).project(sm.camera);
+      suppressed.push({ guid, wcid: o.weenieClassId, name: String(o.name || ''), target: wantSet.has(o.weenieClassId), ndc: [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.z * 100) / 100], mesh: o.mesh });
+    }
+    out.suppressed = suppressed.map((e) => ({ guid: e.guid, wcid: e.wcid, name: e.name, target: e.target, ndc: e.ndc }));
     dbg.setOffscreenObjects(false);
     settle(${warm});
     shot(B);
     out.heldOff = { suppressedNow: dbg.setOffscreenObjects().suppressedNow };
+    // C: offscreen forced off, but ONLY the wanted suppressed roots locked invisible: B vs C is what those roots draw; C vs A is what the other held roots draw.
+    const locked = [];
+    for (const e of suppressed) if (e.target) { const m = e.mesh, d = Object.getOwnPropertyDescriptor(m, 'visible'); locked.push([m, d]); Object.defineProperty(m, 'visible', { configurable: true, enumerable: true, get() { return false; }, set() {} }); }
+    try { settle(${warm}); shot(C); } finally { for (const [m, d] of locked) { delete m.visible; if (d) Object.defineProperty(m, 'visible', d); else m.visible = true; } }
+    out.lockedTargets = locked.length;
     dbg.setOffscreenObjects(null);
     settle(${warm});
     shot(A2);
@@ -64,11 +79,14 @@ const proofJs = (wcids: number[], warm: number): string => `(() => {
     const cmp = (X, Y) => { let n = 0, big = 0, max = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, d = Math.max(Math.abs(X[o] - Y[o]), Math.abs(X[o + 1] - Y[o + 1]), Math.abs(X[o + 2] - Y[o + 2])); if (d > 0) { n++; if (d > 8) big++; if (d > max) max = d; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } } return { nDiff: n, nBig: big, maxd: max, bbox: n ? [x0, y0, x1, y1] : null }; };
     out.noise = cmp(A, A2);
     out.onVsOff = cmp(A, B);
+    out.targetsOnly = cmp(B, C);
+    out.othersOnly = cmp(A, C);
     const png = (fill) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const cx = c.getContext('2d'), img = cx.createImageData(w, h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, t = ((h - 1 - y) * w + x) * 4, c3 = fill(o); img.data[t] = c3[0]; img.data[t + 1] = c3[1]; img.data[t + 2] = c3[2]; img.data[t + 3] = 255; } cx.putImageData(img, 0, 0); return c.toDataURL('image/png'); };
     out.png = {
       on: png((o) => [A[o], A[o + 1], A[o + 2]]),
       off: png((o) => [B[o], B[o + 1], B[o + 2]]),
       onAgain: png((o) => [A2[o], A2[o + 1], A2[o + 2]]),
+      targets: png((o) => { const d = Math.max(Math.abs(B[o] - C[o]), Math.abs(B[o + 1] - C[o + 1]), Math.abs(B[o + 2] - C[o + 2])); return d > 0 ? [255, 0, 0] : [B[o] >> 2, B[o + 1] >> 2, B[o + 2] >> 2]; }),
       diff: png((o) => { const d = Math.max(Math.abs(A[o] - B[o]), Math.abs(A[o + 1] - B[o + 1]), Math.abs(A[o + 2] - B[o + 2])); return d > 0 ? [255, 0, 0] : [A[o] >> 2, A[o + 1] >> 2, A[o + 2] >> 2]; }),
     };
   } finally {
@@ -105,7 +123,7 @@ async function main(): Promise<number> {
       const dir = join(runsDir, `offscreen-pixel-${scenarioName}`);
       mkdirSync(dir, { recursive: true });
       const save = (name: string, v: string): void => writeFileSync(join(dir, name), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64'));
-      save('offscreen-on.png', r.png['on']); save('offscreen-off.png', r.png['off']); save('offscreen-on-again.png', r.png['onAgain']); save('diff.png', r.png['diff']);
+      save('offscreen-on.png', r.png['on']); save('offscreen-off.png', r.png['off']); save('offscreen-on-again.png', r.png['onAgain']); save('diff.png', r.png['diff']); save('diff-targets-only.png', r.png['targets']);
       const { png: _png, ...result } = r;
       writeFileSync(join(dir, 'result.json'), JSON.stringify(result, null, 1) + '\n');
       log(`[offscreen-pixel] ${JSON.stringify(result)}`);

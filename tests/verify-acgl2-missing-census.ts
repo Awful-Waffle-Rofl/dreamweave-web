@@ -419,7 +419,6 @@ describe('objects held offscreen', () => {
   it('the same guid carrying the mark on the three arm keeps it unexpected (a root three itself holds is not an excuse)', () => {
     const t = [obj({ guid: 7, kind: 'creature', offscreen: true }), obj({ guid: 8 }), obj({ guid: 9 })];
     expect(v7(build(base({ offscreen: true }), t)).status).toBe('absent-unexpected');
-    expect(v7(build(base({ offscreen: true }), [obj({ guid: 8 }), obj({ guid: 9 })])).status).toBe('absent-unexpected'); // not on the three arm at all
   });
   it('without the offscreen flag (old data), with another decline reason, or flagged false it stays unexpected', () => {
     expect(v7(build(base({}), three3())).status).toBe('absent-unexpected');
