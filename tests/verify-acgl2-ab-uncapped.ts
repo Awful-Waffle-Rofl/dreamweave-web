@@ -25,6 +25,13 @@ describe('arm table', () => {
     // only the no-watch arm turns the object feed's part-state memo off, and it is acgl2 with nothing else changed; every other arm leaves the memo on
     expect(ARM_SPECS.filter((a) => a.noWatch === true).map((a) => a.name)).toEqual(['acgl2-nowatch']);
     expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    // only the exec arms change the executor's run-merging switches; every other arm restores what the host built the instance with
+    expect(ARM_SPECS.filter((a) => a.exec !== 'default').map((a) => `${a.name}:${a.exec}`)).toEqual(['acgl2-exec:on', 'acgl2-noexec:off']);
+    expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('exec = "on"');
+    expect(chunkTaskJs('acgl2-noexec', 2, 3)).toContain('exec = "off"');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('exec = "default"');
+    // the chunk puts the host's own executor switches back when it ends, so a later arm or tool never inherits an exec arm's
+    expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('inst.setExecutorOptions(window.__acgl2ExecDefault)');
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
     // the GPU-bisect arms (H5) are the only ones with a probe, and each sets exactly the probe it names; every other arm leaves it 'none'
