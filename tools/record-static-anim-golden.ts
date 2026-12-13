@@ -102,13 +102,11 @@ for (const setupId of OMEGA_SETUPS) {
   const scripts = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as any);
   const driver = new StaticAnimationDriver({ loadAnimation: (id) => (id === animId ? anim : null), onHook: (hook, anchor) => scripts.executeHook(hook, anchor) });
   driver.attach(group);
-  const quats: number[][] = [[group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]];
   for (let k = 1; k <= OMEGA_STEPS; k++) {
     driver.update(1);
     scripts.update(1);
-    quats.push([group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]);
   }
-  omegaModels.push({ setupId, animId, animFrames: anim.numFrames, omega: (group.userData.omega as { x: number; y: number; z: number } | undefined) ?? null, quats });
+  omegaModels.push({ setupId, animId, animFrames: anim.numFrames, omega: (group.userData.omega as { x: number; y: number; z: number } | undefined) ?? null });
 }
 const doc = {
   note: 'Recorded by tools/record-static-anim-golden.ts from the three.js StaticAnimationDriver on real dat Setups; see its header. Do not edit by hand.',
