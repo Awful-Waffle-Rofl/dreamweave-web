@@ -134,7 +134,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter } = {}) {
+function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -177,6 +177,7 @@ function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; 
     skyDetail: opts.skyDetail,
     skyVeil: opts.skyVeil,
     overlay: opts.overlay,
+    objects: opts.objects,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -701,6 +702,21 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     r.frame();
     expect(seen).toEqual([true, true]);
     expect(r.land.visible && r.sky.visible).toBe(true);
+  });
+
+  it('the object batch reveal (the detach bookkeeping) never runs in a threeOff frame; the control frame without the knob does call it', async () => {
+    let reveals = 0;
+    const objects = { feed: { drewRoot: () => false, drawables: () => {} } as never, batchReveal: () => { reveals++; } };
+    const off = rig({ search: '?acgl2=1&acgl2threeoff=1', objects });
+    await off.enable();
+    reveals = 0;
+    off.frame(); off.frame();
+    expect(reveals).toBe(0);
+    const on = rig({ search: '?acgl2=1', objects });
+    await on.enable();
+    reveals = 0;
+    on.frame(); on.frame();
+    expect(reveals).toBeGreaterThan(0);
   });
 
   it('asks the sky gate as if every Enhanced layer were acgl2\'s (a layer acgl2 does not draw is absent, the sky objects stay), and draws the sky', async () => {

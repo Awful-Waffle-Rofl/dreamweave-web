@@ -97,8 +97,13 @@ async function main(): Promise<number> {
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
       if (process.argv.includes('--frames')) {
-        const fr = await page.evaluate(chunkTaskJs('acgl2-threeoff', warm, 1, { liveTime: false, frames: true })) as { ok: boolean; why?: string; frames?: { w: number; h: number; pixels: number; nDiff: number; nBig: number; maxd: number; meanAbs: number; withThree: string; threeOff: string; diff: string } };
+        const fr = await page.evaluate(chunkTaskJs('acgl2-threeoff', warm, 1, { liveTime: false, frames: true })) as { ok: boolean; why?: string; frames?: { knobOff: boolean | null; knobOn: boolean | null; threeCallsOff: number | null; threeCallsOn: number | null; w: number; h: number; pixels: number; nDiff: number; nBig: number; maxd: number; meanAbs: number; withThree: string; threeOff: string; diff: string } };
         if (!fr.ok || !fr.frames) { log(`[ab] --frames: ${fr.why ?? 'no frame proof came back'}`); return 3; }
+        // The proof is only a proof if the knob was really off for the first capture and on for the second, and three drew in the first and nothing in the second.
+        const f0 = fr.frames;
+        if (f0.knobOff !== false || f0.knobOn !== true || !(typeof f0.threeCallsOff === 'number' && f0.threeCallsOff > 0) || f0.threeCallsOn !== 0) {
+          log(`[ab] --frames: the knob or the three draw calls were not as the proof needs (knob off ${f0.knobOff}, on ${f0.knobOn}; three draw calls off ${f0.threeCallsOff}, on ${f0.threeCallsOn})`); return 3;
+        }
         const { withThree, threeOff, diff, ...counts } = fr.frames;
         const png = (name: string, v: string): void => writeFileSync(join(dir, name), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64'));
         png('frames-acgl2.png', withThree); png('frames-acgl2-threeoff.png', threeOff); png('frames-diff.png', diff);

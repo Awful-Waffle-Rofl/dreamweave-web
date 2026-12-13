@@ -452,16 +452,18 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       if (frameProof && out.enabledSeen && ac.acgl2 && ac.acgl2.knobs) {
         // M6 step 5: one frozen state, rendered with three in the frame (threeOff off) and without it (on), each after two discarded renders so the first-frame settling is out of the sample. The knob is put back.
         const kn = ac.acgl2.knobs, keepTo = kn.threeOff;
-        const bW = mk(), bO = mk();
+        const bW = mk(), bO = mk(), proof = { knobOff: null, knobOn: null, callsOff: null, callsOn: null };
         try {
           kn.threeOff = false; shot(mk()); shot(mk()); shot(bW);
+          proof.knobOff = kn.threeOff === true; proof.callsOff = ri.render.calls;
           kn.threeOff = true; shot(mk()); shot(mk()); shot(bO);
+          proof.knobOn = kn.threeOff === true; proof.callsOn = ri.render.calls;
         } finally { kn.threeOff = keepTo; }
         const mkPng = (fill) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const cx = c.getContext('2d'), img = cx.createImageData(w, h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, t = ((h - 1 - y) * w + x) * 4, v = fill(o, y * w + x); img.data[t] = v[0]; img.data[t + 1] = v[1]; img.data[t + 2] = v[2]; img.data[t + 3] = 255; } cx.putImageData(img, 0, 0); return c.toDataURL('image/png'); };
         let nDiff = 0, nBig = 0, maxd = 0, sum = 0;
         const dmap = new Uint8Array(w * h);
         for (let i = 0; i < w * h; i++) { const o = i * 4, d = Math.max(Math.abs(bW[o] - bO[o]), Math.abs(bW[o + 1] - bO[o + 1]), Math.abs(bW[o + 2] - bO[o + 2])); dmap[i] = d; if (d > 0) { nDiff++; sum += d; if (d > 8) nBig++; if (d > maxd) maxd = d; } }
-        out.frames = { w, h, pixels: w * h, nDiff, nBig, maxd, meanAbs: sum / (w * h), withThree: mkPng((o) => [bW[o], bW[o + 1], bW[o + 2]]), threeOff: mkPng((o) => [bO[o], bO[o + 1], bO[o + 2]]), diff: mkPng((o, i) => (dmap[i] > 8 ? [255, 0, 0] : dmap[i] > 0 ? [255, 160, 0] : [bO[o] >> 2, bO[o + 1] >> 2, bO[o + 2] >> 2])) };
+        out.frames = { w, h, pixels: w * h, knobOff: proof.knobOff, knobOn: proof.knobOn, threeCallsOff: proof.callsOff, threeCallsOn: proof.callsOn, nDiff, nBig, maxd, meanAbs: sum / (w * h), withThree: mkPng((o) => [bW[o], bW[o + 1], bW[o + 2]]), threeOff: mkPng((o) => [bO[o], bO[o + 1], bO[o + 2]]), diff: mkPng((o, i) => (dmap[i] > 8 ? [255, 0, 0] : dmap[i] > 0 ? [255, 160, 0] : [bO[o] >> 2, bO[o + 1] >> 2, bO[o + 2] >> 2])) };
       }
       out.hash = hs;
     }
