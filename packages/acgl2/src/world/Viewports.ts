@@ -149,6 +149,8 @@ export function creatureEntryInto(out: Float64Array, position: AcVec3, headingDe
   return out;
 }
 
+const ORIGIN: AcVec3 = [0, 0, 0];
+
 /** The unit vector from a surface TOWARD a distant light that TRAVELS along AC `direction`, in the renderer's Y-up space (the negated, normalised, axis-swapped direction). */
 export function toLightInto(out: Float32Array, direction: AcVec3): Float32Array {
   const x = direction[0], y = direction[2], z = direction[1];
@@ -456,6 +458,17 @@ export class Viewport {
 
   /** A3.1's seam: the object's surface remap, applied at the fill (the viewport keeps its own; `world.dyn.setRemap` would reach the world's). */
   setRemap(h: number, remap: SurfaceRemap | null): boolean { return this.band.setRemap(h, remap); }
+
+  private readonly originEntry = new Float64Array(16);
+
+  /**
+   * Pose object `h` at the viewport's origin facing `headingDeg` (`creatureEntryInto`: `Frame::set_heading @ 00535e40`), with the part `frames` of its animation
+   * (AC axes, indexed by Setup part, null = the rest pose). The host seam (`dreamweave/acgl2/creatureViews.ts`) uses it so the heading rule lives in one place
+   * and the host bundle needs no runtime import of this package. Allocates nothing.
+   */
+  placeAtOrigin(h: number, headingDeg: number, frames?: ArrayLike<PoseFrame | null | undefined> | null): boolean {
+    return this.objects.setPose(h, creatureEntryInto(this.originEntry, ORIGIN, headingDeg), frames);
+  }
 
   /** Live posed objects (tests). */
   get posedObjects(): number { return this.band.posedCount; }
