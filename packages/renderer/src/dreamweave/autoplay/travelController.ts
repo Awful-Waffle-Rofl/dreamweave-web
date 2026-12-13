@@ -35,7 +35,11 @@ export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
 export interface HostResult { result: FollowResult; message: string }
 
 /** Handed to every host action: it must end soon after `alive()` turns false (the route moved on, a deadline passed, a cancel). */
-export interface ActionControl { alive(): boolean }
+export interface ActionControl {
+  alive(): boolean;
+  /** Milliseconds left of this action's deadline (a host that spends it in parts, a walk that may hop a portal, asks before each part). Absent in tests that do not time it. */
+  remainingMs?(): number;
+}
 
 /** The one thing between the controller and the game: execute one navFollow action and say how it went. */
 export interface TravelHost {
@@ -61,6 +65,8 @@ export interface TravelLimits {
   walkMaxMs: number;
   /** A portal, talk, recall or gem step (includes its walk to the place and the portal-space trip). */
   jumpStepMs: number;
+  /** Added to an INDOOR walk's deadline: a dungeon's rooms are often joined only by a portal, and the host's hop (approach, use, trip, walk on) needs its own time. */
+  walkIndoorExtraMs: number;
 }
 
 export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
@@ -70,6 +76,7 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
   walkPerMeterMs: 500,
   walkMaxMs: 15 * 60_000,
   jumpStepMs: 6 * 60_000,
+  walkIndoorExtraMs: 60_000,
 };
 
 /** A host action is waited for this long past its deadline, or after it was told to stop, before it is abandoned. */
@@ -351,8 +358,10 @@ export class TravelController {
     });
     const f: Inflight = { key, why: null, trip: (why) => trip(why) };
     this.inflight = f;
-    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled };
-    const cancelDeadline = after(() => f.trip('timeout'), this.timeoutFor(action));
+    const budget = this.timeoutFor(action);
+    const endsAt = this.deps.now() + budget;
+    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => endsAt - this.deps.now() };
+    const cancelDeadline = after(() => f.trip('timeout'), budget);
     const box: { r: HostResult | null } = { r: null };
     try {
       const hostDone = Promise.resolve().then(() => this.invoke(action, ctl)).then((r) => { box.r = r; }, (e: unknown) => {
@@ -392,7 +401,7 @@ export class TravelController {
     const L = this.limits;
     if (action.kind === 'walk') {
       const d = action.distanceM ?? 0;
-      return Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs);
+      return Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs + (action.indoor ? L.walkIndoorExtraMs : 0));
     }
     return L.jumpStepMs;
   }

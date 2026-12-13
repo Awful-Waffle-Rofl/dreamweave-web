@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NavClearReason, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
@@ -245,6 +245,21 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(2);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a host action is told how much of its deadline is left, and an indoor walk\'s deadline carries the hop allowance', async () => {
+    const left = async (extra: number): Promise<number> => {
+      const t = setup({ limits: { walkBaseMs: 1000, walkPerMeterMs: 0, walkIndoorExtraMs: extra } });
+      t.store.apply(snap([WALK], 0));
+      track(t.controller.follow());
+      await t.tick(0);
+      const first = t.calls[0]!.ctl.remainingMs!();
+      await t.tick(400);
+      expect(t.calls[0]!.ctl.remainingMs!()).toBe(first - 400);
+      return first;
+    };
+    const indoor = (WALK.cell & 0xffff) >= 0x100 || (WALK.flags & NavStepFlag.Indoor) !== 0;
+    expect((await left(5000)) - (await left(0))).toBe(indoor ? 5000 : 0);
   });
 
   it('timeout: the whole trip', async () => {

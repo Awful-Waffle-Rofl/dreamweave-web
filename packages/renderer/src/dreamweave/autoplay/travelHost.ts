@@ -50,13 +50,19 @@ export const AT_PLACE_M = 15;
  * the step's own deadline (60 s + 0.5 s per metre) and the trip's budget, 120 s, for a result of "still running".
  */
 export const NO_PROGRESS_M = 1.5;
-export const NO_PROGRESS_MS = 40_000;
+export const NO_PROGRESS_MS = 20_000;
 /** A walk that fails indoors tries a portal standing this near (metres) first, then re-walks: a dungeon's rooms are often joined only by one. */
 export const HOP_PORTAL_MAX_M = 45;
 /** How many portals one walk step may hop through. */
 export const HOP_MAX = 2;
+/** A hop (approach, use, portal trip, walk again) needs at least this much of the step's time left, or it is not started. */
+export const HOP_MIN_LEFT_MS = 45_000;
+/** A portal on another storey than the body (metres of height apart) is not the way on. */
+export const SAME_STOREY_M = 3;
+/** The failures a portal can fix: no way on foot, or no progress. A door, stamina, a dialog or a bad step are not, and a hop is a teleport. */
+export const HOPPABLE = /^stuck |no way on foot|no nearer the goal|no doorway/i;
 /** A portal that leaves the place (the dungeon's own way out) is never a hop. */
-const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
+export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -105,8 +111,8 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     let bestAt = now();
     const noProgress = (): string | null => {
       const m = me();
-      if (!m) return null;
-      const d = indoor ? Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z) : Math.hypot(m.x - point.x, m.y - point.y);
+      if (!indoor || !m) return null;
+      const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
       if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
       return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
     };
@@ -160,31 +166,45 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
    */
   async function walkViaPortals(a: WalkAction, ctl: ActionControl, first: string): Promise<HostResult | null> {
     const tried = new Set<number>();
+    const lbOf = (x: number, y: number): string => `${Math.floor(x / 192)},${Math.floor(y / 192)}`;
+    const goalLb = lbOf(a.point.x, a.point.y);
     let last = first;
     let used = 0;
+    let tooLate = false;
     for (let hop = 0; hop < HOP_MAX && ctl.alive(); hop++) {
+      // A hop is a teleport: not one the step's time cannot finish.
+      if ((ctl.remainingMs?.() ?? Number.POSITIVE_INFINITY) < HOP_MIN_LEFT_MS) { last = `${last}; too little of the step's time left for a portal hop`; tooLate = true; break; }
       const m = me();
       if (!m) break;
       const p = api.nearby(HOP_PORTAL_MAX_M)
-        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && !LEAVES_PLACE.test(o.name))
-        .sort((x, y) => x.dist - y.dist)[0];
+        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && !LEAVES_PLACE.test(o.name) && Math.abs(o.dz) <= SAME_STOREY_M)
+        .sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
       if (!p) break;
       tried.add(p.guid);
       const at = objectPoint(m, p);
       const place = { x: at.x, y: at.y, z: m.z + p.dz };
       const got = await approach(place, true, p.dist, ctl);
-      if (got) { last = got.message; continue; }
+      if (got) {
+        if (got.result === 'attacked' || got.result === 'timeout') return got;
+        last = got.message;
+        continue;
+      }
       if (!ctl.alive()) break;
       const mark = api.currentSeq();
       const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point: mapCoordsText(place), usePortalDistance });
       if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
       used++;
       await waitArrival(ctl, mark);
+      const after = me();
+      // A portal that took the body out of the goal's landblock (a way out, or deeper): no walk from there, the fallback runs.
+      if (after && lbOf(after.x, after.y) !== goalLb) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used})` };
+      if (!ctl.alive()) break;
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
       if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };
+      if (r.attacked || r.aggro || /\btimed out\b/i.test(r.message)) return { result: classifyWalk(r), message: `${r.message.split('\n')[0] ?? ''} (after portal ${p.name})` };
       last = r.message.split('\n')[0] ?? '';
     }
-    return used > 0 ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
+    return used > 0 || tooLate ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
   }
 
   return {
@@ -192,7 +212,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
-      if (!r.ok && a.indoor && !r.attacked && !r.aggro && ctl.alive()) {
+      if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);
         if (hopped) return hopped;
       }
