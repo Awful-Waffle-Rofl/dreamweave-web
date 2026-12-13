@@ -255,9 +255,9 @@ describe('acgl2 whole frame with terrain allocates nothing once the LOD plan has
       const got = allocPerFrame(once, { frames: 500, warmup: 20_000 });
       expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
       expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
-      // positive control through the same machinery and the same frame: one retained closure plus object per frame
+      // positive control through the same machinery and the same frame: one retained object, closure and Float64Array(4) per frame (a closure and object alone measure 96 B, too close to the 100 B floor)
       let keep: unknown = null;
-      const ctl = allocPerFrame(() => { once(); keep = { a: a.world!.opaqueCount, b: () => keep }; }, { frames: 500, warmup: 20_000 });
+      const ctl = allocPerFrame(() => { once(); keep = { a: a.world!.opaqueCount, b: () => keep, c: new Float64Array(4) }; }, { frames: 500, warmup: 20_000 });
       void keep;
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
       expect(ctl.bytesPerFrame - got.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
