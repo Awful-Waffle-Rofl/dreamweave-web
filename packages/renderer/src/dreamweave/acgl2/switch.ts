@@ -192,6 +192,8 @@ export interface Acgl2Knobs {
   particles: boolean;
   /** The horizon ring (M6): acgl2 draws DreamWeave's distant terrain ring that three.js builds (default on). `?acgl2horizon=0` (also `off`, `false`, `no`) keeps it on three; read every frame. */
   horizon: boolean;
+  /** The world markers (M6): acgl2 draws the quest glyphs, pin and Nav beams, labels and Patrol's rings after its alpha pass (default on). `?acgl2markers=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
+  markers: boolean;
   /**
    * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default OFF). `?acgl2sky=1`
    * (also `on`, `true`, `yes`) turns it on; off keeps the gradient and the pre-pass on three (the sky objects stay acgl2's: `threeSky` is the knob for those); read every frame.
@@ -268,6 +270,12 @@ export function acgl2HorizonFromSearch(search: string): boolean {
   return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
+/** `?acgl2markers=0` (also `off`, `false`, `no`) keeps the world markers on three; anything else, or no parameter, lets acgl2 draw them. */
+export function acgl2MarkersFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2markers');
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
+}
+
 /** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
 export function acgl2ParticlesFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2particles');
@@ -284,7 +292,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

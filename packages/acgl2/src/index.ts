@@ -30,6 +30,7 @@ import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewp
 import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
+import { MarkerPass } from './world/Markers.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { CellLib } from './world/CellLib.js';
@@ -80,6 +81,7 @@ export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
 export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { SkyVeil } from './sky/SkyVeil.js';
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
+export * from './world/Markers.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -370,6 +372,8 @@ export class Acgl2 {
   readonly sky: SkyPass | null = null;
   /** The horizon ring (M6): DreamWeave's distant terrain ring, handed over by the host and drawn at the end of `drawOpaque` while `horizon.active`. Null until the programs are built. */
   readonly horizon: HorizonRing | null = null;
+  /** The world markers (M6): the host's quest glyphs, pin and nav beams, patrol rings and labels, handed over as data and drawn at the end of `drawAlpha` while `markers.active`. Null until the programs are built. */
+  readonly markers: MarkerPass | null = null;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -419,6 +423,11 @@ export class Acgl2 {
     (this as { horizon: HorizonRing | null }).horizon = new HorizonRing({
       gl, cache: this.cache, executor: this.executor,
       program: () => this.programs?.programs.get('horizon') ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+    (this as { markers: MarkerPass | null }).markers = new MarkerPass({
+      gl, cache: this.cache, executor: this.executor,
+      program: () => this.programs?.programs.get('marker') ?? null,
       bindFrame: () => { this.ubos?.bind(); },
     });
     (this as { skyGradient: SkyGradient | null }).skyGradient = new SkyGradient({
@@ -1033,6 +1042,7 @@ export class Acgl2 {
     if (w.cellFrameActive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
+    this.markers?.beginFrame(f.view);
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1221,6 +1231,7 @@ export class Acgl2 {
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
     this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
+    this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
   }
 
   /**
@@ -1247,6 +1258,7 @@ export class Acgl2 {
     this.detail?.contextLost();
     this.particles?.contextLost();
     this.horizon?.contextLost();
+    this.markers?.contextLost();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     this.world.rebuildUbos(this.ubos!);
@@ -1311,6 +1323,7 @@ export class Acgl2 {
     this.particles?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();
+    this.markers?.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

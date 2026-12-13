@@ -39,6 +39,18 @@ interface Marker {
   hinted: boolean;
 }
 
+/** What `forEachMarker` hands over (one reused record). */
+export interface QuestMarkerView {
+  root: THREE.Object3D;
+  inner: THREE.Object3D;
+  status: QuestStatus;
+  hinted: boolean;
+  bodyGeometry: THREE.BufferGeometry;
+  outlineGeometry: THREE.BufferGeometry;
+  bodyMaterial: THREE.Material;
+  outlineMaterial: THREE.Material;
+}
+
 /** Name of every marker root (a top-level scene child). */
 export const QUEST_MARKER_NAME = 'quest-marker';
 
@@ -60,6 +72,30 @@ export class QuestMarkerOverlay {
 
   get count(): number { return this.markers.size; }
   markerOf(guid: number): THREE.Object3D | null { return this.markers.get(guid)?.root ?? null; }
+  /**
+   * Each marker that is placed this frame, for a renderer other than three that draws it (acgl2's markers, dreamweave/acgl2/markerAdopter.ts): its root (a top-level scene
+   * child), the inner group (yaw toward the camera and the glyph scale), the status, whether it is emphasised, and the shared geometry and material of the outline and the body.
+   * The record is one reused object, valid during the call. Allocates nothing per marker.
+   */
+  forEachMarker(visit: (m: QuestMarkerView) => void): void {
+    this.visitor = visit;
+    this.markers.forEach(this.walk); // no iterator or entry arrays per frame
+    this.visitor = null;
+  }
+  private visitor: ((m: QuestMarkerView) => void) | null = null;
+  private readonly walk = (m: Marker): void => {
+    if (!m.root.visible) return;
+    const v = this.view;
+    v.root = m.root; v.inner = m.inner; v.status = m.status; v.hinted = m.hinted;
+    v.bodyGeometry = m.body.geometry; v.outlineGeometry = m.outline.geometry;
+    v.bodyMaterial = m.body.material as THREE.Material; v.outlineMaterial = m.outline.material as THREE.Material;
+    this.visitor!(v);
+  };
+  private readonly view: QuestMarkerView = {
+    root: null as unknown as THREE.Object3D, inner: null as unknown as THREE.Object3D, status: QuestStatus.None, hinted: false,
+    bodyGeometry: null as unknown as THREE.BufferGeometry, outlineGeometry: null as unknown as THREE.BufferGeometry,
+    bodyMaterial: null as unknown as THREE.Material, outlineMaterial: null as unknown as THREE.Material,
+  };
   /** Whether a guid's marker is drawn emphasised (the NPC hint). */
   isHinted(guid: number): boolean { return this.markers.get(guid)?.hinted ?? false; }
 
