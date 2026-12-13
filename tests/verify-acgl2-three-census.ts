@@ -249,10 +249,12 @@ describe('the page task under a fake renderer (hook-time, shadow, post, main and
     const f = fakeFrame();
     const out = f.run(1, 1);
     expect(out.probeSeen).toBe(true);
+    expect(out.probeInfo).toMatchObject({ mesh: 'terrain_a', error: null });
     expect((out.rows ?? []).filter((r) => r.frame === 0)).toHaveLength(6); // the six real draws of the frame, no probe row
     expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe((out.rows ?? []).length);
   });
   it('the self-test draw is NOT seen when the draw fails or no plain mesh exists (fail closed)', () => {
+    expect(fakeFrame({ probeDrawThrows: true }).run(1, 1).probeInfo).toMatchObject({ mesh: 'terrain_a', error: 'draw failed' });
     expect(fakeFrame({ probeDrawThrows: true }).run(1, 1).probeSeen).toBe(false);
     expect(fakeFrame({ noMesh: true }).run(1, 1).probeSeen).toBe(false);
   });

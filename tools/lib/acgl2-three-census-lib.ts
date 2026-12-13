@@ -80,6 +80,8 @@ export interface CensusFrameResult {
   /** The hooks' own report (__ac.gfxDebug.info()) before the measured frames and after each one; null snaps where the handle is not on the page. */
   /** The instrument's self-test draw went through the wrapped renderBufferDirect and was seen (then removed from the rows). */
   probeSeen?: boolean;
+  /** Why the self-test draw was or was not seen: the mesh it drew (null: no plain mesh found), the error it threw, how many scene nodes were scanned. */
+  probeInfo?: { mesh: string | null; error: string | null; scanned: number } | null;
   /** The skybox's cloudTime (seconds) after each measured frame: rises when the clock advances (--advance), constant when frozen; null where not reachable. */
   cloudTimes?: Array<number | null>;
   hooks?: { before: HookSnap | null; frames: Array<{ frame: number; snap: HookSnap | null }> } | null;
@@ -114,7 +116,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, cloudTimes: [], stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
@@ -181,8 +183,10 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       const st = [sm.scene]; let pm = null, guard = 0;
       while (st.length && guard++ < 20000) { const o = st.pop(); if (o !== sm.scene && plain(o)) { pm = o; break; } for (const k of o.children || []) st.push(k); }
       const n0 = pending.length, p0 = out.passes.length;
-      if (pm) { try { r.renderBufferDirect(sm.camera, null, pm.geometry, pm.material, pm, null); } catch (e) { /* not seen: fail closed */ } }
+      let perr = null;
+      if (pm) { try { r.renderBufferDirect(sm.camera, null, pm.geometry, pm.material, pm, null); } catch (e) { perr = String(e && e.message ? e.message : e).slice(0, 200); } }
       out.probeSeen = pending.length > n0;
+      out.probeInfo = { mesh: pm ? (fold(pm.name) || pm.type) : null, error: perr, scanned: guard };
       pending.length = n0; out.passes.length = p0;
     }
     for (let i = 0; i < ${frames}; i++) {
