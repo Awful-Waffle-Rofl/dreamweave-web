@@ -188,6 +188,67 @@ describe('draw: the call order the shared context needs, and what reaches the ca
   });
 });
 
+describe('a fault closes every open view, and `closed` tells the caller to reopen', () => {
+  it('a throw in one view gives every other open view its viewport and figure back (they hold band rows the world feed shares)', () => {
+    const r = rig();
+    const a = r.host.open('paperdoll')!, b = r.host.open('examine')!;
+    a.setFigure({ setupId: 1 }); b.setFigure({ setupId: 2 });
+    r.log.length = 0;
+    r.state.throwIn = 'render';
+    expect(b.draw(r.canvas(8, 8))).toBe(false);
+    expect(r.log.filter((x) => x === 'dispose')).toHaveLength(2);
+    expect(r.log.filter((x) => x === 'remove 7')).toHaveLength(2);
+    expect(r.host.openCount).toBe(0);
+    expect(a.closed).toBe(true);
+    expect(b.closed).toBe(true);
+  });
+
+  it('closed is true after close, after closeAll either way, and after a fault; a refusal leaves the view open', () => {
+    const r = rig();
+    const a = r.host.open('paperdoll')!;
+    expect(a.closed).toBe(false);
+    r.state.createdHandle = -1;
+    expect(a.setFigure({ setupId: 1 })).toBe(false); // a full band: a refusal
+    r.state.createdHandle = 7;
+    r.state.complete = false;
+    expect(a.setFigure({ setupId: 1, appearance: { paletteColors: [1] } })).toBe(false); // a partial dress
+    expect(a.closed).toBe(false);
+    r.state.complete = true;
+    expect(a.setFigure({ setupId: 1 })).toBe(true); // still usable
+    a.close();
+    expect(a.closed).toBe(true);
+    const b = r.host.open('chargen')!;
+    r.host.closeAll(false);
+    expect(b.closed).toBe(true);
+    const c = r.host.open('barber')!;
+    r.host.closeAll(true);
+    expect(c.closed).toBe(true);
+  });
+
+  it('after the switch goes off and on, the held view is closed and a fresh open works (the caller\'s rule: reopen when `closed`)', () => {
+    const r = rig();
+    let view = r.host.open('paperdoll')!;
+    view.setFigure({ setupId: 1 });
+    r.host.closeAll(true); // what setEnabled(false) does
+    expect(view.closed).toBe(true);
+    expect(view.draw(r.canvas(8, 8))).toBe(false);
+    if (view.closed) view = r.host.open('paperdoll')!;
+    expect(view.closed).toBe(false);
+    expect(view.setFigure({ setupId: 1 })).toBe(true);
+    expect(view.draw(r.canvas(8, 8))).toBe(true);
+  });
+
+  it('after a fault the views are off for the session: open answers null, so the caller keeps three', () => {
+    const r = rig();
+    const v = r.host.open('paperdoll')!;
+    v.setFigure({ setupId: 1 });
+    r.state.throwIn = 'render';
+    v.draw(r.canvas(8, 8));
+    expect(v.closed).toBe(true);
+    expect(r.host.open('paperdoll')).toBeNull();
+  });
+});
+
 describe('the figure', () => {
   it('create receives the Setup, the scale and the part changes (and no physics state); a figure with nothing to dress makes no appearance call', () => {
     const r = rig();

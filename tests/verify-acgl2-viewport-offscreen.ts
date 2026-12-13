@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { creatureEntryInto } from '../packages/acgl2/src/index.js';
+import type { Acgl2ViewportLike, Acgl2ViewportSetLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.js';
 import { imageBlend } from '../packages/acgl2/src/world/ViewportOffscreen.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { CELL_PIPELINE_OF, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
@@ -252,6 +253,16 @@ describe('OffscreenView.read', () => {
   });
 });
 
+describe('the host seam\'s structural interfaces against the real core', () => {
+  it('a real Viewport satisfies Acgl2ViewportLike and the real ViewportSet satisfies Acgl2ViewportSetLike (a compile-time check: a rename in the core fails tsc here)', () => {
+    const { vp, v } = rig();
+    const asView: Acgl2ViewportLike = vp;
+    const asSet: Acgl2ViewportSetLike = v.r.a.viewports!;
+    expect(asView).toBe(vp);
+    expect(typeof asSet.create).toBe('function');
+  });
+});
+
 describe('Viewport.placeAtOrigin (the host seam\'s pose call)', () => {
   it('poses the object with the entry creatureEntryInto gives at the origin for the heading, and the frames it was handed', () => {
     const { vp, h } = rig();
@@ -265,6 +276,13 @@ describe('Viewport.placeAtOrigin (the host seam\'s pose call)', () => {
     expect(seen[0].frames).toBe(frames);
     vp.placeAtOrigin(h, 90);
     expect(seen[1].entry).toEqual(Array.from(creatureEntryInto(new Float64Array(16), [0, 0, 0], 90)));
+    // by hand, independent of creatureEntryInto: the entry's third column is where the model's forward axis (renderer +Z, AC +y) goes: heading 90 turns it to AC +x,
+    // 180 to AC -y (Frame::set_heading), and the position stays at the origin
+    const forward = (e: number[]) => [e[8], e[9], e[10]];
+    expect(forward(seen[1].entry)[0]).toBeCloseTo(1, 12); expect(forward(seen[1].entry)[1]).toBe(0); expect(forward(seen[1].entry)[2]).toBeCloseTo(0, 12);
+    vp.placeAtOrigin(h, 180);
+    expect(forward(seen[2].entry)[0]).toBeCloseTo(0, 12); expect(forward(seen[2].entry)[2]).toBeCloseTo(-1, 12);
+    expect([seen[2].entry[12], seen[2].entry[13], seen[2].entry[14], seen[2].entry[15]]).toEqual([0, 0, 0, 1]);
     expect(vp.placeAtOrigin(h + 1000, 0)).toBe(false); // a dead handle
   });
 });

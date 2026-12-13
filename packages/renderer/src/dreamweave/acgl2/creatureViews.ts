@@ -5,7 +5,8 @@
  *
  * This module wires NO caller: GameUI's paperdoll, examine, chargen and barber draws move onto it one at a time (A4.8c.3 to 5). Its contract with them is
  * `open(kind)`, which answers null whenever acgl2 is not the one to draw, and `view.draw(canvas)`, which answers false whenever it did not: the caller then
- * keeps its current three.js draw, unchanged. There is no other fallback and no keep-in-sync path.
+ * keeps its current three.js draw, unchanged. A view that the switch, a failure or a fault closed stays closed (`view.closed`): the caller reopens it with
+ * `if (view === null || view.closed) view = views.open(kind)`. There is no other fallback and no keep-in-sync path.
  *
  * The gate (`open`, and again on every `draw`): the switch is wanted, the instance is built, it has `viewports`, its context is not lost and the `views` knob
  * allows the kind. It does NOT need `handle.enabled` (acgl2 drawing the world frame): chargen has no world frame. A refusal (a full band, a create that fails), a
@@ -112,6 +113,13 @@ export interface CreatureView {
   setPartLighting(parts: readonly number[] | null, levels: { luminosity: number; diffuse: number } | null): boolean;
   /** Draw into `canvas` at the canvas's own size. False: nothing was drawn and the canvas is untouched; the caller draws with three.js. */
   draw(canvas: HTMLCanvasElement): boolean;
+  /**
+   * True once the view is closed for good: by `close()`, by the switch going off, by a failed instance, or by a fault. A closed view answers false from everything
+   * and never comes back; a refusal (a full band, a partly dressed figure) leaves it open. The caller's rule, before every use:
+   * `if (view === null || view.closed) view = views.open(kind)`, and a null from `open` means three.js draws that view for now (ask again later, not every frame:
+   * each `open` that succeeds makes a viewport).
+   */
+  readonly closed: boolean;
   /** Remove the figure and give the viewport back. Safe to call twice. */
   close(): void;
 }
@@ -160,6 +168,8 @@ export class CreatureViewsHost implements Acgl2CreatureViews {
   /** @internal */ fault(what: string, err: unknown): void {
     this.deps.log(`[acgl2] creature views: ${what} threw; the views stay on three.js for this session`, err);
     this.deps.disableViews();
+    // The other open views are gated off for the session now, but each figure holds band rows the world feed shares: give them all back (the faulting view's own `shut` after this is a no-op).
+    this.closeAll(true);
   }
 
   /** @internal */ forget(v: ViewImpl): void { this.live.delete(v); }
@@ -168,7 +178,7 @@ export class CreatureViewsHost implements Acgl2CreatureViews {
 
 class ViewImpl implements CreatureView {
   private figure = -1;
-  private closed = false;
+  private isClosed = false;
   private off: { readonly target: object; read(into: Uint8Array | Uint8ClampedArray): boolean } | null = null;
   private offW = 0;
   private offH = 0;
@@ -177,7 +187,9 @@ class ViewImpl implements CreatureView {
 
   constructor(private readonly host: CreatureViewsHost, private readonly kind: CreatureViewKind, private readonly vp: Acgl2ViewportLike) {}
 
-  private usable(): boolean { return !this.closed && this.host.gate(this.kind); }
+  get closed(): boolean { return this.isClosed; }
+
+  private usable(): boolean { return !this.isClosed && this.host.gate(this.kind); }
 
   setFigure(f: CreatureFigure): boolean {
     if (!this.usable()) return false;
@@ -261,8 +273,8 @@ class ViewImpl implements CreatureView {
   close(): void { this.shut(true); }
 
   /** @internal */ shut(give: boolean): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.isClosed) return;
+    this.isClosed = true;
     this.host.forget(this);
     this.off = null; this.image = null; this.imageCanvas = null;
     if (give) { try { this.dropFigure(); this.vp.dispose(); } catch { /* the instance is going away */ } }
