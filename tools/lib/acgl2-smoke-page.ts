@@ -968,8 +968,17 @@ function main(): unknown {
     results.push({ name: 'particles: a fading emitter has no opaque-pass record (its batches go to the blended pipeline)', samples: [], ok: (() => { pdraw(fade, 0); return fade.recordCount(0) === 0 && fade.recordCount(1) === 1; })() });
     checkAt('particles: a fading particle blends: opacity 0.5 over black is half the surface colour', pdraw(fade, 1), centreP[0], centreP[1], mul(r3, 0.5));
     results.push({ name: 'particles: the second pass of a plain emitter draws nothing (its batches are opaque)', samples: [], ok: (() => { const q = pdraw(one, 1); const g = px(q, centreP[0], centreP[1]); return near(g, [0, 0, 0]); })() });
+    // The sky layer (A4.5b, rain and snow carriers): an emitter 2.4 m away with size 4 on a layer scaled by 1/4 draws as the 0.6 m, size 1 particle above: the position and the
+    // size are both scaled about the viewer on a real driver, through the blended depth-off pipeline (the opaque batch blends: opacity 1 over black is the surface colour).
+    const skyHost = new Particles(phost, { getFileData: () => null });
+    const skyLayer = skyHost.createSkyLayer(0.25, 64);
+    skyLayer.start(emitter({ startScale: 4, finalScale: 4 }), { matrix: translate(WORLD + 2.4, 0, 0) }, -1, { x: 0, y: 0, z: 0 }, { inLandCell: false });
+    const bs = pdraw(skyLayer, 0);
+    results.push({ name: 'sky particles: a weather emitter draws through the sky layer (an opaque batch blended, depth off)', samples: [], ok: lastDraws === 1, note: `draws ${lastDraws}, instances ${skyLayer.instanceCount}` });
+    checkAt('sky particles: position and size are scaled by the view scale (2.4 m / size 4 lands where 0.6 m / size 1 does)', bs, mp[0], mp[1], r3);
+    checkAt('sky particles: ... and the centre stays empty (an unscaled size 4 would cover it)', bs, centreP[0], centreP[1], [0, 0, 0]);
     pe.err('particles scenario');
-    for (const q of [none, one, big, moved, fade]) q.dispose();
+    for (const q of [none, one, big, moved, fade, skyHost]) q.dispose();
     pa.dispose();
   }
 
