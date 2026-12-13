@@ -37,6 +37,7 @@ import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/s
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.ts';
 import { PART_HIDDEN_KEY, PART_UNDRAWN_KEY } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
 import { PART_SCRIPT_MATERIAL_KEY } from '../packages/renderer/src/models/PartMaterialState.ts';
 import { Acgl2CellFeedHub, type CellFrameSources } from '../packages/renderer/src/dreamweave/acgl2/cellFeed.ts';
 import type { LightInfo } from '@ac/dat-parser/file-types/SetupModel.js';
@@ -170,7 +171,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -715,10 +716,10 @@ describe('per-part state three honours keeps the whole object on three', () => {
       r.run(3);
       expect(r.feed.handleOf(a.guid)).toBe(-1);
       expect(new Set(r.parts())).toEqual(new Set(b.mesh.children));
-      delete node(a).userData[key];
+      delete node(a).userData[key]; notePartState(node(a)); // a writer of the flags tells the feed's watch (ObjectTranslucency / PartMaterialState do)
       r.run(1);
       expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
-      node(b).userData[key] = value;
+      node(b).userData[key] = value; notePartState(node(b));
       r.run(1);
       expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
     });

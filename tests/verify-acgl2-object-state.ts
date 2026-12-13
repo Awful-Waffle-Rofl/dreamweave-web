@@ -32,6 +32,7 @@ import { PHYSICS_NODRAW_MASK } from '../packages/renderer/src/world/ServerObject
 import { cameraPlayerTranslucency } from '../packages/renderer/src/scene/RetailCamera.ts';
 import { applyViewerFade } from '../packages/renderer/src/scene/ViewerFade.ts';
 import { PHYSICS_STATE_KEY, PART_TRANSLUCENCY_KEY, PART_TRANSLUCENCY_Q_KEY, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
+import { notePartState } from '../packages/renderer/src/models/PartStateWatch.ts';
 import { DIFFUSE_STEP, diffuseOfQ, diffuseQOf } from '../packages/acgl2/src/gl/DataTextures.js';
 import { meshVertex } from '../packages/acgl2/src/shaders/mesh.js';
 import { cellVertex } from '../packages/acgl2/src/shaders/cell.js';
@@ -459,12 +460,12 @@ describe('the material sync, allocation per frame (measured; the ceilings sit ju
     tVals.push({}); qVals.push({});
     const parts = objs[1].mesh.children;
     objs[0].lightLevels = LIGHT_HIGH;
-    if (fade) for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = 0.4; parts[p].userData.acPartTranslucencyQ = 400000; }
+    if (fade) for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = 0.4; parts[p].userData.acPartTranslucencyQ = 400000; notePartState(parts[p]); }
     let n = 0;
     const step = (): void => {
       n++;
       if (blink) objs[0].lightLevels = levels[n & 1];
-      if (move) { const t = tVals[n % 90] as number, q = qVals[n % 90] as number; for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = t; parts[p].userData.acPartTranslucencyQ = q; } }
+      if (move) { const t = tVals[n % 90] as number, q = qVals[n % 90] as number; for (let p = 0; p < parts.length; p++) { parts[p].userData.acPartTranslucency = t; parts[p].userData.acPartTranslucencyQ = q; notePartState(parts[p]); } }
       r.feed.update(n, KNOBS);
     };
     r.run(3);

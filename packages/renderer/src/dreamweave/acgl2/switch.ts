@@ -30,6 +30,8 @@ export interface Acgl2ObjectKnobs {
   /** The local player (A4.7b): `?acgl2skip=self` leaves it, and its viewer fade, on three. */
   skipSelf: boolean;
   recolour: boolean;
+  /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
+  partWatch?: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -37,6 +39,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const flag = (v: string | null): boolean => v !== null && /^(1|true|on|yes)$/i.test(v.trim());
   const objects = q.get('acgl2objects');
   const recolourParam = q.get('acgl2recolour');
+  const watchParam = q.get('acgl2partwatch');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -46,6 +49,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipHeld: skip.has('held'),
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
+    partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
   };
 }
 

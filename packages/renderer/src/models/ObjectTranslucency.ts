@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ownMeshMaterials, ownedCopyOf, releaseRestoredCopies } from './MaterialOwnership.js';
 import { AUTHORED_KEY, cellDelayedVariantForWarmup, inheritRetailLighting } from './RetailLighting.js';
 import { hasElidedParts } from './ElidedParts.js';
+import { notePartState } from './PartStateWatch.js';
 
 /**
  * DECOMP.transparent-tween-clobbers — an object's translucency, the way
@@ -196,6 +197,7 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   // object's parts keep whatever they show (the object's own translucency
   // value is still recorded by setObjectTranslucency).
   if (ownerCloaked(part)) return;
+  notePartState(part); // the acgl2 object feed re-reads the part flags below only when told
   const t = Math.max(0, Math.min(1, value));
   const meshes = partMeshes(part);
   if (t === 1) {
@@ -318,6 +320,7 @@ function restoreAuthored(m: THREE.Material, a: AuthoredAlpha): void {
  */
 export function inheritPartTranslucency(part: THREE.Object3D, built: THREE.Object3D, siblings: readonly THREE.Object3D[]): void {
   const meshes = partMeshes(built);
+  notePartState(part);
   // A part hidden before it had meshes carries the bit on the part node (PART_HIDDEN_KEY).
   if (part.userData[PART_HIDDEN_KEY] === true || siblings.some(o => o.userData[PART_UNDRAWN_KEY] || hasUndrawnMesh(o))) {
     for (const mesh of meshes) { mesh.visible = false; mesh.userData[PART_UNDRAWN_KEY] = true; }
@@ -371,7 +374,7 @@ export function setServerTranslucency(root: THREE.Object3D, value: number): void
  */
 export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Material[] {
   const copies: THREE.Material[] = [];
-  drawAllParts(root);
+  drawAllParts(root); // also tells the acgl2 feed's watches (notePartState) of every node this traversal visits, so the deletes below need no note of their own
   root.traverse((o) => {
     delete o.userData[PART_TRANSLUCENCY_KEY];
     delete o.userData[PART_TRANSLUCENCY_Q_KEY];
@@ -394,6 +397,7 @@ export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Materia
  */
 export function drawAllParts(root: THREE.Object3D): void {
   root.traverse((o) => {
+    notePartState(o);
     delete o.userData[PART_HIDDEN_KEY];
     if (!o.userData[PART_UNDRAWN_KEY]) return;
     o.visible = true;
