@@ -9,6 +9,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { Particles, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, particleHostOf, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
@@ -120,6 +121,40 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
   it('with no sky emitter drawSky costs nothing extra, and a started emitter is refused without attachDats (no layers)', () => {
     const t = setup();
     expect(t.r.a.startSkyParticle(true, info(), matrix(0, 0, 0), null)).toBe(0);
+  });
+});
+
+describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape::m_override_enabled) for everything the sky pass draws', () => {
+  function fogModes(override: boolean | null): { sky: number[]; world: number[] } {
+    const t = setup([PIPE_MESH_OPAQUE]);
+    const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
+    a.particles = t.p;
+    a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
+    t.r.a.startSkyParticle(true, info(), matrix(20, 0, 0), null);
+    t.p.start(info(), { matrix: matrix(20, 0, 0) }, -1, null, START);
+    const sky = override === null ? undefined : { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: override, cloudUvTime: 0, follow: false };
+    t.r.a.beginFrame({
+      view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array([0, 0, 0]),
+      env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
+      degMul: 0, outputSrgb: true, frameNo: 1, ...(sky ? { sky } : {}),
+    } as never);
+    const modes = (draw: () => unknown): number[] => {
+      const from = t.r.fake.log.length;
+      draw();
+      return t.r.fake.since(from).filter((c) => c.name === 'uniform4f' && (c.args[0] as { name?: string } | null)?.name === 'u_partFog').map((c) => c.args[1] as number);
+    };
+    return { sky: modes(() => t.r.a.drawSky({ framebuffer: null, width: 64, height: 64 } as never, 1)), world: modes(() => t.p.draw(0)) };
+  }
+  it('a sky layer draws with fog off (mode 1), and with the world fog\'s depth rule only under the Environs override (mode 2); the world layer keeps the world\'s (mode 0)', () => {
+    expect(fogModes(false)).toEqual({ sky: [1], world: [0] });
+    expect(fogModes(true)).toEqual({ sky: [2], world: [0] });
+    expect(fogModes(null).sky).toEqual([1]); // a frame with no sky state: fog off, the default of the sky pass
+  });
+  it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the depth by 4 and the fog back by 1/4 (the sky objects\' rule), mode 0 is the world\'s', () => {
+    const vs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'particle')!.vertex;
+    expect(vs).toContain('if (u_partFog.x < 0.5) v_fog = vertexFog(gl_Position.w);');
+    expect(vs).toContain('else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);');
+    expect(vs).toContain('vertexFog(gl_Position.w * 4.0); v_fog = vec2(vf.x * 0.25, gl_Position.w);');
   });
 });
 

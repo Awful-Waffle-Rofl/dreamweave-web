@@ -274,6 +274,10 @@ export class Particles {
   private uploaded = false;
   private pipes: ExecPipeline[] | null = null;
   private pipesSrc: readonly ExecPipeline[] | null = null;
+  /** `u_partFog.x`: 0 the world's fog (the world layer), 1 a sky layer with fog off, 2 a sky layer under the Environs override (`Acgl2.beginFrame` sets it from `FrameInput.sky`). */
+  partFogMode = 0;
+  private fogLoc: WebGLUniformLocation | null = null;
+  private fogLocFor: WebGLProgram | null = null;
 
   // Scratch.
   private readonly tmpAc: ParticleVec3 = { x: 0, y: 0, z: 0 };
@@ -298,6 +302,7 @@ export class Particles {
     private readonly scope: ParticleScope | null = null, seq?: { next: number },
     /** A sky layer (`createSkyLayer`): the draw is scaled about the viewer by this factor (GameSky's frustum onto ours); 1 = the world's layer. */
     private readonly viewScale = 1) {
+    this.partFogMode = viewScale === 1 ? 0 : 1;
     this.capacity = capacity;
     this.inst = new Float32Array(capacity * INSTANCE_FLOATS);
     this.seq = seq ?? { next: 1 };
@@ -945,7 +950,11 @@ export class Particles {
         if (pass === 0 && p !== only) continue;
         if (land >= 0 && this.recLand[q] !== land) continue;
         const exec = pl[p];
-        if (p !== curPl) { h.executor.applyPipeline(exec); curPl = p; curSlot = -1; }
+        if (p !== curPl) {
+          h.executor.applyPipeline(exec); curPl = p; curSlot = -1;
+          if (this.fogLocFor !== exec.program.handle) { this.fogLoc = gl.getUniformLocation(exec.program.handle, 'u_partFog'); this.fogLocFor = exec.program.handle; }
+          gl.uniform4f(this.fogLoc, this.partFogMode, 0, 0, 0); // every layer states its fog rule: the program is shared and its uniform persists between draws
+        }
         const bucket = this.recBucket[q];
         if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures!.texture(bucket)); curBucket = bucket; }
         const slot = this.recSlot[q];

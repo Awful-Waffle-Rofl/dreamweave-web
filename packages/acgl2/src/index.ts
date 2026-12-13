@@ -937,7 +937,9 @@ export class Acgl2 {
     w.cull(f);
     w.updateUniforms(f);
     this.particles?.beginFrame(f);
-    if (this.skyParticles) { this.skyParticles[0].beginFrame(f); this.skyParticles[1].beginFrame(f); }
+    if (this.skyParticles) {
+      for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
+    }
     if (f.sky) this.sky?.update(f.sky, f.cameraPos);
     this.landAlphaDrawn = false;
     this.lastFrame = f;
