@@ -378,6 +378,8 @@ class Attempt implements AttemptApi {
   }
 
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
+    // travel / pickUp are planned only with the planner's travel / pickups options; the executor port for them is a later task.
+    if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} is not implemented in the executor yet`);
     const target = this.nameOf(a.target, true);
     const ag = this.ports.agent;
     // Snapshot stamps around the action so a step records what its agent action wrote (and a failure can say who wrote what).

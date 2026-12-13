@@ -2,32 +2,36 @@
  * plan-guides: print the quest-playtest plans for guides in a playbook, plus a coverage table. No browser, no shard, no network: it only reads the
  * playbook file.
  *
- * Usage: npx tsx tools/playtest/plan-guides.ts --playbook <file> (--guide a,b | --all | --tier A|B|C) [--optional] [--json] [--help]
+ * Usage: npx tsx tools/playtest/plan-guides.ts --playbook <file> (--guide a,b | --all | --tier A|B|C) [--optional] [--travel] [--pickups] [--json] [--help]
  *   --guide   comma-separated guide ids, planned in the order given
  *   --all     every guide in the playbook, sorted by id
  *   --tier    every guide of that tier, sorted by id
  *   --optional  plan optional steps as ordinary steps (default: mode skip)
+ *   --travel  in-step gotos become shard navto + agent travel (goto kept as the fallback); setup gotos stay
+ *   --pickups stamp leaves with no usable writer and hasItem leaves become a ground pickup when the playbook (schema 2) knows a placed/generated source
  *   --json    print { guidesSha, plans, coverage } as JSON instead of text
  * Exit: 0 ok | 2 usage, unreadable or invalid playbook, unknown guide.
  */
 import { loadPlaybookFile, PlaybookError, type Playbook } from './playbook.ts';
-import { coverageRow, planGuides, planLines, selectGuides, type CoverageRow, type Plan, type Selection, type StepMode } from './planner.ts';
+import { coverageRowFor, planGuides, planLines, selectGuides, type CoverageRow, type Plan, type PlanOptions, type Selection, type StepMode } from './planner.ts';
 import type { GuideTier } from './playbook.ts';
 
 export interface CliArgs {
   playbook: string;
   selection: Selection;
   optional: boolean;
+  travel: boolean;
+  pickups: boolean;
   json: boolean;
   help: boolean;
 }
 
 export class UsageError extends Error {}
 
-export const USAGE = 'usage: plan-guides.ts --playbook <file> (--guide a,b | --all | --tier A|B|C) [--optional] [--json]';
+export const USAGE = 'usage: plan-guides.ts --playbook <file> (--guide a,b | --all | --tier A|B|C) [--optional] [--travel] [--pickups] [--json]';
 
 export function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { playbook: '', selection: {}, optional: false, json: false, help: false };
+  const out: CliArgs = { playbook: '', selection: {}, optional: false, travel: false, pickups: false, json: false, help: false };
   const need = (i: number, flag: string): string => {
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('--')) throw new UsageError(`${flag} needs a value`);
@@ -61,6 +65,12 @@ export function parseArgs(argv: string[]): CliArgs {
       case '--optional':
         out.optional = true;
         break;
+      case '--travel':
+        out.travel = true;
+        break;
+      case '--pickups':
+        out.pickups = true;
+        break;
       case '--json':
         out.json = true;
         break;
@@ -82,9 +92,11 @@ const MODES: StepMode[] = ['real', 'kill', 'shortcut', 'skip', 'gap'];
 
 /** The coverage table: one row per guide, then a total row. Columns are padded to the widest cell. */
 export function formatCoverage(rows: CoverageRow[]): string[] {
-  const header = ['guide', 'tier', 'mode', 'steps', ...MODES];
-  const body = rows.map((r) => [r.guideId, r.tier, r.mode, String(r.steps), ...MODES.map((m) => String(r.counts[m]))]);
-  const total = ['TOTAL', '', '', String(rows.reduce((n, r) => n + r.steps, 0)), ...MODES.map((m) => String(rows.reduce((n, r) => n + r.counts[m], 0)))];
+  // travel / pickups columns exist only when the plans were made with those options (the default table is unchanged).
+  const extra: Array<'travel' | 'pickups'> = (['travel', 'pickups'] as const).filter((k) => rows.some((r) => r[k] !== undefined));
+  const header = ['guide', 'tier', 'mode', 'steps', ...MODES, ...extra];
+  const body = rows.map((r) => [r.guideId, r.tier, r.mode, String(r.steps), ...MODES.map((m) => String(r.counts[m])), ...extra.map((k) => String(r[k] ?? 0))]);
+  const total = ['TOTAL', '', '', String(rows.reduce((n, r) => n + r.steps, 0)), ...MODES.map((m) => String(rows.reduce((n, r) => n + r.counts[m], 0))), ...extra.map((k) => String(rows.reduce((n, r) => n + (r[k] ?? 0), 0)))];
   const guideModes = new Map<string, number>();
   for (const r of rows) guideModes.set(r.mode, (guideModes.get(r.mode) ?? 0) + 1);
   const all = [header, ...body, total];
@@ -121,14 +133,17 @@ export function run(argv: string[], io: Io, load: (path: string) => Playbook = l
     io.err(e instanceof PlaybookError ? `${args.playbook}: ${e.message}` : `cannot read ${args.playbook}: ${(e as Error).message}`);
     return 2;
   }
+  const opts: PlanOptions = { includeOptional: args.optional };
+  if (args.travel) opts.travel = true;
+  if (args.pickups) opts.pickups = true;
   let plans: Plan[];
   try {
-    plans = planGuides(pb, selectGuides(pb, args.selection), { includeOptional: args.optional });
+    plans = planGuides(pb, selectGuides(pb, args.selection), opts);
   } catch (e) {
     io.err((e as Error).message);
     return 2;
   }
-  const rows = plans.map(coverageRow);
+  const rows = plans.map((p) => coverageRowFor(p, opts));
   if (args.json) {
     io.out(JSON.stringify({ guidesSha: pb.guidesSha, plans, coverage: rows }, null, 2));
     return 0;
