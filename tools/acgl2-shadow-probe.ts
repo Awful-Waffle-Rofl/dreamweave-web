@@ -55,10 +55,17 @@ const READ_JS = `(() => {
   const w = inst.world, cf = w ? w.casterFlags : null;
   let near = 0, far = 0, clip = 0, total = 0;
   if (cf && w) for (let i = 0; i < w.partLimit; i++) { const f = cf[i]; if (f) total++; if (f & 1) near++; if (f & 2) far++; if (f & 4) clip++; }
+  let dynAlive = 0, dynPosed = 0, dynFlagged = 0, dynListed = 0, dynNoNear = 0;
+  if (w && w.dyn) for (let i = 0; i < w.dynCap; i++) {
+    if (!w.alive[i]) continue; dynAlive++;
+    const posed = w.dyn.isRowPosed(i), f = w.casterFlags[i];
+    if (posed) dynPosed++; if (f) dynFlagged++; else if (posed) dynNoNear++;
+  }
+  const info = window.acDebug && window.acDebug.acgl2Info ? window.acDebug.acgl2Info() : null;
   const cur = w ? w.casters : null; let listed = 0;
-  if (cur) { cur.begin(0); for (let i = cur.next(); i >= 0; i = cur.next()) listed++; }
+  if (cur) { cur.begin(0); for (let i = cur.next(); i >= 0; i = cur.next()) { listed++; if (w && i < w.dynCap) dynListed++; } }
   return { enabled: h.enabled, shadowKnob: h.knobs.shadow, noPorted: h.knobs.noPorted, shadowStats: inst.shadowStats ? JSON.parse(JSON.stringify(inst.shadowStats)) : null,
-    partLimit: w ? w.partLimit : null, flaggedParts: total, nearParts: near, farParts: far, clipParts: clip, nearListedNow: listed,
+    partLimit: w ? w.partLimit : null, flaggedParts: total, nearParts: near, farParts: far, clipParts: clip, nearListedNow: listed, dyn: { dynCap: w ? w.dynCap : null, alive: dynAlive, posed: dynPosed, flagged: dynFlagged, posedNoCaster: dynNoNear, listedApprox: dynListed }, objects: info ? info.objects : null,
     threeShadows: g && g.shadows ? JSON.parse(JSON.stringify(g.shadows)) : null, hasCasterBitsFn: !!(w && w.store && w.store.casterBits), hasBatchCasterFn: !!(w && w.store && w.store.batchCaster) };
 })()`;
 
