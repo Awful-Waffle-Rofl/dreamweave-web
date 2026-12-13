@@ -95,7 +95,7 @@ function installRig(calls: string[], search = '') {
   const leaks: string[] = [];
   const logs: string[] = [];
   const renderer = {
-    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget(t: unknown) { if (t === target) calls.push('bindMap'); }, render() { leaks.push('render'); },
+    autoClear: true, info: { autoReset: true, reset() {} }, resetState() {}, getRenderTarget: () => null, setRenderTarget(t: unknown) { if (t === target || (t !== null && t === acgl2ShadowRecord.target)) calls.push('bindMap'); }, render() { leaks.push('render'); },
     compile() { leaks.push('compile'); }, compileAsync() { leaks.push('compileAsync'); return Promise.resolve(); }, renderBufferDirect() { leaks.push('renderBufferDirect'); },
     shadowMap: { enabled: false, render() { leaks.push('shadowMap.render'); } },
     getDrawingBufferSize: (t: THREE.Vector2) => t.set(100, 50), getContext: () => gl, domElement: new EventTarget(),
@@ -186,6 +186,18 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       expect(acgl2ShadowRecord.drawn).toBe(true);
       expect(casterShadowsLive()).toBe(true);
     } finally { setNearHook(prevHook); }
+  });
+
+  it('the near map\'s framebuffer lookup binds the target once however many frames run, and again exactly once after a context restore (the old context\'s FBO and texture are not kept)', async () => {
+    const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=1');
+    const binds = (): number => { r.frame(); return r.calls.filter((c) => c === 'bindMap').length; };
+    expect([binds(), binds(), binds(), binds()]).toEqual([1, 0, 0, 0]);
+    r.host.renderer!.domElement.dispatchEvent(new Event('webglcontextlost'));
+    r.host.renderer!.domElement.dispatchEvent(new Event('webglcontextrestored'));
+    expect(r.logs).toEqual([]);
+    expect([binds(), binds()]).toEqual([1, 0]);
+    expect(r.calls.some((c) => c.startsWith('casters'))).toBe(true); // the restored frames still draw the shadow
+    expect(r.leaks).toEqual([]);
   });
 
   it('control, the shadow knob off under threeOff: nothing is fitted or drawn, still no three call (three\'s pass must not run), and the readers see no live caster', async () => {

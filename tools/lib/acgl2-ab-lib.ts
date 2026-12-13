@@ -744,3 +744,32 @@ export function cellVerdict(records: readonly ChunkRecord[], o: { gpu: boolean; 
   const verdict = verdictFor(records, 'three', 'acgl2', { rule: o.gpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: o.gpuToleranceMs });
   return { verdict, exitCode: verdict.pass ? 0 : VERDICT_FAIL_EXIT };
 }
+
+/** Exit code of a verdict run that had nothing to judge (a requested stand-in arm, or `three`, left no chunk records). */
+export const VERDICT_NO_RECORDS_EXIT = 3;
+
+/** The three-off arms that stand in for `acgl2` under `--verdict` (each is judged against `three`). */
+export const VERDICT_STAND_INS: readonly string[] = ['acgl2-threeoff', 'acgl2-threeoff-shadow'];
+
+/**
+ * The whole `--verdict` decision of a run: the plain `acgl2` arm against `three` when `arms` has it, and every requested three-off stand-in (its chunks judged as the `acgl2` arm) against
+ * `three`. `exitCode` is the worst of them: 0 all pass, 4 some verdict failed, 3 a requested stand-in (or `three`) left no chunk records, which has nothing to judge and is never a pass.
+ */
+export function verdictRun(records: readonly ChunkRecord[], arms: readonly string[], o: { gpu: boolean; gpuToleranceMs: number }): { rows: Array<{ arm: string; verdict: Verdict }>; missing: string[]; exitCode: number } {
+  const rows: Array<{ arm: string; verdict: Verdict }> = [];
+  const missing: string[] = [];
+  let exitCode = 0;
+  if (arms.includes('acgl2')) {
+    const cv = cellVerdict(records, o);
+    rows.push({ arm: 'acgl2', verdict: cv.verdict });
+    exitCode = Math.max(exitCode, cv.exitCode);
+  }
+  for (const standIn of arms.filter((a) => VERDICT_STAND_INS.includes(a))) {
+    if (!records.some((r) => r.arm === standIn) || !records.some((r) => r.arm === 'three')) { missing.push(standIn); exitCode = Math.max(exitCode, VERDICT_NO_RECORDS_EXIT); continue; }
+    const stand = records.filter((r) => r.arm === 'three' || r.arm === standIn).map((r) => (r.arm === standIn ? { ...r, arm: 'acgl2' } : r));
+    const cv = cellVerdict(stand, o);
+    rows.push({ arm: standIn, verdict: cv.verdict });
+    exitCode = Math.max(exitCode, cv.exitCode);
+  }
+  return { rows, missing, exitCode };
+}

@@ -155,7 +155,7 @@ export function createSkyInstaller(partial: Partial<SkyInstallerDeps> = {}, onCr
           state = 'compiling';
           const r = ctx.renderer as THREE.WebGLRenderer & { compileAsync?: THREE.WebGLRenderer['compileAsync'] };
           // threeOff (acgl2 draws the frame alone): three never draws the Veil, so there is nothing to compile; go straight to ready (the objects exist for acgl2's Veil adopter).
-          if (!(ctx.threeOff === true || threeOffOn()) && typeof r.compileAsync === 'function') {
+          if (!threeOffOn() && typeof r.compileAsync === 'function') {
             // compile traverses visible objects only: show the root for the synchronous part of the call.
             obj.root.visible = true;
             let p: Promise<unknown>;

@@ -786,6 +786,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const canvas = host.renderer?.domElement;
   const onLost = (): void => { contextLost = true; };
   const onRestored = (): void => {
+    // The shadow map's framebuffer and depth texture were looked up in the old context: forget them, the next shadow step looks them up again.
+    shTarget = null; shFb = null; shTex = null;
     const a = instance;
     if (!a) { contextLost = false; return; }
     try {

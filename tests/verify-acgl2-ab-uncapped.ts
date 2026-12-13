@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ARM_SPECS, DEFAULT_ARMS, LIVE_FRAME_MS, armOrder, budgetForModes, timeModesOf, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
+  ARM_SPECS, DEFAULT_ARMS, LIVE_FRAME_MS, armOrder, budgetForModes, timeModesOf, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, verdictRun, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
   type ChunkOptions, type ChunkRecord,
 } from '../tools/lib/acgl2-ab-lib.ts';
 
@@ -641,6 +641,28 @@ describe('cellVerdict (the tool\'s whole decision) and parseToleranceMs', () => 
     expect(g.exitCode).toBe(4);
     expect(g.verdict.rule).toBe('cpuGpu');
     expect(cellVerdict(cpuWinsGpuLoses, { gpu: true, gpuToleranceMs: 5 }).exitCode).toBe(0); // the tolerance reaches the rule
+  });
+  it('verdictRun: a three-off stand-in is judged as acgl2 against three and its failure reaches the exit code (a slower stand-in is 4, a faster one 0)', () => {
+    const as = (recs: ChunkRecord[], name: string): ChunkRecord[] => recs.map((r) => (r.arm === 'acgl2' ? { ...r, arm: name } : r));
+    const o = { gpu: true, gpuToleranceMs: 0.2 };
+    const fast = verdictRun(as(faster, 'acgl2-threeoff-shadow'), ['three', 'acgl2-threeoff-shadow'], o);
+    expect(fast).toMatchObject({ exitCode: 0, missing: [] });
+    expect(fast.rows.map((r) => r.arm)).toEqual(['acgl2-threeoff-shadow']);
+    const slow = verdictRun(as(slower, 'acgl2-threeoff-shadow'), ['three', 'acgl2-threeoff-shadow'], o);
+    expect(slow.exitCode).toBe(4);
+    expect(slow.rows[0].verdict.pass).toBe(false);
+    // One failing stand-in among passing arms still fails the run (the worst exit wins).
+    const mixed = [...faster, ...as(slower, 'acgl2-threeoff').filter((r) => r.arm !== 'three')];
+    expect(verdictRun(mixed, ['three', 'acgl2', 'acgl2-threeoff'], o).exitCode).toBe(4);
+    expect(verdictRun(faster, ['three', 'acgl2'], o)).toMatchObject({ exitCode: 0, rows: [{ arm: 'acgl2' }] });
+  });
+  it('verdictRun: a requested stand-in (or three) with no chunk records has nothing to judge and is a hard failure, never 0', () => {
+    const o = { gpu: false, gpuToleranceMs: 0.2 };
+    const none = verdictRun(faster, ['three', 'acgl2', 'acgl2-threeoff-shadow'], o);
+    expect(none.missing).toEqual(['acgl2-threeoff-shadow']);
+    expect(none.exitCode).toBe(3);
+    const noThree = verdictRun(faster.filter((r) => r.arm !== 'three').map((r) => ({ ...r, arm: 'acgl2-threeoff' })), ['three', 'acgl2-threeoff'], o);
+    expect(noThree).toMatchObject({ exitCode: 3, missing: ['acgl2-threeoff'] });
   });
   it('parses the tolerance: a number >= 0, anything else throws with the flag name', () => {
     expect(parseToleranceMs('0.2')).toBe(0.2);
