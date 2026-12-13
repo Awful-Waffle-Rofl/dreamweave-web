@@ -76,6 +76,9 @@ export class PatrolMarkerOverlay {
     }
   }
 
+  /** The pooled ring meshes (a renderer other than three that draws them reads their place, scale, material and visibility; see dreamweave/acgl2/markerAdopter.ts). */
+  get ringMeshes(): readonly THREE.Mesh[] { return this.pool; }
+
   /** Shows the PATROL_MARKERS_SHOWN points from `next` on (wrapping round the route), `next` brightest; no points clears. */
   setPoints(points: ReadonlyArray<{ x: number; y: number; z: number }>, next: number): void {
     const n = points.length;

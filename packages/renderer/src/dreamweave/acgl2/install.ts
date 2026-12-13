@@ -5,6 +5,7 @@ import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js'
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
+import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -73,6 +74,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly particles?: WorldParticleManager | null;
   /** The horizon ring (M6; optional: an older core lacks it and three keeps drawing the ring): see horizonAdopter.ts. */
   readonly horizon?: HorizonRingTarget | null;
+  /** The world markers (M6; optional: an older core lacks it and three keeps drawing them): see markerAdopter.ts. */
+  readonly markers?: MarkerTarget | null;
   /** The sky gradient sphere (M6; optional: an older core lacks it and three keeps drawing it): see skyGradientAdopter.ts. */
   readonly skyGradient?: SkyGradientTarget | null;
   /** The sky pass (A4.5), whose cloud detail (M6; optional: an older core lacks it) the cloud adopter drives: see skyCloudAdopter.ts. */
@@ -144,6 +147,12 @@ export interface Acgl2InstallDeps {
    * on three), and the root is left out of three's main pass for that frame. Handed back to three on every frame acgl2 does not draw. See horizonAdopter.ts.
    */
   horizon?: HorizonAdopter;
+  /**
+   * The world markers (M6; optional): the quest glyphs, pin and Nav beams with their pools and labels, and Patrol's rings and ribbon are DRAWN by acgl2 after its alpha pass on every frame it draws
+   * (`?acgl2markers=0` / `knobs.markers` false keeps them on three), and their three meshes are left out of three's main pass for that frame. Handed back to three on every frame acgl2 does not draw.
+   * The overlays keep their logic; only the drawing moves. See markerAdopter.ts.
+   */
+  markers?: MarkerAdopter;
   /**
    * The sky gradient sphere (M6; optional): while acgl2 draws the retail sky objects (no Enhanced sky layer on) AND three has nothing else in its sky pre-pass, the gradient under them is
    * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=1` / `knobs.sky` turns it on; default off keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
@@ -354,6 +363,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyWeather?.release();
     deps.worldParticles?.release(); // three draws every world emitter again
     deps.horizon?.release(); // and the horizon ring
+    deps.markers?.release(); // and the world markers
     deps.skyGradient?.release(); // and the sky gradient
     deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail
@@ -532,6 +542,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       deps.horizon?.release(); // ... and its own horizon ring
+      deps.markers?.release(); // ... and its own world markers
       deps.skyGradient?.release(); // ... and its own sky gradient
       deps.skyClouds?.release(); // ... and its own cloud detail
       deps.skyDetail?.release(); // ... and its own sky detail
@@ -606,6 +617,16 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (ringRoot) {
         if (ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
         hidden.push(ringRoot);
+      }
+    }
+    // The world markers: the overlays moved their three meshes already (the frame loop); acgl2 draws them from here on (after its alpha pass), and three's main pass leaves those meshes out.
+    if (deps.markers) {
+      if (ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
+      const mark = hidden.length;
+      try { deps.markers.frame(handle.knobs.markers ? a.markers ?? null : null, hidden); } catch (err) {
+        log('[acgl2] world markers threw', err);
+        hidden.length = mark; // what a throw half-queued is not acgl2's: three keeps drawing it
+        try { deps.markers.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
     // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on and the instance has the detail to hand (an older core lacks it).
@@ -710,6 +731,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       deps.worldParticles?.release(); // the world emitters go back to three's draw
       deps.horizon?.release(); // and the horizon ring
+    deps.markers?.release(); // and the world markers
       deps.skyGradient?.release(); // and the sky gradient
       deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail

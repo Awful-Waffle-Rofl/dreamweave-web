@@ -35,3 +35,6 @@ export const UBO_BINDING_LIGHTS = 1;
 
 /** The Veil's baked cube (M6): a samplerCube, own unit. */
 export const TEX_UNIT_SKY_VEIL = 11;
+
+/** The world markers' texture (M6, `world/Markers.ts`): a quest glyph's matcap or a label's text, a plain `sampler2D` bound per drawn marker item after the alpha pass. */
+export const TEX_UNIT_MARKER = 13;
