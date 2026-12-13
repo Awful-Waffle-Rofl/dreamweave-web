@@ -114,8 +114,11 @@ export interface RunArgs {
   help: boolean;
 }
 
-/** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given (step 3's `--strict` joins it). */
-export function wantsDialogPolicy(args: Pick<RunArgs, 'dialogRules'>): boolean { return args.dialogRules !== null; }
+/** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given, or the run is `--strict` (a strict run answers every popup). */
+export function wantsDialogPolicy(args: Pick<RunArgs, 'dialogRules' | 'strict'>): boolean { return args.dialogRules !== null || args.strict; }
+
+/** A session whose dialog policy could not be set: a warning for a plain run (popups are simply not handled), a SETUP failure for a strict one (a strict pass would hide unanswered popups). */
+export function dialogPolicyFailureIsSetup(args: Pick<RunArgs, 'strict'>): boolean { return args.strict; }
 
 export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
@@ -380,14 +383,17 @@ async function main(): Promise<number> {
         if (noSend) { console.error(`${tag(specs[i].k)} cannot send /test lines: ${noSend}`); return EXIT.SETUP; }
       }
       // Popups: the page answers them by itself once its policy is set (OK-only at once, Yes/No by these rules, else No; Book and Examine closed).
-      // Only a run that asks for it (--dialog-rules; step 3's --strict will set `wantsDialogPolicy` too): every other run is exactly as before. A page without the policy
+      // Only a run that asks for it (--dialog-rules, or --strict, which a failed policy turns into a setup failure): every other run is exactly as before. A page without the policy
       // (a bundle that predates it, or a non-test build) is a warning for that session, not a setup failure.
       const policySessions = new Set<number>();
       if (wantsDialogPolicy(args)) {
         let dialogRules: ReturnType<typeof loadDialogRules>;
         try { dialogRules = args.dialogRules === null ? [] : loadDialogRules(args.dialogRules); } catch (e) { console.error((e as Error).message); return EXIT.SETUP; }
         for (let i = 0; i < opened.length; i++) {
-          try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) { console.warn(mask(`${tag(specs[i].k)} WARNING: no dialog policy for this session, popups are not handled: ${(e as Error).message}`)); }
+          try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) {
+            if (dialogPolicyFailureIsSetup(args)) { console.error(mask(`${tag(specs[i].k)} cannot set the dialog policy, and a strict run needs it (popups would go unanswered): ${(e as Error).message}`)); return EXIT.SETUP; }
+            console.warn(mask(`${tag(specs[i].k)} WARNING: no dialog policy for this session, popups are not handled: ${(e as Error).message}`));
+          }
         }
       }
 

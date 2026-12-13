@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultGuideTimeoutMs, runPlan, STRICT_LOCATE_MS, withExtraSetup, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { buildReport, computeTotals, renderSummary, type GuideRecord } from '../tools/playtest/report.ts';
-import { parseArgs, planOptions, resumeMatchesStrict, UsageError } from '../tools/playtest/run-guides.ts';
+import { dialogPolicyFailureIsSetup, parseArgs, planOptions, resumeMatchesStrict, UsageError, wantsDialogPolicy } from '../tools/playtest/run-guides.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { classifyVerb, isSkipVerb, StrictGate, StrictViolation, STRICT_VERBS } from '../tools/playtest/strict.ts';
 
@@ -436,6 +436,17 @@ describe('report and CLI', () => {
     const a = parseArgs(['--playbook', 'p.json', '--guide', 'G', '--strict'], {});
     expect(planOptions(a)).toEqual({ includeOptional: true, travel: true, pickups: true, strict: true });
     expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).toEqual({ includeOptional: false });
+  });
+
+  it('--strict turns the dialog policy on (with no --dialog-rules) and makes a failed setPolicy a setup failure; a plain run keeps the warning', () => {
+    const base = ['--playbook', 'p.json', '--guide', 'G'];
+    const strict = parseArgs([...base, '--strict'], {});
+    const plain = parseArgs(base, {});
+    expect(wantsDialogPolicy(strict)).toBe(true);
+    expect(wantsDialogPolicy(plain)).toBe(false);
+    expect(dialogPolicyFailureIsSetup(strict)).toBe(true);
+    expect(dialogPolicyFailureIsSetup(plain)).toBe(false);
+    expect(wantsDialogPolicy({ dialogRules: 'r.json', strict: false })).toBe(true);
   });
 
   it('--resume must match --strict: a strict report cannot be resumed plain, nor a plain one strict', () => {
