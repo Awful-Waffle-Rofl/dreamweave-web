@@ -164,6 +164,21 @@ async function main(): Promise<number> {
           const frames = profileChunks * (warm + chunk);
           writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}.json`), JSON.stringify({ arm, time: live ? 'live' : 'frozen', frames, self: topRows(selfMsPerFrame(profile, frames), 60), inclusive: topRows(inclusiveMsPerFrame(profile, frames), 80) }, null, 1) + '\n');
           log(`[ab] profile ${arm}: ${frames} frames -> ${join(dir, `profile-${arm}${live ? '-live' : ''}.json`)}`);
+          {
+            // Line-level self time inside the acgl2 and world-geom packages: V8 positionTicks, one tick being the mean sample gap. Lines are of the SERVED (esbuild-transformed) file.
+            const nodes = profile.nodes as Array<{ callFrame: { functionName: string; url?: string }; positionTicks?: Array<{ line: number; ticks: number }> }>;
+            const usPerTick = profile.samples.length > 0 ? profile.timeDeltas.reduce((a, b) => a + b, 0) / profile.samples.length : 0;
+            const byLine = new Map<string, number>();
+            for (const n of nodes) {
+              const url = n.callFrame.url ?? '';
+              if (!n.positionTicks || !/(acgl2|world-geom)/.test(url)) continue;
+              for (const t of n.positionTicks) {
+                const k = `${(url.split('/').pop() ?? url).replace(/[?#].*$/, '')}:${t.line} ${n.callFrame.functionName}`;
+                byLine.set(k, (byLine.get(k) ?? 0) + (t.ticks * usPerTick) / 1000 / frames);
+              }
+            }
+            writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}-lines.json`), JSON.stringify({ arm, frames, lines: topRows(byLine, 120) }, null, 1) + '\n');
+          }
         } finally {
           await cdp.send('Profiler.disable').catch(() => undefined);
           await cdp.detach().catch(() => undefined);

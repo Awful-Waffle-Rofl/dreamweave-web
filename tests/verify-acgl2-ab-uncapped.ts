@@ -43,6 +43,12 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
     expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('dynFeed = 0');
+    // H12: only the two listfix arms force the list fix; every other arm leaves the page's value (null) and restores it
+    expect(ARM_SPECS.filter((x) => x.listFix !== undefined).map((x) => [x.name, x.listFix])).toEqual([['acgl2-listfix', true], ['acgl2-nolistfix', false]]);
+    expect(chunkTaskJs('acgl2-listfix', 2, 3)).toContain('listFix = true');
+    expect(chunkTaskJs('acgl2-nolistfix', 2, 3)).toContain('listFix = false');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('listFix = null');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('__acgl2ListFixDefault');
     // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
     expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);
     expect(ARM_SPECS.filter((a) => a.noPoseBlend === true).map((a) => a.name)).toEqual(['acgl2-aq-npb']);

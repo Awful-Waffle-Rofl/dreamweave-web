@@ -76,6 +76,8 @@ export interface Acgl2ObjectKnobs {
    * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
    */
   dynFeed?: 0 | 1 | 2;
+  /** H12 (default on; `?acgl2listfix=0`, also `off`, `false`, `no`, or false here, turns it off): a static landscape part's visit (frustum, level, CYpt) is skipped while the camera state is the last frame's (`World.reuseStatic`); the lists are the same either way (A/B arm `acgl2-listfix`; the `acgl2` arm sets it false, so it is the off baseline). */
+  listFix?: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -88,6 +90,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const batchSkipParam = q.get('acgl2batchskip');
   const batchEmptyParam = q.get('acgl2batchempty');
   const dynFeedParam = q.get('acgl2dynfeed');
+  const listFixParam = q.get('acgl2listfix');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -102,6 +105,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     batchSkip: !(batchSkipParam !== null && /^(0|false|off|no)$/i.test(batchSkipParam.trim())),
     batchEmpty: flag(batchEmptyParam),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
+    listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
   };
 }
 

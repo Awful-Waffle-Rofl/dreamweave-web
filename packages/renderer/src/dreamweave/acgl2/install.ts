@@ -43,6 +43,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly serverObjects?: Acgl2ObjectTarget | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
   setDynFeed?(level: number): void;
+  /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
+  setListFix?(on: boolean): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -442,6 +444,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The server objects: posed into acgl2 now (before beginFrame), and only the ones it drew are hidden from three. Only with the world fed (an object acgl2
     // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
+    a.setListFix?.(handle.knobs.objects.listFix !== false); // H12: read every frame, so the A/B arm can flip it live; independent of the object feed (static landscape parts only)
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {
       a.setDynFeed?.(handle.knobs.objects.dynFeed ?? 0); // H4: read every frame, so the A/B arm can flip it live
