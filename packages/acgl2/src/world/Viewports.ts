@@ -279,6 +279,8 @@ class ViewportBand implements ServerObjectBand {
   setPartLuminosity(h: number, part: number, v: number): boolean {
     return this.isLive(h) && this.dyn.setPartLuminosity(h, part, v) && this.writeFade(h);
   }
+  /** `DynamicParts.setObjectNoDegrade` (A5.4). A viewport draws every object at level 0 (degrades_disabled), so the flag changes nothing here; it is kept so one `ServerObjects` API serves both bands. */
+  setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
   /**
    * Part diffuse (A4.7), as `DynamicParts.setPartDiffuse`. Retail's paper doll uses it: `gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0` calls
    * `CPhysicsObj::SetPartLighting` (or `SetLighting` for the whole doll) on its `m_pInventoryObject` with a luminosity and a diffuse, the same

@@ -32,7 +32,7 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import { ac1999LightCapsOf, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
@@ -51,7 +51,7 @@ export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export * from './world/Viewports.js';
 export * from './world/PortalTunnel.js';
@@ -107,6 +107,27 @@ export interface FrameInput {
   degMul: number;
   /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
   degradeDistance?: number;
+  /**
+   * `Render::object_distance_2dsq` as the host's degrade controller holds it (A5.4): the squared 2-D distance beyond which every part of an object is measured from the
+   * object's origin. Retail sets it ONLY from `Render::SetDegradeLevelInternal @ 0054c3c0` (called only by `Render::CalcDegLevel @ 0054caf0`'s auto path, from the
+   * controller's `deg_mul`), and starts it at 25.0 UNSQUARED (static initialiser `$E235 @ 007060c0`): never from the user's bias slider, which is what `degMul` becomes
+   * when Adaptive Degrade is off. Omitted: derived from `degMul` (the old behaviour; right only while Adaptive Degrade is on).
+   */
+  objectDistance2dSq?: number;
+  /** `Render::particle_distance_2dsq`, the same rule for particle emitters (startup 16.0 unsquared, `$E237 @ 007060d0`). Omitted: derived from `degMul`. */
+  particleDistance2dSq?: number;
+  /**
+   * `Render::deg_mul`, the degrade CONTROLLER's value in [-1, 1] (A5.4). `SetDegradeLevelInternal @ 0054c3c0` derives `max_static_lights` and `max_dynamic_lights` from it
+   * (the same call that sets the two distance cut-offs above), so they never follow the bias slider that `degMul` becomes when Adaptive Degrade is off; the startup caps
+   * (40 and 7, `.data 0x81ec94/98`) equal the deg_mul 0 derivation, so the controller's initial 0 is exact. Omitted: derived from `degMul`.
+   */
+  controllerDegMul?: number;
+  /**
+   * The host's light pool is the 1999 era's (`eraRules.world.lightPool === 'ac1999'`): the caps then come from `Render_SetDegradeLevelInternal` @ 0x43ffd0 (static
+   * `trunc(20 + 10 p)`, dynamic `trunc(7 + 3 p)` or `trunc(7 + 2 p)`; 20 / 7 at 0) instead of the ToD / EoR rule (40 / 7 at 0). Three picks the same way
+   * (`main.ts`, `ac1999LightCaps`). False when omitted. The host does not start acgl2 on a 1999 world today; this keeps the two in step if it ever does.
+   */
+  ac1999LightCaps?: boolean;
   /**
    * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
    * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
@@ -562,6 +583,7 @@ export class Acgl2 {
   private readonly setSig = new Int32Array(MAX_LIGHT_SETS * 9);
   private readonly sealedAmbient = Float32Array.from(SEALED_CELL_AMBIENT);
   private lastDegMul = NaN;
+  private lastCapEra = false;
   private maxStatic = 40;
   private cellsDrawnN = 0;
   /** Push a rebaked cell's colours to its arena mesh (the caller's `upload` sends them). */
@@ -748,7 +770,9 @@ export class Acgl2 {
     this.cellsDrawnN = 0;
     if (!w.cellFrameActive) { w.ambientOverride = null; return; }
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
-    if (f.degMul !== this.lastDegMul) { const dl = degradeLevelDerived(f.degMul); this.lastDegMul = f.degMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
+    const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
+    const capEra = f.ac1999LightCaps === true;
+    if (capMul !== this.lastDegMul || capEra !== this.lastCapEra) { const dl = capEra ? ac1999LightCapsOf(capMul) : degradeLevelDerived(capMul); this.lastDegMul = capMul; this.lastCapEra = capEra; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     const pool = this.staticLights;
     // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
     const os = this.objStatic, od = this.objDynamic;

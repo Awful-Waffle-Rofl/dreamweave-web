@@ -24437,7 +24437,7 @@ async function main() {
       // The frame sources (dreamweave/acgl2/optionSources.ts): every graphics row acgl2 reads, answered live each frame from the objects three.js consumes.
       sources: acgl2FrameSources({
         sun: skybox.directionalLight, ambient: skybox.ambient, objectAmbientScale: currentObjectAmbientScale,
-        degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing,
+        degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
         farLodScheme: () => terrainRenderer.farLodSchemeInForce, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
       }),
       // The client dats acgl2 loads its world from: the same world portal, cell and region three's world is built from (and the highres dat
