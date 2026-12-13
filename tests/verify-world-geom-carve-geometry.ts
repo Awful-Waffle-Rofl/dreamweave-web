@@ -61,10 +61,25 @@ describe('world-geom reversedVertices', () => {
   });
 });
 
+/**
+ * The geometry as the old build made it: `pickBothSides` (A5.3b, pick-only, added after these digests were taken) is left out of the digest and checked on
+ * its own (`pickSidesOk`): one flag per triangle, set on every double-sided triangle.
+ */
+function drawnPart(g: ReturnType<typeof buildGfxObjGeometry>): Omit<ReturnType<typeof buildGfxObjGeometry>, 'pickBothSides'> {
+  const { pickBothSides: _pick, ...rest } = g;
+  return rest;
+}
+const pickSidesOk = (g: ReturnType<typeof buildGfxObjGeometry>): boolean =>
+  g.pickBothSides.length === g.doubleSided.length && g.doubleSided.every((d, t) => !d || g.pickBothSides[t]);
+
 describe('world-geom GfxObjMesh (moved verbatim)', () => {
   it('buildGfxObjGeometry matches the old geometry for synthetic GfxObjs (UV sets, SidesType 1 and 2, physics-only, no vertices)', () => {
     const got: Record<string, string> = {};
-    for (const [name, o] of Object.entries(G.syntheticGfxObjs())) got[name] = new Digest().add(buildGfxObjGeometry(o as GfxObj)).hex();
+    for (const [name, o] of Object.entries(G.syntheticGfxObjs())) {
+      const g = buildGfxObjGeometry(o as GfxObj);
+      expect(pickSidesOk(g), name).toBe(true);
+      got[name] = new Digest().add(drawnPart(g)).hex();
+    }
     expect(got).toEqual(GOLDEN.gfxGeomDigests);
   });
 
@@ -90,7 +105,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('world-geom on real EoL GfxObjs (
     for (const [id] of GOLDEN.realGfx) {
       const g = buildGfxObjGeometry(new GfxObj(new DatReader(portal.getFileData(id)!)));
       if (g.doubleSided.some(Boolean)) withDouble++;
-      got.push([id, new Digest().add(g).add(buildReversedVertices(g)).hex()]);
+      expect(pickSidesOk(g), id.toString(16)).toBe(true);
+      got.push([id, new Digest().add(drawnPart(g)).add(buildReversedVertices(g)).hex()]);
     }
     expect(withDouble).toBe(16);
     expect(got).toEqual(GOLDEN.realGfx.map(([id, h]) => [id, h]));
