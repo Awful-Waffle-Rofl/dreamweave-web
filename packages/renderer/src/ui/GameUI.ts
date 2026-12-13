@@ -353,6 +353,8 @@ import { buildCreatureModeScene, renderSceneToCanvas, rendererContextLost } from
 import { BarberModel, BARBER_STRINGS, type BarberData, type BarberApplyResult } from './BarberModel.js';
 import { BarberPanel, barberPreviewRenderer } from './BarberPanel.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
+import { lookToFigure } from './CharacterLookFigure.js';
+import type { CreatureView } from '../dreamweave/acgl2/creatureViews.js';
 import { ChargenPrefetcher, chargenAppearanceIds } from '../models/ChargenPrefetch.js';
 import { AppearanceManager } from '../models/AppearanceManager.js';
 import {
@@ -381,7 +383,7 @@ import {
 import type { ChargenRandomSource } from './ChargenRandomize.js';
 import type { ChargenRollDeps, AppearanceState } from './CharacterCreate.js';
 import type { ClothingColorCounts } from './ChargenRandomize.js';
-import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
+import type { CharacterModelBuilder, CharacterLook } from '../models/CharacterModelBuilder.js';
 import { restoreWizardVerdict, snapshotWizard, type ChargenWizardSnapshot } from './ChargenDraft.js';
 import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLighting.js';
 import { stripClonedObjectLights } from '../effects/ObjectLights.js';
@@ -1442,6 +1444,9 @@ export interface PlayerStateLike {
  * geometry so the fill code and the tests address one shape.
  */
 /** Which chargen 3D view a render is for, and (appearance) the Start / StopAnimation call in force. */
+interface ChargenAcglSlot {
+  view: CreatureView | null; hold: PreviewBuildHold<CharacterLook>; look: CharacterLook | null; figureOwed: boolean; figureOk: boolean; bound: boolean;
+}
 interface ChargenViewAnim { view: 'appearance' | 'summary'; idle: boolean; key: string }
 
 interface SlumlordSurface {
@@ -1721,6 +1726,18 @@ export class GameUI {
    * complete figure while a new choice's streamed files land (PreviewBuildHold).
    */
   private readonly chargenPreviewHold = new PreviewBuildHold<THREE.Group>();
+  /**
+   * A4.8c.5 - the acgl2 creature view of each chargen canvas (appearance page, summary page): opened lazily by the first draw that finds the seam, closed with
+   * the session. `look` is the last complete look (the figure follows it); a view that was closed or refused is asked for again by the draw's reopen rule.
+   */
+  private readonly chargenAcgl: Record<'appearance' | 'summary', ChargenAcglSlot> = {
+    appearance: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figureOwed: false, figureOk: false, bound: false },
+    summary: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figureOwed: false, figureOk: false, bound: false },
+  };
+  /** The empty group the chargen animators bind to while acgl2 draws (they pose no three.js parts then; `frames()` is what the view reads). */
+  private readonly chargenAcglBindGroup = new THREE.Group();
+  /** `setCamera` takes AC axes: one tuple, rewritten per draw. */
+  private readonly chargenAcglCamera: [number, number, number] = [0, 0, 0];
   /** A figure the hold swapped in that no view has bound its animator to yet. */
   private chargenPreviewUnbound = false;
   /** Streamed misses inside the hold's builds (the hold retries them itself; the page repaint must not). */
@@ -8797,6 +8814,7 @@ export class GameUI {
     // UX.chargen-preview-no-placeholder — a pending figure is for this page
     // only, and the next chargen starts from no figure, not this one's.
     this.chargenPreviewHold.cancel();
+    this.closeChargenAcglViews();
     this.chargenPreviewScene = null;
     this.chargenPreviewCamera = null;
     this.chargenPreviewModel = null;
@@ -9675,6 +9693,10 @@ export class GameUI {
     const missEpoch = datMissEpoch();
     const holdBefore = this.chargenHoldMisses;
     try {
+      // A4.8c.5 - acgl2 first, from HERE and not from renderChargenModelIntoCanvas: that method's three.js callbacks capture `cam`, so V8 allocates its context on
+      // every call (a 30 fps tick), and the acgl2 path must not pay it. False: the three.js draw below runs unchanged.
+      const builder = this.uiHost?.characterModelBuilder;
+      if (builder && this.drawChargenViaAcgl2(builder, canvas, rebuild, cam, anim)) return;
       this.renderChargenModelIntoCanvas(canvas, rebuild, cam, anim);
     } finally {
       if (this.missedOutsideChargenHold(missEpoch, holdBefore)) this.chargenMissedDats = true;
@@ -9732,6 +9754,71 @@ export class GameUI {
     camera.lookAt(cam.target[0], cam.target[1], cam.target[2]);
     camera.updateProjectionMatrix();
     renderSceneToCanvas(renderer, scene, camera, canvas);
+  }
+
+  /**
+   * A4.8c.5 - the chargen view through acgl2's creature view: the figure from `buildCharacterLook` (held like the three.js build while its files stream), the
+   * pose from the animator's `frames()` every tick. False: the caller draws with three.js, unchanged (no view, a refused figure, nothing complete yet, a failed draw).
+   */
+  private drawChargenViaAcgl2(
+    builder: CharacterModelBuilder, canvas: HTMLCanvasElement, rebuild: boolean,
+    cam: { position: [number, number, number]; target: [number, number, number]; fov: number; yaw: number },
+    anim: ChargenViewAnim,
+  ): boolean {
+    const views = this.uiHost?.creatureViews;
+    if (!views) return false;
+    const slot = this.chargenAcgl[anim.view];
+    if (slot.view === null || slot.view.closed) { slot.view = views.open('chargen'); slot.figureOwed = slot.look !== null; slot.figureOk = false; slot.bound = false; }
+    const view = slot.view;
+    if (view === null) return false;
+    if (rebuild || slot.look === null) this.requestChargenLook(builder, slot);
+    if (slot.look === null) return false;
+    if (slot.figureOwed) {
+      slot.figureOwed = false;
+      slot.figureOk = view.setFigure(lookToFigure(slot.look));
+      slot.bound = false;
+    }
+    if (!slot.figureOk) return false;
+    // A figure just swapped in binds the view's sequence (the animator keeps its clock); there are no three.js parts to pose.
+    if (!slot.bound) { this.syncChargenViewAnimation(this.chargenAcglBindGroup, anim); this.chargenPreviewUnbound = true; slot.bound = true; } else this.syncChargenViewAnimation(null, anim);
+    const animator = anim.view === 'summary' ? this.chargenSummaryAnimator : this.chargenViewAnimator;
+    const frames = animator ? animator.frames() : null;
+    const ac = this.chargenAcglCamera;
+    ac[0] = cam.position[0]; ac[1] = cam.position[2]; ac[2] = cam.position[1];
+    view.setCamera(ac);
+    view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
+    // A pose or a draw that answers false is the three.js draw for THIS call only; the next tick asks the view again (no state changes here, so no flipping).
+    if (view.setPose(frames !== null && frames.length > 0 ? frames : null, (cam.yaw * 180) / Math.PI) && view.draw(canvas)) return true;
+    slot.bound = false;
+    return false;
+  }
+
+  /**
+   * Kept out of `drawChargenViaAcgl2` on purpose: a closure there would make V8 allocate the function's context on EVERY call, tick or not (measured:
+   * 128 B per tick with the callbacks inline, 0 without).
+   */
+  private requestChargenLook(builder: CharacterModelBuilder, slot: ChargenAcglSlot): void {
+    const heritage = this.wizard.heritage, gender = this.wizard.gender;
+    const appearance = { ...this.wizard.appearance } as import('@ac/shared').AppearanceInfo;
+    slot.hold.request(
+      () => builder.buildCharacterLook(heritage, gender, appearance),
+      (look, sync) => {
+        slot.look = look; slot.figureOwed = true;
+        // Swapped in after the files landed: draw it in whichever view is up now.
+        if (!sync) this.redrawChargenViews();
+      },
+      { onMiss: () => this.fetchChargenAppearanceNow(heritage, gender, appearance) },
+    );
+    this.chargenHoldMisses += slot.hold.lastBuildMisses;
+  }
+
+  /** The chargen session ended (or the screen closed): the acgl2 views give their viewports and figures back. */
+  private closeChargenAcglViews(): void {
+    for (const slot of Object.values(this.chargenAcgl)) {
+      slot.hold.cancel();
+      slot.view?.close();
+      slot.view = null; slot.look = null; slot.figureOwed = false; slot.figureOk = false; slot.bound = false;
+    }
   }
 
   /**
