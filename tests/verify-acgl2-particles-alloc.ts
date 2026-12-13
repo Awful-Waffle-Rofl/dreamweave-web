@@ -8,7 +8,7 @@
  * does not inline boxes it (16 B each): 32 B per emitter for the origin and 32 B per land-cell emitter for the cell centre, 128 B for these two emitters
  * together. Whether those calls are inlined depends on the run (the inlining budget is shared by everything compiled before it in the worker), so the same frame
  * read 0 B in one run and 64 or 128 B in the next (the 69 and 133 B readings are those plus the probe's floor). Both calls are gone: the frame is written into
- * the sim's own fields and the cell centre is computed inline. Mutation proof: restoring only the `setFrameOrigin` call reads 64 B in test 1 (inlining off).
+ * the sim's own fields and the cell centre is computed inline. Mutation proof: restoring only the `setFrameOrigin` call reads 64 B in test 1 of tests/verify-acgl2-particles-alloc-noinline.ts (inlining off).
  *
  * Where each stage is measured. The inlining-OFF stand-ins (the update stage, and `Particles.beginFrame`, which read 128 B and about 3.3 KB per frame before the fixes
  * and 0 B after) are in tests/verify-acgl2-particles-alloc-noinline.ts, a file of its own because V8 keeps the code it compiled without inlining. This file holds the
