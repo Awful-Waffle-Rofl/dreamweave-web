@@ -319,8 +319,16 @@ export class Particles {
   /** Dispose a layer made by `createLayer` (its emitters and its GL objects go with it). */
   removeLayer(layer: Particles): void {
     const i = this.layers.indexOf(layer);
-    if (i >= 0) this.layers.splice(i, 1);
+    if (i < 0) return; // not (or no longer) this manager's: already disposed with it (a second `attachDats` disposes every layer, and the viewport still names its old one)
+    this.layers.splice(i, 1);
     layer.dispose();
+  }
+
+  /** Particles the viewport layers dropped for want of staging capacity (`VIEWPORT_PARTICLE_CAPACITY` instances each; `stats.dropped` of each layer is the per-layer figure). */
+  get layerDropped(): number {
+    let n = 0;
+    for (let i = 0; i < this.layers.length; i++) n += this.layers[i].stats.dropped;
+    return n;
   }
 
   /** The degrade multiplier of the last world `beginFrame` (0 before the first): a viewport layer reads the same `particle_distance` rule. */
@@ -460,10 +468,12 @@ export class Particles {
     }
   }
 
-  /** Remove every emitter (the owner's teardown). */
+  /**
+   * Remove every emitter of THIS manager (the world's teardown). The viewport layers are left alone on purpose: a viewport and its objects outlive a world reset (a
+   * teleport, a landblock clear), so its emitters go with the viewport (`Viewport.dispose`) or with `dispose()`, not with this.
+   */
   clear(): void {
     while (this.slots.length > 0) this.remove(this.slots[this.slots.length - 1]);
-    for (let i = 0; i < this.layers.length; i++) this.layers[i].clear();
   }
 
   private readerFor(parent: ParticleParent, partIndex: number): ParentReader | null {

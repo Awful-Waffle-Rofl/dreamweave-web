@@ -400,6 +400,28 @@ function main(): unknown {
     part(0, -1);
     check('part luminosity: a luminous surface alone (0.25 + 0.25)', draw(opaqueRow(11)), [{ part: 0, want: lit(R, 0.5, 1) }]);
     part(0, -1);
+    // part diffuse (A4.7): CMaterial::SetDiffuseSimple @ 00539750 writes only the material Diffuse; the material Ambient stays (1, 1, 1) (CMaterial ctor @ 00539770) and the world ambient
+    // is the render-state ambient (UpdateLightsInternal @ 0059aed0 -> SetFFAmbientColor32), so the diffuse scales the SUN term only. Expected values are hand-derived:
+    // ambient-only frame, dq 166: unchanged 0.25; sun-only frame (ambient 0, sun 0.5 on a +Z normal), dq 166: 0.5 x (1 - 166/255); both: 0.25 + 0.5 x factor; emissive added after.
+    const diffuse = (dq: number, lum: number): void => a.parts!.setFadeFast(0, 0, lum, dq);
+    const dFactor = 1 - 166 / 255;
+    diffuse(166, -1);
+    check('part diffuse: dq 166 on an ambient-only frame leaves the lit colour unchanged (the diffuse does not scale the ambient)', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25, 1) }]);
+    frame({ ambient: [0, 0, 0], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
+    diffuse(0, -1);
+    check('part diffuse: control - the sun-only frame at dq 0 is the sun term 0.5', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: dq 166 scales the sun term by 1 - 166/255', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.5 * dFactor, 1) }]);
+    diffuse(255, -1);
+    check('part diffuse: dq 255 (diffuse 0) takes the sun term away entirely', draw(opaqueRow(0)), [{ part: 0, want: [0, 0, 0] }]);
+    frame({ ambient: [0.25, 0.25, 0.25], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] });
+    diffuse(166, -1);
+    check('part diffuse: ambient 0.25 + sun 0.5 at dq 166 = 0.25 + 0.5 x factor', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor, 1) }]);
+    diffuse(166, 0.25);
+    check('part diffuse: the part luminosity is added AFTER the diffuse product', draw(opaqueRow(0)), [{ part: 0, want: lit(R, 0.25 + 0.5 * dFactor + 0.25, 1) }]);
+    diffuse(166, -1);
+    check('part diffuse: the next part (dq 0) is unaffected', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 1]])), [{ part: 1, want: lit(G, 0.75, 1) }]);
+    diffuse(0, -1);
     frame(); // the scenarios below expect the default frame (ambient 1)
   }
 
@@ -475,10 +497,10 @@ function main(): unknown {
   ];
   for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
   const R3 = colours[0][1].slice(0, 3);
-  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1): number[] => {
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1, diffuse = 1): number[] => {
     // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
     const set = c.set0 && lightsOn ? c.set0 : null;
-    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale));
+    const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale, diffuse));
     const [X, Y] = toPix(partX[c.at], -0.1);
     const nx = (X + 0.5) / W * 2 - 1, ny = (Y + 0.5) / H * 2 - 1;
     const px0 = sx.map((v) => v + partX[c.at]);
@@ -500,6 +522,16 @@ function main(): unknown {
     const noLight0 = expectCell(cellParts[0], false);
     check('cell: baked colour + ambient + one dynamic light, Gouraud, times the texel (mirror of the retail hardware term)', buf, [{ part: 0, want: want0 }, { part: 1, want: want1 }, { part: 2, want: want2 }],
       `part0 ${want0} vs lit-less ${noLight0}`);
+    {
+      // A4.7: the part diffuse scales the point-light term only (the baked colour and the ambient stay), dq 166 = diffuse 1 - 166/255 (not an object part: it has baked colour)
+      const dF = 1 - 166 / 255;
+      a.parts!.setFadeFast(cellParts[0].part, 0, -1, 166);
+      const bufD = draw(rowsFor([cellParts[0]]), hostile);
+      const wantD = expectCell(cellParts[0], true, undefined, undefined, 1, dF);
+      check('cell: part diffuse dq 166 scales the dynamic light term, not the baked colour or the ambient (cellLight dif)', bufD, [{ part: 0, want: wantD }], `want ${wantD} vs undiffused ${want0}`);
+      results.push({ name: 'cell: part diffuse control - the diffused pixel differs from the undiffused one by more than the tolerance', samples: [], ok: Math.max(...wantD.map((v, i) => Math.abs(v - want0[i]))) > 6 });
+      a.parts!.setFadeFast(cellParts[0].part, 0, -1, 0);
+    }
     results.push({ name: 'cell: control - the light changes the pixel by more than the tolerance (a draw that ignored the Lights block would fail the check above)', samples: [], ok: Math.max(...want0.map((v, i) => Math.abs(v - noLight0[i]))) > TOL * 3, note: `${want0} vs ${noLight0}` });
     const bufLum = draw(rowsFor([cellParts[3]]));
     check('cell: part luminosity override 0.3 (w >= 0) replaces the surface luminosity and lifts the colour', bufLum, [{ part: 1, want: expectCell(cellParts[3]) }]);

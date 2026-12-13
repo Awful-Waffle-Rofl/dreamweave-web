@@ -1,5 +1,5 @@
 /**
- * Particles in a second viewport (A4.8b) allocate nothing NEW per frame: the whole viewport frame (camera, object poses, `particles.update(dt)` over the world
+ * Particles in a second viewport (A4.8b) allocate nothing NEW per frame (the increment is bounded at 16 B, a single boxed double is 16): the whole viewport frame (camera, object poses, `particles.update(dt)` over the world
  * manager and the viewport's layer, `Viewport.render` with the layer's layout, its opaque draw and the alpha merge) is measured with and without two
  * emitters, through the allocation probe (tests/_harness/allocProbe.ts, README "Allocation rules"), and the particles' share is the difference.
  *
@@ -74,8 +74,8 @@ function rigFrame(withParticles: boolean) {
   return { once, view, main, r };
 }
 
-describe('acgl2 viewport particles: the emitters add (almost) no per-frame allocation', () => {
-  it('a viewport frame with two emitters costs no more than the same frame without them, within a small margin; the probe is sighted', () => {
+describe('acgl2 viewport particles: the emitters add no per-frame allocation', () => {
+  it('a viewport frame with two emitters costs no more than the same frame without them (increment under 16 B); the probe is sighted', () => {
     const base = rigFrame(false);
     const withP = rigFrame(true);
     try {
@@ -91,7 +91,7 @@ describe('acgl2 viewport particles: the emitters add (almost) no per-frame alloc
       console.log(`acgl2 viewport frame: ${a.bytesPerFrame.toFixed(1)} B/frame without particles, ${b.bytesPerFrame.toFixed(1)} B/frame with two emitters (${describeAlloc(b)})`);
       expect(a.dirty, describeAlloc(a)).toBeLessThan(30);
       expect(b.dirty, describeAlloc(b)).toBeLessThan(30);
-      expect(b.bytesPerFrame - a.bytesPerFrame, `${describeAlloc(a)} | ${describeAlloc(b)}`).toBeLessThan(80); // measured on sim (2026-12-12, node 22): 63.7 B/frame without, 104.0 with two emitters, so about 40 B/frame; a typed array per frame reads over 100 more
+      expect(b.bytesPerFrame - a.bytesPerFrame, `${describeAlloc(a)} | ${describeAlloc(b)}`).toBeLessThan(16); // measured on sim (2026-12-12, node 22) before the persistent `layerFrame`: 63.7 without, 104.0 with (a fresh `beginFrame` argument per frame); after it the two read the same, within 0.5 B
       expect(withP.main.stats.dropped + layer.stats.dropped).toBe(0);
       // positive controls through the same probe: an allocating body reads high, and so does the particle frame with one typed array added per frame
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
