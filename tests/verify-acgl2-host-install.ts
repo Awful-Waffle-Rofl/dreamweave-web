@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2SearchFor, acgl2TextureBudgetBytes, createAcgl2Handle, RENDERER_CONTEXT_NONE, rendererChoice, type RendererChoice } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
@@ -61,7 +61,7 @@ describe('acgl2 URL switch', () => {
   it.each([
     ['?acgl2=1', true], ['?acgl2=true', true], ['?acgl2=ON', true], ['?x=1&acgl2=yes', true],
     ['', false], ['?acgl2=0', false], ['?acgl2=', false], ['?acgl2=off', false], ['?acgl2=2', false], ['?other=1', false],
-  ])('%s -> %s', (search, want) => { expect(acgl2Requested(search)).toBe(want); });
+  ])('%s -> %s', (search, want) => { expect(rendererChoice(search, RENDERER_CONTEXT_NONE).renderer === 'acgl2').toBe(want); });
 });
 
 describe('acgl2 pick predicates (M6 threeOff)', () => {
@@ -126,11 +126,46 @@ describe('acgl2 pick predicates (M6 threeOff)', () => {
   });
 });
 
+describe('the install reads the renderer choice, never the URL (rendererChoice, switch.ts)', () => {
+  const ACGL2: RendererChoice = { renderer: 'acgl2', threeOff: true, reason: 'url-renderer-acgl2' };
+  const THREE: RendererChoice = { renderer: 'three', threeOff: false, reason: 'ac1999-world' };
+
+  it('a handed choice of acgl2 turns it on and starts the handle three-off, whatever the search says', async () => {
+    const r = rig({ search: '', choice: ACGL2 });
+    await r.settle();
+    expect(r.inst.handle.knobs.threeOff).toBe(true);
+    expect(r.loads.n).toBe(1);
+  });
+  it('a handed choice of three leaves it off even with `?acgl2=1` in the search (the 1999-world and software-GPU answers reach the install)', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', choice: THREE });
+    await r.settle();
+    expect(r.loads.n).toBe(0);
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(r.inst.handle.knobs.threeOff).toBe(false);
+  });
+  it('with no choice handed it asks the selector of its search: `?renderer=acgl2` turns it on three-off, no URL turns it on nowhere', async () => {
+    const on = rig({ search: '?renderer=acgl2' });
+    await on.settle();
+    expect(on.loads.n).toBe(1);
+    expect(on.inst.handle.knobs.threeOff).toBe(true);
+    const off = rig({ search: '' });
+    await off.settle();
+    expect(off.loads.n).toBe(0);
+  });
+  it('`?renderer=three` and `?acgl2=0` keep it off even beside `?acgl2=1`', async () => {
+    for (const search of ['?renderer=three&acgl2=1', '?acgl2=0']) {
+      const r = rig({ search });
+      await r.settle();
+      expect(r.loads.n).toBe(0);
+    }
+  });
+});
+
 describe('acgl2 in a release build (M6)', () => {
   it('a release page keeps the ?acgl2=1 switch and drops every debug knob, so the handle runs on the defaults', () => {
     const search = '?acgl2=1&acgl2particles=0&acgl2skip=creature&acgl2sky=0&acgl2skyveil=0&acgl2exec=off&acgl2texbudget=64&acgl2filter=linear';
     const rel = acgl2SearchFor(search, false);
-    expect(acgl2Requested(rel)).toBe(true);
+    expect(rendererChoice(rel, RENDERER_CONTEXT_NONE).renderer).toBe('acgl2');
     expect(new URLSearchParams(rel).size).toBe(1);
     expect(createAcgl2Handle(rel).knobs).toEqual(createAcgl2Handle().knobs);
     expect(acgl2ExecFromSearch(rel)).toEqual(ACGL2_EXEC_DEFAULT);
@@ -142,10 +177,10 @@ describe('acgl2 in a release build (M6)', () => {
     expect(createAcgl2Handle(search).knobs).toMatchObject({ sky: false, skyVeil: false });
     expect(createAcgl2Handle(rel).knobs).toMatchObject({ sky: true, skyClouds: true, skyDetail: true, skyVeil: true });
   });
-  it('a release page without the switch (or with it off) gets an empty search: default OFF', () => {
+  it('a release page without the switch gets an empty search (default three); an explicit off survives the filter, its knobs do not', () => {
     expect(acgl2SearchFor('?acgl2particles=0', false)).toBe('');
-    expect(acgl2SearchFor('?acgl2=0&acgl2sky=1', false)).toBe('');
-    expect(acgl2Requested(acgl2SearchFor('', false))).toBe(false);
+    expect(acgl2SearchFor('?acgl2=0&acgl2sky=1', false)).toBe('?acgl2=0');
+    expect(rendererChoice(acgl2SearchFor('', false), RENDERER_CONTEXT_NONE).renderer).toBe('three');
   });
   it('the diagnostics build with its debug tools on passes the search through untouched', () => {
     expect(acgl2SearchFor('?acgl2=1&acgl2sky=1', true)).toBe('?acgl2=1&acgl2sky=1');
@@ -224,7 +259,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
+function rig(opts: { choice?: RendererChoice; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']> } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -254,7 +289,7 @@ function rig(opts: { overlay?: (f: Acgl2OverlayFrame) => void; search?: string; 
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
-    host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
+    host, search: opts.search ?? '', choice: opts.choice, debugBag: () => bagRef.cur, hub,
     roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivotsFn ?? (opts.skyPivots ? () => [pivot] : undefined), ...(opts.skyThreeLeft === undefined ? {} : { skyThreeLeft: () => opts.skyThreeLeft! }) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),

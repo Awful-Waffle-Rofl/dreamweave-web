@@ -16,7 +16,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, RENDERER_CONTEXT_NONE, rendererChoice, ZERO_STATS, type Acgl2Handle, type RendererChoice } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -126,8 +126,10 @@ export interface Acgl2Roots {
 
 export interface Acgl2InstallDeps {
   host: Acgl2SceneHost;
-  /** `location.search`. */
+  /** `location.search` (what `acgl2SearchFor` left of it): the knobs are read from here. Whether acgl2 is on is `choice`'s answer, never a URL read of its own. */
   search: string;
+  /** The page's renderer decision (`rendererChoice`, main.ts). Absent: the selector is asked of `search` with nothing known about the world or the GPU. */
+  choice?: RendererChoice;
   /**
    * Where `acgl2` is set (main.ts: `debugBag`, i.e. `window.__ac`). A function, read at every use: `__ac` is REPLACED by a later
    * `exposeDebugGlobal('__ac', {...})`, so the handle is exposed again on the current bag whenever the switch is toggled.
@@ -315,7 +317,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const { host, hub } = deps;
   const now = deps.now ?? (() => performance.now());
   const log = deps.log ?? ((msg: string, err?: unknown) => { console.warn(msg, err ?? ''); });
-  const handle = createAcgl2Handle(deps.search);
+  const choice = deps.choice ?? rendererChoice(deps.search, RENDERER_CONTEXT_NONE);
+  const handle = createAcgl2Handle(deps.search, choice);
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 
@@ -844,7 +847,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   canvas?.addEventListener('webglcontextrestored', onRestored);
 
   // The module is imported on the FIRST enable, never at install: a debug page with the switch off pays nothing (no chunk fetch, no parse).
-  if (acgl2Requested(deps.search)) setEnabled(true);
+  if (choice.renderer === 'acgl2') setEnabled(true);
 
   return {
     handle,

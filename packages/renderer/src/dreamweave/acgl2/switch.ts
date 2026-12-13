@@ -1,19 +1,120 @@
 import { viewKnobsFromSearch, type Acgl2ViewKnobs } from './creatureViews.js';
 
-/** The URL spellings of the acgl2 switch: `?acgl2=1` (also `true`, `on`, `yes`) turns it on, anything else (or no parameter) is off. */
-export function acgl2Requested(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2');
-  if (raw === null) return false;
-  return /^(1|true|on|yes)$/i.test(raw.trim());
+const ON_WORD = /^(1|true|on|yes)$/i;
+const OFF_WORD = /^(0|false|off|no)$/i;
+
+/** Which renderer draws the world frame. */
+export type RendererKind = 'acgl2' | 'three';
+
+/** Why `rendererChoice` answered what it did (the tests and the page log read this, never the URL). */
+export type RendererReason =
+  | 'ac1999-world'
+  | 'url-renderer-acgl2'
+  | 'url-renderer-three'
+  | 'url-acgl2-on'
+  | 'url-acgl2-off'
+  | 'software-gpu'
+  | 'stored'
+  | 'default';
+
+export interface RendererChoice {
+  renderer: RendererKind;
+  /** acgl2 is the only drawer of the world frame (the handle's `knobs.threeOff` start value). Only meaningful with `renderer: 'acgl2'`; false for a three that was forced. */
+  threeOff: boolean;
+  reason: RendererReason;
+}
+
+export interface RendererContext {
+  /** The booted world is an AC1999 one (`ac1999World` in main.ts): acgl2 has no dats for it, so three always draws it. */
+  ac1999World: boolean;
+  /** The probe's `softwareGpu` (boot/Capability.ts; the same flag GfxSettings pins Classic on). */
+  softwareGpu: boolean;
+  /** A stored player choice (none is persisted yet). Beats the default, loses to the URL, a 1999 world and a software GPU. */
+  stored?: RendererKind | null;
+}
+
+/** The context a caller with nothing known about the page uses (tests, a handle built without the page's answer): no 1999 world, a hardware GPU, nothing stored. */
+export const RENDERER_CONTEXT_NONE: Readonly<RendererContext> = Object.freeze({ ac1999World: false, softwareGpu: false });
+
+/** `?acgl2threeoff=1` (also `on`, `true`, `yes`): the hybrid knob that makes acgl2 the only drawer of the world frame; anything else, or no parameter, keeps three in the frame. */
+function acgl2ThreeOffFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2threeoff');
+  return raw !== null && ON_WORD.test(raw.trim());
+}
+
+/** `?renderer=acgl2` or `?renderer=three` (case-insensitive); any other value, or none, is not a choice. */
+function rendererParam(q: URLSearchParams): RendererKind | null {
+  const v = q.get('renderer')?.trim().toLowerCase();
+  return v === 'acgl2' || v === 'three' ? v : null;
+}
+
+/** `?acgl2=1` (also `true`, `on`, `yes`) is on, `?acgl2=0` (also `false`, `off`, `no`) is off, anything else, or no parameter, says nothing. */
+function acgl2Param(q: URLSearchParams): boolean | null {
+  const raw = q.get('acgl2')?.trim();
+  if (raw === undefined) return null;
+  return ON_WORD.test(raw) ? true : OFF_WORD.test(raw) ? false : null;
 }
 
 /**
- * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) honours the `?acgl2=1` switch and nothing else: every other `?acgl2*`
- * parameter is a debug knob and is dropped, so the page runs on the defaults. `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
+ * THE renderer decision: the one place the URL, the world and the GPU are weighed. Everything that needs to know whether acgl2 draws this page (main's streaming check, the
+ * page setup, the install, the handle's threeOff default) asks here and never reads the URL itself. Order, first match wins:
+ * 1. A 1999 world is three, whatever the URL says (acgl2 has no dats for it and would fail).
+ * 2. `?renderer=acgl2` is acgl2 with three off, on any GPU; `?renderer=three` is three.
+ * 3. `?acgl2=1` is acgl2 on its hybrid terms (three stays in the frame unless `?acgl2threeoff=1`); `?acgl2=0` is three. An explicit URL spelling is honoured on a software GPU too.
+ * 4. A software GPU is three (it overrides a stored choice and any later default flip; only the URL beats it).
+ * 5. A stored choice (`acgl2` means acgl2 with three off).
+ * 6. The default: three.
+ * `threeOff` for a three that was forced (1999, software, `?renderer=three`, `?acgl2=0`) is false; for the default three it carries `?acgl2threeoff=1`, so a debug page that
+ * turns acgl2 on at run time (`acDebug.setAcgl2`) keeps starting in the state its URL names.
+ */
+export function rendererChoice(search: string, ctx: RendererContext): RendererChoice {
+  const q = new URLSearchParams(search);
+  if (ctx.ac1999World) return { renderer: 'three', threeOff: false, reason: 'ac1999-world' };
+  const renderer = rendererParam(q);
+  if (renderer === 'acgl2') return { renderer: 'acgl2', threeOff: true, reason: 'url-renderer-acgl2' };
+  if (renderer === 'three') return { renderer: 'three', threeOff: false, reason: 'url-renderer-three' };
+  const legacy = acgl2Param(q);
+  if (legacy === true) return { renderer: 'acgl2', threeOff: acgl2ThreeOffFromSearch(search), reason: 'url-acgl2-on' };
+  if (legacy === false) return { renderer: 'three', threeOff: false, reason: 'url-acgl2-off' };
+  if (ctx.softwareGpu) return { renderer: 'three', threeOff: false, reason: 'software-gpu' };
+  if (ctx.stored === 'acgl2') return { renderer: 'acgl2', threeOff: true, reason: 'stored' };
+  if (ctx.stored === 'three') return { renderer: 'three', threeOff: false, reason: 'stored' };
+  return { renderer: 'three', threeOff: acgl2ThreeOffFromSearch(search), reason: 'default' };
+}
+
+/**
+ * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps the renderer choice and nothing else: `?renderer=acgl2|three` and `?acgl2=1|0`
+ * (as `?acgl2=1` / `?acgl2=0`, valid spellings only) survive; every other `?acgl2*` parameter is a debug knob and is dropped, so the page runs on the defaults.
+ * `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
  */
 export function acgl2SearchFor(search: string, diagTools: boolean): string {
   if (diagTools) return search;
-  return acgl2Requested(search) ? '?acgl2=1' : '';
+  const q = new URLSearchParams(search);
+  const out = new URLSearchParams();
+  const renderer = rendererParam(q);
+  if (renderer !== null) out.set('renderer', renderer);
+  const legacy = acgl2Param(q);
+  if (legacy !== null) out.set('acgl2', legacy ? '1' : '0');
+  const text = out.toString();
+  return text === '' ? '' : `?${text}`;
+}
+
+/** What main.ts reads of the renderer decision: every field is derived here, so a consumer never re-derives it from the URL. */
+export interface PageRenderer {
+  /** The release-filtered search the install reads its knobs from (`acgl2SearchFor`). */
+  search: string;
+  choice: RendererChoice;
+  /** acgl2 draws the world frame on this boot: local dat streaming must not apply (it treats a not-yet-read file as absent), and the install turns acgl2 on. */
+  drawsWorld: boolean;
+  /** The page carries acgl2's feed hubs and pooled-mesh tracking: acgl2 draws, or the diagnostics build with its debug tools on may switch it on at run time. */
+  page: boolean;
+}
+
+export function pageRenderer(rawSearch: string, diagTools: boolean, ctx: RendererContext): PageRenderer {
+  const search = acgl2SearchFor(rawSearch, diagTools);
+  const choice = rendererChoice(search, ctx);
+  const drawsWorld = choice.renderer === 'acgl2';
+  return { search, choice, drawsWorld, page: diagTools || drawsWorld };
 }
 
 /**
@@ -233,12 +334,6 @@ export interface Acgl2Knobs {
   threeOff: boolean;
 }
 
-/** `?acgl2threeoff=1` (also `on`, `true`, `yes`) makes acgl2 the only drawer of the world frame; anything else, or no parameter, keeps three in the frame. */
-export function acgl2ThreeOffFromSearch(search: string): boolean {
-  const raw = new URLSearchParams(search).get('acgl2threeoff');
-  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
-}
-
 /** `?acgl2skyveil=0` (also `off`, `false`, `no`) keeps the sky on three while the `sky` layer is on; anything else, or no parameter, lets acgl2 draw the Veil. */
 export function acgl2SkyVeilFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2skyveil');
@@ -296,8 +391,8 @@ export function zeroStats(): Acgl2HandleStats {
 /** A shared all-zero stats object (read-only), so a frame three drew alone costs no allocation. */
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
-export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: acgl2ThreeOffFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+export function createAcgl2Handle(search = '', choice: RendererChoice = rendererChoice(search, RENDERER_CONTEXT_NONE)): Acgl2Handle {
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), markers: acgl2MarkersFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), threeOff: choice.threeOff, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
