@@ -27,7 +27,7 @@ import { applySamplerBias } from '../packages/renderer/src/models/TextureSampler
 import { setObjectClipCell } from '../packages/renderer/src/dreamweave/world/furnitureClip.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { OBJECT_BATCH_DREAMWEAVE_DEFAULT, installObjectBatch, objectBatchOn } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
-import { EMPTY_CLASS_FRAMES, ObjectBatchRegistry, RELEASE_AFTER_UNSEEN_FRAMES, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
+import { DETACHED_SWEEP_MS, EMPTY_CLASS_FRAMES, ObjectBatchRegistry, RELEASE_AFTER_UNSEEN_FRAMES, trimmedGeometry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { OffscreenObjects, isOffscreenSuppressed, setOffscreenObjectsOverride } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { installHiddenSubtreeMatrixSkip, refreshSubtree, setVisibleQuiet } from '../packages/renderer/src/scene/HiddenSubtreeMatrixSkip.js';
 import { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, proxyLayerInUse, restoreProxyLayers } from '../packages/renderer/src/dreamweave/perf/objectBatch/proxyLayer.js';
@@ -392,6 +392,61 @@ describe('object batch: degrade levels and geometry swaps', () => {
     for (let i = 0; i < EMPTY_CLASS_FRAMES + 2; i++) frame(r); // the empty class and its array go too
     expect(r.registry.stats()).toMatchObject({ classes: 0, textureArrays: 0, arrayBytes: 0 });
     expect(r.scene.children.some((c) => (c as THREE.BatchedMesh).isBatchedMesh)).toBe(false);
+  });
+});
+
+// ---- parts of deleted objects, with no draw to age them out -----------------------------------------------------------
+
+describe('object batch: parts of deleted objects are released without a draw (no-draw pages, hidden tabs)', () => {
+  /** One draw (the way a norender page draws: a screenshot), then the object is deleted and the page only steps (SceneManager.skipDraw). */
+  function drawnOnceThenDeleted() {
+    const w = worldRig();
+    const gone = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 31), 16, 16)));
+    const kept = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 32), 16, 16)));
+    const goneRoot = new THREE.Group(); goneRoot.add(gone); w.sm.scene.add(goneRoot);
+    const keptRoot = new THREE.Group(); keptRoot.add(kept); w.sm.scene.add(keptRoot);
+    const later = new THREE.Mesh(box(), sharedLambert(dataTexture(image(16, 16, 33), 16, 16)));
+    const laterRoot = new THREE.Group(); laterRoot.add(later); w.sm.scene.add(laterRoot);
+    const roots = [{ mesh: goneRoot as THREE.Object3D }, { mesh: keptRoot as THREE.Object3D }, { mesh: laterRoot as THREE.Object3D }];
+    const registry = track(installObjectBatch(w.sm, () => roots));
+    w.sm.render();
+    for (const m of [gone, kept, later]) expect(registry.isBatched(m)).toBe(true);
+    const frameAfterDraw = registry.stats().frame;
+    roots.shift();
+    goneRoot.removeFromParent(); // ServerObjectManager.deleteObject: scene.remove(mesh); the part meshes keep their parent group
+    return { w, registry, gone, kept, later, laterRoot, frameAfterDraw };
+  }
+
+  it('skipDraw alone releases the deleted object\'s parts: layer back, texture layer freed, entry dropped; an attached part is untouched', () => {
+    const { w, registry, gone, kept, frameAfterDraw } = drawnOnceThenDeleted();
+    expect(registry.stats().textureLayers).toBe(3);
+    w.sm.skipDraw();
+    expect(registry.stats().frame).toBe(frameAfterDraw); // nothing drew: the frame-count sweep did not run, this is the idle path
+    expect(registry.isBatched(gone)).toBe(false);
+    expect(gone.layers.mask).toBe(1);
+    expect(registry.stats().textureLayers).toBe(2);
+    expect(registry.isBatched(kept)).toBe(true);
+    expect(kept.layers.mask).toBe(1 << OBJECT_BATCH_PROXY_LAYER);
+  });
+
+  it('is throttled: a deletion right after a pass waits for DETACHED_SWEEP_MS, then goes', () => {
+    const { registry, gone, later, laterRoot } = drawnOnceThenDeleted();
+    const t0 = 1_000_000; // a whole number: a fractional clock makes `(t0 + a) - (t0 + b)` land a hair under the interval
+    expect(registry.sweepDetached(t0 + 5_000)).toBe(1);
+    expect(registry.isBatched(gone)).toBe(false);
+    laterRoot.removeFromParent();
+    expect(registry.sweepDetached(t0 + 5_000 + DETACHED_SWEEP_MS - 1)).toBe(0);
+    expect(registry.isBatched(later)).toBe(true);
+    expect(registry.sweepDetached(t0 + 5_000 + DETACHED_SWEEP_MS)).toBe(1);
+    expect(registry.isBatched(later)).toBe(false);
+    expect(later.layers.mask).toBe(1);
+  });
+
+  it('the frame-count sweep alone still stalls without draws (what the idle hook is for)', () => {
+    const { registry, gone, frameAfterDraw } = drawnOnceThenDeleted();
+    // No skipDraw, no draw: nothing advances the frame, so the entry of the deleted object stays registered.
+    expect(registry.stats().frame).toBe(frameAfterDraw);
+    expect(registry.isBatched(gone)).toBe(true);
   });
 });
 

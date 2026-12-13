@@ -383,6 +383,9 @@ export class SceneManager {
   /** DreamWeave perf (dreamweave/perf/objectBatch): run once per drawn frame, after the caller's doorway cull, before the frame hook and any pass. Null (the default) = nothing. */
   preDrawHook: (() => void) | null = null;
 
+  /** DreamWeave perf (dreamweave/perf/objectBatch): run on every frame step that does NOT draw the world (skipDraw: a no-draw page, a hidden tab, portal space over the world). Null = nothing. */
+  idleHook: (() => void) | null = null;
+
   /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
   private readonly drawWorld = (): void => {
@@ -438,6 +441,7 @@ export class SceneManager {
    * in render() stay current for code that reads them meanwhile.
    */
   skipDraw(): void {
+    if (this.idleHook) { try { this.idleHook(); } catch { /* an idle sweep never stops the frame */ } }
     if (this.scene.matrixWorldAutoUpdate) this.scene.updateMatrixWorld();
     if (this.camera.parent === null && this.camera.matrixWorldAutoUpdate) this.camera.updateMatrixWorld();
   }

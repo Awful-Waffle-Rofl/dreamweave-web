@@ -22,6 +22,8 @@ export interface ObjectBatchHost {
   readonly scene: THREE.Scene;
   readonly indoorView: unknown;
   preDrawHook: (() => void) | null;
+  /** Run on a frame step that does not draw the world (SceneManager.skipDraw): releases the parts of deleted objects, which the per-frame sweep never reaches without draws. */
+  idleHook: (() => void) | null;
   /** With both, each new batch's program is compiled (async) when it is created instead of on its first draw. */
   readonly renderer?: Pick<THREE.WebGLRenderer, 'compileAsync'> | null;
   readonly camera?: THREE.Camera;
@@ -56,5 +58,6 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
   });
   if (uninstallGuard) registry.onDispose(uninstallGuard);
   host.preDrawHook = () => registry.beginFrame();
+  host.idleHook = () => { registry.sweepDetached(performance.now()); };
   return registry;
 }
