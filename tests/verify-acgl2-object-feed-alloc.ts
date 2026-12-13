@@ -143,7 +143,8 @@ describe('the local player: bytes per update (allocPerFrame)', () => {
     src.setLevels(LIGHT_HIGH); src.setHeldLevels(0x80000011, LIGHT_HIGH);
     if (fade > 0) applyViewerFade(model, fade);
     const read = allocatingSource ? (): ReturnType<typeof src.read> => { const p = src.read(); return p ? { ...p } : p; } : src.read;
-    const feed = new Acgl2ObjectFeed({ objects: () => new Map(), frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});
+    const noWorld = new Map<number, FeedObject>(); // one empty world for every frame: a `new Map()` in the source is the test's own 184 B
+    const feed = new Acgl2ObjectFeed({ objects: () => noWorld, frames: () => null, cellHeld: () => true, cellVersion: () => 1, player: read }, () => {});
     feed.attach(new NullTarget());
     const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
     const sink: THREE.Object3D[] = [];
