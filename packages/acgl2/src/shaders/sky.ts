@@ -19,6 +19,7 @@
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
  *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the three.js `clouds` effect, dreamweave/gfx/clouds/shader.ts: smooth
  *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
+ *   u_skyDome    1 draws the base sky box with the sky detail (M6, three's `skydetail` effect, dreamweave/gfx/skydetail/shader.ts: B-spline sampling, and three's output dither: material.dithering)
  *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
  *
  * The geometry is 1/4 size about the camera, so the fog depth is scaled back by 4 (retail draws the sky at its own size, zfar x 4).
@@ -43,12 +44,23 @@ const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
  * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
  */
 function skyBicubicGlsl(): string {
-  return `vec3 skyToSrgb(vec3 c) {
+  return `float skyRand(vec2 uv) {
+  const highp float a = 12.9898, b = 78.233, c = 43758.5453;
+  highp float dt = dot(uv.xy, vec2(a, b)), sn = mod(dt, 3.141592653589793);
+  return fract(sin(sn) * c);
+}
+vec3 skyDither(vec3 color) {
+  float gridPosition = skyRand(gl_FragCoord.xy);
+  vec3 shift = vec3(0.25 / 255.0, -0.25 / 255.0, 0.25 / 255.0);
+  shift = mix(2.0 * shift, -2.0 * shift, gridPosition);
+  return color + shift;
+}
+vec3 skyToSrgb(vec3 c) {
   return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
 }
-vec4 skyBicubic(vec2 uv, float layer) {
-  vec2 gx = dFdx(uv) * exp2(u_sunColor.w);
-  vec2 gy = dFdy(uv) * exp2(u_sunColor.w);
+vec4 skyBicubic(vec2 uv, float layer, bool edge) {
+  vec2 gx = dFdx(v_uv) * exp2(u_sunColor.w);
+  vec2 gy = dFdy(v_uv) * exp2(u_sunColor.w);
   vec2 size = vec2(textureSize(u_tex, 0).xy);
   vec2 st = uv * size - 0.5;
   vec2 i = floor(st);
@@ -63,6 +75,7 @@ vec4 skyBicubic(vec2 uv, float layer) {
   vec2 g1 = w2 + w3;
   vec2 p0 = (i - 0.5 + w1 / g0) / size;
   vec2 p1 = (i + 1.5 + w3 / g1) / size;
+  if (edge) { vec2 hp = 0.5 / size; p0 = clamp(p0, hp, 1.0 - hp); p1 = clamp(p1, hp, 1.0 - hp); } // a clamp-to-edge map: the taps past the border read the edge texel
   vec4 t00 = textureGrad(u_tex, vec3(p0.x, p0.y, layer), gx, gy);
   vec4 t10 = textureGrad(u_tex, vec3(p1.x, p0.y, layer), gx, gy);
   vec4 t01 = textureGrad(u_tex, vec3(p0.x, p1.y, layer), gx, gy);
@@ -110,6 +123,7 @@ uniform vec4 u_skyUv;
 uniform float u_skyBase;
 uniform vec4 u_skyCloud;
 uniform vec4 u_skyCloudSun;
+uniform float u_skyDome;
 uniform sampler2D u_skyNoise;
 in vec2 v_uv;
 in vec3 v_rel;
@@ -129,7 +143,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${skyBicubicGlsl()}void main() {
   vec4 texel;
   float thin = 0.0;
   if (u_skyCloud.x > 0.5) {
-    texel = skyBicubic(uv, s0.y);
+    texel = skyBicubic(uv, s0.y, false);
     float n = texture(u_skyNoise, v_uv * ${f(CLOUD_NOISE_FREQ)} + u_skyCloud.zw).r;
     texel.a = clamp(texel.a - ${f(CLOUD_EROSION)} * texel.a * (1.0 - texel.a) * (2.0 * n - ${f(CLOUD_EROSION_BIAS)}), 0.0, 1.0);
     thin = 4.0 * texel.a * (1.0 - texel.a);
@@ -137,6 +151,8 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${skyBicubicGlsl()}void main() {
     float mu = max(dot(normalize(v_rel), u_skyCloudSun.xyz), 0.0);
     float k = 1.0 + ${f(CLOUD_SCATTER_GAIN)} * u_skyCloud.y * thin * pow(mu, ${f(CLOUD_SCATTER_POWER)});
 ${p.linearTex ? '    texel.rgb *= k;' : '    texel.rgb = skyToSrgb(acSRGBToLinear(texel.rgb) * k); // raw texels hold the sRGB code: scale the colour they stand for'}
+  } else if (u_skyDome > 0.5 && u_skyBase > 0.5) {
+    texel = skyBicubic(uv, s0.y, true); // the sky detail's dome (three's skydetail effect): B-spline sampling of the base sky box
   } else {
     texel = texture(u_tex, vec3(uv, s0.y), u_sunColor.w);
   }
@@ -148,7 +164,9 @@ ${reencode(p, 'texel')}  float emissive = u_skyParams.x >= 0.0 ? u_skyParams.x :
   bool additive = mod(s1.w, 2.0) >= 1.0;
   vec3 c = texel.rgb * clamp(v_light + vec3(emissive), 0.0, 1.0);
   if (!additive) c = mix(c, u_fogColor.rgb, v_fog.x / v_fog.y);
-  o_color = vec4(u_fogParams.z > 0.5 ? c : acSRGBToLinear(c), u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);
+  vec3 outc = u_fogParams.z > 0.5 ? c : acSRGBToLinear(c);
+  if (u_skyDome > 0.5 && u_skyBase > 0.5) outc = skyDither(outc); // three's output dither (material.dithering), on the value the target stores
+  o_color = vec4(outc, u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);
 }
 `;
 }

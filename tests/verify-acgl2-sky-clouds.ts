@@ -135,6 +135,30 @@ describe('SkyPass with the cloud detail', () => {
   });
 });
 
+describe('SkyPass with the sky detail dome (the shader path; the host does not drive it yet)', () => {
+  /** u_skyDome as it stood at each draw. */
+  function domeAtDraws(t: ReturnType<typeof build>): number[] {
+    const from = t.r.fake.log.length;
+    t.sky.draw(0);
+    const out: number[] = [];
+    let cur = 0;
+    for (const c of t.r.fake.since(from)) {
+      if (c.name === 'uniform1f' && (c.args[0] as { name: string }).name === 'u_skyDome') cur = c.args[1] as number;
+      else if (c.name === 'drawElements') out.push(cur);
+    }
+    return out;
+  }
+  it('only the base sky box draws with the dome detail, and only while the flag is set', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    expect(domeAtDraws(t)).toEqual([0, 0, 0]);          // off: nothing draws with it
+    t.sky.dome.active = true;
+    expect(domeAtDraws(t)).toEqual([1, 0, 0]);          // the base sky (object 0) only: not the cloud layer, not the weather sheet
+    t.sky.dome.active = false;
+    expect(domeAtDraws(t)).toEqual([0, 0, 0]);
+  });
+});
+
 describe('SkyCloudAdopter mirrors three\'s cloud state', () => {
   function world() {
     const noise = new THREE.DataTexture(noiseBytes(8), 8, 8, THREE.RGBAFormat, THREE.UnsignedByteType);

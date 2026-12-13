@@ -11,6 +11,8 @@ import * as THREE from 'three';
 import { Acgl2, BatchTable, PIPE_MESH_ALPHA, SkyPass, particleHostOf, type ModelLib } from '../../packages/acgl2/src/index.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { SkyCloudAdopter } from '../../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.js';
+import { patchSkyFragment } from '../../packages/renderer/src/dreamweave/gfx/skydetail/shader.js';
+import { skyUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { patchCloudFragment } from '../../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
 import { cloudUniformsOf } from '../../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { createCloudNoiseTexture } from '../../packages/renderer/src/dreamweave/gfx/clouds/noise.js';
@@ -233,6 +235,72 @@ try {
   setup({ ...c0, on: false }); place();
   const retail = threeFrame();
   results.push({ name: 'with the detail released acgl2 draws the retail layer (equal to three\'s detail-off frame)', ok: compare(retail, released).over3 === 0 && compare(retail, released).max <= 6, metrics: { over3: compare(retail, released).over3, max: compare(retail, released).max } });
+
+  // ---- the sky detail's dome (three's `skydetail` effect on the base sky box): the same twin for the dome's B-spline sampling and the output dither. Not wired to the host yet (the moons and the sun of
+  //      that layer are still three's), so this proves the acgl2 shader path only: three's real dome patch (`patchSkyFragment(fs, 'dome')`) and `material.dithering` against `SkyPass.dome`.
+  {
+    const DT = 32; // a low-resolution (power of two, as the dat sky textures are) sky texture, magnified across the frame, so the sampling difference shows
+    const dpx = new Uint8Array(DT * DT * 4);
+    for (let y = 0; y < DT; y++) for (let x = 0; x < DT; x++) { const i = (y * DT + x) * 4; dpx[i] = 110 + Math.round(60 * Math.sin(2 * Math.PI * (x / 16 + y / 24))); dpx[i + 1] = 90 + Math.round(100 * (y / DT)); dpx[i + 2] = 200 - Math.round(60 * (x / DT)); dpx[i + 3] = 255; }
+    const dmap = new THREE.DataTexture(dpx, DT, DT, THREE.RGBAFormat, THREE.UnsignedByteType);
+    dmap.colorSpace = THREE.SRGBColorSpace; dmap.wrapS = dmap.wrapT = THREE.ClampToEdgeWrapping; dmap.magFilter = THREE.LinearFilter; dmap.minFilter = THREE.LinearMipmapLinearFilter; dmap.generateMipmaps = true; dmap.needsUpdate = true;
+    const dmat = new THREE.MeshLambertMaterial({ map: dmap, transparent: false, side: THREE.DoubleSide, depthWrite: false, depthTest: false, fog: false, blending: THREE.NormalBlending });
+    applyRetailLighting(dmat, 'sky');
+    dmat.emissive.setScalar(1);
+    const du = skyUniformsOf(dmat);
+    du.dwSkyTexel.value.set(1 / DT, 1 / DT, DT, DT);
+    const dPrevCompile = dmat.onBeforeCompile, dPrevKey = dmat.customProgramCacheKey;
+    dmat.onBeforeCompile = function (this: THREE.Material, shader, r) { dPrevCompile.call(this, shader, r); shader.fragmentShader = patchSkyFragment(shader.fragmentShader, 'dome'); Object.assign(shader.uniforms, du); };
+    dmat.customProgramCacheKey = function (this: THREE.Material) { return `${dPrevKey.call(this)}|dwSkyDome`; };
+    const dmesh = new THREE.Mesh(geo, dmat);
+    dmesh.frustumCulled = false; dmesh.scale.setScalar(SKY_OBJ_SCALE);
+    skyGroup.add(dmesh);
+    mesh.visible = false;
+    const dh = core.textures!.acquire('twin-dome', { width: DT, height: DT }, mips(dpx, DT));
+    if (!dh) throw new Error('no dome texture layer');
+    core.surfaces!.set(1, { bucket: dh.bucket, layer: dh.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 });
+    const dgeom = { ...geom, surfaceIndices: [1, 1, 1, 1] };
+    const dbatch = core.arena!.add(dgeom, () => ({ slot: 1, list: 'opaque' })).batches;
+    const dBatches = new BatchTable();
+    for (const b of dbatch) dBatches.push(PIPE_MESH_ALPHA, dh.bucket, 1, b.firstIndex, b.count);
+    const DG = 0x01000c01;
+    const dlib = {
+      batches: dBatches, arcEdgeFadeSurfaces: () => [], slotSurface: () => ({ surfaceId: 0x08000001 }),
+      meshes: [{ batchStart: 0, batchEnd: dBatches.n, ordered: false, cx: 0, cy: 0, cz: ZQ, radius: 80, triangles: 4 }],
+      chains: [{ gfxId: DG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+      objectFor: () => ({ objId: DG, parts: [{ gfxId: DG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
+      retainObject() { /* none */ }, releaseObject() { /* none */ },
+    } as unknown as ModelLib;
+    // The base sky box: an object whose replace carries transparent -1 (`isBaseSky`), Emissive 1 so the lighting drops out.
+    const dkey = (begin: number) => ({ begin, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [{ objectIndex: 0, gfxObjId: 0, rotate: 0, transparent: -1, luminosity: 100, maxBright: 0 }] });
+    const dsky = new SkyPass(particleHostOf(core, dlib), [{ chanceOfOccur: 1, dayName: 'dome', skyObjects: [{ beginTime: 0, endTime: 0, beginAngle: 0, endAngle: 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: DG, defaultPESObjectId: 0, properties: 0 }], skyTime: [dkey(0), dkey(0.5)] }] as never);
+    const domeFrame = (on: boolean): { t: Uint8Array; a: Uint8Array } => {
+      du.dwSkyOn.value = on ? 1 : 0; du.dwSkyProbe.value = 0; dmat.dithering = on; dmat.needsUpdate = true;
+      dsky.update(skyInput, camArr);
+      const fr = dsky.evaluator!;
+      dmesh.position.set(fr.posX[0] + SKY_GROUP_EPS_X, fr.posY[0], fr.posZ[0] + SKY_GROUP_EPS_Z); dmesh.rotation.set(0, fr.rotY[0], fr.rotZ[0], 'YZX'); dmesh.updateMatrixWorld(true);
+      const t = threeFrame();
+      renderer.resetState(); core.invalidateGlState();
+      core.beginFrame(builder.build(true, false));
+      dsky.update(skyInput, camArr);
+      dsky.dome.active = on;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(10 / 255, 20 / 255, 30 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      dsky.draw(0);
+      renderer.resetState();
+      return { t, a: readCanvas(gl) };
+    };
+    setup({ ...cases[0], on: false });
+    const dOn1 = domeFrame(true), dOn2 = domeFrame(true), dOff = domeFrame(false);
+    err('dome');
+    const dd = compare(dOn1.t, dOn1.a), cov = dd.covered / (W * H);
+    results.push({ name: 'twin sky detail dome (B-spline sampling and output dither): acgl2 vs three', ok: same(dOn1.t, dOn2.t) && same(dOn1.a, dOn2.a) && cov > 0.5 && dd.over3 / (W * H) < 0.005 && dd.max <= 6, metrics: { covered: Math.round(cov * 1000) / 1000, differing: dd.differing, over3: dd.over3, max: dd.max, meanAbs: Math.round(dd.meanAbs * 1000) / 1000, threeRepeatIdentical: same(dOn1.t, dOn2.t) ? 1 : 0, acgl2RepeatIdentical: same(dOn1.a, dOn2.a) ? 1 : 0 } });
+    const dOffD = compare(dOff.t, dOff.a);
+    const px = (b: Uint8Array, x: number, y: number): string => { const i = (y * W + x) * 4; return `${b[i]},${b[i + 1]},${b[i + 2]}`; };
+    results.push({ name: 'twin sky detail dome OFF on both sides (retail sampling, no dither): acgl2 vs three', note: `centre three ${px(dOff.t, 80, 60)} acgl2 ${px(dOff.a, 80, 60)}; (40,30) three ${px(dOff.t, 40, 30)} acgl2 ${px(dOff.a, 40, 30)}`, ok: dOffD.over3 / (W * H) < 0.005 && dOffD.max <= 6, metrics: { over3: dOffD.over3, max: dOffD.max, differing: dOffD.differing } });
+    const dCtl = compare(dOn1.t, dOff.t), dCtlA = compare(dOn1.a, dOff.a);
+    results.push({ name: 'positive control: the dome detail on differs from off (three, and acgl2)', ok: dCtl.differing > 2000 && dCtlA.differing > 2000, metrics: { threeDiffering: dCtl.differing, threeMax: dCtl.max, acgl2Differing: dCtlA.differing, acgl2Max: dCtlA.max } });
+    dsky.dispose();
+  }
 
   result.results = results;
   result.errors = errors;

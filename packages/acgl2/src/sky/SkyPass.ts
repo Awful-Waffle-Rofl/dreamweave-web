@@ -83,9 +83,12 @@ export class SkyPass {
   private uBase: WebGLUniformLocation | null = null;
   private uCloud: WebGLUniformLocation | null = null;
   private uCloudSun: WebGLUniformLocation | null = null;
+  private uDome: WebGLUniformLocation | null = null;
   readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
   /** The DreamWeave cloud detail (M6, three's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
   readonly cloud = new SkyCloudDetail();
+  /** The sky detail's dome (M6, three's `skydetail` effect on the base sky box: B-spline sampling and the output dither): the host sets `active`. Not yet wired to the host: the moons and the sun of that layer are still three's. */
+  readonly dome = { active: false };
 
   constructor(private readonly host: ParticleHost, groups: readonly DayGroup[] | null) {
     this.groups = groups;
@@ -209,6 +212,7 @@ export class SkyPass {
     this.uBase = gl.getUniformLocation(handle, 'u_skyBase');
     this.uCloud = gl.getUniformLocation(handle, 'u_skyCloud');
     this.uCloudSun = gl.getUniformLocation(handle, 'u_skyCloudSun');
+    this.uDome = gl.getUniformLocation(handle, 'u_skyDome');
     this.locFor = handle;
   }
 
@@ -239,7 +243,7 @@ export class SkyPass {
     const cd = this.cloud;
     const detail = cd.ready(gl, cache);
     if (detail) gl.uniform4fv(this.uCloudSun, cd.sun);
-    let curCloud = -1;
+    let curCloud = -1, curDome = -1;
     for (let i = 0; i < fr.count; i++) {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];
@@ -255,6 +259,8 @@ export class SkyPass {
       const fl = fr.flags[i];
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
       const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
+      const wantDome = this.dome.active && fl.isBaseSky ? 1 : 0;
+      if (wantDome !== curDome) { gl.uniform1f(this.uDome, wantDome); curDome = wantDome; }
       const wantCloud = detail && fl.isCloud && !fl.isWeather ? 1 : 0; // the layers three tags `skyCloud` (a scrolling object that is not weather)
       if (wantCloud !== curCloud) { gl.uniform4fv(this.uCloud, wantCloud === 1 ? cd.state : ZERO4); curCloud = wantCloud; }
       gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
