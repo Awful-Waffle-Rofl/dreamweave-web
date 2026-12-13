@@ -3,13 +3,13 @@
  * (owner, A/B/C verdict) and the per-frame table behave as the report relies on. No browser.
  */
 import { describe, expect, it } from 'vitest';
-import { censusTaskJs, formatCensus, ownerOf, summarizeCensus, verdictOf, type CensusRow } from '../tools/lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, hookVerdict, isOverlayRow, ownerOf, residueOf, sourceOf, summarizeCensus, verdictOf, type ArmEvidence, type CensusFrameResult, type CensusPass, type CensusRow, type HookSnap } from '../tools/lib/acgl2-three-census-lib.ts';
 
 function row(p: Partial<CensusRow>): CensusRow {
   return {
     frame: 0, pass: 'main', type: 'Mesh', name: 'm', chain: ['m'], rootName: 'root', rootType: 'Group', guid: null, wcid: null, player: false, wielded: false,
     material: 'MeshBasicMaterial', materialName: '', program: 'basic', blending: 1, transparent: false, alphaTest: 0, depthWrite: true, layers: 1, cameraLayers: 1,
-    renderOrder: 0, triangles: 10, calls: 1, instances: 1, acgl2Drew: null, diag: null, batch: null, ...p,
+    renderOrder: 0, triangles: 10, calls: 1, rt: false, instances: 1, acgl2Drew: null, diag: null, batch: null, ...p,
   };
 }
 
@@ -40,10 +40,10 @@ describe('owner and verdict', () => {
     expect(verdictOf(b(0))).toBe('B');
     expect(verdictOf(b(3))).toBe('A');
   });
-  it('the player and wielded items are named, and an overlay is intended three (C)', () => {
+  it('the player and wielded items are named, and a tagged overlay is intended three (C)', () => {
     expect(ownerOf(row({ guid: null, player: true }))).toBe('player');
     expect(ownerOf(row({ guid: 7, wielded: true, rootName: 'server_#_x' }))).toBe('wielded');
-    const o = row({ chain: ['nameplate_label'], name: 'nameplate_label' });
+    const o = row({ chain: ['pin-label'], name: 'pin-label', rootName: 'pin-label' });
     expect(ownerOf(o)).toBe('ui-overlay');
     expect(verdictOf(o)).toBe('C');
   });
@@ -51,7 +51,7 @@ describe('owner and verdict', () => {
     expect(ownerOf(row({ chain: ['dw-horizon-sector'], name: 'dw-horizon-sector', rootName: 'dw-horizon-ring' }))).toBe('horizon-ring');
     const post = row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
     expect(ownerOf(post)).toBe('post-process');
-    expect(verdictOf(post)).toBe('C');
+    expect(verdictOf(post)).toBe('B');
     const dome = row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '', chain: ['<Mesh>'], name: '' });
     expect(ownerOf(dome)).toBe('sky-dome');
     expect(verdictOf(dome)).toBe('B');
@@ -66,6 +66,74 @@ describe('owner and verdict', () => {
   });
 });
 
+describe('M6 residue: every non-overlay three render counts', () => {
+  const overlays = ['quest-marker', 'pin-beam', 'pin-pool', 'pin-label', 'nav-beam', 'nav-ring', 'nav-label', 'patrol-markers', 'quest-marker-warmup'];
+  it('each of the four overlays is exempt, found by its root node or its direct child of a non-object root', () => {
+    for (const n of overlays) {
+      expect(sourceOf(row({ name: n, chain: [n], rootName: n }))).toBe('overlay');
+      expect(sourceOf(row({ name: n, chain: [n, 'grp'], rootName: 'grp' }))).toBe('overlay');
+    }
+  });
+  it('the overlay names are anchored: a longer name is not exempt', () => {
+    for (const n of ['pin-beamer', 'nav-ringed', 'quest-marker2', 'patrol-markers-x', 'xpin-label']) {
+      expect(isOverlayRow({ guid: null, chain: [n], rootName: n })).toBe(false);
+      expect(sourceOf(row({ name: n, chain: [n], rootName: n }))).not.toBe('overlay');
+    }
+  });
+  it('an overlay name on a deeper descendant, or under a server-object root, is not exempt', () => {
+    expect(isOverlayRow({ guid: null, chain: ['pin-label', 'mid', 'grp'], rootName: 'grp' })).toBe(false);
+    expect(isOverlayRow({ guid: 0x80001234, chain: ['pin-label', 'server_#_Gigas'], rootName: 'server_#_Gigas' })).toBe(false);
+    expect(isOverlayRow({ guid: 0x80001234, chain: ['a', 'pin-label', 'b', 'server_#_Gigas'], rootName: 'server_#_Gigas' })).toBe(false);
+    expect(sourceOf(row({ guid: 0x80001234, name: 'pin-label', chain: ['pin-label', 'server_#_Gigas'], rootName: 'server_#_Gigas', acgl2Drew: true }))).toBe('main:server-object');
+  });
+  it('a loosely overlay-like name is NOT exempt (only the tagged overlays are)', () => {
+    for (const n of ['nameplate_label', 'selection_ring', 'billboard_x', 'marker', 'hud']) {
+      expect(sourceOf(row({ name: n, chain: [n], rootName: n }))).not.toBe('overlay');
+    }
+  });
+  it('hook-time renders (shadow pass, a named offscreen scene) are residue with their own source', () => {
+    expect(sourceOf(row({ pass: 'shadow', rt: true }))).toBe('shadow-pass');
+    expect(sourceOf(row({ pass: 'other:dwWaMirror.carrier', rt: true }))).toBe('hook:dwWaMirror.carrier');
+    expect(sourceOf(row({ pass: 'other:dwShadow.carrier', rt: true }))).toBe('hook:dwShadow.carrier');
+  });
+  it('post / composite quads and the sky pre-pass are residue, the main pass is by owner', () => {
+    expect(sourceOf(row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '' }))).toBe('post-composite');
+    expect(sourceOf(row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '' }))).toBe('sky-prepass');
+    expect(sourceOf(row({ pass: 'main', chain: ['terrain_a'], name: 'terrain_a' }))).toBe('main:terrain');
+  });
+  it('source labels are exact: other:Mesh and other:Scene only, a lookalike scene is a hook, a main pass into a target is hook:main-rt', () => {
+    expect(sourceOf(row({ pass: 'other:MeshProbe', material: 'ShaderMaterial', rootName: '' }))).toBe('hook:MeshProbe');
+    expect(sourceOf(row({ pass: 'other:Scene2', material: 'ShaderMaterial', rootName: '' }))).toBe('hook:Scene2');
+    expect(ownerOf(row({ pass: 'other:MeshProbe' }))).not.toBe('post-process');
+    expect(sourceOf(row({ pass: 'main', rt: true, chain: ['terrain_a'], name: 'terrain_a' }))).toBe('hook:main-rt');
+    expect(sourceOf(row({ pass: 'main', rt: false, chain: ['terrain_a'], name: 'terrain_a' }))).toBe('main:terrain');
+  });
+  it('residueOf counts only non-overlay draws of the frame and breaks them down by source', () => {
+    const rows = [
+      row({ pass: 'shadow' }), row({ pass: 'shadow', triangles: 5 }),
+      row({ pass: 'other:Mesh', material: 'ShaderMaterial', rootName: '' }),
+      row({ pass: 'other:dwWaMirror.carrier' }),
+      row({ name: 'nav-ring', chain: ['nav-ring'], rootName: 'nav-ring' }),
+      row({ frame: 1, pass: 'shadow' }),
+    ];
+    const r = residueOf(rows, 0);
+    expect(r.total).toBe(4);
+    expect(r.overlay).toBe(1);
+    expect(r.bySource).toEqual([
+      { source: 'shadow-pass', draws: 2, triangles: 15 },
+      { source: 'hook:dwWaMirror.carrier', draws: 1, triangles: 10 },
+      { source: 'post-composite', draws: 1, triangles: 10 },
+    ]);
+    expect(formatResidue(r).split('\n')[0]).toBe('residue 4 draws (overlay exempt: 1)');
+    expect(residueOf([row({ name: 'pin-beam', chain: ['pin-beam'], rootName: 'pin-beam' })], 0).total).toBe(0);
+  });
+  it('the page task records the draw count per render() itself and tags offscreen draws', () => {
+    const js = censusTaskJs(true, 'acgl2', 1, 1);
+    expect(js).toContain('rt: r.getRenderTarget() !== null');
+    expect(js).toContain('calls: ent.draws');
+  });
+});
+
 describe('summary', () => {
   it('folds rows of one frame by pass, owner, verdict, program and layer, largest triangles first, and ignores other frames', () => {
     const rows = [
@@ -77,5 +145,265 @@ describe('summary', () => {
     const s = summarizeCensus(rows, 0);
     expect(s.map((l) => [l.owner, l.draws, l.triangles])).toEqual([['sky', 1, 300], ['terrain', 2, 150]]);
     expect(formatCensus(s).split('\n')).toHaveLength(2 + 2);
+  });
+});
+
+// ---- the page task under a fake renderer ------------------------------------------------------------------------------------------
+
+interface FakeObj { name: string; type: string; parent: FakeObj | null; children: FakeObj[]; userData: Record<string, unknown>; layers: { mask: number }; renderOrder: number; isScene: boolean }
+const mk = (name: string, type = 'Mesh', parent: FakeObj | null = null, isScene = false): FakeObj => {
+  const o: FakeObj = { name, type, parent, children: [], userData: {}, layers: { mask: 1 }, renderOrder: 0, isScene };
+  if (parent) parent.children.push(o);
+  return o;
+};
+
+/** A window with just what the page task touches: a game loop that renders the way a frame does (hook scenes into targets, a shadow draw inside the main render, a post quad, an overlay). */
+function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean; noGfxDebug?: boolean; noMesh?: boolean; probeDrawThrows?: boolean } = {}) {
+  const material = { type: 'MeshBasicMaterial', name: '', blending: 1, transparent: false, alphaTest: 0, depthWrite: true };
+  let target: object | null = null;
+  const info = { render: { calls: 0, triangles: 0 }, programs: [] as unknown[] };
+  class FakeScene {
+    name = ''; type = 'Scene'; parent = null; children: FakeObj[] = []; userData = {}; layers = { mask: 1 }; renderOrder = 0; isScene = true;
+    add(o: FakeObj): void { o.parent = this as unknown as FakeObj; this.children.push(o); }
+  }
+  const main = new FakeScene() as unknown as FakeObj;
+  const terrain = mk('terrain_a', 'Mesh', main);
+  const overlay = mk('pin-label', 'Mesh', main);
+  const mainAny = main as unknown as { add(o: FakeObj): void };
+  void mainAny;
+  if (!opts.noMesh) Object.assign(terrain, { isMesh: true, geometry: {}, material, clone: () => Object.assign(mk('terrain_probe', 'Mesh'), { isMesh: true, geometry: {}, material }) }); // the instrument's self-test draw needs one plain world mesh
+  const mirrorScene = mk('dwWaMirror.carrier', 'Scene', null, true); mk('mirror_mesh', 'Mesh', mirrorScene);
+  const shadowScene = mk('dwShadow.carrier', 'Scene', null, true); mk('shadow_mesh', 'Mesh', shadowScene);
+  const caster = mk('caster', 'Mesh');
+  const captureScene = mk('', 'Scene', null, true); // the sky capture's six faces and the haze probe: empty scenes, so they add render() entries and no rows
+  const quad = mk('', 'Mesh');
+  const cam = { layers: { mask: 1 } };
+  const gfx = { mirror: { renders: 0, reason: 'rendered' }, capture: { refreshes: 0, faces: 0 }, hazeRefreshes: 0 };
+  // __ac.gfxDebug.info(): water.sky (reason, refreshes, faces), water.mirror (rendered, reason, calls), haze (probeRefreshes, colour)
+  const gfxDebug = {
+    info: () => ({
+      water: { mirror: { rendered: gfx.mirror.renders > 0, reason: gfx.mirror.reason, calls: 4 }, sky: { reason: 'captured', refreshes: gfx.capture.refreshes, faces: gfx.capture.faces } },
+      haze: { probeRefreshes: gfx.hazeRefreshes, colour: 'applied' },
+    }),
+  };
+  const nowLog: number[] = [];
+  const tsLog: Array<number | undefined> = [];
+  let lastTs = 0;
+  const renderer = {
+    info, properties: { get: () => ({}) },
+    getRenderTarget: () => target,
+    renderBufferDirect(_c: unknown, scene: unknown, _g: unknown, _m: unknown, obj: unknown): void {
+      if (opts.probeDrawThrows && (obj as FakeObj).name === 'terrain_probe') throw new Error('draw failed');
+      info.render.calls++; info.render.triangles += 10; },
+    render(this: { renderBufferDirect(...a: unknown[]): void }, scene: FakeObj, camera: unknown): void {
+      if (scene === main) this.renderBufferDirect(camera, null, {}, material, caster, null); // three's shadow depth draw, inside the main render
+      if (scene === main && opts.nested) renderer.render(quad, camera); // a render() call made inside the main render()
+      const kids = scene.isScene ? scene.children : [scene];
+      for (const o of kids) if (o.type !== 'Scene') this.renderBufferDirect(camera, scene, {}, material, o, null);
+    },
+  };
+  const perf = { now: () => 5 };
+  const win = {
+    performance: perf,
+    requestAnimationFrame: () => 0,
+    acDebug: { setAcgl2: () => undefined },
+    __ac: { skybox: { get cloudTime() { return lastTs / 1000; } }, sceneManager: { renderer, scene: main, camera: cam, render: () => undefined }, ...(opts.noGfxDebug ? {} : { gfxDebug }) },
+    __twin: {
+      loop: (ts?: number) => {
+        nowLog.push(perf.now()); tsLog.push(ts); lastTs = ts ?? 0;
+        target = {};
+        if (opts.hookRenders !== false) { renderer.render(mirrorScene, cam); gfx.mirror.renders++; renderer.render(shadowScene, cam); gfx.capture.refreshes++; gfx.capture.faces += 6; gfx.hazeRefreshes++; for (let k = 0; k < 8; k++) renderer.render(captureScene, cam); } // 8 renders: the sky capture's faces, the haze probe, and acgl2's own sky pre-pass
+        target = null;
+        renderer.render(quad as FakeObj, cam);
+        renderer.render(main, cam);
+      },
+    },
+  };
+  void terrain; void overlay;
+  const run = (warm: number, frames: number): CensusFrameResult => {
+    const js = censusTaskJs(true, 'acgl2', warm, frames, opts.advance ?? 0);
+    const fakeMath = { imul: Math.imul, random: () => 0.5 };
+    return new Function('window', 'Date', 'Math', `return ${js}`)(win, { now: () => 1000 }, fakeMath) as CensusFrameResult;
+  };
+  return { run, nowLog, tsLog, renderer, win };
+}
+
+describe('the page task under a fake renderer (hook-time, shadow, post, main and overlay draws all reach the rows)', () => {
+  it('records the four pass tags, per-render() draw counts and rt from getRenderTarget', () => {
+    const f = fakeFrame();
+    const out = f.run(2, 2);
+    expect(out.ok).toBe(true);
+    const rows = out.rows ?? [];
+    const f0 = rows.filter((r) => r.frame === 0);
+    expect(f0.map((r) => [r.pass, r.rt]).sort()).toEqual([
+      ['main', false], ['main', false], ['other:Mesh', false], ['other:dwShadow.carrier', true], ['other:dwWaMirror.carrier', true], ['shadow', false],
+    ].sort());
+    // the shadow draw is made inside the main render, whose target is the canvas
+    const passes = (out.passes ?? []).filter((p) => p.frame === 0);
+    const calls = Object.fromEntries(passes.map((p) => [p.scene, p.calls]));
+    expect(calls).toEqual({ 'other:dwWaMirror.carrier': 1, 'other:dwShadow.carrier': 1, 'other:Scene': 0, 'other:Mesh': 1, main: 3 });
+    expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe(rows.length);
+  });
+  it('attributes a nested render() draw to the innermost render only, so the pass entries still sum to the rows', () => {
+    const out = fakeFrame({ nested: true }).run(1, 1);
+    const calls: Record<string, number> = {};
+    for (const p of (out.passes ?? []).filter((x) => x.frame === 0)) calls[p.scene] = (calls[p.scene] ?? 0) + p.calls;
+    expect(calls).toEqual({ 'other:dwWaMirror.carrier': 1, 'other:dwShadow.carrier': 1, 'other:Scene': 0, 'other:Mesh': 2, main: 3 });
+    expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe((out.rows ?? []).length);
+  });
+  it('the self-test draw is seen, and neither it nor a pass entry for it is left in the output', () => {
+    const f = fakeFrame();
+    const out = f.run(1, 1);
+    expect(out.probeSeen).toBe(true);
+    expect(out.probeInfo).toMatchObject({ mesh: 'terrain_a', error: null });
+    expect((out.rows ?? []).filter((r) => r.frame === 0)).toHaveLength(6); // the six real draws of the frame, no probe row
+    expect((out.passes ?? []).reduce((a: number, p: CensusPass) => a + p.calls, 0)).toBe((out.rows ?? []).length);
+  });
+  it('the self-test draw is NOT seen when the draw fails or no plain mesh exists (fail closed)', () => {
+    expect(fakeFrame({ probeDrawThrows: true }).run(1, 1).probeInfo).toMatchObject({ mesh: 'terrain_a', error: 'draw failed' });
+    expect(fakeFrame({ probeDrawThrows: true }).run(1, 1).probeSeen).toBe(false);
+    expect(fakeFrame({ noMesh: true }).run(1, 1).probeSeen).toBe(false);
+  });
+  it('classifies those rows: every draw is residue except the one tagged overlay, with a per-source breakdown', () => {
+    const out = fakeFrame().run(1, 2);
+    const res = residueOf(out.rows ?? [], 0);
+    expect(res.overlay).toBe(1);
+    expect(Object.fromEntries(res.bySource.map((x) => [x.source, x.draws]))).toEqual({
+      'hook:dwWaMirror.carrier': 1, 'hook:dwShadow.carrier': 1, 'post-composite': 1, 'shadow-pass': 1, 'main:terrain': 1,
+    });
+  });
+  it('reads the hooks own report (__ac.gfxDebug.info()) before and after each measured frame', () => {
+    const out = fakeFrame().run(2, 3);
+    const h = out.hooks;
+    expect(h?.before?.sky?.faces).toBe(12);
+    expect(h?.frames.map((x) => x.snap?.sky?.faces)).toEqual([18, 24, 30]);
+    expect(h?.frames.map((x) => x.snap?.haze?.probeRefreshes)).toEqual([3, 4, 5]);
+    expect(h?.frames[2].snap?.mirror).toEqual({ rendered: true, reason: 'rendered', calls: 4 });
+  });
+  it('reports a null hook report when the handle is not on the page, and the verdict then only notes it', () => {
+    const out = fakeFrame({ noGfxDebug: true }).run(1, 2);
+    expect(out.hooks?.before).toBeNull();
+    expect(out.hooks?.frames.map((x) => x.snap)).toEqual([null, null]);
+    const v = hookVerdict({ passes: out.passes ?? [], hooks: out.hooks ?? null });
+    expect(v.failures).toEqual([]);
+    expect(v.notes.join('\n')).toContain('no hook report reachable');
+  });
+  it('the hook report agrees with the renders the census counted (no failure on a faithful frame)', () => {
+    const out = fakeFrame().run(2, 3);
+    expect(hookVerdict({ passes: out.passes ?? [], hooks: out.hooks ?? null }).failures).toEqual([]);
+  });
+  it('advance moves the clock on per frame, and 0 holds it still', () => {
+    const still = fakeFrame({ advance: 0 }); still.run(1, 3);
+    expect(new Set(still.nowLog).size).toBe(1);
+    const moving = fakeFrame({ advance: 16 }); moving.run(1, 3);
+    const d = moving.nowLog.slice(1).map((v, i) => v - moving.nowLog[i]);
+    expect(d).toEqual([16, 16, 16]);
+    // the game loop is handed the advancing timestamp (FrameClock keeps dt 0 for a timestamp of 0), equal to the clock the page reads
+    expect(moving.tsLog).toEqual(moving.nowLog);
+    expect(moving.tsLog.slice(1).map((v, i) => (v as number) - (moving.tsLog[i] as number))).toEqual([16, 16, 16]);
+    expect(still.tsLog.every((v) => v === 0)).toBe(true);
+  });
+  it('records the skybox cloudTime after each measured frame: it rises with --advance and holds without', () => {
+    const moving = fakeFrame({ advance: 1000 }), still = fakeFrame({ advance: 0 });
+    const m = moving.run(1, 3).cloudTimes ?? [], st = still.run(1, 3).cloudTimes ?? [];
+    expect(m).toHaveLength(3);
+    expect(m[1]! - m[0]!).toBeCloseTo(1, 6);
+    expect(m[2]! - m[1]!).toBeCloseTo(1, 6);
+    expect(new Set(st).size).toBe(1);
+  });
+  it('restores the renderer and the clock it wrapped', () => {
+    const f = fakeFrame();
+    const rbd = f.renderer.renderBufferDirect, rn = f.renderer.render;
+    f.run(1, 1);
+    expect(f.renderer.renderBufferDirect).toBe(rbd);
+    expect(f.renderer.render).toBe(rn);
+    expect(f.win.performance.now()).toBe(5);
+  });
+});
+
+// ---- the --expect-zero verdict (fail closed) ---------------------------------------------------------------------------------------
+
+describe('expectZeroVerdict fails closed', () => {
+  const mainPass = (frame: number): CensusPass => ({ frame, scene: 'main', calls: 1, triangles: 0 });
+  const overlayRow = (frame: number) => row({ frame, name: 'nav-ring', chain: ['nav-ring'], rootName: 'nav-ring' });
+  const clean = (over: Partial<ArmEvidence> = {}): ArmEvidence => ({ arm: 'acgl2', on: true, frames: 2, rows: [overlayRow(0), overlayRow(1)], passes: [mainPass(0), mainPass(1)], hooks: null, probeSeen: true, ...over });
+  it('passes only a measured, fully sampled, overlay-only on-arm', () => {
+    expect(expectZeroVerdict([clean()], 2).ok).toBe(true);
+  });
+  it('fails with no acgl2-on arm (the three arm alone proves nothing)', () => {
+    const v = expectZeroVerdict([clean({ on: false, arm: 'three' })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('no acgl2-on arm');
+    expect(expectZeroVerdict([], 2).ok).toBe(false);
+  });
+  it('the goal state passes: no rows at all, a main pass in every frame, and the self-test draw seen', () => {
+    const v = expectZeroVerdict([clean({ rows: [] })], 2);
+    expect(v.failures).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+  it('fails when the instrument self-test draw was not seen, even with zero rows', () => {
+    const v = expectZeroVerdict([clean({ rows: [], probeSeen: false })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('self-test draw was not seen');
+    expect(expectZeroVerdict([clean({ probeSeen: undefined })], 2).ok).toBe(false);
+  });
+  it('fails on a frame count that is not --frames, and on zero frames', () => {
+    expect(expectZeroVerdict([clean({ frames: 1 })], 2).failures.join('\n')).toContain('measured 1 frames, asked for 2');
+    expect(expectZeroVerdict([clean({ frames: 0 })], 2).ok).toBe(false);
+    expect(expectZeroVerdict([clean()], 0).ok).toBe(false);
+  });
+  it('fails when a measured frame has no main pass entry', () => {
+    const v = expectZeroVerdict([clean({ passes: [mainPass(0)] })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('frame 1 has no main pass entry');
+  });
+  it('fails on any non-overlay draw and names its source', () => {
+    const v = expectZeroVerdict([clean({ rows: [overlayRow(0), overlayRow(1), row({ frame: 1, pass: 'shadow' })] })], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('shadow-pass: 1 draws');
+  });
+});
+
+describe('hookVerdict: a hook that reports a render the census did not count is a failure', () => {
+  const snap = (over: Partial<HookSnap> = {}): HookSnap => ({ mirror: { rendered: false, reason: 'reused', calls: 0 }, sky: { reason: 'held', refreshes: 0, faces: 0 }, haze: { probeRefreshes: 0, colour: 'applied' }, ...over });
+  const pass = (frame: number, scene: string): CensusPass => ({ frame, scene, calls: 1, triangles: 0 });
+  it('fails a frame where the mirror reports rendered with no dwWaMirror.carrier render() entry', () => {
+    const hooks = { before: snap(), frames: [{ frame: 0, snap: snap({ mirror: { rendered: true, reason: 'rendered', calls: 4 } }) }] };
+    const v = hookVerdict({ passes: [pass(0, 'main')], hooks });
+    expect(v.failures.join('\n')).toContain('the mirror reports it rendered');
+    expect(hookVerdict({ passes: [pass(0, 'main'), pass(0, 'other:dwWaMirror.carrier')], hooks }).failures).toEqual([]);
+  });
+  it('checks each frame on its own: a carrier render in frame 0 does not cover frame 1', () => {
+    const on = snap({ mirror: { rendered: true, reason: 'rendered', calls: 4 } });
+    const hooks = { before: snap(), frames: [{ frame: 0, snap: on }, { frame: 1, snap: on }] };
+    const v = hookVerdict({ passes: [pass(0, 'other:dwWaMirror.carrier')], hooks });
+    expect(v.failures).toHaveLength(1);
+    expect(v.failures[0]).toContain('frame 1');
+  });
+  it('fails a sky capture / haze probe that moved with fewer other render() calls than faces plus refreshes', () => {
+    const hooks = { before: snap(), frames: [{ frame: 0, snap: snap({ sky: { reason: 'captured', refreshes: 1, faces: 6 }, haze: { probeRefreshes: 1, colour: 'applied' } }) }] };
+    const few = hookVerdict({ passes: [pass(0, 'main'), pass(0, 'other:Mesh')], hooks });
+    expect(few.failures.join('\n')).toContain('sky capture +6 faces and haze probe +1 refreshes');
+    const enough = Array.from({ length: 8 }, () => pass(0, 'other:Scene')); // 7 hook renders plus acgl2's own sky pre-pass
+    expect(hookVerdict({ passes: enough, hooks }).failures).toEqual([]);
+  });
+  it('acgl2s own sky pre-pass does not hide a missed hook render: one other:Scene entry and +1 refresh fails', () => {
+    const hooks = { before: snap(), frames: [{ frame: 0, snap: snap({ sky: { reason: 'captured', refreshes: 1, faces: 1 } }) }] };
+    expect(hookVerdict({ passes: [pass(0, 'main'), pass(0, 'other:Scene')], hooks }).failures.join('\n')).toContain('+1 faces');
+    expect(hookVerdict({ passes: [pass(0, 'main'), pass(0, 'other:Scene'), pass(0, 'other:Scene')], hooks }).failures).toEqual([]);
+  });
+  it('passes when nothing moved, and notes (does not fail) when the handle is absent', () => {
+    expect(hookVerdict({ passes: [], hooks: { before: snap(), frames: [{ frame: 0, snap: snap() }] } }).failures).toEqual([]);
+    const v = hookVerdict({ passes: [], hooks: { before: null, frames: [{ frame: 0, snap: null }] } });
+    expect(v.failures).toEqual([]);
+    expect(v.notes.join('\n')).toContain('no hook report reachable');
+    expect(hookVerdict({ passes: [], hooks: null }).failures).toEqual([]);
+  });
+  it('expectZeroVerdict carries a hook failure into the gate', () => {
+    const hooks = { before: snap(), frames: [{ frame: 0, snap: snap({ mirror: { rendered: true, reason: 'rendered', calls: 4 } }) }] };
+    const ev: ArmEvidence = { arm: 'acgl2', on: true, frames: 1, rows: [row({ name: 'nav-ring', chain: ['nav-ring'], rootName: 'nav-ring' })], passes: [{ frame: 0, scene: 'main', calls: 1, triangles: 0 }], hooks, probeSeen: true };
+    const v = expectZeroVerdict([ev], 1);
+    expect(v.ok).toBe(false);
+    expect(v.failures.join('\n')).toContain('the mirror reports it rendered');
   });
 });
