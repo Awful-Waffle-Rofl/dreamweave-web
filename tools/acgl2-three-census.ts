@@ -1,0 +1,79 @@
+/**
+ * The three.js residue census: what three.js still draws, draw by draw, while acgl2 is on (and, as the reference, with acgl2 off).
+ * Page task and classification: tools/lib/acgl2-three-census-lib.ts. Needs a debug build (acgl2 is installed only there), so run it
+ * through the live wrapper, which serves this worktree with Vite:
+ *
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30]
+ *
+ * Crowd scenarios run through tools/crowd-spot-lock.sh like every crowd job. Output: <runs-dir>/<label>/census.json (every draw of every frame
+ * of every arm, plus the per-render() passes and acgl2's stats) and the per-frame table on stdout.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { defaultDeps } from './perf-ablate.ts';
+import { prebuildAcgl2 } from './perf-pixel-twin.ts';
+import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
+import { gotoFailureText } from './lib/perf-scenario.ts';
+import { validateArms, armSpec } from './lib/acgl2-ab-lib.ts';
+import { censusTaskJs, formatCensus, summarizeCensus, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
+
+function arg(name: string, dflt: string): string {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
+}
+
+async function main(): Promise<number> {
+  const scenarioName = arg('scenario', 'a9b4-census');
+  const label = arg('label', `census-${scenarioName}`);
+  const runsDir = resolve(arg('runs-dir', 'runs-acgl2'));
+  const arms = arg('arms', 'acgl2,three').split(',').filter(Boolean);
+  const frames = Number(arg('frames', '2')), warm = Number(arg('warm', '30'));
+  validateArms(arms);
+  const log = (s: string): void => { console.error(s); };
+  const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
+  const scenario = deps.loadScenario(scenarioName);
+  return deps.runLive(async () => {
+    let session: Awaited<ReturnType<typeof deps.openSession>> | null = null;
+    try {
+      session = await deps.openSession(scenario);
+      const page = session.page;
+      const went = await deps.goto(page, scenario);
+      if (!went.arrived || !went.report || !went.report.held) { log(`[census] ${scenarioName}: ${gotoFailureText(went)}`); return 3; }
+      await page.waitForTimeout(8000);
+      const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
+      if (!inst.ok) { log(`[census] ${inst.why}`); return 3; }
+      await page.waitForTimeout(1500);
+      const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean; seen: number };
+      if (!fin.found) { log('[census] game loop not found'); return 3; }
+      const built = await prebuildAcgl2(page, log);
+      if (built !== 'built') { log('[census] acgl2 not built'); return 3; }
+      const dir = join(runsDir, label);
+      mkdirSync(dir, { recursive: true });
+      const results: Array<CensusFrameResult & { arm: string }> = [];
+      for (const arm of arms) {
+        const spec = armSpec(arm);
+        const r = await page.evaluate(censusTaskJs(spec.on, arm, warm, frames)) as CensusFrameResult;
+        if (!r.ok) { log(`[census] ${arm}: ${r.why ?? 'failed'}`); return 3; }
+        if (spec.on && r.enabledSeen !== true) { log(`[census] arm ${arm}: acgl2 was not enabled after the frames`); return 3; }
+        results.push({ ...r, arm });
+        const rows = r.rows ?? [];
+        console.log(`\n## ${scenarioName} arm ${arm} (acgl2 ${r.enabledSeen}): ${rows.length} draws over ${frames} frames; world ${JSON.stringify(r.world)}; info ${JSON.stringify(r.info)}; acgl2 stats ${JSON.stringify(r.stats)}`);
+        for (const p of r.passes ?? []) if (p.frame === 0) console.log(`  render() pass frame ${p.frame}: ${p.scene} calls ${p.calls} triangles ${p.triangles}`);
+        console.log(`\n${formatCensus(summarizeCensus(rows, 0))}`);
+        await page.waitForTimeout(300);
+      }
+      writeFileSync(join(dir, 'census.json'), JSON.stringify({ scenario: scenarioName, preset: scenario.preset, at: new Date().toISOString(), frames, warm, results }) + '\n');
+      log(`[census] wrote ${join(dir, 'census.json')}`);
+      return 0;
+    } finally {
+      try { if (session) await session.page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); } finally {
+        try { await session?.close(); } finally { await deps.closeOwnPages(); }
+      }
+    }
+  });
+}
+
+void main().catch((e: unknown) => { console.error(`[census] ${(e as Error).stack ?? String(e)}`); return 1; }).then(async (code) => {
+  const { exitAfterClosingOwnPages } = await import('./lib/game-session.ts');
+  await exitAfterClosingOwnPages(code);
+});
