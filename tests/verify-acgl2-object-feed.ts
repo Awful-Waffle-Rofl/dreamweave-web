@@ -1408,6 +1408,19 @@ describe('the local player (A4.7b)', () => {
     expect(mats().length).toBe(6);
   });
 
+  it('the player\'s own object is created with noDegrade (retail: the own character is never lowered), with or without the model\'s NO_DEGRADE_KEY; the item it holds is not (it degrades as usual)', () => {
+    for (const key of [false, true]) {
+      const { r, w } = selfRig();
+      if (key) w.model!.userData[DegradeLod.NO_DEGRADE_KEY] = true; else expect(w.model!.userData[DegradeLod.NO_DEGRADE_KEY]).toBeUndefined();
+      addCopy(w, 0x80000011);
+      r.run(4);
+      const h = r.feed.handleOf(GUID);
+      expect(r.layer.noDegrade.get(h)).toBe(true);
+      const [[itemH]] = [...r.layer.attached.entries()];
+      expect(r.layer.noDegrade.get(itemH)).not.toBe(true);
+    }
+  });
+
   describe('held items', () => {
     it('a held copy goes through the existing attach path: created once at its ParentLocation with the item\'s scale, attached to the player, fading and blinking with the player', () => {
       const { r, w, src } = selfRig();
