@@ -27,6 +27,11 @@ describe('arm table', () => {
     expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
+    // only the no-particles arm keeps the world emitters on three (A4.4c); it is acgl2 with nothing else changed
+    expect(ARM_SPECS.filter((x) => x.noParticles === true).map((x) => x.name)).toEqual(['acgl2-noparticles']);
+    expect(armSpec('acgl2-noparticles')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(chunkTaskJs('acgl2-noparticles', 2, 3)).toContain('noParticles = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noParticles = false');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);

@@ -32,6 +32,7 @@ import {
   MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevelIn, type ParticleVec3,
 } from '@ac/world-geom';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
+import type { ParticleEmitterSim } from '@ac/world-geom';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
@@ -464,6 +465,41 @@ export class Particles {
     return s.h;
   }
 
+  /**
+   * Adopt an emitter another renderer simulates (A4.4c: the three.js `ParticleSystem` of a world emitter): `sim` is its `ParticleEmitterSim`, stepped by its owner
+   * (parent frame, clock, emission and `updateOutputs`, ShouldDrawParticles included), and acgl2 lays the live particles out and draws them, so the particles drawn
+   * are the ones the owner's own draw would have drawn. Nothing here steps it: `update` skips an adopted emitter. Returns the handle, or 0 when the emitter cannot be
+   * drawn here (no HW GfxObj, no model library): the owner then keeps drawing it. `setAdoptedDrawn` says each frame whether it is drawn at all (hidden, or degraded
+   * out by the owner's own rules); `destroy(h)` releases it (the owner's simulation is not touched).
+   */
+  adopt(info: ParticleEmitterInfo, sim: ParticleEmitterSim, inLandCell: boolean): number {
+    if (this.scope !== null) return 0;
+    const model = this.modelFor(info);
+    if (!model) { this.stats.refused++; return 0; }
+    const emitter = new ParticleEmitter(info, Math.random, null, null, sim);
+    emitter.drawn = false; // until the owner says so, at its first `setAdoptedDrawn`
+    model.users++;
+    const cap = Math.max(info.maxParticles, 1);
+    const nm = model.meshes.length;
+    const s: Slot = {
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell,
+      slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
+      count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
+    };
+    this.slots.push(s);
+    this.byHandle.set(s.h, s);
+    return s.h;
+  }
+
+  /** An adopted emitter's per-frame word from its owner: laid out and drawn this frame (`drawn`), and whether its object is in an outdoor land cell. False for a handle that is not an adopted emitter. */
+  setAdoptedDrawn(h: number, drawn: boolean, inLandCell: boolean): boolean {
+    const s = this.byHandle.get(h);
+    if (!s || !s.emitter.external) return false;
+    s.emitter.drawn = drawn;
+    s.inLandCell = inLandCell;
+    return true;
+  }
+
   /** `opts.inLandCell` when given; else derived from a static part (an env-cell part carries `PART_CELL`); true for no parent. */
   private inLandCellOf(parent: ParticleParent | null, given: boolean | undefined): boolean {
     if (this.scope) return false; // a viewport object is in the creature cell, an env cell: the plain 3-D distance
@@ -598,6 +634,7 @@ export class Particles {
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i];
       const e = s.emitter;
+      if (e.external) continue; // adopted (A4.4c): the owning renderer steps its simulation and says whether it draws
       e.prepare(dt);
       if (e.waiting) { e.drawn = false; continue; } // the parent is alive but unposed: hold (no clock, no draw)
       e.finish(dt, this.shouldDraw(s));

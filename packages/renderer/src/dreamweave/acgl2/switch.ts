@@ -82,6 +82,8 @@ export interface Acgl2Handle {
   knobs: Acgl2Knobs;
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
+  /** Debug (the A/B tool logs it): how many world emitters acgl2 draws right now (A4.4c). 0 on a frame three drew alone and with `knobs.particles` false. */
+  worldParticles?(): number;
   /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
   debugInstance?(): unknown;
 }
@@ -101,6 +103,14 @@ export interface Acgl2Knobs {
   threeSky: boolean;
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
+  /** The world emitters (A4.4c): acgl2 draws the particle systems of statics, scenery, server objects and the player (default on). `?acgl2particles=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
+  particles: boolean;
+}
+
+/** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
+export function acgl2ParticlesFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2particles');
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -113,7 +123,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: acgl2ParticlesFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */
