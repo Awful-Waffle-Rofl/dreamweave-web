@@ -3,7 +3,8 @@
  * (owner, A/B/C verdict) and the per-frame table behave as the report relies on. No browser.
  */
 import { describe, expect, it } from 'vitest';
-import { censusTaskJs, expectZeroVerdict, formatCensus, formatResidue, hookVerdict, isOverlayRow, ownerOf, residueOf, sourceOf, summarizeCensus, verdictOf, type ArmEvidence, type CensusFrameResult, type CensusPass, type CensusRow, type HookSnap } from '../tools/lib/acgl2-three-census-lib.ts';
+import { ARM_SPECS } from '../tools/lib/acgl2-ab-lib.ts';
+import { censusTaskJs, expectZeroVerdict, ignoredArmFields, formatCensus, formatResidue, hookVerdict, isOverlayRow, ownerOf, residueOf, sourceOf, summarizeCensus, verdictOf, type ArmEvidence, type CensusFrameResult, type CensusPass, type CensusRow, type HookSnap } from '../tools/lib/acgl2-three-census-lib.ts';
 
 function row(p: Partial<CensusRow>): CensusRow {
   return {
@@ -158,7 +159,7 @@ const mk = (name: string, type = 'Mesh', parent: FakeObj | null = null, isScene 
 };
 
 /** A window with just what the page task touches: a game loop that renders the way a frame does (hook scenes into targets, a shadow draw inside the main render, a post quad, an overlay). */
-function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean; noGfxDebug?: boolean; noMesh?: boolean; probeDrawThrows?: boolean; threeOff?: boolean; acgl2Draws?: number } = {}) {
+function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boolean; noGfxDebug?: boolean; noMesh?: boolean; probeDrawThrows?: boolean; threeOff?: boolean; knobStartsOff?: boolean; acgl2Draws?: number } = {}) {
   const material = { type: 'MeshBasicMaterial', name: '', blending: 1, transparent: false, alphaTest: 0, depthWrite: true };
   let target: object | null = null;
   const info = { render: { calls: 0, triangles: 0 }, programs: [] as unknown[] };
@@ -207,11 +208,11 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boo
     performance: perf,
     requestAnimationFrame: () => 0,
     acDebug: { setAcgl2: () => undefined },
-    __ac: { skybox: { get cloudTime() { return lastTs / 1000; } }, sceneManager: { renderer, scene: main, camera: cam, render: () => undefined }, ...(opts.threeOff ? { acgl2: { enabled: true, stats: { draws: opts.acgl2Draws ?? 7 }, knobs: { threeOff: true } } } : {}), ...(opts.noGfxDebug ? {} : { gfxDebug }) },
+    __ac: { skybox: { get cloudTime() { return lastTs / 1000; } }, sceneManager: { renderer, scene: main, camera: cam, render: () => undefined }, ...(opts.threeOff || opts.knobStartsOff ? { acgl2: { enabled: true, stats: { draws: opts.acgl2Draws ?? 7 }, knobs: { threeOff: opts.threeOff === true } } } : {}), ...(opts.noGfxDebug ? {} : { gfxDebug }) },
     __twin: {
       loop: (ts?: number) => {
         nowLog.push(perf.now()); tsLog.push(ts); lastTs = ts ?? 0;
-        if (opts.threeOff) return; // threeOff: three is never asked to render in the world frame
+        if (opts.threeOff || ((win as unknown as { __ac: { acgl2?: { knobs: { threeOff: boolean } } } }).__ac.acgl2?.knobs.threeOff === true)) return; // threeOff: three is never asked to render in the world frame
         target = {};
         if (opts.hookRenders !== false) { renderer.render(mirrorScene, cam); gfx.mirror.renders++; renderer.render(shadowScene, cam); gfx.capture.refreshes++; gfx.capture.faces += 6; gfx.hazeRefreshes++; for (let k = 0; k < 8; k++) renderer.render(captureScene, cam); } // 8 renders: the sky capture's faces, the haze probe, and acgl2's own sky pre-pass
         target = null;
@@ -221,8 +222,8 @@ function fakeFrame(opts: { advance?: number; hookRenders?: boolean; nested?: boo
     },
   };
   void terrain; void overlay;
-  const run = (warm: number, frames: number): CensusFrameResult => {
-    const js = censusTaskJs(true, 'acgl2', warm, frames, opts.advance ?? 0);
+  const run = (warm: number, frames: number, forceThreeOff = false): CensusFrameResult => {
+    const js = censusTaskJs(true, 'acgl2', warm, frames, opts.advance ?? 0, forceThreeOff);
     const fakeMath = { imul: Math.imul, random: () => 0.5 };
     return new Function('window', 'Date', 'Math', `return ${js}`)(win, { now: () => 1000 }, fakeMath) as CensusFrameResult;
   };
@@ -422,6 +423,38 @@ describe('expectZeroVerdict under knobs.threeOff: no main pass entry is the goal
     const clear = fakeFrame({ threeOff: true, acgl2Draws: 0 }).run(1, 2);
     expect(clear.acgl2Draws).toEqual([0, 0]);
     expect(expectZeroVerdict([{ arm: 'acgl2', on: true, frames: clear.frames ?? 0, rows: clear.rows ?? [], passes: clear.passes ?? [], hooks: clear.hooks ?? null, probeSeen: clear.probeSeen, threeOff: clear.threeOff, acgl2Draws: clear.acgl2Draws }], 2).ok).toBe(false);
+  });
+});
+
+describe('the three-off arm applies its own knob and the gate refuses an arm whose knob is not on', () => {
+  const evidenceOf = (out: CensusFrameResult, wantThreeOff: boolean): ArmEvidence => ({ arm: 'acgl2-threeoff', on: true, frames: out.frames ?? 0, rows: out.rows ?? [], passes: out.passes ?? [], hooks: out.hooks ?? null, probeSeen: out.probeSeen, threeOff: out.threeOff, acgl2Draws: out.acgl2Draws, wantThreeOff });
+  it('forceThreeOff sets knobs.threeOff for the frames, reports it, and puts the page value back', () => {
+    const f = fakeFrame({ knobStartsOff: true });
+    const knobs = (f.win as unknown as { __ac: { acgl2: { knobs: { threeOff: boolean } } } }).__ac.acgl2.knobs;
+    const out = f.run(1, 2, true);
+    expect(out.threeOff).toBe(true);
+    expect(out.rows).toEqual([]);
+    expect(out.passes).toEqual([]);
+    expect(knobs.threeOff).toBe(false); // restored
+    expect(expectZeroVerdict([evidenceOf(out, true)], 2).failures).toEqual([]);
+  });
+  it('without forceThreeOff the same page reports the knob off, and a threeoff-named arm FAILS with "threeOff not on" instead of reading hybrid residue', () => {
+    const out = fakeFrame({ knobStartsOff: true }).run(1, 2, false);
+    expect(out.threeOff).toBe(false);
+    const v = expectZeroVerdict([evidenceOf(out, true)], 2);
+    expect(v.ok).toBe(false);
+    expect(v.failures).toHaveLength(1);
+    expect(v.failures[0]).toContain('threeOff not on');
+    // an arm that does not ask for threeOff keeps the hybrid rules (page value off is fine there)
+    expect(expectZeroVerdict([evidenceOf(out, false)], 2).failures.join('\n')).not.toContain('threeOff not on');
+  });
+  it('ignoredArmFields: plain on/off and threeoff arms are honoured; every other A/B knob is named', () => {
+    const spec = (n: string): Record<string, unknown> => ARM_SPECS.find((a) => a.name === n) as unknown as Record<string, unknown>;
+    for (const n of ['three', 'acgl2', 'acgl2-threeoff']) expect(ignoredArmFields(spec(n))).toEqual([]);
+    expect(ignoredArmFields(spec('acgl2-threeoff-shadow'))).toEqual(['shadow']);
+    expect(ignoredArmFields(spec('acgl2-legacy'))).toEqual(['legacy']);
+    expect(ignoredArmFields(spec('sky'))).toEqual(expect.arrayContaining(['stopAfter', 'sky', 'skyLayers']));
+    expect(ignoredArmFields(spec('acgl2-exec'))).toEqual(['exec']);
   });
 });
 

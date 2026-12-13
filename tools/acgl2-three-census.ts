@@ -21,7 +21,7 @@ import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 import { validateArms, armSpec } from './lib/acgl2-ab-lib.ts';
-import { censusTaskJs, expectZeroVerdict, formatCensus, hookVerdict, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
+import { censusTaskJs, expectZeroVerdict, ignoredArmFields, formatCensus, hookVerdict, formatResidue, residueOf, summarizeCensus, type ArmEvidence, type CensusFrameResult } from './lib/acgl2-three-census-lib.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -38,6 +38,10 @@ async function main(): Promise<number> {
   const advance = Number(arg('advance', '0'));
   const evidence: ArmEvidence[] = [];
   validateArms(arms);
+  for (const a of arms) {
+    const ig = ignoredArmFields(armSpec(a) as unknown as Record<string, unknown>);
+    if (ig.length > 0) { console.error(`[census] arm ${a} sets ${ig.join(', ')}, which this tool does not apply (it would measure the plain acgl2 frame under that name); use acgl2, three or acgl2-threeoff, with --param for the rest`); return 2; }
+  }
   const log = (s: string): void => { console.error(s); };
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });
   const scenario = deps.loadScenario(scenarioName);
@@ -61,7 +65,7 @@ async function main(): Promise<number> {
       const results: Array<CensusFrameResult & { arm: string }> = [];
       for (const arm of arms) {
         const spec = armSpec(arm);
-        const r = await page.evaluate(censusTaskJs(spec.on, arm, warm, frames, advance)) as CensusFrameResult;
+        const r = await page.evaluate(censusTaskJs(spec.on, arm, warm, frames, advance, spec.threeOff === true)) as CensusFrameResult;
         if (!r.ok) { log(`[census] ${arm}: ${r.why ?? 'failed'}`); return 3; }
         if (spec.on && r.enabledSeen !== true) { log(`[census] arm ${arm}: acgl2 was not enabled after the frames`); return 3; }
         results.push({ ...r, arm });
@@ -72,7 +76,7 @@ async function main(): Promise<number> {
         const perFrame = Array.from({ length: frames }, (_, f) => residueOf(rows, f));
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
-        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true, threeOff: r.threeOff === true, acgl2Draws: r.acgl2Draws ?? [] });
+        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true, threeOff: r.threeOff === true, acgl2Draws: r.acgl2Draws ?? [], wantThreeOff: spec.threeOff === true });
         console.log(`  knobs.threeOff: ${r.threeOff === true}; acgl2 stats.draws per frame: ${JSON.stringify(r.acgl2Draws ?? [])}; self-test draw seen: ${r.probeSeen === true} (${JSON.stringify(r.probeInfo ?? null)}); skybox cloudTime per measured frame: ${JSON.stringify(r.cloudTimes ?? [])}`);
         for (const n of hookVerdict({ passes: r.passes ?? [], hooks: r.hooks ?? null }).notes) console.log(`  hooks ${arm} ${n}`);
         await page.waitForTimeout(300);

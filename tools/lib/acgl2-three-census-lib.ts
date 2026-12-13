@@ -101,7 +101,7 @@ export interface CensusFrameResult {
  * The page task: `warm` unmeasured frames, then `frames` census frames, with `arm` set the way the A/B tool sets it (`on`: acgl2 switch).
  * Time, Math.random and the camera are held still, like the A/B chunk. No backtick may appear in this string.
  */
-export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number, advanceMs = 0): string {
+export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number, advanceMs = 0, forceThreeOff = false): string {
   const adv = Number.isFinite(advanceMs) && advanceMs > 0 ? advanceMs : 0;
   return `(() => {
   const on = ${JSON.stringify(on)}, armName = ${JSON.stringify(arm)};
@@ -122,6 +122,10 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
   const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, threeOff: false, acgl2Draws: [], cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
+  // forceThreeOff: the arm's own `knobs.threeOff` (what ?acgl2threeoff=1 sets), applied before the warm frames; the page's value is put back in the finally.
+  const forceOff = ${JSON.stringify(forceThreeOff === true)};
+  const kn0 = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null, offWas = kn0 ? kn0.threeOff : undefined;
+  if (forceOff && kn0) kn0.threeOff = true;
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
@@ -265,6 +269,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
     out.info = { calls: r.info.render.calls, triangles: r.info.render.triangles, programs: r.info.programs ? r.info.programs.length : null };
   } finally {
     measuring = false;
+    if (forceOff && kn0) kn0.threeOff = offWas;
     if (hadOwnRbd) r.renderBufferDirect = prevRbd; else delete r.renderBufferDirect;
     if (hadOwnR) r.render = prevR; else delete r.render;
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
@@ -424,6 +429,8 @@ export interface ArmEvidence {
   threeOff?: boolean;
   /** acgl2's `stats.draws` after each measured frame; under threeOff every entry must be above 0 (a clear frame records zero rows too). */
   acgl2Draws?: ReadonlyArray<number | null>;
+  /** The arm's spec asks for `knobs.threeOff` (an `acgl2-threeoff` arm): the page must report it on, or the arm measured the hybrid frame under a three-off name. */
+  wantThreeOff?: boolean;
 }
 
 /** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
@@ -473,6 +480,11 @@ export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: numb
     if (a.frames < 1) failures.push(`${a.arm}: measured ${a.frames} frames`);
     else if (a.frames !== wantFrames) failures.push(`${a.arm}: measured ${a.frames} frames, asked for ${wantFrames}`);
     if (a.probeSeen !== true) failures.push(`${a.arm}: the instrument's self-test draw was not seen (the renderBufferDirect wrapper is not live, so an empty census proves nothing)`);
+    if (a.wantThreeOff === true && a.threeOff !== true) {
+      // The arm is named for the three-off frame but the page reported knobs.threeOff false: the numbers below would be the hybrid frame's, and its shadow pass and post chain would read as three-off residue.
+      failures.push(`${a.arm}: threeOff not on - the arm asks for knobs.threeOff but the page reported it off, so this measured the hybrid frame, not the three-off one`);
+      continue;
+    }
     if (a.threeOff === true) {
       // threeOff: three is never asked to render in the world frame, so there is no main pass entry to require. The goal state is the self-test
       // draw seen (above), zero rows (not even an overlay: acgl2 draws those here) and zero three render() calls.
@@ -501,4 +513,20 @@ export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: numb
     notes.push(...hv.notes.map((x) => `${a.arm}: ${x}`));
   }
   return { ok: failures.length === 0, failures, notes };
+}
+
+/**
+ * The census tool honours an arm's `on` switch and, for the three-off arm, `threeOff`. Every other ArmSpec field (stage stops, legacy, sky, shadow, batch switches, ...) is an A/B-tool
+ * knob the census never applies, so an arm that sets one would silently measure the plain acgl2 frame under a different name. Returns the names of the fields set that the census
+ * would ignore (empty: the arm is honoured as named).
+ */
+export function ignoredArmFields(spec: Readonly<Record<string, unknown>>): string[] {
+  const baseline: Record<string, unknown> = { stopAfter: 'none', noPorted: false, legacy: false, exec: 'default' };
+  const honoured = new Set(['name', 'what', 'on', 'threeOff']);
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(spec)) {
+    if (honoured.has(k) || v === undefined) continue;
+    if (k in baseline ? v !== baseline[k] : true) out.push(k);
+  }
+  return out;
 }
