@@ -15,6 +15,9 @@
  *     working set counts pages shared between processes once per process, so the working-set total over-states the footprint; the private total does not
  *     share pages but leaves out the shared ones entirely. Neither is PSS, and they are named differently so nobody sums them with it.
  *
+ * CPU is counted over the processes present in both readings, so a process born or gone inside an interval (a renderer a navigation spawned, a GPU
+ * process restart) contributes nothing for that interval: the rate can under-state, never over-state. The first reading has no rate (null).
+ *
  * What is NOT possible: joining a renderer process to a tab. CDP gives no process id on a target, and Chromium may serve several same-site tabs from one
  * renderer. So the per-process rows are browser-wide (all tabs, the GPU process separately), and only the per-tab main-thread CPU and JS heap are per session.
  *
@@ -37,7 +40,7 @@ export interface WinMem { workingSetBytes: number; privateBytes: number }
 /** One look at the browser. `winMem` is null when the browser is local to /proc or the Windows read failed. */
 export interface BrowserReading { procs: CdpProcess[]; tabs: TabReading[]; winMem: Map<number, WinMem> | null; local: boolean }
 
-export interface BrowserRole { n: number; cpuCores: number; workingSetMb?: number; privateMb?: number }
+export interface BrowserRole { n: number; cpuCores: number | null; workingSetMb?: number; privateMb?: number }
 export interface BrowserTab { session: number; taskCores: number | null; scriptCores: number | null; jsHeapUsedMb: number; jsHeapTotalMb: number }
 export interface BrowserSample {
   /** 'local' = the browser pid is a Linux process, so its PSS is in the sample's own totals; 'remote' = it is not (a Windows browser). */
@@ -83,6 +86,7 @@ export function parseTabMetrics(session: number, reply: unknown): TabReading | n
 /** The sample for `cur` against `prev` (`dtS` seconds earlier). Pure. */
 export function buildBrowserSample(cur: BrowserReading, prev: BrowserReading | null, dtS: number): BrowserSample {
   const before = new Map((prev?.procs ?? []).map((p) => [p.id, p.cpuTime]));
+  const haveRate = prev !== null && dtS > 0;
   const roles: Record<string, BrowserRole> = {};
   let cpuS = 0;
   let ws = 0;
@@ -92,9 +96,9 @@ export function buildBrowserSample(cur: BrowserReading, prev: BrowserReading | n
     const was = before.get(p.id);
     const d = was === undefined ? 0 : Math.max(0, p.cpuTime - was);
     cpuS += d;
-    const g = roles[browserRoleOf(p.type)] ?? (roles[browserRoleOf(p.type)] = { n: 0, cpuCores: 0 });
+    const g = roles[browserRoleOf(p.type)] ?? (roles[browserRoleOf(p.type)] = { n: 0, cpuCores: haveRate ? 0 : null });
     g.n++;
-    g.cpuCores += dtS > 0 ? d / dtS : 0;
+    if (haveRate) g.cpuCores = (g.cpuCores ?? 0) + d / dtS;
     const m = cur.winMem?.get(p.id);
     if (m) {
       haveMem = true; ws += m.workingSetBytes; priv += m.privateBytes;
@@ -102,7 +106,7 @@ export function buildBrowserSample(cur: BrowserReading, prev: BrowserReading | n
     }
   }
   for (const g of Object.values(roles)) {
-    g.cpuCores = round2(g.cpuCores);
+    if (g.cpuCores !== null) g.cpuCores = round2(g.cpuCores);
     if (g.workingSetMb !== undefined) g.workingSetMb = round1(g.workingSetMb);
     if (g.privateMb !== undefined) g.privateMb = round1(g.privateMb);
   }
@@ -124,14 +128,17 @@ export function buildBrowserSample(cur: BrowserReading, prev: BrowserReading | n
 }
 
 /**
- * Is `pid` a Linux process that IS this browser? The kernel's pid namespace and Windows' are unrelated, so a bare /proc/<pid> proves nothing: the command
- * line must carry the debug port the run attached to, or `--remote-debugging-pipe` (a browser this run launched).
+ * Is `pid` a Linux process that IS this browser? The kernel's pid namespace and Windows' are unrelated, so a bare /proc/<pid> proves nothing.
+ * A run that attached by URL is matched by the debug port on the command line, and by nothing else: `--remote-debugging-pipe` is on every
+ * Playwright-launched browser, including another job's, so for an attached run it would match a stranger. Only a run that launched its own browser
+ * (`launchedByRun`: no attach URL) accepts the pipe form.
  */
-export function isLocalBrowser(pid: number, port: number | null, fs: ProcFs): boolean {
+export function isLocalBrowser(pid: number, port: number | null, fs: ProcFs, launchedByRun = false): boolean {
   const c = fs.read(pid, 'cmdline');
   if (c === null || c === '') return false;
   const s = c.replace(/\0/g, ' ');
-  return s.includes('--remote-debugging-pipe') || (port !== null && new RegExp(`--remote-debugging-port=${port}(\\s|$)`).test(s));
+  if (launchedByRun) return s.includes('--remote-debugging-pipe');
+  return port !== null && new RegExp(`--remote-debugging-port=${port}(\\s|$)`).test(s);
 }
 
 /** The debug port in an attach URL (`http://127.0.0.1:9400`), or null. */
@@ -144,30 +151,52 @@ export function portOfAttach(attach: string | undefined | null): number | null {
 export type WinMemReader = (pids: readonly number[]) => Promise<Map<number, WinMem>>;
 
 const PS_CANDIDATES = ['powershell.exe', '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'];
+/** The whole Windows read, ceiling in ms. The child is killed a second earlier, so the child's own timeout is the normal way out and this is the backstop. */
+export const WIN_MEM_TIMEOUT_MS = 15_000;
+/** Browser process names the Windows read accepts. A row for any other name is a pid that is not this browser (a wrong namespace or a reused pid). */
+const BROWSER_PROCESS_NAME = /^(msedge|chrome|chromium|msedgewebview2|headless_shell)$/i;
 
-/** `Get-Process` through WSL interop. Rejects when PowerShell cannot be run or times out; the caller treats that as "no memory this sample". */
-export const realWinMemReader: WinMemReader = async (pids) => {
+/** The PowerShell text for these pids (integers only: they go into a command line). One `pid,workingSet,private,name` row per live process. */
+export function winMemScript(pids: readonly number[]): string {
   const ids = pids.filter((p) => Number.isInteger(p) && p > 0);
-  if (ids.length === 0) return new Map();
-  const script = `Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0},{1},{2}' -f $_.Id,$_.WorkingSet64,$_.PrivateMemorySize64 }`;
-  let lastErr: Error = new Error('powershell.exe not found');
-  for (const exe of PS_CANDIDATES) {
-    try {
-      const out = await new Promise<string>((res, rej) => {
-        execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15_000, windowsHide: true }, (e, stdout) => (e ? rej(e) : res(String(stdout))));
-      });
-      return parseWinMem(out);
-    } catch (e) { lastErr = e as Error; }
-  }
-  throw lastErr;
-};
+  return `Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { '{0},{1},{2},{3}' -f $_.Id,$_.WorkingSet64,$_.PrivateMemorySize64,$_.ProcessName }`;
+}
 
-/** `pid,workingSet,private` lines. */
+export type ExecFileLike = (file: string, args: string[], opts: { timeout: number; windowsHide: boolean }, cb: (e: (Error & { code?: string | number }) | null, stdout: string) => void) => unknown;
+
+/**
+ * `Get-Process` through WSL interop. Rejects when PowerShell cannot be run or times out; the caller treats that as "no memory this sample". The next
+ * PowerShell path is tried only when the first does not exist (ENOENT): after a timeout a second spawn would outlive the caller's ceiling.
+ */
+export function makeWinMemReader(exec: ExecFileLike = execFile as unknown as ExecFileLike): WinMemReader {
+  return async (pids) => {
+    const ids = pids.filter((p) => Number.isInteger(p) && p > 0);
+    if (ids.length === 0) return new Map();
+    const script = winMemScript(ids);
+    let lastErr: Error = new Error('powershell.exe not found');
+    for (const exe of PS_CANDIDATES) {
+      try {
+        const out = await new Promise<string>((res, rej) => {
+          exec(exe, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: WIN_MEM_TIMEOUT_MS - 1000, windowsHide: true }, (e, stdout) => (e ? rej(e) : res(String(stdout))));
+        });
+        return parseWinMem(out);
+      } catch (e) {
+        lastErr = e as Error;
+        if ((e as { code?: unknown }).code !== 'ENOENT') throw lastErr;
+      }
+    }
+    throw lastErr;
+  };
+}
+
+export const realWinMemReader: WinMemReader = makeWinMemReader();
+
+/** `pid,workingSet,private,name` lines; a row whose name is not a browser process is dropped. */
 export function parseWinMem(text: string): Map<number, WinMem> {
   const out = new Map<number, WinMem>();
   for (const line of text.split(/\r?\n/)) {
-    const m = /^(\d+),(\d+),(\d+)\s*$/.exec(line.trim());
-    if (m) out.set(Number(m[1]), { workingSetBytes: Number(m[2]), privateBytes: Number(m[3]) });
+    const m = /^(\d+),(\d+),(\d+),([^,\s]+)$/.exec(line.trim());
+    if (m && BROWSER_PROCESS_NAME.test(m[4])) out.set(Number(m[1]), { workingSetBytes: Number(m[2]), privateBytes: Number(m[3]) });
   }
   return out;
 }
@@ -222,7 +251,7 @@ export async function createBrowserProbe(o: ProbeOptions): Promise<BrowserProbe 
       try { procs = parseProcessInfo(await within(bsess.send('SystemInfo.getProcessInfo'), ms, 'SystemInfo.getProcessInfo')); } catch { return null; }
       if (procs.length === 0) return null;
       const main = procs.find((p) => p.type === 'browser');
-      const local = main !== undefined && isLocalBrowser(main.id, port, o.fs);
+      const local = main !== undefined && isLocalBrowser(main.id, port, o.fs, !o.attach);
       roots = local ? [main!.id] : [];
       const tabs: TabReading[] = [];
       for (const t of tabSessions) {
@@ -230,7 +259,7 @@ export async function createBrowserProbe(o: ProbeOptions): Promise<BrowserProbe 
       }
       let winMem: Map<number, WinMem> | null = null;
       if (!local && o.winMem && winFailures < 3) {
-        try { winMem = await within(o.winMem(procs.map((p) => p.id)), 20_000, 'the Windows memory read'); winFailures = 0; } catch (e) {
+        try { winMem = await within(o.winMem(procs.map((p) => p.id)), WIN_MEM_TIMEOUT_MS, 'the Windows memory read'); winFailures = 0; } catch (e) {
           winFailures++;
           if (!winWarned) { winWarned = true; log(`[run] resource log: Windows memory for the browser could not be read (${(e as Error).message}); samples keep its CPU only`); }
         }

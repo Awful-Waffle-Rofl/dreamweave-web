@@ -419,12 +419,13 @@ async function main(): Promise<number> {
       if (aborted) console.error(mask(`[run] ABORTED: ${aborted.reason}`) + (chainSpec === null ? `\n[run] resume with: --resume ${join(runDir, 'report.json')}` : '\n[run] a chain starts again from its first guide (--resume does not apply)'));
       return exit;
     };
-    // Every session's daemon and tab, then the shared browser and server, then the sampler. Runs once, from the end of the run or from a signal, whichever is first.
+    // The sampler first (its last line reads the browser, which is gone once the sessions close), then every session's daemon and tab, then the shared browser and
+    // server. Runs once, from the end of the run or from a signal, whichever is first.
     let cleaned: Promise<void> | null = null;
     const cleanup = (): Promise<void> => (cleaned ??= (async () => {
+      await sampler?.stop();
       for (let i = 0; i < specs.length; i++) await sessionRes[i].close(specs[i].profile);
       await shared.closeShared();
-      await sampler?.stop();
     })());
     // Ctrl-C or a TERM: shut down what this run started (with --attach that includes every session's daemon, whose state file would block the next run), then exit 130.
     // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.

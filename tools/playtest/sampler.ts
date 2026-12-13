@@ -181,6 +181,15 @@ export interface SamplerOptions {
   log?: (line: string) => void;
 }
 
+/** The longest `stop()` waits on the browser, ms. */
+export const STOP_CAP_MS = 10_000;
+
+/** Resolves when `p` does, or after `ms`, whichever is first. Never rejects. */
+function capped(p: Promise<unknown>, ms: number): Promise<void> {
+  let t: ReturnType<typeof setTimeout>;
+  return Promise.race([p.then(() => undefined, () => undefined), new Promise<void>((r) => { t = setTimeout(r, ms); t.unref?.(); })]).finally(() => clearTimeout(t));
+}
+
 /** Start sampling now and every `everyMs` (default 60 s); the first sample is written at once. `stop()` takes one last sample and ends the timer. */
 export function startSampler(o: SamplerOptions): Sampler {
   const fs = o.fs ?? realProcFs;
@@ -224,7 +233,12 @@ export function startSampler(o: SamplerOptions): Sampler {
   const timer = setInterval(() => { void take(); }, o.everyMs ?? 60_000);
   timer.unref();
   return {
-    stop: async () => { clearInterval(timer); await inFlight; await take(); await probe?.close().catch(() => undefined); },
+    // A browser that hangs must not hold the exit: the wait for the last reading, and the probe's close, are capped.
+    stop: async () => {
+      clearInterval(timer);
+      await capped((async () => { await inFlight; await take(); })(), STOP_CAP_MS);
+      if (probe !== null) await capped(probe.close().catch(() => undefined), STOP_CAP_MS);
+    },
     samples: () => all,
     attachBrowser: (p) => { probe = p; },
   };

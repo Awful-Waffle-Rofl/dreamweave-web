@@ -5,10 +5,10 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  browserRoleOf, buildBrowserSample, createBrowserProbe, isLocalBrowser, parseProcessInfo, parseTabMetrics, parseWinMem, portOfAttach,
-  type BrowserReading, type CdpLike, type WinMemReader,
+  browserRoleOf, buildBrowserSample, createBrowserProbe, isLocalBrowser, makeWinMemReader, parseProcessInfo, parseTabMetrics, parseWinMem, portOfAttach, winMemScript,
+  type BrowserReading, type CdpLike, type ExecFileLike, type WinMemReader,
 } from '../tools/playtest/browser-sampler.ts';
-import { attachBrowserSampling, startSampler, type ProcFs, type Sample } from '../tools/playtest/sampler.ts';
+import { attachBrowserSampling, roleOf, startSampler, STOP_CAP_MS, type ProcFs, type Sample } from '../tools/playtest/sampler.ts';
 
 const MB = 1024 * 1024;
 
@@ -91,9 +91,48 @@ describe('parsing what the browser says', () => {
     expect(parseTabMetrics(2, {})).toBeNull();
   });
 
-  it('the Windows memory table: pid,workingSet,private per line, CRLF tolerated, noise ignored', () => {
-    const m = parseWinMem('12,1048576,524288\r\nnot a row\r\n13,2097152,1048576\r\n');
-    expect([...m.entries()]).toEqual([[12, { workingSetBytes: MB, privateBytes: MB / 2 }], [13, { workingSetBytes: 2 * MB, privateBytes: MB }]]);
+  it('the Windows memory table: pid,workingSet,private,name per line, CRLF tolerated, noise ignored, and a row that is not a browser process dropped', () => {
+    const m = parseWinMem('12,1048576,524288,msedge\r\nnot a row\r\n13,2097152,1048576,MSEdge\r\n4,12288,45056,System\r\n14,1,2,msedgewebview2\r\n15,1,2\r\n16,1,2,notepad\r\n');
+    expect([...m.entries()]).toEqual([[12, { workingSetBytes: MB, privateBytes: MB / 2 }], [13, { workingSetBytes: 2 * MB, privateBytes: MB }], [14, { workingSetBytes: 1, privateBytes: 2 }]]);
+  });
+
+  it('the Windows read\'s PowerShell text: integer pids only, the process name as the fourth column; nothing is spawned for no valid pid', async () => {
+    expect(winMemScript([5000, 1.5, -2, Number.NaN, 5001, 0])).toBe("Get-Process -Id 5000,5001 -ErrorAction SilentlyContinue | ForEach-Object { '{0},{1},{2},{3}' -f $_.Id,$_.WorkingSet64,$_.PrivateMemorySize64,$_.ProcessName }");
+    const exec = vi.fn<ExecFileLike>();
+    expect((await makeWinMemReader(exec)([1.5, -1, Number.NaN])).size).toBe(0);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('the Windows reader runs PowerShell with an argv (no shell) and parses its output; ENOENT tries the next path, any other failure does not', async () => {
+    const seen: Array<{ file: string; args: string[] }> = [];
+    const ok: ExecFileLike = (file, args, _o, cb) => { seen.push({ file, args }); cb(null, '5000,1048576,524288,msedge\r\n4,1,1,System\r\n'); return undefined; };
+    const m = await makeWinMemReader(ok)([5000, 4, 7.5]);
+    expect([...m.keys()]).toEqual([5000]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
+    expect(seen[0].args[3]).toBe(winMemScript([5000, 4]));
+    expect(seen[0].args[3]).not.toContain('7.5');
+
+    const tried: string[] = [];
+    const enoent: ExecFileLike = (file, _a, _o, cb) => { tried.push(file); cb(tried.length === 1 ? Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) : null, '5000,1,2,chrome\n'); return undefined; };
+    expect((await makeWinMemReader(enoent)([5000])).size).toBe(1);
+    expect(tried).toHaveLength(2);
+    expect(tried[0]).not.toBe(tried[1]);
+
+    const spawned: string[] = [];
+    const timedOut: ExecFileLike = (file, _a, _o, cb) => { spawned.push(file); cb(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT', killed: true }), ''); return undefined; };
+    await expect(makeWinMemReader(timedOut)([5000])).rejects.toThrow('timed out');
+    expect(spawned).toHaveLength(1);
+
+    const neither: ExecFileLike = (_f, _a, _o, cb) => { cb(Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }), ''); return undefined; };
+    await expect(makeWinMemReader(neither)([5000])).rejects.toThrow('ENOENT');
+  });
+
+  it('the msedge and microsoft-edge command lines are the browser role, and a renderer of one is still a renderer', () => {
+    expect(roleOf('/opt/microsoft/msedge/msedge\0--remote-debugging-port=9400')).toBe('browser');
+    expect(roleOf('microsoft-edge\0--remote-debugging-pipe')).toBe('browser');
+    expect(roleOf('msedge\0--type=renderer\0--remote-debugging-port=9400')).toBe('renderer');
+    expect(roleOf('msedge\0--profile-directory=x')).toBe('other');
   });
 
   it('the debug port of an attach URL', () => {
@@ -105,15 +144,32 @@ describe('parsing what the browser says', () => {
 });
 
 describe('is the browser a Linux process /proc can see?', () => {
-  it('yes only when its command line carries the attached debug port exactly, or a debugging pipe', () => {
+  it('a run that attached: yes only when the command line carries the attached debug port exactly; another job\'s debugging pipe is a stranger', () => {
     expect(isLocalBrowser(300, 9400, procWith('--remote-debugging-port=9400'))).toBe(true);
-    expect(isLocalBrowser(300, 9400, procWith('--remote-debugging-pipe'))).toBe(true);
+    expect(isLocalBrowser(300, 9400, procWith('--remote-debugging-pipe'))).toBe(false);
     // A Windows pid that happens to be a different Linux process, or one on another port, or a longer port that starts the same: not this browser.
     expect(isLocalBrowser(300, 9400, procWith('--remote-debugging-port=94000'))).toBe(false);
     expect(isLocalBrowser(300, 9400, procWith('--remote-debugging-port=9401'))).toBe(false);
     expect(isLocalBrowser(100, 9400, procWith(null))).toBe(false);
     expect(isLocalBrowser(300, 9400, procWith(null))).toBe(false);
     expect(isLocalBrowser(300, null, procWith('--remote-debugging-port=9400'))).toBe(false);
+  });
+
+  it('a run that launched its own browser (no attach URL): the debugging pipe, and only that', () => {
+    expect(isLocalBrowser(300, null, procWith('--remote-debugging-pipe'), true)).toBe(true);
+    expect(isLocalBrowser(300, null, procWith('--remote-debugging-port=9400'), true)).toBe(false);
+    expect(isLocalBrowser(300, null, procWith(null), true)).toBe(false);
+  });
+
+  it('through the probe: an attached run does not adopt a pipe-launched Linux browser that shares the pid, and a launched run does', async () => {
+    const st: BrowserState = { procs: [{ type: 'browser', id: 300, cpuTime: 1 }], tabs: {} };
+    const fb = fakeBrowser(st);
+    const attached = await createBrowserProbe({ browser: fb.browser, tabs: [], attach: 'http://127.0.0.1:9400', fs: procWith('--remote-debugging-pipe'), winMem: null, log: () => undefined });
+    expect((await attached!.read())!.local).toBe(false);
+    expect(attached!.localRoots()).toEqual([]);
+    const launched = await createBrowserProbe({ browser: fb.browser, tabs: [], attach: null, fs: procWith('--remote-debugging-pipe'), winMem: null, log: () => undefined });
+    expect((await launched!.read())!.local).toBe(true);
+    expect(launched!.localRoots()).toEqual([300]);
   });
 });
 
@@ -124,6 +180,7 @@ describe('the browser sample', () => {
     expect(first.cpuCores).toBeNull();
     expect(first.visibility).toBe('remote');
     expect(first.procs).toBe(3);
+    expect(Object.values(first.roles).map((r) => r.cpuCores)).toEqual([null, null, null]); // no data, not idle
     const b = reading([{ type: 'browser', id: 1, cpuTime: 16 }, { type: 'renderer', id: 2, cpuTime: 220 }, { type: 'GPU', id: 3, cpuTime: 80 }, { type: 'renderer', id: 4, cpuTime: 999 }], [], null, true);
     const s = buildBrowserSample(b, a, 60);
     expect(s.visibility).toBe('local');
@@ -131,6 +188,16 @@ describe('the browser sample', () => {
     expect(s.roles.renderer).toEqual({ n: 2, cpuCores: 2 }); // pid 2: 120 s over 60 s; pid 4 is new, no delta
     expect(s.roles.gpu).toEqual({ n: 1, cpuCores: 0.5 });
     expect(s.cpuCores).toBe(2.6);
+  });
+
+  it('a process that vanished contributes nothing, and a cpuTime that goes backwards (a counter reset) is clamped to zero, never negative', () => {
+    const a = reading([{ type: 'renderer', id: 2, cpuTime: 100 }, { type: 'renderer', id: 3, cpuTime: 500 }, { type: 'GPU', id: 4, cpuTime: 50 }]);
+    const b = reading([{ type: 'renderer', id: 2, cpuTime: 130 }, { type: 'GPU', id: 4, cpuTime: 10 }]); // 3 exited, 4's counter restarted lower
+    const s = buildBrowserSample(b, a, 60);
+    expect(s.procs).toBe(2);
+    expect(s.roles.renderer).toEqual({ n: 1, cpuCores: 0.5 });
+    expect(s.roles.gpu).toEqual({ n: 1, cpuCores: 0 });
+    expect(s.cpuCores).toBe(0.5);
   });
 
   it('per tab: main-thread task and script cores over the page\'s own clock, JS heap in MB, one row per session', () => {
@@ -303,8 +370,25 @@ describe('what reaches samples.jsonl', () => {
       expect(lines).toHaveLength(2);
       expect(JSON.parse(lines[1]).browser).toBeUndefined();
       const stopping = sampler.stop(); // waits out the next hung read, on the fake clock
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(25_000);
       await stopping;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('stop() does not wait on a browser that never answers: it is back within the cap, twice over, and still ends the timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const lines: string[] = [];
+      const sampler = startSampler({ file: '/x/s', root: 100, everyMs: 60_000, fs: procWith(null), append: (l) => lines.push(l), now: () => 1_000, log: () => undefined });
+      const never = new Promise<never>(() => undefined);
+      sampler.attachBrowser({ localRoots: () => [], read: () => never, close: () => never });
+      let done = false;
+      const stopping = sampler.stop().then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(STOP_CAP_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(STOP_CAP_MS + 2);
+      await stopping;
+      expect(done).toBe(true);
     } finally { vi.useRealTimers(); }
   });
 
