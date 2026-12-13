@@ -378,6 +378,8 @@ class Attempt implements AttemptApi {
   }
 
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
+    // travel / pickUp are planned only with the planner's travel / pickups options; the executor port for them is a later task.
+    if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} is not implemented in the executor yet`);
     const target = this.nameOf(a.target, true);
     const ag = this.ports.agent;
     // Snapshot stamps around the action so a step records what its agent action wrote (and a failure can say who wrote what).
@@ -413,6 +415,8 @@ class Attempt implements AttemptApi {
 
   // ---------------------------------------------------------------------------------------------------------------------------------- steps
 
+  // TODO(executor port): the stuck-walk retry below scans for a shard `goto ` before the stuck agent action. A travel plan has none (the goto is the
+  // `fallback` of the `travel` action), so it throws "no goto to retry from"; the port must also look inside `travel` fallbacks.
   private async runActions(step: PlannedStep, rec: StepRecord): Promise<void> {
     let reteleported = false;
     for (let i = 0; i < step.actions.length; i++) {
