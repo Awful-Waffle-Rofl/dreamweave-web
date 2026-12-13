@@ -89,5 +89,8 @@ describe('acgl2-ab arm acgl2-detach', () => {
     expect(chunkTaskJs('acgl2-detach', 2, 3)).toContain('detach = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('detach = false');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('objects.detach = false');
+    expect(ARM_SPECS.filter((a) => a.batchSkip === true).map((a) => a.name)).toEqual(['acgl2-batchskip']);
+    expect(chunkTaskJs('acgl2-batchskip', 2, 3)).toContain('batchSkip = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('batchSkip = false');
   });
 });

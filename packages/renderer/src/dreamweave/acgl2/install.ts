@@ -157,10 +157,10 @@ export interface Acgl2Installation {
   /** The CreatureMode views acgl2 draws (A4.8c.2): `open(kind)` answers null whenever the caller should keep its three.js draw. */
   readonly creatureViews: Acgl2CreatureViews;
   /**
-   * `?acgl2detach=1`: whether the host leaves the root `root` out of three's walks because acgl2 drew it (the object batch asks this before the frame's feed update, with last
-   * frame's answer from the feed). False with the knob off, the sun shadow pass on, acgl2 not drawing, or for a root holding a light.
+   * `?acgl2detach=1` / `?acgl2batchskip=1`: whether the object batch leaves the root out of its walk because acgl2 drew it last frame (asked before the frame's feed update).
+   * False with both knobs off, acgl2 not drawing, or for a root holding a light.
    */
-  detaches(root: THREE.Object3D): boolean;
+  skipsBatch(root: THREE.Object3D): boolean;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -383,8 +383,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   /** The root-level detach (`?acgl2detach=1`): the knob, no sun shadow pass this frame (its casters read the parts' matrices), no light outside the subtree. */
   const canDetach = (root: THREE.Object3D): boolean =>
     handle.knobs.objects.detach === true && !shadowPassGate.on && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
-  const detaches = (root: THREE.Object3D): boolean =>
-    handle.enabled && drawsFrame() && objectState === 'attached' && canDetach(root) && deps.objects!.feed.drewRoot(root);
+  /** The object batch leaves the root out (`detach` or `batchSkip`): it does not depend on the shadow pass, the casters are the parts. A detached root is always batch-skipped. */
+  const canBatchSkip = (root: THREE.Object3D): boolean =>
+    (handle.knobs.objects.detach === true || handle.knobs.objects.batchSkip === true) && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
+  const skipsBatch = (root: THREE.Object3D): boolean =>
+    handle.enabled && drawsFrame() && objectState === 'attached' && canBatchSkip(root) && deps.objects!.feed.drewRoot(root);
   const revealBatch = (keep: (root: THREE.Object3D) => boolean): void => {
     try { deps.objects?.batchReveal?.(keep); } catch (err) { log('[acgl2] batch reveal threw', err); }
   };
@@ -437,7 +440,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (deps.objects?.batchReveal) {
       const feed = deps.objects.feed;
       const ok = objectsDrawn && ported !== NO_ROOTS;
-      revealBatch(ok ? (root) => canDetach(root) && feed.drewRoot(root) : never);
+      revealBatch(ok ? (root) => canBatchSkip(root) && feed.drewRoot(root) : never);
     }
     // Only a frame acgl2 took: after a build or setCellFrame that threw, acgl2 draws an old frame and the snapshot is half built, so three keeps its cells.
     if (ported !== NO_ROOTS && (cellState === 'attached' || objectsDrawn || staticsDrawn)) {
@@ -534,7 +537,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   return {
     handle,
     creatureViews: views,
-    detaches,
+    skipsBatch,
     setEnabled,
     info: () => ({
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,

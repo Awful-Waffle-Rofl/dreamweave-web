@@ -38,6 +38,11 @@ export interface Acgl2ObjectKnobs {
    * for the local player or an object holding a light.
    */
   detach?: boolean;
+  /**
+   * `?acgl2batchskip=1` (default off): the object batch leaves out the roots acgl2 drew last frame (the batch otherwise still shows their instances, which draws them a second time).
+   * Unlike `detach` it applies while the sun shadow pass is on (the casters are the parts, not the batch). `detach` implies it.
+   */
+  batchSkip?: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -47,6 +52,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const recolourParam = q.get('acgl2recolour');
   const watchParam = q.get('acgl2partwatch');
   const detachParam = q.get('acgl2detach');
+  const batchSkipParam = q.get('acgl2batchskip');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -58,6 +64,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
     detach: flag(detachParam),
+    batchSkip: flag(batchSkipParam),
   };
 }
 

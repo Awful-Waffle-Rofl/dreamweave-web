@@ -24558,7 +24558,7 @@ async function main() {
       load: async () => { const m = await import('@ac/acgl2'); return (init) => new m.Acgl2(init); },
     });
     acgl2CreatureViews = acgl2Install.creatureViews;
-    acgl2DetachGate = (root) => acgl2Install.detaches(root);
+    acgl2DetachGate = (root) => acgl2Install.skipsBatch(root);
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg) {
       /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */

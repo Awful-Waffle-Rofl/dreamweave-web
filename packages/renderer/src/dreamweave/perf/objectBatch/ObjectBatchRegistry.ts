@@ -1079,6 +1079,13 @@ export class ObjectBatchRegistry {
   /** The classes (tests and the debug hook). */
   get batchClasses(): ReadonlyMap<string, BatchClass> { return this.classes; }
 
+  /** Debug (the acgl2 A/B overlap probe): the number of registered parts under `root` that a batch shows right now. */
+  shownPartsUnder(root: THREE.Object3D): number {
+    let n = 0;
+    for (const e of this.live) if (e.shown && e.root === root) n++;
+    return n;
+  }
+
   /** Whether `mesh` is drawn by a batch right now. */
   isBatched(mesh: THREE.Mesh): boolean {
     const c = this.entries.get(mesh)?.cls;
