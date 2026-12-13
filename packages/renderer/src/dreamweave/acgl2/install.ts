@@ -302,6 +302,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.objects?.feed.detach();
     objectState = 'none';
   };
+  /** The sky gradient adopter took the gradient last frame (so a frame that does not take it must call `frame(null)` once to hand it back). */
+  let gradAdopted = false;
   const camPos = new THREE.Vector3();
   const camArr: number[] = [0, 0, 0];
   const fail = (reason: string, err?: unknown): void => {
@@ -525,14 +527,19 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // M6: the gradient under the sky objects. acgl2 takes it only while it draws the objects above it AND three's pre-pass would hold nothing else (the Veil is a scene child listed in
     // `roots.sky()`; a script emitter three built sits under a sky anchor): then three's pre-pass is a bare clear. Any other frame the gradient stays in three's pre-pass, as before.
     let skyTakeover = false;
+    // `legacyPrepass` renders the sky roots through the world scene (the arm `acgl2-legacy`), so the takeover would draw the gradient twice: never together. With the knob off and nothing
+    // adopted last frame there is nothing to hand back, so the adopter is not called at all (a call per frame for nothing).
     if (deps.skyGradient) {
-      try {
-        const take = handle.knobs.sky && skyPivotsNow !== null && (deps.roots.skyThreeLeft?.() ?? true) === false;
-        skyTakeover = deps.skyGradient.frame(take ? a.skyGradient ?? null : null) !== null;
-      } catch (err) {
-        log('[acgl2] sky gradient threw', err);
-        skyTakeover = false;
-        try { deps.skyGradient.release(); } catch { /* the adopter forgets its books regardless */ }
+      const take = handle.knobs.sky && !handle.knobs.legacyPrepass && skyPivotsNow !== null && (deps.roots.skyThreeLeft?.() ?? true) === false;
+      if (take || gradAdopted) {
+        try {
+          skyTakeover = deps.skyGradient.frame(take ? a.skyGradient ?? null : null) !== null;
+        } catch (err) {
+          log('[acgl2] sky gradient threw', err);
+          skyTakeover = false;
+          try { deps.skyGradient.release(); } catch { /* the adopter forgets its books regardless */ }
+        }
+        gradAdopted = skyTakeover;
       }
     }
     if (deps.skyWeather) {

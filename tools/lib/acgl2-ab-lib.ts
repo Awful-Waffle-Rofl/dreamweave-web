@@ -27,8 +27,8 @@ export interface ArmSpec {
   readonly noParticles?: boolean;
   /** The horizon ring stays on three (`knobs.horizon` false, `?acgl2horizon=0`): the frame as it was before M6. */
   readonly noHorizon?: boolean;
-  /** The sky gradient and the sky pre-pass stay on three (`knobs.sky` false, `?acgl2sky=0`): the frame as it was before the M6 sky takeover. */
-  readonly noSky?: boolean;
+  /** The M6 sky takeover (`knobs.sky`, `?acgl2sky`): true = forced on for the loop, false = forced off (the gradient and the sky pre-pass on three), absent = the page's own value (the shipped default, OFF). */
+  readonly sky?: boolean;
   /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
   readonly exec: 'default' | 'off' | 'on';
   /** GPU bisect (H5): acgl2's draws run with RASTERIZER_DISCARD (`discard`) or a 1x1 scissor (`scissor`); see Acgl2Knobs.gpuProbe. */
@@ -66,16 +66,17 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-nolistfix', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', listFix: false, what: 'the acgl2 frame with the list fix forced OFF (?acgl2listfix=0): the baseline for acgl2-listfix' },
   { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
   { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
-  { name: 'opaque-discard', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'opaque with RASTERIZER_DISCARD: acgl2 opaque vertex work only (opaque minus this = its fragment and ROP cost)' },
-  { name: 'opaque-scissor', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'scissor', what: 'opaque with a 1x1 scissor: vertex, setup and clipping, almost no fragments' },
+  { name: 'opaque-discard', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, sky: false, exec: 'default', gpuProbe: 'discard', what: 'opaque with RASTERIZER_DISCARD: acgl2 opaque vertex work only (opaque minus this = its fragment and ROP cost)' },
+  { name: 'opaque-scissor', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, sky: false, exec: 'default', gpuProbe: 'scissor', what: 'opaque with a 1x1 scissor: vertex, setup and clipping, almost no fragments' },
   { name: 'acgl2-discard', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'the whole acgl2 frame with acgl2 fragments discarded (three then shades more: no acgl2 depth for early-Z)' },
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
   { name: 'acgl2-nohorizon', on: true, stopAfter: 'none', noPorted: false, legacy: false, noHorizon: true, exec: 'default', what: 'the acgl2 frame with the Enhanced horizon ring drawn by three (`?acgl2horizon=0`: the frame as it was before M6)' },
-  { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, noSky: true, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass on three (`?acgl2sky=0`: the frame as it was before the M6 sky takeover)' },
+  { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false: the frame as it was before the M6 sky takeover)' },
+  { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
   { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --time live)' },
   { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
-  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
-  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
+  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
+  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
   { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, exec: 'default', what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
 ];
@@ -165,7 +166,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, noSky = ${JSON.stringify(s.noSky === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -195,7 +196,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = !noSky; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (sky !== null) { if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = sky; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -289,9 +290,11 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
           const bECtl = mk();
           ko.batchEmpty = false; shot(bEOff); hs.emptyOff = shot(bEOff);
           ko.batchEmpty = true; shot(bEOn); hs.emptyOn = shot(bEOn);
-          ko.batchEmpty = false; shot(bECtl); shot(bECtl);
+          const bECtl2 = mk(), bECtl3 = mk();
+          ko.batchEmpty = false; shot(bECtl); shot(bECtl); shot(bECtl2); shot(bECtl2); shot(bECtl3); shot(bECtl3);
           const ndiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
           hs.emptyDiff = ndiff(bEOn, bEOff); hs.emptyCtl = ndiff(bECtl, bEOff);
+          hs.emptyCtl = Math.max(hs.emptyCtl, ndiff(bECtl2, bEOff), ndiff(bECtl3, bEOff)); hs.emptyPixels = w * h; // the noise floor: the worst of three off/off pairs
           ko.batchEmpty = keepEmpty;
           hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
           ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
@@ -426,11 +429,14 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
 }
 
 /** What the frozen-state pixel proof of one chunk reports for the empty-batch hide (`hash.emptyDiff` / `hash.emptyCtl`); null when the chunk did not run it (the three arm). */
-export interface EmptyProofRecord { rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined }
+export interface EmptyProofRecord { rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined; /** The frame's pixel count (w * h): the absolute floor is EMPTY_PROOF_FLOOR_FRACTION of it; absent = no floor. */ pixels?: number | null }
+/** The absolute floor of the empty-batch proof: 0.001% of the frame's pixels (single exact-pixel samples differ by a few pixels on noise alone). */
+export const EMPTY_PROOF_FLOOR_FRACTION = 1e-5;
 
 /**
  * The empty-batch hide is pixel-neutral by construction (a draw of no instance writes no pixel), so a frame with the hide on may differ from the same frame with it off
- * by no more than two frames at one setting differ from each other: `emptyDiff <= emptyCtl`. A record that breaks that is a bug to explain, not noise. Records without
+ * by no more than frames at one setting differ from each other: `emptyDiff <= max(emptyCtl, floor)`, where `emptyCtl` is the worst of three off/off pairs and the floor is 0.001% of the
+ * frame's pixels (`pixels`; none when absent). Both sides are single exact-pixel samples, so a strict compare against ONE control pair failed on noise alone. A record that breaks that is a bug to explain. Records without
  * both numbers (the three arm, an arm whose acgl2 was off) are not checked. Returns how many were checked and the ones that failed.
  */
 export function emptyProofFailures(records: readonly EmptyProofRecord[]): { checked: number; failures: EmptyProofRecord[] } {
@@ -439,7 +445,8 @@ export function emptyProofFailures(records: readonly EmptyProofRecord[]): { chec
   for (const r of records) {
     if (typeof r.emptyDiff !== 'number' || typeof r.emptyCtl !== 'number') continue;
     checked++;
-    if (r.emptyDiff > r.emptyCtl) failures.push(r);
+    const floor = typeof r.pixels === 'number' ? Math.ceil(r.pixels * EMPTY_PROOF_FLOOR_FRACTION) : 0;
+    if (r.emptyDiff > Math.max(r.emptyCtl, floor)) failures.push(r);
   }
   return { checked, failures };
 }

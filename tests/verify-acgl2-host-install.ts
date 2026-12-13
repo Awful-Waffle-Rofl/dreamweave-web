@@ -121,7 +121,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean } = {}) {
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: () => readonly THREE.Object3D[] | null } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -149,7 +149,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
   const state = { outdoors: opts.outdoors ?? true };
   const inst = installAcgl2({
     host, search: opts.search ?? '', debugBag: () => bagRef.cur, hub,
-    roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivots ? () => [pivot] : undefined, ...(opts.skyThreeLeft === undefined ? {} : { skyThreeLeft: () => opts.skyThreeLeft! }) },
+    roots: { sky: () => [sky], ported: () => [land], skyPivots: opts.skyPivotsFn ?? (opts.skyPivots ? () => [pivot] : undefined), ...(opts.skyThreeLeft === undefined ? {} : { skyThreeLeft: () => opts.skyThreeLeft! }) },
     sources: { sky: () => ({ dayGroup: 3, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 1, follow: false }), sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
@@ -897,7 +897,7 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
     expect(r.preKids[r.preKids.length - 1]).toBe(0);
   });
 
-  it('keeps three\'s pre-pass (and the gradient on three) for the knob off, a three emitter or Veil left, an unknown roots answer, and Enhanced layers (no sky pivots)', async () => {
+  it('keeps three\'s pre-pass (and the gradient on three, the adopter never called) for the knob off, a three emitter or Veil left, an unknown roots answer, and Enhanced layers (no sky pivots)', async () => {
     const cases: Array<{ name: string; opts: Parameters<typeof rig>[0]; knobOff?: boolean }> = [
       { name: 'knob off (the default)', opts: { skyPivots: true, skyThreeLeft: false }, knobOff: true },
       { name: 'three left', opts: { skyPivots: true, skyThreeLeft: true } },
@@ -911,7 +911,9 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
       await r.enable();
       r.inst.handle.knobs.sky = c.knobOff !== true;
       r.frame();
-      expect(events, c.name).toEqual(['frame null']);
+      expect(events, c.name).toEqual([]); // nothing was adopted and the knob or the frame says no: the adopter is not even called (F3)
+      expect(r.a.skyGradient, c.name).toBe(TARGET);
+      expect(TARGET.active, c.name).toBe(false);
       expect(r.preKids[r.preKids.length - 1], c.name).toBeGreaterThan(0);
     }
   });
@@ -934,5 +936,61 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
     expect(r2.logs.some((l) => l.includes('sky gradient threw'))).toBe(true);
     expect(r2.preKids[r2.preKids.length - 1]).toBeGreaterThan(0);
     expect(r2.inst.handle.enabled).toBe(true);
+  });
+
+  it('legacyPrepass with the knob on never takes the gradient (it would draw twice): the adopter gets nothing, the pre-pass keeps its roots, the target stays inactive (F1)', async () => {
+    const { ad, events } = gradLog();
+    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
+    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
+    TARGET.active = false;
+    await r.enable();
+    r.inst.handle.knobs.sky = true;
+    r.inst.handle.knobs.legacyPrepass = true;
+    r.frame();
+    expect(events).toEqual([]);
+    expect(TARGET.active).toBe(false);
+    expect(r.preKids.length).toBe(0); // the legacy pre-pass renders the world scene itself, not the private sky scene (so no takeover, no private bare clear)
+    r.inst.handle.knobs.legacyPrepass = false;
+    r.frame();
+    expect(events).toEqual(['frame target']);
+    expect(r.preKids[r.preKids.length - 1]).toBe(0); // and the takeover is back with the legacy knob off
+  });
+
+  it('knob off with nothing adopted costs no adopter call per frame; a knob flipped off mid-session hands the gradient back once, then stops calling (F3)', async () => {
+    const { ad, events } = gradLog();
+    const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
+    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
+    await r.enable();
+    for (let i = 0; i < 3; i++) r.frame();
+    expect(events).toEqual([]);
+    r.inst.handle.knobs.sky = true;
+    r.frame();
+    expect(events).toEqual(['frame target']);
+    r.inst.handle.knobs.sky = false;
+    r.frame(); r.frame(); r.frame();
+    expect(events).toEqual(['frame target', 'frame null']);
+  });
+
+  it('a mid-session Classic to High change (the Enhanced layers come on, so there are no sky pivots) hands the gradient back and puts three\'s pre-pass back (F4)', async () => {
+    const { ad, events } = gradLog();
+    let classic = true;
+    const pivot = new THREE.Mesh();
+    const r = rig({ skyGradient: ad, skyPivotsFn: () => (classic ? [pivot] : null), skyThreeLeft: false, acgl2: fakeAcgl2() });
+    (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
+    await r.enable();
+    r.inst.handle.knobs.sky = true;
+    r.frame();
+    expect(events).toEqual(['frame target']);
+    expect(r.preKids[r.preKids.length - 1]).toBe(0);
+    classic = false; // gfx preset High: skyDrawnByAcgl2 is false
+    r.frame();
+    expect(events).toEqual(['frame target', 'frame null']);
+    expect(r.preKids[r.preKids.length - 1]).toBeGreaterThan(0);
+    r.frame();
+    expect(events.length).toBe(2);
+    classic = true; // and back to Classic: the takeover resumes
+    r.frame();
+    expect(events[events.length - 1]).toBe('frame target');
+    expect(r.preKids[r.preKids.length - 1]).toBe(0);
   });
 });

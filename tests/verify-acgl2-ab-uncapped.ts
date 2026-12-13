@@ -58,9 +58,13 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-nohorizon', 2, 3)).toContain('noHorizon = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noHorizon = false');
     // the sky takeover arm (M6): acgl2 with the gradient and the pre-pass on three, nothing else changed
-    expect(ARM_SPECS.filter((a) => a.noSky === true).map((a) => a.name)).toEqual(['acgl2-nosky']);
-    expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('noSky = true');
-    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noSky = false');
+    expect(ARM_SPECS.filter((a) => a.sky === false).map((a) => a.name).sort()).toEqual(['acgl2-nosky', 'opaque', 'opaque-discard', 'opaque-scissor', 'sky']); // the arms that stop early never take the takeover
+    expect(ARM_SPECS.filter((a) => a.sky === true).map((a) => a.name)).toEqual(['acgl2-sky']);
+    expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('sky = false');
+    expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('sky = true');
+    // every other arm leaves the page's own value (the shipped default): it must not force the knob
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('sky = null');
+    expect(chunkTaskJs('three', 2, 3)).toContain('sky = null');
     // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
     expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);
     expect(ARM_SPECS.filter((a) => a.noPoseBlend === true).map((a) => a.name)).toEqual(['acgl2-aq-npb']);

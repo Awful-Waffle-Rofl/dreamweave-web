@@ -97,7 +97,7 @@ async function main(): Promise<number> {
       const started = Date.now();
       const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
       let verdictExit = 0;
-      const emptyProof: Array<{ rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined }> = [];
+      const emptyProof: Array<{ rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined; pixels?: number | null }> = [];
       for (const live of timeModes) {
         const records: ChunkRecord[] = [];
         const extras: Array<{ rep: number; arm: string; acc: unknown; stats: unknown; info: unknown }> = [];
@@ -106,8 +106,8 @@ async function main(): Promise<number> {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
             const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; worldParticles: number | null; acc: unknown; stats: ({ draws?: number; glCalls?: number } & Record<string, unknown>) | null; info: unknown; split: { scans: number; scanned: number; memoHits: number } | null; particles: { emitters: number; particles: number; instances: number; records: number; culled: number; dropped: number; grown: number } | null };
             if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
-            const hs = (r as { hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null; detach?: string | null; emptyOn?: string | null; emptyOff?: string | null; emptyDiff?: number | null; emptyCtl?: number | null; diff?: unknown; horizon?: unknown; sky?: unknown; fxOn?: string | null; fxOff?: string | null; png?: Record<string, string> | null } }).hash;
-            emptyProof.push({ rep, arm, emptyDiff: hs?.emptyDiff, emptyCtl: hs?.emptyCtl });
+            const hs = (r as { hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null; detach?: string | null; emptyOn?: string | null; emptyOff?: string | null; emptyDiff?: number | null; emptyCtl?: number | null; emptyPixels?: number | null; diff?: unknown; horizon?: unknown; sky?: unknown; fxOn?: string | null; fxOff?: string | null; png?: Record<string, string> | null } }).hash;
+            emptyProof.push({ rep, arm, emptyDiff: hs?.emptyDiff, emptyCtl: hs?.emptyCtl, pixels: hs?.emptyPixels });
             log(`[ab] pixel-hash rep ${rep} ${arm} same=${hs?.same} same2=${hs?.same2} skipOn=${hs?.skipOn} skipOff=${hs?.skipOff} detach=${hs?.detach} fxOn=${hs?.fxOn} fxOff=${hs?.fxOff} emptyOn=${hs?.emptyOn} emptyOff=${hs?.emptyOff} emptyDiff=${hs?.emptyDiff} emptyCtl=${hs?.emptyCtl} diff=${JSON.stringify(hs?.diff ?? null)} horizon=${JSON.stringify(hs?.horizon ?? null)} sky=${JSON.stringify(hs?.sky ?? null)}`);
             log(`[ab] overlap rep ${rep} ${arm} ${JSON.stringify((r.info as { overlap?: unknown } | null)?.overlap ?? null)}`);
             if (hs?.png && arm === 'acgl2') for (const [k, v] of Object.entries(hs.png)) { const d = join(runsDir, label); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `diff-${k}-rep${rep}.png`), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64')); }

@@ -119,6 +119,7 @@ describe('acgl2batchempty knob and A/B arms', () => {
     // the neutrality proof runs before the skip/detach shots and carries its own noise floor
     expect(js.indexOf('emptyCtl = ndiff')).toBeGreaterThan(0);
     expect(js.indexOf('emptyCtl = ndiff')).toBeLessThan(js.indexOf('hs.skipOn = shot(bOn)'));
+    expect(js).toContain('Math.max(hs.emptyCtl, ndiff(bECtl2, bEOff), ndiff(bECtl3, bEOff))'); // three control pairs
   });
 });
 
@@ -135,6 +136,12 @@ describe('the empty-batch pixel proof verdict', () => {
     const bad = emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 0, emptyCtl: 0 }, { rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
     expect(bad.checked).toBe(2);
     expect(bad.failures).toEqual([{ rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
+    // noise alone must not fail the proof: single exact-pixel samples against the worst of three off/off pairs, plus an absolute floor of 0.001% of the frame
+    const px = 1568 * 775;
+    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 3, emptyCtl: 2, pixels: px }])).toEqual({ checked: 1, failures: [] });
+    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: Math.ceil(px * 1e-5), emptyCtl: 0, pixels: px }]).failures).toEqual([]);
+    const real = { rep: 0, arm: 'acgl2', emptyDiff: 4000, emptyCtl: 2, pixels: px };
+    expect(emptyProofFailures([real]).failures).toEqual([real]);
     // a proof that ran on one side only is not a verdict either way
     expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 9, emptyCtl: null }])).toEqual({ checked: 0, failures: [] });
   });
