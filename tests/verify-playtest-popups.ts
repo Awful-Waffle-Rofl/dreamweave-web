@@ -44,6 +44,7 @@ function rig(sweeps: Array<PopupSweep | Error>) {
       use: async () => { order.push('agent use'); done = true; return { ok: true, text: 'done' }; },
       give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }),
       travel: async () => ({ ok: true, text: 'arrived' }), pickUp: async () => ({ ok: true, text: 'ok' }), waitChat: async () => ({ ok: true, text: '' }),
+      autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }),
     },
     popups,
     dumpFailure: async () => null,
