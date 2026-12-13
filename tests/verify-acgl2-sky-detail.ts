@@ -243,12 +243,12 @@ function bakedTexture(name: string, seed: number): THREE.DataTexture {
   t.name = name;
   return t;
 }
-function fakeTarget(accept = true) {
+function fakeTarget(accept = true, record = true) {
   const calls: string[] = [];
   const t = {
     dome: { active: false }, detail: { active: false },
-    setDisc: (g: number, s: { kind: string; bakeId: string }) => { calls.push(`disc ${g.toString(16)} ${s.kind} ${s.bakeId}`); return accept; },
-    setScale: (g: number, k: number) => { calls.push(`scale ${g.toString(16)} ${k}`); },
+    setDisc: (g: number, s: { kind: string; bakeId: string }) => { if (record) calls.push(`disc ${g.toString(16)} ${s.kind} ${s.bakeId}`); return accept; },
+    setScale: (g: number, k: number) => { if (record) calls.push(`scale ${g.toString(16)} ${k}`); },
   } satisfies SkyDetailTarget;
   return { t, calls };
 }
@@ -341,12 +341,8 @@ describe('SkyDetailAdopter', () => {
     s.moonMat.map = bakedTexture('dw-sky-1001f67', 7);
     s.sunMat.map = bakedTexture('dw-sky-1001348', 9);
     const ad = new SkyDetailAdopter({ group: () => s.root });
-    const f = fakeTarget();
-    const step = (): void => { ad.frame(f.t); };
-    for (let i = 0; i < 8; i++) step();
-    f.calls.length = 0;
-    const quiet = { ...f.t, setDisc: () => true, setScale: () => undefined };
-    const stepQuiet = (): void => { ad.frame(quiet as unknown as SkyDetailTarget); };
+    const f = fakeTarget(true, false); // the same target shape every test uses, recording nothing (a recording or differently shaped target would allocate inside the probe)
+    const stepQuiet = (): void => { ad.frame(f.t); };
     for (let i = 0; i < 8; i++) stepQuiet();
     const got = allocPerFrame(stepQuiet, { frames: 2000, warmup: 20000 });
     console.log(`SkyDetailAdopter.frame: ${describeAlloc(got)}`);
