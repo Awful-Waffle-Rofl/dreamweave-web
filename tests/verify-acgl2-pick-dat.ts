@@ -230,7 +230,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     expect(acglAnswers).toBeGreaterThan(200);
     expect(agreeAcgl).toBe(acglAnswers);
     expect(drawnFrames).toBeGreaterThan(objects.length / 2);
-    // The oracle really differs from the full raycast here: the hidden base meshes exist and some rays hit one (23 of 1456 when this was written).
+    // The oracle really differs from the full raycast here: the hidden base meshes exist and some rays hit one (25 of 1484 when this was written).
     expect(hidden.length).toBeGreaterThan(0);
     expect(hiddenOnly).toBeGreaterThan(0);
   });
