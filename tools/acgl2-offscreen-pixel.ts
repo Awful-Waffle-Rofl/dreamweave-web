@@ -21,7 +21,7 @@ function arg(name: string, dflt: string): string {
 }
 
 /** One page task: the three captures and the comparison. No backticks inside. */
-const proofJs = (wcids: number[], warm: number): string => `(() => {
+const proofJs = (wcids: number[], warm: number, rounds: number): string => `(() => {
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext(), kn = ac.acgl2 && ac.acgl2.knobs;
@@ -68,6 +68,16 @@ const proofJs = (wcids: number[], warm: number): string => `(() => {
     dbg.setOffscreenObjects(null);
     settle(${warm});
     shot(A2);
+    const cmp = (X, Y) => { let n = 0, big = 0, max = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, d = Math.max(Math.abs(X[o] - Y[o]), Math.abs(X[o + 1] - Y[o + 1]), Math.abs(X[o + 2] - Y[o + 2])); if (d > 0) { n++; if (d > 8) big++; if (d > max) max = d; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } } return { nDiff: n, nBig: big, maxd: max, bbox: n ? [x0, y0, x1, y1] : null }; };
+    // Repeat the on / off comparison: one capture pair can differ from the next by a few edge pixels (a held creature's limb at the frustum edge), so the rounds say how often and where.
+    out.rounds = [];
+    for (let r = 0; r < ${rounds}; r++) {
+      const R1 = mk(), R2 = mk();
+      dbg.setOffscreenObjects(null); settle(${warm}); shot(R1);
+      dbg.setOffscreenObjects(false); settle(${warm}); shot(R2);
+      dbg.setOffscreenObjects(null);
+      out.rounds.push(cmp(R1, R2));
+    }
     const cam = sm.camera, want = new Set(${JSON.stringify(wcids)});
     out.objects = [];
     const som = ac.serverObjectManager;
@@ -76,7 +86,6 @@ const proofJs = (wcids: number[], warm: number): string => `(() => {
       const p = o.mesh.getWorldPosition(new o.mesh.position.constructor()).project(cam);
       out.objects.push({ guid, wcid: o.weenieClassId, name: String(o.name || ''), ndc: [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.z * 100) / 100], onScreen: p.x >= -1 && p.x <= 1 && p.y >= -1 && p.y <= 1 && p.z >= -1 && p.z <= 1 });
     }
-    const cmp = (X, Y) => { let n = 0, big = 0, max = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = (y * w + x) * 4, d = Math.max(Math.abs(X[o] - Y[o]), Math.abs(X[o + 1] - Y[o + 1]), Math.abs(X[o + 2] - Y[o + 2])); if (d > 0) { n++; if (d > 8) big++; if (d > max) max = d; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } } return { nDiff: n, nBig: big, maxd: max, bbox: n ? [x0, y0, x1, y1] : null }; };
     out.noise = cmp(A, A2);
     out.onVsOff = cmp(A, B);
     out.targetsOnly = cmp(B, C);
@@ -118,7 +127,7 @@ async function main(): Promise<number> {
       const fin = await page.evaluate(FINISH_INSTALL_JS) as { found: boolean };
       if (!fin.found) { log('[offscreen-pixel] game loop not found'); return 3; }
       if ((await prebuildAcgl2(page, log)) !== 'built') { log('[offscreen-pixel] acgl2 not built'); return 3; }
-      const r = await page.evaluate(proofJs(wcids, warm)) as { ok: boolean; why?: string; png?: Record<string, string> } & Record<string, unknown>;
+      const r = await page.evaluate(proofJs(wcids, warm, Number(arg('rounds', '4')))) as { ok: boolean; why?: string; png?: Record<string, string> } & Record<string, unknown>;
       if (!r.ok || !r.png) { log(`[offscreen-pixel] ${r.why ?? 'no result'}`); return 3; }
       const dir = join(runsDir, `offscreen-pixel-${scenarioName}`);
       mkdirSync(dir, { recursive: true });
