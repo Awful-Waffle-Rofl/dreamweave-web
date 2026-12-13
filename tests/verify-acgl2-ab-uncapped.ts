@@ -237,14 +237,14 @@ describe('chunk page task (against a fake page)', () => {
     f.loopArgs.length = 0;
     const live = f.run('acgl2', 2, 3, { liveTime: true });
     expect(live.out).toMatchObject({ ok: true });
-    const a = f.loopArgs as number[];
+    const a = [...f.loopArgs] as number[]; // a copy: the array is emptied for the next chunk
     expect(a.length).toBe(5);
     expect(a.every((x) => x > 0)).toBe(true);
     for (let k = 1; k < a.length; k++) expect(a[k] - a[k - 1]).toBeCloseTo(LIVE_FRAME_MS, 9);
     // the next live chunk carries on from where this one ended (FrameClock never goes back), whatever the real clock says
     f.loopArgs.length = 0;
     f.run('acgl2', 1, 2, { liveTime: true });
-    const b = f.loopArgs as number[];
+    const b = [...f.loopArgs] as number[];
     expect(b[0]).toBeCloseTo(a[a.length - 1] + LIVE_FRAME_MS, 9);
     // a frozen chunk after a live one is frozen again, and the page clock and Date.now are the page's own once the chunk ends
     f.loopArgs.length = 0;
