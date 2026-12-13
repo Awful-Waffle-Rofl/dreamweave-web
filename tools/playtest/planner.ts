@@ -239,6 +239,12 @@ const TRAVEL_GOTO_RE = /^goto ((?:npc|step|set|loc) .*)$/;
 
 const MODE_RANK: Record<StepMode, number> = { real: 4, kill: 3, shortcut: 2, gap: 1, skip: 0 };
 
+/**
+ * anyOf rank. A leaf that needs setup items (a shard-given item stands in for a real route) ranks below EVERY non-gap leaf without them, whatever the
+ * modes, but above a gap and a skip: 1.5, between `gap` (1) and `shortcut` (2).
+ */
+const leafRank = (l: { mode: StepMode; setupItems: SetupItem[] }): number => (l.setupItems.length > 0 && MODE_RANK[l.mode] > MODE_RANK.gap ? 1.5 : MODE_RANK[l.mode]);
+
 // ------------------------------------------------------------------------------------------------------------------------------- utilities
 
 const shard = (verb: string, ifMissing?: boolean): Action => (ifMissing ? { kind: 'shard', verb, ifMissing: true } : { kind: 'shard', verb });
@@ -647,8 +653,8 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
   for (const l of leaves.slice(1)) {
-    const sameMode = MODE_RANK[l.mode] === MODE_RANK[best.mode];
-    if (MODE_RANK[l.mode] > MODE_RANK[best.mode] || (sameMode && l.organic && !best.organic) || (sameMode && l.organic === best.organic && l.setupItems.length < best.setupItems.length)) best = l;
+    const same = leafRank(l) === leafRank(best);
+    if (leafRank(l) > leafRank(best) || (same && l.organic && !best.organic) || (same && l.organic === best.organic && l.setupItems.length < best.setupItems.length)) best = l;
   }
   return best;
 }
@@ -835,6 +841,8 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
   const guide = pb.guides[guideId];
   if (guide === undefined) throw new Error(`guide ${guideId} is not in the playbook`);
   const strict = options.strict === true;
+  // Without `items` every unsourced item looks sourceless and would be given in setup: a strict plan on such a playbook proves nothing.
+  if (strict && (pb.schema < 2 || pb.items === undefined)) throw new Error('strict planning needs a schema 2 playbook with items (this one has none: every item would be given in setup)');
   const opts: PlanOptions = strict ? { ...options, travel: true, pickups: true, includeOptional: true } : options;
   const notes: string[] = [];
 

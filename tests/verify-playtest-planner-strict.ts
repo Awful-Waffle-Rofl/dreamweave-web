@@ -116,6 +116,8 @@ describe('strict TrainingAcademy golden plan', () => {
 
   it('the items nothing sources are given in setup and listed: the Calling Stone for greet, the Bellows for bellows', () => {
     expect(plan.setupItems).toEqual([{ wcid: 5084, name: 'Calling Stone', step: 'greet' }, { wcid: 12710, name: 'Bellows', step: 'bellows' }]);
+    // The step 8 pass bar: the golem token, the wasp wing and the orb are FOUGHT for, never setup-given.
+    expect(distinctSetupItems(plan).map((x) => x.wcid)).toEqual([5084, 12710]);
     expect(plan.mode).toBe('full');
     expect(planGuide(academy(), 'TrainingAcademy', { strict: true }).setup.map(describeAction)).not.toContain(`shard give ${WEAPON}`);
   });
@@ -327,5 +329,46 @@ describe('strict setup has at most one goto', () => {
     expect(gotos(p)).toHaveLength(1);
     const lines2 = p.setup.map(describeAction);
     expect(lines2.indexOf('shard goto step G a')).toBe(lines2.length - 2);
+  });
+});
+
+describe('strict anyOf and stamp ranking: a setup leaf is below a real route of any mode, above a gap', () => {
+  const handIn = { handIn: 700, npc: 600 };
+  const kill = { kill: 601, need: 1 };
+
+  it('anyOf [handIn of an unsourced item, kill] plans the fight in both orders, with no setup items', () => {
+    for (const anyOf of [[handIn, kill], [kill, handIn]]) {
+      const p = planS(pbOf([step('a', { anyOf })]));
+      expect(p.setupItems).toEqual([]);
+      expect(p.steps[0].mode).toBe('kill');
+      expect(p.steps[0].actions).toContainEqual({ kind: 'fight', creature: 601, count: 1 });
+    }
+  });
+
+  it('a setup leaf still beats a gap alternative, in both orders', () => {
+    const gap = { stampCount: 'C', need: 3 };
+    for (const anyOf of [[handIn, gap], [gap, handIn]]) {
+      const p = planS(pbOf([step('a', { anyOf })]));
+      expect(p.steps[0].mode).toBe('real');
+      expect(p.setupItems).toHaveLength(1);
+    }
+  });
+
+  it('a stamp with a Give writer on an unsourced item and a Death writer plans the fight', () => {
+    const p = planS(pbOf([step('a', { stamp: 'S' })], { writers: { s: [writer(600, 'Give', 700), writer(601, 'Death')] } }));
+    expect(p.steps[0].mode).toBe('kill');
+    expect(p.setupItems).toEqual([]);
+  });
+});
+
+describe('strict needs a playbook with items', () => {
+  it('a schema 1 playbook (or one with no items) throws', () => {
+    const pb = pbOf([step('a', { hasItem: 700 })]);
+    pb.schema = 1;
+    expect(() => planS(pb)).toThrow(/schema 2 playbook with items/);
+    const noItems = pbOf([step('a', { hasItem: 700 })]);
+    delete noItems.items;
+    expect(() => planS(noItems)).toThrow(/schema 2 playbook with items/);
+    expect(() => planGuide(pb, 'G')).not.toThrow();
   });
 });
