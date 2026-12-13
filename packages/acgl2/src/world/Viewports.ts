@@ -373,14 +373,15 @@ export class Viewport {
   private readonly resolved: ResolvedLens = { fovDeg: 45, near: CREATURE_MODE_NEAR };
   private readonly origins = new Float64Array(3);
   private readonly execCtx: ExecContext;
-  /** The pipeline table of the last `pipelines()` request that needed a variant (no culling, an image target's alpha), and what it was made from. */
-  private variant: ExecPipeline[] | null = null;
-  private variantBase: readonly ExecPipeline[] | null = null;
-  private variantImage = false;
-  private variantCull = false;
+  private noCullPipelines: ExecPipeline[] | null = null;
+  private noCullBase: readonly ExecPipeline[] | null = null;
+  /** The table of an image target (`ViewportTarget.image`: coverage alpha, see `imagePipelinesFor`), with or without culling, and what it was made from. */
+  private imageTable: ExecPipeline[] | null = null;
+  private imageBase: readonly ExecPipeline[] | null = null;
+  private imageCull = false;
   /** Whether the render in progress draws into an image target (`ViewportTarget.image`): read by `pipelines()`, which the particle layer calls too. */
   private imageMode = false;
-  /** The pixel size of the target the render in progress draws into (the rect, or the whole image target): ints in fields, because a double passed to `prepareFrame` would box. */
+  /** The pixel size of the target the render in progress draws into (the rect, or the whole image target); `prepareFrame` takes the aspect from them. */
   private renderW = 1;
   private renderH = 1;
   private off: ViewportOffscreen | null = null;
@@ -489,7 +490,7 @@ export class Viewport {
   }
 
   /** The context was lost and restored: the uniform objects are gone. */
-  contextLost(): void { this.ubos = null; this.variant = null; this.variantBase = null; this.off?.contextLost(); }
+  contextLost(): void { this.ubos = null; this.noCullPipelines = null; this.noCullBase = null; this.imageTable = null; this.imageBase = null; this.off?.contextLost(); }
 
   /** Remove every object (and the items they hold) and free the uniform objects. */
   dispose(): void {
@@ -523,19 +524,29 @@ export class Viewport {
 
   private pipelines(): readonly ExecPipeline[] | null {
     const base = this.host.standardPipelines();
-    const image = this.imageMode;
-    if (!base || (!this.cullNone && !image)) return base;
-    if (this.variant === null || this.variantBase !== base || this.variantImage !== image || this.variantCull !== this.cullNone) {
+    if (!base) return base;
+    if (this.imageMode) return this.imagePipelinesFor(base);
+    if (!this.cullNone) return base;
+    if (this.noCullPipelines === null || this.noCullBase !== base) { this.noCullPipelines = base.map((p) => ({ ...p, cullBack: false })); this.noCullBase = base; }
+    return this.noCullPipelines;
+  }
+
+  /**
+   * The table for an image target: an image keeps COVERAGE in alpha, so a source-alpha blend gets separate alpha factors (`a + (1 - a) * dst.a`; the colour's own
+   * factors would give `a * a`). Kept apart from the canvas path's table on purpose: folding both into one cache cost that path 40 B a frame
+   * (tests/verify-acgl2-viewport-alloc.ts; the mechanism was not traced).
+   */
+  private imagePipelinesFor(base: readonly ExecPipeline[]): readonly ExecPipeline[] {
+    if (this.imageTable === null || this.imageBase !== base || this.imageCull !== this.cullNone) {
       const gl = this.host.gl, cullNone = this.cullNone;
-      this.variant = base.map((p) => {
+      this.imageTable = base.map((p) => {
         let q = cullNone ? { ...p, cullBack: false } : p;
-        // An image target keeps COVERAGE in alpha: a source-alpha blend gives alpha `a + (1 - a) * dst.a` (the colour factors alone would give `a * a`).
-        if (image && q.blend !== null && q.blend.src === gl.SRC_ALPHA) q = { ...q, blend: { src: q.blend.src, dst: q.blend.dst, srcA: gl.ONE, dstA: q.blend.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA } };
+        if (q.blend !== null && q.blend.src === gl.SRC_ALPHA) q = { ...q, blend: { src: q.blend.src, dst: q.blend.dst, srcA: gl.ONE, dstA: q.blend.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA } };
         return q;
       });
-      this.variantBase = base; this.variantImage = image; this.variantCull = cullNone;
+      this.imageBase = base; this.imageCull = this.cullNone;
     }
-    return this.variant;
+    return this.imageTable;
   }
 
   /**
@@ -585,10 +596,7 @@ export class Viewport {
     return this.drawn;
   }
 
-  /**
-   * The viewport, the scissor and the clear of one render (the rect's pixels). A method of its own on purpose: `render` is called with a double (the time) and V8 inlines it into
-   * the caller only while it stays small; once it is not inlined the double argument boxes (16 B a frame, tests/verify-acgl2-viewport-alloc.ts).
-   */
+  /** The viewport, the scissor and the clear of one render (the target's pixels): the rect's, or the whole image target. */
   private clearTarget(rx: number, ry: number, rw: number, rh: number, image: boolean): void {
     const h = this.host, cache = h.cache, gl = h.gl;
     cache.viewport(rx, ry, rw, rh);
