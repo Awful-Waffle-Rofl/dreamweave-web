@@ -292,13 +292,13 @@ describe('hidden state, as retail has it (set_nodraw @ 0050fca0, set_hidden @ 00
     });
   }
 
-  it('Hidden alone (no NoDraw) stays drawn even though three hides the root (mesh.visible false, as ServerObjectManager.applyVisibility leaves it); a root culled by its cell is still not drawn', () => {
+  for (const visible of [false, true]) it(`Hidden alone (no NoDraw): the feed does not read mesh.visible for a Hidden-only root (three draws it too since #495), mesh.visible=${visible}; a root culled by its cell is still not drawn`, () => {
     const a = creature(0x80000032), c = creature(0x80000035, 60);
     const r = rig([a, c]);
     r.run(2);
     const h = r.feed.handleOf(a.guid);
     a.physicsState = PhysicsState.Hidden;
-    a.mesh.visible = false; // what three does to a Hidden root
+    a.mesh.visible = visible; // the feed must not depend on it
     r.run(5);
     expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(r.layer.posed.has(h)).toBe(true);

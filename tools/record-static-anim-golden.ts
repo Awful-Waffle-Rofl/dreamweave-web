@@ -84,8 +84,8 @@ for (const setupId of SETUPS) {
 
 /**
  * SetOmega spinners: three's own path (main.ts wires `StaticAnimationDriver.onHook` to `PhysicsScriptPlayer.executeHook`, and the frame loop calls
- * `PhysicsScriptPlayer.update(dt)`), driven with dt = 1 s so that three's angle `|omega| * dt` is `|omega|` radians a step - the angle retail's
- * `Frame::grotate` applies per step. What is recorded is the root Group's quaternion after each step (three's spin is premultiplied onto it).
+ * `PhysicsScriptPlayer.update(dt)`). What is recorded is each setup's omega, read from `group.userData.omega` after the SetOmega hook fires
+ * (the update loop only exists to fire it).
  * 20005ac (omega z -0.0384), 2000494 (z -0.0268), 20004b0 (z +0.00934) are real Holtburg statics.
  */
 const OMEGA_SETUPS = [0x020005ac, 0x02000494, 0x020004b0];
@@ -102,13 +102,11 @@ for (const setupId of OMEGA_SETUPS) {
   const scripts = new PhysicsScriptPlayer({ getListenerPos: () => ({ x: 0, y: 0, z: 0 }) } as any);
   const driver = new StaticAnimationDriver({ loadAnimation: (id) => (id === animId ? anim : null), onHook: (hook, anchor) => scripts.executeHook(hook, anchor) });
   driver.attach(group);
-  const quats: number[][] = [[group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]];
   for (let k = 1; k <= OMEGA_STEPS; k++) {
     driver.update(1);
     scripts.update(1);
-    quats.push([group.quaternion.x, group.quaternion.y, group.quaternion.z, group.quaternion.w]);
   }
-  omegaModels.push({ setupId, animId, animFrames: anim.numFrames, omega: (group.userData.omega as { x: number; y: number; z: number } | undefined) ?? null, quats });
+  omegaModels.push({ setupId, animId, animFrames: anim.numFrames, omega: (group.userData.omega as { x: number; y: number; z: number } | undefined) ?? null });
 }
 const doc = {
   note: 'Recorded by tools/record-static-anim-golden.ts from the three.js StaticAnimationDriver on real dat Setups; see its header. Do not edit by hand.',
