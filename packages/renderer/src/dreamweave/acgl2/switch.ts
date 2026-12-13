@@ -8,6 +8,15 @@ export function acgl2Requested(search: string): boolean {
 }
 
 /**
+ * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) honours the `?acgl2=1` switch and nothing else: every other `?acgl2*`
+ * parameter is a debug knob and is dropped, so the page runs on the defaults. `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
+ */
+export function acgl2SearchFor(search: string, diagTools: boolean): string {
+  if (diagTools) return search;
+  return acgl2Requested(search) ? '?acgl2=1' : '';
+}
+
+/**
  * `?acgl2filter=linear` builds acgl2's texture arrays the way three.js filters (SRGB8_ALPHA8, mips averaged in linear light). A MEASUREMENT
  * switch for the gamma-vs-linear question (docs/acgl2-light-parity.md), not a look: anything else, or no parameter, is retail's gamma-space filtering.
  */
