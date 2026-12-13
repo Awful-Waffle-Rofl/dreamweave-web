@@ -38,7 +38,7 @@ describe('a second viewport allocates (almost) nothing per frame', () => {
       for (let i = 0; i < 30000; i++) once(); // JIT warm-up (the compiler's own garbage must be done before the probe), and the lists reach their size
       const delta = youngGrowth(once, 8000);
       expect(delta).toBeGreaterThanOrEqual(0);
-      // (A4.8c.1: passing the aspect to prepareFrame as a double argument put the canvas path at 109 B a frame, over this ceiling; it travels in int fields now.)
+      // (A4.8c.1: passing the aspect to prepareFrame as a double argument put the canvas path at 109 B a frame, over this ceiling; it travels in int fields now, and the viewport / scissor / clear block is its own method so `render` stays small enough for V8 to inline into its caller: the time is a double argument, and a `render` that is not inlined boxes it.)
       // A MEASUREMENT with a ceiling, not a zero: about 69 bytes a frame remain (sim, 2026-12-12: 549728 bytes over 8000 frames), all of it in
       // Viewport.prepareFrame. A probe of its pieces put ~21 B on the double stores into the lastFrame / frameIn fields and none on the shared
       // flushes, the fill, the sorts or the executor; the rest is not pinned down. The ceiling (100 B a frame) still catches the ~245 B a frame

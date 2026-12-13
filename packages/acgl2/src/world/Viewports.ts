@@ -570,17 +570,7 @@ export class Viewport {
     cache.bindTexture2D(TEX_UNIT_SURFACES, h.surfaces.tex.texture);
     this.ubos.bind();
     h.lights?.bind();
-    cache.viewport(rx, ry, rw, rh);
-    cache.setScissorTest(true);
-    cache.scissorBox(rx, ry, rw, rh);
-    cache.depthMask(true);
-    cache.colorMask(true, true, true, true);
-    let mask = gl.DEPTH_BUFFER_BIT;
-    const cc = this.clearColor;
-    if (cc) { gl.clearColor(cc[0], cc[1], cc[2], cc[3]); mask |= gl.COLOR_BUFFER_BIT; }
-    else if (image) { gl.clearColor(0, 0, 0, 0); mask |= gl.COLOR_BUFFER_BIT; } // an image target starts transparent: what nothing covers reads alpha 0
-    gl.clear(mask);
-    cache.note(mask === gl.DEPTH_BUFFER_BIT ? 1 : 2);
+    this.clearTarget(rx, ry, rw, rh, image);
     const ctx = this.execCtx;
     ctx.vao = h.vao; ctx.pipelines = pl;
     // The particle layer (A4.8b), laid out for THIS camera. Its Frame block is the one just bound, so its draws read the viewport's view, not the world's.
@@ -593,6 +583,25 @@ export class Viewport {
     cache.setScissorTest(false);
     this.drawn.records = this.opN + this.tailN; this.drawn.alphaRecords = this.alN;
     return this.drawn;
+  }
+
+  /**
+   * The viewport, the scissor and the clear of one render (the rect's pixels). A method of its own on purpose: `render` is called with a double (the time) and V8 inlines it into
+   * the caller only while it stays small; once it is not inlined the double argument boxes (16 B a frame, tests/verify-acgl2-viewport-alloc.ts).
+   */
+  private clearTarget(rx: number, ry: number, rw: number, rh: number, image: boolean): void {
+    const h = this.host, cache = h.cache, gl = h.gl;
+    cache.viewport(rx, ry, rw, rh);
+    cache.setScissorTest(true);
+    cache.scissorBox(rx, ry, rw, rh);
+    cache.depthMask(true);
+    cache.colorMask(true, true, true, true);
+    let mask = gl.DEPTH_BUFFER_BIT;
+    const cc = this.clearColor;
+    if (cc) { gl.clearColor(cc[0], cc[1], cc[2], cc[3]); mask |= gl.COLOR_BUFFER_BIT; }
+    else if (image) { gl.clearColor(0, 0, 0, 0); mask |= gl.COLOR_BUFFER_BIT; } // an image target starts transparent: what nothing covers reads alpha 0
+    gl.clear(mask);
+    cache.note(mask === gl.DEPTH_BUFFER_BIT ? 1 : 2);
   }
 
   /**
