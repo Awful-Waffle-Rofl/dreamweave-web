@@ -12,6 +12,7 @@ import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
+import { meshProbeName, meshProbeSource, parseVsProbe } from './shaders/index.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
@@ -363,6 +364,9 @@ export class Acgl2 {
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
+  /** H11 vertex probe (debug; shaders/vsProbe.ts): the active mask and the name of the mesh program the standard pipelines use. */
+  private vsProbeMask = 0;
+  private meshProgramName = 'mesh';
 
   private readonly initOpts: Acgl2Init;
 
@@ -463,9 +467,31 @@ export class Acgl2 {
     const fail = this.programs.finish();
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
-    this.pipelines = makeStandardPipelines(this.gl, this.programs);
+    this.pipelines = makeStandardPipelines(this.gl, this.programs, this.meshProgramName);
     return null;
   }
+
+  /**
+   * H11 (debug only, default none): `spec` names vertex-probe tokens (shaders/vsProbe.ts); '' / 'none' restores the production programs and executor. A probe
+   * BREAKS PIXELS. A token that changes the `mesh` vertex shader compiles that variant on first use (a synchronous link at the next draw) and rebuilds the pipeline table.
+   */
+  setVsProbe(spec: string): void {
+    const mask = parseVsProbe(spec);
+    if (mask === this.vsProbeMask) return;
+    this.vsProbeMask = mask;
+    this.executor.setProbe(mask);
+    const name = meshProbeName(mask);
+    if (name !== this.meshProgramName) {
+      this.meshProgramName = name;
+      if (this.programs) {
+        if (name !== 'mesh' && !this.programs.programs.has(name)) { this.programs.compile([meshProbeSource(this.shaderParams, mask)]); this.programsDone = false; this.pipelines = null; }
+        else if (this.programsDone && this.healthState.ok) this.pipelines = makeStandardPipelines(this.gl, this.programs, name);
+      }
+    }
+  }
+
+  /** H11 vsfix (default off here; the host's `?acgl2vsfix` knob decides): the executor leaves vertex attribute 3 disabled for every program that does not read it. Pixel-neutral. */
+  setVsFix(on: boolean): void { this.executor.setLeanAttribs(on); }
 
   private wantsMulti(o?: Partial<ExecOptions>): boolean {
     return !!(o?.multidraw && this.caps.multiDraw);
@@ -1129,6 +1155,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
+    this.vsProbeMask = 0; this.meshProgramName = 'mesh'; this.executor.setProbe(0); // H11: the probe variants went with the old programs; the host re-applies its knob next frame
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     mutable.arena = new MeshArena(gl, init.arena);

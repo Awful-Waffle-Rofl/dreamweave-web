@@ -33,6 +33,7 @@ import type { GlStateCache, MultiDrawExt } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import { MULTIDRAW_MAX_RUN } from '../shaders/common.js';
 import { TEX_UNIT_ARRAY } from '../gl/Units.js';
+import { VSP_NODRAW, VSP_NOEXEC, VSP_NOUNIFORM, VSP_SCISSOR } from '../shaders/vsProbe.js';
 
 export const REC_INTS = 6;
 export const REC_PIPELINE = 0;
@@ -86,6 +87,12 @@ interface ProgramLast { part: number; slot: number; pass: number }
 
 export class Executor {
   private opts: ExecOptions = { coalesce: false, multidraw: false };
+  /** H11 probe mask (shaders/vsProbe.ts): 0 = off, and then `execute` takes exactly the production path. */
+  private probe = 0;
+  /** H11 vsfix: vertex attribute 3 (the baked vertex colour, read only by the `cell` programs) is disabled while any other program draws, so the driver validates and fetches three attributes per draw instead of four. */
+  private leanAttribs = false;
+  /** Whether attribute 3 is enabled on the arena VAO right now (only meaningful inside a run). */
+  private attr3 = true;
   private readonly last = new Map<LinkedProgram, ProgramLast>();
   private readonly multiParts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiCounts = new Int32Array(MULTIDRAW_MAX_RUN);
@@ -103,6 +110,12 @@ export class Executor {
   /** Merge switches. Does NOT build the gl_DrawID programs: use `Acgl2.setExecutorOptions` for that. */
   setOptions(o: Partial<ExecOptions>): void { this.opts = { ...this.opts, ...o }; }
 
+  /** H11: lean attribute state on/off (see `leanAttribs`). Takes effect at the next `execute`. */
+  setLeanAttribs(on: boolean): void { this.leanAttribs = on; }
+
+  /** H11 (debug): the executor half of a vertex probe (scissor, nouniform). 0 = off. */
+  setProbe(mask: number): void { this.probe = mask; }
+
   /** Forget the per-program uniform shadow (call with GlStateCache.invalidate()). */
   reset(): void { this.last.clear(); }
 
@@ -119,6 +132,10 @@ export class Executor {
     const c = this.cache;
     const gl = c.gl;
     c.useProgram(prog.handle);
+    if (this.leanAttribs) {
+      const want = prog.name.startsWith('cell');
+      if (want !== this.attr3) { if (want) gl.enableVertexAttribArray(3); else gl.disableVertexAttribArray(3); c.note(1); this.attr3 = want; }
+    }
     if (pl.blend) {
       c.setBlend(true);
       c.blendFuncSeparate(pl.blend.src, pl.blend.dst, pl.blend.srcA ?? pl.blend.src, pl.blend.dstA ?? pl.blend.dst); // the alpha channel follows the colour's factors unless the pipeline says otherwise (a viewport's image target does)
@@ -147,6 +164,29 @@ export class Executor {
    * `first` (default 0) lets one list be run in two segments (the indoor view's landscape, a depth clear, then the cells).
    */
   execute(list: Int32Array, recordCount: number, ctx: ExecContext, first = 0): ExecSummary {
+    if (this.probe !== 0) {
+      if ((this.probe & VSP_NOEXEC) !== 0) { const z = this.sum; z.records = 0; z.drawCalls = 0; z.coalescedRuns = 0; z.multiRuns = 0; z.multiFallback = false; return z; }
+      if ((this.probe & VSP_SCISSOR) !== 0) return this.executeScissored(list, recordCount, ctx, first);
+    }
+    return this.executeRun(list, recordCount, ctx, first);
+  }
+
+  /** H11 probe: the same run inside a 1x1 scissor at the viewport centre (the previous box and test state are put back after). */
+  private executeScissored(list: Int32Array, recordCount: number, ctx: ExecContext, first: number): ExecSummary {
+    const c = this.cache;
+    const gl = c.gl;
+    const vp = gl.getParameter(gl.VIEWPORT) as Int32Array;
+    const box = (gl.getParameter(gl.SCISSOR_BOX) as Int32Array | null) ?? vp; // a context that cannot say gets the viewport back
+    const px = box[0], py = box[1], pw = box[2], ph = box[3];
+    c.setScissorTest(true);
+    c.scissorBox(vp[0] + (vp[2] >> 1), vp[1] + (vp[3] >> 1), 1, 1);
+    const s = this.executeRun(list, recordCount, ctx, first);
+    c.setScissorTest(false);
+    c.scissorBox(px, py, pw, ph);
+    return s;
+  }
+
+  private executeRun(list: Int32Array, recordCount: number, ctx: ExecContext, first: number): ExecSummary {
     const c = this.cache;
     const gl = c.gl;
     const sum = this.sum;
@@ -156,6 +196,7 @@ export class Executor {
     const haveMulti = wantMulti && this.multiDraw != null;
     if (wantMulti && !haveMulti) sum.multiFallback = true;
     c.bindVertexArray(ctx.vao);
+    this.attr3 = true; // the arena enables attribute 3; a lean run puts it back before it returns
 
     let curPl: ExecPipeline | null = null;
     let curProg: LinkedProgram | null = null;
@@ -212,12 +253,13 @@ export class Executor {
           run++;
         }
       }
-      if (last.part !== part || last.slot !== slot) { c.uniform2i(prog.uDraw, part, slot); last.part = part; last.slot = slot; }
+      if ((last.part !== part || last.slot !== slot) && ((this.probe & VSP_NOUNIFORM) === 0 || last.part === -1)) { c.uniform2i(prog.uDraw, part, slot); last.part = part; last.slot = slot; }
       if (run > 1) { c.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4, run); sum.coalescedRuns++; }
-      else c.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
+      else if ((this.probe & VSP_NODRAW) === 0) c.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
       sum.drawCalls++;
       i += run;
     }
+    if (!this.attr3) { gl.enableVertexAttribArray(3); c.note(1); this.attr3 = true; }
     return sum;
   }
 }

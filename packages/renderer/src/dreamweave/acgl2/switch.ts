@@ -135,6 +135,27 @@ export interface Acgl2Knobs {
   objects: Acgl2ObjectKnobs;
   /** The world emitters (A4.4c): acgl2 draws the particle systems of statics, scenery, server objects and the player (default on). `?acgl2particles=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
   particles: boolean;
+  /**
+   * H11 (debug, default '' = off): `?acgl2vsprobe=<tokens>` (tokens joined with `+`: scissor, fakeplace, fakefetch, nosurf, noattr, noalu, nouniform, all; see acgl2 `shaders/vsProbe.ts`) deletes
+   * the named vertex-stage / per-draw suspects from acgl2's mesh pass to attribute its cost. It BREAKS PIXELS and is for the A/B tool only; read every frame (A/B arms `acgl2-vp-*`).
+   */
+  vsProbe: string;
+  /**
+   * H11 `?acgl2vsfix=1` (default OFF until its A/B is in): the executor keeps vertex attribute 3 (baked colour, read only by the env-cell programs) disabled while any other program draws. Pixel-neutral (the
+   * attribute is never read there); `?acgl2vsfix=0` is the kill switch once it defaults on. Read every frame (A/B arms `acgl2-vsfix`, `acgl2-novsfix`).
+   */
+  vsFix: boolean;
+}
+
+/** `?acgl2vsfix=1` (also `true`, `on`, `yes`) turns the H11 vertex-attribute fix on. */
+export function acgl2VsFixFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2vsfix');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+}
+
+/** `?acgl2vsprobe=<tokens>`: the raw spec ('' when absent); the core parses it (unknown tokens do nothing). */
+export function acgl2VsProbeFromSearch(search: string): string {
+  return (new URLSearchParams(search).get('acgl2vsprobe') ?? '').trim().toLowerCase();
 }
 
 /** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
@@ -153,7 +174,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: acgl2ParticlesFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: acgl2ParticlesFromSearch(search), vsProbe: acgl2VsProbeFromSearch(search), vsFix: acgl2VsFixFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

@@ -58,9 +58,10 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
   return m;
 })();
 
-export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
-  const mesh = programs.get('mesh');
-  const meshMulti = programs.programs.get('meshMulti');
+/** `meshName` is the program the mesh pipelines use: `mesh`, or an H11 probe variant (debug only; it has no gl_DrawID twin). */
+export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, meshName = 'mesh'): ExecPipeline[] {
+  const mesh = programs.get(meshName);
+  const meshMulti = meshName === 'mesh' ? programs.programs.get('meshMulti') : undefined;
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
   const cell = programs.get('cell');

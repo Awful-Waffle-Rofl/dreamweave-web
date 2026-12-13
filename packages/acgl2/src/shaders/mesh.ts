@@ -14,8 +14,10 @@ import {
   GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
+import { VSP_NOALU, VSP_NOATTR, VSP_NOSURF } from './vsProbe.js';
 
 export function meshVertex(p: ShaderParams): string {
+  if (p.vsProbe) return meshVertexProbe(p);
   return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
@@ -40,6 +42,39 @@ void main() {
   float dt = detailTiling();
   v_dt = dt;
   v_duv = a_uv * dt;
+}
+`;
+}
+
+/** H11 probe variant of `meshVertex` (see vsProbe.ts): the same program with the named suspects deleted. Never built unless `?acgl2vsprobe` names a shader token. */
+function meshVertexProbe(p: ShaderParams): string {
+  const m = p.vsProbe ?? 0;
+  const noAttr = (m & VSP_NOATTR) !== 0, noSurf = (m & VSP_NOSURF) !== 0, noAlu = (m & VSP_NOALU) !== 0;
+  return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}invariant gl_Position;
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec2 a_uv;
+${GLSL_BLOCKS}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}${GLSL_DETAIL_TILING_MESH}out vec2 v_uv;
+out vec3 v_light;
+out vec2 v_fog;
+flat out int v_slot;
+flat out vec2 v_part;
+flat out float v_dt;
+out vec2 v_duv;
+void main() {
+  vec3 n;
+  vec2 uv = ${noAttr ? 'vec2(0.5)' : 'a_uv'};
+  vec3 rel = partToCameraRel(a_pos, ${noAttr ? 'vec3(0.0, 0.0, 1.0)' : 'a_normal'}, n);
+  gl_Position = u_viewProj * vec4(rel, 1.0);
+  v_fog = ${noAlu ? 'vec2(0.0, 1.0)' : 'vertexFog(gl_Position.w)'};
+  v_light = ${noAlu ? 'vec3(1.0)' : 'vertexLightD(n, partDiffuse())'};
+  vec4 s1 = ${noSurf ? 'vec4(0.0)' : 'texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0)'};
+  v_uv = uv + s1.yz * u_fogParams.w;
+  v_slot = u_draw.y;
+  v_part = g_partMeta.zw;
+  float dt = ${noAlu ? '0.0' : 'detailTiling()'};
+  v_dt = dt;
+  v_duv = uv * dt;
 }
 `;
 }

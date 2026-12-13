@@ -25,6 +25,7 @@
 import { BLOCK_TEX_WIDTH } from '../gl/Capabilities.js';
 import { LIGHT_SET_OBJECT_BASE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../gl/Lights.js';
 import { PART_DETAIL_BUILDING } from '../gl/DataTextures.js';
+import { VSP_FAKEFETCH, VSP_FAKEPLACE } from './vsProbe.js';
 
 export const GLSL_VERSION = '#version 300 es\n';
 
@@ -121,6 +122,8 @@ export interface ShaderParams {
   multiDraw?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
+  /** H11 vertex probe, `shaders/vsProbe.ts` shader bits (0 / absent = the production program, byte-identical). Only the `mesh` program reads it. */
+  vsProbe?: number;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
@@ -135,6 +138,7 @@ export function multiDrawHeader(p: ShaderParams): string {
  * u_multiPart[gl_DrawID] instead). Declares `worldRel(pos, normal, out normal)` = camera-relative position of the vertex.
  */
 export function partFetch(p: ShaderParams): string {
+  if (p.vsProbe && (p.vsProbe & (VSP_FAKEPLACE | VSP_FAKEFETCH)) !== 0) return partFetchProbe(p);
   const partExpr = p.multiDraw ? 'u_multiPart[gl_DrawID]' : 'u_draw.x + gl_InstanceID';
   return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
 uniform ivec2 u_draw;
@@ -161,6 +165,36 @@ vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
   vec3 ns = nrm / max(sc2, vec3(1e-12));
   nrmWorld = normalize(vec3(dot(r0.xyz, ns), dot(r1.xyz, ns), dot(r2.xyz, ns)));
   return w + blockOffset(int(meta.x + 0.5) & 4095).xyz;
+}
+`;
+}
+
+/**
+ * H11 probe replacement of `partToCameraRel` (see vsProbe.ts): the part is placed in front of the camera from the part index, the matrix is the identity. With
+ * `fakefetch` the five real fetches of the production shader are issued too and consumed by a branch real data cannot take.
+ */
+function partFetchProbe(p: ShaderParams): string {
+  const fetch = ((p.vsProbe ?? 0) & VSP_FAKEFETCH) !== 0;
+  return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
+uniform ivec2 u_draw;
+const int PARTS_PER_ROW = ${p.partsPerRow};
+vec4 g_partMeta;
+float partDiffuse() { return 1.0; }
+vec3 partToCameraRel(vec3 pos, vec3 nrm, out vec3 nrmWorld) {
+  int part = u_draw.x + gl_InstanceID;
+  vec3 fwd = normalize(vec3(u_viewProj[0][3], u_viewProj[1][3], u_viewProj[2][3]));
+  vec3 side = normalize(cross(fwd, vec3(0.0, 0.0, 1.0)) + vec3(1e-4));
+  vec3 w = pos + fwd * (6.0 + float(part & 7)) + side * (float((part >> 3) & 7) - 3.5) * 1.5;
+  g_partMeta = vec4(0.0, 0.0, 0.0, -1.0);
+${fetch ? `  ivec2 t = ivec2((part % PARTS_PER_ROW) * 4, part / PARTS_PER_ROW);
+  vec4 r0 = texelFetch(u_parts, t, 0);
+  vec4 r1 = texelFetch(u_parts, t + ivec2(1, 0), 0);
+  vec4 r2 = texelFetch(u_parts, t + ivec2(2, 0), 0);
+  vec4 meta = texelFetch(u_parts, t + ivec2(3, 0), 0);
+  vec4 bo = blockOffset(int(meta.x + 0.5) & 4095);
+  if (r0.x + r1.y + r2.z + meta.x + bo.x + bo.w > 3.0e38) w += vec3(1.0);
+` : ''}  nrmWorld = nrm;
+  return w;
 }
 `;
 }

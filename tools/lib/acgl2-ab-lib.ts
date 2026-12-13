@@ -21,6 +21,10 @@ export interface ArmSpec {
   readonly noWatch?: boolean;
   /** `knobs.objects.dynFeed` (H4): 1 = compose only parts whose inputs changed, 2 = also pad the filing. */
   readonly dynFeed?: 1 | 2;
+  /** H11 vertex probe spec (`knobs.vsProbe`, see packages/acgl2/src/shaders/vsProbe.ts): breaks pixels, for attribution only. */
+  readonly vsProbe?: string;
+  /** H11 vsfix (`knobs.vsFix`): 'on' / 'off' force it, 'default' leaves what the host built the page with (`?acgl2vsfix`). */
+  readonly vsFix?: 'on' | 'off';
   /** The world emitters stay on three (`knobs.particles` false): the frame as it was before A4.4c. */
   readonly noParticles?: boolean;
   /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
@@ -36,9 +40,21 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
   { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
   { name: 'acgl2-dynfeed2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 2, what: 'dynfeed plus per-part filing padded by 2 m, so an animating part is not re-filed while it stays inside its filed circle (?acgl2dynfeed=2)' },
+  { name: 'acgl2-vsfix', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', vsFix: 'on', what: 'the acgl2 frame with vertex attribute 3 disabled for the programs that do not read it (?acgl2vsfix=1)' },
+  { name: 'acgl2-novsfix', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', vsFix: 'off', what: 'the acgl2 frame with the H11 attribute fix forced off (the baseline once it defaults on)' },
   { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
   { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
+  { name: 'vp-base', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor', what: 'H11 probe: 1x1 scissor only: the opaque pass with rasteriser and fragment work removed (vertex + setup + submission remain)' },
+  { name: 'vp-fakeplace', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+fakeplace', what: 'H11 probe: scissor, parts placed in front of the camera with NO part-texture or block-offset fetch' },
+  { name: 'vp-fakefetch', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+fakefetch', what: 'H11 probe: scissor, the same placement plus the five real texel fetches per vertex (fakefetch - fakeplace = matrix fetch cost)' },
+  { name: 'vp-nosurf', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+nosurf', what: 'H11 probe: scissor, vertex stage without the surface-record fetch' },
+  { name: 'vp-noattr', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+noattr', what: 'H11 probe: scissor, vertex stage reading only a_pos (no normal, no uv)' },
+  { name: 'vp-noalu', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+noalu', what: 'H11 probe: scissor, vertex stage without fog, vertex light and detail tiling' },
+  { name: 'vp-nouniform', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+nouniform', what: 'H11 probe: scissor, no per-draw u_draw update after the first draw' },
+  { name: 'vp-nodraw', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'scissor+nodraw', what: 'H11 probe: scissor, the executor issues state and uniforms but no drawElements' },
+  { name: 'vp-noexec', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'noexec', what: 'H11 probe: the executor issues no GL call at all (CPU list work remains)' },
+  { name: 'vp-all', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', vsProbe: 'all', what: 'H11 probe: scissor and every deletion above at once (the floor of the opaque pass)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -130,7 +146,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, vsProbe = ${JSON.stringify(s.vsProbe ?? '')}, vsFixMode = ${JSON.stringify(s.vsFix ?? 'default')};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -156,7 +172,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.particles = !noParticles; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.vsProbe = vsProbe; if (window.__acgl2VsFixDefault === undefined) window.__acgl2VsFixDefault = ac.acgl2.knobs.vsFix === true; ac.acgl2.knobs.vsFix = vsFixMode === 'on' ? true : vsFixMode === 'off' ? false : window.__acgl2VsFixDefault; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -203,7 +219,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.particles = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.vsProbe = ''; ac.acgl2.knobs.vsFix = window.__acgl2VsFixDefault === true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

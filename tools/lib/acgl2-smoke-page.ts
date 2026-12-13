@@ -639,6 +639,32 @@ function main(): unknown {
   results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) && eq(pframes.plain, pframes.coalesce) && eq(cframes.plain, cframes.coalesce) });
   results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw) && eq(pframes.plain, pframes.multidraw) && eq(cframes.plain, cframes.multidraw), note: ext });
   out.modeStats = sums;
+  // 12b. H11 vertex probe (debug): every variant must link and draw without a GL error, and turning the probe off must give back the plain frame byte for byte,
+  // with the scissor test and box where they were.
+  a.setExecutorOptions(modes.plain);
+  frame();
+  const boxBefore = Array.from(gl.getParameter(gl.SCISSOR_BOX) as Int32Array).join(',');
+  for (const spec of ['scissor', 'scissor+fakeplace', 'scissor+fakefetch', 'nosurf', 'noattr', 'noalu', 'nouniform', 'scissor+nodraw', 'noexec', 'all']) {
+    a.setVsProbe(spec);
+    const f = a.finishPrograms();
+    if (f) { out.linkFailure = `vsprobe ${spec}: ${f}`; return out; }
+    draw(sameSurface);
+    results.push({ name: `vsprobe ${spec}: links and draws without a GL error`, samples: [], ok: gl.getError() === 0 && a.health.ok });
+    frame();
+  }
+  a.setVsProbe('');
+  a.finishPrograms();
+  const probeOff = draw(sameSurface);
+  results.push({ name: 'vsprobe off: the frame is byte-identical to the plain frame', samples: [], ok: eq(frames.plain, probeOff) });
+  results.push({ name: 'vsprobe off: scissor test off and the scissor box restored', samples: [], ok: !gl.isEnabled(gl.SCISSOR_TEST) && Array.from(gl.getParameter(gl.SCISSOR_BOX) as Int32Array).join(',') === boxBefore });
+  // 12c. H11 vsfix (vertex attribute 3 off for programs that do not read it): the mesh frame and the cell-program frame are byte-identical to the plain ones
+  a.setVsFix(true);
+  const lean = draw(sameSurface);
+  frame({ ambient: AMB });
+  const leanCell = draw(rowsFor(cellParts.slice(0, 3)), hostile);
+  a.setVsFix(false);
+  results.push({ name: 'vsfix: mesh frame and cell-program frame are byte-identical to the plain frames', samples: [], ok: eq(frames.plain, lean) && eq(cframes.plain, leanCell) && gl.getError() === 0 });
+  frame();
   e.err('end of main scenarios');
   a.dispose();
 
