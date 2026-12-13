@@ -31,12 +31,12 @@ import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control
 import type { ShardControl, ShardResult } from './shard-control.ts';
 import type { AgentPort } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
-import { describeAction } from './planner.ts';
+import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
-import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
+import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, SetupItem, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
+import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -980,19 +980,13 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   }
 }
 
-/** The items the plan's setup gives (`Plan.setupItems`, added by the strict planner); empty while the field is absent. */
-function setupItemsOf(plan: Plan): SetupItem[] {
-  const v = (plan as { setupItems?: unknown }).setupItems;
-  return Array.isArray(v) ? v.filter((x): x is SetupItem => typeof x === 'object' && x !== null && typeof (x as SetupItem).wcid === 'number' && typeof (x as SetupItem).name === 'string' && typeof (x as SetupItem).step === 'string').map((x) => ({ wcid: x.wcid, name: x.name, step: x.step })) : [];
-}
-
 /** The kit the run's `extraSetup` gave (`give <wcid> [n]` actions), as setup items: named from what the server called them when it is known. */
 function extraSetupItems(extra: readonly Action[], names: ReadonlyMap<string, string> | undefined): SetupItem[] {
   const out: SetupItem[] = [];
   for (const a of extra) {
     const t = a.kind === 'shard' ? a.verb.trim().split(/\s+/) : [];
     if (t[0] !== 'give' || !/^\d+$/.test(t[1] ?? '')) continue;
-    out.push({ wcid: Number(t[1]), name: names?.get(t[1]) ?? t[1], step: 'kit' });
+    out.push({ wcid: Number(t[1]), name: names?.get(t[1]) ?? null, step: 'kit' });
   }
   return out;
 }
@@ -1037,7 +1031,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     };
     if (o.repeat !== undefined && o.repeat > 1) rec.repeat = o.repeat;
     if (rec.flaky && first) rec.firstFailure = first;
-    const items = [...setupItemsOf(plan)];
+    const items = [...distinctSetupItems(plan)];
     for (const k of extraSetupItems(o.extraSetup ?? [], o.names)) if (!items.some((i) => i.wcid === k.wcid)) items.push(k);
     if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;

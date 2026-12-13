@@ -360,16 +360,16 @@ describe('strict budget, retries and extra setup', () => {
     w.required = ['s0'];
     agent.onUse = () => { w.done.add('s0'); };
     const names = new Map([['4242', 'Iron Sword']]);
-    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 7, name: 'Start Item', step: 'a' }] } as Plan;
+    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 7, name: 'Start Item', step: 'a' }] };
     const rec = await runPlan(plan, ports, { strict: true, retries: 0, names, extraSetup: [shard('give 4242'), shard('give 7'), shard('give 99 2')] });
-    expect(rec.setupItems).toEqual([{ wcid: 7, name: 'Start Item', step: 'a' }, { wcid: 4242, name: 'Iron Sword', step: 'kit' }, { wcid: 99, name: '99', step: 'kit' }]);
+    expect(rec.setupItems).toEqual([{ wcid: 7, name: 'Start Item', step: 'a' }, { wcid: 4242, name: 'Iron Sword', step: 'kit' }, { wcid: 99, name: null, step: 'kit' }]);
   });
 
   it('a plan whose setup gave items carries them on the record, and the STRICT summary shows them (absent field: nothing)', async () => {
     const { w, agent, ports } = rig();
     w.required = ['s0'];
     agent.onUse = () => { w.done.add('s0'); };
-    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 4242, name: 'Iron Sword', step: 'kit' }] } as Plan;
+    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 4242, name: 'Iron Sword', step: 'kit' }] };
     const rec = await runPlan(plan, ports, { strict: true, retries: 0 });
     expect(rec.setupItems).toEqual([{ wcid: 4242, name: 'Iron Sword', step: 'kit' }]);
     const text = renderSummary(buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch', strict: true }, [rec], null, [])).join('\n');

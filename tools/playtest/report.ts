@@ -17,7 +17,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { GuideMode, StepMode } from './planner.ts';
+import type { GuideMode, SetupItem, StepMode } from './planner.ts';
 import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
@@ -85,9 +85,6 @@ export interface StepRecord {
 }
 
 export interface DialogTrace { text: string; button: string; why: string }
-
-/** An item the plan's setup gave the character (a strict plan: not earned in play). */
-export interface SetupItem { wcid: number; name: string; step: string }
 
 export interface FailureInfo {
   step: string;
@@ -261,7 +258,7 @@ export const NOTHING_HELD_WARNING = (t: Totals): string =>
 function setupItemLines(guides: readonly GuideRecord[]): string[] {
   const rows = guides.filter((g) => g.setupItems !== undefined && g.setupItems.length > 0);
   if (rows.length === 0) return [];
-  return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
+  return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name ?? i.wcid} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
 }
 
 /** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
