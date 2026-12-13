@@ -26,6 +26,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   loadBlock(landblockId: number, objects: boolean): boolean;
   /** Which landblock "nearest" is measured from when the world is full (optional: older cores lack it). */
   setFocus?(landblockId: number): void;
+  /** The instanced-part runs (`?acgl2instparts=1`): optional so a test double need not have it. */
+  setInstancedParts?(on: boolean): void;
   unloadBlock(landblockId: number): void;
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** Debug report only (optional: a fake has none): the world model's block and part counts. */
@@ -379,6 +381,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       plain();
       return;
     }
+    if (a.setInstancedParts) { try { a.setInstancedParts(handle.knobs.instParts === true); } catch (err) { log('[acgl2] setInstancedParts threw', err); handle.knobs.instParts = false; } }
     // When the world is full acgl2 keeps the blocks nearest this one: the landblock under the camera (the player's, as the camera follows it).
     if (a.setFocus) {
       const e = camera.matrixWorld.elements;

@@ -267,6 +267,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     uniform1i: (loc) => { checkUniform(loc); },
     uniform2i: (loc) => { checkUniform(loc); },
     uniform1iv: (loc) => { checkUniform(loc); },
+    uniform2iv: (loc) => { checkUniform(loc); },
     drawElements: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElements'); },
     drawElementsInstanced: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElementsInstanced'); },
     getExtension: (n) => {

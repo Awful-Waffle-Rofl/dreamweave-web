@@ -7,9 +7,9 @@ import { punchFragment, punchVertex } from './punch.js';
 import { skyFragment, skyVertex } from './sky.js';
 
 export type { ShaderParams } from './common.js';
-export { MULTIDRAW_MAX_RUN } from './common.js';
+export { MULTIDRAW_MAX_RUN, INST_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'particle' | 'sky' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'particle' | 'sky' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshInst';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -40,4 +40,10 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
     { name: 'punchMulti', vertex: punchVertex(m), fragment: punchFragment() },
     { name: 'cellMulti', vertex: cellVertex(m), fragment: cellFragment(m) },
   ];
+}
+
+/** The instanced-run variant of the `mesh` program (H9): compiled lazily by Acgl2 when `setInstancedParts(true)` first runs. */
+export function instProgramSources(p: ShaderParams): ProgramSource[] {
+  const m: ShaderParams = { ...p, multiDraw: false, instanced: true };
+  return [{ name: 'meshInst', vertex: meshVertex(m), fragment: meshFragment(m) }];
 }

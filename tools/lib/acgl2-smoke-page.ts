@@ -637,6 +637,24 @@ function main(): unknown {
   const ext = a.caps.multiDraw ? 'extension present' : 'extension absent: ran the fallback loop';
   results.push({ name: 'modes: coalesce frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.coalesce) && eq(pframes.plain, pframes.coalesce) && eq(cframes.plain, cframes.coalesce) });
   results.push({ name: 'modes: multidraw frame is byte-identical to plain', samples: [], ok: eq(frames.plain, frames.multidraw) && eq(pframes.plain, pframes.multidraw) && eq(cframes.plain, cframes.multidraw), note: ext });
+  // 12b. instanced-part runs (H9): ONE record whose pairs (part row, surface slot) name three parts with SHUFFLED slots must draw the same pixels as the three plain records,
+  //      in one instanced draw; the part row AND the slot come from u_inst[gl_InstanceID] (the slot is not the part number, so a program reading u_draw.y or the wrong instance fails)
+  {
+    a.setInstancedParts(true);
+    const fi = a.finishPrograms();
+    if (fi) { out.linkFailure = fi; return out; }
+    frame();
+    const plainRows = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 2], [1, 0], [2, 1]]);
+    const plainFrame = draw(plainRows);
+    const plainDraws = a.stats.draws;
+    a.world!.instList.set([3, 0, 2, 1, 0, 2, 1], 0);
+    const runFrame = draw([[PIPE_MESH_OPAQUE, bucket4, -1, 0, batch.firstIndex, batch.count]]);
+    const runDraws = a.stats.draws;
+    check('instanced run: three parts with shuffled slots draw their own part rows and slots', runFrame, [{ part: 0, want: B.slice(0, 3) }, { part: 1, want: R.slice(0, 3) }, { part: 2, want: G.slice(0, 3) }], `draws ${runDraws}`);
+    results.push({ name: 'instanced run: the frame is byte-identical to the plain records', samples: [], ok: eq(plainFrame, runFrame), note: `draws ${plainDraws} -> ${runDraws}` });
+    results.push({ name: 'instanced run: three records went out as one instanced draw', samples: [], ok: plainDraws === 3 && runDraws === 1, note: `draws ${plainDraws} -> ${runDraws}` });
+    a.setInstancedParts(false);
+  }
   out.modeStats = sums;
   e.err('end of main scenarios');
   a.dispose();

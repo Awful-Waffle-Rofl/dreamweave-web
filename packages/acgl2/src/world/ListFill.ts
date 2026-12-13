@@ -30,6 +30,7 @@ import {
   type DrawPart, type DrawCell, type DrawBlock, type Landscape, type IndoorCell,
 } from '@ac/world-geom';
 import { REC_INTS } from '../draw/Executor.js';
+import { INST_MAX_RUN } from '../shaders/common.js';
 import {
   CELL_PIPELINE_OF, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH,
 } from '../draw/Pipelines.js';
@@ -83,6 +84,9 @@ export interface ListStats {
   landscapeBlocks: number;
   indoorCells: number;
   cellsRefused: number;
+  /** Instanced-part runs (H9) the fill built this frame, and the records they replaced (members). */
+  instRuns: number;
+  instMembers: number;
 }
 
 class PartRec implements DrawPart {
@@ -105,6 +109,8 @@ export interface ListOut {
   alphaCount: number;
   /** Per alpha record, its part's CYpt (`PartRec.sortKey`): the key the particle draws are merged into the alpha list by (`Acgl2.drawAlpha`). Same length in records as `alphaList`. */
   alphaKey: Float32Array;
+  /** The instance table the run records of `opaqueList` index: n, then n (part row, slot) pairs per run. */
+  instList: Int32Array;
   growEvents: number;
 }
 
@@ -116,7 +122,7 @@ export class ListFill {
   readonly plan = new DrawPlan();
   readonly stats: ListStats = {
     immediate: 0, clip: 0, alpha: 0, flushes: 0, buildingFlushes: 0, thresholdFlushes: 0, landscapeFlushes: 0, frameEndFlushes: 0,
-    dropped: 0, segments: 0, landscapeCells: 0, landscapeBlocks: 0, indoorCells: 0, cellsRefused: 0,
+    dropped: 0, segments: 0, landscapeCells: 0, landscapeBlocks: 0, indoorCells: 0, cellsRefused: 0, instRuns: 0, instMembers: 0,
   };
 
   // ------------------------------------------------------------------------------------------------ per part
@@ -172,6 +178,29 @@ export class ListFill {
   private readonly keyCounts = new Int32Array(RANKS * KEY_BUCKETS + 1);
   private segCounts = new Int32Array(64);
 
+  // ------------------------------------------------------------------------------------ instanced-part runs (H9)
+  /**
+   * `?acgl2instparts=1`: opaque records of DYNAMIC parts (rows below `dynCap`) that share (segment, bucket, firstIndex, count) become ONE run record, drawn as one
+   * instanced call (Executor.ts "Instanced-part runs"). Members may differ in part row and surface slot (a palette-remapped look keeps its own slot). Opaque immediates
+   * of one segment draw in any order with the same pixels (see the header), so a member moves to its run's place in the list. Default off: the list is as before.
+   */
+  instParts = false;
+  /** Rows [0, dynCap) are the dynamic band (set by the World). */
+  dynCap = 0;
+  private static readonly HASH_SIZE = 16384;
+  private readonly instHash = new Int32Array(ListFill.HASH_SIZE);
+  private instHeads = 0;
+  /** Per op: its run id (-1 = the op is a plain record). Valid only for ops a hash lookup returns. */
+  private instRunOf = new Int32Array(4096);
+  private runN = 0;
+  private runLen = new Int32Array(4096);
+  private runHeadMem = new Int32Array(4096);
+  private runTailMem = new Int32Array(4096);
+  private memN = 0;
+  private memPart = new Int32Array(4096);
+  private memSlot = new Int32Array(4096);
+  private memNext = new Int32Array(4096);
+
   constructor(private readonly out: ListOut) {}
 
   /** Size the per-part arrays for `cap` part rows (the World's capacity). */
@@ -189,9 +218,11 @@ export class ListFill {
     this.fr++;
     if (this.fr > 0x3fffffff) { this.blockStamp.fill(0); this.cellStamp.fill(0); this.fr = 1; }
     this.usedBlockN = 0; this.usedCellN = 0; this.indoorN = 0; this.opN = 0; this.preN = 0;
+    if (this.runN > 0 || this.instHeads > 0) { this.instHash.fill(0); this.instHeads = 0; this.runN = 0; this.memN = 0; }
     const s = this.stats;
     s.immediate = s.clip = s.alpha = s.flushes = s.buildingFlushes = s.thresholdFlushes = s.landscapeFlushes = s.frameEndFlushes = 0;
     s.dropped = s.segments = s.landscapeCells = s.landscapeBlocks = s.indoorCells = s.cellsRefused = 0;
+    s.instRuns = s.instMembers = 0;
   }
 
   visible(i: number): boolean { return this.visFlag[i] !== 0; }
@@ -245,6 +276,79 @@ export class ListFill {
     const g = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> => { const b = new Int32Array(n); b.set(a); return b; };
     this.opRec = g(this.opRec, cap * REC_INTS); this.opKey = g(this.opKey, cap); this.opSeg = g(this.opSeg, cap);
     this.tmpRec = new Int32Array(cap * REC_INTS); this.tmpSeg = new Int32Array(cap); this.srtRec = new Int32Array(cap * REC_INTS);
+    this.instRunOf = g(this.instRunOf, cap);
+    this.runLen = g(this.runLen, cap); this.runHeadMem = g(this.runHeadMem, cap); this.runTailMem = g(this.runTailMem, cap);
+  }
+
+  /**
+   * An opaque record of a dynamic part (H9). The first record of a key (segment, bucket, firstIndex, count) is pushed as a plain record and remembered in the hash; the
+   * second turns it into a run (its `part` field becomes `-(1 + run id)` for now, the table offset after the sort) and joins both; a full run (INST_MAX_RUN) closes and the
+   * next record of the key starts a new one.
+   */
+  private pushInst(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number, seg: number, rank: number): void {
+    const mask = ListFill.HASH_SIZE - 1;
+    let h = (Math.imul(bucket + 1, 0x9e3779b1) ^ Math.imul(first, 0x85ebca6b) ^ Math.imul(count, 0xc2b2ae35) ^ Math.imul(seg + 1, 0x27d4eb2f)) >>> 0 & mask;
+    const r = this.opRec;
+    for (;;) {
+      const e = this.instHash[h];
+      if (e === 0) break;
+      const op = e - 1, o = op * REC_INTS;
+      if (this.opSeg[op] === seg && r[o + 1] === bucket && r[o + 4] === first && r[o + 5] === count) {
+        let run = this.instRunOf[op];
+        if (run < 0) {
+          run = this.runN++;
+          this.instRunOf[op] = run;
+          if (this.memN === this.memPart.length) this.growMem();
+          const m0 = this.memN++;
+          this.memPart[m0] = r[o + 2]; this.memSlot[m0] = r[o + 3]; this.memNext[m0] = -1;
+          this.runLen[run] = 1; this.runHeadMem[run] = m0; this.runTailMem[run] = m0;
+          r[o + 2] = -(run + 1);
+        }
+        if (this.runLen[run] < INST_MAX_RUN) {
+          if (this.memN === this.memPart.length) this.growMem();
+          const m = this.memN++;
+          this.memPart[m] = part; this.memSlot[m] = slot; this.memNext[m] = -1;
+          this.memNext[this.runTailMem[run]] = m; this.runTailMem[run] = m;
+          this.runLen[run]++;
+          return;
+        }
+        // the run is full: this record starts the key's next run
+        this.pushOp(pipeline, bucket, part, slot, first, count, seg, rank);
+        this.instRunOf[this.opN - 1] = -1;
+        this.instHash[h] = this.opN;
+        return;
+      }
+      h = (h + 1) & mask;
+    }
+    this.pushOp(pipeline, bucket, part, slot, first, count, seg, rank);
+    if (this.instHeads < ListFill.HASH_SIZE / 2) { this.instRunOf[this.opN - 1] = -1; this.instHash[h] = this.opN; this.instHeads++; }
+  }
+
+  private growMem(): void {
+    this.out.growEvents++;
+    const cap = this.memPart.length * 2;
+    const g = (a: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> => { const b = new Int32Array(cap); b.set(a); return b; };
+    this.memPart = g(this.memPart); this.memSlot = g(this.memSlot); this.memNext = g(this.memNext);
+  }
+
+  /** Write the instance table of this frame's runs and point each run record at its place in it (after the sort: the records carry their run id until now). */
+  private flattenRuns(dst: Int32Array, count: number, out: ListOut): void {
+    let need = 0;
+    for (let r = 0; r < this.runN; r++) need += 1 + 2 * this.runLen[r];
+    if (out.instList.length < need) { out.growEvents++; out.instList = new Int32Array(Math.max(need, out.instList.length * 2)); }
+    const inst = out.instList;
+    let cur = 0, members = 0;
+    for (let k = 0; k < count; k++) {
+      const o = k * REC_INTS + 2;
+      const v = dst[o];
+      if (v >= 0) continue;
+      const run = -v - 1, n = this.runLen[run];
+      dst[o] = -(cur + 1);
+      inst[cur++] = n;
+      for (let m = this.runHeadMem[run]; m >= 0; m = this.memNext[m]) { inst[cur++] = this.memPart[m]; inst[cur++] = this.memSlot[m]; }
+      members += n;
+    }
+    this.stats.instRuns = this.runN; this.stats.instMembers = members;
   }
 
   // ----------------------------------------------------------------------------------------- landscape structure
@@ -452,6 +556,7 @@ export class ListFill {
       }
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_LANDSCAPE_END) { split = p; asplit = an; }
     }
+    if (this.runN > 0) this.flattenRuns(dst, p, out);
     out.opaqueCount = p; out.alphaCount = an;
     out.opaqueSplit = split < 0 ? p : split;
     out.alphaSplit = asplit < 0 ? an : asplit;
@@ -505,7 +610,8 @@ export class ListFill {
     // An ordered mesh (landscape) keeps its surfaces in plan order in the tail rank; a cell record (whatever the mesh says) ranks by its program.
     const rank = !cell && this.orderedFlag[part] !== 0 ? TAIL_RANK : rankOf(pl);
     this.remapRow(part, batches.slot[b], batches.bucket[b]);
-    this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
+    if (this.instParts && part < this.dynCap && pl === PIPE_MESH_OPAQUE && !cell && rank !== TAIL_RANK) this.pushInst(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
+    else this.pushOp(pl, this.rmBucket, part, this.rmSlot, batches.first[b], batches.count[b], seg, rank);
   }
 }
 

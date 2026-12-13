@@ -20,6 +20,13 @@
  * skips the array bind. Every pipeline's `apply` sets blend, depth test / func / mask, frontFace, alpha-to-coverage, stencil
  * test, cull, colour mask and polygon offset explicitly (through the cache, so repeated pipelines cost nothing).
  *
+ * ---- Instanced-part runs (H9, `?acgl2instparts=1`) ------------------------------------------------------------------------
+ * A record whose `part` field is NEGATIVE is a RUN of instances of one mesh piece, built by `ListFill`: `part = -(1 + o)`, and `ctx.inst[o]` = n, then n
+ * (part row, surface slot) pairs at `ctx.inst[o + 1 ...]`. The run is ONE `drawElementsInstanced` of n instances on the pipeline's `programInst` variant, which
+ * reads `u_inst[gl_InstanceID]` (one `uniform2iv` per run, at most INST_MAX_RUN pairs) for each instance's part row and slot; the record's bucket, firstIndex and
+ * count are shared by every member. A pipeline with no `programInst`, or a context with no `inst` list, draws the members one by one as plain records
+ * (same pixels, the old call count), so a run is never lost.
+ *
  * ---- Opt-in switches (both default OFF; kept only if pixels do not change) -----------------------------------------------
  *   coalesce   consecutive records identical in (pipeline, bucket, surface, firstIndex, count) whose parts run base, base+1,
  *              base+2 ... become ONE drawElementsInstanced; the shader reads part = u_draw.x + gl_InstanceID. Parts that are not
@@ -46,6 +53,8 @@ export interface ExecPipeline {
   program: LinkedProgram;
   /** The gl_DrawID variant of `program`, used when multidraw is on and the extension exists. */
   programMulti?: LinkedProgram;
+  /** The instanced-run variant of `program` (reads `u_inst[gl_InstanceID]`), used for a run record (negative part). Only the opaque mesh pipelines have one. */
+  programInst?: LinkedProgram;
   /** null = blending off. */
   blend: { src: number; dst: number; srcA?: number; dstA?: number } | null;
   depthTest: boolean;
@@ -65,6 +74,8 @@ export interface ExecContext {
   pipelines: readonly ExecPipeline[];
   /** The bucket's current GL texture (read at bind time: it changes when a bucket grows). */
   bucketTexture: (bucket: number) => WebGLTexture | null;
+  /** The instance table the run records of the list index (see "Instanced-part runs" above); absent = the list holds no run. */
+  inst?: Int32Array;
 }
 
 export interface ExecOptions {
@@ -80,6 +91,8 @@ export interface ExecSummary {
   multiRuns: number;
   /** multidraw was requested but ran as the plain loop (no extension or no multi program). */
   multiFallback: boolean;
+  /** Instanced-part runs drawn as one call each (see "Instanced-part runs"). */
+  instRuns: number;
 }
 
 interface ProgramLast { part: number; slot: number; pass: number }
@@ -91,7 +104,7 @@ export class Executor {
   private readonly multiCounts = new Int32Array(MULTIDRAW_MAX_RUN);
   private readonly multiOffsets = new Int32Array(MULTIDRAW_MAX_RUN);
   /** The summary `execute` returns: one object reused by every call (valid until the next `execute`), so a frame allocates nothing. */
-  private readonly sum: ExecSummary = { records: 0, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false };
+  private readonly sum: ExecSummary = { records: 0, drawCalls: 0, coalescedRuns: 0, multiRuns: 0, multiFallback: false, instRuns: 0 };
 
   constructor(private readonly cache: GlStateCache, private readonly multiDraw: MultiDrawExt | null, opts?: Partial<ExecOptions>) {
     if (opts) this.opts = { ...this.opts, ...opts };
@@ -150,7 +163,7 @@ export class Executor {
     const c = this.cache;
     const gl = c.gl;
     const sum = this.sum;
-    sum.records = recordCount - first; sum.drawCalls = 0; sum.coalescedRuns = 0; sum.multiRuns = 0; sum.multiFallback = false;
+    sum.records = recordCount - first; sum.drawCalls = 0; sum.coalescedRuns = 0; sum.multiRuns = 0; sum.multiFallback = false; sum.instRuns = 0;
     if (recordCount <= first) { sum.records = 0; return sum; }
     const wantMulti = this.opts.multidraw;
     const haveMulti = wantMulti && this.multiDraw != null;
@@ -165,6 +178,7 @@ export class Executor {
       const o = i * REC_INTS;
       const plIndex = list[o + REC_PIPELINE];
       const pl = ctx.pipelines[plIndex];
+      if (list[o + REC_PART] < 0) { this.executeInstRun(list, o, pl, ctx); curPl = null; curProg = null; curBucket = -2; i++; continue; }
       const multiHere = haveMulti && pl.programMulti != null;
       if (wantMulti && !multiHere) sum.multiFallback = true;
       const prog = multiHere ? pl.programMulti! : pl.program;
@@ -219,5 +233,37 @@ export class Executor {
       i += run;
     }
     return sum;
+  }
+
+  /**
+   * One run record (negative part). The state it leaves is NOT assumed by the caller's cache of (pipeline, bucket): the caller resets them, so the next record re-applies.
+   * `apply` and the bucket bind go through the state cache, so a repeat costs no GL call.
+   */
+  private executeInstRun(list: Int32Array, o: number, pl: ExecPipeline, ctx: ExecContext): void {
+    const c = this.cache;
+    const gl = c.gl;
+    const sum = this.sum;
+    const inst = ctx.inst!;
+    const at = -list[o + REC_PART] - 1;
+    const n = inst[at];
+    const bucket = list[o + REC_BUCKET], first = list[o + REC_FIRST_INDEX], count = list[o + REC_COUNT];
+    const prog = pl.programInst;
+    if (bucket >= 0) c.bindTextureArray(TEX_UNIT_ARRAY, ctx.bucketTexture(bucket));
+    if (prog == null || prog.uInst == null) {
+      // Fallback: the members as plain records.
+      this.apply(pl, pl.program);
+      const last = this.lastOf(pl.program);
+      for (let k = 0; k < n; k++) {
+        const part = inst[at + 1 + 2 * k], slot = inst[at + 2 + 2 * k];
+        if (last.part !== part || last.slot !== slot) { c.uniform2i(pl.program.uDraw, part, slot); last.part = part; last.slot = slot; }
+        c.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
+        sum.drawCalls++;
+      }
+      return;
+    }
+    this.apply(pl, prog);
+    c.uniform2iv(prog.uInst, inst, at + 1, 2 * n);
+    c.drawElementsInstanced(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4, n);
+    sum.drawCalls++; sum.instRuns++;
   }
 }

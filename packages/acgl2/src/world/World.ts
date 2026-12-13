@@ -250,6 +250,10 @@ export class World {
   opaqueCount = 0;
   alphaList = new Int32Array(REC_INTS * 1024);
   alphaCount = 0;
+  /** Turn the instanced-part runs of the list fill on or off (Acgl2.setInstancedParts). */
+  setInstParts(on: boolean): void { this.fill.instParts = on; }
+  /** The instance table the opaque list's run records index (H9, `ListFill.instParts`; see Executor.ts "Instanced-part runs"). */
+  instList = new Int32Array(1024);
   /** Per alpha record (parallel to `alphaList`), the part's CYpt (viewer distance, before the degrade rule's 1 / scale): what `Acgl2.drawAlpha` interleaves the particle draws by. */
   alphaKey = new Float32Array(1024);
   /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
@@ -291,6 +295,7 @@ export class World {
     while (cap0 < band * 2) cap0 *= 2;
     this.fill = new ListFill(this);
     this.fill.blockKeys = this.blockKey;
+    this.fill.dynCap = band;
     this.growParts(cap0);
     this.partTop = band; // static parts take rows from the end of the dynamic band (see DynamicParts.ts)
     this.dyn = band > 0 ? new DynamicParts(this, this.parts, band) : null;

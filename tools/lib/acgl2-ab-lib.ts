@@ -19,6 +19,8 @@ export interface ArmSpec {
   readonly legacy: boolean;
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
+  /** The instanced-part runs (`knobs.instParts`, `?acgl2instparts=1`): opaque creature parts that share a mesh piece and bucket go out as one instanced draw. */
+  readonly instParts?: boolean;
   readonly what: string;
 }
 
@@ -28,6 +30,7 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
   { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-instparts', on: true, stopAfter: 'none', noPorted: false, legacy: false, instParts: true, what: 'the acgl2 frame with opaque creature parts drawn as instanced runs (one draw per mesh piece and texture bucket)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -90,11 +93,14 @@ export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
   return elapsedMs >= budgetMin * 60_000;
 }
 
+/** Frames of the untimed GL-call census at the end of a chunk. */
+export const CENSUS_FRAMES = 3;
+
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const s = armSpec(arm);
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, instParts = ${JSON.stringify(s.instParts === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -110,7 +116,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
   dbg.setAcgl2(on);
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.instParts = instParts; }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -137,11 +143,34 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     for (let i = 0; i < ${warm}; i++) one(false);
     for (let i = 0; i < ${n}; i++) one(true);
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
+    // GL-level census (untimed, after the measured frames): every WebGL2 call of ${CENSUS_FRAMES} frames counted by name on the context itself, so three's draws (BatchedMesh, shadows,
+    // multi-draw extension calls) and acgl2's are counted the same way; renderer.info only covers the last render() call.
+    out.gl = (() => {
+      const proto = Object.getPrototypeOf(gl), counts = {}, wrapped = [];
+      let instances = 0;
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        let fn; try { fn = proto[name]; } catch (e) { continue; }
+        if (typeof fn !== 'function' || name === 'constructor') continue;
+        const orig = fn;
+        const w = function () { counts[name] = (counts[name] || 0) + 1; if (name === 'drawElementsInstanced' || name === 'drawArraysInstanced') instances += arguments[arguments.length - 1]; return orig.apply(gl, arguments); };
+        Object.defineProperty(gl, name, { value: w, configurable: true, writable: true }); wrapped.push(name);
+      }
+      let md = null;
+      const ext = gl.getExtension('WEBGL_multi_draw');
+      if (ext) { md = {}; for (const k of ['multiDrawElementsWEBGL', 'multiDrawElementsInstancedWEBGL', 'multiDrawArraysWEBGL', 'multiDrawArraysInstancedWEBGL']) { const o = ext[k]; if (typeof o !== 'function') continue; md[k] = o; ext[k] = function () { counts[k] = (counts[k] || 0) + 1; return o.apply(ext, arguments); }; } }
+      try { for (let i = 0; i < ${CENSUS_FRAMES}; i++) one(false); } finally {
+        for (const name of wrapped) delete gl[name];
+        if (md) for (const k of Object.keys(md)) ext[k] = md[k];
+      }
+      const draw = (counts.drawElements || 0) + (counts.drawArrays || 0) + (counts.drawElementsInstanced || 0) + (counts.drawArraysInstanced || 0) + (counts.drawRangeElements || 0) + (counts.multiDrawElementsWEBGL || 0) + (counts.multiDrawElementsInstancedWEBGL || 0) + (counts.multiDrawArraysWEBGL || 0);
+      let total = 0; for (const k of Object.keys(counts)) total += counts[k];
+      return { frames: ${CENSUS_FRAMES}, drawCalls: draw / ${CENSUS_FRAMES}, instanced: ((counts.drawElementsInstanced || 0) + (counts.drawArraysInstanced || 0)) / ${CENSUS_FRAMES}, instances: instances / ${CENSUS_FRAMES}, multi: ((counts.multiDrawElementsWEBGL || 0) + (counts.multiDrawElementsInstancedWEBGL || 0)) / ${CENSUS_FRAMES}, glCalls: total / ${CENSUS_FRAMES}, byName: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v / ${CENSUS_FRAMES}])) };
+    })();
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = true; }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.instParts = false; }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
     Date.now = realDateNow; Math.random = realRandom; window.requestAnimationFrame = realRaf;
@@ -150,8 +179,11 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
 })()`;
 }
 
+/** One chunk's GL-level census, per frame (`chunkTaskJs`). */
+export interface GlCensus { frames: number; drawCalls: number; instanced: number; instances: number; multi: number; glCalls: number; byName: Record<string, number> }
+
 /** One measured chunk as the tool stores it. */
-export interface ChunkRecord { rep: number; arm: string; cpu: number[]; total: number[] }
+export interface ChunkRecord { rep: number; arm: string; cpu: number[]; total: number[]; /** The chunk's GL-call census (per frame; see chunkTaskJs). */ gl?: GlCensus | null; /** The acgl2 handle's last-frame stats (absent for three). */ stats?: { draws: number; glCalls: number } | null }
 
 export function mean(xs: readonly number[]): number {
   return xs.length === 0 ? NaN : xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -351,4 +383,21 @@ export const VERDICT_FAIL_EXIT = 4;
 export function cellVerdict(records: readonly ChunkRecord[], o: { gpu: boolean; gpuToleranceMs: number }): { verdict: Verdict; exitCode: 0 | 4 } {
   const verdict = verdictFor(records, 'three', 'acgl2', { rule: o.gpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: o.gpuToleranceMs });
   return { verdict, exitCode: verdict.pass ? 0 : VERDICT_FAIL_EXIT };
+}
+
+/** Per arm: mean over chunks of the GL-level draw calls and all GL calls per frame (the census at the end of each chunk; three's and acgl2's draws counted the same way). */
+export function formatGlCensusTable(chunks: readonly ChunkRecord[]): string {
+  const by = new Map<string, { draw: number[]; inst: number[]; instances: number[]; calls: number[]; accDraws: number[] }>();
+  for (const c of chunks) {
+    if (!c.gl) continue;
+    const a = by.get(c.arm) ?? { draw: [], inst: [], instances: [], calls: [], accDraws: [] };
+    a.draw.push(c.gl.drawCalls); a.inst.push(c.gl.instanced); a.instances.push(c.gl.instances); a.calls.push(c.gl.glCalls);
+    if (c.stats) a.accDraws.push(c.stats.draws);
+    by.set(c.arm, a);
+  }
+  if (by.size === 0) return '';
+  const f = (xs: readonly number[]): string => (xs.length === 0 ? 'n/a' : mean(xs).toFixed(0));
+  const lines = ['| arm | GL draw calls/frame | of which instanced | instances/frame | all GL calls/frame | acgl2 draws/frame |', '|---|---|---|---|---|---|'];
+  for (const [arm, a] of by) lines.push(`| ${arm} | ${f(a.draw)} | ${f(a.inst)} | ${f(a.instances)} | ${f(a.calls)} | ${f(a.accDraws)} |`);
+  return lines.join('\n');
 }

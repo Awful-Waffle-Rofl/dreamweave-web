@@ -119,12 +119,25 @@ export interface ShaderParams {
   surfacesPerRow: number;
   /** Compile the gl_DrawID variant (needs WEBGL_multi_draw). */
   multiDraw?: boolean;
+  /** Compile the instanced-run variant (H9, `?acgl2instparts=1`): each instance reads its part row AND surface slot from `u_inst[gl_InstanceID]`. */
+  instanced?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
 export const MULTIDRAW_MAX_RUN = 64;
+
+/** Instances one instanced-part run may hold (size of u_inst). */
+export const INST_MAX_RUN = 64;
+
+/**
+ * The surface slot a vertex program reads: `u_draw.y` for every program but the instanced-run variant, where each instance names its own slot
+ * (a run joins records that share (pipeline, bucket, mesh piece) but not their surface slot: a palette-remapped look has a slot of its own).
+ */
+export function slotExpr(p: ShaderParams): string {
+  return p.instanced ? 'u_inst[gl_InstanceID].y' : 'u_draw.y';
+}
 
 export function multiDrawHeader(p: ShaderParams): string {
   return p.multiDraw ? '#extension GL_ANGLE_multi_draw : require\n' : '';
@@ -135,10 +148,10 @@ export function multiDrawHeader(p: ShaderParams): string {
  * u_multiPart[gl_DrawID] instead). Declares `worldRel(pos, normal, out normal)` = camera-relative position of the vertex.
  */
 export function partFetch(p: ShaderParams): string {
-  const partExpr = p.multiDraw ? 'u_multiPart[gl_DrawID]' : 'u_draw.x + gl_InstanceID';
+  const partExpr = p.multiDraw ? 'u_multiPart[gl_DrawID]' : p.instanced ? 'u_inst[gl_InstanceID].x' : 'u_draw.x + gl_InstanceID';
   return `${GLSL_BLOCK_OFFSETS}uniform sampler2D u_parts;
 uniform ivec2 u_draw;
-${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}const int PARTS_PER_ROW = ${p.partsPerRow};
+${p.multiDraw ? `uniform int u_multiPart[${MULTIDRAW_MAX_RUN}];\n` : ''}${p.instanced ? `uniform ivec2 u_inst[${INST_MAX_RUN}];\n` : ''}const int PARTS_PER_ROW = ${p.partsPerRow};
 // Part texels: row0 (m00 m01 m02 tx), row1, row2, meta = (blockIndex, lightSet, translucency, luminosity); see gl/DataTextures.ts.
 // Translation is relative to the part's block origin. The meta texel of the part last fetched is left in g_partMeta.
 vec4 g_partMeta;

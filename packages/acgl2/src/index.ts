@@ -14,7 +14,7 @@ import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
 import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
-import { multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
+import { instProgramSources, multiProgramSources, programSources, type ShaderParams } from './shaders/index.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
@@ -363,6 +363,9 @@ export class Acgl2 {
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
   private multiBuilt = false;
+  /** The instanced-run program is compiled (H9); `instWanted` is the last `setInstancedParts` request. */
+  private instBuilt = false;
+  private instWanted = false;
 
   private readonly initOpts: Acgl2Init;
 
@@ -486,6 +489,23 @@ export class Acgl2 {
     }
   }
 
+  /**
+   * Switch the instanced-part runs on or off (`?acgl2instparts=1`, default off; see Executor.ts "Instanced-part runs" and ListFill.ts): opaque records of dynamic parts that share
+   * (bucket, mesh piece) go out as one instanced draw each. The first switch-on compiles the `meshInst` program (poll `programsReady()` or call `finishPrograms()`) and rebuilds the
+   * pipeline table; until the program is linked the lists are built without runs. Cheap to call every frame.
+   */
+  setInstancedParts(on: boolean): void {
+    if (on === this.instWanted) return;
+    this.instWanted = on;
+    if (on && !this.instBuilt && this.programs) {
+      this.instBuilt = true;
+      this.programs.compile(instProgramSources(this.shaderParams));
+      this.programsDone = false;
+      this.pipelines = null;
+    }
+    if (this.world) this.world.setInstParts(on);
+  }
+
   /** The standard pipeline table (finishes the programs first); null when unhealthy. */
   standardPipelines(): readonly ExecPipeline[] | null {
     this.finishPrograms();
@@ -511,7 +531,7 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const tex = this.textures;
-    return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) });
+    return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b), inst: this.world?.instList });
   }
 
   /**
@@ -1001,7 +1021,7 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const ctx = this.execCtx;
-    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl; ctx.inst = w.instList;
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
@@ -1128,6 +1148,7 @@ export class Acgl2 {
     this.programsDone = false; this.pipelines = null; this.programFailure = null;
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
+    this.instBuilt = false; if (this.instWanted) { this.instWanted = false; this.setInstancedParts(true); } // the meshInst program died with the context
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);

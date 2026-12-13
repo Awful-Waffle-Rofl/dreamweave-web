@@ -17,6 +17,8 @@ export interface LinkedProgram {
   handle: WebGLProgram;
   uDraw: WebGLUniformLocation | null;
   uMultiPart: WebGLUniformLocation | null;
+  /** The instanced-run variant's `u_inst` (ivec2 array: part row, surface slot per instance); null in every other program. */
+  uInst?: WebGLUniformLocation | null;
   uPass: WebGLUniformLocation | null;
 }
 
@@ -92,6 +94,7 @@ export class ProgramSet {
         name: p.src.name, handle: h,
         uDraw: gl.getUniformLocation(h, 'u_draw'),
         uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
+        uInst: gl.getUniformLocation(h, 'u_inst'),
         uPass: gl.getUniformLocation(h, 'u_pass'),
       });
     }

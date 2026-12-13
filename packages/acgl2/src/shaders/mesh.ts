@@ -11,7 +11,7 @@
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import {
-  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, surfaceFetch, vertexLight,
+  GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, slotExpr, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -33,9 +33,9 @@ void main() {
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
   v_light = vertexLightD(n, partDiffuse()); // A4.7: the part material's diffuse scales the sun term only, not the ambient (see vertexLightD)
-  vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
+  vec4 s1 = texelFetch(u_surfaces, surfaceTexel(${slotExpr(p)}) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
-  v_slot = u_draw.y;
+  v_slot = ${slotExpr(p)};
   v_part = g_partMeta.zw; // A4.0: part translucency, part luminosity
   float dt = detailTiling();
   v_dt = dt;

@@ -61,6 +61,7 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet): ExecPipeline[] {
   const mesh = programs.get('mesh');
   const meshMulti = programs.programs.get('meshMulti');
+  const meshInst = programs.programs.get('meshInst'); // only once setInstancedParts(true) compiled it
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
   const cell = programs.get('cell');
@@ -70,7 +71,7 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   // followed by the surface) needs a LEQUAL pipeline: add one to the table with `{ ...table[i], depthFunc: gl.LEQUAL }`.
   const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
   const out: ExecPipeline[] = [];
-  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, pass: 0 };
+  out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, programInst: meshInst, pass: 0 };
   out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
   out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
   out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false };

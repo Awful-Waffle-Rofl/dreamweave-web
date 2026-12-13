@@ -363,6 +363,11 @@ export class GlStateCache {
     this.stats.glCalls++;
   }
 
+  uniform2iv(loc: WebGLUniformLocation | null, v: Int32Array, srcOffset = 0, srcLength = 0): void {
+    this.gl.uniform2iv(loc, v, srcOffset, srcLength);
+    this.stats.glCalls++;
+  }
+
   drawElements(mode: number, count: number, type: number, byteOffset: number): void {
     this.gl.drawElements(mode, count, type, byteOffset);
     this.stats.glCalls++;
