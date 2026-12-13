@@ -77,6 +77,10 @@ export const OBJECT_REFUSED_RETRY_MAX = 960;
 export const CHARACTER_REFUSED_RETRY_MAX = 120;
 /** A character refused this many times in a row (a Setup that is not in the dats, a part the layer will not draw) is a permanent refusal, not a full band: it falls back to OBJECT_REFUSED_RETRY_MAX. */
 export const RETRY_STORM_AFTER = 8;
+/** A refusal counts toward RETRY_STORM_AFTER only when some create succeeded within this many frames: a full band refuses everything alike, and says nothing about one Setup. */
+export const STORM_EVIDENCE_FRAMES = 120;
+/** A record's fault counter starts again after this many frames without a fault. */
+export const FAULT_QUIET_FRAMES = 600;
 /** At most this many recoloured objects are dressed per frame (each decodes its palette-indexed textures on first sight); the rest stay on three until a later frame. */
 export const DRESSES_PER_FRAME = 3;
 
@@ -265,6 +269,7 @@ class HeldRec {
   partial = false;
   redressAt = 0;
   redressDelay = OBJECT_REFUSED_RETRY_FRAMES;
+  redressFails = 0;
   /** The PhysicsState the copy's object got. */
   physicsState = 0;
   /** The item's guid, kept as a tagged (boxed) number: a guid above 2^31 is a heap number, and handing an unboxed double to `Map.get` every frame allocates one (measured 16 B per copy per frame). */
@@ -305,6 +310,11 @@ class ObjRec {
   retryAt = 0;
   retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
   readonly held: HeldRec[] = [];
+  /** Faults of this record (the layer threw on a later call): a record that keeps faulting escalates to the long wait, and the count starts again after FAULT_QUIET_FRAMES quiet frames. */
+  faultN = 0;
+  lastFaultFrame = -1;
+  /** Consecutive redresses that left the character partly dressed: after RETRY_STORM_AFTER the wait is the long one (the texture arrays are full for good, not for a moment). */
+  redressFails = 0;
   /** A character drawn PARTLY dressed (some surfaces in the model's own colours): dressed again at `redressAt`, on a doubling wait, until the layer says complete. */
   partial = false;
   redressAt = 0;
@@ -316,6 +326,9 @@ const DRESS_FAILED = 0, DRESS_PARTIAL = 1, DRESS_FULL = 2;
 
 /** The wait after a refusal that waited `delay`: it doubles, up to the cap for the kind (a character's is the shorter one). */
 function nextRetryDelay(delay: number, character: boolean, refusals = 0): number { return Math.min(character && refusals < RETRY_STORM_AFTER ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, delay * 2); }
+
+/** How many held copies' light marks sit on a `part_N` node (see `unmark`). */
+const MARK_REFS = new WeakMap<THREE.Object3D, number>();
 
 const PART_PREFIX = 'part_';
 /** The frame number the feed last posed a root in (written on the root; `drewRoot` compares it with the feed's own frame). */
@@ -440,6 +453,8 @@ export class Acgl2ObjectFeed {
   private refusedNow = 0;
   /** Consecutive create refusals by Setup id, cleared when the layer takes that Setup (see RETRY_STORM_AFTER). */
   private readonly setupRefusals = new Map<number, number>();
+  /** The frame the layer last took a create (any Setup): the evidence that a refusal is about the Setup and not about a full band. */
+  private lastCreateOkFrame = -1e9;
   /** This frame's decline tally by `FeedWhy` (a per-frame integer increment; cleared at the top of `update`). */
   private readonly declinedNow = new Uint32Array(FEED_WHY_NAMES.length);
   /** What the last `wants` answered (`FeedWhy.Drawn` when it wanted the object). */
@@ -665,7 +680,7 @@ export class Acgl2ObjectFeed {
     }
     if (rec.partial && this.frame >= rec.redressAt && this.dressesNow < this.dressCap()) {
       if (this.dress(t, rec.h, obj) === DRESS_FULL) rec.partial = false;
-      else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true); }
+      else { rec.redressAt = this.frame + rec.redressDelay; rec.redressDelay = nextRetryDelay(rec.redressDelay, true, ++rec.redressFails); }
     }
     if (rec.kind !== kind) this.recharacter(t, rec, kind); // the same layer object, a new kind: the caster rule follows
     // The held copies first. An ITEM is drawn only when every copy on it is (hiding a part hides the copy under it, and three is the fallback); a character is always drawn:
@@ -847,14 +862,14 @@ export class Acgl2ObjectFeed {
     } catch (err) { this.faults++; this.onError('create', err); }
     const character = rec.self || kind !== 'item';
     if (h < 0) { this.refuse(rec, character, obj.setupId); return false; }
-    this.setupRefusals.delete(obj.setupId); // the layer took this Setup: it is not a permanent refusal
+    this.createTaken(obj.setupId);
     // A character over the dress cap is created UNDRESSED and drawn (zero missing characters); the redress below dresses it on a later frame, under the cap.
     const deferDress = character && recoloured(obj) && this.canDress(this.knobs) && this.dressesNow >= this.dressCap();
     let dressed = deferDress ? DRESS_PARTIAL : this.dress(t, h, obj);
     if (character && dressed === DRESS_FAILED) dressed = DRESS_PARTIAL; // a refused dress (or a thrown one) leaves the model in its own colours: drawn, and dressed again on the backoff
     // A character is drawn partly dressed rather than absent (zero missing creatures and players, in every frame): the surfaces the layer refused show the model's own, and it is dressed again below.
     if (dressed !== DRESS_FULL && !character) { this.removeFrom(t, h); this.refuse(rec, character, obj.setupId); return false; }
-    rec.partial = dressed === DRESS_PARTIAL; rec.redressAt = this.frame + (deferDress ? 0 : OBJECT_REFUSED_RETRY_FRAMES); rec.redressDelay = OBJECT_REFUSED_RETRY_FRAMES;
+    rec.partial = dressed === DRESS_PARTIAL; rec.redressAt = this.frame + (deferDress ? 0 : OBJECT_REFUSED_RETRY_FRAMES); rec.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; rec.redressFails = 0;
     this.guidOfHandle.set(h, obj.guid);
     rec.character = rec.self || kind !== 'item';
     this.markCharacter(t, h, rec.character);
@@ -865,13 +880,43 @@ export class Acgl2ObjectFeed {
     return true;
   }
 
-  /** A create or dress the layer refused: asked again after the record's wait, which doubles up to the cap for the kind (a character's is the short one until RETRY_STORM_AFTER refusals in a row). */
+  /**
+   * A create or dress the layer refused: asked again after the record's wait, which doubles up to the cap for the kind (a character's is the short one until
+   * RETRY_STORM_AFTER refusals in a row). The layer answers -1 for a full band and for a Setup it can never draw alike; a refusal says something about the SETUP
+   * only when another create succeeded within STORM_EVIDENCE_FRAMES (a full band refuses everything, so a whole crowd on one Setup would otherwise be slowed by one
+   * bad second). `setupId` -1 is a fault: the record's own fault count escalates it instead.
+   */
   private refuse(rec: ObjRec, character: boolean, setupId: number): void {
-    // The layer answers -1 for a full band and for a Setup it can never draw alike; consecutive refusals of the same Setup (any object, any frame) tell them apart.
-    const n = setupId < 0 ? 0 : (this.setupRefusals.get(setupId) ?? 0) + 1;
-    if (setupId >= 0) this.setupRefusals.set(setupId, n);
+    let n = 0;
+    if (setupId >= 0) {
+      n = this.setupRefusals.get(setupId) ?? 0;
+      if (this.frame - this.lastCreateOkFrame <= STORM_EVIDENCE_FRAMES) { n++; this.setupRefusals.set(setupId, n); }
+    } else {
+      if (this.frame - rec.lastFaultFrame > FAULT_QUIET_FRAMES) rec.faultN = 0;
+      rec.lastFaultFrame = this.frame;
+      n = ++rec.faultN;
+      // A rebuild resets `retryDelay`, so a record that builds fine and faults again is waited out by its fault count alone.
+      rec.retryAt = this.frame + Math.min(character && n < RETRY_STORM_AFTER ? CHARACTER_REFUSED_RETRY_MAX : OBJECT_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_FRAMES * 2 ** Math.min(n - 1, 16));
+      return;
+    }
     rec.retryAt = this.frame + rec.retryDelay;
     rec.retryDelay = nextRetryDelay(rec.retryDelay, character, n);
+  }
+
+  /**
+   * The layer took a create. This Setup is not a permanent refusal. After a stretch with no create taken at all (a band that was full and is not now) every waiting
+   * record goes back to the short wait: what it learned about its Setup in that stretch was about the band.
+   */
+  private createTaken(setupId: number): void {
+    const quiet = this.frame - this.lastCreateOkFrame > STORM_EVIDENCE_FRAMES;
+    this.lastCreateOkFrame = this.frame;
+    this.setupRefusals.delete(setupId);
+    if (!quiet) return;
+    this.setupRefusals.clear();
+    const soon = this.frame + OBJECT_REFUSED_RETRY_FRAMES;
+    this.recs.forEach((r) => { if (r.h < 0 && r.retryDelay > OBJECT_REFUSED_RETRY_FRAMES) { r.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; if (r.retryAt > soon) r.retryAt = soon; } });
+    const sr = this.selfRec;
+    if (sr !== null && sr.h < 0 && sr.retryDelay > OBJECT_REFUSED_RETRY_FRAMES) { sr.retryDelay = OBJECT_REFUSED_RETRY_FRAMES; if (sr.retryAt > soon) sr.retryAt = soon; }
   }
 
   /** The caster rule's character mark (a creature, a player, the local player, and what they hold; items alone are not). A fault leaves the object unmarked. */
@@ -999,7 +1044,7 @@ export class Acgl2ObjectFeed {
     hr.wasEligible = eligible;
     if (hr.ok && hr.partial && item && this.frame >= hr.redressAt && this.dressesNow < this.dressCap()) {
       if (this.dress(t, hr.h, item) === DRESS_FULL) hr.partial = false;
-      else { hr.redressAt = this.frame + hr.redressDelay; hr.redressDelay = nextRetryDelay(hr.redressDelay, true); }
+      else { hr.redressAt = this.frame + hr.redressDelay; hr.redressDelay = nextRetryDelay(hr.redressDelay, true, ++hr.redressFails); }
     }
     if (hr.ok && item) {
       const ps = stateOf(item); if (ps !== hr.physicsState) { hr.physicsState = ps; t.setPhysicsState(hr.h, ps); }
@@ -1010,7 +1055,10 @@ export class Acgl2ObjectFeed {
     // the main pass, so that part is marked NO_DRAW (in the world, not drawn) for exactly as long as an attached copy carries a light.
     if (hr.ok && objectLightsOf(node).length !== 0) {
       const part = node.parent;
-      if (part !== null) { if (hr.marked !== null && hr.marked !== part) this.unmark(hr); if (part.userData[NO_DRAW_KEY] !== true) setObjectNoDraw(part, true); hr.marked = part; }
+      if (part !== null) {
+        if (hr.marked !== part) { this.unmark(hr); MARK_REFS.set(part, (MARK_REFS.get(part) ?? 0) + 1); hr.marked = part; }
+        if (part.userData[NO_DRAW_KEY] !== true) setObjectNoDraw(part, true);
+      }
     } else if (hr.marked !== null) this.unmark(hr);
     if (hr.ok) { this.copiesNow++; return true; }
     this.copiesRefusedNow++;
@@ -1022,6 +1070,10 @@ export class Acgl2ObjectFeed {
     const p = hr.marked;
     if (p === null) return;
     hr.marked = null;
+    // Several lit copies can hang under one part: the mark stays until the last of them lets go.
+    const left = (MARK_REFS.get(p) ?? 1) - 1;
+    if (left > 0) { MARK_REFS.set(p, left); return; }
+    MARK_REFS.delete(p);
     setObjectNoDraw(p, false);
   }
 
@@ -1079,7 +1131,7 @@ export class Acgl2ObjectFeed {
         // The holder is a character in every frame that matters: a copy dressed in part is attached (and dressed again later), not left to take the holder with it.
         if ((dressed === DRESS_FULL || (dressed === DRESS_PARTIAL && rec.character)) && t.attach(rec.h, h, loc, place)) {
           hr.ok = true; this.markCharacter(t, h, rec.character);
-          hr.partial = dressed === DRESS_PARTIAL; hr.redressAt = this.frame + OBJECT_REFUSED_RETRY_FRAMES; hr.redressDelay = OBJECT_REFUSED_RETRY_FRAMES;
+          hr.partial = dressed === DRESS_PARTIAL; hr.redressAt = this.frame + OBJECT_REFUSED_RETRY_FRAMES; hr.redressDelay = OBJECT_REFUSED_RETRY_FRAMES; hr.redressFails = 0; hr.redressFails = 0;
         }
       }
     } catch (err) { this.faults++; this.onError('attach', err); }

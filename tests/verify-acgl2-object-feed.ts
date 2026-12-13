@@ -21,7 +21,7 @@ import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, STORM_EVIDENCE_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -745,6 +745,33 @@ describe('held copies are re-evaluated every frame', () => {
     expect(t.r.layer.attached.size).toBe(0);
     expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
   });
+  it('two lit copies under one part: letting go of one keeps the mark the other still needs; the last one clears it', () => {
+    const holder = plain(0x80000c01, 0x02000010, ItemType.Creature, 50);
+    const scene = new THREE.Scene(); scene.add(holder.mesh);
+    const sink = { track() { /* not under test */ }, untrack() { /* not under test */ }, lightParent: scene };
+    const part = holder.mesh.getObjectByName('part_1')!;
+    const items: Fed[] = [], copies: THREE.Group[] = [];
+    for (let i = 0; i < 2; i++) {
+      const item = plain(0x80000c10 + i, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+      (item as { physics: unknown }).physics = { scale: 1 };
+      const copy = new THREE.Group(); copy.name = `wielded_${3 + i}`; copy.userData.wieldedGuid = item.guid;
+      part.add(copy);
+      initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, sink);
+      items.push(item); copies.push(copy);
+    }
+    const r = rig([holder, ...items]);
+    r.run(2);
+    expect(r.layer.attached.size).toBe(2);
+    expect(part.userData[NO_DRAW_KEY]).toBe(true);
+    const dels: string[] = [];
+    part.userData = new Proxy(part.userData, { deleteProperty(t, k) { dels.push(String(k)); return Reflect.deleteProperty(t, k); } }); // the mark must never come off in between, not just be back by the next look
+    copies[0].removeFromParent(); r.run(2);
+    expect(r.layer.attached.size).toBe(1);
+    expect(dels).toEqual([]);
+    expect(part.userData[NO_DRAW_KEY]).toBe(true); // the other copy's light still needs it
+    destroyObjectLights(copies[1], sink); r.run(2);
+    expect(part.userData[NO_DRAW_KEY]).toBeUndefined();
+  });
   it('the NO_DRAW mark is taken back when the feed releases every object (the switch goes off) and on detach', () => {
     for (const how of ['release', 'detach'] as const) {
       const t = torch();
@@ -974,7 +1001,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(effective(r.layer, 't', ch, 0).slice(0, 2)).toEqual([0, 1]);
   });
 
-  it('a creature refused at create is asked again within CHARACTER_REFUSED_RETRY_MAX frames (a full band frees); an item waits longer (positive control)', () => {
+  it('a full band (no create taken at all): a creature refused at create is asked again within CHARACTER_REFUSED_RETRY_MAX frames however long it lasts; an item waits longer (positive control)', () => {
     const cr = plain(0x80000074, 0x02000071, ItemType.Creature, 10), it = plain(0x80000075, 0x02000072, ItemType.Misc, 20);
     const r = rig([cr, it]);
     r.layer.refuseSetups.add(0x02000071); r.layer.refuseSetups.add(0x02000072);
@@ -982,30 +1009,102 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     let frame = 0;
     const create = r.layer.create.bind(r.layer);
     r.layer.create = (init) => { at[init.setupId].push(frame); return create(init); };
-    for (frame = 1; frame <= 600; frame++) r.run(1);
+    for (frame = 1; frame <= 1200; frame++) r.run(1);
     const gaps = (xs: number[]): number[] => xs.slice(1).map((x, i) => x - xs[i]);
-    expect(Math.max(...gaps(at[0x02000071].slice(0, RETRY_STORM_AFTER)))).toBe(CHARACTER_REFUSED_RETRY_MAX);
+    expect(Math.max(...gaps(at[0x02000071]))).toBe(CHARACTER_REFUSED_RETRY_MAX); // not slowed: nothing else was created either, so it says nothing about this Setup
     expect(Math.max(...gaps(at[0x02000072]))).toBeGreaterThan(CHARACTER_REFUSED_RETRY_MAX);
     r.layer.refuseSetups.clear();
-    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
-    expect(r.feed.isDrawn(cr.guid)).toBe(true); // a band that frees: back within the (long) cap
+    r.run(CHARACTER_REFUSED_RETRY_MAX + 1);
+    expect(r.feed.isDrawn(cr.guid)).toBe(true);
   });
 
-  it('a Setup the layer refuses for good (not in the dats) is not asked every 2 s forever: after RETRY_STORM_AFTER refusals the wait is OBJECT_REFUSED_RETRY_MAX, so 5000 frames cost a handful of creates (any creature, any count)', () => {
+  it('a band that is full for 600 frames and then frees: ten players on ONE Setup are all drawn within CHARACTER_REFUSED_RETRY_MAX + 1 frames (a full band does not slow them as a missing Setup)', () => {
+    const players = Array.from({ length: 10 }, (_, i) => ({ ...plain(0x50000a00 + i, 0x02000090, ItemType.Creature, 10 + i), objectDescFlags: ObjectDescriptionFlag.Player } as Fed));
+    const r = rig(players);
+    r.layer.refuseSetups.add(0x02000090);
+    r.run(600);
+    expect(players.some((p) => r.feed.isDrawn(p.guid))).toBe(false);
+    r.layer.refuseSetups.clear();
+    r.run(CHARACTER_REFUSED_RETRY_MAX + 1);
+    expect(players.every((p) => r.feed.isDrawn(p.guid))).toBe(true);
+  });
+
+  it('a Setup the layer refuses for good (not in the dats) while others create fine is not asked every 2 s forever: after RETRY_STORM_AFTER counted refusals the wait is OBJECT_REFUSED_RETRY_MAX, so 5000 frames cost a handful of creates', () => {
     const crs = Array.from({ length: 5 }, (_, i) => plain(0x80000080 + i, 0x02000081, ItemType.Creature, 10 + i));
     const r = rig(crs);
     r.layer.refuseSetups.add(0x02000081);
     let creates = 0;
     const create = r.layer.create.bind(r.layer);
-    r.layer.create = (init) => { creates++; return create(init); };
-    r.run(5000);
-    // 5 creatures, each asked RETRY_STORM_AFTER times at the character wait... the shared counter trips after 8 refusals in all: then one ask per object per OBJECT_REFUSED_RETRY_MAX
-    expect(creates).toBeLessThan(RETRY_STORM_AFTER + 5 * (5000 / OBJECT_REFUSED_RETRY_MAX + 4));
-    // the control: the old behaviour (the character wait forever) would be 5 x 5000 / 120 asks
-    expect(creates).toBeLessThan(5 * 5000 / CHARACTER_REFUSED_RETRY_MAX / 2);
+    r.layer.create = (init) => { if (init.setupId === 0x02000081) creates++; return create(init); };
+    let n = 0;
+    for (let f = 0; f < 5000; f++) {
+      if (f % 50 === 0) { const g = plain(0x80002000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; } // another Setup keeps creating fine
+      r.run(1);
+    }
+    expect(creates).toBeLessThan(5 * 5000 / CHARACTER_REFUSED_RETRY_MAX / 2); // 55 measured (about 11 asks each: the ramp, then every 960); the character wait forever is 5 x 5000 / 120 = 208
     r.layer.refuseSetups.clear();
     r.run(OBJECT_REFUSED_RETRY_MAX + 1);
     expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true); // a Setup that later loads is still taken
+  });
+
+  it('a Setup slowed as missing while others create fine is asked soon again once the layer takes a create after a quiet stretch (the band was the cause): the waiting creatures are drawn within OBJECT_REFUSED_RETRY_FRAMES + 2 frames', () => {
+    const crs = Array.from({ length: 3 }, (_, i) => plain(0x80000d00 + i, 0x02000081, ItemType.Creature, 10 + i));
+    const r = rig(crs);
+    r.layer.refuseSetups.add(0x02000081);
+    let n = 0;
+    for (let f = 0; f < 1500; f++) {
+      if (f % 50 === 0) { const g = plain(0x80003000 + n, 0x02000091, ItemType.Creature, 100 + n); r.world.set(g.guid, g); n++; }
+      r.run(1);
+    }
+    expect(crs.some((c) => r.feed.isDrawn(c.guid))).toBe(false);
+    r.run(STORM_EVIDENCE_FRAMES + 20); // nothing is created for a while: the band was the cause
+    r.layer.refuseSetups.clear();
+    const g = plain(0x80003fff, 0x02000091, ItemType.Creature, 300); r.world.set(g.guid, g); // the first create the layer takes after the quiet stretch
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true);
+  });
+
+  it('a held copy that stays partly dressed for good is not redressed every 120 frames forever either: 5000 frames cost a bounded number of dress calls and the holder is drawn throughout', () => {
+    const holder = plain(0x80000b21, 0x02000010, ItemType.Creature, 50);
+    const item = plain(0x80000b22, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }];
+    const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    holder.mesh.getObjectByName('part_1')!.add(copy);
+    const r = rig([holder, item]);
+    r.dresser.partialAll = true;
+    r.run(5000);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.dresser.calls.length).toBeLessThan(25);
+  });
+
+  it('a creature that stays partly dressed for good (the texture arrays are full for good) is not redressed every 120 frames forever: 5000 frames cost a bounded number of dress calls', () => {
+    const a = plain(0x80000b01, 0x02000001, ItemType.Creature, 10);
+    (a as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }];
+    const r = rig([a]);
+    r.dresser.partialAll = true;
+    r.run(5000);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(r.dresser.calls.length).toBeLessThan(25); // 8 short waits, then 240, 480, 960 ...: about 17; the 120-frame wait forever is 41
+    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    const done = r.dresser.calls.length;
+    r.run(2000);
+    expect(r.dresser.calls.length).toBe(done); // dressed once the room is back, and never asked again
+  });
+
+  it('a record whose layer calls keep throwing (a fault) escalates to the long wait: 5000 frames cost a bounded number of builds, and a creature is drawn again once the layer stops throwing', () => {
+    const a = plain(0x80000b11, 0x02000001, ItemType.Creature, 10), it = plain(0x80000b12, 0x02000002, ItemType.Misc, 20);
+    const r = rig([a, it]);
+    const pose = r.layer.setPose.bind(r.layer);
+    let throwing = true;
+    r.layer.setPose = (...args: Parameters<FakeLayer['setPose']>) => { if (throwing) throw new Error('pose fault'); return pose(...args); };
+    r.run(5000);
+    expect(r.layer.creates).toBeLessThan(2 * 30); // two records, ~17 builds each; every 30 frames would be 332
+    throwing = false;
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
   it('the dress cap is a knob: six recoloured creatures are all dressed and drawn in one frame at dressCap 6, three at the default', () => {
