@@ -182,7 +182,7 @@ describe('A4.8c.4 examine on acgl2 creature views (GameUI.renderExaminePreview, 
     const expected = examineCameraPosition(min, max, 120, 140);
     expect(r.cameras).toHaveLength(1);
     expect(Array.from(r.cameras[0].pos)).toEqual(expected);
-    expect(r.cameras[0].roll).toBeUndefined();
+    expect(r.cameras[0].roll).toBe(0);
   });
 
   it('a null view (the knob is off) runs the three.js draw, unchanged, and makes no viewport', () => {
