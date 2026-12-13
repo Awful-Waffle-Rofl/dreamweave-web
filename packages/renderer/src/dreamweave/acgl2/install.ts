@@ -7,6 +7,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
+import { threePoseStats } from '../perf/threePose.js';
 import { acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
@@ -206,6 +207,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const now = deps.now ?? (() => performance.now());
   const log = deps.log ?? ((msg: string, err?: unknown) => { console.warn(msg, err ?? ''); });
   const handle = createAcgl2Handle(deps.search);
+  handle.threePose = () => ({ skipped: threePoseStats.skipped, wakes: threePoseStats.wakes, drawn: deps.objects ? deps.objects.feed.counts.drawn : 0 });
   const expose = (): void => { deps.debugBag()[ACGL2_HANDLE_KEY] = handle; };
   expose();
 

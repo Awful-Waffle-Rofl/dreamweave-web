@@ -1014,6 +1014,7 @@ describe('acgl2 install with the object feed', () => {
     r.frame();
     expect(isThreePoseSkipped(r.a.mesh)).toBe(true);
     expect(isThreePoseSkipped(r.b.mesh)).toBe(false); // no pose source: three never re-poses it anyway
+    expect(r.install.handle.threePose?.()).toMatchObject({ skipped: 1, drawn: 2 }); // what the A/B tool logs
     r.install.handle.knobs.noPorted = true; // three draws the world as well: the feed does not run
     r.frame();
     expect(isThreePoseSkipped(r.a.mesh)).toBe(false);

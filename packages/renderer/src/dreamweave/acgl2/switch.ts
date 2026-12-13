@@ -83,6 +83,8 @@ export interface Acgl2Handle {
   stats: Acgl2HandleStats;
   /** Diagnosis switches for tools/acgl2-live-probe.ts (all false = the normal frame): a debug build only, read once per frame. */
   knobs: Acgl2Knobs;
+  /** A5.5 diagnosis: the server objects whose three.js pose is skipped now, the wakes since the page started and the objects acgl2 drew last frame. */
+  threePose?(): { skipped: number; wakes: number; drawn: number };
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
   /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */

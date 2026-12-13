@@ -87,6 +87,10 @@ async function main(): Promise<number> {
           // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
           if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           records.push({ rep, arm, cpu: r.cpu, total: r.total });
+          if (arm === 'acgl2' && (rep === 0 || rep === reps - 1)) {
+            const tp = await page.evaluate('(window.__ac && window.__ac.acgl2 && window.__ac.acgl2.threePose) ? window.__ac.acgl2.threePose() : null');
+            log(`[ab] rep ${rep} acgl2 three-pose: ${JSON.stringify(tp)}`);
+          }
           log(`[ab] rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms`);
           await page.waitForTimeout(200);
         }
