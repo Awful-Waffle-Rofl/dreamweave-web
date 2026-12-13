@@ -18,6 +18,7 @@ import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { GfxPipeline } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import { perfViewChatHandled, type PerfViewDeps } from '../packages/renderer/src/dreamweave/perf/scenarioCapture.js';
 import { FakeGL, makeRig } from './_harness/blackFrameRig.js';
+import { noteThreeOffFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 
 const C = BLACK_FRAME_CONFIG;
 
@@ -941,6 +942,16 @@ describe('review fixes (PR #340): enable() after disable() keeps the earlier inc
     const ids = rig.control.incidents().map((i) => i.id);
     expect(ids).toEqual([1, 2]);
     expect(JSON.parse(rig.control.exportJson()).incidents).toHaveLength(2);
+  });
+
+  it('acgl2 threeOff: a world frame acgl2 drew counts as drawn although three\'s own frame counter never moved, so a black one is still an incident', () => {
+    const rig = makeRig();
+    rig.control.enable();
+    // three renders nothing under threeOff: the fake renderer's counter stays put and the page's own frame counter is the only sign of a draw.
+    rig.renderer.render = () => { rig.renderer.renders++; noteThreeOffFrame(); };
+    blackFrameOnce(rig);
+    expect(rig.control.incidents()).toHaveLength(1);
+    expect(rig.renderer.info.render.frame).toBe(0);
   });
 
   it('the baseline never reaches back across a disable: black right after a re-enable is "startup black", not an incident', () => {

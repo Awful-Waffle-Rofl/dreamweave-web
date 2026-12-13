@@ -299,6 +299,10 @@ export interface Acgl2ThreeOffDeps {
   input(outputSrgb: boolean, sky: boolean): FrameInput;
   readFramebuffer(): WebGLFramebuffer | null;
   now(): number;
+  /** Debug bisect (knobs.stopAfter), the same names as the three frame: 'sky' ends after sky pass 0, 'opaque' after the opaque pass, 'main' after sky pass 1 (there is no three main pass); the frame is still cleared. */
+  stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
+  /** GPU bisect (knobs.gpuProbe): what sky pass 0, the opaque pass and the alpha pass run under. */
+  gpuProbe?: 'none' | 'discard' | 'scissor';
   /** The overlay hook: runs after the alpha pass with the target current. Absent = nothing. A throw is reported through `onOverlayError` and costs only the overlay. */
   overlay?: (f: Acgl2OverlayFrame) => void;
   onOverlayError?: (err: unknown) => void;
@@ -329,13 +333,19 @@ function clearColour(scene: THREE.Scene, out: Float32Array): Float32Array {
  * Colour, depth and stencil clear of `framebuffer` with raw GL. The host owns the clear (README, host contract: "the host clears the target first"); acgl2 forgets its GL state right after
  * (`invalidateGlState`) and the renderer is reset (`resetState` drops three's cached clear colour, masks and binding), so nothing here has to be put back.
  */
+/** WebGL2 RASTERIZER_DISCARD (the constant is absent from the WebGL1 context type). */
+const RASTERIZER_DISCARD = 0x8c89;
+
 function clearTarget(gl: WebGL2RenderingContext | WebGLRenderingContext, framebuffer: WebGLFramebuffer | null, width: number, height: number, rgb: Float32Array): void {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, width, height);
   gl.disable(gl.SCISSOR_TEST);
+  gl.disable(RASTERIZER_DISCARD); // a gpuProbe or a leftover from another pass would drop the clear
   gl.colorMask(true, true, true, true);
   gl.depthMask(true);
   gl.stencilMask(0xff);
+  gl.clearDepth(1);
+  gl.clearStencil(0);
   gl.clearColor(rgb[0], rgb[1], rgb[2], 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 }
@@ -360,11 +370,12 @@ export function drawAcgl2FrameThreeOff(d: Acgl2ThreeOffDeps): Acgl2FrameResult {
   if (scene.matrixWorldAutoUpdate) scene.updateMatrixWorld();
   if (camera.parent === null && camera.matrixWorldAutoUpdate) camera.updateMatrixWorld();
   const rt = renderer.getRenderTarget();
-  const framebuffer = d.readFramebuffer();
+  const framebuffer = rt ? d.readFramebuffer() : null; // the canvas is framebuffer null; only a render target has one to read back
   let width: number, height: number;
   if (rt) { width = rt.width; height = rt.height; } else { renderer.getDrawingBufferSize(SIZE); width = SIZE.x; height = SIZE.y; }
   const target: DrawTarget = { framebuffer, width, height };
   const resetTo = (): void => { renderer.resetState(); renderer.setRenderTarget(rt); };
+  const stopAt = d.stopAfter ?? 'none';
   const sky = d.sky && acgl2 !== null && typeof acgl2.drawSky === 'function';
   let input: FrameInput | null = null;
   let phase: Acgl2Phase | null = null;
@@ -383,12 +394,19 @@ export function drawAcgl2FrameThreeOff(d: Acgl2ThreeOffDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
-    if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
-    phase = 'drawOpaque';
-    acgl2.drawOpaque(target);
+    const probeOn = probeBegin(renderer, d.gpuProbe);
+    try {
+      if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
+      if (stopAt === 'sky') { phase = null; frameMs += d.now() - t; resetTo(); finished = true; return { frameMs }; }
+      phase = 'drawOpaque';
+      acgl2.drawOpaque(target);
+    } finally { probeEnd(renderer, probeOn); }
+    if (stopAt === 'opaque') { phase = null; frameMs += d.now() - t; resetTo(); finished = true; return { frameMs }; }
     if (sky) { phase = 'drawSky'; acgl2.drawSky!(target, 1); }
+    if (stopAt === 'main') { phase = null; frameMs += d.now() - t; resetTo(); finished = true; return { frameMs }; }
     phase = 'drawAlpha';
-    acgl2.drawAlpha(target);
+    const probeAlpha = probeBegin(renderer, d.gpuProbe);
+    try { acgl2.drawAlpha(target); } finally { probeEnd(renderer, probeAlpha); }
     frameMs += d.now() - t;
     phase = null;
     resetTo();

@@ -11,8 +11,8 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
-import type { Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
-import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
+import { drawAcgl2FrameThreeOff, type Acgl2OverlayFrame } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
+import { threeOffFrameCount, threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
@@ -704,6 +704,91 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     expect(r.land.visible && r.sky.visible).toBe(true);
   });
 
+  it('clearTarget sets its own GL state: depth 1, stencil 0, rasterizer discard off, and the clear has no scissor', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
+    await r.enable();
+    r.glCalls.length = 0;
+    r.frame();
+    const at = (name: string): number => r.glCalls.findIndex((c) => c === name);
+    expect(at('clearDepth 1')).toBeGreaterThanOrEqual(0);
+    expect(at('clearStencil 0')).toBeGreaterThanOrEqual(0);
+    expect(at('disable 35977')).toBeGreaterThanOrEqual(0);
+    const clear = r.glCalls.findIndex((c) => c.startsWith('clear '));
+    expect(at('disable 35977')).toBeLessThan(clear); // before the clear, or it would be dropped
+    expect(at('clearDepth 1')).toBeLessThan(clear);
+    expect(at('clearStencil 0')).toBeLessThan(clear);
+  });
+
+  it('the framebuffer is read back only for a render target: the canvas is framebuffer null without asking', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
+    await r.enable();
+    let reads = 0;
+    const deps = { scene: r.host.scene, camera: r.host.camera, acgl2: null, sky: false, input: () => { throw new Error('no input without acgl2'); }, readFramebuffer: () => { reads++; return null; }, now: () => 0 };
+    drawAcgl2FrameThreeOff({ ...deps, renderer: r.renderer as never });
+    expect(reads).toBe(0);
+    drawAcgl2FrameThreeOff({ ...deps, renderer: { ...r.renderer, getRenderTarget: () => ({ width: 8, height: 8, samples: 0 }) } as never });
+    expect(reads).toBe(1);
+  });
+
+  it('stopAfter and gpuProbe reach the threeOff frame: the bisect ends after sky 0 / opaque / sky 1, and the probe wraps the passes', async () => {
+    const run = async (stop: 'none' | 'sky' | 'opaque' | 'main', probe: 'none' | 'discard' = 'none') => {
+      const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPivots: true });
+      await r.enable();
+      r.inst.handle.knobs.stopAfter = stop;
+      r.inst.handle.knobs.gpuProbe = probe;
+      r.a.calls.length = 0; r.glCalls.length = 0;
+      r.frame();
+      return { calls: r.a.calls.filter((c) => c !== 'invalidate' && !c.startsWith('focus ')), gl: r.glCalls.slice() };
+    };
+    expect((await run('none')).calls).toEqual(['gl:clear', 'begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    expect((await run('sky')).calls).toEqual(['gl:clear', 'begin', 'sky0']);
+    expect((await run('opaque')).calls).toEqual(['gl:clear', 'begin', 'sky0', 'opaque']);
+    expect((await run('main')).calls).toEqual(['gl:clear', 'begin', 'sky0', 'opaque', 'sky1']);
+    const probed = (await run('none', 'discard')).gl.filter((c) => c === 'enable 35977' || c === 'disable 35977');
+    expect(probed.filter((c) => c.startsWith('enable')).length).toBe(2); // the sky/opaque group and the alpha pass
+  });
+
+  it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared; a hidden / three frame does not', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
+    await r.enable();
+    const n0 = threeOffFrameCount();
+    r.frame();
+    expect(threeOffFrameCount()).toBe(n0 + 1);
+    r.state.outdoors = false;
+    r.frame();
+    expect(threeOffFrameCount()).toBe(n0 + 2);
+    const off = rig({ search: '?acgl2=1' });
+    await off.enable();
+    const n1 = threeOffFrameCount();
+    off.frame();
+    expect(threeOffFrameCount()).toBe(n1);
+  });
+
+  it('flipping knobs.threeOff live while enabled and back: three is handed nothing while on, every hidden root is visible, the batch is revealed again after, and the gate follows', async () => {
+    let reveals = 0;
+    const objects = { feed: { drewRoot: () => false, drawables: () => {} } as never, batchReveal: () => { reveals++; } };
+    const r = rig({ search: '?acgl2=1', skyPivots: true, objects });
+    await r.enable();
+    r.frame();
+    expect(r.renders.length).toBeGreaterThan(0); // three draws its part (the pre-pass and the main pass)
+    expect(reveals).toBeGreaterThan(0);
+    expect(r.land.visible && r.sky.visible).toBe(true);
+    expect(threeOffOn()).toBe(false);
+    const rendersOff = r.renders.length, revealsOff = reveals;
+    r.inst.handle.knobs.threeOff = true;
+    expect(threeOffOn()).toBe(true);
+    r.frame(); r.frame();
+    expect(r.renders.length).toBe(rendersOff); // no three render at all
+    expect(reveals).toBe(revealsOff);
+    expect(r.land.visible && r.sky.visible).toBe(true);
+    r.inst.handle.knobs.threeOff = false;
+    expect(threeOffOn()).toBe(false);
+    r.frame();
+    expect(r.renders.length).toBeGreaterThan(rendersOff);
+    expect(reveals).toBeGreaterThan(revealsOff);
+    expect(r.land.visible && r.sky.visible).toBe(true);
+  });
+
   it('the object batch reveal (the detach bookkeeping) never runs in a threeOff frame; the control frame without the knob does call it', async () => {
     let reveals = 0;
     const objects = { feed: { drewRoot: () => false, drawables: () => {} } as never, batchReveal: () => { reveals++; } };
@@ -711,6 +796,9 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     await off.enable();
     reveals = 0;
     off.frame(); off.frame();
+    expect(reveals).toBe(0);
+    off.state.outdoors = false; // the cannot-draw branch (a clear) hands nothing back to three either
+    off.frame();
     expect(reveals).toBe(0);
     const on = rig({ search: '?acgl2=1', objects });
     await on.enable();
@@ -790,7 +878,8 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     await r.enable();
     r.glCalls.length = 0;
     r.frame();
-    expect(r.logs.filter((l) => l.includes('staying on three.js')).length).toBe(1);
+    expect(r.logs.filter((l) => l.includes('threeOff: every frame is now a clear')).length).toBe(1);
+    expect(r.logs.filter((l) => l.includes('staying on three.js')).length).toBe(0); // under the knob three is not what stays
     expect(r.inst.handle.enabled).toBe(false);
     expect(r.renders).toEqual([]);
     expect(r.glCalls.filter((c) => c.startsWith('clear ')).length).toBe(2); // the frame's own clear and the one after the throw

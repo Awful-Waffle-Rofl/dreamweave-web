@@ -1258,7 +1258,7 @@ export class DoorwayRectCull {
           const mesh = o as THREE.Mesh;
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
-          if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
+          if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
           const sphere = furnitureWorldSphere(mesh);
           if (!sphere) { st.furnitureKeptBehind++; this.noteKeep('furniture', 'noBound', mesh, cellKey); continue; }
           const bounded = sphereNdcRect(sphere, e, rect);
@@ -1298,7 +1298,7 @@ export class DoorwayRectCull {
         if (o === root || !mesh.isMesh || !objectPartClipped(mesh)) continue;
         st.objectPartsClipped++;
         const partCell = rootCell ?? -1;
-        if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
+        if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { this.noteKeep('part', 'skinned', mesh, partCell); continue; }
         const sphere = furnitureWorldSphere(mesh);
         if (!sphere) { st.objectPartsKeptBehind++; this.noteKeep('part', 'noBound', mesh, partCell); continue; }

@@ -21,6 +21,8 @@ import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleS
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
 import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { installObjectBatch } from '../packages/renderer/src/dreamweave/perf/objectBatch/index.js';
+import { drawAcgl2FrameThreeOff } from '../packages/renderer/src/dreamweave/acgl2/frame.js';
 
 afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
 
@@ -489,6 +491,48 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
   });
 
+  it('the object batch hook: under the gate the first frame releases every part once and the walk stops; off again it walks from scratch, and each toggle releases once', () => {
+    const w = { scene: new THREE.Scene(), indoorView: null, preDrawHook: null as (() => void) | null };
+    const registry = installObjectBatch(w, () => []);
+    const begin = vi.spyOn(registry, 'beginFrame');
+    const release = vi.spyOn(registry, 'releaseAll');
+    w.preDrawHook!();
+    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([1, 0]);
+    threeOffGate.active = () => true;
+    w.preDrawHook!(); w.preDrawHook!();
+    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([1, 1]);
+    threeOffGate.active = () => false;
+    w.preDrawHook!();
+    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([2, 1]);
+    threeOffGate.active = () => true;
+    w.preDrawHook!();
+    expect([begin.mock.calls.length, release.mock.calls.length]).toEqual([2, 2]);
+    registry.dispose();
+  });
+
+  it('F2: the real Enhanced feature set at High plus an acgl2 threeOff frame reaches no three render, compile or probe (the renderer records and throws), pipeline hooks included', () => {
+    const h = host();
+    const ctrl = fakeController('classic');
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn() });
+    ctrl.setPreset('high', { persist: false });
+    const leaks: string[] = [];
+    const boom = (name: string) => () => { leaks.push(name); throw new Error(`three ${name} leaked into a threeOff frame`); };
+    const r = fakeRenderer();
+    Object.assign(r, { render: boom('render'), compile: boom('compile'), compileAsync: boom('compileAsync'), renderBufferDirect: boom('renderBufferDirect'), setRenderTarget: boom('setRenderTarget') });
+    const gl = new Proxy({}, { get: () => () => {} });
+    const frameRenderer = { getRenderTarget: () => null, getDrawingBufferSize: (v: THREE.Vector2) => v.set(8, 8), resetState: () => {}, setRenderTarget: () => {}, getContext: () => gl, info: { reset: () => {} }, render: boom('render') };
+    const passes: string[] = [];
+    const acgl2 = { invalidateGlState: () => {}, beginFrame: () => { passes.push('begin'); }, drawOpaque: () => { passes.push('opaque'); }, drawAlpha: () => { passes.push('alpha'); } };
+    threeOffGate.active = () => true;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(inst.pipeline.frameHookIds.length).toBeGreaterThan(0);
+    h.frameHook!(asRenderer(r), () => {
+      drawAcgl2FrameThreeOff({ renderer: frameRenderer as never, scene: h.scene, camera: h.camera, acgl2: acgl2 as never, sky: false, input: () => ({ env: { fog: null } }) as never, readFramebuffer: () => null, now: () => 0 });
+    });
+    expect(leaks).toEqual([]);
+    expect(passes).toEqual(['begin', 'opaque', 'alpha']);
+  });
+
   it('the real feature set flags exactly the hooks whose work is a three render (the sun shadow pass, the water mirror and sky capture) and no data hook', () => {
     const h = host();
     const inst = installEnhancedGraphics({ sceneManager: h, controller: fakeController('classic'), setShaderExtension: vi.fn() });
@@ -496,7 +540,7 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     expect(inst.pipeline.frameHookIds).toEqual(expect.arrayContaining(['scaffold', 'shadows', 'sunAim', 'horizon', 'haze', 'water']));
   });
 
-  it('SceneManager.render skips the object batch pre-draw walk under the gate and runs it otherwise', () => {
+  it('SceneManager.render calls the pre-draw hook with the gate on or off (the object batch stands itself down)', () => {
     const sm = new SceneManager();
     const calls: string[] = [];
     sm.renderer = { domElement: { style: {} }, render: () => calls.push('render'), info: {} } as never;
@@ -506,6 +550,6 @@ describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', 
     calls.length = 0;
     threeOffGate.active = () => true;
     sm.render();
-    expect(calls).toEqual(['render']);
+    expect(calls).toEqual(['batch', 'render']); // the hook still runs: the object batch owns the decision (perf/objectBatch/index.ts)
   });
 });

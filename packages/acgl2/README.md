@@ -524,6 +524,8 @@ sky pass 1, `drawAlpha`, and an overlay hook (a no-op until M6 step 8). What acg
 - Shadows: acgl2 draws none on this branch, so none are drawn. The sun shadow hook fits and renders in one call, so its cascade fit cannot be kept without the render; split them when an acgl2 shadow pass lands.
 - Not kept, by design: whatever three drew in the world scene that acgl2 does not (for example the nav waypoint overlay) until step 8 fills the overlay hook; three's `info.render` counters read zero.
 
+Work that only serves three's draw also stands down under the knob: the renderer warm-up (program compiles, texture uploads, the 1x1 sweep and upload renders) makes no three call, the object batch releases its parts once and stops walking, the doorway cull no longer keeps shadow casters for a shadow pass that never runs, the host's debug knobs `stopAfter` and `gpuProbe` apply to the threeOff frame, and the black-frame watcher counts an acgl2 world frame as drawn.
+
 ### Sky weather (A4.5b)
 
 The rain and snow carriers are Setup sky objects (a placeholder part that exists to host the Setup's DefaultScript); the emitters their CreateParticle hooks build are physics-object

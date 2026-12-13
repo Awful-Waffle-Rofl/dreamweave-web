@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
-import { acgl2ShadowRecord, casterExclusion, shadowPassGate, threeOffGate } from '../gfx/shadows/live.js';
+import { acgl2ShadowRecord, casterExclusion, noteThreeOffFrame, shadowPassGate, threeOffGate, threeOffOn } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, drawAcgl2FrameThreeOff, type Acgl2FrameApi, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
@@ -365,7 +365,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.skyClouds?.release(); // and the cloud detail
     deps.skyDetail?.release(); // and the sky detail
     deps.skyVeil?.release(); // and the Veil
-    if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
+    if (failure === null) log(handle.knobs.threeOff ? `[acgl2] threeOff: every frame is now a clear (three.js draws nothing): ${reason}` : `[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
     handle.enabled = false;
@@ -516,7 +516,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   /** The root-level detach (`?acgl2detach=1`): the knob, no sun shadow pass this frame (its casters read the parts' matrices), no light outside the subtree. */
   const canDetach = (root: THREE.Object3D): boolean =>
-    handle.knobs.objects.detach === true && !shadowPassGate.on && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
+    handle.knobs.objects.detach === true && (!shadowPassGate.on || threeOffOn()) && !handle.knobs.noPorted && deps.objects?.holdsLight?.(root) !== true;
   /** The knob side of the batch skip (`detach` or `batchSkip`): it does not depend on the shadow pass (the casters are the parts) and not on a light holder (the root stays visible, so its light carrier stays lit). A detached root is always batch-skipped. */
   const batchSkipKnob = (): boolean => (handle.knobs.objects.detach === true || handle.knobs.objects.batchSkip === true) && !handle.knobs.noPorted;
   /** The frame-level part of `skipsBatch`, asked once per batch walk: acgl2 draws this frame and its object feed is attached. */
@@ -540,7 +540,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (!handle.enabled || !a || contextLost || !(cellState === 'attached' || deps.outdoors()) || !inputs.mirrored) {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
-      revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one
+      if (!threeOff) revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one (under threeOff nothing is handed back: three draws nothing)
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
       deps.horizon?.release(); // ... and its own horizon ring
       deps.skyGradient?.release(); // ... and its own sky gradient
@@ -551,6 +551,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         // Nothing acgl2 can draw this frame (not built, a lost context, a view without a feed): the matrix walk and a clear, no three draw.
         try {
           drawAcgl2FrameThreeOff({ renderer, scene, camera, acgl2: null, sky: false, input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now });
+          noteThreeOffFrame();
         } catch (err) { log('[acgl2] threeOff clear threw', err); }
         return;
       }
@@ -698,8 +699,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         const res = drawAcgl2FrameThreeOff({
           renderer, scene, camera, acgl2: a, sky: skyPivotsNow !== null,
           input: (srgb, sky) => inputs.build(srgb, sky), readFramebuffer, now,
+          stopAfter: handle.knobs.stopAfter, gpuProbe: handle.knobs.gpuProbe,
           overlay: deps.overlay, onOverlayError: (err) => log('[acgl2] overlay threw', err),
         });
+        noteThreeOffFrame();
         handle.frameMs = res.frameMs;
         copyStats(handle.stats, a.stats);
       } catch (err) {

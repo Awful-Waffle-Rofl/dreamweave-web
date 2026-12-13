@@ -17,7 +17,7 @@ import { objectClipRoots, syncObjectClip, type ObjectClipObject } from '../packa
 import {
   DOORWAY_CULLED_KEY, DOORWAY_FLOOD_OFF, DOORWAY_OCCLUSION_OFF, DOORWAY_PLANES_OFF, DoorwayRectCull, cullCastersInput, cullCastersToggle, markWallDrawn, runDoorwayRectCull, type DoorwayCullBlock, type RunDoorwayCullInputs,
 } from '../packages/renderer/src/dreamweave/world/doorwayRectCull.js';
-import { cullHiddenCasters, sunShadowsLive } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive, threeOffGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
@@ -184,7 +184,25 @@ afterEach(() => {
   syncObjectClip(false, [], new Map(), []);
   syncFurnitureClip(false, new Map());
   sunShadowsLive.on = false;
+  threeOffGate.active = null;
   cullHiddenCasters.length = 0;
+});
+
+describe('acgl2 threeOff: the cull stops keeping shadow casters for a shadow pass that never runs', () => {
+  const culled = (): [number, number] => {
+    const rg = rig();
+    sunShadowsLive.on = true;
+    const cull = new DoorwayRectCull();
+    cull.cullCasters = false; // the page switch is off: a caster is kept while a shadow pass is live
+    cull.update(rg.reg, cam());
+    return [cull.stats.furnitureCulled, cull.stats.objectPartsCulled];
+  };
+
+  it('with a live sun shadow and casters kept the held casters stay; under the threeOff gate they are culled like the plain ones', () => {
+    expect(culled()).toEqual([1, 1]); // the control: only the two non-casters
+    threeOffGate.active = () => true;
+    expect(culled()).toEqual([2, 2]);
+  });
 });
 
 describe('doorway cull casters: culled for the world draw, shown to the shadow pass', () => {
