@@ -66,6 +66,9 @@ export interface MarkerSources {
 const V_PLAIN = 0, V_MIRROR_X = 1, V_FLAT_X = 2;
 type Variant = 0 | 1 | 2;
 
+/** A plain (non-interleaved) attribute or none: interleaved ones carry no version of their own and are not taken (the overlays build plain ones). */
+const isPlain = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): a is THREE.BufferAttribute | undefined => a === undefined || (a as THREE.BufferAttribute).isBufferAttribute === true;
+
 interface MeshRec { id: number; version: number; indexVersion: number; ok: boolean }
 interface TexRec { id: number; version: number }
 
@@ -75,6 +78,9 @@ export class MarkerAdopter {
   private mirroredInto: MarkerTarget | null = null;
   private readonly meshes = new Map<THREE.BufferGeometry, [MeshRec | undefined, MeshRec | undefined, MeshRec | undefined]>();
   private readonly textures = new Map<THREE.Texture, TexRec>();
+  /** Geometries and textures this adopter already listens to for `dispose` (one listener each, however often a record is re-made after a dispose). */
+  private readonly meshListened = new WeakSet<THREE.BufferGeometry>();
+  private readonly texListened = new WeakSet<THREE.Texture>();
   private nextMesh = 1;
   private nextTexture = 1;
   /** Items queued last frame, meshes and textures defined, cumulative (debug). */
@@ -125,25 +131,42 @@ export class MarkerAdopter {
 
   // ---- meshes and textures -------------------------------------------------------------------------------------------------------------------
 
+  // The listeners are made in their own methods: a function that defines a closure over its parameters allocates its context on EVERY call (measured, packages/acgl2/README.md "Allocation rules"),
+  // and `meshId` and `textureId` run per mesh and per label per frame.
+  private listenGeometry(geo: THREE.BufferGeometry): void {
+    if (this.meshListened.has(geo)) return;
+    this.meshListened.add(geo);
+    // Through `mirroredInto`, not `target`: acgl2 keeps its copy while the adopter is released (a frame three draws), and a dispose in that window must still free it.
+    geo.addEventListener('dispose', () => {
+      const s = this.meshes.get(geo);
+      this.meshes.delete(geo);
+      if (s) for (const r of s) if (r?.ok) this.mirroredInto?.removeMesh(r.id);
+    });
+  }
+
+  private listenTexture(tex: THREE.Texture): void {
+    if (this.texListened.has(tex)) return;
+    this.texListened.add(tex);
+    tex.addEventListener('dispose', () => {
+      const r = this.textures.get(tex);
+      this.textures.delete(tex);
+      if (r) this.mirroredInto?.removeTexture(r.id);
+    });
+  }
+
   /** The acgl2 mesh id for `geo` in `variant`, defining (or, for a dynamic geometry whose buffers changed, redefining) it; -2 when acgl2 cannot take the geometry. */
   private meshId(t: MarkerTarget, geo: THREE.BufferGeometry, variant: number, dynamic = false): number {
     let slot = this.meshes.get(geo);
     if (!slot) {
       slot = [undefined, undefined, undefined];
       this.meshes.set(geo, slot);
-      geo.addEventListener('dispose', () => {
-        const s = this.meshes.get(geo);
-        this.meshes.delete(geo);
-        if (s) for (const r of s) if (r?.ok) this.target?.removeMesh(r.id);
-      });
+      this.listenGeometry(geo);
     }
     const pos = geo.getAttribute('position');
     const idx = geo.index;
     let rec = slot[variant as Variant];
     const colorAttr = geo.getAttribute('color');
-    // Interleaved attributes carry no version of their own and are not taken (the overlays build plain ones).
-    const plain = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined): a is THREE.BufferAttribute | undefined => a === undefined || (a as THREE.BufferAttribute).isBufferAttribute === true;
-    const sig = plain(pos) && plain(colorAttr) ? (pos ? pos.version : 0) + (colorAttr ? colorAttr.version * 65536 : 0) : -1;
+    const sig = isPlain(pos) && isPlain(colorAttr) ? (pos ? pos.version : 0) + (colorAttr ? colorAttr.version * 65536 : 0) : -1;
     const indexVersion = idx ? idx.version : 0;
     if (rec && (!dynamic || (rec.version === sig && rec.indexVersion === indexVersion))) return rec.ok ? rec.id : -2;
     const id = rec ? rec.id : this.nextMesh++;
@@ -181,13 +204,7 @@ export class MarkerAdopter {
     let rec = this.textures.get(tex);
     if (rec && rec.version === tex.version) return rec.id;
     const id = rec ? rec.id : this.nextTexture++;
-    if (!rec) {
-      tex.addEventListener('dispose', () => {
-        const r = this.textures.get(tex);
-        this.textures.delete(tex);
-        if (r) this.target?.removeTexture(r.id);
-      });
-    }
+    this.listenTexture(tex);
     rec = { id, version: tex.version };
     this.textures.set(tex, rec);
     if (!t.defineTexture(id, img)) { this.textures.delete(tex); return -1; }
@@ -255,27 +272,39 @@ export class MarkerAdopter {
   private patrol(t: MarkerTarget, o: PatrolMarkerOverlay, out: THREE.Object3D[]): number {
     const group = o.group;
     if (!group.visible || group.parent === null) return 0;
+    // Every visible child is checked before any is queued: a child acgl2 cannot take leaves the whole group to three (never half drawn twice, as the quest marker's two halves).
+    const rings = o.ringMeshes;
+    if (o.ribbon.visible && this.meshId(t, o.ribbon.geometry, V_PLAIN, true) < 0) return 0;
+    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.meshId(t, rings[i].geometry, V_FLAT_X) < 0) return 0;
     let n = 0;
     if (o.ribbon.visible && this.colorMesh(t, o.ribbon, V_PLAIN, true)) n++;
-    for (const ring of o.ringMeshes) if (ring.visible && this.colorMesh(t, ring, V_FLAT_X)) n++;
+    for (let i = 0; i < rings.length; i++) if (rings[i].visible && this.colorMesh(t, rings[i], V_FLAT_X)) n++;
     if (n > 0) out.push(group);
     return n;
   }
 
+  /** The quest walk's per-frame inputs and result, read by `visitQuest` (one function made once: the walk allocates no closure per frame). */
+  private questT: MarkerTarget | null = null;
+  private questOut: THREE.Object3D[] | null = null;
+  private questN = 0;
+  private readonly visitQuest = (m: QuestMarkerView): void => {
+    const t = this.questT!, out = this.questOut!;
+    if (m.root.parent === null) return;
+    // Both halves are checked before either is queued: a marker acgl2 cannot take whole stays three's, never half drawn twice.
+    const bodyId = this.meshId(t, m.bodyGeometry, V_MIRROR_X), outlineId = this.meshId(t, m.outlineGeometry, V_MIRROR_X);
+    const bodyTex = this.glyphTexture(t, m.bodyMaterial), outlineTex = this.glyphTexture(t, m.outlineMaterial);
+    if (bodyId < 0 || outlineId < 0 || bodyTex === -2 || outlineTex === -2) return;
+    this.glyph(t, m, bodyId, m.bodyMaterial, bodyTex);
+    this.glyph(t, m, outlineId, m.outlineMaterial, outlineTex);
+    out.push(m.root);
+    this.questN += 2;
+  };
+
   private quest(t: MarkerTarget, o: QuestMarkerOverlay, out: THREE.Object3D[]): number {
-    let n = 0;
-    o.forEachMarker((m) => {
-      if (m.root.parent === null) return;
-      // Both halves are checked before either is queued: a marker acgl2 cannot take whole stays three's, never half drawn twice.
-      const bodyId = this.meshId(t, m.bodyGeometry, V_MIRROR_X), outlineId = this.meshId(t, m.outlineGeometry, V_MIRROR_X);
-      const bodyTex = this.glyphTexture(t, m.bodyMaterial), outlineTex = this.glyphTexture(t, m.outlineMaterial);
-      if (bodyId < 0 || outlineId < 0 || bodyTex === -2 || outlineTex === -2) return;
-      this.glyph(t, m, bodyId, m.bodyMaterial, bodyTex);
-      this.glyph(t, m, outlineId, m.outlineMaterial, outlineTex);
-      out.push(m.root);
-      n += 2;
-    });
-    return n;
+    this.questT = t; this.questOut = out; this.questN = 0;
+    o.forEachMarker(this.visitQuest);
+    this.questT = null; this.questOut = null;
+    return this.questN;
   }
 
   /** A quest material's texture id: its matcap (-2 when it has one acgl2 cannot take), or -1 for a flat colour. */

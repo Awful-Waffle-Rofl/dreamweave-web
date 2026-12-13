@@ -850,22 +850,56 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     expect(asked.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
   });
 
-  it('the world markers are acgl2\'s whatever ?acgl2markers says, and nothing is left out of three\'s pass (three draws nothing)', async () => {
+  it('the world markers are acgl2\'s whatever ?acgl2markers says, and nothing is left out of three\'s pass or kept between frames (three draws nothing)', async () => {
     const TARGET = {} as MarkerTarget;
-    const mk = () => { const seen: Array<{ target: MarkerTarget | null; list: number }> = []; const ad = { frame: (t: MarkerTarget | null, out: unknown[]) => { seen.push({ target: t, list: out.length }); if (t) out.push({}); return 1; }, release: () => {} } as unknown as MarkerAdopter; return { seen, ad }; };
+    const mk = () => {
+      const obj = new THREE.Mesh();
+      const seen: Array<{ target: MarkerTarget | null; entry: number }> = [];
+      // Like the real adopter: nothing is queued or handed over for a null target; `entry` is the length of the list it is given BEFORE it pushes.
+      const ad = { frame: (t: MarkerTarget | null, out: unknown[]) => { seen.push({ target: t, entry: out.length }); if (t) out.push(obj); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
+      return { obj, seen, ad };
+    };
     const off = mk();
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1&acgl2markers=0', skyPivots: true, markers: off.ad, acgl2: fakeAcgl2({ markers: TARGET }) });
+    r.host.scene.add(off.obj);
     await r.enable();
     off.seen.length = 0;
-    r.frame();
-    expect(off.seen.at(-1)).toEqual({ target: TARGET, list: 0 });
-    // The control: on three's frame the knob is honoured, and the markers it does draw are left out of three's pass.
+    for (let i = 0; i < 6; i++) r.frame();
+    expect(off.seen.map((s) => s.target)).toEqual(Array(6).fill(TARGET)); // forced on under threeOff
+    expect(off.seen.map((s) => s.entry)).toEqual(Array(6).fill(0)); // a scratch list each frame: it never carries last frame's object (the main list would grow by one a frame)
+    expect(off.obj.visible).toBe(true); // nothing is hidden: three draws nothing
+    // The control: on three's frame the knob is honoured (null target, nothing hidden).
     const ctl = mk();
     const c = rig({ search: '?acgl2=1&acgl2markers=0', skyPivots: true, markers: ctl.ad, acgl2: fakeAcgl2({ markers: TARGET }) });
+    c.host.scene.add(ctl.obj);
     await c.enable();
     ctl.seen.length = 0;
     c.frame();
-    expect(ctl.seen.at(-1)?.target).toBeNull();
+    expect(ctl.seen.map((s) => s.target)).toEqual([null]);
+    expect(c.renders[c.renders.length - 1]).toBe('1 meshes'); // three's main pass drew the object
+  });
+
+  it('an object the adopter hands over is left out of three\'s main pass and visible again after it; with the knob off it is drawn by three', async () => {
+    const TARGET = {} as MarkerTarget;
+    const obj = new THREE.Mesh();
+    const ad = { frame: (t: MarkerTarget | null, out: unknown[]) => { if (t) out.push(obj); return t ? 1 : 0; }, release: () => {} } as unknown as MarkerAdopter;
+    const r = rig({ search: '?acgl2=1', markers: ad, acgl2: fakeAcgl2({ markers: TARGET }) });
+    r.host.scene.add(obj);
+    await r.enable();
+    r.frame();
+    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // the sky, the ported land and the marker are all out of three's pass
+    expect(obj.visible).toBe(true); // restored after the call
+    r.frame();
+    expect(r.renders[r.renders.length - 1]).toBe('0 meshes'); // and again on the next frame (the list does not carry the object twice)
+    r.inst.handle.knobs.markers = false;
+    r.frame();
+    expect(r.renders[r.renders.length - 1]).toBe('1 meshes'); // the knob off: nothing handed over, three draws it
+    // A frame three draws alone (acgl2 switched off) draws it too.
+    r.inst.handle.knobs.markers = true;
+    r.inst.setEnabled(false);
+    r.frame();
+    expect(r.renders[r.renders.length - 1]).toBe('plain');
+    expect(obj.visible).toBe(true);
   });
 
   it('an adopter refusing a layer does not take the sky back: the layer is absent, the sky passes still run', async () => {

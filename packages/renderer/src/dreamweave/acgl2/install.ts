@@ -329,6 +329,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let objectFrameNo = 0;
   let cellFrameNo = 0;
   const hidden: THREE.Object3D[] = [];
+  /** The adopter's list under threeOff (three draws nothing, so nothing is left out of its pass): one array, cleared each frame. */
+  const MARKER_SCRATCH: THREE.Object3D[] = [];
   const viewerOut = new Float64Array(8);
   let disposed = false;
   let contextLost = false;
@@ -641,7 +643,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // The world markers: the overlays moved their three meshes already (the frame loop); acgl2 draws them from here on (after its alpha pass), and three's main pass leaves those meshes out.
     // Under `knobs.threeOff` three draws nothing, so the markers are acgl2's whatever the knob says and nothing is left out of three's pass (the adopter's list is a scratch one).
     if (deps.markers) {
-      const sink = threeOff ? [] as THREE.Object3D[] : hidden;
+      const sink = threeOff ? MARKER_SCRATCH : hidden;
+      if (threeOff) sink.length = 0;
       if (!threeOff && ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
       const mark = sink.length;
       try { deps.markers.frame(handle.knobs.markers || threeOff ? a.markers ?? null : null, sink); } catch (err) {
@@ -771,11 +774,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       deps.worldParticles?.release(); // the world emitters go back to three's draw
       deps.horizon?.release(); // and the horizon ring
-    deps.markers?.release(); // and the world markers
+      deps.markers?.release(); // and the world markers
       deps.skyGradient?.release(); // and the sky gradient
       deps.skyClouds?.release(); // and the cloud detail
-    deps.skyDetail?.release(); // and the sky detail
-    deps.skyVeil?.release(); // and the Veil
+      deps.skyDetail?.release(); // and the sky detail
+      deps.skyVeil?.release(); // and the Veil
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them

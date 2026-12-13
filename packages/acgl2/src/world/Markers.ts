@@ -230,6 +230,12 @@ export class MarkerPass {
     return { meshes: this.meshes.size - 1, textures: this.textures.size, items: this.lastItems, draws: this.drawn, meshUploads: this.uploads, textureUploads: this.texUploads, skipped: this.skipped };
   }
 
+  /** `Map.forEach` callbacks, made once (a per-frame closure or iterator is an allocation the pass promises not to make). */
+  private readonly uploadIfDirty = (m: Mesh): void => { if (m.dirty) this.uploadMesh(m); };
+  private readonly idleFree = (t: Texture): void => {
+    if (t.gl && this.frameNo - t.lastUsed > MARKER_TEXTURE_IDLE_FRAMES) { this.garbageTextures.push(t.gl); t.gl = null; t.dirty = true; }
+  };
+
   private freeMesh(m: Mesh): void {
     const gl = this.d.gl;
     if (m.vao) { this.d.cache.bindVertexArray(null); gl.deleteVertexArray(m.vao); }
@@ -276,14 +282,23 @@ export class MarkerPass {
     this.texUploads++;
   }
 
+  /** Distinct polygon offsets seen, flat (factor, units) pairs: slot 0 is none, slot k is the pair at 2 * (k - 1). Few exist (Patrol's), so a linear scan; no allocation once a pair is known. */
+  private readonly offsets: number[] = [];
+  private offsetSlot(want: boolean, factor: number, units: number): number {
+    if (!want) return 0;
+    const o = this.offsets;
+    for (let i = 0; i < o.length; i += 2) if (o[i] === factor && o[i + 1] === units) return (i >> 1) + 1;
+    o.push(factor, units);
+    return o.length >> 1;
+  }
+
   /** The pipeline for a blend, cull and polygon offset (built once per combination; `applyPipeline` sets every state it names). */
   private pipelineFor(it: MarkerItem, prog: LinkedProgram): ExecPipeline {
     const gl = this.d.gl;
-    const key = it.blend | (it.cull << 2);
-    let p = this.pipelines.get(key);
-    const po = p?.polygonOffset;
     const wantOffset = it.offsetFactor !== 0 || it.offsetUnits !== 0;
-    if (!p || (wantOffset ? !po || po.factor !== it.offsetFactor || po.units !== it.offsetUnits : po !== undefined)) {
+    const key = it.blend | (it.cull << 2) | (this.offsetSlot(wantOffset, it.offsetFactor, it.offsetUnits) << 4);
+    let p = this.pipelines.get(key);
+    if (!p) {
       p = {
         program: prog, depthTest: true, depthWrite: it.blend === MARKER_BLEND_OPAQUE, depthFunc: gl.LESS, cullBack: it.cull !== MARKER_CULL_NONE, colorWrite: true, pass: 0,
         blend: it.blend === MARKER_BLEND_OPAQUE ? null
@@ -314,6 +329,8 @@ export class MarkerPass {
     const gl = this.d.gl, cache = this.d.cache;
     for (let i = this.garbageMeshes.length - 1; i >= 0; i--) this.freeMesh(this.garbageMeshes.pop()!);
     for (let i = this.garbageTextures.length - 1; i >= 0; i--) { gl.deleteTexture(this.garbageTextures.pop()!); cache.note(); }
+    // Free the pictures nobody has drawn for a long while (the CPU sources stay), also while the pass is idle (the last marker gone must not keep its textures resident).
+    if ((this.frameNo & 63) === 0) this.textures.forEach(this.idleFree);
     this.drawn = 0; this.skipped = 0; this.lastItems = 0;
     if (!this.active || this.count === 0 || !this.viewKnown) { this.count = 0; return 0; }
     const prog = this.d.program();
@@ -328,7 +345,6 @@ export class MarkerPass {
     // The draw order: opaque first (any order), then blended by renderOrder and far to near (three's transparent list).
     const n = this.count;
     const order = this.order, depth = this.depth;
-    order.length = n; depth.length = n;
     for (let i = 0; i < n; i++) {
       const it = this.items[i];
       order[i] = i;
@@ -341,7 +357,7 @@ export class MarkerPass {
       while (j >= 0 && this.earlier(v, order[j])) { order[j + 1] = order[j]; j--; }
       order[j + 1] = v;
     }
-    for (const m of this.meshes.values()) if (m.dirty) this.uploadMesh(m);
+    this.meshes.forEach(this.uploadIfDirty);
     this.d.bindFrame();
     const L = this.loc;
     cache.useProgram(prog.handle); // the per-frame uniforms below belong to this program
@@ -378,8 +394,6 @@ export class MarkerPass {
       if (cnt > 0) { cache.drawElements(gl.TRIANGLES, cnt, gl.UNSIGNED_INT, 0); this.drawn++; }
     }
     this.count = 0;
-    // Free the pictures nobody has drawn for a long while (the CPU sources stay).
-    if ((this.frameNo & 63) === 0) for (const t of this.textures.values()) if (t.gl && this.frameNo - t.lastUsed > MARKER_TEXTURE_IDLE_FRAMES) { this.garbageTextures.push(t.gl); t.gl = null; t.dirty = true; }
     return this.drawn;
   }
 

@@ -78,15 +78,19 @@ export class QuestMarkerOverlay {
    * The record is one reused object, valid during the call. Allocates nothing per marker.
    */
   forEachMarker(visit: (m: QuestMarkerView) => void): void {
-    const v = this.view;
-    for (const [, m] of this.markers) {
-      if (!m.root.visible) continue;
-      v.root = m.root; v.inner = m.inner; v.status = m.status; v.hinted = m.hinted;
-      v.bodyGeometry = m.body.geometry; v.outlineGeometry = m.outline.geometry;
-      v.bodyMaterial = m.body.material as THREE.Material; v.outlineMaterial = m.outline.material as THREE.Material;
-      visit(v);
-    }
+    this.visitor = visit;
+    this.markers.forEach(this.walk); // no iterator or entry arrays per frame
+    this.visitor = null;
   }
+  private visitor: ((m: QuestMarkerView) => void) | null = null;
+  private readonly walk = (m: Marker): void => {
+    if (!m.root.visible) return;
+    const v = this.view;
+    v.root = m.root; v.inner = m.inner; v.status = m.status; v.hinted = m.hinted;
+    v.bodyGeometry = m.body.geometry; v.outlineGeometry = m.outline.geometry;
+    v.bodyMaterial = m.body.material as THREE.Material; v.outlineMaterial = m.outline.material as THREE.Material;
+    this.visitor!(v);
+  };
   private readonly view: QuestMarkerView = {
     root: null as unknown as THREE.Object3D, inner: null as unknown as THREE.Object3D, status: QuestStatus.None, hinted: false,
     bodyGeometry: null as unknown as THREE.BufferGeometry, outlineGeometry: null as unknown as THREE.BufferGeometry,
