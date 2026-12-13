@@ -5,10 +5,10 @@
  * a missing pickup polls `locate item` and never calls `regen`.
  */
 import { describe, expect, it } from 'vitest';
-import { runPlan, STRICT_LOCATE_MS, type ExecPorts } from '../tools/playtest/executor.ts';
+import { defaultGuideTimeoutMs, runPlan, STRICT_LOCATE_MS, withExtraSetup, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { buildReport, computeTotals, renderSummary, type GuideRecord } from '../tools/playtest/report.ts';
-import { parseArgs, planOptions, UsageError } from '../tools/playtest/run-guides.ts';
+import { parseArgs, planOptions, resumeMatchesStrict, UsageError } from '../tools/playtest/run-guides.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { classifyVerb, isSkipVerb, StrictGate, StrictViolation, STRICT_VERBS } from '../tools/playtest/strict.ts';
 
@@ -294,6 +294,64 @@ describe('strict executor', () => {
   });
 });
 
+describe('strict budget, retries and extra setup', () => {
+  const pickStep = (id: string): PlannedStep => stepOf(id, [{ kind: 'agent', op: 'pickUp', target: { wcid: 12709, name: 'Academy Token' }, fallback: shard('give 12709') }]);
+
+  it('the strict guide budget adds STRICT_LOCATE_MS per pickUp action; a plain budget is unchanged', () => {
+    const plan = planOf([pickStep('s0'), pickStep('s1')]);
+    const plain = defaultGuideTimeoutMs(plan);
+    expect(defaultGuideTimeoutMs(plan, false)).toBe(plain);
+    expect(defaultGuideTimeoutMs(plan, true) - plain).toBe(2 * STRICT_LOCATE_MS);
+    expect(defaultGuideTimeoutMs(planOf([stepOf('s0', [useNpc])]), true)).toBe(defaultGuideTimeoutMs(planOf([stepOf('s0', [useNpc])])));
+  });
+
+  it('a pickup that never appears ends as strict notpresent, not as a guide timeout, with the default budget', async () => {
+    const { w, ports } = rig();
+    w.ground.set('12709', { kind: 'generator', live: false });
+    const rec = await runPlan(planOf([pickStep('s0')]), ports, { strict: true, retries: 0 });
+    expect(rec.classification).toBe('strict');
+    expect(rec.failure?.reason).toMatch(/^notpresent: /);
+  });
+
+  it('withExtraSetup splices before the first goto into a copy and leaves the setup alone', () => {
+    const before = [...SETUP];
+    const out = withExtraSetup(SETUP, [shard('give 4242')]);
+    expect(out.map((a) => (a.kind === 'shard' ? a.verb : a.kind))).toEqual(['reset quests G', 'reset inv', 'track G', 'give 4242', 'goto step G s0']);
+    expect(SETUP).toEqual(before);
+    expect(withExtraSetup([shard('reset inv')], [shard('give 1')]).map((a) => (a.kind === 'shard' ? a.verb : ''))).toEqual(['reset inv', 'give 1']);
+    expect(withExtraSetup(SETUP, [])).toEqual(SETUP);
+  });
+
+  it('extraSetup runs in the setup phase of EVERY attempt: a retry after a strict fallback failure still sends the kit give, and gets a fresh gate (its one goto is allowed again)', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    let travels = 0;
+    agent.travel = async () => { agent.calls.push('travel'); travels++; return travels === 1 ? { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1 } : { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
+    const rec = await runPlan(planOf([stepOf('s0', [...travelTo('goto npc 11'), useNpc])]), ports, { strict: true, retries: 1, extraSetup: [shard('give 4242')] });
+    expect(rec).toMatchObject({ result: 'pass', attempt: 2, flaky: true });
+    expect(rec.firstFailure?.reason).toMatch(/^fallback:stuck: /);
+    expect(w.sent.filter((l) => l === 'give 4242')).toHaveLength(2);
+    expect(w.sent.filter((l) => l === 'goto step G s0')).toHaveLength(2);
+    expect(w.sent).not.toContain('goto npc 11');
+    expect(afterSetup(w).filter((l) => SKIP_AFTER_SETUP.test(l) && l !== 'goto step G s0' && l !== 'reset quests G' && l !== 'reset inv' && l !== 'track G' && l !== 'give 4242')).toEqual([]);
+  });
+
+  it('a plan whose setup gave items carries them on the record, and the STRICT summary shows them (absent field: nothing)', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    const plan = { ...planOf([stepOf('s0', [useNpc])]), setupItems: [{ wcid: 4242, name: 'Iron Sword', step: 'kit' }] } as Plan;
+    const rec = await runPlan(plan, ports, { strict: true, retries: 0 });
+    expect(rec.setupItems).toEqual([{ wcid: 4242, name: 'Iron Sword', step: 'kit' }]);
+    const text = renderSummary(buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch', strict: true }, [rec], null, [])).join('\n');
+    expect(text).toContain('items given in setup, not earned in play: G: Iron Sword (4242, for kit)');
+    expect(text).toContain('(setup gave 1 item)');
+    const bare = await runPlan(planOf([stepOf('s0', [useNpc])]), rig().ports, { strict: true, retries: 0 });
+    expect('setupItems' in bare).toBe(false);
+  });
+});
+
 describe('strict pickups', () => {
   const pick = (): Action => ({ kind: 'agent', op: 'pickUp', target: { wcid: 12709, name: 'Academy Token' }, fallback: shard('give 12709') });
 
@@ -308,6 +366,8 @@ describe('strict pickups', () => {
     const locates = w.sent.filter((l) => l === 'locate item 12709').length;
     expect(locates).toBeGreaterThanOrEqual(2);
     expect(w.now).toBeGreaterThanOrEqual(STRICT_LOCATE_MS);
+    expect(w.now).toBeLessThan(STRICT_LOCATE_MS + 10_000); // the poll ends with the window, it does not run on
+    expect(locates).toBeLessThanOrEqual(STRICT_LOCATE_MS / 3000 + 2);
     expect(agent.calls).toEqual([]);
     expect(rec.steps[0].pickups).toEqual([expect.objectContaining({ outcome: 'fallback', reason: 'notpresent', fallbackUsed: false, regen: false })]);
   });
@@ -333,6 +393,7 @@ describe('strict pickups', () => {
     expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
     expect(rec.failure?.reason).toMatch(/^fallback:pickup: /);
     expect(w.sent.filter((l) => l.startsWith('give'))).toEqual([]);
+    expect(rec.steps[0].pickups).toEqual([expect.objectContaining({ outcome: 'fallback', reason: 'pickup', fallbackUsed: false })]);
   });
 
   it('the same missing item in a plain run still respawns it with regen (strict is opt-in)', async () => {
@@ -375,6 +436,13 @@ describe('report and CLI', () => {
     const a = parseArgs(['--playbook', 'p.json', '--guide', 'G', '--strict'], {});
     expect(planOptions(a)).toEqual({ includeOptional: true, travel: true, pickups: true, strict: true });
     expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).toEqual({ includeOptional: false });
+  });
+
+  it('--resume must match --strict: a strict report cannot be resumed plain, nor a plain one strict', () => {
+    expect(resumeMatchesStrict({ strict: true }, { strict: true })).toBe(true);
+    expect(resumeMatchesStrict({}, { strict: false })).toBe(true);
+    expect(resumeMatchesStrict({}, { strict: true })).toBe(false);
+    expect(resumeMatchesStrict({ strict: true }, { strict: false })).toBe(false);
   });
 
   it('--strict implies --travel --pickups --optional and cannot be combined with --chain', () => {

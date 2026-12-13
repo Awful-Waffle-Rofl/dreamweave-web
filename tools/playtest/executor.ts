@@ -36,7 +36,7 @@ import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, 
 import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
+import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, SetupItem, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -87,6 +87,11 @@ export interface ExecOptions {
    * fails instead of re-teleporting, and a missing pickup waits for the item (`locate item`, up to STRICT_LOCATE_MS) instead of respawning it.
    */
   strict?: boolean;
+  /**
+   * Extra setup actions (the strict kit `give`, chosen by the runner after reading the character's skills), spliced into a COPY of the setup of EVERY attempt, a
+   * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
+   */
+  extraSetup?: Action[];
 }
 
 export const DEFAULT_STEP_MS = 90_000;
@@ -104,12 +109,14 @@ export const TRAVEL_BUDGET_CAP_S = 3600;
 
 /**
  * `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions, plus TRAVEL_BUDGET_S for every `travel` action in the
- * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly.
+ * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly. `strict`: a pickup may wait STRICT_LOCATE_MS for its item, so
+ * each `pickUp` action adds that too (else a slow pickup would end as a runner timeout instead of strict `notpresent`).
  */
-export function defaultGuideTimeoutMs(plan: Plan): number {
+export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const n = plan.setup.length + plan.steps.reduce((k, s) => k + s.actions.length, 0);
   const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels) * 1000;
+  const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -301,7 +308,7 @@ class Attempt implements AttemptApi {
   constructor(readonly plan: Plan, private readonly ports: ExecPorts, private readonly o: ExecOptions, private readonly setup: Action[]) {
     this.sleep = ports.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
     this.now = ports.now ?? Date.now;
-    this.deadline = this.now() + (o.guideTimeoutMs ?? defaultGuideTimeoutMs(plan));
+    this.deadline = this.now() + (o.guideTimeoutMs ?? defaultGuideTimeoutMs(plan, o.strict === true));
     this.names = o.names ?? new Map();
     this.stepMs = o.stepMs ?? DEFAULT_STEP_MS;
     this.walkTries = o.walkTries ?? DEFAULT_WALK_TRIES;
@@ -314,7 +321,7 @@ class Attempt implements AttemptApi {
   private timedOut = (): boolean => this.now() > this.deadline;
 
   private checkDeadline(label: string): void {
-    if (this.timedOut()) throw new GuideFailure(label, 'runner', `guide timeout (${Math.round((this.o.guideTimeoutMs ?? defaultGuideTimeoutMs(this.plan)) / 1000)} s) passed`);
+    if (this.timedOut()) throw new GuideFailure(label, 'runner', `guide timeout (${Math.round((this.o.guideTimeoutMs ?? defaultGuideTimeoutMs(this.plan, this.o.strict === true)) / 1000)} s) passed`);
   }
 
   /** Run a shard call; a timeout is checked against a ping: no ping answer either means the server is gone (abort), otherwise this one command is lost (env). */
@@ -973,6 +980,19 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   }
 }
 
+/** The items the plan's setup gives (`Plan.setupItems`, added by the strict planner); empty while the field is absent. */
+function setupItemsOf(plan: Plan): SetupItem[] {
+  const v = (plan as { setupItems?: unknown }).setupItems;
+  return Array.isArray(v) ? v.filter((x): x is SetupItem => typeof x === 'object' && x !== null && typeof (x as SetupItem).wcid === 'number' && typeof (x as SetupItem).name === 'string' && typeof (x as SetupItem).step === 'string').map((x) => ({ wcid: x.wcid, name: x.name, step: x.step })) : [];
+}
+
+/** `extra` spliced into a copy of `setup` right before its first `goto` (the kit is given before the character is moved), else appended. `setup` is not changed. */
+export function withExtraSetup(setup: readonly Action[], extra: readonly Action[]): Action[] {
+  if (extra.length === 0) return [...setup];
+  const at = setup.findIndex((a) => a.kind === 'shard' && a.verb.startsWith('goto '));
+  return at < 0 ? [...setup, ...extra] : [...setup.slice(0, at), ...extra, ...setup.slice(at)];
+}
+
 /** `stamp erase <name>` for each of `names`, put right after the plan's `reset inv` (its `reset quests` when it has no `reset inv`); unchanged when it has neither. */
 export function withGateErases(setup: Action[], names: readonly string[]): Action[] {
   if (names.length === 0) return setup;
@@ -992,7 +1012,8 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
   let first: FailureInfo | undefined;
   let total = 0;
   for (let attempt = 1; ; attempt++) {
-    const setup = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
+    const base = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
+    const setup = withExtraSetup(base, o.extraSetup ?? []);
     const out = await attemptOnce(plan, ports, o, setup, attempt);
     total += out.ms;
     // A gate refusal (`skip:<verb>`) is a plan defect a fresh setup cannot change; the other strict reasons (fallback, notpresent) can be luck, so they retry.
@@ -1005,6 +1026,8 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     };
     if (o.repeat !== undefined && o.repeat > 1) rec.repeat = o.repeat;
     if (rec.flaky && first) rec.firstFailure = first;
+    const items = setupItemsOf(plan);
+    if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
     if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;
     return rec;

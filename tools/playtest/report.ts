@@ -86,6 +86,9 @@ export interface StepRecord {
 
 export interface DialogTrace { text: string; button: string; why: string }
 
+/** An item the plan's setup gave the character (a strict plan: not earned in play). */
+export interface SetupItem { wcid: number; name: string; step: string }
+
 export interface FailureInfo {
   step: string;
   reason: string;
@@ -113,6 +116,8 @@ export interface GuideRecord {
   latchedBy?: string;
   /** The steps where a travel or pickup fallback (the Phase 1 shortcut) ran, or a stuck walk was re-teleported with one; the guide is then `wired`, never `pass`. */
   fallbackSteps?: string[];
+  /** Items the plan's setup gave (from `Plan.setupItems`, strict plans); present only when there were some, so a pass with setup-given items is visible. */
+  setupItems?: SetupItem[];
   /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
   session?: number;
 }
@@ -252,6 +257,13 @@ export function asciiEscape(s: string): string {
 export const NOTHING_HELD_WARNING = (t: Totals): string =>
   `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
 
+/** The STRICT header's list of items setup gave, per guide; nothing when no guide's plan gave any. */
+function setupItemLines(guides: readonly GuideRecord[]): string[] {
+  const rows = guides.filter((g) => g.setupItems !== undefined && g.setupItems.length > 0);
+  if (rows.length === 0) return [];
+  return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
+}
+
 /** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
 export function renderSummary(r: Report): string[] {
   return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
@@ -264,6 +276,7 @@ function renderSummaryRaw(r: Report): string[] {
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
     ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
+    ...(r.strict ? setupItemLines(r.guides) : []),
     `- character: ${r.character}`,
     ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
@@ -285,7 +298,7 @@ function renderSummaryRaw(r: Report): string[] {
   for (const g of r.guides) {
     const f = g.failure ?? g.firstFailure;
     const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
-    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
+    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''}${g.setupItems && g.setupItems.length > 0 ? ` (setup gave ${g.setupItems.length} item${g.setupItems.length === 1 ? '' : 's'})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
   }
   const failed = r.guides.filter((g) => g.failure !== null);
   if (failed.length > 0) {

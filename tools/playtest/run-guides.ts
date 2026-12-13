@@ -240,9 +240,14 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   return out;
 }
 
+/** A resumed report keeps its guide records, so it must have the same strictness as this run: a strict label over plain records (or the reverse) would misstate what `pass` means. */
+export function resumeMatchesStrict(resume: Pick<Report, 'strict'>, args: Pick<RunArgs, 'strict'>): boolean {
+  return (resume.strict === true) === args.strict;
+}
+
 /** The planner's options for a run's flags (a chain overrides includeOptional: it never plans optional steps). */
 export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'> & { strict?: boolean }): PlanOptions {
-  // No `weaponWcid`: the kit is not known at plan time. The runner splices the kit `give` into the setup (before the gate's phase flips to play) once it has read the character's skills.
+  // No `weaponWcid`: the kit is not known at plan time. The kit `give` is spliced into every attempt's setup by the executor (`ExecOptions.extraSetup`, before the gate's phase flips to play) once the runner has read the character's skills.
   return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}), ...(args.strict ? { strict: true } : {}) };
 }
 
@@ -264,8 +269,8 @@ export function stampReaders(pb: Playbook, plans: readonly Plan[]): Pick<BatchOp
   return { readStamps: stepStampReader(pb), gateStamps: gateStampReader(pb, new Map(plans.map((p) => [p.guideId, p]))), guideReads: guideReadStamps(pb) };
 }
 
-export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'>): number {
-  const per = plans.reduce((s, p) => s + (args.guideTimeoutS !== null ? args.guideTimeoutS * 1000 : defaultGuideTimeoutMs(p)), 0);
+export function defaultRunTimeoutS(plans: readonly Plan[], args: Pick<RunArgs, 'retries' | 'repeat' | 'guideTimeoutS'> & { strict?: boolean }): number {
+  const per = plans.reduce((s, p) => s + (args.guideTimeoutS !== null ? args.guideTimeoutS * 1000 : defaultGuideTimeoutMs(p, args.strict === true)), 0);
   return Math.min(8 * 3600, Math.ceil((per * (args.retries + 1) * args.repeat) / 1000) + 900);
 }
 
@@ -319,6 +324,7 @@ async function main(): Promise<number> {
   let resume: Report | null = null;
   if (args.resume !== null) {
     try { resume = loadReport(args.resume); } catch (e) { console.error(`cannot resume from ${args.resume}: ${e instanceof ReportError ? e.message : (e as Error).message}`); return EXIT.SETUP; }
+    if (!resumeMatchesStrict(resume, args)) { console.error(`${args.resume} was a ${resume.strict === true ? 'STRICT' : 'plain'} run, so --resume must ${resume.strict === true ? 'also pass' : 'not pass'} --strict: its records would otherwise carry the wrong label`); return EXIT.SETUP; }
     if (resume.server.playbookSha !== pb.guidesSha) { console.error(`${args.resume} was made from playbook ${resume.server.playbookSha}, but this playbook is ${pb.guidesSha}: its records do not describe these guides`); return EXIT.SETUP; }
   }
   const buildHint = wrongBuildHint(process.env, !!process.env.AC_BASE);
@@ -339,7 +345,7 @@ async function main(): Promise<number> {
     if (findDaemon(sp.profile)) { console.error(`a daemon for profile "${sp.profile}" is already running: stop it first (npx tsx tools/ac-agent/cli.ts stop --profile ${sp.profile}) or pass --profile`); return EXIT.SETUP; }
   }
 
-  const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS }));
+  const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS, strict: args.strict }));
   const runMs = (args.runTimeoutS ?? Math.min(8 * 3600, Math.max(...perSessionS) + 300 * (n - 1))) * 1000;
   const runDir = args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
   const startedAt = new Date().toISOString();
