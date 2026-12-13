@@ -14,6 +14,8 @@
  * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
  * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs both arms in `--arms`. By default only the CPU column decides;
  * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails, or when the empty-batch pixel proof does (a chunk whose `emptyDiff` exceeds its `emptyCtl`: the hide is meant to change no pixel).
+ * `--frames`: before the timed reps (frozen time, so the page is not yet spent), render ONE frozen game state with `knobs.threeOff` off and on and save both frames, a pixel diff and the counts to <runs-dir>/<label>/frames-*.png / frames.json
+ * (the threeOff pixel proof: red = a pixel more than 8/255 apart, orange = any other difference).
  * Output: <runs-dir>/<label>/uncapped.json (every chunk, frame by frame) and the markdown table on stdout.
  *
  * `--time frozen|live|both` (default frozen): `live` leaves performance.now / Date.now running in the timed reps (and the profile), so the creatures animate as they do in play; `both` runs the
@@ -94,6 +96,20 @@ async function main(): Promise<number> {
       if (profileArms.length > 0 && !session.rawPage) { log('[ab] --profile needs the Edge session (no raw page on this lane)'); return 3; }
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
+      if (process.argv.includes('--frames')) {
+        const fr = await page.evaluate(chunkTaskJs('acgl2-threeoff', warm, 1, { liveTime: false, frames: true })) as { ok: boolean; why?: string; frames?: { knobOff: boolean | null; knobOn: boolean | null; threeCallsOff: number | null; threeCallsOn: number | null; w: number; h: number; pixels: number; nDiff: number; nBig: number; maxd: number; meanAbs: number; withThree: string; threeOff: string; diff: string } };
+        if (!fr.ok || !fr.frames) { log(`[ab] --frames: ${fr.why ?? 'no frame proof came back'}`); return 3; }
+        // The proof is only a proof if the knob was really off for the first capture and on for the second, and three drew in the first and nothing in the second.
+        const f0 = fr.frames;
+        if (f0.knobOff !== false || f0.knobOn !== true || !(typeof f0.threeCallsOff === 'number' && f0.threeCallsOff > 0) || f0.threeCallsOn !== 0) {
+          log(`[ab] --frames: the knob or the three draw calls were not as the proof needs (knob off ${f0.knobOff}, on ${f0.knobOn}; three draw calls off ${f0.threeCallsOff}, on ${f0.threeCallsOn})`); return 3;
+        }
+        const { withThree, threeOff, diff, ...counts } = fr.frames;
+        const png = (name: string, v: string): void => writeFileSync(join(dir, name), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64'));
+        png('frames-acgl2.png', withThree); png('frames-acgl2-threeoff.png', threeOff); png('frames-diff.png', diff);
+        writeFileSync(join(dir, 'frames.json'), JSON.stringify({ scenario: scenarioName, frozen: true, ...counts }, null, 1) + '\n');
+        log(`[ab] frames: ${JSON.stringify(counts)}`);
+      }
       const started = Date.now();
       const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
       let verdictExit = 0;
@@ -125,6 +141,18 @@ async function main(): Promise<number> {
           const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
           console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'})`, verdict: cv.verdict }])}`);
           verdictExit = Math.max(verdictExit, cv.exitCode);
+        }
+        // Every other arm against three.js too (other - three, paired per rep): the number an arm that replaces three's work is judged by.
+        for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {
+          if (!arms.includes('three')) continue;
+          const d = pairedDelta(records, 'three', other, 'cpu'), t = pairedDelta(records, 'three', other, 'total');
+          console.log(`${live ? 'live' : 'frozen'}: ${other} - three paired CPU ${d.mean >= 0 ? '+' : ''}${d.mean.toFixed(3)} ms (sd ${d.sd.toFixed(3)}, ${other} faster in ${d.bFaster}/${d.reps}); CPU+sync ${t.mean >= 0 ? '+' : ''}${t.mean.toFixed(3)} ms (sd ${t.sd.toFixed(3)}, ${other} faster in ${t.bFaster}/${t.reps})`);
+          if (verdict && other === 'acgl2-threeoff') {
+            // The threeoff arm under the verdict rule: its chunks stand in for the acgl2 arm, against three.
+            const stand = records.filter((r) => r.arm === 'three' || r.arm === 'acgl2-threeoff').map((r) => (r.arm === 'acgl2-threeoff' ? { ...r, arm: 'acgl2' } : r));
+            const cv2 = cellVerdict(stand, { gpu: verdictGpu, gpuToleranceMs });
+            console.log(`\n${formatVerdictTable([{ cell: `${scenarioName} (${scenario.preset}, ${live ? 'live' : 'frozen'}) acgl2-threeoff vs three`, verdict: cv2.verdict }])}`);
+          }
         }
         for (const other of arms.filter((x) => x !== 'acgl2' && x !== 'three')) {
           if (arms.includes('acgl2')) {

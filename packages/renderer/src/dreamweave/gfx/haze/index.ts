@@ -169,7 +169,8 @@ export function createHazeInstaller(
       // The world draw updates the camera's matrixWorld (through its parents) a moment later; doing it now gives the probe
       // this frame's position instead of the last frame's.
       cam.updateWorldMatrix(true, false);
-      if (!override && schedule.due(t, env.timeOfDay(), env.dayGroup())) {
+      // threeOff: the sky probe is three.js rendering the sky into a cube, so no probe refresh (the cube it last drew stays, and the fog reach below does not need it).
+      if (!override && ctx.threeOff !== true && schedule.due(t, env.timeOfDay(), env.dayGroup())) {
         const p = (probe ??= new HazeProbe());
         cam.getWorldPosition(at);
         const layers = [env.skyGradient(), sky, ctx.scene ? veilRootIn(ctx.scene) : null];

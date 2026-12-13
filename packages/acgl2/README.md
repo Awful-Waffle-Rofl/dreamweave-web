@@ -528,6 +528,22 @@ DreamWeave's `sky` effect (the Veil, the night sky) is a base gradient plus a ba
 
 The knob is `?acgl2skyveil=1` (default off). A Veil acgl2 draws is also taken out of three's pre-pass roots (`skyThreeLeft`), so with all three layers ported (`?acgl2skydetail=1&acgl2skyclouds=1&acgl2skyveil=1`) the takeover (`skyDrawnByAcgl2`) holds at High.
 
+### Three off (M6 step 5, `?acgl2threeoff=1`)
+
+`knobs.threeOff` (default off, read every frame) makes acgl2 the only drawer of the world frame: three.js is never asked to render in it. The frame is `scene.updateMatrixWorld()` and the camera's (the
+two calls `SceneManager.skipDraw` makes for a hidden world), a clear of colour, depth and stencil to the fog colour (raw GL in the host: acgl2 forgets its GL state right after), then `beginFrame`, sky pass 0, `drawOpaque`,
+sky pass 1, `drawAlpha`, and an overlay hook (a no-op until M6 step 8). What acgl2 cannot draw is absent that frame and never handed back: no `plain()`, no hide lists, no sky pre-pass, no MSAA resolve render.
+
+- A frame acgl2 cannot draw (not built, a lost context, no feed for the view, an unmirrored camera) is the matrix walk and the clear. An acgl2 throw clears the frame again and runs the usual failure accounting (`fail`); the hook stays, so every later frame is a clear.
+- The hook is installed as soon as the switch is wanted, before the module has loaded, so the frames meanwhile are clears.
+- Sky: the retail sky objects are acgl2's whatever Enhanced layer is on (the gate is asked as if every layer were ported); a layer an adopter refuses is absent for that frame, the rest of the sky draws. `threeSky` and `legacyPrepass` have no meaning.
+- The Enhanced frame hook (Low and above) draws no scene target, pass or composite. The hooks that feed data acgl2 reads still run (the sky layers' uniforms, the horizon ring's build, the haze fog reach, the sun aim); a hook flagged `rendersWithThree` (the sun shadow pass, the water mirror and sky capture) does not run, and the haze sky probe refresh is skipped.
+- The object batch's pre-draw walk (`SceneManager.preDrawHook`) and the doorway cull's "three drew this wall once" rule stand down: both exist for three's draw.
+- Shadows: acgl2 draws none on this branch, so none are drawn. The sun shadow hook fits and renders in one call, so its cascade fit cannot be kept without the render; split them when an acgl2 shadow pass lands.
+- Not kept, by design: whatever three drew in the world scene that acgl2 does not (for example the nav waypoint overlay) until step 8 fills the overlay hook; three's `info.render` counters read zero.
+
+Work that only serves three's draw also stands down under the knob: the renderer warm-up (program compiles, texture uploads, the 1x1 sweep and upload renders) makes no three call, the object batch releases its parts once and stops walking, the doorway cull no longer keeps shadow casters for a shadow pass that never runs, the host's debug knobs `stopAfter` and `gpuProbe` apply to the threeOff frame, and the black-frame watcher counts an acgl2 world frame as drawn.
+
 ### Sky weather (A4.5b)
 
 The rain and snow carriers are Setup sky objects (a placeholder part that exists to host the Setup's DefaultScript); the emitters their CreateParticle hooks build are physics-object

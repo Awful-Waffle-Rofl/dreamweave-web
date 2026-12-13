@@ -175,6 +175,7 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
 
     rt.pipeline.addFrameHook({
       id: WATER_HOOK_ID,
+      rendersWithThree: true,
       before: (ctx: GfxFrameContext) => {
         if (field) {
           const t0 = performance.now();

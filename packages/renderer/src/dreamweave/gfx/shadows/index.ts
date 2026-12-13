@@ -107,7 +107,7 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   const phase = createShadowsPhase();
   phases.set(rt, phase);
   rt.shader.add(createShadowsStep(phase.frame.uniforms, (ctx) => phase.frame.gate(ctx)));
-  rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => phase.before(ctx), after: () => phase.after() });
+  rt.pipeline.addFrameHook({ id: 'shadows', rendersWithThree: true, before: (ctx) => phase.before(ctx), after: () => phase.after() });
   rt.onEffects((e) => phase.effects(e));
   rt.debugSwitch('shadowAlphaCasters', (on) => { casterSwitches.alphaCasters = on; });
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { phase.frame.indoorSkipDebug = on; });
