@@ -35,6 +35,8 @@ export interface ArmSpec {
   readonly detach?: boolean;
   /** `knobs.objects.batchSkip` forced true or false for the arm (`?acgl2batchskip`): the object batch leaves out the roots acgl2 drew. Absent: the host's default (on). */
   readonly batchSkip?: boolean;
+  /** `knobs.objects.batchEmpty` forced true or false for the arm (`?acgl2batchempty`): the object batch hides a BatchedMesh class while none of its instances is shown. Absent: the host's default. */
+  readonly batchEmpty?: boolean;
   /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
@@ -51,6 +53,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },
   { name: 'acgl2-batchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchSkip: true, what: 'the acgl2 frame with the object batch leaving out the objects acgl2 drew (no root detach): hypothesis H2b, the batch double draw' },
   { name: 'acgl2-nobatchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchSkip: false, what: 'the acgl2 frame with the object batch NOT skipping what acgl2 drew (the double draw, as before the fix)' },
+  { name: 'acgl2-batchempty', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchEmpty: true, what: 'the acgl2 frame with the object batch hiding a class whose instances are all left out (no empty BatchedMesh draw): hypothesis H13' },
+  { name: 'acgl2-nobatchempty', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchEmpty: false, what: 'the acgl2 frame with empty BatchedMesh classes still drawn (the baseline once batchempty defaults on)' },
   { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
   { name: 'acgl2-dynfeed2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 2, what: 'dynfeed plus per-part filing padded by 2 m, so an animating part is not re-filed while it stays inside its filed circle (?acgl2dynfeed=2)' },
   { name: 'acgl2-listfix', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', listFix: true, what: 'the acgl2 frame with static landscape parts reusing their last visit while the camera state is unchanged (?acgl2listfix=1, H12)' },
@@ -155,7 +159,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -185,7 +189,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -267,14 +271,25 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       const mk = () => new Uint8Array(w * h * 4);
       const bSame = mk(), bSame2 = mk();
       shot(bSame2); // the first render after the loop differs from the rest (state settling): discard it
-      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, diff: null, png: null };
+      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
       if (ko && out.enabledSeen) {
-        const keep = ko.batchSkip, keepDetach = ko.detach, bOn = mk(), bOff = mk(), bDet = mk();
+        const keep = ko.batchSkip, keepDetach = ko.detach, keepEmpty = ko.batchEmpty, bOn = mk(), bOff = mk(), bDet = mk(), bEOn = mk(), bEOff = mk();
         try {
-          ko.detach = false; ko.batchSkip = true; hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
+          // H13: the same frozen state with the empty-batch hide off, on, then off again. This runs BEFORE the skip and detach shots (a shot right after a detach toggle differs by a few pixels
+          // whatever batchEmpty says: roots re-hidden and re-shown carry state), and each measured shot is preceded by a discarded one at the same setting. emptyDiff counts the pixels
+          // that differ anywhere in the frame between on and off; emptyCtl the same between the two off shots (the noise floor): the hide is pixel-neutral when emptyDiff <= emptyCtl.
+          ko.detach = false; ko.batchSkip = true;
+          const bECtl = mk();
+          ko.batchEmpty = false; shot(bEOff); hs.emptyOff = shot(bEOff);
+          ko.batchEmpty = true; shot(bEOn); hs.emptyOn = shot(bEOn);
+          ko.batchEmpty = false; shot(bECtl); shot(bECtl);
+          const ndiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
+          hs.emptyDiff = ndiff(bEOn, bEOff); hs.emptyCtl = ndiff(bECtl, bEOff);
+          ko.batchEmpty = keepEmpty;
+          hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
           ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
-        } finally { ko.batchSkip = keep; ko.detach = keepDetach; }
+        } finally { ko.batchSkip = keep; ko.detach = keepDetach; ko.batchEmpty = keepEmpty; }
         // Screen footprints of the roots acgl2 drew (newest DRAWN_FRAME stamp): each part's geometry box, through the part's local matrix and the root's world matrix, projected, as one 2D rect per root, padded by 6 px. Part matrixWorld is stale for hidden parts, so it is not used.
         const rects = [];
         const V = sm.scene.position.constructor, cam = sm.camera;
@@ -372,7 +387,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } } }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } if (window.__acgl2BatchEmptyDefault !== undefined) { ac.acgl2.knobs.objects.batchEmpty = window.__acgl2BatchEmptyDefault; window.__acgl2BatchEmptyDefault = undefined; } } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

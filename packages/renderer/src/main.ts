@@ -3596,6 +3596,7 @@ async function main() {
   /** `?acgl2detach=1`: whether acgl2 draws a root so the object batch leaves it out (set once acgl2 is installed; null until then). */
   let acgl2DetachGate: ((root: THREE.Object3D) => boolean) | null = null;
   let acgl2DetachOpen: (() => boolean) | null = null;
+  let acgl2HideEmptyBatches: (() => boolean) | null = null;
   // CORE.17.k.b.b.a.g.b — retail's 3D-view selection feedback is the object's
   // own lighting (UIElement_SmartBoxWrapper::RecvNotice_SmartBoxObjectFound
   // @ 004e5ad0 → CPhysicsObj::SetLighting(LIGHT_HIGH), Global_Loop @ 004e5620's
@@ -10706,7 +10707,7 @@ async function main() {
       objectBatchRegistry = installObjectBatch(sceneManager, () => som.getAllObjects().values(), {
         isCharacterRoot: (r) => (((r as { objectDescFlags?: number }).objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0,
         localRoots: () => { localCharacterRoots.length = 0; if (playerModel) localCharacterRoots.push(playerModel); return localCharacterRoots; },
-      }, (root) => acgl2DetachGate !== null && acgl2DetachGate(root), () => acgl2DetachOpen !== null && acgl2DetachOpen());
+      }, (root) => acgl2DetachGate !== null && acgl2DetachGate(root), () => acgl2DetachOpen !== null && acgl2DetachOpen(), () => acgl2HideEmptyBatches !== null && acgl2HideEmptyBatches());
       (globalThis as { __acObjectBatch?: ObjectBatchRegistry }).__acObjectBatch = objectBatchRegistry;
     }
     {
@@ -24576,6 +24577,7 @@ async function main() {
     acgl2CreatureViews = acgl2Install.creatureViews;
     acgl2DetachGate = (root) => acgl2Install.skipsBatchRoot(root);
     acgl2DetachOpen = () => acgl2Install.skipsBatchOpen();
+    acgl2HideEmptyBatches = () => acgl2Install.hidesEmptyBatches();
     const dbg = (window as unknown as { acDebug?: Record<string, unknown> }).acDebug;
     if (dbg) {
       /** DreamWeave acgl2: `acDebug.setAcgl2(true|false)` switches the acgl2 world draw live (false = three.js exactly); returns whether it is on. */
