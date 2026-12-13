@@ -44,8 +44,11 @@ export function createAcgl2Roots(src: Acgl2RootSources): Acgl2Roots {
       return sky;
     },
     skyPivots: src.skyPivots,
-    skyThreeLeft() {
-      if (src.veil()) return true;
+    veil: src.veil,
+    skyThreeLeft(veilAdopted?: boolean) {
+      // The Veil: three's pre-pass draws it only while it is visible (its frame hook shows the root when it stands in for the dome); acgl2 draws it itself once the adopter has taken it.
+      const veil = src.veil();
+      if (veil && veil.visible && veilAdopted !== true) return true;
       const group = src.skyObjectsGroup();
       if (!group) return false;
       // A sky anchor (a script carrier: rain, snow, thunder) holds three's own emitters as children; the retail pivots are visited by acgl2.

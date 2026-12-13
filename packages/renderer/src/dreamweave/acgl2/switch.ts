@@ -16,6 +16,18 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 }
 
 /**
+ * `?acgl2texbudget=<MiB>` caps the level-0 bytes all of acgl2's texture arrays may hold (default 512). A MEASUREMENT switch: a long session fills the arrays and a texture that no
+ * longer fits has to be drawn some other way, so the A/B tools shrink the budget to meet that case in a fresh page. A value that is not a whole number of MiB from 8 to 1024 is
+ * ignored (undefined = the default).
+ */
+export function acgl2TextureBudgetBytes(search: string): number | undefined {
+  const raw = new URLSearchParams(search).get('acgl2texbudget')?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const mib = Number(raw);
+  return mib >= 8 && mib <= 1024 ? mib * 1024 * 1024 : undefined;
+}
+
+/**
  * The draw executor's two run-merging switches (acgl2 `Executor.ts`): `coalesce` turns consecutive records of one mesh over consecutive part rows into one
  * instanced draw, `multidraw` turns consecutive records sharing (pipeline, bucket, surface) into one WEBGL_multi_draw call and quietly falls back to the plain
  * draw loop where the extension is missing. `?acgl2exec=` picks them: `coalesce`, `multidraw`, `both` (or a comma list of those), `off` / `none` for neither; absent or
@@ -187,6 +199,28 @@ export interface Acgl2Knobs {
    * `true`, `yes`) turns it on; off keeps the sky on three whenever the `clouds` layer is on; read every frame.
    */
   skyClouds: boolean;
+  /**
+   * The sky detail (M6, a sky layer port): acgl2 draws DreamWeave's `skydetail` effect (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale; default OFF until
+   * proven). `?acgl2skydetail=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `skydetail` layer is on; read every frame.
+   */
+  skyDetail: boolean;
+  /**
+   * The Veil (M6, a sky layer port): acgl2 draws DreamWeave's `sky` effect (the Veil night sky: the baked cube sphere and the star points) at the retail star dome's place (default OFF until
+   * proven). `?acgl2skyveil=1` (also `on`, `true`, `yes`) turns it on; off keeps the sky on three whenever the `sky` layer is on; read every frame.
+   */
+  skyVeil: boolean;
+}
+
+/** `?acgl2skyveil=1` (also `on`, `true`, `yes`) lets acgl2 draw the Veil; anything else, or no parameter, keeps the sky on three while the `sky` layer is on. */
+export function acgl2SkyVeilFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2skyveil');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
+}
+
+/** `?acgl2skydetail=1` (also `on`, `true`, `yes`) lets acgl2 draw the sky detail; anything else, or no parameter, keeps the sky on three while the `skydetail` layer is on. */
+export function acgl2SkyDetailFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2skydetail');
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
 /** `?acgl2skyclouds=1` (also `on`, `true`, `yes`) lets acgl2 draw the cloud detail; anything else, or no parameter, keeps the sky on three while the `clouds` layer is on. */
@@ -229,7 +263,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: acgl2ParticlesFromSearch(search), horizon: acgl2HorizonFromSearch(search), sky: acgl2SkyFromSearch(search), skyClouds: acgl2SkyCloudsFromSearch(search), skyDetail: acgl2SkyDetailFromSearch(search), skyVeil: acgl2SkyVeilFromSearch(search), shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

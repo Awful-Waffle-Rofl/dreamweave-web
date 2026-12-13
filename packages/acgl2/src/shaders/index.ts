@@ -8,11 +8,12 @@ import { punchFragment, punchVertex } from './punch.js';
 import { shadowFragment, shadowVertex } from './shadow.js';
 import { skyFragment, skyVertex } from './sky.js';
 import { skyGradientFragment, skyGradientVertex } from './skyGradient.js';
+import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVertex } from './skyVeil.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'skygrad' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -33,6 +34,8 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'sky', vertex: skyVertex(base), fragment: skyFragment(base) },
     { name: 'horizon', vertex: horizonVertex(), fragment: horizonFragment() },
     { name: 'skygrad', vertex: skyGradientVertex(), fragment: skyGradientFragment() },
+    { name: 'veil', vertex: skyVeilVertex(), fragment: skyVeilFragment() },
+    { name: 'veilstars', vertex: skyVeilStarsVertex(), fragment: skyVeilStarsFragment() },
   ];
   if (p.multiDraw) out.push(...multiProgramSources(p));
   return out;

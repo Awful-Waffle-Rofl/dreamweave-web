@@ -27,8 +27,11 @@ export const TEX_UNIT_HAZE = 9;
 export const TEX_UNIT_SKY_NOISE = 10;
 
 /** The sun shadow map (`sampler2DShadow`, fragment stage of `land` and `mesh`): the host's near cascade depth texture, or a 1x1 placeholder depth texture while shadows are off. */
-export const TEX_UNIT_SHADOW = 11;
+export const TEX_UNIT_SHADOW = 12;
 
 export const UBO_BINDING_FRAME = 0;
 /** The std140 `Lights` block (gl/Lights.ts): the `cell` program's lights and light sets. */
 export const UBO_BINDING_LIGHTS = 1;
+
+/** The Veil's baked cube (M6): a samplerCube, own unit. */
+export const TEX_UNIT_SKY_VEIL = 11;

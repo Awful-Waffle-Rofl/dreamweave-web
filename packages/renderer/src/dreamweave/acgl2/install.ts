@@ -7,13 +7,15 @@ import type { WorldParticleAdopter, WorldParticleManager } from './worldParticle
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
+import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
+import type { SkyVeilAdopter, SkyVeilTarget } from './skyVeilAdopter.js';
 import type { SkyLayersPorted } from './skySource.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -35,6 +37,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** Debug report only (optional: a fake has none): the world model's block and part counts. */
   readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
+  /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
+  readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
+  readonly textures?: { summary(): Acgl2TextureSummary } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -71,7 +76,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** The sky gradient sphere (M6; optional: an older core lacks it and three keeps drawing it): see skyGradientAdopter.ts. */
   readonly skyGradient?: SkyGradientTarget | null;
   /** The sky pass (A4.5), whose cloud detail (M6; optional: an older core lacks it) the cloud adopter drives: see skyCloudAdopter.ts. */
-  readonly sky?: { readonly cloud?: SkyCloudTarget } | null;
+  readonly sky?: ({ readonly cloud?: SkyCloudTarget; readonly veil?: SkyVeilTarget } & Partial<SkyDetailTarget>) | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -107,7 +112,9 @@ export interface Acgl2Roots {
    */
   skyPivots?(ported?: Readonly<SkyLayersPorted>): readonly THREE.Object3D[] | null;
   /** M6: whether the sky roots hold anything three would still draw once the retail pivots and the gradient are gone (the Veil, a script emitter under a sky anchor). Absent = unknown: three keeps its pre-pass and the gradient. */
-  skyThreeLeft?(): boolean;
+  skyThreeLeft?(veilAdopted?: boolean): boolean;
+  /** The Veil's root in the scene (acgl2 draws it itself while the Veil adopter takes it: it stays out of three's pre-pass), or null. */
+  veil?(): THREE.Object3D | null;
   /** The roots acgl2 has ported (terrain, statics, buildings, scenery, punch): hidden from three's main pass. Reused array allowed. */
   ported(): readonly THREE.Object3D[];
 }
@@ -147,6 +154,16 @@ export interface Acgl2InstallDeps {
    * three). A frame it cannot mirror hands the whole sky back to three. See skyCloudAdopter.ts.
    */
   skyClouds?: SkyCloudAdopter;
+  /**
+   * The sky detail (M6; optional): the `skydetail` Enhanced layer (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale), drawn by acgl2 on the sky objects while
+   * `knobs.skyDetail` is on (default off; the layer then keeps the sky on three). A frame it cannot mirror hands the whole sky back to three. See skyDetailAdopter.ts.
+   */
+  skyDetail?: SkyDetailAdopter;
+  /**
+   * The Veil (M6; optional): the `sky` Enhanced layer (the night sky), drawn by acgl2 at the retail star dome's place while `knobs.skyVeil` is on (default off; the layer then keeps the sky on
+   * three). A frame it cannot mirror hands the whole sky back to three. See skyVeilAdopter.ts.
+   */
+  skyVeil?: SkyVeilAdopter;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
@@ -237,7 +254,14 @@ export interface Acgl2Info {
   feed: Acgl2FeedHub['counts'];
   /** The world model's own counts (blocks it holds, parts it has placed), null while not built or without the report. */
   world: { liveBlocks: number; partLimit: number } | null;
+  /** The model library's books (bindings whose texture did not fit are `degradedBindings`), null while not built or without the report. */
+  models: (Acgl2ModelStats & { degraded: Array<{ surfaceId: number; textureId: number; clamp: boolean }> }) | null;
+  /** The texture arrays' buckets and byte budget, null while not built or without the report. */
+  textureArrays: Acgl2TextureSummary | null;
 }
+
+export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
+export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }
 
 /** The methods acgl2 must have for the host to feed it (checked by shape, since the instance is built from a dynamic import). */
 const FEED_METHODS = ['attachDats', 'loadBlock', 'unloadBlock', 'setObjectsLoaded'] as const;
@@ -318,6 +342,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   let gradAdopted = false;
   /** The cloud adopter took the detail last frame (so a frame that does not take it must call `frame(null)` once to hand it back). */
   let cloudsAdopted = false;
+  /** The sky detail adopter took the detail last frame (same hand-back contract). */
+  let detailAdopted = false;
+  /** The Veil adopter took the Veil last frame (same hand-back contract). */
+  let veilAdopted = false;
   /** The sky layers acgl2 draws itself this frame (one reused object: the host's `skyPivots` predicate reads it). */
   const portedLayers: SkyLayersPorted = { sky: false, clouds: false, skydetail: false };
   const camPos = new THREE.Vector3();
@@ -328,6 +356,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.horizon?.release(); // and the horizon ring
     deps.skyGradient?.release(); // and the sky gradient
     deps.skyClouds?.release(); // and the cloud detail
+    deps.skyDetail?.release(); // and the sky detail
+    deps.skyVeil?.release(); // and the Veil
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
@@ -354,9 +384,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     const renderer = host.renderer;
     if (!renderer) { fail('no WebGL renderer'); return false; }
     let a: Acgl2Instance;
+    const budget = acgl2TextureBudgetBytes(deps.search);
+    const texBudget = budget === undefined ? {} : { maxTotalBytes: budget };
     try {
       a = factory({
-        gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search) },
+        gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search), ...texBudget },
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: !!deps.statics,
         executor: acgl2ExecFromSearch(deps.search),
@@ -502,6 +534,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.horizon?.release(); // ... and its own horizon ring
       deps.skyGradient?.release(); // ... and its own sky gradient
       deps.skyClouds?.release(); // ... and its own cloud detail
+      deps.skyDetail?.release(); // ... and its own sky detail
+      deps.skyVeil?.release(); // ... and its own Veil
       plain();
       return;
     }
@@ -576,6 +610,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on and the instance has the detail to hand (an older core lacks it).
     portedLayers.clouds = deps.skyClouds !== undefined && handle.knobs.skyClouds && a.sky?.cloud != null;
+    portedLayers.sky = deps.skyVeil !== undefined && handle.knobs.skyVeil && a.sky?.veil != null;
+    portedLayers.skydetail = deps.skyDetail !== undefined && handle.knobs.skyDetail && a.sky?.detail != null && typeof a.sky.setDisc === 'function';
     let skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.(portedLayers) ?? null);
     if (deps.skyClouds && (cloudsAdopted || (portedLayers.clouds && skyPivotsNow !== null))) {
       let verdict: 'off' | 'taken' | 'refused' = 'off';
@@ -590,13 +626,39 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       // A patched cloud layer acgl2 cannot mirror: only three's pre-pass draws the detail, so the whole sky goes back to three for this frame.
       if (verdict === 'refused') skyPivotsNow = null;
     }
+    if (deps.skyVeil && (veilAdopted || (portedLayers.sky && skyPivotsNow !== null))) {
+      let verdict: 'off' | 'taken' | 'refused' = 'off';
+      try {
+        verdict = deps.skyVeil.frame(portedLayers.sky && skyPivotsNow !== null ? a.sky!.veil! : null);
+      } catch (err) {
+        log('[acgl2] sky veil threw', err);
+        verdict = 'refused';
+        try { deps.skyVeil.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
+      veilAdopted = verdict === 'taken';
+      // A Veil acgl2 cannot mirror (a debug probe on, or data it cannot copy): only three draws it, so the whole sky goes back to three for this frame.
+      if (verdict === 'refused') skyPivotsNow = null;
+    }
+    if (deps.skyDetail && (detailAdopted || (portedLayers.skydetail && skyPivotsNow !== null))) {
+      let verdict: 'off' | 'taken' | 'refused' = 'off';
+      try {
+        verdict = deps.skyDetail.frame(portedLayers.skydetail && skyPivotsNow !== null ? (a.sky as SkyDetailTarget) : null);
+      } catch (err) {
+        log('[acgl2] sky detail threw', err);
+        verdict = 'refused';
+        try { deps.skyDetail.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
+      detailAdopted = verdict === 'taken';
+      // A baked disc acgl2 cannot hold (its arrays are full): only three's pre-pass draws the baked moon, so the whole sky goes back to three for this frame.
+      if (verdict === 'refused') skyPivotsNow = null;
+    }
     // M6: the gradient under the sky objects. acgl2 takes it only while it draws the objects above it AND three's pre-pass would hold nothing else (the Veil is a scene child listed in
     // `roots.sky()`; a script emitter three built sits under a sky anchor): then three's pre-pass is a bare clear. Any other frame the gradient stays in three's pre-pass, as before.
     let skyTakeover = false;
     // `legacyPrepass` renders the sky roots through the world scene (the arm `acgl2-legacy`), so the takeover would draw the gradient twice: never together. With the knob off and nothing
     // adopted last frame there is nothing to hand back, so the adopter is not called at all (a call per frame for nothing).
     if (deps.skyGradient) {
-      const take = handle.knobs.sky && !handle.knobs.legacyPrepass && skyPivotsNow !== null && (deps.roots.skyThreeLeft?.() ?? true) === false;
+      const take = handle.knobs.sky && !handle.knobs.legacyPrepass && skyPivotsNow !== null && (deps.roots.skyThreeLeft?.(veilAdopted) ?? true) === false;
       if (take || gradAdopted) {
         try {
           skyTakeover = deps.skyGradient.frame(take ? a.skyGradient ?? null : null) !== null;
@@ -615,6 +677,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       const res = drawAcgl2Frame({
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
+        acglVeil: veilAdopted ? (deps.roots.veil?.() ?? null) : null,
         skyScene: handle.knobs.legacyPrepass ? null : skyScene,
         acglSkyPivots: skyPivotsNow,
         skyTakeover,
@@ -649,6 +712,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       deps.horizon?.release(); // and the horizon ring
       deps.skyGradient?.release(); // and the sky gradient
       deps.skyClouds?.release(); // and the cloud detail
+    deps.skyDetail?.release(); // and the sky detail
+    deps.skyVeil?.release(); // and the Veil
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
@@ -709,6 +774,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
       healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, objectFeed: objectState, objects: deps.objects ? deps.objects.feed.counts : null, contextLost, feed: hub.counts,
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
+      models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
+      textureArrays: instance?.textures ? instance.textures.summary() : null,
     }),
     dispose() {
       setEnabled(false);
