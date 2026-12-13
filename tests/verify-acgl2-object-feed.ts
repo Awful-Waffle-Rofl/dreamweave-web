@@ -172,7 +172,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, dynFeed: 0, listFix: true, feedFx: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -1794,6 +1794,47 @@ describe('acgl2 install: the object batch skip and its reveal path', () => {
     r.frame();
     expect(verdicts[0]).toEqual({ a: false, b: false, other: false });
     expect(r.install.skipsBatch(r.a.mesh)).toBe(false);
+  });
+  it('hidesEmptyBatches is true only while acgl2 draws, the object feed is attached, the batch skip (or detach) is on and batchEmpty is on', async () => {
+    // all hold (the defaults): true
+    const on = revealRig('').r;
+    expect(await on.enable()).toBe(true);
+    on.frame();
+    expect(on.install.skipsBatchOpen()).toBe(true);
+    expect(on.install.hidesEmptyBatches()).toBe(true);
+    // batchEmpty off: the batch skip is open, the hide is not (URL and live knob)
+    const noEmpty = revealRig('?acgl2batchempty=0').r;
+    expect(await noEmpty.enable()).toBe(true);
+    noEmpty.frame();
+    expect(noEmpty.install.skipsBatchOpen()).toBe(true);
+    expect(noEmpty.install.hidesEmptyBatches()).toBe(false);
+    on.install.handle.knobs.objects.batchEmpty = false;
+    expect(on.install.hidesEmptyBatches()).toBe(false);
+    on.install.handle.knobs.objects.batchEmpty = true;
+    expect(on.install.hidesEmptyBatches()).toBe(true);
+    // the batch skip and detach both off: nothing is skipped, so no class is emptied by it and the hide is off
+    const noSkip = revealRig('?acgl2batchskip=0').r;
+    expect(await noSkip.enable()).toBe(true);
+    noSkip.frame();
+    expect(noSkip.install.skipsBatchOpen()).toBe(false);
+    expect(noSkip.install.hidesEmptyBatches()).toBe(false);
+    // detach alone opens the skip, so the hide follows
+    const detach = revealRig('?acgl2batchskip=0&acgl2detach=1').r;
+    expect(await detach.enable()).toBe(true);
+    detach.frame();
+    expect(detach.install.hidesEmptyBatches()).toBe(true);
+    // feed not attached (an instance with no object layer): no skip, no hide
+    const noFeed = installRig({ withLayer: false });
+    expect(await noFeed.enable()).toBe(true);
+    expect(noFeed.install.info().objectFeed).toBe('none');
+    noFeed.frame();
+    expect(noFeed.install.hidesEmptyBatches()).toBe(false);
+    // acgl2 disabled (before it is ever enabled, and switched off again): false
+    const never = revealRig('').r;
+    expect(never.install.hidesEmptyBatches()).toBe(false);
+    on.install.setEnabled(false);
+    expect(on.install.skipsBatchOpen()).toBe(false);
+    expect(on.install.hidesEmptyBatches()).toBe(false);
   });
   it('a root holding a light is still skipped by the batch (its root stays visible, so the light carrier stays lit) but is never detached', async () => {
     let litRoot: THREE.Object3D | null = null;

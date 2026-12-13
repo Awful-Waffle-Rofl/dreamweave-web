@@ -177,6 +177,8 @@ export interface Acgl2Installation {
   skipsBatch(root: THREE.Object3D): boolean;
   /** `skipsBatch` split for the object batch's walk: the frame-level part (asked once per walk) and the per-root part (asked per root, only after the first answered true). */
   skipsBatchOpen(): boolean;
+  /** The object batch hides a class's BatchedMesh while it shows no instance (`?acgl2batchempty`, default ON, `=0` off): only while the batch skip is open, because that skip is what empties the classes. */
+  hidesEmptyBatches(): boolean;
   skipsBatchRoot(root: THREE.Object3D): boolean;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
@@ -408,6 +410,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const batchSkipKnob = (): boolean => (handle.knobs.objects.detach === true || handle.knobs.objects.batchSkip === true) && !handle.knobs.noPorted;
   /** The frame-level part of `skipsBatch`, asked once per batch walk: acgl2 draws this frame and its object feed is attached. */
   const skipsBatchOpen = (): boolean => handle.enabled && drawsFrame() && objectState === 'attached' && batchSkipKnob();
+  const hidesEmptyBatches = (): boolean => handle.knobs.objects.batchEmpty === true && skipsBatchOpen();
   const skipsBatchRoot = (root: THREE.Object3D): boolean => deps.objects!.feed.drewRoot(root);
   const skipsBatch = (root: THREE.Object3D): boolean => skipsBatchOpen() && skipsBatchRoot(root);
   const revealBatch = (keep: (root: THREE.Object3D) => boolean): void => {
@@ -574,6 +577,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     creatureViews: views,
     skipsBatch,
     skipsBatchOpen,
+    hidesEmptyBatches,
     skipsBatchRoot,
     setEnabled,
     info: () => ({

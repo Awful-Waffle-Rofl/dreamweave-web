@@ -66,6 +66,11 @@ export interface Acgl2ObjectKnobs {
    */
   batchSkip?: boolean;
   /**
+   * `?acgl2batchempty=0` turns it off (default ON): the object batch hides a class's BatchedMesh while none of its instances is shown. With `batchSkip` on, every class whose roots acgl2 drew is
+   * left with no instance, and three still ran its draw path for it (program and uniform setup) to draw nothing. No pixel changes (a draw of no instance writes none).
+   */
+  batchEmpty?: boolean;
+  /**
    * H4 (default 0 = off). `?acgl2dynfeed=1` (or 1 here): the dynamic band composes a part's matrix only when its entry matrix, animation frame or env cells changed since
    * it was last composed (`DynamicParts.skipUnchanged`); the matrices the band holds are the same either way (A/B arm `acgl2-dynfeed`). `?acgl2dynfeed=2`: also
    * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
@@ -85,6 +90,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const watchParam = q.get('acgl2partwatch');
   const detachParam = q.get('acgl2detach');
   const batchSkipParam = q.get('acgl2batchskip');
+  const batchEmptyParam = q.get('acgl2batchempty');
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
   const feedFxParam = q.get('acgl2feedfx');
@@ -100,6 +106,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
     detach: flag(detachParam),
     batchSkip: !(batchSkipParam !== null && /^(0|false|off|no)$/i.test(batchSkipParam.trim())),
+    batchEmpty: !(batchEmptyParam !== null && /^(0|false|off|no)$/i.test(batchEmptyParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
     feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),
