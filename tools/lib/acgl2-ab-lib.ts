@@ -27,7 +27,7 @@ export interface ArmSpec {
   readonly noParticles?: boolean;
   /** The horizon ring stays on three (`knobs.horizon` false, `?acgl2horizon=0`): the frame as it was before M6. */
   readonly noHorizon?: boolean;
-  /** The M6 sky takeover (`knobs.sky`, `?acgl2sky`): true = forced on for the loop, false = forced off (the gradient and the sky pre-pass on three), absent = the page's own value (the shipped default, OFF). */
+  /** The M6 sky takeover (`knobs.sky`, `?acgl2sky`): true = forced on for the loop, false = forced off (the gradient and the sky pre-pass on three), absent = the page's own value (the shipped default, ON since M6 step 3). */
   readonly sky?: boolean;
   /** The M6 lightweight sun shadow (`knobs.shadow`, `?acgl2shadow=1`): true = forced on for the loop, absent = the page's own value (the shipped default, OFF). */
   readonly shadow?: boolean;
@@ -82,8 +82,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-discard', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', gpuProbe: 'discard', what: 'the whole acgl2 frame with acgl2 fragments discarded (three then shades more: no acgl2 depth for early-Z)' },
   { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
   { name: 'acgl2-nohorizon', on: true, stopAfter: 'none', noPorted: false, legacy: false, noHorizon: true, exec: 'default', what: 'the acgl2 frame with the Enhanced horizon ring drawn by three (`?acgl2horizon=0`: the frame as it was before M6)' },
-  { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false: the frame as it was before the M6 sky takeover)' },
-  { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, skyLayers: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
+  { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false; the three layer knobs keep the page value, ON by default)' },
+  { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, skyLayers: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover and the three layer ports forced on (the page default since M6 step 3, so this arm equals `acgl2` unless the page was opened with `=0`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
   { name: 'acgl2-shadow', on: true, stopAfter: 'none', noPorted: false, legacy: false, shadow: true, exec: 'default', what: 'the acgl2 frame with the M6 lightweight sun shadow forced on (`?acgl2shadow=1`): acgl2 draws its near casters into three\'s near map and its land and mesh programs sample it' },
   { name: 'acgl2-noaq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: false, what: 'the acgl2 frame with every object posed every frame (the pre-30 Hz behaviour; the plain acgl2 arm poses all but the own character at 30 Hz, retail update_object quantum; needs --time live)' },
   { name: 'three-noshadow', on: false, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'three.js draws the whole frame with the gfx shadows effect off (three minus this = the shadow price on three)' },

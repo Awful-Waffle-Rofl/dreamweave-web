@@ -212,6 +212,19 @@ describe('Veil: lifecycle', () => {
     expect(on.renderer.compiled).toHaveLength(1);
   });
 
+  it('a build started in a frame whose context says threeOff, with the gate off by the time the bake lands, still compiles once (the live gate decides at that moment, not the starting frame\'s context)', async () => {
+    const r = rig({ preset: 'low' });
+    threeOffGate.active = () => true;
+    try {
+      frame(r, { threeOff: true }); // starts the build in a threeOff frame: the context and the gate both say threeOff
+      threeOffGate.active = null; // acgl2 went off before the bake awaited back: three draws the Veil from here on
+      await r.feature().building;
+    } finally { threeOffGate.active = null; }
+    expect(r.feature().state).toBe('ready');
+    expect(r.renderer.compiled).toHaveLength(1);
+    expect(r.feature().objects).not.toBeNull();
+  });
+
   it('Classic attaches no hook and adds nothing; Low builds and adds the root; back to Classic removes and disposes everything', async () => {
     const r = rig({ preset: 'classic' });
     try {

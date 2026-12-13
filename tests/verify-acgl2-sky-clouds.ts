@@ -266,10 +266,10 @@ describe('the takeover rule and the knob', () => {
     expect(skyDrawnByAcgl2(E(true, true, true), { sky: true, clouds: true, skydetail: true })).toBe(true);
   });
 
-  it('?acgl2skyclouds=1 turns the port on; the default is off', () => {
-    expect(acgl2SkyCloudsFromSearch('')).toBe(false);
-    for (const v of ['1', 'on', 'TRUE', 'yes']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(true);
-    for (const v of ['0', 'off', '', 'no']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(false);
+  it('?acgl2skyclouds=0 (also off, false, no) turns the port off; the default is on', () => {
+    expect(acgl2SkyCloudsFromSearch('')).toBe(true);
+    for (const v of ['1', 'on', 'TRUE', 'yes', '']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(true);
+    for (const v of ['0', 'off', 'False', 'no']) expect(acgl2SkyCloudsFromSearch(`?acgl2skyclouds=${v}`)).toBe(false);
   });
 
   it('SkyCloudDetail and the core are exported from the package root', () => {
