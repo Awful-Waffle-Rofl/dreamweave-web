@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Acgl2, CellLib, MeshArena, ModelLib, type CellRec, type PunchRegistry } from '../packages/acgl2/src/index.js';
 import { buildCellGeometryData, retailPortalPunchDrawn, surfaceIsTextured } from '../packages/world-geom/src/index.js';
+import { punchSideOpen } from '../packages/acgl2/src/world/PunchSides.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -423,6 +424,36 @@ describe.skipIf(!HAS_DATS)('CellLib - real cells (needs portal.dat and cell.dat)
     expect(outside).toBeGreaterThan(10); // positive controls: the set reaches landscape portals and cells that carry a punch
     expect(withPunch).toBeGreaterThan(3);
     console.log(JSON.stringify({ outsidePortals: outside, cellsWithPunch: withPunch, rejectedByEdgeRule: rejected }));
+  }, 300_000);
+
+  it('punch side: a real doorway cell\'s outside polygon rejects an outdoor viewer and passes an indoor one (the gate the world applies, `punchSideOpen`)', () => {
+    const r = rig(portal, cellDb);
+    let polygons = 0, indoorOpen = 0, outdoorOpen = 0, ambiguous = 0;
+    for (const id of [...named(), ...holtburgIds(ids), ...sweepIds(ids).slice(0, 600)]) {
+      const ref = readRef(id);
+      if (!ref) continue;
+      const rec = r.cells.acquire(id)!;
+      const sides = rec.punchId >= 0 ? r.punches.sides[rec.punchId] : null;
+      if (sides && sides.length > 0) {
+        // The indoor viewer: the centroid of the cell's own vertices, in the punch mesh's space (AC x, z, y). The outdoor viewer: its mirror image through the polygon's plane.
+        let sx = 0, sy = 0, sz = 0, n = 0;
+        for (const v of ref.cs.vertexArray.vertices.values()) { sx += v.origin.x; sy += v.origin.z; sz += v.origin.y; n++; }
+        const c = [sx / n, sy / n, sz / n];
+        for (let k = 0; k + 6 < sides.length; k += 7) {
+          const dist = sides[k + 2] * c[0] + sides[k + 3] * c[1] + sides[k + 4] * c[2] + sides[k + 5];
+          polygons++;
+          if (Math.abs(dist) < 0.25) { ambiguous++; continue; } // the centroid is (nearly) in the plane: no indoor side to name
+          const out = [c[0] - 2 * dist * sides[k + 2], c[1] - 2 * dist * sides[k + 3], c[2] - 2 * dist * sides[k + 4]];
+          if (punchSideOpen(sides, k, c[0], c[1], c[2])) indoorOpen++;
+          if (punchSideOpen(sides, k, out[0], out[1], out[2])) outdoorOpen++;
+        }
+      }
+      r.cells.release(rec);
+    }
+    console.log(JSON.stringify({ polygons, ambiguous, indoorOpen, outdoorOpen }));
+    expect(polygons - ambiguous, 'positive control: the set reaches doorway polygons with an indoor side').toBeGreaterThan(50);
+    expect(outdoorOpen, 'an outdoor viewer opens no cell outside polygon').toBe(0);
+    expect(indoorOpen, 'an indoor viewer opens every one it can name a side for').toBe(polygons - ambiguous);
   }, 300_000);
 
   it('culling: a cell triangle is front-facing on screen exactly when its dat normal faces the viewer, through acgl2\'s frame transform; world-geom\'s own order is not', () => {

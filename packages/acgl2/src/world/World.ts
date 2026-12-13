@@ -29,12 +29,12 @@ import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
-import { PUNCH_SIDE_STRIDE, placePunchPlanes } from './PunchSides.js';
+import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode, PORTAL_PLANE_EPSILON } from '@ac/world-geom';
+import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
@@ -482,7 +482,7 @@ export class World {
    * `sides` makes it a building doorway punch with retail's side gate: 7 numbers per doorway polygon, [index offset into the range, index count, nx, ny, nz, d,
    * requirePositive (0 | 1)], the polygon's plane in the mesh's own space (n . p + d, n unit; a zero normal never gates). Retail draws a portal polygon's punch
    * only when `PView::ConstructView(CBldPortal*, CPolygon*) @ 005a59a0` accepts the viewer: it returns before `D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`
-   * unless the render viewpoint is on the polygon's enterable side (flags bit 0x2 set = portal_side 0 needs POSITIVE, clear = portal_side 1 needs NEGATIVE, from `portal_side = (~flags >> 1) & 1` in `CBldPortal::UnPack @ 0053bc40`; in-plane passes: epsilon 0.0002). Without
+   * unless the render viewpoint is on the polygon's enterable side (flags bit 0x2 set = portal_side 0 needs POSITIVE, clear = portal_side 1 needs NEGATIVE, from `portal_side = (~flags >> 1) & 1` in `CBldPortal::UnPack @ 0053bc40`; a viewer within 0.0002 of the plane is IN_PLANE, which retail rejects for both sides and `gateOpen` passes: a 0.4 mm band acgl2 shares with the three path). Without
    * `sides` every polygon of the range always draws (an env cell's outside-portal punch, which its cell being drawn already gates).
    */
   addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number {
@@ -649,6 +649,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
@@ -859,6 +860,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
@@ -1365,8 +1367,7 @@ export class World {
     if (planes === undefined) { fill.pushPre(PIPE_PUNCH, -1, i, 0, first, this.punchCount[pun]); return; }
     const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
     for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
-      const dist = planes[k + 2] * cx + planes[k + 3] * cy + planes[k + 4] * cz + planes[k + 5];
-      if (planes[k + 6] !== 0 ? dist >= -PORTAL_PLANE_EPSILON : dist <= PORTAL_PLANE_EPSILON) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
+      if (punchSideOpen(planes, k, cx, cy, cz)) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
     }
   }
 

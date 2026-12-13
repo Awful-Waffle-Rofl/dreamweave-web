@@ -47,7 +47,11 @@ export interface CellSource {
   surfaces: readonly number[];
   /** The cell's frame inside its landblock (AC axes). */
   position: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } };
-  /** `flags` (CCellPortal flags: bit 0x2 set = portal_side 0) side-gates the outside-portal punch; a source without them punches from every side. */
+  /**
+   * `flags` (CCellPortal flags: bit 0x2 set = portal_side 0) side-gate the outside-portal punch; a source without them punches from every side. From OUTSIDE the gate
+   * never passes: every drawn outside polygon in the dats has its enterable side facing into the cell (0 of 20,638 pass for an outdoor viewer), so an outdoor
+   * viewer is opened only by the building punch (`WorldLoader.punchFor`); retail's `PView::DrawCells @ 005a4840` punches a cell's outside polygons only when `outside_view` is non-empty, which `PView::ConstructView(CEnvCell*) @ 005a57b0` fills through `GetClip @ 005a4320` with the portal's portal_side.
+   */
   cellPortals: ReadonlyArray<{ polygonId: number; otherCellId: number; flags?: number }>;
 }
 

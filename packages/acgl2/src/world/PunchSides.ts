@@ -5,10 +5,10 @@
  * returns before `D3DPolyRender::DrawPortalPolyInternal @ 0059bc90` unless the render viewpoint is on that side.
  *
  * Polarity: `CBldPortal::UnPack @ 0053bc40` and `CCellPortal::UnPack @ 0053bab0` both set `portal_side = (~flags >> 1) & 1`, so flags bit 0x2 SET is
- * portal_side 0, which `ConstructView` accepts only when the viewer is POSITIVE (n . p + d > 0.0002; in-plane within 0.0002 passes either way); bit 0x2
+ * portal_side 0, which `ConstructView` accepts only when the viewer is POSITIVE (n . p + d > 0.0002; a viewer within 0.0002 of the plane is IN_PLANE, which `ConstructView` rejects for both sides; `punchSideOpen` follows world-geom's `gateOpen` and passes it, a 0.4 mm band); bit 0x2
  * CLEAR is portal_side 1, which needs NEGATIVE. `requirePositive` is therefore `(flags & 0x2) !== 0`.
  */
-import { makeGatePortalPoly } from '@ac/world-geom';
+import { makeGatePortalPoly, PORTAL_PLANE_EPSILON } from '@ac/world-geom';
 
 /** Numbers per polygon in a `sides` array. */
 export const PUNCH_SIDE_STRIDE = 7;
@@ -50,4 +50,13 @@ export function placePunchPlanes(sides: ArrayLike<number>, m: ArrayLike<number>)
     out[k + 2] = wx; out[k + 3] = wy; out[k + 4] = wz; out[k + 5] = -(wx * qx + wy * qy + wz * qz);
   }
   return out;
+}
+
+/**
+ * Whether polygon record `k` of a (mesh-space or placed) planes array is on its enterable side for a viewer at (x, y, z) in the SAME space: the test `World.pushPunch`
+ * makes per polygon. `requirePositive` (portal_side 0) opens on dist >= -PORTAL_PLANE_EPSILON, the other side on dist <= PORTAL_PLANE_EPSILON (world-geom's `gateOpen`).
+ */
+export function punchSideOpen(planes: ArrayLike<number>, k: number, x: number, y: number, z: number): boolean {
+  const dist = planes[k + 2] * x + planes[k + 3] * y + planes[k + 4] * z + planes[k + 5];
+  return planes[k + 6] !== 0 ? dist >= -PORTAL_PLANE_EPSILON : dist <= PORTAL_PLANE_EPSILON;
 }

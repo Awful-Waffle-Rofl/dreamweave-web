@@ -278,7 +278,7 @@ describe('acgl2 world: building punch side gate (retail ConstructView @ 005a59a0
     expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), SIDES)).toEqual([[-1, 0, 0, 106, 6]]);
   });
 
-  it('a camera in the plane passes both sides (the retail epsilon), and a part without sides always draws its whole range', () => {
+  it('a camera in the plane passes both sides (world-geom gateOpen\'s epsilon; retail rejects IN_PLANE on both), and a part without sides always draws its whole range', () => {
     expect(punchRecords(rig(), [96, 3, 60], matrix(96, 0, 100), SIDES)).toEqual([[-1, 0, 0, 100, 6], [-1, 0, 0, 106, 6]]);
     expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), null)).toEqual([[-1, 0, 0, 100, 12]]);
   });
@@ -291,6 +291,45 @@ describe('acgl2 world: building punch side gate (retail ConstructView @ 005a59a0
 
   it('a back-facing portal pushes no PIPE_PUNCH at all', () => {
     expect(punchRecords(rig(), [76, 3, 60], matrix(96, 0, 100), [0, 12, 1, 0, 0, 0, 1])).toEqual([]);
+  });
+
+  it('setPunchMesh: sides undefined keeps the id\'s polygons (a context restore re-points them), null clears them (a recycled id)', () => {
+    const kept = rig();
+    const id = kept.w.addPunchMesh(100, 12, SIDES);
+    kept.w.setPunchMesh(id, 300, 12); // undefined: the same polygons at a new range
+    expect(kept.w.punchSidesOf(id)).toEqual(SIDES);
+    const slot = kept.w.addBlock(0x00000000);
+    const mesh = addMesh(kept, [PIPE_MESH_OPAQUE]);
+    const c = addChain(kept, [mesh]);
+    kept.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, id);
+    kept.w.cull(frame([116, 3, 60])); // on +x: polygon 0 only, at the NEW range
+    expect(records(kept.w.opaqueList, kept.w.opaqueCount).filter((x) => x[0] === PIPE_PUNCH).map((x) => x.slice(1))).toEqual([[-1, 0, 0, 300, 6]]);
+
+    const cleared = rig();
+    const id2 = cleared.w.addPunchMesh(100, 12, SIDES);
+    cleared.w.setPunchMesh(id2, 300, 12, null); // null: no sides, the whole range draws from every side
+    expect(cleared.w.punchSidesOf(id2)).toBeNull();
+    const slot2 = cleared.w.addBlock(0x00000000);
+    const mesh2 = addMesh(cleared, [PIPE_MESH_OPAQUE]);
+    const c2 = addChain(cleared, [mesh2]);
+    cleared.w.addPart(slot2, c2, matrix(96, 0, 100), 96, 0, 100, 0, id2);
+    cleared.w.cull(frame([76, 3, 60]));
+    expect(records(cleared.w.opaqueList, cleared.w.opaqueCount).filter((x) => x[0] === PIPE_PUNCH).map((x) => x.slice(1))).toEqual([[-1, 0, 0, 300, 12]]);
+  });
+
+  it('a freed part drops its placed planes (clearObjects), and the reused row starts without them', () => {
+    const r = rig();
+    const slot = r.w.addBlock(0x00000000);
+    const mesh = addMesh(r, [PIPE_MESH_OPAQUE]);
+    const c = addChain(r, [mesh]);
+    const pun = r.w.addPunchMesh(100, 12, SIDES);
+    const part = r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0, pun);
+    expect(r.w.punchPlanesOf(part)).toBeDefined();
+    r.w.clearObjects(slot);
+    expect(r.w.punchPlanesOf(part), 'the freed row keeps no planes').toBeUndefined();
+    const again = r.w.addPart(slot, c, matrix(96, 0, 100), 96, 0, 100, 0); // no punch: the reused row must not inherit the old planes
+    expect(again).toBe(part);
+    expect(r.w.punchPlanesOf(again)).toBeUndefined();
   });
 });
 
