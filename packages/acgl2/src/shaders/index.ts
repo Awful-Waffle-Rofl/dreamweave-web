@@ -5,13 +5,14 @@ import { landFragment, landVertex } from './land.js';
 import { meshFragment, meshVertex } from './mesh.js';
 import { particleFragment, particleVertex } from './particle.js';
 import { punchFragment, punchVertex } from './punch.js';
+import { shadowFragment, shadowVertex } from './shadow.js';
 import { skyFragment, skyVertex } from './sky.js';
 import { skyGradientFragment, skyGradientVertex } from './skyGradient.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'cell' | 'particle' | 'sky' | 'horizon' | 'skygrad' | 'meshMulti' | 'punchMulti' | 'cellMulti';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'skygrad' | 'meshMulti' | 'punchMulti' | 'cellMulti';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -26,6 +27,7 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'land', vertex: landVertex(base), fragment: landFragment(base) },
     { name: 'mesh', vertex: meshVertex(base), fragment: meshFragment(base) },
     { name: 'punch', vertex: punchVertex(base), fragment: punchFragment() },
+    { name: 'shadow', vertex: shadowVertex(base), fragment: shadowFragment(base) },
     { name: 'cell', vertex: cellVertex(base), fragment: cellFragment(base) },
     { name: 'particle', vertex: particleVertex(base), fragment: particleFragment(base) },
     { name: 'sky', vertex: skyVertex(base), fragment: skyFragment(base) },

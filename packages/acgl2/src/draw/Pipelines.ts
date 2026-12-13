@@ -46,7 +46,12 @@ export const PIPE_CELL_ALPHA_ADD = 13;
 export const PIPE_CELL_ADD_ONE = 14;
 export const PIPE_CELL_INVALPHA = 15;
 export const PIPE_CELL_INVALPHA_ADD = 16;
-export const PIPELINE_COUNT = 17;
+/**
+ * The sun-shadow caster draw (M6, `ShadowPass`): the `shadow` program into the host's cascade map, depth test + write, colour off, no cull. PIPE_SHADOW_CLIP alpha-tests (u_pass 1).
+ */
+export const PIPE_SHADOW = 17;
+export const PIPE_SHADOW_CLIP = 18;
+export const PIPELINE_COUNT = 19;
 
 /** Surface pipeline (a `ModelLib.batches` row) -> the cell program's pipeline for the same blend; a pipeline with no cell variant maps to itself. */
 export const CELL_PIPELINE_OF: Int32Array = (() => {
@@ -63,6 +68,7 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   const meshMulti = programs.programs.get('meshMulti');
   const punch = programs.get('punch');
   const punchMulti = programs.programs.get('punchMulti');
+  const shadow = programs.get('shadow');
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
@@ -77,6 +83,8 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
   out[PIPE_MESH_OPAQUE_LEQUAL] = { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
+  out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
+  out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
   const alphaBase = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false } as const;
   out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
   out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };

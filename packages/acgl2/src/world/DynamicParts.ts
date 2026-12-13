@@ -181,6 +181,8 @@ export class DynamicParts {
   // band rows
   private readonly partObj: Int32Array;
   private readonly posedRow: Uint8Array;
+  /** Per object slot: 1 = a character (creature or player: its parts, and what it holds, cast into the near shadow cascade only; `PartCaster.ts`). */
+  private readonly objChar: Uint8Array;
   /** Per band row: the part's translucency (0..1) and luminosity (-1 = none) as the host last set them (A4.0). */
   private readonly partT: Float32Array;
   private readonly partL: Float32Array;
@@ -230,6 +232,7 @@ export class DynamicParts {
     this.objRemap = new Array<SurfaceRemap | null>(cap).fill(null);
     this.partObj = new Int32Array(cap).fill(-1);
     this.posedRow = new Uint8Array(cap);
+    this.objChar = new Uint8Array(cap);
     this.partT = new Float32Array(cap);
     this.partL = new Float32Array(cap).fill(-1);
     this.partD = new Uint8Array(cap);
@@ -312,12 +315,13 @@ export class DynamicParts {
     const x = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
     const h = this.objGen[x] * this.cap + x;
     const w = this.w;
-    this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null;
+    this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null; this.objChar[x] = 0;
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
       this.partObj[i] = x; this.posedRow[i] = 0; this.rowSlot[i] = -1; this.filedN[i] = 0; this.envN[i] = 0;
       this.partT[i] = 0; this.partL[i] = -1; this.partD[i] = 0; this.lvl[i] = 0;
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
+      w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
       if (this.frad !== null) this.frad[i] = -1;
@@ -627,6 +631,23 @@ export class DynamicParts {
     for (let k = 0; k < n; k++) fl[first + k] = on ? fl[first + k] | PART_NO_DEGRADE : fl[first + k] & ~PART_NO_DEGRADE;
     return true;
   }
+
+  /**
+   * Mark the object a character (a creature or the player) or not (M6 S1): the shadow-caster bits of its rows are recomputed, a character's parts casting into the
+   * near cascade only whatever their size. The host's rule marks the objects that are creatures and the player, and what they hold (a held item is its own object,
+   * so the host marks it too). Allocates nothing. False for a dead handle.
+   */
+  setObjectCharacter(h: number, on: boolean): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    this.objChar[x] = on ? 1 : 0;
+    const first = this.objFirst[x], n = this.objCount[x], w = this.w;
+    for (let k = 0; k < n; k++) w.casterFlags[first + k] = w.store.casterBits ? w.store.casterBits(w.chainOf[first + k], on) : 0;
+    return true;
+  }
+
+  /** Whether dynamic row `i` is posed now (its object was placed and not hidden since): the shadow-caster query lists only posed rows. */
+  isRowPosed(i: number): boolean { return this.posedRow[i] === 1; }
 
   /** Unfile the object: it draws nothing until its next `setObjectPose` (which always re-files it). */
   hideObject(h: number): boolean {

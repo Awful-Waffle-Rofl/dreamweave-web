@@ -18,6 +18,7 @@ import { multiProgramSources, programSources, type ShaderParams } from './shader
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary } from './draw/Executor.js';
 import { makeStandardPipelines } from './draw/Pipelines.js';
+import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import { WorldLoader, type LoaderSources } from './world/WorldLoader.js';
@@ -55,6 +56,8 @@ export * from './gl/Units.js';
 export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
+export * from './draw/ShadowPass.js';
+export { CASCADE_FAR, CASCADE_NEAR, CASTER_CLIP, CASTER_FADED, CASTER_FAR, CASTER_NEAR, CasterCursor, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE } from './world/PartCaster.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
 export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
@@ -482,7 +485,59 @@ export class Acgl2 {
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs);
+    this.shadowPass?.dispose();
+    this.shadowPass = new ShadowPass(this.gl, this.cache, this.programs);
+    this.shadowWasOn = false;
     return null;
+  }
+
+  /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
+  private shadowPass: ShadowPass | null = null;
+  /** Whether `setShadowReceiver` ran this frame (a frame it did not run takes the placeholder depth texture, the receiver off). */
+  private shadowSet = false;
+  private shadowWasOn = false;
+
+  /** What the last `drawShadowCasters` did (diagnostics). */
+  get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
+
+  /**
+   * M6 sun shadows, step 1 of 2 (call after `beginFrame`, before `drawOpaque`): draw the NEAR-cascade casters (`world.casters`) depth-only into the host's cascade map,
+   * `framebuffer` (size x size), whose light matrix `map` is world -> [0,1]^3 (column-major f64, the host's `shadow.matrix`). It ADDS to what the host drew there. The caller's
+   * GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = nothing, or the world / programs are not ready).
+   */
+  drawShadowCasters(framebuffer: WebGLFramebuffer, size: number, map: ArrayLike<number>): number {
+    const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
+    if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return 0;
+    const n = sp.build(w, map, this.frameCamera);
+    if (n === 0) return 0;
+    this.arena.upload(this.cache);
+    this.textures.flush();
+    this.parts.flush();
+    this.surfaces.flush();
+    this.cache.bindTexture2D(TEX_UNIT_PARTS, this.parts.tex.texture);
+    this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
+    this.ubos.bind();
+    this.cache.bindDrawFramebuffer(framebuffer);
+    this.cache.viewport(0, 0, size, size);
+    this.cache.setScissorTest(false);
+    sp.applyLight();
+    const ctx = this.execCtx;
+    ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
+    this.executor.execute(sp.list, n, ctx);
+    return n;
+  }
+
+  /**
+   * M6 sun shadows, step 2 of 2 (call after `beginFrame`): the receiver state the `land` and `mesh` programs sample this frame, or null for none (the default, and what a
+   * frame that never calls it gets). `r.map` is the same matrix `drawShadowCasters` was given.
+   */
+  setShadowReceiver(r: ShadowReceiverInput | null): void {
+    const sp = this.shadowPass;
+    if (!sp) return;
+    this.shadowSet = true;
+    if (r === null && !this.shadowWasOn) { sp.bindUnit(null); return; }
+    sp.setReceiver(r, this.frameCamera);
+    this.shadowWasOn = r !== null;
   }
 
   private wantsMulti(o?: Partial<ExecOptions>): boolean {
@@ -950,6 +1005,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.cache.resetFrame();
+    this.shadowSet = false;
     this.parts?.tex.resetFrameStats();
     this.submitMs = 0;
     this.setAnisotropy(f.anisotropy ?? 1);
@@ -1132,6 +1188,7 @@ export class Acgl2 {
   drawOpaque(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
+    if (!this.shadowSet) this.setShadowReceiver(null);
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);

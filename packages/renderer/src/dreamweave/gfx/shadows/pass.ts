@@ -32,7 +32,7 @@ import {
   type CascadeFit, type LightBasis, type SliceSphere,
 } from './cascade.js';
 import { blendAim, sunAimFor } from './sunAim.js';
-import { callNearCasterHook, casterExclusion, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
+import { acgl2ShadowRecord, callNearCasterHook, casterExclusion, cullHiddenCasters, publishNearCaster, shadowPassGate } from './live.js';
 import { indoorShadowSkip, shadowIndoorSkipOn } from './indoorSkip.js';
 import { enableProxyLayer, proxyLayerInUse } from '../../perf/objectBatch/proxyLayer.js';
 
@@ -293,6 +293,7 @@ export class ShadowFrame {
    */
   render(ctx: GfxFrameContext): void {
     this.uniforms.dwShOn.value = 0;
+    acgl2ShadowRecord.valid = false;
     this.tickFree(ctx.effects.shadows);
     if (!this.gate(ctx)) { this.farAge = Infinity; return; }
     const renderer = ctx.renderer as unknown as ShadowRenderer;
@@ -436,11 +437,18 @@ export class ShadowFrame {
     u.dwShMap1.value = this.far.map ?? this.placeholder;
     u.dwShStrength.value = this.strength;
     u.dwShOn.value = 1;
+    const rec = acgl2ShadowRecord, e = this.near.stored.elements;
+    for (let i = 0; i < 16; i++) rec.map[i] = e[i];
+    rec.sx = this.sunQ.x; rec.sy = this.sunQ.y; rec.sz = this.sunQ.z;
+    rec.strength = this.strength; rec.offset = u.dwShOffset.value.x; rec.bias = u.dwShBias.value.x; rec.size = this.near.size;
+    rec.target = this.near.shadow.map;
+    rec.valid = this.near.shadow.map !== null;
   }
 
   /** The frame hook's `after`: the receiver is off outside the Enhanced frame (the portal-space renderer). */
   endFrame(): void {
     this.uniforms.dwShOn.value = 0;
+    acgl2ShadowRecord.valid = false;
   }
 
   /** Free the maps SH_FREE_AFTER_MS after the effect turned off. */
