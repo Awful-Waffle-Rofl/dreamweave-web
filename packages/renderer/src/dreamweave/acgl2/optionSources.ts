@@ -63,6 +63,8 @@ export interface Acgl2SourceDeps extends Omit<OptionSourceDeps, 'textures'> {
   sun: FrameInputSources['sun'];
   ambient: FrameInputSources['ambient'];
   objectAmbientScale(): number;
+  /** `eraRules.world.lightPool === 'ac1999'`: the light caps then follow the 1999 rule (as three's `ac1999LightCaps`). */
+  ac1999LightPool?: boolean;
   degrade: Pick<DegradeLod, 'bias' | 'effectiveDegradeDistance' | 'objectDistance2dSq' | 'controller'>;
   textures: OptionSourceDeps['textures'] & Pick<TextureSamplerPrefs, 'landscapeMergedSize' | 'effectiveAnisotropy'>;
 }
@@ -79,6 +81,7 @@ export function acgl2FrameSources(d: Acgl2SourceDeps): Omit<FrameInputSources, '
     // Retail's object / particle distance cut-offs come from the controller's deg_mul (SetDegradeLevelInternal @ 0054c3c0), never from the bias slider: same values three reads.
     objectDistance2dSq: () => d.degrade.objectDistance2dSq,
     particleDistance2dSq: () => d.degrade.controller.particleDistance2dSq,
+    ac1999LightCaps: () => d.ac1999LightPool === true,
     controllerDegMul: () => d.degrade.controller.degMul, // the light caps (max_static_lights / max_dynamic_lights) come from deg_mul too
     degradeDistance: () => d.degrade.effectiveDegradeDistance,
     landscapeTexScale: () => d.textures.landscapeMergedSize() / 512,

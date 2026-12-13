@@ -241,7 +241,7 @@ class ViewportBand implements ServerObjectBand {
       mul4(m, entry, local);
       for (let c = 0; c < 16; c++) wm[k * 16 + c] = m[c];
       parts.set(first + k, m, ZERO_ORIGIN, VIEWPORT_BLOCK);
-      parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k)); // a value set before the first pose lands here
+      parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k), this.dyn.rowDiffuseQ(first + k)); // a value set before the first pose lands here
     }
     this.posed[x] = 1;
     return true;
@@ -260,9 +260,17 @@ class ViewportBand implements ServerObjectBand {
   }
   /** `DynamicParts.setObjectNoDegrade` (A5.4). A viewport draws every object at level 0 (degrades_disabled), so the flag changes nothing here; it is kept so one `ServerObjects` API serves both bands. */
   setObjectNoDegrade(h: number, on: boolean): boolean { return this.isLive(h) && this.dyn.setObjectNoDegrade(h, on); }
+  /**
+   * Part diffuse (A4.7), as `DynamicParts.setPartDiffuse`. Retail's paper doll uses it: `gmPaperDollUI::ApplyPartSelectionLighting @ 004a3ca0` calls
+   * `CPhysicsObj::SetPartLighting` (or `SetLighting` for the whole doll) on its `m_pInventoryObject` with a luminosity and a diffuse, the same
+   * `CPhysicsPart::SetLighting @ 0050e400` the world's selection blink ends in.
+   */
+  setPartDiffuse(h: number, part: number, d: number): boolean {
+    return this.isLive(h) && this.dyn.setPartDiffuse(h, part, d) && this.writeFade(h);
+  }
   private writeFade(h: number): boolean {
     const x = h % this.dyn.cap, first = this.first[x], n = this.count[x], parts = this.parts();
-    for (let k = 0; k < n; k++) parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k));
+    for (let k = 0; k < n; k++) parts.setFadeFast(first + k, this.dyn.rowTranslucency(first + k), this.dyn.rowLuminosity(first + k), this.dyn.rowDiffuseQ(first + k));
     return true;
   }
 

@@ -20,6 +20,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { acgl2FrameSources } from '../packages/renderer/src/dreamweave/acgl2/optionSources.js';
 import { Acgl2FeedHub, landblockObserverFor, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.js';
 import { DegradeLod } from '../packages/renderer/src/models/DegradeLod.js';
+import { ac1999LightCaps } from '../packages/renderer/src/effects/DatLightBudget.js';
 import { DetailTexturing } from '../packages/renderer/src/models/DetailTexturing.js';
 import { TextureSamplerPrefs, SHARP_MIP_LOD_BIAS } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { TerrainManager } from '../packages/renderer/src/terrain/TerrainManager.js';
@@ -39,7 +40,7 @@ interface HostRig {
   build: () => FrameInput;
 }
 
-function hostRig(): HostRig {
+function hostRig(opts: { ac1999LightPool?: boolean } = {}): HostRig {
   const fake = createFakeGl({ extensions: ['EXT_texture_filter_anisotropic'], maxAnisotropy: 16 });
   const a = new Acgl2({ gl: fake.gl });
   expect(a.finishPrograms()).toBeNull();
@@ -56,7 +57,7 @@ function hostRig(): HostRig {
   const builder = new FrameInputBuilder({
     scene: new THREE.Scene(), camera,
     ...acgl2FrameSources({
-      sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail,
+      sun, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degrade, textures: prefs, detail, ac1999LightPool: opts.ac1999LightPool,
       farLodScheme: () => state.farLodScheme, multiPassAlpha: () => state.multiPassAlpha,
     }),
   });
@@ -291,8 +292,8 @@ describe('Landscape / Environment Texture Detail rows reach acgl2, live', () => 
 
 describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the picked level changes', () => {
   const lod = (g: number, min: number, ideal: number, max: number) => ({ gfxObjId: g, degradeMode: 1, minDist: min, idealDist: ideal, maxDist: max }) as never;
-  function degradeRig() {
-    const r = hostRig();
+  function degradeRig(opts: { ac1999LightPool?: boolean } = {}) {
+    const r = hostRig(opts);
     const w = r.a.world!;
     const batches = new BatchTable();
     const meshes: Array<{ batchStart: number; batchEnd: number; ordered: boolean; cx: number; cy: number; cz: number; radius: number; triangles: number }> = [];
@@ -413,7 +414,7 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
       ['5 fps', () => tick(r.degrade, 5, 40)],
       ['60 fps', () => tick(r.degrade, 60, 440)],
     ];
-    const seen = new Set<number>();
+    const seen = new Set<number>(), seenParticle = new Set<number>(), seenMul = new Set<number>();
     for (const [name, advance] of stages) {
       r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
       advance();
@@ -423,9 +424,14 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
         const label = `${name}, adaptive ${adaptive}, slider ${slider}`;
         expect(odSqOf(world), label).toBe(r.degrade.objectDistance2dSq);
         expect(r.build().objectDistance2dSq, label).toBe(r.degrade.objectDistance2dSq);
-        seen.add(odSqOf(world));
+        // the host mapping of the other two controller values (retail: SetDegradeLevelInternal sets all of them from deg_mul, never from the slider)
+        expect(r.build().particleDistance2dSq, label).toBe(r.degrade.controller.particleDistance2dSq);
+        expect(r.build().controllerDegMul, label).toBe(r.degrade.controller.degMul);
+        seen.add(odSqOf(world)); seenParticle.add(r.build().particleDistance2dSq!); seenMul.add(r.build().controllerDegMul!);
       }
     }
+    expect([...seenParticle].sort((x, y) => x - y)).toEqual([16, 64, 625]); // startup 16 unsquared, deg_mul -1 -> 8 m squared, +1 -> 25 m squared
+    expect([...seenMul].sort((x, y) => x - y)).toEqual([-1, 0, 1]);
     expect([...seen].sort((x, y) => x - y)).toEqual([25, 64, 2500]); // startup 25, deg_mul -1 -> 8 m squared, +1 -> 50 m squared: the cases really differ
   });
 
@@ -452,6 +458,57 @@ describe('Degrade Distance / Adaptive Degrade (+ Bias) rows reach acgl2: the pic
       }
     }
     expect([...seen].sort()).toEqual(['20/5', '40/7', '60/10']); // startup 40/7, deg_mul -1 -> 20/5, +1 -> 60/10: the cases really differ
+  });
+
+  it('light caps, 1999 era: with the host\'s 1999 light pool acgl2 holds the caps three reads (ac1999LightCaps: static trunc(20 + 10 p), dynamic trunc(7 + 3 p) / trunc(7 + 2 p)) for every Adaptive Degrade x slider x controller state; the era flips the same degMul cleanly both ways', () => {
+    const { r } = degradeRig({ ac1999LightPool: true });
+    const none = { ids: new Uint32Array(0), count: 0 };
+    r.a.setCellFrame({ mode: 0, frameNo: 1, landscape: true, drawn: none, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: none, pool: none } as never);
+    const capsOf = (): [number, number] => { const a = r.a as unknown as { maxStatic: number; maxDynamic: number }; return [a.maxStatic, a.maxDynamic]; };
+    const stages: Array<[string, () => void]> = [['startup', () => {}], ['5 fps', () => tick(r.degrade, 5, 40)], ['60 fps', () => tick(r.degrade, 60, 440)]];
+    const seen = new Set<string>();
+    for (const [name, advance] of stages) {
+      r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
+      advance();
+      for (const adaptive of [true, false]) for (const slider of [-1, 0, 1]) {
+        r.degrade.setPrefs({ adaptiveDegrade: adaptive, adaptiveDegradeBias: slider, degradeDistance: 0 });
+        const f = r.build();
+        expect(f.ac1999LightCaps).toBe(true); // the host mapping of the flag
+        r.a.beginFrame(f);
+        const want = ac1999LightCaps(r.degrade.controller.degMul); // three's own function, over three's own controller value
+        expect(capsOf(), `${name}, adaptive ${adaptive}, slider ${slider}`).toEqual([want.maxStaticLights, Math.min(want.maxDynamicLights, 16)]);
+        seen.add(capsOf().join('/'));
+      }
+    }
+    expect([...seen].sort()).toEqual(['10/5', '20/7', '30/10']); // startup 20/7, deg_mul -1 -> 10/5, +1 -> 30/10
+    // the era flips at the same deg_mul: the cache keys on both
+    const f = r.build();
+    r.a.beginFrame({ ...f, ac1999LightCaps: false });
+    expect(capsOf()).toEqual([60, 10]); // ToD / EoR rule at deg_mul +1
+    r.a.beginFrame({ ...f, ac1999LightCaps: true });
+    expect(capsOf()).toEqual([30, 10]);
+    expect(hostRig().build().ac1999LightCaps).toBe(false); // a host without the 1999 pool
+  });
+
+  it('light caps follow the controller across frames with and without cells: a no-cells frame does not read them, and the next cells frame sees the controller\'s current value', () => {
+    const { r } = degradeRig();
+    const none = { ids: new Uint32Array(0), count: 0 };
+    const cells = (): void => r.a.setCellFrame({ mode: 0, frameNo: 1, landscape: true, drawn: none, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: none, pool: none } as never);
+    const capsOf = (): [number, number] => { const a = r.a as unknown as { maxStatic: number; maxDynamic: number }; return [a.maxStatic, a.maxDynamic]; };
+    r.degrade.setPrefs({ adaptiveDegrade: true, degradeDistance: 0 });
+    tick(r.degrade, 5, 40); // deg_mul -1
+    r.a.beginFrame(r.build()); // no cell frame yet: the caps are not touched
+    expect(capsOf()).toEqual([40, 7]);
+    cells();
+    r.a.beginFrame(r.build());
+    expect(capsOf()).toEqual([20, 5]);
+    r.a.clearCellFrame();
+    tick(r.degrade, 60, 440); // deg_mul +1 while no cells are drawn
+    r.a.beginFrame(r.build());
+    expect(capsOf()).toEqual([20, 5]); // still the last cells frame's value: nothing reads it here
+    cells();
+    r.a.beginFrame(r.build());
+    expect(capsOf()).toEqual([60, 10]); // the first cells frame after the change recomputes
   });
 
   it('a frame without the host value derives it from degMul, one with it uses it as given, and they switch cleanly both ways (no stale cache)', () => {

@@ -127,11 +127,22 @@
     "eastham": [
       "eastham-square",
       "eastham-square-low",
-      "eastham-square-classic"
+      "eastham-square-classic",
+      "eastham-square-medium"
     ],
     "a9b4-presets": [
       "a9b4-census-low",
-      "a9b4-census-classic"
+      "a9b4-census-classic",
+      "a9b4-census-medium"
+    ],
+    "inn-presets": [
+      "inn-a9b4-low",
+      "inn-a9b4-medium"
+    ],
+    "crowd-presets": [
+      "crowd-ml-n40-day-classic",
+      "crowd-ml-n40-day-low",
+      "crowd-ml-n40-day-medium"
     ]
   }
 }
