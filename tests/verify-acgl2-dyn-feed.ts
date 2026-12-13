@@ -36,8 +36,8 @@ function quat(rnd: () => number): { x: number; y: number; z: number; w: number }
   return { x: x / n, y: y / n, z: z / n, w: w / n };
 }
 
-function frameOf(rnd: () => number): PoseFrame {
-  return { origin: { x: rnd() * 2, y: rnd() * 2, z: rnd() * 2 }, orientation: quat(rnd) };
+function frameOf(rnd: () => number, k = 1): PoseFrame {
+  return { origin: { x: rnd() * 2 * k, y: rnd() * 2 * k, z: rnd() * 2 * k }, orientation: quat(rnd) };
 }
 
 const frameOnce = (r: Rig): void => { r.a.beginFrame(frame([96, 30, -250])); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); };
@@ -195,12 +195,13 @@ describe('H4 paddedFiling: an animating part is not re-filed while it stays insi
       for (let s = 0; s < r.w.blockCount; s++) for (let c = 0; c < 64; c++) if (r.w.blockKey[s] >= 0 && r.w.cellParts(s, c).includes(i)) out.add(s * 64 + c);
       return out;
     };
-    let refilesOff = 0, refilesOn = 0, padded = 0;
-    for (let t = 0; t < 60; t++) {
-      for (const f of fr) { const n = frameOf(rnd); (f as { origin: unknown }).origin = n.origin; (f as { orientation: unknown }).orientation = n.orientation; }
-      entry[12] = 8 + t * 2.6; // 8 .. 162 m: crosses six 24 m cell lines
+    let padded = 0;
+    const calls = { off: 0, on: 0 }; // the cell-set computations: what a re-file costs and a kept filing saves
+    for (const [k, r] of [['off', p.off], ['on', p.on]] as const) { const f = r.w.dynTouchedCells.bind(r.w); r.w.dynTouchedCells = (...a: Parameters<typeof f>) => { calls[k]++; return f(...a); }; }
+    for (let t = 0; t < 300; t++) {
+      for (const f of fr) { const n = frameOf(rnd, 0.2); (f as { origin: unknown }).origin = n.origin; (f as { orientation: unknown }).orientation = n.orientation; }
+      entry[12] = 8 + t * 0.25; // 8 .. 83 m at a walking pace: crosses three 24 m cell lines
       for (const r of [p.off, p.on]) { expect(r.w.dyn!.setObjectPose(h, entry, fr)).toBe(true); frameOnce(r); }
-      refilesOff += p.off.w.dyn!.stats.refiles; refilesOn += p.on.w.dyn!.stats.refiles;
       for (let k = 0; k < parts; k++) {
         const i = o.first + k;
         expect(p.on.w.dyn!.drawnLevelAt(i), `step ${t} part ${k} drawn`).toBe(p.off.w.dyn!.drawnLevelAt(i));
@@ -216,7 +217,7 @@ describe('H4 paddedFiling: an animating part is not re-filed while it stays insi
       expect(Array.from(p.on.a.parts!.tex.shadow.subarray(0, CAP * 16))).toEqual(Array.from(p.off.a.parts!.tex.shadow.subarray(0, CAP * 16)));
     }
     expect(padded, 'the padding does file parts in lists their sphere does not touch').toBeGreaterThan(0);
-    expect(refilesOn, 'fewer re-files than the exact filing makes').toBeLessThan(refilesOff);
+    expect(calls.on, 'cell sets computed with padding, against the exact filing').toBeLessThan(calls.off / 2);
   });
 
   it('turning it off re-files every part in exactly the lists its sphere touches at the next cull, and a pose that leaves the circle re-files at once', () => {
@@ -226,7 +227,7 @@ describe('H4 paddedFiling: an animating part is not re-filed while it stays insi
     const rec = (c: number): ObjectRec => makeRec(501, [c, c]);
     const h = p.off.w.dyn!.addObject(rec(p.chain));
     dyn.addObject(rec(p.chainOn));
-    const entry = matrix(23, 0, 30);
+    const entry = matrix(20, 0, 30);
     for (const r of [p.off, p.on]) { r.w.dyn!.setObjectPose(h, entry); frameOnce(r); }
     const listsOf = (r: Rig, i: number): number[] => {
       const out: number[] = [];
@@ -240,10 +241,11 @@ describe('H4 paddedFiling: an animating part is not re-filed while it stays insi
     expect(listsOf(p.on, 1)).toEqual(listsOf(p.off, 1));
     // padded again, then a jump far outside the circle: the filing follows at once
     dyn.paddedFiling = true; frameOnce(p.on);
+    const before = listsOf(p.on, 0);
     entry[12] = 150;
     for (const r of [p.off, p.on]) { r.w.dyn!.setObjectPose(h, entry); frameOnce(r); }
     for (const l of listsOf(p.off, 0)) expect(listsOf(p.on, 0)).toContain(l);
-    expect(listsOf(p.on, 0)).not.toContain(0 * 64 + 8 * 0 + 1); // the cells it left are gone
+    for (const l of before) expect(listsOf(p.on, 0), 'the cells it left are gone').not.toContain(l);
   });
 });
 
