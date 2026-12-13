@@ -105,6 +105,8 @@ class Agent {
   onAct: (kind: string, name: string) => void = () => undefined;
   walkOk: (n: number, name: string) => boolean = () => true;
   actOk: (kind: string) => boolean = () => true;
+  /** Like `actOk`, but sees the target: lets a test fail one act of a step and not another. */
+  actOkNamed: (kind: string, name: string) => boolean = () => true;
   throwOn: string | null = null;
   walks = 0;
   walkTo = async (t: string) => { this.calls.push(`walk ${t}`); if (this.throwOn === 'walk') throw new Error('boom'); const ok = this.walkOk(this.walks++, t); return { ok, text: ok ? 'arrived' : 'no path' }; };
@@ -134,7 +136,7 @@ class Agent {
   private async act(kind: string, name: string) {
     this.calls.push(`${kind} ${name}`);
     if (this.throwOn === kind) throw new Error('daemon exploded');
-    const ok = this.actOk(kind);
+    const ok = this.actOk(kind) && this.actOkNamed(kind, name);
     if (ok) this.onAct(kind, name);
     return { ok, text: ok ? 'done' : 'refused' };
   }
@@ -320,6 +322,114 @@ describe('classification', () => {
     const slow = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { guideTimeoutMs: 8000 });
     expect(slow).toMatchObject({ result: 'fail', classification: 'runner' });
     expect(slow.failure?.reason).toContain('guide timeout');
+  });
+
+  describe('reach: an act the agent calls failed but the shard says the step is done (a door that teleports mid-use)', () => {
+    /** Reads of `assert step G s0 done`, with a hook to answer each one (default: the world's own rules). */
+    const watchDone = (r: Rig, answer: (n: number) => ShardResult | 'timeout' | undefined = () => undefined): { n: number } => {
+      const c = { n: 0 };
+      r.w.override = (l) => (l === 'assert step G s0 done' ? answer(++c.n) : undefined);
+      return c;
+    };
+    const useCalls = (r: Rig, name: string): number => r.agent.calls.filter((c) => c === `use ${name}`).length;
+
+    it('trusts the shard when the step was NOT done before the act: 1 walk, 1 use, a note that does not say ok, a flag and a total; the result stays pass', async () => {
+      const r = rig();
+      r.agent.actOk = () => { r.w.done.add('s0'); return false; };
+      r.w.required = ['s0'];
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ result: 'pass' });
+      expect(rec.steps[0].post).toBe('pass');
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(r.agent.calls.filter((c) => c.startsWith('walk '))).toHaveLength(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+      const note = rec.steps[0].actions.join('\n');
+      expect(note).toContain('act reported failure; shard confirms the step done');
+      expect(note).not.toContain('=> ok:');
+      expect(computeTotals([rec]).actErrorButDone).toBe(1);
+    });
+
+    it('a failed act of a step that is not done still makes all six tries and names the FIRST failure', async () => {
+      const r = rig();
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+      expect(rec.failure?.reason).toContain('first failure: use A (try 1): refused');
+      expect(rec.steps[0].actErrorButDone).toBeUndefined();
+      expect(computeTotals([rec]).actErrorButDone).toBeUndefined();
+    });
+
+    it('a LATCHED step (its post already held before its own act) is not credited: B really fails, six tries, runner', async () => {
+      const r = rig();
+      r.w.required = ['s0', 's1', 's2'];
+      r.agent.onAct = (_k, name) => { if (name === 'A') { r.w.done.add('s0'); r.w.done.add('s1'); r.w.done.add('s2'); } };
+      r.agent.actOkNamed = (_k, name) => name !== 'B';
+      const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')]), stepOf('s1', [use(2, 'B')]), stepOf('s2', [use(3, 'C')])]), r.ports, { retries: 0, stepMs: 3000 });
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner', failure: { step: 's1' } });
+      expect(useCalls(r, 'B')).toBe(6);
+      expect(rec.steps.find((x) => x.id === 's1')?.actErrorButDone).toBeUndefined();
+    });
+
+    it('a two-action step is not credited for its second act when the first act finished the step: B really fails, six tries, runner', async () => {
+      const r = rig();
+      r.agent.onAct = (_k, name) => { if (name === 'A') r.w.done.add('s0'); };
+      r.agent.actOkNamed = (_k, name) => name !== 'B';
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A'), use(2, 'B')])]));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(useCalls(r, 'B')).toBe(6);
+    });
+
+    it('a step with no post assertion has nothing to ask: the old failure path, and no assert is sent for it', async () => {
+      const r = rig();
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')], { pre: { kind: 'none' }, post: { kind: 'none' } })], { final: { kind: 'none' } }));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+      expect(r.w.sent.filter((l) => l.startsWith('assert step'))).toEqual([]);
+    });
+
+    it('a lost reply for the read before the act means no pre-state: the failed act is not credited (old path)', async () => {
+      const r = rig();
+      watchDone(r, (n) => (n === 1 ? 'timeout' : undefined));
+      r.agent.actOk = () => { r.w.done.add('s0'); return false; };
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(useCalls(r, 'A')).toBe(6);
+    });
+
+    it('a stamp that lands a second after the failed act is still credited (two reads, one second apart), with one act only', async () => {
+      const r = rig();
+      r.w.required = ['s0'];
+      // reads: 1 = before the act, 2 = right after (still false), 3 = a second later (true)
+      watchDone(r, (n) => (n >= 3 ? res('assert-step', 'PASS') : res('assert-step', 'FAIL')));
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+    });
+
+    it('after a failed act, a later try whose WALK fails (the act moved the player) still asks the shard and credits the step', async () => {
+      const r = rig();
+      r.w.required = ['s0'];
+      // reads: 1 before the act, 2 and 3 after it (false), 4 after the failed walk (true)
+      watchDone(r, (n) => (n >= 4 ? res('assert-step', 'PASS') : res('assert-step', 'FAIL')));
+      r.agent.actOk = () => false;
+      r.agent.walkOk = (n) => n === 0;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+      expect(useCalls(r, 'A')).toBe(1);
+      expect(rec.steps[0].actErrorButDone).toBe(true);
+    });
+
+    it('the guide deadline is not swallowed by the check: it ends the guide as a timeout, not as "did not succeed"', async () => {
+      const r = rig();
+      watchDone(r, () => { r.w.now += 5000; return undefined; });
+      r.agent.actOk = () => false;
+      const rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]), { guideTimeoutMs: 8000 });
+      expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+      expect(rec.failure?.reason).toContain('guide timeout');
+    });
   });
 
   it('env: a command with no reply while the server still answers a ping', async () => {
@@ -1036,7 +1146,8 @@ describe('PEND is not an answer', () => {
     r.w.override = (l) => (l.startsWith('assert step G s0 done') ? res('assert-step', 'ERR', 'unknownstep') : undefined);
     const rec = await runPlan(one(), r.ports, { retries: 0 });
     expect(rec).toMatchObject({ classification: 'guide-data' });
-    expect(r.w.sent.filter((l) => l === 'assert step G s0 done')).toHaveLength(1);
+    // Two reads in all: the one `reach` makes just before the step's act (its pre-state, see the reach describe) and the poll's single answer.
+    expect(r.w.sent.filter((l) => l === 'assert step G s0 done')).toHaveLength(2);
   });
 
   it('control: a FAIL post answer IS polled until the step timeout', async () => {
