@@ -3,7 +3,7 @@
  * frames of named experiments.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-probe.ts [--scenario a9b4-census] [--label acgl2-probe] [--runs-dir runs-acgl2]
- *     [--settle-ms 8000] [--experiments off,on,on-nofog,...]
+ *     [--settle-ms 8000] [--experiments off,on,on-nofog,...] (default: all but the on-listfix0 / on-feedfx0 / on-batchempty0 / on-horizon0 bisect knobs)
  *
  * Sequence: goto + settle, console hooked in the page, then (1) the OFF reading, (2) acgl2 ON: wait for the lazy module and the world
  * feed (`acDebug.acgl2Info().built`, up to 40 s) and a settle, (3) each experiment in order: apply, run frames, capture one as a PNG
@@ -87,6 +87,9 @@ const captureTask = (warm: number): string => `(() => {
 /** An experiment: page JS that changes one thing (and a revert), applied while acgl2 is on (`off`: while it is off). */
 interface Experiment { name: string; acgl2: boolean; apply: string; revert: string }
 const NO_OP = '0';
+/** Bisect knobs that only matter when hunting a regression of a landing: run only when named in `--experiments`. */
+const OFF_BY_DEFAULT = new Set(['on-listfix0', 'on-feedfx0', 'on-batchempty0', 'on-horizon0']);
+
 export const EXPERIMENTS: readonly Experiment[] = [
   { name: 'off', acgl2: false, apply: NO_OP, revert: NO_OP },
   { name: 'on', acgl2: true, apply: NO_OP, revert: NO_OP },
@@ -149,7 +152,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'a9b4-census'), label = flag('label', 'acgl2-probe');
   const runsDir = flag('runs-dir', DEFAULT_RUNS_DIR), settleMs = Number(flag('settle-ms', '8000'));
-  const wanted = new Set(flag('experiments', EXPERIMENTS.map((e) => e.name).join(',')).split(','));
+  const wanted = new Set(flag('experiments', EXPERIMENTS.filter((e) => !OFF_BY_DEFAULT.has(e.name)).map((e) => e.name).join(',')).split(','));
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
   const dir = join(resolve(runsDir), label);

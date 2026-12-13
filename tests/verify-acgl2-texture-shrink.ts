@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { START_BUCKET_BYTES, TextureArrays } from '../packages/acgl2/src/gl/TextureArrays.js';
+import { MAX_TOTAL_BYTES, START_BUCKET_BYTES, TextureArrays } from '../packages/acgl2/src/gl/TextureArrays.js';
 import { ModelLib, SHRINK_STEPS_MAX } from '../packages/acgl2/src/world/ModelLib.js';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { markPalettedImage } from '../packages/world-geom/src/TextureDecoder.js';
@@ -63,6 +63,12 @@ function rig(budget: number, sizes: Record<string, [number, number]>, paletted =
 }
 
 describe('acgl2 texture arrays: a new bucket reserves bytes, not 16 layers', () => {
+  it('the default budget is 512 MiB of level-0 bytes (owner decision 2026-12-13), and a TextureArrays built with no option reports it', () => {
+    expect(MAX_TOTAL_BYTES).toBe(512 * MIB);
+    const fake = createFakeGl();
+    expect(new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, {}).summary().budgetBytes).toBe(512 * MIB);
+  });
+
   it('a 512x512 bucket opens with 2 layers (START_BUCKET_BYTES), a 64x64 one with the usual 16', () => {
     const fake = createFakeGl();
     const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, {});
@@ -95,15 +101,32 @@ describe('acgl2 texture arrays: a new bucket reserves bytes, not 16 layers', () 
   });
 });
 
+describe('acgl2 texture arrays: growth takes what the budget holds when a doubling does not fit', () => {
+  it('a bucket at capacity 2 under a 3 MiB budget takes a third 512x512 layer at full size (the doubling to 4 would pass the budget, 3 does not)', () => {
+    const fake = createFakeGl();
+    const arrays = new TextureArrays(fake.gl, new GlStateCache(fake.gl), fake.limits, { maxTotalBytes: 3 * MIB });
+    const key = { width: 512, height: 512, wrap: 'repeat' as const };
+    const a = arrays.acquire('a', key, px(512, 512, 1))!;
+    arrays.acquire('b', key, px(512, 512, 2));
+    expect(arrays.layerCapacity(a.bucket)).toBe(2);
+    const c = arrays.acquire('c', key, px(512, 512, 3));
+    expect(c).not.toBeNull();
+    expect(arrays.layerCapacity(a.bucket)).toBe(3);
+    expect(arrays.summary().heldBytes).toBe(3 * MIB);
+    expect(arrays.acquire('d', key, px(512, 512, 4))).toBeNull(); // now the budget really is spent
+  });
+});
+
 describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn from a shrunk copy, not a flat colour', () => {
-  // A 3 MiB budget, 1 MiB per 512x512 layer: the repeat bucket opens with 1 layer, doubles to 2 (2 MiB), and cannot double to 4 (4 MiB). A shrunk 256x256 bucket (2 layers, 0.5 MiB) still fits.
-  const BUDGET = 3 * MIB;
+  // A 3.5 MiB budget, 1 MiB per 512x512 layer: the repeat bucket opens with 1 layer, doubles to 2, grows to 3 (the doubling to 4 does not fit, so it takes what is left, 3 MiB), and a FOURTH
+  // 512x512 image finds no room at full size. The 0.5 MiB left holds a shrunk 256x256 bucket (2 layers of 256 KiB).
+  const BUDGET = 3.5 * MIB;
 
   it('PIN: the surface that finds the arrays full holds a layer of its OWN texture, half size, with the alpha-test reference unchanged', () => {
-    const r = rig(BUDGET, { trunk: [512, 512], canopy: [512, 512], third: [512, 512] });
-    r.lib.surfaceBinding(r.sid.trunk, false);
-    r.lib.surfaceBinding(r.sid.canopy, false); // the 2-layer bucket is now full, and a doubling to 4 layers (4 MiB) passes the budget
-    const b3 = r.lib.surfaceBinding(r.sid.third, false);
+    const r = rig(BUDGET, { trunk: [512, 512], canopy: [512, 512], third: [512, 512], fourth: [512, 512] });
+    for (const k of ['trunk', 'canopy', 'third']) r.lib.surfaceBinding(r.sid[k], false); // the 512 bucket now holds 3 full layers (3 MiB of the 3.5)
+    expect(r.lib.stats.degradedBindings).toBe(0);
+    const b3 = r.lib.surfaceBinding(r.sid.fourth, false);
     const rec = r.records.get(b3.slot)!;
     const bucket = r.arrays.summary().buckets[rec.bucket];
     expect([bucket.w, bucket.h]).toEqual([256, 256]); // the shrunk copy, in a bucket of its own size
@@ -124,9 +147,8 @@ describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn
   });
 
   it('a shrunk copy is shared by every surface that shrinks the same image, and is released with its last user', () => {
-    const r = rig(BUDGET, { a: [512, 512], b: [512, 512], c: [512, 512], d: [512, 512] }, false, { d: 'c' }); // c and d are two surfaces over ONE texture
-    r.lib.surfaceBinding(r.sid.a, false);
-    r.lib.surfaceBinding(r.sid.b, false);
+    const r = rig(BUDGET, { x: [512, 512], a: [512, 512], b: [512, 512], c: [512, 512], d: [512, 512] }, false, { d: 'c' }); // c and d are two surfaces over ONE texture
+    for (const k of ['x', 'a', 'b']) r.lib.surfaceBinding(r.sid[k], false);
     const bc = r.lib.surfaceBinding(r.sid.c, false);
     const live = (): number => r.arrays.summary().buckets.reduce((n, x) => n + x.live, 0);
     const before = live();
@@ -146,9 +168,10 @@ describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn
   });
 
   it('upgrade: when a layer comes free the shrunk binding moves to the full-size image in place, and the shrunk layer is given back', () => {
-    const r = rig(BUDGET, { a: [512, 512], b: [512, 512], c: [512, 512] });
+    const r = rig(BUDGET, { a: [512, 512], b: [512, 512], x: [512, 512], c: [512, 512] });
     const ba = r.lib.surfaceBinding(r.sid.a, false);
     r.lib.surfaceBinding(r.sid.b, false);
+    r.lib.surfaceBinding(r.sid.x, false);
     const bc = r.lib.surfaceBinding(r.sid.c, false);
     expect(r.lib.stats.degradedBindings).toBe(1);
     const shrunkBucket = r.records.get(bc.slot)!.bucket;
@@ -165,11 +188,34 @@ describe('acgl2 ModelLib: a texture the arrays cannot hold at full size is drawn
   });
 
   it('a paletted clip image keeps its paletted alpha reference when shrunk (the copy is a new object, so the tag has to be carried over)', () => {
-    const plain = rig(BUDGET, { a: [512, 512], b: [512, 512], c: [512, 512] }, false);
-    const pal = rig(BUDGET, { a: [512, 512], b: [512, 512], c: [512, 512] }, true);
-    for (const x of [plain, pal]) for (const k of ['a', 'b', 'c']) x.lib.surfaceBinding(x.sid[k], false);
+    const plain = rig(BUDGET, { a: [512, 512], b: [512, 512], x: [512, 512], c: [512, 512] }, false);
+    const pal = rig(BUDGET, { a: [512, 512], b: [512, 512], x: [512, 512], c: [512, 512] }, true);
+    for (const x of [plain, pal]) for (const k of ['a', 'b', 'x', 'c']) x.lib.surfaceBinding(x.sid[k], false);
     const ref = (x: Rig): number => x.records.get(x.lib.surfaceBinding(x.sid.c, false).slot)!.alphaRef;
     expect(ref(pal)).not.toBe(ref(plain)); // alphaTestRef(true) differs from alphaTestRef(false)
+  });
+
+  it('R2: a no-op override on a shrunk binding returns null and adds no layer (the shrunk copy is held as <id>~n, the override compares against the base id)', () => {
+    const r = rig(BUDGET, { a: [512, 512], b: [512, 512], x: [512, 512], c: [512, 512] });
+    for (const k of ['a', 'b', 'x']) r.lib.surfaceBinding(r.sid[k], false);
+    const bc = r.lib.surfaceBinding(r.sid.c, false);
+    expect(r.lib.stats.degradedBindings).toBe(1);
+    const live = (): number => r.arrays.summary().buckets.reduce((n, y) => n + y.live, 0);
+    const before = live();
+    expect(r.lib.overrideFor(bc.slot, undefined, undefined, '')).toBeNull();
+    expect(live()).toBe(before);
+  });
+
+  it('R3: a shrink that found room is not memory pressure, so idle objects survive the next beginLoad', () => {
+    const r = rig(BUDGET, { a: [512, 512], b: [512, 512], x: [512, 512], c: [512, 512] });
+    for (const k of ['a', 'b', 'x', 'c']) r.lib.surfaceBinding(r.sid[k], false);
+    expect(r.lib.stats.degradedBindings).toBe(1);
+    expect(r.lib.stats.pressure).toBe(false);
+    const idle = r.lib as unknown as { idle: Map<unknown, unknown> };
+    (idle.idle as unknown as Set<unknown>).add({}); // an idle object the next load would evict under pressure
+    expect(r.lib.stats.idleObjects).toBe(1);
+    r.lib.beginLoad();
+    expect(r.lib.stats.idleObjects).toBe(1);
   });
 
   it('SHRINK_STEPS_MAX bounds the halvings', () => {

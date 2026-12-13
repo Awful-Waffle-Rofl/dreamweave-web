@@ -12,7 +12,7 @@
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
  *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
  *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
- *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 128 MiB total -> ~341 MiB).
+ *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 512 MiB total -> ~1365 MiB).
  *
  * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
  * SRGB8_ALPHA8 was dropped with the three-style round trip. Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces).
@@ -42,8 +42,11 @@ export interface LayerHandle {
 
 /** CPU bytes (level 0) one bucket may hold, as textureArrayGroup.ts's MAX_GROUP_BYTES. */
 export const MAX_GROUP_BYTES = 48 * 1024 * 1024;
-/** CPU bytes (level 0) all buckets may hold together, as textureArrayGroup.ts's MAX_REGISTRY_ARRAY_BYTES. */
-export const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+/**
+ * CPU bytes (level 0) all buckets may hold together. 512 MiB (owner decision 2026-12-13; textureArrayGroup.ts's MAX_REGISTRY_ARRAY_BYTES is 128 MiB): a long session on 128 MiB spent the
+ * budget and left late textures flat or shrunk. `?acgl2texbudget=<MiB>` lowers it again for measurement.
+ */
+export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 export const START_LAYERS = 16;
 /**
  * A new bucket starts with at most this many level-0 bytes of layers (at least one layer): a 512x512 bucket opens with 2 layers, not 16. The byte budget counts a bucket's
@@ -338,8 +341,13 @@ export class TextureArrays {
     else {
       if (b.next >= b.capacity) {
         if (b.capacity >= b.maxLayers) return null;
-        const cap = Math.min(b.maxLayers, b.capacity * 2);
-        if (this.totalBytes() + (cap - b.capacity) * b.width * b.height * 4 > this.maxTotalBytes) return null;
+        const layerBytes = b.width * b.height * 4;
+        let cap = Math.min(b.maxLayers, b.capacity * 2);
+        if (this.totalBytes() + (cap - b.capacity) * layerBytes > this.maxTotalBytes) {
+          // The doubling does not fit, but fewer layers may: take what the budget still holds (at least one more), so a layer that fits is never refused.
+          cap = Math.min(b.maxLayers, b.capacity + Math.floor((this.maxTotalBytes - this.totalBytes()) / layerBytes));
+          if (cap < b.capacity + 1) return null;
+        }
         b.capacity = cap;
         b.fullUpload = true;
       }

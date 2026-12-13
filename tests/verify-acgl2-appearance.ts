@@ -411,8 +411,7 @@ describe('appearance: review hardening (A3.1 review of #476)', () => {
     expect(r.lib.overrideStats.grace).toBe(3);
     addTinyModel(r, 0x08000010, 0x06000020);                      // its own surface is refused: degraded
     expect(r.lib.stats.degradedBindings).toBe(1);
-    expect(r.lib.stats.pressure).toBe(true);
-    r.lib.beginLoad();
+    r.lib.beginLoad();                                            // a shrunk copy or a refusal: either way the grace list is given back
     expect(r.lib.overrideStats.grace).toBe(0);
     expect(r.lib.stats.degradedBindings).toBe(0);
   });

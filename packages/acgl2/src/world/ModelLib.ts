@@ -143,7 +143,7 @@ export interface ObjectRec {
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
-type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; baseImageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
 
 /**
  * `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). `id` is set
@@ -218,6 +218,8 @@ export class ModelLib {
   /** Object records no live part uses, oldest first. */
   private readonly idle = new Set<ObjectRec>();
   private pressure = false;
+  /** A texture took a shrunk copy since the last `beginLoad`: the override layers in grace are the room it can upgrade into, but idle objects need not go (that is `pressure`). */
+  private reclaim = false;
   /** Override bindings (A3.1) by key, all of them: in use (refs > 0) or in grace (refs 0). */
   private readonly overrides = new Map<string, OverrideBinding>();
   /** The override bindings nobody uses, oldest first (a Map keeps insertion order; reviving one deletes and re-adds it). */
@@ -258,8 +260,10 @@ export class ModelLib {
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
     const h = this.textures.acquire(id, key, img.data);
     if (!h) {
-      this.pressure = true;
-      return shrink ? this.acquireShrunk(id, img, clamp) : REFUSED;
+      const s = shrink ? this.acquireShrunk(id, img, clamp) : REFUSED;
+      if (s === REFUSED) this.pressure = true; // a shrunk copy that found room is not memory pressure: it must not make the next load evict idle objects
+      else this.reclaim = true; // ... but the grace list is still the room it upgrades into
+      return s;
     }
     const paletted = isPalettedImage(img);
     this.images.set(id, { key, paletted });
@@ -330,6 +334,7 @@ export class ModelLib {
     const s = surfaceId ? this.readSurface(surfaceId) : null;
     let layer: LayerHandle | null = null;
     let imageId = '';
+    let baseImageId = ''; // the full-size image this binding stands for: `imageId` unless it holds a shrunk copy (`<id>~n`)
     let paletted = false;
     let degraded = false;
     let type = s ? s.type : 0;
@@ -340,7 +345,7 @@ export class ModelLib {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
         const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true);
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
-        else if (r) { layer = r.h; imageId = r.id ?? id; paletted = r.paletted; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
+        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -366,7 +371,7 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
@@ -393,6 +398,7 @@ export class ModelLib {
    */
   private retryDegraded(): number {
     let upgraded = 0;
+    const keepReclaim = this.reclaim;
     const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
     const freed = this.textures.layersFreed;
     for (const b of this.bindingBySlot.values()) {
@@ -411,7 +417,7 @@ export class ModelLib {
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) { b.degraded = false; continue; } // undecodable: final, never retried
       const old = b.imageId;
-      b.imageId = r.id ?? id; b.degraded = r.id !== undefined;
+      b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
       this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
       delete this.slotBucket[b.slot];
       for (const m of this.meshes) {
@@ -422,6 +428,7 @@ export class ModelLib {
       upgraded++;
     }
     this.pressure = keep;
+    this.reclaim = keepReclaim;
     return upgraded;
   }
 
@@ -477,7 +484,7 @@ export class ModelLib {
     const clamp = (b.key & 1) === 1;
     const pal = src.paletteColors ? paletteHash : String(src.paletteId ?? 0);
     const plainId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-    if (plainId === b.imageId) return null;
+    if (plainId === b.baseImageId) return null;
     // One binding per (surface, wrap, image). The palette hash is a key, not a proof: a hit is confirmed against the palette itself, and two different
     // palettes that hash alike get distinct ids (`#n`), so neither wears the other's colours.
     let key = `${b.key}|${plainId}`, imageId = plainId;
@@ -820,9 +827,10 @@ export class ModelLib {
 
   /** Call before loading a block's objects: evicts what is idle (everything idle when a texture was refused since the last call). */
   beginLoad(): void {
-    const p = this.pressure;
+    const p = this.pressure, reclaim = this.reclaim;
     this.pressure = false;
-    if (p) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
+    this.reclaim = false;
+    if (p || reclaim) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
     this.collect(p ? 0 : IDLE_OBJECT_LIMIT);
     this.retryDegraded();
   }
