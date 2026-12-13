@@ -34,7 +34,7 @@ function cellFrameOf(ids: number[]): CellFrameInput {
   const a = new Uint32Array(64);
   ids.forEach((x, i) => { a[i] = x; });
   const set = { ids: a, count: ids.length, has: (id: number) => ids.includes(id) };
-  return { mode: 1, frameNo: 1, landscape: true, drawn: set, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: { ids: new Uint32Array(64), count: 0, has: () => false } };
+  return { mode: 1, frameNo: 1, landscape: true, drawn: set, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: { ids: new Uint32Array(0), count: 0 }, pool: { ids: new Uint32Array(64), count: 0 } };
 }
 
 function build(reuse: boolean): World2 {
