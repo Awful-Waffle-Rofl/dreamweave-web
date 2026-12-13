@@ -29,7 +29,9 @@ import { SKY_GROUP_EPS_X, SKY_GROUP_EPS_Z, SKY_OBJ_SCALE, SkyObjectsFrame, fitSk
 import type { ExecPipeline } from '../draw/Executor.js';
 import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_INVALPHA_ADD } from '../draw/Pipelines.js';
 import type { ParticleHost } from '../particles/Particles.js';
-import type { ObjectRec } from '../world/ModelLib.js';
+import type { ObjectRec, OverrideBinding } from '../world/ModelLib.js';
+import { OVERRIDE_REFUSED } from '../world/ModelLib.js';
+import type { RgbaImage } from '@ac/world-geom';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { SkyCloudDetail } from './SkyCloudDetail.js';
 
@@ -62,7 +64,13 @@ const BASE = 0, ALPHA = 1, ADD = 2;
 const ZERO4 = new Float32Array(4);
 const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
 
-interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
+/** A moon or sun disc of the sky detail (M6): the batch row that draws the disc, the override that draws it with the baked image, and the centroid a moon scales about. */
+interface SkyDisc { row: number; ob: OverrideBinding | null; cx: number; cy: number; cz: number }
+
+/** What the host hands over for one disc: `kind` picks the batch (a moon's disc is its first non-additive batch, the sun's is its first), `bakeId` names the content (one layer per id). */
+export interface SkyDiscSpec { kind: 'moon' | 'sun'; bakeId: string; image: RgbaImage }
+
+interface SkyObject { gfx: number; disc: SkyDisc | null; /** The moon scale about the disc centroid (1 = none). */ scale: number; rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
 
 export class SkyPass {
   private groups: readonly DayGroup[] | null;
@@ -87,11 +95,68 @@ export class SkyPass {
   /** u_skyCloud.x / u_skyDome as last set on the located program (kept across passes and frames: a sky that never uses the detail sets neither uniform, ever). */
   private curCloud = -1;
   private curDome = -1;
+  private readonly specs = new Map<number, SkyDiscSpec>();
+  private readonly scales = new Map<number, number>();
+  private readonly centroid = { x: 0, y: 0, z: 0 };
   readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
   /** The DreamWeave cloud detail (M6, three's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
   readonly cloud = new SkyCloudDetail();
   /** The sky detail's dome (M6, three's `skydetail` effect on the base sky box: B-spline sampling and the output dither): the host sets `active`. Not yet wired to the host: the moons and the sun of that layer are still three's. */
   readonly dome = { active: false };
+  /**
+   * The sky detail's moons and sun (M6, three's `skydetail` effect): while `active` a disc with a baked image (`setDisc`) draws with it, and a moon with a scale (`setScale`) draws that many
+   * times larger about its disc's centroid, as three scales its sub-meshes. The host sets `active` every frame; a frame without it draws the retail discs.
+   */
+  readonly detail = { active: false };
+
+  /**
+   * Draw the sky object whose GfxObj is `gfxId` with `spec.image` on its disc batch. Remembered across day-group rebuilds. False = the arrays refused the image (the host hands the sky back to
+   * three); a day group with no such object, or an unreadable surface, is true (nothing to draw differently).
+   */
+  setDisc(gfxId: number, spec: SkyDiscSpec): boolean {
+    const have = this.specs.get(gfxId);
+    if (have && have.bakeId === spec.bakeId && have.kind === spec.kind) return this.discsOk;
+    this.specs.set(gfxId, spec);
+    this.discsOk = true;
+    for (const o of this.objs) if (o.gfx === gfxId) this.bindDisc(o);
+    return this.discsOk;
+  }
+  private discsOk = true;
+
+  /** A moon's scale about its disc centroid (1 = retail size). Remembered across rebuilds. */
+  setScale(gfxId: number, k: number): void {
+    if (this.scales.get(gfxId) === k) return;
+    this.scales.set(gfxId, k);
+    for (const o of this.objs) if (o.gfx === gfxId) { o.scale = k; this.bindDisc(o); }
+  }
+
+  /**
+   * Find the object's disc batch (a moon's: its first non-additive batch; the sun's: its first), its centroid (what a scaled moon scales about, with or without a baked image),
+   * and take the baked image's override when one was handed over. Called when a spec or a scale arrives and on every rebuild, never per frame.
+   */
+  private bindDisc(o: SkyObject): void {
+    const lib = this.host.lib;
+    this.dropDisc(o);
+    const spec = this.specs.get(o.gfx);
+    if (!lib || !o.rec || (!spec && o.scale === 1)) return;
+    const sun = spec?.kind === 'sun';
+    let row = -1;
+    for (let r = o.batchStart; r < o.batchEnd && row < 0; r++) if (lib.batches.count[r] > 0 && (sun || ADDITIVE_BATCH[lib.batches.pipeline[r]] !== true)) row = r;
+    if (row < 0) return;
+    const c = this.centroid;
+    if (!lib.slotCentroid(o.mesh, lib.batches.slot[row], c)) { c.x = 0; c.y = 0; c.z = 0; }
+    let ob: OverrideBinding | null = null;
+    if (spec) {
+      const r = lib.bakedOverrideFor(lib.batches.slot[row], spec.bakeId, () => spec.image);
+      if (r === OVERRIDE_REFUSED) this.discsOk = false; else ob = r;
+    }
+    o.disc = { row, ob, cx: c.x, cy: c.y, cz: c.z };
+  }
+
+  private dropDisc(o: SkyObject): void {
+    if (o.disc?.ob && this.host.lib) this.host.lib.releaseOverride(o.disc.ob);
+    o.disc = null;
+  }
 
   constructor(private readonly host: ParticleHost, groups: readonly DayGroup[] | null) {
     this.groups = groups;
@@ -119,7 +184,7 @@ export class SkyPass {
 
   private release(): void {
     const lib = this.host.lib;
-    for (const o of this.objs) if (o.rec && lib) lib.releaseObject(o.rec);
+    for (const o of this.objs) { this.dropDisc(o); if (o.rec && lib) lib.releaseObject(o.rec); }
     this.objs = [];
     this.frame = null;
   }
@@ -136,7 +201,7 @@ export class SkyPass {
     let modelled = 0;
     for (const so of g.skyObjects) {
       const gfxId = so.defaultGFXObjectId >>> 0;
-      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0, fade: null };
+      let entry: SkyObject = { gfx: gfxId, disc: null, scale: 1, rec: null, mesh: -1, batchStart: 0, batchEnd: 0, fade: null };
       // Only a GfxObj (0x01) is a dome: a Setup (0x02) sky object is a script carrier (rain loops, thunder, the sky emitter), drawn by its emitters.
       if (gfxId !== 0 && (gfxId >>> 24) === 0x01) {
         const rec = lib.objectFor(gfxId, false);
@@ -146,7 +211,7 @@ export class SkyPass {
           if (mesh >= 0) {
             lib.retainObject(rec);
             const me = lib.meshes[mesh];
-            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, fade: null };
+            entry = { gfx: gfxId, disc: null, scale: this.scales.get(gfxId) ?? 1, rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, fade: null };
             const geom = (me as { geom?: { positions: ArrayLike<number>; uvs: ArrayLike<number> } }).geom;
             planar.push(geom ? fitSkyPlanarUv(geom.positions, geom.uvs) : null);
             planarFor.push(this.objs.length);
@@ -176,6 +241,8 @@ export class SkyPass {
       if (any) o.fade = per;
     }
     this.frame = fr;
+    this.discsOk = true;
+    for (const o of this.objs) this.bindDisc(o);
     this.stats.objects = g.skyObjects.length;
     this.stats.modelled = modelled;
   }
@@ -258,6 +325,15 @@ export class SkyPass {
       m[4] = -cy * sz * S; m[5] = cz * S; m[6] = sy * sz * S; m[7] = 0;
       m[8] = sy * S; m[9] = 0; m[10] = cy * S; m[11] = 0;
       m[12] = fr.posX[i] + SKY_GROUP_EPS_X; m[13] = fr.posY[i]; m[14] = fr.posZ[i] + SKY_GROUP_EPS_Z; m[15] = 1;
+      // The sky detail's moon scale: p' = c + k (p - c) about the disc centroid c in the object's own space, which is the model matrix times T(c (1 - k)) times S(k).
+      if (this.detail.active && o.scale !== 1) {
+        const k = o.scale, d = o.disc;
+        if (d) {
+          const ox = (1 - k) * d.cx, oy = (1 - k) * d.cy, oz = (1 - k) * d.cz;
+          m[12] += m[0] * ox + m[4] * oy + m[8] * oz; m[13] += m[1] * ox + m[5] * oy + m[9] * oz; m[14] += m[2] * ox + m[6] * oy + m[10] * oz;
+        }
+        m[0] *= k; m[1] *= k; m[2] *= k; m[4] *= k; m[5] *= k; m[6] *= k; m[8] *= k; m[9] *= k; m[10] *= k;
+      }
       gl.uniformMatrix4fv(this.uModel, false, m);
       const fl = fr.flags[i];
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
@@ -280,9 +356,10 @@ export class SkyPass {
         if (fadeNow !== curFade) { gl.uniform4f(this.uUv, uvx, uvy, baseF, fadeNow); curFade = fadeNow; }
         const p = kind === BASE ? BASE : (kind === ADD || ADDITIVE_BATCH[lib.batches.pipeline[r]] === true) ? ADD : ALPHA;
         if (p !== curPl) { h.executor.applyPipeline(pl[p]); curPl = p; }
-        const bucket = lib.batches.bucket[r];
+        const baked = this.detail.active && o.disc !== null && o.disc.ob !== null && o.disc.row === r ? o.disc.ob : null;
+        const bucket = baked ? baked.bucket : lib.batches.bucket[r];
         if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures.texture(bucket)); curBucket = bucket; }
-        cache.uniform2i(prog.uDraw, 0, lib.batches.slot[r]);
+        cache.uniform2i(prog.uDraw, 0, baked ? baked.slot : lib.batches.slot[r]);
         cache.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, lib.batches.first[r] * 4);
         draws++;
       }

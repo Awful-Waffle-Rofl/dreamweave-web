@@ -15,6 +15,7 @@ import type { WorldParticleAdopter, WorldParticleManager } from '../packages/ren
 import type { HorizonAdopter, HorizonRingTarget } from '../packages/renderer/src/dreamweave/acgl2/horizonAdopter.ts';
 import type { SkyGradientAdopter, SkyGradientTarget } from '../packages/renderer/src/dreamweave/acgl2/skyGradientAdopter.ts';
 import type { SkyCloudAdopter, SkyCloudTarget, SkyCloudVerdict } from '../packages/renderer/src/dreamweave/acgl2/skyCloudAdopter.ts';
+import type { SkyDetailAdopter, SkyDetailVerdict } from '../packages/renderer/src/dreamweave/acgl2/skyDetailAdopter.ts';
 import type { SkyLayersPorted } from '../packages/renderer/src/dreamweave/acgl2/skySource.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
@@ -57,7 +58,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, sky: false, skyClouds: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, sky: false, skyClouds: false, skyDetail: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -123,7 +124,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter } = {}) {
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; skyGradient?: SkyGradientAdopter; skyThreeLeft?: boolean; skyPivotsFn?: (ported?: SkyLayersPorted) => readonly THREE.Object3D[] | null; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -160,6 +161,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
     horizon: opts.horizon,
     skyGradient: opts.skyGradient,
     skyClouds: opts.skyClouds,
+    skyDetail: opts.skyDetail,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -1076,5 +1078,66 @@ describe('acgl2 cloud detail on the installation: the `clouds` layer is acgl2\'s
     expect(r2.logs.some((l) => l.includes('sky cloud detail threw'))).toBe(true);
     expect(r2.a.seenSky.at(-1)).toBeUndefined();
     expect(r2.inst.handle.enabled).toBe(true);
+  });
+});
+
+describe('acgl2 sky detail on the installation: the `skydetail` layer is acgl2\'s only behind its knob, and a baked disc acgl2 cannot hold hands the whole sky back (M6)', () => {
+  const TARGET = { dome: { active: false }, detail: { active: false }, setDisc: () => true, setScale: () => undefined };
+  function detailLog(verdict: () => SkyDetailVerdict, opts: { throws?: boolean } = {}) {
+    const events: string[] = [];
+    const ad = {
+      frame: (t: unknown) => { events.push(t === null ? 'frame null' : 'frame target'); if (opts.throws) throw new Error('detail adopter broke'); return t === null ? 'off' : verdict(); },
+      release: () => { events.push('release'); },
+    } as unknown as SkyDetailAdopter;
+    return { ad, events };
+  }
+  const detailOnly = (pivot: THREE.Object3D, seen: Array<SkyLayersPorted>) => (p?: SkyLayersPorted) => { seen.push({ ...p! }); return p?.skydetail ? [pivot] : null; };
+  const SKY = /^(begin|sky0|opaque|sky1|alpha)$/;
+
+  it('the knob off (the default): the ported layers say skydetail false, three draws the sky, the adopter is never called', async () => {
+    const { ad, events } = detailLog(() => 'taken');
+    const seen: SkyLayersPorted[] = [];
+    const r = rig({ skyDetail: ad, skyPivotsFn: detailOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
+    (r.a as unknown as { sky: unknown }).sky = TARGET;
+    await r.enable();
+    r.frame();
+    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: false });
+    expect(events).toEqual([]);
+    expect(r.a.seenSky.at(-1)).toBeUndefined();
+  });
+
+  it('the knob on: the layer is ported, the adopter takes the sky pass, acgl2 draws the sky; a refusal hands the sky back for that frame; turning the knob off hands the detail back once', async () => {
+    let v: SkyDetailVerdict = 'taken';
+    const { ad, events } = detailLog(() => v);
+    const seen: SkyLayersPorted[] = [];
+    const r = rig({ skyDetail: ad, skyPivotsFn: detailOnly(new THREE.Mesh(), seen), acgl2: fakeAcgl2() });
+    (r.a as unknown as { sky: unknown }).sky = TARGET;
+    await r.enable();
+    r.inst.handle.knobs.skyDetail = true;
+    r.a.calls.length = 0;
+    r.frame();
+    expect(seen.at(-1)).toEqual({ sky: false, clouds: false, skydetail: true });
+    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'sky0', 'opaque', 'sky1', 'alpha']);
+    v = 'refused';
+    r.a.calls.length = 0;
+    r.frame();
+    expect(r.a.calls.filter((c) => SKY.test(c))).toEqual(['begin', 'opaque', 'alpha']);
+    v = 'taken';
+    r.frame();
+    r.inst.handle.knobs.skyDetail = false;
+    r.frame(); r.frame();
+    expect(events).toEqual(['frame target', 'frame target', 'frame target', 'frame null']);
+  });
+
+  it('an adopter that throws is logged and the sky goes to three', async () => {
+    const t = detailLog(() => 'taken', { throws: true });
+    const r = rig({ skyDetail: t.ad, skyPivotsFn: detailOnly(new THREE.Mesh(), []), acgl2: fakeAcgl2() });
+    (r.a as unknown as { sky: unknown }).sky = TARGET;
+    await r.enable();
+    r.inst.handle.knobs.skyDetail = true;
+    r.frame();
+    expect(r.logs.some((l) => l.includes('sky detail threw'))).toBe(true);
+    expect(r.a.seenSky.at(-1)).toBeUndefined();
+    expect(r.inst.handle.enabled).toBe(true);
   });
 });
