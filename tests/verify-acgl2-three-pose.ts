@@ -25,6 +25,7 @@ import { makeEmitterFrameSource } from '../packages/renderer/src/effects/Physics
 import {
   ensureThreePoseFor, isThreePoseSkipped, registerThreePoseSource, setThreePoseSkipped, threePoseStats, wakeAllThreePose,
 } from '../packages/renderer/src/dreamweave/perf/threePose.ts';
+import { initObjectLights, objectLightsOf } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { allocPerFrame, positiveControl, describeAlloc, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
 
 const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, keepThreePose: false, ...over });
@@ -165,6 +166,16 @@ describe('the feed skips and wakes three\'s pose', () => {
     expect(b.obj.mesh.getObjectByName('part_2')!.position.x).toBe(frameAt(2, 3).origin.x);
     r.run(2); // the feed runs again: it takes them back
     expect(threePoseStats.skipped).toBe(2);
+  });
+
+  it('an object with object lights is never skipped (the light carrier follows its owner)', () => {
+    const a = creature(1, 100), b = creature(2, 110);
+    initObjectLights(a.obj.mesh, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { x: 0, y: 0, z: 0, w: 1 } }, color: 0xffffff, intensity: 1, falloff: 5, coneAngle: 0 }] as never, false, null);
+    expect(objectLightsOf(a.obj.mesh).length).toBe(1);
+    const r = rig([a.obj, b.obj]);
+    r.run(2);
+    expect(isThreePoseSkipped(a.obj.mesh)).toBe(false);
+    expect(isThreePoseSkipped(b.obj.mesh)).toBe(true);
   });
 
   it('the local player is never skipped', () => {

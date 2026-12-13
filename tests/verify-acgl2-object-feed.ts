@@ -989,7 +989,7 @@ function installRig(opts: { withLayer?: boolean; search?: string } = {}) {
     if (host.worldDrawHook) host.worldDrawHook(renderer as unknown as THREE.WebGLRenderer, scene, camera, plainDraw); else plainDraw();
   };
   const enable = async (): Promise<boolean> => { install.setEnabled(true); await new Promise<void>((r) => setTimeout(r, 0)); return install.handle.enabled; };
-  return { install, frame, enable, layer, calls, hiddenAtMain, a, b, land, feed, world, renders, errors, factoryInits };
+  return { install, frame, enable, layer, calls, hiddenAtMain, a, b, land, feed, world, renders, errors, factoryInits, camera };
 }
 
 describe('acgl2 install with the object feed', () => {
@@ -1021,9 +1021,18 @@ describe('acgl2 install with the object feed', () => {
     r.install.handle.knobs.noPorted = false;
     r.frame();
     expect(isThreePoseSkipped(r.a.mesh)).toBe(true);
-    r.install.setEnabled(false); // acgl2 off: the feed releases
+    // The early-return path (the camera lost the world mirror: three draws the frame): the objects are given back before it draws.
+    const mirrorData = r.camera.userData;
+    r.camera.userData = {}; // a camera without the world mirror
+    r.frame();
     expect(isThreePoseSkipped(r.a.mesh)).toBe(false);
     expect(poses.n).toBe(2);
+    r.camera.userData = mirrorData;
+    r.frame();
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(true);
+    r.install.setEnabled(false); // acgl2 off: the feed releases
+    expect(isThreePoseSkipped(r.a.mesh)).toBe(false);
+    expect(poses.n).toBe(3);
     wakeAllThreePose();
   });
 
