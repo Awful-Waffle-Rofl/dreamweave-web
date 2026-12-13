@@ -30,6 +30,7 @@ import {
 import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../gl/MeshArena.js';
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
 import { SURFACE_FLAG_ADDITIVE, type SurfaceRecords, type SurfaceRecord } from '../gl/DataTextures.js';
+import { buildPickGeometry, type PickGeometry } from './Pick.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, alphaPipelineFor } from '../draw/Pipelines.js';
 
 /** The world's data. `portal` is client_portal.dat, `cell` client_cell_1.dat; `region` the parsed 0x13000000 RegionDesc. */
@@ -95,6 +96,8 @@ export interface MeshEntry {
   refs: number;
   slots: number[];
   dead: boolean;
+  /** The pick geometry (A5.3), built on the mesh's first pick from `geom`. */
+  pick?: PickGeometry;
 }
 
 export interface ChainRec {
@@ -794,6 +797,13 @@ export class ModelLib {
 
   /** Parsed GfxObj (not cached): the punch builder reads a building part's drawing BSP once. */
   gfxObj(id: number): GfxObj | null { return this.loadGfx(id); }
+  /** The CPU geometry a pick tests for mesh `mi` (A5.3, `world/Pick.ts`): built once, on the mesh's first pick. Null for a freed mesh. */
+  pickGeometryOf(mi: number): PickGeometry | null {
+    const m = this.meshes[mi];
+    if (m === undefined || m.dead) return null;
+    return m.pick ?? (m.pick = buildPickGeometry(m.geom));
+  }
+
   setupOf(objId: number): SetupModel | null {
     try { const d = this.src.portal.getFileData(objId); return d ? new SetupModel(new DatReader(d)) : null; } catch { return null; }
   }

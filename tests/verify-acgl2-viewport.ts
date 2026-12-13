@@ -94,6 +94,16 @@ describe('what the GL receives for a viewport', () => {
     return { v, vp, h };
   }
 
+  it('a viewport\'s objects are never picked (A5.3): pick through the object finds nothing and does not throw, though the library has pick geometry', () => {
+    const { v, vp } = posed();
+    vp.render(TARGET);
+    v.r.a.beginFrame(frame([0, 1.5, -20]));
+    v.r.a.drawOpaque(TARGET);
+    // Straight at the posed object (three space (1, 3, 2)), from both sides.
+    expect(vp.objects.pick({ origin: { x: 1, y: 3, z: -10 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity })).toBeNull();
+    expect(vp.objects.pick({ origin: { x: 1, y: 3, z: 12 }, direction: { x: 0, y: 0, z: -1 }, near: 0, far: Infinity })).toBeNull();
+  });
+
   it('sets the viewport and the scissor to the rect, clears depth only (retail Clear(4)), draws, then turns the scissor off', () => {
     const { v, vp } = posed();
     const from = v.r.fake.log.length;

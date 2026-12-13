@@ -82,14 +82,16 @@ export function computePickSphere(positions: ArrayLike<number>): PickSphere {
 // Scratch, module-owned: a pick allocates nothing per part.
 const inv = new Float64Array(16);
 // World-space ray after recast (ox..), local-space ray (lx..).
-let rox = 0, roy = 0, roz = 0;
-let lox = 0, loy = 0, loz = 0, ldx = 0, ldy = 0, ldz = 0;
+// The local-space ray (origin xyz, direction xyz) and the triangle hit point: typed arrays, because a double stored to a module-level `let` is a heap number
+// per store on the V8 this runs on (node 22), and the doubles of a call that is not inlined are boxed too (see rayPartDistanceBuf).
+const LOC = new Float64Array(6);
+const HIT = new Float64Array(3);
 // Intersection point (triangle test result), local space.
-let hx = 0, hy = 0, hz = 0;
 
-/** Ray.intersectTriangle: sets hx/hy/hz and returns true on a hit. The ray is the local one (lox.. ldx..). */
-function triangle(ax: number, ay: number, az: number, bx_: number, by_: number, bz_: number, cx_: number, cy_: number, cz_: number, backfaceCulling: boolean): boolean {
-  const dx = ldx, dy = ldy, dz = ldz;
+/** Ray.intersectTriangle on the vertices at offsets `ia`, `ib`, `ic` of `p` (xyz triples): sets HIT and returns true on a hit. The ray is the local one (LOC). Vertices are read here, not passed in: nine double arguments to a call V8 does not inline are nine heap numbers. */
+function triangle(p: ArrayLike<number>, ia: number, ib: number, ic: number, backfaceCulling: boolean): boolean {
+  const lox = LOC[0], loy = LOC[1], loz = LOC[2], dx = LOC[3], dy = LOC[4], dz = LOC[5];
+  const ax = p[ia], ay = p[ia + 1], az = p[ia + 2], bx_ = p[ib], by_ = p[ib + 1], bz_ = p[ib + 2], cx_ = p[ic], cy_ = p[ic + 1], cz_ = p[ic + 2];
   const aox = ax - lox, aoy = ay - loy, aoz = az - loz;
   const box = bx_ - lox, boy = by_ - loy, boz = bz_ - loz;
   const cox = cx_ - lox, coy = cy_ - loy, coz = cz_ - loz;
@@ -125,14 +127,15 @@ function triangle(ax: number, ay: number, az: number, bx_: number, by_: number, 
   const tScaled = sz * (u * akz + v * bkz + w * ckz);
   if (det > 0 ? tScaled < 0 : tScaled > 0) return false;
   const t = tScaled / det;
-  hx = lox + dx * t; hy = loy + dy * t; hz = loz + dz * t;
+  HIT[0] = lox + dx * t; HIT[1] = loy + dy * t; HIT[2] = loz + dz * t;
   return true;
 }
 
 /** Ray.intersectsBox on the local ray. */
 function meetsBox(box: PickBox): boolean {
   let tmin: number, tmax: number, tymin: number, tymax: number, tzmin: number, tzmax: number;
-  const invdirx = 1 / ldx, invdiry = 1 / ldy, invdirz = 1 / ldz;
+  const lox = LOC[0], loy = LOC[1], loz = LOC[2];
+  const invdirx = 1 / LOC[3], invdiry = 1 / LOC[4], invdirz = 1 / LOC[5];
   if (invdirx >= 0) { tmin = (box.min.x - lox) * invdirx; tmax = (box.max.x - lox) * invdirx; }
   else { tmin = (box.max.x - lox) * invdirx; tmax = (box.min.x - lox) * invdirx; }
   if (invdiry >= 0) { tymin = (box.min.y - loy) * invdiry; tymax = (box.max.y - loy) * invdiry; }
@@ -168,6 +171,28 @@ export function rayPartDistanceXyz(
   orgx: number, orgy: number, orgz: number, dirx: number, diry: number, dirz: number, near: number, far: number,
   part: PickPart, gateMin = -Infinity, gateRadius = 0,
 ): number {
+  RAY[0] = orgx; RAY[1] = orgy; RAY[2] = orgz; RAY[3] = dirx; RAY[4] = diry; RAY[5] = dirz; RAY[6] = near; RAY[7] = far;
+  rayPartCore(part, gateMin, gateRadius);
+  return DIST[0];
+}
+
+/**
+ * rayPartDistance with the ray in a Float64Array (origin xyz, unit direction xyz, near, far: 8 numbers) and the answer written to `out[0]`: nothing is passed or
+ * returned as a double, so a caller that picks every frame allocates nothing (a double that crosses a call V8 does not inline is a heap number, the cost the
+ * Xyz form's eight double arguments and its returned distance have). The same arithmetic, in the same order, as `rayPartDistanceXyz`.
+ */
+export function rayPartDistanceBuf(ray: ArrayLike<number>, part: PickPart, out: Float64Array, gateMin = -Infinity, gateRadius = 0): void {
+  for (let k = 0; k < 8; k++) RAY[k] = ray[k];
+  rayPartCore(part, gateMin, gateRadius);
+  out[0] = DIST[0];
+}
+
+// The ray and the answer of the part in flight (module-owned, like the scratch above).
+const RAY = new Float64Array(8);
+const DIST = new Float64Array(1);
+
+function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void {
+  const orgx = RAY[0], orgy = RAY[1], orgz = RAY[2], dirx = RAY[3], diry = RAY[4], dirz = RAY[5], near = RAY[6], far = RAY[7];
   const e = part.world;
   const positions = part.positions;
   if (part.sphere == null) part.sphere = computePickSphere(positions);
@@ -182,24 +207,24 @@ export function rayPartDistanceXyz(
   const szq = e[8] * e[8] + e[9] * e[9] + e[10] * e[10];
   const sr = sp.r * Math.sqrt(Math.max(sxq, syq, szq));
   // Ray.recast(near): origin + direction * near.
-  rox = orgx + dirx * near; roy = orgy + diry * near; roz = orgz + dirz * near;
+  const rox = orgx + dirx * near, roy = orgy + diry * near, roz = orgz + dirz * near;
   {
     const dx = rox - scx, dy = roy - scy, dz = roz - scz;
     if (!(dx * dx + dy * dy + dz * dz <= sr * sr)) {
       // Ray.intersectSphere on the recast ray.
-      if (sr < 0) return Infinity;
+      if (sr < 0) { DIST[0] = Infinity; return; }
       const vx = scx - rox, vy = scy - roy, vz = scz - roz;
       const tca = vx * dirx + vy * diry + vz * dirz;
       const d2 = (vx * vx + vy * vy + vz * vz) - tca * tca;
       const radius2 = sr * sr;
-      if (d2 > radius2) return Infinity;
+      if (d2 > radius2) { DIST[0] = Infinity; return; }
       const thc = Math.sqrt(radius2 - d2);
       const t0 = tca - thc, t1 = tca + thc;
-      if (t1 < 0) return Infinity;
+      if (t1 < 0) { DIST[0] = Infinity; return; }
       const t = t0 < 0 ? t1 : t0;
       const hitx = rox + dirx * t, hity = roy + diry * t, hitz = roz + dirz * t;
       const ddx = rox - hitx, ddy = roy - hity, ddz = roz - hitz;
-      if (ddx * ddx + ddy * ddy + ddz * ddz > (far - near) ** 2) return Infinity;
+      if (ddx * ddx + ddy * ddy + ddz * ddz > (far - near) ** 2) { DIST[0] = Infinity; return; }
     }
   }
   // The ray in the part's local space: origin through the inverse (w divide), direction transformed and normalised.
@@ -207,17 +232,17 @@ export function rayPartDistanceXyz(
   {
     const x = orgx, y = orgy, z = orgz;
     const w = 1 / (inv[3] * x + inv[7] * y + inv[11] * z + inv[15]);
-    lox = (inv[0] * x + inv[4] * y + inv[8] * z + inv[12]) * w;
-    loy = (inv[1] * x + inv[5] * y + inv[9] * z + inv[13]) * w;
-    loz = (inv[2] * x + inv[6] * y + inv[10] * z + inv[14]) * w;
+    LOC[0] = (inv[0] * x + inv[4] * y + inv[8] * z + inv[12]) * w;
+    LOC[1] = (inv[1] * x + inv[5] * y + inv[9] * z + inv[13]) * w;
+    LOC[2] = (inv[2] * x + inv[6] * y + inv[10] * z + inv[14]) * w;
     const tx = dirx, ty = diry, tz = dirz;
     const ax = inv[0] * tx + inv[4] * ty + inv[8] * tz;
     const ay = inv[1] * tx + inv[5] * ty + inv[9] * tz;
     const az = inv[2] * tx + inv[6] * ty + inv[10] * tz;
     const k = 1 / (Math.sqrt(ax * ax + ay * ay + az * az) || 1);
-    ldx = ax * k; ldy = ay * k; ldz = az * k;
+    LOC[3] = ax * k; LOC[4] = ay * k; LOC[5] = az * k;
   }
-  if (part.box != null && !meetsBox(part.box)) return Infinity;
+  if (part.box != null && !meetsBox(part.box)) { DIST[0] = Infinity; return; }
 
   const indices = part.indices;
   const triangles = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
@@ -229,10 +254,11 @@ export function rayPartDistanceXyz(
     const ia = a * 3, ib = b * 3, ic = c * 3;
     // BackSide tests the triangle reversed, with culling on.
     const hit = flip
-      ? triangle(positions[ic], positions[ic + 1], positions[ic + 2], positions[ib], positions[ib + 1], positions[ib + 2], positions[ia], positions[ia + 1], positions[ia + 2], true)
-      : triangle(positions[ia], positions[ia + 1], positions[ia + 2], positions[ib], positions[ib + 1], positions[ib + 2], positions[ic], positions[ic + 1], positions[ic + 2], backfaceCulling);
+      ? triangle(positions, ic, ib, ia, true)
+      : triangle(positions, ia, ib, ic, backfaceCulling);
     if (!hit) continue;
     // Vector3.applyMatrix4 of the local hit point, then the distance from the world ray origin.
+    const hx = HIT[0], hy = HIT[1], hz = HIT[2];
     const w = 1 / (e[3] * hx + e[7] * hy + e[11] * hz + e[15]);
     const wx = (e[0] * hx + e[4] * hy + e[8] * hz + e[12]) * w;
     const wy = (e[1] * hx + e[5] * hy + e[9] * hz + e[13]) * w;
@@ -243,7 +269,7 @@ export function rayPartDistanceXyz(
     if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
     if (distance < best) best = distance;
   }
-  return best;
+  DIST[0] = best;
 }
 
 /** The nearest hit over `parts` in the order given (the first wins a tie), or null. UI-hidden is NOT applied (see pickParts). */
