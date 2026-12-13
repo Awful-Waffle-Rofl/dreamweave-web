@@ -1,5 +1,5 @@
 /**
- * H8 `?animquantum`: a remote object's parts are recomposed at most once per 1/30 s (retail CPhysics::UseTime @ 00509950 runs update_object
+ * 30 Hz limb posing (H8, default on): another object's parts are recomposed at most once per 1/30 s (retail CPhysics::UseTime @ 00509950 runs update_object
  * only after MIN_QUANTUM has accumulated), and between ticks the part nodes AND the frames the acgl2 feed reads (`posedFrames`) keep the last
  * pose. Driven through AnimatedEntity with a stubbed MotionManager, so no dat is needed.
  */
@@ -7,9 +7,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
-import { AnimatedEntity, POSE_MIN_QUANTUM, animQuantumEnabled, setAnimQuantum } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import { AnimatedEntity, POSE_MIN_QUANTUM, animQuantumEnabled, setAnimQuantum, animQuantumAll, setAnimQuantumAll, animQuantumBlend, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
-afterEach(() => { setAnimQuantum(false); });
+afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 function frame(x: number): Frame {
   return { origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
@@ -22,20 +22,26 @@ function rig() {
   part.name = 'part_0';
   group.add(part);
   const e = new AnimatedEntity(group, {} as DatDatabase);
-  const pose = { x: 0, steps: 0 };
+  const pose = { x: 0, steps: 0, blend: 0 };
   Object.assign(e.motionManager, {
     update: () => { pose.steps++; },
     // A fresh array of fresh frames each call, like the non-blend player: the held copy must not alias it.
-    getPartTransforms: () => [frame(pose.x)],
+    getPartTransforms: () => [frame(pose.x + pose.blend)],
+    // The whole keyframe: what the 30 Hz pose reads (pose.blend is the offset the blended pose adds on top of it).
+    getKeyframePose: () => [frame(pose.x)],
   });
   return { e, part, pose };
 }
 
 describe('animquantum: pose recompose quantum', () => {
-  it('defaults to off and reports its state', () => {
-    expect(animQuantumEnabled()).toBe(false);
-    expect(setAnimQuantum(true)).toBe(true);
+  it('defaults to on (the quantum), off (the own-character test knob, the blend) and reports its state', () => {
     expect(animQuantumEnabled()).toBe(true);
+    expect(animQuantumAll()).toBe(false);
+    expect(animQuantumBlend()).toBe(false);
+    expect(setAnimQuantum(false)).toBe(false);
+    expect(animQuantumEnabled()).toBe(false);
+    expect(setAnimQuantumAll(true)).toBe(true);
+    expect(setAnimQuantumBlend(true)).toBe(true);
   });
 
   it('writes the first pose at once, then only once a quantum has accumulated', () => {
@@ -113,5 +119,42 @@ describe('animquantum: pose recompose quantum', () => {
     pose.x = 3; e.refreshParts();
     pose.x = 4; e.updateQuantised(0.001); // nothing held after a part refresh: posed at once
     expect(part.position.x).toBe(4);
+  });
+
+  it('update on an entity that is not everyFrame poses on the 30 Hz ticks; an everyFrame entity poses on every call', () => {
+    const other = rig(), own = rig();
+    other.e.everyFrame = false;
+    expect(own.e.everyFrame).toBe(true); // the default: a new entity is the every-frame one
+    const seenOther: number[] = [], seenOwn: number[] = [];
+    for (let i = 1; i <= 8; i++) {
+      other.pose.x = i; other.e.update(0.01); seenOther.push(other.part.position.x);
+      own.pose.x = i; own.e.update(0.01); seenOwn.push(own.part.position.x);
+    }
+    expect(seenOther).toEqual([1, 1, 1, 1, 5, 5, 5, 5]);
+    expect(seenOwn).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it('?animquantum=0: nobody is quantised; ?animquantum=all: the everyFrame entity is too', () => {
+    const other = rig(), own = rig();
+    other.e.everyFrame = false;
+    setAnimQuantum(false);
+    for (let i = 1; i <= 4; i++) { other.pose.x = i; other.e.update(0.01); own.pose.x = i; own.e.update(0.01); }
+    expect(other.part.position.x).toBe(4);
+    expect(own.part.position.x).toBe(4);
+    setAnimQuantum(true); setAnimQuantumAll(true);
+    own.pose.x = 5; own.e.update(0.01); // the held pose from before the switch is stale: written at once
+    own.pose.x = 6; own.e.update(0.01);
+    expect(own.part.position.x).toBe(5); // held
+  });
+
+  it('the 30 Hz pose is the whole keyframe by default and the blended pose with the blend knob', () => {
+    const { e, part, pose } = rig();
+    pose.x = 1; pose.blend = 0.5;
+    e.updateQuantised(0.01);
+    expect(part.position.x).toBe(1); // keyframe, not 1.5
+    expect(e.posedFrames()[0].origin.x).toBe(1);
+    setAnimQuantumBlend(true);
+    pose.x = 2; e.updateQuantised(0.01); // the held pose is stale after the switch: rewritten at once
+    expect(part.position.x).toBe(2.5);
   });
 });

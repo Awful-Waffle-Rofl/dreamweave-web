@@ -63,7 +63,7 @@ import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
-import { AnimatedEntity, collectPartObjects, applyPartTransforms, animQuantumEnabled } from '../animation/AnimatedEntity.js';
+import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -1036,9 +1036,17 @@ export class ServerObjectManager {
     }
   }
 
+  /** The local player's own character, or an object it wields (a worn weapon, shield or held item): the objects that keep the every-frame pose. */
+  private isOwnCharacterOrBelongsToIt(obj: Pick<ServerObject, 'guid' | 'wielderId'>): boolean {
+    const own = (g: number) => g !== 0 && (g === this.localPlayerGuid || g === this.playerGuid);
+    return own(obj.guid) || own(obj.wielderId);
+  }
+
   /** Register an externally-created AnimatedEntity (e.g. the player character). */
   registerAnimatedEntity(guid: number, animated: AnimatedEntity, isLocalPlayer = false): void {
     this.animatedObjects.set(guid, animated);
+    // The own character poses every frame; anyone else's entity is handed to the 30 Hz path (AnimatedEntity.update).
+    animated.everyFrame = isLocalPlayer || this.isOwnCharacterOrBelongsToIt({ guid, wielderId: this.objects.get(guid)?.wielderId ?? 0 });
     if (isLocalPlayer) {
       this.localPlayerGuid = guid;
       // The player's CreateObject came before its sequence existed: its
@@ -3482,8 +3490,6 @@ export class ServerObjectManager {
     const me = needMe ? this.localPlayerPosition?.() ?? null : null;
     const gateMe = this.activityGate ? me : null;
     const lodMe = lever > 0 ? me : null;
-    // ?animquantum (H8): a remote object's parts are recomposed at most once per 1/30 s (AnimatedEntity.updateQuantised).
-    const quantised = animQuantumEnabled();
     let inactive = 0;
     let lodFrozen = 0, lodAnimated = 0;
     for (const obj of this.objects.values()) {
@@ -3536,7 +3542,9 @@ export class ServerObjectManager {
         // the catch-all loop below does not advance it either; the body still runs (it takes no offset while Hidden).
         if ((obj.physicsState & PhysicsState.Hidden) === 0) {
           player?.takeSteps();
-          if (quantised) anim.updateQuantised(deltaTime, motion); else anim.update(deltaTime, motion);
+          // 30 Hz limb posing (AnimatedEntity.update -> updateQuantised): every object here is another object's, never the player's own.
+          anim.everyFrame = false;
+          anim.update(deltaTime, motion);
           if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
           offset = motion.frame;
           if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };
@@ -3569,6 +3577,8 @@ export class ServerObjectManager {
       // A lost-cell object's sequence stands still: no frames, no hooks.
       const o = this.objects.get(guid);
       if (o?.lostCell || o?.outOfWorld) continue;
+      // What a character wields poses with it: every frame for our own, 30 Hz for anyone else's (the local player's own entity keeps its flag).
+      if (o && guid !== this.localPlayerGuid) anim.everyFrame = this.isOwnCharacterOrBelongsToIt(o);
       anim.update(deltaTime);
     }
     this.inactiveLastFrame = inactive;
@@ -4268,6 +4278,7 @@ export class ServerObjectManager {
       if (ok) {
         // InitObjectEnd / set_frame pose the parts from the default state's first frame (CPartArray::SetFrame @ 00519310),
         // not the placement frame: an object created beyond the activity gate's range never steps to get it.
+        animated.everyFrame = this.isOwnCharacterOrBelongsToIt(obj);
         animated.poseCurrent();
         this.animatedObjects.set(obj.guid, animated);
         this.onAnimatedObjectReady?.(obj, animated.motionManager);

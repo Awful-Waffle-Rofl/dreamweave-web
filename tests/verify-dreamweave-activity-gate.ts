@@ -354,6 +354,7 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - an inactive running cre
     expect(e.initFromMotionTable(0x09000001)).toBe(true);
     return e;
   };
+  const equalPose = (a: number[][], b: number[][]): boolean => JSON.stringify(a) === JSON.stringify(b);
   const poseOf = (e: AnimatedEntity) => e.group.children.map((c) => [...c.position.toArray(), ...c.quaternion.toArray()]);
   /** A manager owning one running creature built on `e`, and a knob for the player's distance. */
   const world = (e: AnimatedEntity) => {
@@ -389,7 +390,10 @@ describe.skipIf(!hasDat)('real motion table 0x09000001 - an inactive running cre
     w.som.updateAnimations(1 / 60);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0][0]).toBe(1 / 60);
-    expect(poseOf(w.e)).not.toEqual(pose);
+    // Reactivated, the creature poses again: on this frame when the pose quantum (1/30 s, the default for another creature) has accumulated, else within the next few.
+    let moved = !equalPose(poseOf(w.e), pose);
+    for (let i = 0; i < 4 && !moved; i++) { w.som.updateAnimations(1 / 60); moved = !equalPose(poseOf(w.e), pose); }
+    expect(moved).toBe(true);
   });
 
   it('poseCurrent poses the parts from the sequence frame without a step, a hook or a frame change', () => {
