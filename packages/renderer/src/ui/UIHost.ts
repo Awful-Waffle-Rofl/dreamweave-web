@@ -14,6 +14,7 @@ import type * as THREE from 'three';
 import type { AppearanceManager } from '../models/AppearanceManager.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type { Acgl2CreatureViews } from '../dreamweave/acgl2/creatureViews.js';
+import type { ExamineFigureSource } from './ExamineCreatureView.js';
 
 /** The camera-controller fields the Config tab's camera / mouse-look rows write (VISUAL3.69, CORE.17.h.g). */
 export interface UIHostCameraConfig {
@@ -45,6 +46,8 @@ export interface UIHost {
    * caller should draw with three.js as it always did. No caller uses it yet (A4.8c.3 to 5).
    */
   readonly creatureViews?: Acgl2CreatureViews | null;
+  /** The examine portrait's figure for `guid` (A4.8c.4): its Setup, ObjDesc, dress, translucencyOriginal and part frames; null for an object with no ServerObject (the local player). */
+  examineFigureOf?(guid: number): ExamineFigureSource | null;
   /** The player's live model, cloned into the paperdoll (CORE.17.m). */
   readonly playerModel?: THREE.Group | null;
   /** The live camera controller the Config camera rows write (VISUAL3.69). */
