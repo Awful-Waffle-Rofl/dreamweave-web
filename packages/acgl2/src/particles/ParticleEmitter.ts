@@ -56,9 +56,15 @@ export class ParticleEmitter {
     const f = this.frame;
     const r = this.parent(f);
     if (r === PARENT_POSED) {
-      this.sim.setFrameQuat(f.quat[0], f.quat[1], f.quat[2], f.quat[3]);
-      this.sim.setFrameOrigin(f.pos[0], f.pos[1], f.pos[2]);
-      this.sim.setFrameCell(f.cell[0], f.cell[1], f.cell[2]);
+      // The frame goes into the sim's own fields, the way `setFrameQuat` / `setFrameOrigin` / `setFrameCell` write them (THREE axes in, AC axes stored: y and z swap):
+      // those take 4, 3 and 3 doubles read from the typed arrays, and a call V8 does not inline boxes a computed double argument (16 B each). Measured with inlining
+      // off (tests/verify-acgl2-particles-alloc.ts): `setFrameOrigin` alone cost 32 B per emitter per frame; the quaternion and cell calls read 0 B there, but the
+      // test's parent never turns, so a rotating parent's quaternion is [?] unmeasured: all three are written in place.
+      const sim = this.sim, q = sim.frameQuat, o = sim.frameOrigin, c = sim.frameCell;
+      q.x = f.quat[0]; q.y = f.quat[1]; q.z = f.quat[2]; q.w = f.quat[3];
+      o.x = f.pos[0]; o.y = f.pos[2]; o.z = f.pos[1];
+      sim.frameValid = true;
+      c.x = f.cell[0]; c.y = f.cell[2]; c.z = f.cell[1];
     } else if (r === PARENT_GONE) this.sim.loseParent();
     return r;
   }

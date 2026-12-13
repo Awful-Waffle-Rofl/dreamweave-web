@@ -157,6 +157,31 @@ export function selectDegradeLevel(
 }
 
 /**
+ * `selectDegradeLevel` with no force and no disable, its three doubles read from `p` (`p[0]` distance, `p[1]` degrade distance, `p[2]` bias) instead of passed as
+ * arguments: a per-frame caller that computes the distance would otherwise box it (16 B) on every call V8 does not inline. The same arithmetic as
+ * `selectDegradeLevel` (tests/verify-acgl2-particles.ts pins the two against each other).
+ */
+export function selectDegradeLevelIn(degrades: readonly GfxObjLOD[], p: ArrayLike<number>): number {
+  const n = degrades.length;
+  if (n === 0) return 0;
+  const shifted = Math.abs(p[0]) - p[1];
+  const d = shifted >= 0 ? shifted : 0;
+  const bias = p[2];
+  if (bias >= 0) {
+    for (let i = 0; i < n; i++) {
+      const l = degrades[i];
+      if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) return i;
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const l = degrades[i];
+      if (d < (l.idealDist - l.minDist) * bias + l.idealDist) return i;
+    }
+  }
+  return n - 1;
+}
+
+/**
  * Whether a chain's levels can never be drawn by selectDegradeLevel's distance walk: the last level is INVALID
  * (the walk falls through to it) and every other level is INVALID or a zero-range level (min = ideal = max = 0),
  * whose threshold `ideal - (ideal - max) * bias` (bias >= 0) and `(ideal - min) * bias + ideal` (bias < 0) are
