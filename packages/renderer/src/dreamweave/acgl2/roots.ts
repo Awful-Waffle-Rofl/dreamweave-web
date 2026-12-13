@@ -1,5 +1,6 @@
 import type * as THREE from 'three';
 import type { Acgl2HeldStatics, Acgl2Roots } from './install.js';
+import type { SkyLayersPorted } from './skySource.js';
 import { STATIC_ANIM_KEY } from '../../world/StaticAnimationDriver.js';
 
 /** What the world owns that acgl2 draws or three's sky pre-pass keeps (main.ts supplies each as a getter, so it is read fresh every frame). */
@@ -10,7 +11,7 @@ export interface Acgl2RootSources {
   /** The Enhanced Veil's root in the scene (a plain Object3D, depthTest off), or null. */
   veil(): THREE.Object3D | null;
   /** The pivots of the retail sky objects, or null while three draws them (see Acgl2Roots.skyPivots). */
-  skyPivots?(): readonly THREE.Object3D[] | null;
+  skyPivots?(ported?: Readonly<SkyLayersPorted>): readonly THREE.Object3D[] | null;
   /** Whether the sky roots hold anything three would still draw once the retail pivots and the gradient are gone: the Veil, or a script emitter under a sky anchor (M6). Absent = unknown, three keeps its pre-pass. */
   skyThreeLeft?(): boolean;
   /** Append every terrain pool mesh (base, then overlays) to `out`. */
