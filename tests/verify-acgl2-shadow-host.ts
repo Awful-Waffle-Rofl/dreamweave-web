@@ -14,7 +14,7 @@ import { acgl2ShadowFromSearch, createAcgl2Handle } from '../packages/renderer/s
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 
-afterEach(() => { casterExclusion.begin = null; casterExclusion.end = null; sunShadowsLive.on = false; acgl2ShadowRecord.valid = false; acgl2ShadowRecord.target = null; });
+afterEach(() => { casterExclusion.begin = null; casterExclusion.end = null; sunShadowsLive.on = false; acgl2ShadowRecord.valid = false; acgl2ShadowRecord.target = null; acgl2ShadowRecord.takeover = null; });
 
 describe('the knob', () => {
   it('is off by default and on only for 1, true, on, yes', () => {
@@ -38,6 +38,7 @@ function stubRenderer() {
       enabled: false, type: THREE.PCFShadowMap,
       render(lights: THREE.Light[]) {
         if (!r.shadowMap.enabled || lights.length === 0) return;
+        r.casterRenders++;
         for (const l of lights as THREE.DirectionalLight[]) {
           const s = l.shadow;
           if (!s.map) { s.map = new THREE.WebGLRenderTarget(s.mapSize.x, s.mapSize.y); s.map.depthTexture = new THREE.DepthTexture(s.mapSize.x, s.mapSize.y); }
@@ -46,7 +47,7 @@ function stubRenderer() {
       },
     },
     info: { render: { calls: 0, triangles: 0 } },
-    autoClear: true, target: null as THREE.WebGLRenderTarget | null, clear: new THREE.Color(0.2, 0.3, 0.4), alpha: 0.5,
+    casterRenders: 0, autoClear: true, target: null as THREE.WebGLRenderTarget | null, clear: new THREE.Color(0.2, 0.3, 0.4), alpha: 0.5,
     getRenderTarget() { return r.target; },
     setRenderTarget(t: THREE.WebGLRenderTarget | null) { r.target = t; },
     render(scene: THREE.Scene, camera: THREE.Camera) { r.shadowMap.render([]); (scene.onAfterRender as (...a: unknown[]) => void)(r, scene, camera, r.target); },
@@ -84,6 +85,47 @@ describe('the near cascade record', () => {
     expect(rec.map.some((v, i) => i < 15 && v !== 0)).toBe(true);
     f.endFrame();
     expect(acgl2ShadowRecord.valid).toBe(false);
+  });
+});
+
+describe('the takeover frame (acgl2 draws its own near shadow)', () => {
+  function run(takeover: boolean) {
+    const scene = new THREE.Scene();
+    const m = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 5), new THREE.MeshLambertMaterial()); m.castShadow = true; scene.add(m);
+    const r = stubRenderer();
+    sunShadowsLive.on = true;
+    acgl2ShadowRecord.takeover = takeover ? () => true : null;
+    const f = new ShadowFrame();
+    f.render({ renderer: r as never, scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: 1 });
+    return { r, f };
+  }
+  it('three\'s pass does not run (no caster render, no passes, no exclusion bracket), the near map exists and is published, the receiver reads off', () => {
+    let begun = 0;
+    casterExclusion.begin = () => { begun++; };
+    const { r, f } = run(true);
+    expect(r.casterRenders).toBe(0);
+    expect(begun).toBe(0);
+    expect(acgl2ShadowRecord.valid).toBe(true);
+    const t = acgl2ShadowRecord.target as THREE.WebGLRenderTarget;
+    expect(t).toBeInstanceOf(THREE.WebGLRenderTarget);
+    expect(t.depthTexture).toBeInstanceOf(THREE.DepthTexture);
+    expect(t.depthTexture!.compareFunction).toBe(THREE.LessEqualCompare);
+    expect(t.width).toBe(acgl2ShadowRecord.size);
+    expect(acgl2ShadowRecord.map[15]).toBeCloseTo(1, 6);
+    expect(acgl2ShadowRecord.map.some((v, i) => i < 15 && v !== 0)).toBe(true);
+    expect((f as unknown as { uniforms: { dwShOn: { value: number } } }).uniforms.dwShOn.value).toBe(0);
+  });
+  it('control: without a takeover the same frame runs both cascades in three\'s pass', () => {
+    const { r } = run(false);
+    expect(r.casterRenders).toBe(2);
+  });
+  it('a takeover predicate that answers false runs three\'s pass as usual', () => {
+    const scene = new THREE.Scene();
+    const r = stubRenderer();
+    sunShadowsLive.on = true;
+    acgl2ShadowRecord.takeover = () => false;
+    new ShadowFrame().render({ renderer: r as never, scene, camera: new THREE.PerspectiveCamera(90, 1.8, 0.1, 4000), effects: SHADOWS_ON, env: { ...NULL_ENV, sun: () => sun() }, frame: 1 });
+    expect(r.casterRenders).toBe(2);
   });
 });
 
@@ -177,6 +219,23 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     acgl2ShadowRecord.valid = false;
     r.frame();
     expect(calls.filter((c) => c.startsWith('casters') || c.startsWith('receiver'))).toEqual([]);
+  });
+
+  it('the takeover predicate is true only with the knob on and acgl2 drawing the frame, and is released with the exclusion', async () => {
+    const calls: string[] = [];
+    const r = installRig(calls);
+    expect(acgl2ShadowRecord.takeover).toBeNull();
+    await r.enable();
+    const t = acgl2ShadowRecord.takeover!;
+    expect(t).not.toBeNull();
+    expect(t()).toBe(false); // knob off (default)
+    r.inst.handle.knobs.shadow = true;
+    expect(t()).toBe(true);
+    r.inst.handle.knobs.noPorted = true; // acgl2 does not draw the frame: three keeps its pass
+    expect(t()).toBe(false);
+    r.inst.handle.knobs.noPorted = false;
+    r.inst.setEnabled(false);
+    expect(acgl2ShadowRecord.takeover).toBeNull();
   });
 
   it('a frame acgl2 does not draw (noPorted) leaves the shadow entirely to three: no acgl2 step at all', async () => {

@@ -38,7 +38,14 @@ export const casterExclusion: { begin: (() => void) | null; end: (() => void) | 
  * column-major), `sun` the unit direction toward the sun the cascade was fitted with, `offset` the normal offset in metres and `bias` the depth bias in map depth units (the
  * receiver's own constants), `target` the near map's render target (typed `unknown` here: this module imports nothing). No allocation: written in place.
  */
-export const acgl2ShadowRecord = { valid: false, map: new Float64Array(16), sx: 0, sy: 1, sz: 0, strength: 0, offset: 0, bias: 0, size: 0, target: null as unknown };
+export const acgl2ShadowRecord = {
+  /**
+   * Set by the acgl2 install while `knobs.shadow` is on: asked once per frame by the shadow pass, true = acgl2 draws this frame AND its own near-cascade shadow, so three's pass does not run at all
+   * (no traversal, no clears, no far cascade; three's receivers read the receiver off): the pass only fits the near cascade, makes sure its map exists and publishes it here.
+   * null = three's pass as ever.
+   */
+  takeover: null as (() => boolean) | null,
+  valid: false, map: new Float64Array(16), sx: 0, sy: 1, sz: 0, strength: 0, offset: 0, bias: 0, size: 0, target: null as unknown };
 
 /**
  * The near cascade as the shadow pass (pass.ts) last fitted it: the snapped slice centre (world), the unit direction toward

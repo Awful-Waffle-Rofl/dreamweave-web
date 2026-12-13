@@ -113,6 +113,20 @@ class Cascade {
     this.light.target.updateMatrixWorld();
   }
 
+  /**
+   * The map three's shadow renderer would allocate, made here for a frame three's pass does not run (acgl2 takeover): a depth-texture target of the cascade's size. Same compare
+   * function as the placeholder, so three's own receiver samples it as a shadow map on the frames three's pass runs again. Left in place when three already allocated one.
+   */
+  ensureMap(): void {
+    if (this.shadow.map) return;
+    const m = new THREE.WebGLRenderTarget(this.size, this.size, { depthBuffer: true });
+    const d = new THREE.DepthTexture(this.size, this.size, THREE.UnsignedIntType);
+    d.format = THREE.DepthFormat;
+    d.compareFunction = THREE.LessEqualCompare;
+    m.depthTexture = d;
+    this.shadow.map = m;
+  }
+
   get map(): THREE.DepthTexture | null { return this.shadow.map?.depthTexture as THREE.DepthTexture | null ?? null; }
 
   free(): void {
@@ -310,6 +324,7 @@ export class ShadowFrame {
     fitCascade(camera.matrixWorld, this.nearSphere, this.basis, this.near.size, SH_PULLBACK_M, this.near.fit);
     this.near.place(this.basis);
     this.recordNear();
+    if (acgl2ShadowRecord.takeover?.() === true) { this.takeNear(); return; }
     const far = this.farAge + 1 >= this.farEvery || !this.far.rendered || this.far.shadow.map === null;
     if (far) {
       fitCascade(camera.matrixWorld, this.farSphere, this.basis, this.far.size, SH_PULLBACK_M, this.far.fit);
@@ -344,6 +359,30 @@ export class ShadowFrame {
     this.farAge = far ? 0 : this.farAge + 1;
     if (!this.near.rendered || !this.far.rendered) return;
     this.writeUniforms(camera);
+  }
+
+  /**
+   * The acgl2 takeover frame: three's pass does not run (acgl2 clears and draws the near map itself, host install.ts), so only what acgl2 needs is done here: the near map exists,
+   * its matrix is current, and the record is published. `dwShOn` stays 0 (three's own receivers see no shadow this frame), and the far cascade is marked stale for the next frame
+   * three's pass runs.
+   */
+  private takeNear(): void {
+    const n = this.near;
+    n.ensureMap();
+    n.shadow.updateMatrices(n.light);
+    n.stored.copy(n.shadow.matrix);
+    n.rendered = true;
+    this.farAge = Infinity;
+    this.fillRecord();
+  }
+
+  private fillRecord(): void {
+    const rec = acgl2ShadowRecord, n = this.near, e = n.stored.elements;
+    for (let i = 0; i < 16; i++) rec.map[i] = e[i];
+    rec.sx = this.sunQ.x; rec.sy = this.sunQ.y; rec.sz = this.sunQ.z;
+    rec.strength = this.strength; rec.offset = n.fit.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = SH_DEPTH_BIAS_M / n.fit.depthRange; rec.size = n.size;
+    rec.target = n.shadow.map;
+    rec.valid = n.shadow.map !== null;
   }
 
   /** The error drawMaps caught during the last carrier render, cleared. */
@@ -437,12 +476,7 @@ export class ShadowFrame {
     u.dwShMap1.value = this.far.map ?? this.placeholder;
     u.dwShStrength.value = this.strength;
     u.dwShOn.value = 1;
-    const rec = acgl2ShadowRecord, e = this.near.stored.elements;
-    for (let i = 0; i < 16; i++) rec.map[i] = e[i];
-    rec.sx = this.sunQ.x; rec.sy = this.sunQ.y; rec.sz = this.sunQ.z;
-    rec.strength = this.strength; rec.offset = u.dwShOffset.value.x; rec.bias = u.dwShBias.value.x; rec.size = this.near.size;
-    rec.target = this.near.shadow.map;
-    rec.valid = this.near.shadow.map !== null;
+    this.fillRecord();
   }
 
   /** The frame hook's `after`: the receiver is off outside the Enhanced frame (the portal-space renderer). */

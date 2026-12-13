@@ -415,8 +415,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     for (let i = excluded.length - 1; i >= 0; i--) show(excluded[i], true);
     excluded.length = 0;
   };
-  const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; };
+  const claimExclusion = (): void => { casterExclusion.begin = exclusionBegin; casterExclusion.end = exclusionEnd; acgl2ShadowRecord.takeover = takeoverNow; };
+  // The M6 sun shadow takeover (`knobs.shadow`): while acgl2 draws the frame AND its own shadow, the host's shadow pass does not run (live.ts acgl2ShadowRecord.takeover).
+  const takeoverNow = (): boolean => handle.knobs.shadow && drawsFrame() && instance !== null && instance.drawShadowCasters !== undefined && instance.setShadowReceiver !== undefined;
   const releaseExclusion = (): void => {
+    if (acgl2ShadowRecord.takeover === takeoverNow) acgl2ShadowRecord.takeover = null;
     if (casterExclusion.begin !== exclusionBegin) return;
     exclusionEnd(); // nothing is left hidden if this runs between a begin and its end
     casterExclusion.begin = null;

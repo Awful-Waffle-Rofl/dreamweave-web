@@ -64,7 +64,11 @@ describe('shadow caster list', () => {
     const slot = r.w.addBlock(blockId(0, 0));
     r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
     r.a.beginFrame(frame([50, 50, -30]));
+    const from = r.fake.log.length;
     expect(r.a.drawShadowCasters(FB, 1024, MAP)).toBe(0);
+    // The map is still cleared: on a frame acgl2 owns the near cascade nothing else clears it, so a stale shadow would stay.
+    const clears = r.fake.since(from).filter((c) => c.name === 'clear');
+    expect(clears.length).toBe(1);
   });
 });
 
