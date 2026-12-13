@@ -31,8 +31,8 @@ local or sim shard use a separate TEST build, made only with a build-time flag, 
   before; the world draw and the overlays that only paint the 3D view stop. A screenshot (`__acAgent.screenshot()`, so `ac_screenshot` / `ac_look`)
   queues a capture and the next beat draws ONE frame for it. Measured 2026-12-12, one session in the world: 14.27 cores total (GPU 14.03) normally,
   0.97 cores (GPU 0.82) with norender; `ac_walk_to` 60 m legs, `ac_observe` and both screenshot paths worked. Tools opt in with `AC_NORENDER=1`
-  (or `--param norender=1`) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
-  `drawOneFrame(page)` (`tools/lib/draw-one-frame.ts`, called by the daemon's `/screenshot` and the playtest failure dump). A player bundle ignores the param.
+  (the playtest session passes explicit `params` to `gameUrl`, so for it only the env works; `--param norender=1` is for tools that read argv params) on `gameUrl` / `finalPageUrl` / the ac-agent daemon's page URL; a page screenshot of such a session goes through
+  `drawOneFrame(page)` (`tools/lib/draw-one-frame.ts`, called by the daemon's `/screenshot` and the playtest failure dump). A player bundle ignores the param, and `tools/check-built-assets.mjs` / `agent-build-proof.sh` fail a player bundle that still carries the `norender` literal.
 
 ### Phase 0 gate: one talk step and one hand-in step, driven by the bot
 

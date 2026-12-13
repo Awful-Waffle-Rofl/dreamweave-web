@@ -32,7 +32,8 @@
  *                 same for one run, and a URL (AC_URL) that already names `tips` is left alone.
  *   AC_NORENDER   '1' / 'on' / 'true' / 'yes': every gameUrl / finalPageUrl / agentPageUrl page gets `norender=1` (withToolNoRender): the agent TEST build
  *                 runs the game from the worker beat with no draw loop, so a headless session stops burning ~15 cores on software rendering.
- *                 Unset = nothing is added (the page draws as before). `--param norender=1` does the same for one run. A page screenshot of
+ *                 Unset = nothing is added (the page draws as before). `--param norender=1` does the same for a tool that reads argv params (a tool whose gameUrl call passes its own `params`, like tools/playtest/session.ts, does
+ *                 not: for it only AC_NORENDER works). A page screenshot of
  *                 such a session needs drawOneFrame(page) first (tools/lib/draw-one-frame.ts; the daemon's /screenshot and the playtest failure dump call it) (the world canvas is otherwise never drawn). A player build ignores the param.
  *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.

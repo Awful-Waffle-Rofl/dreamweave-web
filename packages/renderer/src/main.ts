@@ -247,7 +247,7 @@ import { bridgeConnectApi } from './launcher/ConnectScreen.js';
 import { TabRelay, relayStateBeat, type RelayCall } from './agent/relayTab.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
-import { captureTimeoutMs, noRenderRequested, skipWorldDraw, startFrameLoop } from './dreamweave/perf/noRender.js';
+import { captureTimeoutMs, noRenderMode as noRenderModeFor, skipWorldDraw, startFrameLoop } from './dreamweave/perf/noRender.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
 import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
@@ -2410,7 +2410,7 @@ async function main() {
   // VISUAL.fog-sky-tint-towns — D3D linear range fog (RetailFog.ts), before any program compiles.
   installRetailFog();
   // DreamWeave agent test build only (DW_AGENT_BUILD): `?norender=1` runs the game from the worker beat with no draw loop (dreamweave/perf/noRender.ts).
-  const noRenderMode = noRenderRequested(window.location.search, DW_AGENT_BUILD);
+  const noRenderMode = noRenderModeFor(window.location.search);
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -20473,7 +20473,7 @@ async function main() {
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
         // Under norender no frame is ever drawn on its own: the capture queues, the next beat draws ONE frame for it (skipWorldDraw).
-        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode)),
+        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode), () => gameUI.worldHiddenByPortalSpace),
         // The hosted connector's journal: this browser, per bridge + account + character.
         journalLoad: () => {
           try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }
@@ -22820,7 +22820,8 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); goArrow?.frame(); }
+    updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }

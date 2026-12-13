@@ -314,6 +314,15 @@ export function agentPageUrl(o: { base: string; bridge: string | null; account: 
   return withParams(url, withToolNoRender(url, withToolTipsOff(url, [], env), env));
 }
 
+/**
+ * The daemon's /screenshot: the page as a JPEG. A norender page never draws its world canvas by itself, so one frame is asked for first
+ * (drawOneFrame: a no-op on any other page, bounded in time).
+ */
+export async function pageScreenshotJpeg(page: { url(): string; evaluate(fn: string): Promise<unknown>; screenshot(o: { type: 'jpeg'; quality: number }): Promise<Buffer> }): Promise<Buffer> {
+  await drawOneFrame(page);
+  return page.screenshot({ type: 'jpeg', quality: 70 });
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const log = logFile(args.profile);
@@ -656,8 +665,7 @@ async function main(): Promise<void> {
         }
       }
       if (req.method === 'POST' && req.url === '/screenshot') {
-        await drawOneFrame(page); // a norender page never draws its world canvas by itself; a no-op otherwise
-        const buf = await page.screenshot({ type: 'jpeg', quality: 70 });
+        const buf = await pageScreenshotJpeg(page);
         return send(res, 200, { ok: true, jpegBase64: buf.toString('base64') });
       }
       if (req.method === 'POST' && req.url === '/click') {
