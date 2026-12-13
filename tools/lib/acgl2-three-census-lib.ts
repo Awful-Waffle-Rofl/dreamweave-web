@@ -7,6 +7,11 @@
  * feed writes on every root it posed; the newest stamp value is this frame's). A BatchedMesh draw stands for many parts: its row lists the
  * roots whose parts it shows, and how many of those roots acgl2 drew (a part shown under a root acgl2 drew is a double draw).
  *
+ * M6 counts EVERY three render in a frame as world-frame residue (the goal is three drawing nothing in the world frame): the shadow pass, the
+ * hook-time renders GfxPipeline `before`s run (water mirror, sky captures, haze probe), the sky pre-pass, the post / composite FullScreenQuad
+ * draws and the main pass. The only exemption is a draw whose root carries one of the four overlay names (OVERLAY_ROOT_RE). Hook-time renders
+ * run before drawAcgl2Frame resets renderer.info, so the per-render() pass counts below come from this tool's own draw counter, not from info.
+ *
  * The page half is a source string (no backtick may appear inside it); the pure half classifies and tabulates the rows, so the rules are
  * pinned by tests/verify-acgl2-three-census.ts and can be re-run on a saved census JSON without a browser.
  */
@@ -41,6 +46,8 @@ export interface CensusRow {
   renderOrder: number;
   triangles: number;
   calls: number;
+  /** The draw went into an offscreen render target (a shadow map, a mirror, a capture, a post stage) rather than the canvas. */
+  rt: boolean;
   /** Instances an InstancedMesh draws (count), else 1. */
   instances: number;
   /** acgl2 stamped the root as drawn this frame (null: the root is not a server object, so the stamp does not apply). */
@@ -49,6 +56,13 @@ export interface CensusRow {
   diag: { kids: string[]; rootUd: string[]; partUd: string[]; parts: number; translucency: number | null; physicsState: number | null; stamp: boolean } | null;
   /** A BatchedMesh (the object batch): the roots whose parts it shows. */
   batch: { shown: number; roots: number; rootsDrawnByAcgl2: number; partsUnderDrawnRoots: number; sample: string[] } | null;
+}
+
+/** The hooks' own report at one moment (the water sky capture, the water mirror, the haze probe); each part null when the page does not report it. */
+export interface HookSnap {
+  mirror: { rendered: boolean; reason: string; calls: number } | null;
+  sky: { reason: string; refreshes: number; faces: number } | null;
+  haze: { probeRefreshes: number; colour: string } | null;
 }
 
 export interface CensusPass { frame: number; scene: string; calls: number; triangles: number }
@@ -61,8 +75,16 @@ export interface CensusFrameResult {
   enabledSeen?: boolean | null;
   frames?: number;
   rows?: CensusRow[];
-  /** One entry per renderer.render() call (the sky pre-pass, the main pass, an overlay): the info it left. */
+  /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). A draw is attributed to the INNERMOST render() it ran in, so the entries sum to the rows (a shadow draw inside the main render() counts for the main entry). */
   passes?: CensusPass[];
+  /** The hooks' own report (__ac.gfxDebug.info()) before the measured frames and after each one; null snaps where the handle is not on the page. */
+  /** The instrument's self-test draw went through the wrapped renderBufferDirect and was seen (then removed from the rows). */
+  probeSeen?: boolean;
+  /** Why the self-test draw was or was not seen: the mesh it drew (null: no plain mesh found), the error it threw, how many scene nodes were scanned. */
+  probeInfo?: { mesh: string | null; error: string | null; scanned: number } | null;
+  /** The skybox's cloudTime (seconds) after each measured frame: rises when the clock advances (--advance), constant when frozen; null where not reachable. */
+  cloudTimes?: Array<number | null>;
+  hooks?: { before: HookSnap | null; frames: Array<{ frame: number; snap: HookSnap | null }> } | null;
   /** acgl2's own stats after the last frame. */
   stats?: Record<string, number> | null;
   /** Server objects, drawn roots (newest stamp), batch totals. */
@@ -75,7 +97,8 @@ export interface CensusFrameResult {
  * The page task: `warm` unmeasured frames, then `frames` census frames, with `arm` set the way the A/B tool sets it (`on`: acgl2 switch).
  * Time, Math.random and the camera are held still, like the A/B chunk. No backtick may appear in this string.
  */
-export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number): string {
+export function censusTaskJs(on: boolean, arm: string, warm: number, frames: number, advanceMs = 0): string {
+  const adv = Number.isFinite(advanceMs) && advanceMs > 0 ? advanceMs : 0;
   return `(() => {
   const on = ${JSON.stringify(on)}, armName = ${JSON.stringify(arm)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
@@ -84,7 +107,8 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const perf = window.performance, realNow = perf.now.bind(perf);
   const ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  const t0 = realNow(), d0 = Date.now();
+  const t0 = realNow(), d0 = Date.now(), adv = ${adv};
+  let tick = 0;
   let seed = 0;
   const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -92,15 +116,31 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, probeInfo: null, cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
-  Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0;
+  Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
   const fold = (s) => String(s || '').replace(/[0-9a-fx]{6,}/g, '#');
   const rootOf = (o) => { let n = o; while (n.parent && !n.parent.isScene) n = n.parent; return n; };
   const stampOf = (root) => { for (const sym of Object.getOwnPropertySymbols(root)) if (sym.description === 'acgl2DrawnFrame') return root[sym]; return undefined; };
+  // The hooks' own report, from the debug handle (acDebug-style, debug pages only): __ac.gfxDebug.info() carries water.sky (reason, refreshes, faces),
+  // water.mirror (rendered, reason, calls) and haze (probeRefreshes). Snapshotted before the measured frames and after each one, so the verdict can
+  // fail a frame where a hook reports a render the census did not count. Null where the handle is not on the page.
+  const hookSnap = () => {
+    try {
+      const gd = ac.gfxDebug, i = gd && typeof gd.info === 'function' ? gd.info() : null;
+      if (!i) return null;
+      const w = i.water || null, m = w && w.mirror ? w.mirror : null, k = w && w.sky ? w.sky : null, h = i.haze || null;
+      return {
+        mirror: m ? { rendered: m.rendered === true, reason: String(m.reason), calls: Number(m.calls) || 0 } : null,
+        sky: k ? { reason: String(k.reason), refreshes: Number(k.refreshes) || 0, faces: Number(k.faces) || 0 } : null,
+        haze: h ? { probeRefreshes: Number(h.probeRefreshes) || 0, colour: String(h.colour) } : null,
+      };
+    } catch (e) { return null; }
+  };
   let frameNo = 0, measuring = false;
   const pending = [];
+  const stack = [];
   try {
     sm.render = function () {
       const c = sm.camera;
@@ -111,25 +151,59 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
       return prevRender.apply(this, arguments);
     };
     const one = () => {
-      reseed();
+      reseed(); tick++;
       window.requestAnimationFrame = () => 0;
-      try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; }
+      try { T.loop(adv > 0 ? t0 + tick * adv : 0); } finally { window.requestAnimationFrame = realRaf; }
     };
     for (let i = 0; i < ${warm}; i++) one();
     const tagOf = (scene) => (scene === null || scene === undefined) ? 'shadow' : scene === sm.scene ? 'main' : 'other:' + fold(scene.name || scene.type);
     r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
       const c0 = r.info.render.calls, t0c = r.info.render.triangles;
       const res = prevRbd.apply(this, arguments);
-      if (measuring) pending.push({ frame: frameNo, pass: tagOf(scene), object, material, camera, calls: r.info.render.calls - c0, tris: r.info.render.triangles - t0c });
+      if (measuring) {
+        const tris = r.info.render.triangles - t0c;
+        pending.push({ frame: frameNo, pass: tagOf(scene), object, material, camera, calls: 1, tris, rt: r.getRenderTarget() !== null });
+        if (stack.length) { const e = stack[stack.length - 1]; e.draws += 1; e.tris += tris; }
+      }
       return res;
     };
     r.render = function (scene, camera) {
-      const res = prevR.apply(this, arguments);
-      if (measuring) out.passes.push({ frame: frameNo, scene: tagOf(scene), calls: r.info.render.calls, triangles: r.info.render.triangles });
-      return res;
+      const ent = { frame: frameNo, scene: tagOf(scene), calls: 0, triangles: 0, draws: 0, tris: 0 };
+      if (measuring) stack.push(ent);
+      try { return prevR.apply(this, arguments); } finally {
+        if (measuring) { stack.pop(); out.passes.push({ frame: ent.frame, scene: ent.scene, calls: ent.draws, triangles: ent.tris }); }
+      }
     };
+    out.hooks = { before: hookSnap(), frames: [] };
     measuring = true;
-    for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); }
+    // Self-test of the instrument: one real draw through the wrapped renderBufferDirect (a clone of a plain world mesh, rendered in a scratch scene). If the
+    // wrapper does not see it, nothing it records can be trusted, so the gate fails. The probe row and its pass entry are removed again.
+    {
+      const plain = (o) => o.isMesh && !o.isInstancedMesh && !o.isBatchedMesh && !o.isSkinnedMesh && o.geometry && o.material && !Array.isArray(o.material);
+      const st = [sm.scene]; let pm = null, guard = 0;
+      while (st.length && guard++ < 20000) { const o = st.pop(); if (o !== sm.scene && plain(o)) { pm = o; break; } for (const k of o.children || []) st.push(k); }
+      const n0 = pending.length, p0 = out.passes.length;
+      let perr = null;
+      // renderBufferDirect needs three's render state, which only exists inside render(): so the probe is a real render() of a scratch scene holding
+      // a clone of that mesh (shared geometry and material), autoClear off, into the current target. The next frame redraws everything.
+      if (pm) {
+        const prevAuto = r.autoClear;
+        try {
+          const sc = new sm.scene.constructor(); const c = pm.clone(false);
+          c.frustumCulled = false; c.visible = true; c.layers.mask = (sm.camera.layers && sm.camera.layers.mask) || 1; sc.add(c);
+          r.autoClear = false; r.render(sc, sm.camera);
+        } catch (e) { perr = String(e && e.message ? e.message : e).slice(0, 200); } finally { r.autoClear = prevAuto; }
+      }
+      out.probeSeen = pending.length > n0;
+      out.probeInfo = { mesh: pm ? (fold(pm.name) || pm.type) : null, error: perr, scanned: guard };
+      pending.length = n0; out.passes.length = p0;
+    }
+    for (let i = 0; i < ${frames}; i++) {
+      frameNo = i; one();
+      out.hooks.frames.push({ frame: i, snap: hookSnap() });
+      let ct = null; try { ct = ac.skybox && typeof ac.skybox.cloudTime === 'number' ? ac.skybox.cloudTime : null; } catch (e) { ct = null; }
+      out.cloudTimes.push(ct);
+    }
     measuring = false;
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     // The roots acgl2 posed in its newest object update carry the newest stamp: those are the roots acgl2 drew this frame.
@@ -175,7 +249,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
         player: !!(ac.playerModel && root === ac.playerModel), wielded,
         material: m.type, materialName: fold(m.name), program: prog, blending: m.blending, transparent: !!m.transparent, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false,
         layers: o.layers ? o.layers.mask : 0, cameraLayers: p.camera && p.camera.layers ? p.camera.layers.mask : 0, renderOrder: o.renderOrder || 0,
-        triangles: p.tris, calls: p.calls, instances: o.isInstancedMesh ? o.count : 1,
+        triangles: p.tris, calls: p.calls, rt: p.rt, instances: o.isInstancedMesh ? o.count : 1,
         acgl2Drew: guid !== null ? drew(root) : null, diag, batch,
       });
     }
@@ -202,6 +276,22 @@ export type Owner =
   | 'server-object' | 'player' | 'wielded' | 'object-batch'
   | 'terrain' | 'horizon-ring' | 'sky' | 'sky-dome' | 'water' | 'particles' | 'cell' | 'static' | 'post-process' | 'ui-overlay' | 'other';
 
+/**
+ * The roots of the four tagged overlays (QuestMarkerOverlay, PinBeamOverlay, NavWaypointOverlay, PatrolMarkerOverlay), by the names they give
+ * their scene children, warmups included. A draw whose root (or any ancestor) carries one is the only exemption from the M6 residue count.
+ * The names are copied here on purpose (the census does not import the overlay modules): a rename turns the overlay into residue, which is loud.
+ */
+export const OVERLAY_ROOT_RE = /^(quest-marker|pin-beam|pin-pool|pin-label|nav-beam|nav-ring|nav-label|patrol-markers)(-warmup)?$/;
+
+/**
+ * A row is an overlay draw when its ROOT node carries an overlay name, or it is a direct child of a root that is not a server object and the child
+ * carries one. An overlay name on a deeper descendant, or under a server-object root, is not exempt (it would hide real residue).
+ */
+export function isOverlayRow(row: Pick<CensusRow, 'guid' | 'chain' | 'rootName'>): boolean {
+  if (OVERLAY_ROOT_RE.test(row.rootName)) return true;
+  return row.guid === null && row.chain.length === 2 && OVERLAY_ROOT_RE.test(row.chain[0]);
+}
+
 /** The census class of a draw: A double draw (acgl2 also drew it), B not yet ported (an M6 work item), C intended three (UI or overlay). */
 export type Verdict = 'A' | 'B' | 'C';
 
@@ -213,15 +303,16 @@ const RULES: ReadonlyArray<readonly [Owner, RegExp]> = [
   ['particles', /particle|emitter|effect|vfx|spark|trail|decal/i],
   ['cell', /envcell|^cell|dungeon|indoor|portal_?punch/i],
   ['static', /gfxobj|static|scenery|building|landblock|lb_|physcoll/i],
-  ['ui-overlay', /overlay|hud|label|nameplate|marker|healthbar|selection|ring|billboard|ui_/i],
 ];
 
 /** The owner of a row, from what the page recorded (rules are checked on the chain names, nearest ancestor first). */
 export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'name' | 'rootName' | 'chain' | 'batch' | 'pass' | 'material'>): Owner {
-  // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain, not the world.
-  if (row.pass.startsWith('other:Mesh')) return 'post-process';
+  // The four tagged overlays are the only exemption; a looser name match (label, ring, marker) would hide real residue.
+  if (isOverlayRow(row)) return 'ui-overlay';
+  // three's FullScreenQuad passes (bloom, AO, copy: renderer.render(mesh, camera)) are the Enhanced post chain; they count as residue.
+  if (row.pass === 'other:Mesh') return 'post-process';
   // The one unnamed ShaderMaterial mesh in the sky pre-pass scene is the sky dome (SkyboxRenderer): acgl2 does not draw it.
-  if (row.pass.startsWith('other:Scene') && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
+  if (row.pass === 'other:Scene' && row.material === 'ShaderMaterial' && row.rootName === '') return 'sky-dome';
   if (row.batch) return 'object-batch';
   if (row.player) return row.wielded ? 'wielded' : 'player';
   if (row.guid !== null) return row.wielded ? 'wielded' : 'server-object';
@@ -231,13 +322,13 @@ export function ownerOf(row: Pick<CensusRow, 'guid' | 'player' | 'wielded' | 'na
 }
 
 /**
- * The verdict of a row. A: a server-object (or batch) draw whose root acgl2 also drew. C: a UI / overlay draw (stays three). Everything else is
- * B, not yet ported - a shadow-pass draw is B too unless its caster root was drawn by acgl2 (three then draws the caster only for the depth map,
- * which is not a double draw of pixels; see the report, it is listed separately).
+ * The verdict of a row. A: a server-object (or batch) draw whose root acgl2 also drew. C: a tagged overlay draw (stays three). Everything else is
+ * B, not yet ported - the post chain included - and a shadow-pass draw is B too unless its caster root was drawn by acgl2 (three then draws the
+ * caster only for the depth map, which is not a double draw of pixels; see the report, it is listed separately).
  */
 export function verdictOf(row: CensusRow): Verdict {
   const owner = ownerOf(row);
-  if (owner === 'ui-overlay' || owner === 'post-process') return 'C';
+  if (owner === 'ui-overlay') return 'C';
   if (row.batch) return row.batch.partsUnderDrawnRoots > 0 && row.pass === 'main' ? 'A' : 'B';
   if (row.acgl2Drew === true && row.pass === 'main') return 'A';
   return 'B';
@@ -264,4 +355,122 @@ export function formatCensus(lines: readonly CensusLine[]): string {
   const head = '| pass | owner | verdict | program | layers | draws | triangles | sample root |\n|---|---|---|---|---|---|---|---|';
   const body = lines.map((l) => `| ${l.pass} | ${l.owner} | ${l.verdict} | ${l.program} | ${l.layers} | ${l.draws} | ${l.triangles} | ${l.sample} |`);
   return [head, ...body].join('\n');
+}
+
+/**
+ * The source of a draw for the M6 residue breakdown: which three render made it. 'overlay' is the exemption; every other source counts.
+ * shadow-pass (scene null), post-composite (exactly the scene tag other:Mesh, a FullScreenQuad), sky-prepass (exactly other:Scene), hook:main-rt (a main-scene pass into an offscreen target), hook:<scene> (a named offscreen scene a
+ * frame hook rendered: water mirror, sky capture, haze probe), main:<owner> (the main scene, by who owns the draw).
+ */
+export function sourceOf(row: CensusRow): string {
+  const owner = ownerOf(row);
+  if (owner === 'ui-overlay') return 'overlay';
+  if (row.pass === 'shadow') return 'shadow-pass';
+  if (row.pass === 'other:Mesh') return 'post-composite';
+  if (row.pass === 'other:Scene') return 'sky-prepass';
+  if (row.pass.startsWith('other:')) return `hook:${row.pass.slice('other:'.length)}`;
+  if (row.rt) return 'hook:main-rt';
+  return `main:${owner}`;
+}
+
+export interface Residue {
+  /** Draws that are not overlay. Zero is the M6 goal. */
+  total: number;
+  overlay: number;
+  /** Non-overlay draws per source, largest first. */
+  bySource: Array<{ source: string; draws: number; triangles: number }>;
+}
+
+/** The residue of one frame (every non-overlay three draw), with the per-source breakdown. */
+export function residueOf(rows: readonly CensusRow[], frame: number): Residue {
+  const m = new Map<string, { draws: number; triangles: number }>();
+  let overlay = 0, total = 0;
+  for (const r of rows) {
+    if (r.frame !== frame) continue;
+    const s = sourceOf(r);
+    if (s === 'overlay') { overlay++; continue; }
+    total++;
+    const e = m.get(s) ?? { draws: 0, triangles: 0 };
+    e.draws++; e.triangles += r.triangles;
+    m.set(s, e);
+  }
+  return { total, overlay, bySource: [...m].map(([source, v]) => ({ source, ...v })).sort((a, b) => b.draws - a.draws || a.source.localeCompare(b.source)) };
+}
+
+export function formatResidue(res: Residue): string {
+  const head = `residue ${res.total} draws (overlay exempt: ${res.overlay})`;
+  return [head, ...res.bySource.map((s) => `  ${s.source}: ${s.draws} draws, ${s.triangles} triangles`)].join('\n');
+}
+
+/** The evidence one measured arm leaves for the --expect-zero verdict. */
+export interface ArmEvidence {
+  arm: string;
+  /** acgl2 was switched on for this arm. */
+  on: boolean;
+  /** Frames the page reports it measured. */
+  frames: number;
+  rows: readonly CensusRow[];
+  passes: readonly CensusPass[];
+  hooks?: { before: HookSnap | null; frames: ReadonlyArray<{ frame: number; snap: HookSnap | null }> } | null;
+  /** The self-test draw was seen by the page's wrapper; without it an empty census proves nothing. */
+  probeSeen?: boolean;
+}
+
+/** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
+const NOT_OTHER_HOOK = new Set(['other:Mesh', 'other:dwWaMirror.carrier', 'other:dwShadow.carrier']);
+
+/**
+ * A hook that reports a render in a frame the census saw no matching render() in is a hollow sample. Per measured frame: the mirror reporting
+ * rendered needs an other:dwWaMirror.carrier pass entry; the sky capture's faces and the haze probe's refreshes that moved need at least that many
+ * other:* pass entries (a lower bound; acgl2's own sky pre-pass, one other:Scene entry a frame, is subtracted first). Where __ac.gfxDebug is not on the page there is
+ * nothing to check, and that is a note, not a failure.
+ */
+export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failures: string[]; notes: string[] } {
+  const failures: string[] = [], notes: string[] = [];
+  const h = ev.hooks;
+  if (!h || h.frames.length === 0 || h.frames.every((f) => f.snap === null)) {
+    notes.push('no hook report reachable from the page (__ac.gfxDebug.info() absent): a clean gate says nothing about hooks that did not render here');
+    return { failures, notes };
+  }
+  let prev = h.before;
+  for (const { frame, snap } of h.frames) {
+    if (!snap) { notes.push(`frame ${frame}: no hook report`); continue; }
+    const ps = ev.passes.filter((p) => p.frame === frame);
+    const mirrorPasses = ps.filter((p) => p.scene === 'other:dwWaMirror.carrier').length;
+    const otherAll = ps.filter((p) => p.scene.startsWith('other:') && !NOT_OTHER_HOOK.has(p.scene)).length;
+    // acgl2's own sky pre-pass is one other:Scene entry per frame; it is not a hook's render, so it is taken off the count.
+    const otherPasses = Math.max(0, otherAll - (ps.some((p) => p.scene === 'other:Scene') ? 1 : 0));
+    const dFaces = (snap.sky?.faces ?? 0) - (prev?.sky?.faces ?? 0);
+    const dHaze = (snap.haze?.probeRefreshes ?? 0) - (prev?.haze?.probeRefreshes ?? 0);
+    notes.push(`frame ${frame}: mirror rendered=${snap.mirror?.rendered ?? '-'} reason=${snap.mirror?.reason ?? '-'} (census ${mirrorPasses} carrier renders); sky reason=${snap.sky?.reason ?? '-'} faces +${dFaces} refreshes ${snap.sky?.refreshes ?? '-'}; haze probeRefreshes +${dHaze} (census ${otherPasses} other renders)`);
+    if (snap.mirror?.rendered && mirrorPasses === 0) failures.push(`frame ${frame}: the mirror reports it rendered but the census saw no other:dwWaMirror.carrier render`);
+    if (dFaces + dHaze > 0 && otherPasses < dFaces + dHaze) failures.push(`frame ${frame}: sky capture +${dFaces} faces and haze probe +${dHaze} refreshes, but the census saw only ${otherPasses} other render() calls`);
+    prev = snap;
+  }
+  return { failures, notes };
+}
+
+/**
+ * The --expect-zero verdict, fail closed: no acgl2-on arm, an on-arm that measured fewer (or other) frames than asked, a self-test draw the wrapper did not see (an empty census is the goal state, not a failure), a frame with no
+ * main pass entry, a hook that rendered unseen, or any non-overlay draw all fail. A pass means clean in the steady state that was measured.
+ */
+export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: number): { ok: boolean; failures: string[]; notes: string[] } {
+  const failures: string[] = [], notes: string[] = [];
+  const on = arms.filter((a) => a.on);
+  if (on.length === 0) failures.push('no acgl2-on arm was measured (--arms must include one that switches acgl2 on)');
+  if (!(wantFrames >= 1)) failures.push(`--frames must be at least 1 (got ${wantFrames})`);
+  for (const a of on) {
+    if (a.frames < 1) failures.push(`${a.arm}: measured ${a.frames} frames`);
+    else if (a.frames !== wantFrames) failures.push(`${a.arm}: measured ${a.frames} frames, asked for ${wantFrames}`);
+    if (a.probeSeen !== true) failures.push(`${a.arm}: the instrument's self-test draw was not seen (the renderBufferDirect wrapper is not live, so an empty census proves nothing)`);
+    for (let f = 0; f < wantFrames; f++) {
+      if (!a.passes.some((p) => p.frame === f && p.scene === 'main')) failures.push(`${a.arm}: frame ${f} has no main pass entry`);
+      const res = residueOf(a.rows, f);
+      if (res.total > 0) failures.push(`${a.arm}: frame ${f} ${formatResidue(res).replace(/\n/g, '; ')}`);
+    }
+    const hv = hookVerdict(a);
+    failures.push(...hv.failures.map((x) => `${a.arm}: ${x}`));
+    notes.push(...hv.notes.map((x) => `${a.arm}: ${x}`));
+  }
+  return { ok: failures.length === 0, failures, notes };
 }
