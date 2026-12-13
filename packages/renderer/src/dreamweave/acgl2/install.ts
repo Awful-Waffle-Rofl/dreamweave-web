@@ -4,6 +4,7 @@ import { casterExclusion, shadowPassGate } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import type { WorldParticleAdopter, WorldParticleManager } from './worldParticles.js';
+import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
@@ -59,6 +60,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly statics?: Acgl2HeldStatics | null;
   /** The world particle manager (A4.4c; optional: an older core lacks `adopt` and three keeps drawing every world emitter): see worldParticles.ts. */
   readonly particles?: WorldParticleManager | null;
+  /** The horizon ring (M6; optional: an older core lacks it and three keeps drawing the ring): see horizonAdopter.ts. */
+  readonly horizon?: HorizonRingTarget | null;
   /** The viewer light for this frame (retail `SmartBox::viewer_light`: a dynamic point light on the player, lit inside any cell); see Acgl2.setViewerLight. */
   setViewerLight?(on: boolean, x: number, y: number, z: number, r: number, g: number, b: number, intensity: number, falloff: number): void;
   dispose(): void;
@@ -117,6 +120,11 @@ export interface Acgl2InstallDeps {
    * (`?acgl2particles=0` / `knobs.particles` false keeps them on three), handed back to three on every frame it does not. See worldParticles.ts.
    */
   worldParticles?: WorldParticleAdopter;
+  /**
+   * The horizon ring (M6; optional): the sectors three builds under `HORIZON_ROOT_NAME` are DRAWN by acgl2 on every frame it draws (`?acgl2horizon=0` / `knobs.horizon` false keeps them
+   * on three), and the root is left out of three's main pass for that frame. Handed back to three on every frame acgl2 does not draw. See horizonAdopter.ts.
+   */
+  horizon?: HorizonAdopter;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
@@ -289,6 +297,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const fail = (reason: string, err?: unknown): void => {
     deps.skyWeather?.release();
     deps.worldParticles?.release(); // three draws every world emitter again
+    deps.horizon?.release(); // and the horizon ring
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
@@ -427,6 +436,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       copyStats(handle.stats, ZERO_STATS);
       revealBatch(never); // the batch left out what acgl2 drew last frame: three draws this one
       deps.worldParticles?.release(); // a frame three draws alone: its own emitters draw (nothing dropped across the toggle)
+      deps.horizon?.release(); // ... and its own horizon ring
       plain();
       return;
     }
@@ -487,6 +497,18 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.worldParticles.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
+    // The horizon ring: three's installer already ran its hook (the root's visibility is this frame's); acgl2 draws the sectors in `drawOpaque`, and three's main pass leaves the root out.
+    if (deps.horizon) {
+      let ringRoot: THREE.Object3D | null = null;
+      try { ringRoot = deps.horizon.frame(handle.knobs.horizon ? a.horizon ?? null : null); } catch (err) {
+        log('[acgl2] horizon ring threw', err);
+        try { deps.horizon.release(); } catch { /* the adopter forgets its books regardless */ }
+      }
+      if (ringRoot) {
+        if (ported !== hidden) { hidden.length = 0; for (const o of ported) hidden.push(o); ported = hidden; }
+        hidden.push(ringRoot);
+      }
+    }
     const skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null);
     if (deps.skyWeather) {
       try { camera.getWorldPosition(camPos); deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camPos.toArray(camArr), now(), skyPivotsNow !== null); } catch (err) { log('[acgl2] sky weather threw', err); }
@@ -524,6 +546,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
       deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       deps.worldParticles?.release(); // the world emitters go back to three's draw
+      deps.horizon?.release(); // and the horizon ring
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them

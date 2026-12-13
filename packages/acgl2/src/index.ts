@@ -28,6 +28,7 @@ import { ServerObjects } from './world/ServerObjects.js';
 import { ViewportSet, type ViewportHost, type ViewportRect } from './world/Viewports.js';
 import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
+import { HorizonRing } from './world/HorizonRing.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
@@ -72,6 +73,7 @@ export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type C
 export { Frustum } from './world/Frustum.js';
 export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
+export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
 export * from './world/CellLights.js';
@@ -354,6 +356,8 @@ export class Acgl2 {
   readonly particles: Particles | null = null;
   /** The retail sky (A4.5): `beginFrame` evaluates it from `FrameInput.sky`, `drawSky(target, 0 | 1)` draws it. Null until `attachDats`. */
   readonly sky: SkyPass | null = null;
+  /** The horizon ring (M6): DreamWeave's distant terrain ring, handed over by the host and drawn at the end of `drawOpaque` while `horizon.active`. Null until the programs are built. */
+  readonly horizon: HorizonRing | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
   readonly skyParticles: readonly [Particles, Particles] | null = null;
   private healthState: Acgl2Health = { ok: true };
@@ -398,6 +402,11 @@ export class Acgl2 {
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
     (this as { viewports: ViewportSet | null }).viewports = new ViewportSet(() => this.viewportHost());
+    (this as { horizon: HorizonRing | null }).horizon = new HorizonRing({
+      gl, cache: this.cache, executor: this.executor,
+      program: () => this.programs?.programs.get('horizon') ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
     this.cache.invalidate();
   }
 
@@ -947,6 +956,7 @@ export class Acgl2 {
     this.prepareCells(f);
     w.cull(f);
     w.updateUniforms(f);
+    this.horizon?.beginFrame(f.view, f.proj);
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1014,6 +1024,7 @@ export class Acgl2 {
     else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
       this.executor.execute(list, splitAt, ctx);
+      this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
       // And the alpha list: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth.
@@ -1112,7 +1123,10 @@ export class Acgl2 {
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
-    if (split < 0) this.particles?.draw(0); // with a split, runWorldList drew them: land-cell emitters before the depth clear, env-cell ones after the cells
+    if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)
+      this.particles?.draw(0);
+      this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
+    }
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
@@ -1146,6 +1160,7 @@ export class Acgl2 {
     this.terrainArrays?.terr.contextLost(); this.terrainArrays?.alpha.contextLost();
     this.detail?.contextLost();
     this.particles?.contextLost();
+    this.horizon?.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -1207,6 +1222,7 @@ export class Acgl2 {
     this.viewports?.dispose();
     this.particles?.dispose();
     this.sky?.dispose();
+    this.horizon?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
     this.parts?.dispose();

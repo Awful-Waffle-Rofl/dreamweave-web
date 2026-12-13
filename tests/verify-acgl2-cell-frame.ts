@@ -247,6 +247,35 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     expect(opaqueRecords(r).some((x) => x.part === out)).toBe(false);
   });
 
+  it('the horizon ring draws with the landscape, BEFORE the indoor view\'s depth clear (after it, through a door it would overdraw the nearer hills), and after the landscape outdoors', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    addOutdoorPart(r);
+    const ring = r.a.horizon!;
+    // One sector whose bounding sphere holds the camera, so the per-sector cull cannot hide it.
+    ring.set(1, [-1e6, 0, -1e6, 1e6, 0, -1e6, 0, 0, 1e6], [0, 1, 0, 0, 1, 0, 0, 1, 0], [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], [0, 1, 2]);
+    const seq = (f: CellFrameInput | null, active: boolean): Array<'draw' | 'clear'> => {
+      ring.active = active;
+      if (f) r.a.setCellFrame(f); else r.a.clearCellFrame();
+      r.a.invalidateGlState();
+      r.a.beginFrame(frameInput(CAM));
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      return r.fake.since(from).filter((c) => c.name === 'drawElements' || c.name === 'clear').map((c) => (c.name === 'clear' ? 'clear' : 'draw'));
+    };
+    const base = seq(cellFrame(1, true, [CELL_A]), false);
+    const withRing = seq(cellFrame(1, true, [CELL_A]), true);
+    const at = base.indexOf('clear'), atRing = withRing.indexOf('clear');
+    expect(at).toBeGreaterThan(0);
+    expect(atRing).toBe(at + 1);                              // one more draw (the ring) before the clear
+    expect(withRing.length - atRing).toBe(base.length - at);  // and exactly the same draws after it (the cells)
+    expect(ring.stats.drawnTriangles).toBe(1);
+    // Outdoors the ring is one more draw after the landscape, and nothing clears.
+    const out0 = seq(null, false), out1 = seq(null, true);
+    expect(out1.length).toBe(out0.length + 1);
+    expect(out1).not.toContain('clear');
+  });
+
   it('the indoor view runs the landscape, clears the depth buffer once, then runs the cells; the other modes never clear', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);

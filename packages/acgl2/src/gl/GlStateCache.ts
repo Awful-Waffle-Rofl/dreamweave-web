@@ -43,6 +43,7 @@ export class GlStateCache {
   private activeUnit: number | undefined;
   private readonly tex2d: Array<WebGLTexture | null | undefined> = [];
   private readonly texArray: Array<WebGLTexture | null | undefined> = [];
+  private readonly texCube: Array<WebGLTexture | null | undefined> = [];
   private readonly uboBuf: Array<WebGLBuffer | null | undefined> = [];
   private readonly uboOffset: number[] = [];
   private readonly uboSize: number[] = [];
@@ -99,6 +100,7 @@ export class GlStateCache {
     this.activeUnit = undefined;
     this.tex2d.length = 0;
     this.texArray.length = 0;
+    this.texCube.length = 0;
     this.uboBuf.length = 0;
     this.uboOffset.length = 0;
     this.uboSize.length = 0;
@@ -149,6 +151,16 @@ export class GlStateCache {
     this.activeTexture(unit);
     this.gl.bindTexture(this.gl.TEXTURE_2D, tex);
     this.tex2d[unit] = tex;
+    this.stats.glCalls++;
+    this.stats.textureBinds++;
+  }
+
+  /** A cube map on `unit` (the horizon ring's haze probe: a texture the host owns). */
+  bindTextureCube(unit: number, tex: WebGLTexture | null): void {
+    if (this.texCube[unit] === tex) return;
+    this.activeTexture(unit);
+    this.gl.bindTexture(this.gl.TEXTURE_CUBE_MAP, tex);
+    this.texCube[unit] = tex;
     this.stats.glCalls++;
     this.stats.textureBinds++;
   }
@@ -355,6 +367,16 @@ export class GlStateCache {
 
   uniform2i(loc: WebGLUniformLocation | null, a: number, b: number): void {
     this.gl.uniform2i(loc, a, b);
+    this.stats.glCalls++;
+  }
+
+  uniform3fv(loc: WebGLUniformLocation | null, v: Float32Array): void {
+    this.gl.uniform3fv(loc, v);
+    this.stats.glCalls++;
+  }
+
+  uniform4fv(loc: WebGLUniformLocation | null, v: Float32Array): void {
+    this.gl.uniform4fv(loc, v);
     this.stats.glCalls++;
   }
 
