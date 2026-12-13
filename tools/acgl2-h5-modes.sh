@@ -14,7 +14,7 @@ scn=$1; shift
 modes=("$@"); [ ${#modes[@]} -gt 0 ] || modes=(base gpuflags)
 port=9461
 # Edges an earlier failed start may have left (cold starts on a standard-user PC take over a minute): stop them first; a refusal (not ours) is fine.
-for old in 9462 9463 9464 9465 9466 9467; do npx tsx tools/perf-edge.ts stop --port "$old" --profile "h5m-old" >/dev/null 2>&1; done
+i=0; for old in base gpuflags headed; do i=$((i + 1)); npx tsx tools/perf-edge.ts stop --port "$((9461 + i))" --profile "h5m-$old" >/dev/null 2>&1; done
 for mode in "${modes[@]}"; do
   case "$mode" in
     base) export PERF_EDGE_HEADED=0 PERF_EDGE_EXTRA_ARGS="" ;;
