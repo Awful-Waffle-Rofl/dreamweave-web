@@ -67,7 +67,7 @@ const READ_JS = `(() => {
   const h = window.__ac.acgl2, k = h.knobs, ac = window.__ac;
   const fx = ac.gfx && ac.gfx.get ? ac.gfx.get().effects : null;
   return { enabled: h.enabled, draws: h.stats.draws, threeOff: k.threeOff, sky: k.sky, skyClouds: k.skyClouds, skyDetail: k.skyDetail, skyVeil: k.skyVeil, threeSky: k.threeSky, legacyPrepass: k.legacyPrepass,
-    layers: fx ? { sky: !!fx.sky, clouds: !!fx.clouds, skydetail: !!fx.skydetail } : null, search: location.search };
+    layers: fx ? { sky: !!fx.sky, clouds: !!fx.clouds, skydetail: !!fx.skydetail } : null, search: [...new URLSearchParams(location.search)].filter(([k]) => k.startsWith('acgl2')).map(([k, v]) => k + '=' + v).join('&') }; // the acgl2 parameters only: the rest of the game URL is the login
 })()`;
 
 export async function main(argv: string[]): Promise<number> {
