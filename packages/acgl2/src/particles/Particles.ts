@@ -48,6 +48,7 @@ import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
 import { PART_CELL } from '../world/PartFlags.js';
+import { Frustum } from '../world/Frustum.js';
 
 /** `CPhysicsObj::update_object` @ 00515d10's constants (.rdata `MAX_QUANTUM` = 0.2, `MIN_QUANTUM` = 1/30; the 0.0002 and 2.0 are immediates in the function). */
 export const PARTICLE_MAX_QUANTUM = 0.2;
@@ -57,6 +58,11 @@ export const PARTICLE_MAX_DELTA = 2;
 
 /** Instances the staging buffer holds (36 B each). Past it the emitter's particles are dropped and counted: nothing throws. */
 export const DEFAULT_INSTANCE_CAPACITY = 16384;
+/**
+ * The world layer's staging buffer grows (doubling, in `ensureInstances`) up to this many instances (36 B each: 9.4 MB of staging, the same again on the GPU) before an
+ * emitter's run is dropped. A dropped run is reported per emitter (`wasDropped`) so the owner of an adopted emitter can hand it back to the renderer that still draws it.
+ */
+export const MAX_INSTANCE_CAPACITY = 262144;
 /** Floats per instance: position (camera-relative) xyz + scale, rotation xyzw, opacity. */
 export const INSTANCE_FLOATS = 9;
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
@@ -131,6 +137,9 @@ export function particleHostOf(a: ParticleHost, lib: ModelLib | null): ParticleH
 export interface ParticleFrameInput {
   cameraPos: ArrayLike<number>;
   degMul: number;
+  /** The frame's view (world to camera, f64) and projection: with both, the world layer skips an emitter whose particles are all outside the frustum (three culls each emitter mesh the same way). */
+  view?: ArrayLike<number>;
+  proj?: ArrayLike<number>;
   degradeDistance?: number;
   /** `Render::particle_distance_2dsq` from the host's controller (see `FrameInput.particleDistance2dSq`); derived from `degMul` when omitted. */
   particleDistance2dSq?: number;
@@ -149,12 +158,18 @@ export interface ParticleStats {
   /** Cumulative instances that did not fit the staging buffer, and emitters `start` refused (no drawable HW GfxObj). */
   dropped: number;
   refused: number;
+  /** Emitters this frame's layout skipped because their particles' bounding sphere lies outside the view frustum (world layer only). */
+  culled: number;
+  /** Times the staging buffer (and its GPU twin) grew, cumulative. */
+  grown: number;
 }
 
 interface Model {
   gfxId: number;
   rec: ObjectRec;
   chain: number;
+  /** The farthest a drawn mesh reaches from a particle's position at scale 1 (centre offset + radius, over the distinct meshes); -1 until the first layout. */
+  reach: number;
   /** The distinct arena meshes of the chain's levels (INVALID levels left out), and per level the index into that list (-1 = draws nothing). */
   meshes: Int32Array;
   levelSlot: Int32Array;
@@ -169,6 +184,8 @@ interface Slot {
   model: Model;
   fades: boolean;
   inLandCell: boolean;
+  /** This frame's layout dropped a run of this emitter (no room in the staging buffer even after growing): the owner of an adopted emitter reads it and hands the emitter back. */
+  dropped: boolean;
   /** Per particle scratch (capacity max_particles): the distinct-mesh slot (-1 = not drawn), the sort key and the draw rotation. */
   slot: Int8Array;
   key: Float32Array;
@@ -218,7 +235,7 @@ function isOpaquePass(p: number): boolean { return p === PIPE_MESH_OPAQUE || p =
 function commutes(p: number): boolean { return p === PIPE_MESH_ALPHA_ADD || p === PIPE_MESH_ADD_ONE || p === PIPE_MESH_INVALPHA_ADD; }
 
 export class Particles {
-  readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, waiting: 0, dropped: 0, refused: 0 };
+  readonly stats: ParticleStats = { emitters: 0, particles: 0, instances: 0, records: 0, degradedOut: 0, waiting: 0, dropped: 0, refused: 0, culled: 0, grown: 0 };
   private readonly slots: Slot[] = [];
   private readonly byHandle = new Map<number, Slot>();
   private readonly models = new Map<number, Model>();
@@ -243,8 +260,14 @@ export class Particles {
   private particleDistance2dSq = 16;
 
   // Instances and draw records.
-  private readonly capacity: number;
-  private readonly inst: Float32Array;
+  private capacity: number;
+  private inst: Float32Array;
+  /** The instance buffer's size on the GPU, in instances (0 = none); `prepareDraw` re-allocates it when `capacity` grew. */
+  private gpuCapacity = 0;
+  /** The staging buffer may grow up to this (the world layer only; a viewport or sky layer keeps its fixed size). */
+  private readonly maxCapacity: number;
+  private readonly frustum = new Frustum();
+  private frustumKnown = false;
   private used = 0;
   private recCap = 256;
   private recPipe = new Int32Array(this.recCap);
@@ -302,9 +325,12 @@ export class Particles {
   constructor(private readonly host: ParticleHost, private readonly portal: Pick<DatFileSource, 'getFileData'>, capacity = DEFAULT_INSTANCE_CAPACITY,
     private readonly scope: ParticleScope | null = null, seq?: { next: number },
     /** A sky layer (`createSkyLayer`): the draw is scaled about the viewer by this factor (GameSky's frustum onto ours); 1 = the world's layer. */
-    private readonly viewScale = 1) {
+    private readonly viewScale = 1,
+    /** The most the staging buffer may grow to; a layer with a `scope` or a `viewScale` never grows. */
+    maxCapacity = MAX_INSTANCE_CAPACITY) {
     this.partFogMode = viewScale === 1 ? 0 : 1;
     this.capacity = capacity;
+    this.maxCapacity = scope === null && viewScale === 1 ? Math.max(capacity, maxCapacity) : capacity;
     this.inst = new Float32Array(capacity * INSTANCE_FLOATS);
     this.seq = seq ?? { next: 1 };
   }
@@ -422,7 +448,7 @@ export class Particles {
       const d = dg.length > 2 ? dg[dg.length - 2].maxDist : dg[0].maxDist;
       maxDist = d >= FLT_MAX ? Infinity : d;
     }
-    m = { gfxId, rec, chain, meshes: Int32Array.from(distinct), levelSlot, maxDegradeDistance: maxDist, users: 0 };
+    m = { gfxId, rec, chain, reach: -1, meshes: Int32Array.from(distinct), levelSlot, maxDegradeDistance: maxDist, users: 0 };
     this.models.set(gfxId, m);
     return m;
   }
@@ -456,7 +482,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell),
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -482,7 +508,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell,
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -490,6 +516,18 @@ export class Particles {
     this.byHandle.set(s.h, s);
     return s.h;
   }
+
+  /**
+   * True when this frame's layout dropped a run of adopted emitter `h` (the staging buffer was full even at its maximum), so part of it is not drawn. Read after `beginFrame`;
+   * the owner then draws the emitter itself (`WorldParticleAdopter`). False for an unknown handle.
+   */
+  wasDropped(h: number): boolean {
+    const s = this.byHandle.get(h);
+    return s !== undefined && s.dropped;
+  }
+
+  /** Whether `n` more instances fit beside last frame's layout without passing the maximum: the owner asks before it adopts or retries an emitter, so a full buffer is not discovered by dropping one. */
+  roomFor(n: number): boolean { return this.used + n <= this.maxCapacity; }
 
   /** An adopted emitter's per-frame word from its owner: laid out and drawn this frame (`drawn`), and whether its object is in an outdoor land cell. False for a handle that is not an adopted emitter. */
   setAdoptedDrawn(h: number, drawn: boolean, inLandCell: boolean): boolean {
@@ -715,13 +753,18 @@ export class Particles {
       this.pdFromMul = this.degMul;
     }
     this.used = 0; this.recN_ = 0; this.opaqueN = 0; this.alphaN = 0; this.uploaded = false;
+    // The world layer's own camera is the frame's; a viewport or sky layer lays out for another camera and never culls.
+    this.frustumKnown = f.view !== undefined && f.proj !== undefined && this.scope === null && this.viewScale === 1;
+    if (this.frustumKnown) this.frustum.setFromViewProj(f.view!, f.proj!);
     const st = this.stats;
+    st.culled = 0;
     st.emitters = this.slots.length; st.particles = 0; st.instances = 0; st.degradedOut = 0; st.waiting = 0;
     const lib = this.host.lib;
     if (!lib) return;
     for (let i = 0; i < this.slots.length; i++) {
       const s = this.slots[i];
       st.particles += s.emitter.sim.particles.length;
+      s.dropped = false;
       if (!s.emitter.drawn) { if (s.emitter.waiting) st.waiting++; else st.degradedOut++; continue; }
       this.layoutEmitter(s, lib);
     }
@@ -756,6 +799,8 @@ export class Particles {
     const hasSort = chain.sortX !== 0 || chain.sortY !== 0 || chain.sortZ !== 0;
     const base = this.baseQ, dq = this.drawQ, src = this.srcPos;
     const pos = sim.positions, scl = sim.scales, alp = sim.alphas, quats = sim.quats;
+    const cull = this.frustumKnown;
+    let loX = Infinity, loY = Infinity, loZ = Infinity, hiX = -Infinity, hiY = -Infinity, hiZ = -Infinity, maxScale = 0;
     for (let i = 0; i < n; i++) {
       s.slot[i] = -1;
       if (alp[i] <= 0) continue; // SetTranslucency(1): the part's no-draw bit
@@ -788,21 +833,49 @@ export class Particles {
       if (k < 0) continue; // INVALID_DID at this distance: nothing drawn
       s.slot[i] = k;
       s.count[k]++;
+      if (cull) {
+        if (px < loX) loX = px; if (px > hiX) hiX = px;
+        if (py < loY) loY = py; if (py > hiY) hiY = py;
+        if (pz < loZ) loZ = pz; if (pz > hiZ) hiZ = pz;
+        if (sc > maxScale) maxScale = sc;
+      }
       const kx = px - viewer.x, ky = py - viewer.y, kz = pz - viewer.z;
       s.key[i] = Math.sqrt(kx * kx + ky * ky + kz * kz);
       const o = i * 4;
       s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
     }
+    // Nothing of this emitter is in view: no instance runs, no records (three culls an emitter's meshes the same way). The sphere is the particles' box, padded by the farthest a mesh reaches at the largest scale.
+    if (cull && hiX >= loX) {
+      if (model.reach < 0) model.reach = this.reachOf(model, lib);
+      const rx = (hiX - loX) * 0.5, ry = (hiY - loY) * 0.5, rz = (hiZ - loZ) * 0.5;
+      const rad = Math.sqrt(rx * rx + ry * ry + rz * rz) + maxScale * model.reach;
+      if (!this.frustum.sphereVisible((loX + hiX) * 0.5, (loY + hiY) * 0.5, (loZ + hiZ) * 0.5, rad)) {
+        this.stats.culled++;
+        for (let k = 0; k < nm; k++) { s.count[k] = 0; s.fill[k] = 0; s.base[k] = -1; }
+        return;
+      }
+    }
     // One instance run per distinct mesh.
-    const inst = this.inst, cam = viewer, vs = this.viewScale;
+    const cam = viewer, vs = this.viewScale;
+    const usedAtStart = this.used;
+    let total = 0, fits = true;
     for (let k = 0; k < nm; k++) {
       const c = s.count[k];
       s.fill[k] = 0;
       if (c === 0) { s.base[k] = -1; continue; }
-      if (this.used + c > this.capacity) { this.stats.dropped += c; s.base[k] = -1; s.count[k] = 0; continue; }
-      s.base[k] = this.used;
-      this.used += c;
+      total += c;
+      if (fits && this.used + c > this.capacity && !this.ensureInstances(this.used + c)) fits = false;
+      if (fits) { s.base[k] = this.used; this.used += c; }
     }
+    if (!fits) {
+      // All or nothing: a half-drawn emitter is worse than the owner's own draw, so none of its runs stay (`wasDropped` tells the owner to draw it).
+      this.used = usedAtStart;
+      this.stats.dropped += total;
+      s.dropped = true;
+      for (let k = 0; k < nm; k++) { s.base[k] = -1; s.count[k] = 0; }
+      return;
+    }
+    const inst = this.inst; // after the runs are placed: `ensureInstances` may have replaced the staging array
     for (let k = 0; k < nm; k++) {
       const c = s.count[k];
       if (c === 0) continue;
@@ -836,6 +909,31 @@ export class Particles {
         if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
       }
     }
+  }
+
+  /** Grow the staging buffer to hold `need` instances (doubling, up to `maxCapacity`), keeping what this frame has laid out. False when `need` is past the maximum. Allocates: a growth step, not a steady-state cost. */
+  private ensureInstances(need: number): boolean {
+    if (need > this.maxCapacity) return false;
+    let cap = this.capacity;
+    while (cap < need) cap *= 2;
+    if (cap > this.maxCapacity) cap = this.maxCapacity;
+    const next = new Float32Array(cap * INSTANCE_FLOATS);
+    next.set(this.inst.subarray(0, this.used * INSTANCE_FLOATS));
+    this.inst = next;
+    this.capacity = cap;
+    this.stats.grown++;
+    return true;
+  }
+
+  /** The farthest any of `model`'s meshes reaches from a particle's position at scale 1: the mesh's bounding-sphere centre offset plus its radius, the largest over the distinct meshes. */
+  private reachOf(model: Model, lib: ModelLib): number {
+    let r = 0;
+    for (let k = 0; k < model.meshes.length; k++) {
+      const m = lib.meshes[model.meshes[k]];
+      const v = Math.sqrt(m.cx * m.cx + m.cy * m.cy + m.cz * m.cz) + m.radius;
+      if (v > r) r = v;
+    }
+    return r;
   }
 
   /** `order[0 .. n)` (particle indices) sorted by `key` descending (far first), stable, in place: a shell sort over a typed array, no allocation. */
@@ -877,7 +975,7 @@ export class Particles {
   /** Context loss: every GL object here is gone (the CPU records stay). Call after the host's own restore. */
   contextLost(): void {
     for (let i = 0; i < this.layers.length; i++) this.layers[i].contextLost();
-    this.vao = null; this.ibuf = null; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false;
+    this.vao = null; this.ibuf = null; this.gpuCapacity = 0; this.linkedV = null; this.linkedI = null; this.pipes = null; this.pipesSrc = null; this.uploaded = false;
   }
 
   dispose(): void {
@@ -911,6 +1009,7 @@ export class Particles {
       this.ibuf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
       gl.bufferData(gl.ARRAY_BUFFER, this.capacity * INSTANCE_BYTES, gl.DYNAMIC_DRAW);
+      this.gpuCapacity = this.capacity;
       cache.note(3);
       fresh = true;
     }
@@ -957,6 +1056,11 @@ export class Particles {
     cache.bindVertexArray(this.vao);
     if (!this.uploaded) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ibuf);
+      if (this.gpuCapacity < this.capacity) { // the staging buffer grew: re-allocate the GPU one (the VAO's attribute pointers name the buffer object, not its store)
+        gl.bufferData(gl.ARRAY_BUFFER, this.capacity * INSTANCE_BYTES, gl.DYNAMIC_DRAW);
+        this.gpuCapacity = this.capacity;
+        cache.note();
+      }
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.inst, 0, this.used * INSTANCE_FLOATS);
       cache.note(2);
       this.uploaded = true;

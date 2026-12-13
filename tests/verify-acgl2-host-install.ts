@@ -11,6 +11,7 @@ import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
 import type { Acgl2ViewportLike } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
+import type { WorldParticleAdopter, WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.ts';
 
 describe('acgl2 filtering-space switch (a measurement mode, retail gamma by default)', () => {
   it.each([
@@ -66,7 +67,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -88,6 +89,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     unloadBlock: (id) => { feedCalls.push(`unload ${id.toString(16)}`); },
     setObjectsLoaded: (id, on) => { feedCalls.push(`objects ${id.toString(16)} ${on}`); },
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
+    ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -95,7 +97,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void } = {}) {
+function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; unmirrored?: boolean; skyPivots?: boolean; setVisible?: (o: THREE.Object3D, v: boolean) => void; worldParticles?: WorldParticleAdopter } = {}) {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera();
   if (!opts.unmirrored) mirrorCameraX(camera);
@@ -126,6 +128,7 @@ function rig(opts: { search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outd
     dats: () => (opts.dats === undefined ? FAKE_DATS : opts.dats),
     outdoors: () => state.outdoors,
     setVisible: opts.setVisible,
+    worldParticles: opts.worldParticles,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as { textures?: { filterSpace?: string } }); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -701,5 +704,99 @@ describe('acgl2 creature views on the installation (A4.8c.2)', () => {
     const r = rig({ acgl2: fakeAcgl2({ viewports: true }), outdoors: false });
     await r.enable();
     expect(r.inst.creatureViews.open('chargen')).not.toBeNull();
+  });
+});
+
+describe('acgl2 world particles on the installation: every frame three draws alone gives the emitters back (A4.4c)', () => {
+  const MGR: WorldParticleManager = { adopt: () => 1, setAdoptedDrawn: () => true, destroy: () => true };
+  /** A recording stand-in for the adopter: what the install tells it, in order. */
+  function adopterLog(opts: { frameThrows?: boolean } = {}) {
+    const events: string[] = [];
+    const ad = {
+      frame: (m: WorldParticleManager | null) => { events.push(m === null ? 'frame null' : 'frame mgr'); if (opts.frameThrows) throw new Error('adopter broke'); },
+      release: () => { events.push('release'); },
+      adoptedCount: 0,
+    } as unknown as WorldParticleAdopter;
+    return { ad, events };
+  }
+  const last = (events: string[]): string => events[events.length - 1];
+
+  it('an acgl2 frame hands the adopter the manager; a frame with the knob off hands it null and the adopter releases', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.enable();
+    r.frame();
+    expect(events).toEqual(['frame mgr']);
+    r.inst.handle.knobs.particles = false;
+    r.frame();
+    expect(last(events)).toBe('frame null'); // `frame(null)` is the adopter's release: the real adopter hands every system back
+  });
+
+  it('enabled off (setEnabled false) releases', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.enable();
+    r.frame();
+    events.length = 0;
+    r.inst.setEnabled(false);
+    expect(events).toContain('release');
+  });
+
+  it('a context loss releases on the next frame three draws alone, and a frame after the restore adopts again', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ search: '?acgl2=1', worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.settle();
+    r.frame();
+    events.length = 0;
+    r.canvas.dispatchEvent(new Event('webglcontextlost'));
+    r.frame();
+    expect(events).toEqual(['release']);
+    r.canvas.dispatchEvent(new Event('webglcontextrestored'));
+    r.frame();
+    expect(last(events)).toBe('frame mgr');
+  });
+
+  it('indoors with no cell feed (outdoors() false): the plain frame releases; back outdoors it adopts again', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.enable();
+    r.frame();
+    events.length = 0;
+    r.state.outdoors = false;
+    r.frame();
+    expect(events).toEqual(['release']);
+    r.state.outdoors = true;
+    r.frame();
+    expect(last(events)).toBe('frame mgr');
+  });
+
+  it('a camera without the mirror (three draws the whole frame) releases', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ search: '?acgl2=1', unmirrored: true, worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.settle();
+    r.frame();
+    expect(events).toEqual(['release']);
+  });
+
+  it('an adopter that throws is logged and released; the frame still draws, and the next frame tries again', async () => {
+    const { ad, events } = adopterLog({ frameThrows: true });
+    const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ particles: MGR }) });
+    await r.enable();
+    r.frame();
+    expect(events).toEqual(['frame mgr', 'release']);
+    expect(r.logs.some((l) => l.includes('world particles threw'))).toBe(true);
+    expect(r.a.calls).toContain('opaque');
+    expect(r.inst.handle.enabled).toBe(true);
+    r.frame();
+    expect(events.slice(2)).toEqual(['frame mgr', 'release']);
+  });
+
+  it('a frame acgl2 itself throws in (the switch turns itself off) releases, so three draws every emitter again', async () => {
+    const { ad, events } = adopterLog();
+    const r = rig({ worldParticles: ad, acgl2: fakeAcgl2({ throwIn: 'drawOpaque', particles: MGR }) });
+    await r.enable();
+    r.frame();
+    expect(r.inst.handle.enabled).toBe(false);
+    expect(last(events)).toBe('release');
   });
 });

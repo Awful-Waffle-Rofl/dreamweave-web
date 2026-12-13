@@ -111,7 +111,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null };
+  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null, split: null, particles: null };
   dbg.setAcgl2(on);
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.particles = !noParticles; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
@@ -141,6 +141,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     for (let i = 0; i < ${n}; i++) one(true);
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     out.worldParticles = ac.acgl2 && typeof ac.acgl2.worldParticles === 'function' ? ac.acgl2.worldParticles() : null;
+    const di = on && ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+    out.split = di && di.splitStats ? { ...di.splitStats } : null;
+    const ps = di && di.particles && di.particles.stats ? di.particles.stats : null;
+    out.particles = ps ? { emitters: ps.emitters, particles: ps.particles, instances: ps.instances, records: ps.records, culled: ps.culled, dropped: ps.dropped, grown: ps.grown } : null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };

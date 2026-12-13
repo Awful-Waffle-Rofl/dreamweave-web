@@ -15,9 +15,9 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import type { ParticleFrameSource, ParticleView } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../packages/renderer/src/effects/ParticleGfx.js';
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
-import { WorldParticleAdopter, type WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
+import { HANDBACK_FRAMES, WorldParticleAdopter, type WorldParticleManager } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { acgl2ParticlesFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.js';
-import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, frame, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
 
@@ -38,7 +38,7 @@ const PLAIN = { gfx: { ...fallbackParticleGfx(1), degrades: [] } };
 const BILLBOARD = { gfx: fallbackParticleGfx(1) };
 const BIG = 3.4028234663852886e38;
 
-function acgl2Side(pipelines: number[] = [PIPE_MESH_OPAQUE], billboard = false): { p: Particles } {
+function acgl2Side(pipelines: number[] = [PIPE_MESH_OPAQUE], billboard = false, capacity?: number, maxCapacity?: number): { p: Particles } {
   const r = rig();
   const mesh = addMesh(r, pipelines);
   const rec = makeRec(HW, [addChain(r, [mesh], billboard ? [{ gfxObjId: 1, degradeMode: 2, minDist: BIG, idealDist: BIG, maxDist: BIG }] as never : null)]);
@@ -47,7 +47,7 @@ function acgl2Side(pipelines: number[] = [PIPE_MESH_OPAQUE], billboard = false):
     objectFor: (id: number) => (id === HW ? rec : null),
     retainObject: () => { /* none */ }, releaseObject: () => { /* none */ },
   } as unknown as ModelLib;
-  return { p: new Particles(particleHostOf(r.a, lib), { getFileData: () => null }) };
+  return { p: new Particles(particleHostOf(r.a, lib), { getFileData: () => null }, capacity, null, undefined, 1, maxCapacity) };
 }
 
 /** A moving, turning parent: the frame source of an emitter on a creature's hand. */
@@ -323,5 +323,119 @@ describe('the switch', () => {
     for (const v of ['0', 'off', 'false', 'no', 'OFF']) expect(acgl2ParticlesFromSearch(`?acgl2particles=${v}`)).toBe(false);
     expect(createAcgl2Handle('?acgl2particles=0').knobs.particles).toBe(false);
     expect(createAcgl2Handle('').knobs.particles).toBe(true);
+  });
+});
+
+describe('the instance buffer: it grows, and what still does not fit goes back to three', () => {
+  const CAM = new Float64Array([38, 3, 50]);
+  const spawn = (fx: SpellEffects, n: number) => Array.from({ length: n }, () => fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src }));
+  const sumThree = (systems: Array<ReturnType<SpellEffects['spawnParticleEffect']>>): number => systems.reduce((n, s) => n + (s.isExternalDraw ? 0 : s.meshes.reduce((m, x) => m + x.count, 0)), 0);
+
+  it('F1: the staging buffer doubles past its first size: every live particle of 40 emitters is laid out, none dropped, and the GPU copy is re-sized to match', () => {
+    const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64);
+    const { fx, adopter, step } = world(p);
+    const systems = spawn(fx, 40);
+    for (let i = 0; i < 40; i++) step();
+    const live = systems.reduce((n, s) => n + s.activeCount, 0);
+    expect(live).toBeGreaterThan(64 * 3); // well past the first size
+    p.beginFrame({ cameraPos: CAM, degMul: 0 });
+    expect(adopter.adoptedCount).toBe(40);
+    expect(p.stats.dropped).toBe(0);
+    expect(p.stats.grown).toBeGreaterThan(0);
+    expect(p.instanceCount).toBe(live);
+    expect(sumThree(systems)).toBe(0);
+    // instances written before a growth step survive it: the last emitter's block and the first's are both whole (opacity is never 0 for a laid-out particle)
+    const inst = p.instanceData;
+    for (let i = 0; i < live; i++) expect(inst[i * 9 + 8]).toBeGreaterThan(0);
+  });
+
+  it('F1: past the maximum, an emitter that does not fit goes back to three whole: acgl2 instances + three instances = live particles, and it does not flap', () => {
+    const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64, 64); // fixed at 64: a hard limit
+    const { fx, adopter, step } = world(p);
+    const systems = spawn(fx, 40);
+    let live = 0;
+    const toggles = new Map(systems.map((s) => [s, 0]));
+    const was = new Map(systems.map((s) => [s, false]));
+    for (let i = 0; i < 40 + HANDBACK_FRAMES; i++) {
+      step();
+      p.beginFrame({ cameraPos: CAM, degMul: 0 });
+      live = systems.reduce((n, s) => n + s.activeCount, 0);
+      for (const s of systems) { if (was.get(s) !== s.isExternalDraw) toggles.set(s, toggles.get(s)! + 1); was.set(s, s.isExternalDraw); }
+      if (i >= 70) { // settled: every frame accounts for every particle exactly once
+        expect(p.instanceCount + sumThree(systems)).toBe(live);
+      }
+    }
+    expect(p.stats.dropped).toBeGreaterThan(0); // the limit was really hit
+    expect(systems.some((s) => !s.isExternalDraw)).toBe(true); // and some went back to three
+    expect(systems.some((s) => s.isExternalDraw)).toBe(true);
+    expect(adopter.adoptedCount).toBe(40); // handed back, not released: the retry needs the handle
+    // no flap: adoption on, then at most one hand-back and (after the back-off) one retry inside the window
+    for (const t of toggles.values()) expect(t).toBeLessThanOrEqual(3);
+  });
+
+  it('F1: a handed-back emitter is retried after the back-off, and drawn by acgl2 again once there is room', () => {
+    const { p } = acgl2Side([PIPE_MESH_OPAQUE], false, 64, 64);
+    const { fx, adopter, step } = world(p);
+    const systems = spawn(fx, 8);
+    for (let i = 0; i < 50; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
+    const back = systems.filter((s) => !s.isExternalDraw);
+    const kept = systems.filter((s) => s.isExternalDraw);
+    expect(back.length).toBeGreaterThan(0);
+    expect(kept.length).toBeGreaterThan(0);
+    for (const s of kept) fx.removeParticleSystem(s); // room again
+    for (let i = 0; i < HANDBACK_FRAMES + 5; i++) { step(); p.beginFrame({ cameraPos: CAM, degMul: 0 }); }
+    expect(adopter.adoptedCount).toBe(back.length);
+    expect(back.every((s) => s.isExternalDraw)).toBe(true);
+    expect(p.instanceCount).toBe(back.reduce((n, s) => n + s.activeCount, 0));
+  });
+});
+
+describe('F2: what acgl2 refused is asked again by a new manager', () => {
+  const refusing: WorldParticleManager = { adopt: () => 0, setAdoptedDrawn: () => false, destroy: () => false };
+  it('adopt fails on manager 1 and succeeds after a swap (and after a release)', () => {
+    const real = acgl2Side().p;
+    const { fx, adopter } = world(refusing);
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
+    fx.update(1 / 60); adopter.frame(refusing);
+    expect(adopter.adoptedCount).toBe(0);
+    expect(sys.isExternalDraw).toBe(false);
+    fx.update(1 / 60); adopter.frame(refusing); // still declined, not asked again
+    expect(adopter.adoptedCount).toBe(0);
+    fx.update(1 / 60); adopter.frame(real); // manager swap
+    expect(adopter.adoptedCount).toBe(1);
+    expect(sys.isExternalDraw).toBe(true);
+    // a release clears the memory too: knob off, then on, against a manager that now refuses and one that accepts
+    adopter.frame(null);
+    expect(sys.isExternalDraw).toBe(false);
+    adopter.frame(refusing);
+    expect(adopter.adoptedCount).toBe(0);
+    adopter.frame(null);
+    adopter.frame(real);
+    expect(adopter.adoptedCount).toBe(1);
+  });
+});
+
+describe('F3: an emitter wholly outside the frustum takes no instance slots', () => {
+  it('behind the camera: culled, no instances, no records; in front: drawn; and the live count still reads the particles', () => {
+    const { p } = acgl2Side();
+    const { fx, adopter, step } = world(p);
+    const sys = fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, undefined, { frameSource: movingParent().src });
+    for (let i = 0; i < 30; i++) step();
+    expect(adopter.adoptedCount).toBe(1);
+    expect(sys.activeCount).toBeGreaterThan(0);
+    const ahead = frame([38, 3, 30]); // the emitter near (40, 2, 55) is in front of a camera at z = 30 looking down +z
+    p.beginFrame({ cameraPos: ahead.cameraPos, view: ahead.view, proj: ahead.proj, degMul: 0, particleDistance2dSq: 16 });
+    expect(p.stats.culled).toBe(0);
+    expect(p.instanceCount).toBe(sys.activeCount);
+    const behind = frame([38, 3, 90]); // the same emitter is 35 m behind this one
+    p.beginFrame({ cameraPos: behind.cameraPos, view: behind.view, proj: behind.proj, degMul: 0, particleDistance2dSq: 16 });
+    expect(p.stats.culled).toBe(1);
+    expect(p.instanceCount).toBe(0);
+    expect(p.recordCount(0) + p.recordCount(1)).toBe(0);
+    expect(p.stats.particles).toBe(sys.activeCount);
+    // no view in the frame input (a test, a host that has none): no cull
+    p.beginFrame({ cameraPos: behind.cameraPos, degMul: 0, particleDistance2dSq: 16 });
+    expect(p.stats.culled).toBe(0);
+    expect(p.instanceCount).toBe(sys.activeCount);
   });
 });

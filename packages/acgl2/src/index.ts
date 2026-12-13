@@ -1154,6 +1154,12 @@ export class Acgl2 {
     this.executor.reset();
   }
 
+  /** What the particle/world alpha merge did in its last run (A4.4c diagnostics for the A/B tools): scans taken, elements read, answers from the memo. Not part of `FrameStats`. */
+  get splitStats(): { scans: number; scanned: number; memoHits: number } {
+    const sp = this.splitter;
+    return { scans: sp.scans, scanned: sp.scanned, memoHits: sp.memoHits };
+  }
+
   /** What the retail list fill counted in the last `beginFrame` (list entries, flushes by reason, drops, segments). Not part of `FrameStats`, whose host keys are pinned. */
   get listStats(): Readonly<import('./world/ListFill.js').ListStats> | null { return this.world?.listStats ?? null; }
 

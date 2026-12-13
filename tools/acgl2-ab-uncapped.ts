@@ -82,12 +82,12 @@ async function main(): Promise<number> {
       for (let rep = 0; rep < reps; rep++) {
         for (const arm of armOrder(rep, arms)) {
           if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; worldParticles: number | null };
+          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; worldParticles: number | null; stats: { draws?: number; glCalls?: number } | null; split: { scans: number; scanned: number; memoHits: number } | null; particles: { emitters: number; particles: number; instances: number; records: number; culled: number; dropped: number; grown: number } | null };
           if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
           // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
           if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           records.push({ rep, arm, cpu: r.cpu, total: r.total });
-          log(`[ab] rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms${r.worldParticles === null ? '' : `, world emitters adopted ${r.worldParticles}`}`);
+          log(`[ab] rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms${r.worldParticles === null ? '' : `, world emitters adopted ${r.worldParticles}`}${r.stats ? `, draws ${r.stats.draws} glCalls ${r.stats.glCalls}` : ''}${r.split ? `, split scans ${r.split.scans} read ${r.split.scanned} memo ${r.split.memoHits}` : ''}${r.particles ? `, particles ${r.particles.instances}/${r.particles.particles} inst, ${r.particles.records} rec, culled ${r.particles.culled}, dropped ${r.particles.dropped}, grown ${r.particles.grown}` : ''}`);
           await page.waitForTimeout(200);
         }
       }
