@@ -180,12 +180,17 @@ export interface ChunkOptions {
    * pixel by pixel (`out.frames`: both frames and a diff as PNG data URLs, the counts). The knob is put back to what it was. Needs an acgl2 arm.
    */
   readonly frames?: boolean;
+  /**
+   * Return right after the timed frames, before the pixel proofs (the hashes, the empty-batch and skip shots, the sky and horizon comparisons). A CPU profile of a chunk with the proofs in it
+   * is mostly the tool's own readPixels, PNG encodes and extra renders; the profile arm sets this so its stacks are the game frames alone. The timings of such a chunk are the usual ones.
+   */
+  readonly timedOnly?: boolean;
 }
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
 export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   const s = armSpec(arm);
-  const liveTime = opts.liveTime === true, sample = opts.sample === true, frameProof = opts.frames === true;
+  const liveTime = opts.liveTime === true, sample = opts.sample === true, frameProof = opts.frames === true, timedOnly = opts.timedOnly === true;
   return `(() => {
   const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers ?? null)}, shadow = ${JSON.stringify(s.shadow === undefined ? null : s.shadow)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)}, threeOff = ${JSON.stringify(s.threeOff === true)}, frameProof = ${JSON.stringify(frameProof)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
@@ -290,6 +295,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       }
       ov.orphans = orphans;
     }
+    if (${timedOnly}) return out;
     { // Pixel hashes of ONE frozen game state (FNV-1a over the whole drawing buffer). The loop above moves the game on, so a hash taken after different chunks cannot be compared; here the loop is NOT run again, only the render, so
       // same / same2 are the determinism control (identical settings, must match) and skipOn / skipOff differ only in the object batch skip (must match if the skip changes no pixel).
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;

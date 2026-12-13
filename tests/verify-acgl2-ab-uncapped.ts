@@ -296,6 +296,22 @@ describe('time modes', () => {
 });
 
 describe('chunk page task (against a fake page)', () => {
+  it('timedOnly (the CPU profile arm) returns after the timed frames: no pixel hash, no extra full-buffer reads, state restored; the default chunk still runs the proofs', () => {
+    const plain = fakePage();
+    const full = plain.run('acgl2', 1, 2);
+    expect(full.error).toBeNull();
+    expect(full.out).toHaveProperty('hash');
+    const only = fakePage();
+    const r = only.run('acgl2', 1, 2, { timedOnly: true });
+    expect(r.error).toBeNull();
+    expect(r.out).not.toHaveProperty('hash');
+    expect(r.out).toHaveProperty('enabledSeen');
+    expect((r.out as { cpu: number[] }).cpu).toHaveLength(2);
+    // three frames' GPU syncs (1 warm + 2 timed), and none of the two full-buffer reads the pixel hash adds
+    expect(only.calls.filter((c) => c === 'readPixels').length).toBe(3);
+    expect(plain.calls.filter((c) => c === 'readPixels').length).toBeGreaterThan(3);
+    expect(only.restored()).toBe(true);
+  });
   it('frozen time hands the loop frame time 0 every frame and holds the clock; live time hands it a nonzero frame time that rises by one step per frame, across chunks, and moves the clock with it', () => {
     const f = fakePage();
     f.run('acgl2', 2, 3);
