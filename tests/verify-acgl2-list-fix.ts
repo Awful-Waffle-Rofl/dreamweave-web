@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { PART_BUILDING, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS } from '../packages/acgl2/src/index.js';
+import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { addChain, addMesh, frame, listRig, matrix, type ListRig } from './_harness/acgl2ListRig.ts';
 import { makeRec } from './_harness/acgl2WorldRig.ts';
 
@@ -87,5 +88,15 @@ describe('acgl2 list fix: reuseStatic leaves the lists unchanged', () => {
     expect(tested).toBeGreaterThan(0);
     expect(reused).toBeGreaterThanOrEqual(tested - 8);
     expect(reused).toBeGreaterThan(0);
+  });
+});
+
+describe('acgl2 list fix: the switch', () => {
+  it('is on by default and ?acgl2listfix=0 (also off, false, no) turns it off', () => {
+    const on = (q: string): boolean | undefined => objectKnobsFromSearch(q).listFix;
+    expect(on('')).toBe(true);
+    expect(on('?acgl2listfix=1')).toBe(true);
+    expect(on('?acgl2listfix=garbage')).toBe(true);
+    for (const v of ['0', 'off', 'false', 'No', ' OFF ']) expect(on(`?acgl2listfix=${v}`)).toBe(false);
   });
 });

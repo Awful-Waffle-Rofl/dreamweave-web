@@ -6,11 +6,11 @@
  * No dats: landblocks are synthetic (flat 9 x 9 heights), the portal is empty, the TexMerge tables are empty (the planner then lays down the
  * base terrain only), on the fake GL harness.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, LOD_BUILDS_PER_FRAME, MAX_BLOCKS, type Acgl2Dats, type FrameInput } from '../packages/acgl2/src/index.js';
 import { farLodBlock } from '../packages/world-geom/src/index.js';
 import { ANISO_PNAME, createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
 
 const id = (bx: number, by: number): number => ((bx << 24) | (by << 16) | 0xffff) >>> 0;
 
@@ -251,21 +251,16 @@ describe('acgl2 whole frame with terrain allocates nothing once the LOD plan has
     expect(a.world!.stats.blocksDrawn).toBeGreaterThan(20);
     fake.setQuiet(true);
     try {
-      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-      const measure = (fn: () => void): number => {
-        let d = -1;
-        for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; }
-        return d;
-      };
-      for (let i = 0; i < 20_000; i++) once(); // JIT warm-up
-      const frames = (n: number, extra?: () => void): void => { for (let i = 0; i < n; i++) { once(); if (extra) extra(); } };
-      const delta = measure(() => frames(20_000));
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(100_000);
+      // The windowed probe (tests/_harness/allocProbe.ts) discards any window a GC ran inside, so a scavenge cannot read as "no allocation" in either direction.
+      const got = allocPerFrame(once, { frames: 500, warmup: 20_000 });
+      expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+      expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+      // positive control through the same machinery and the same frame: one retained object, closure and Float64Array(4) per frame (a closure and object alone measure 96 B, too close to the 100 B floor)
       let keep: unknown = null;
-      const control = measure(() => frames(20_000, () => { keep = { a: a.world!.opaqueCount, b: () => keep }; }));
+      const ctl = allocPerFrame(() => { once(); keep = { a: a.world!.opaqueCount, b: () => keep, c: new Float64Array(4) }; }, { frames: 500, warmup: 20_000 });
       void keep;
-      expect(control).toBeGreaterThan(500_000);
+      expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+      expect(ctl.bytesPerFrame - got.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally {
       fake.setQuiet(false);
     }
