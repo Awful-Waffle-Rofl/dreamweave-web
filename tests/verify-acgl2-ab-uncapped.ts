@@ -350,6 +350,14 @@ describe('chunk page task (against a fake page)', () => {
       expect(f.gfxState.seenShadows.every((v) => v === true)).toBe(true);
     }
   });
+  it('a throw while the chunk sets up (a failing setExecutorOptions) leaves the page shadows as they were', () => {
+    const f = fakePage();
+    (f.win.__ac.acgl2 as Record<string, unknown>).debugInstance = () => ({ executor: { options: { coalesce: false, multidraw: false } }, setExecutorOptions: () => { throw new Error('exec boom'); }, finishPrograms: () => undefined });
+    const r = f.run('acgl2-noshadow', 1, 1);
+    expect(String(r.error)).toContain('exec boom');
+    expect(f.gfxState.effects.shadows).toBe(true);
+    expect(f.gfxState.seenShadows).toEqual([]);
+  });
   it('acgl2-keepcasters sets keepShadowCasters alone (not the legacy prepass or three sky), and the host knob is back at its default after', () => {
     const f = fakePage();
     const seen: Array<{ keep: boolean; prepass: boolean; sky: boolean }> = [];
