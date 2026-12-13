@@ -322,6 +322,26 @@ describe('classification', () => {
     expect(slow.failure?.reason).toContain('guide timeout');
   });
 
+  it('reach: an act the agent calls failed but whose step the shard says is done (a door that teleports mid-use) holds, with no retry; a failed act of an undone step still fails', async () => {
+    // The use reports "couldn't reach" because the door's teleport moved the player mid-walk, but the door's emote already wrote the step's stamp.
+    let r = rig();
+    r.agent.actOk = () => { r.w.done.add('s0'); return false; };
+    r.w.required = ['s0'];
+    let rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(rec).toMatchObject({ result: 'pass' });
+    expect(rec.steps[0].post).toBe('pass');
+    expect(r.agent.calls.filter((c) => c === 'use A')).toHaveLength(1);
+    expect(r.agent.calls.filter((c) => c.startsWith('walk '))).toHaveLength(1);
+    expect(rec.steps[0].actions.join('\n')).toContain('the shard says the step is done');
+    // The same refusal with the step still undone is the existing runner failure, after all six tries, and it names the FIRST failure.
+    r = rig();
+    r.agent.actOk = () => false;
+    rec = await guideOf(r, planOf([stepOf('s0', [use(1, 'A')])]));
+    expect(rec).toMatchObject({ classification: 'runner' });
+    expect(r.agent.calls.filter((c) => c === 'use A')).toHaveLength(6);
+    expect(rec.failure?.reason).toContain('first failure: use A (try 1): refused');
+  });
+
   it('env: a command with no reply while the server still answers a ping', async () => {
     const r = rig();
     r.w.override = (l) => (l === 'goto npc 5' ? 'timeout' : undefined);

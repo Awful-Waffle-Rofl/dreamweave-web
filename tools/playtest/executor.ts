@@ -269,6 +269,8 @@ class Attempt implements AttemptApi {
   private lastGotoName: string | null = null;
   readonly stepMs: number;
   private readonly walkTries: number;
+  /** The post assertion of the step whose actions are running (null outside a step, or when the step has none): `reach` asks it after a failed act. */
+  private stepPost: string[] | null = null;
   private current: StepRecord | null = null;
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
@@ -398,10 +400,24 @@ class Attempt implements AttemptApi {
     this.note(rec, `${describeAction(a)} => ${describeResult(r)}`);
   }
 
+  /** Does the running step's post assertion hold now? A lost reply or a refusal reads as no. */
+  private async stepAlreadyDone(label: string): Promise<boolean> {
+    if (this.stepPost === null) return false;
+    try {
+      const r = await this.shardCall(label, 'assert', this.stepPost);
+      return r.status === 'PASS';
+    } catch (e) {
+      if (e instanceof AbortBatch) throw e;
+      return false;
+    }
+  }
+
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
   private async reach(label: string, name: string, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> {
     let failedWalks = 0;
     let last = '';
+    // The first failed act: a later try often fails for a different reason (the first act's side effect, say a teleport, moved the player), so `last` alone hides the cause.
+    let firstActFailure = '';
     for (let i = 0; i < this.walkTries; i++) {
       this.checkDeadline(label);
       const w = await this.agentCall(() => this.ports.agent.walkTo(name));
@@ -409,10 +425,16 @@ class Attempt implements AttemptApi {
       const r = await this.agentCall(act);
       if (r.ok) return r.text.slice(0, 160);
       last = `${what}: ${r.text}`;
+      if (firstActFailure === '') firstActFailure = `${what} (try ${i + 1}): ${r.text}`;
+      // An act that failed in the agent's eyes can still have worked: a door that fires a teleport moves the player while `use` is still walking into it, and
+      // `use` then reports "couldn't reach" from inside the dungeon. The shard is the judge (the step's own post assertion), so ask it before trying again
+      // from a place the walk can no longer start from (Unbidden Door of Shoushi failed its first attempt in 5 of 5 chain rounds, 2026-12-12).
+      if (await this.stepAlreadyDone(label)) return `${what}: the agent reported a failure (${r.text.slice(0, 100)}) but the shard says the step is done`;
       await this.sleep(2000);
     }
     if (failedWalks === this.walkTries) throw new StuckWalking(`${failedWalks} failed walks to ${name}; last: ${last.slice(0, 200)}`);
-    throw new GuideFailure(label, 'runner', `${what} did not succeed after ${this.walkTries} tries; last: ${last.slice(0, 300)}`);
+    const first = firstActFailure !== '' ? `; first failure: ${firstActFailure.slice(0, 400)}` : '';
+    throw new GuideFailure(label, 'runner', `${what} did not succeed after ${this.walkTries} tries; last: ${last.slice(0, 300)}${first}`);
   }
 
   private async agentCall<T extends { ok: boolean; text: string }>(fn: () => Promise<T>): Promise<T> {
@@ -711,7 +733,8 @@ class Attempt implements AttemptApi {
           this.log(`step ${step.id}: latched-unplanned by ${latcher.id}; pre assertions up to it are skipped and the guide can be at best wired`);
         }
       }
-      await this.runActions(step, rec);
+      this.stepPost = assertArgs(step.post);
+      try { await this.runActions(step, rec); } finally { this.stepPost = null; }
       const post = assertArgs(step.post);
       if (post !== null) {
         const r = await this.until(post, this.stepMs, step.id);
