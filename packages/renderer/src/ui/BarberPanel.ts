@@ -39,7 +39,7 @@ import { buildCreatureModeScene, renderSceneToCanvas } from './CreatureViewRende
 import type { UIHost } from './UIHost.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
 import { lookToFigure } from './CharacterLookFigure.js';
-import type { CreatureView } from '../dreamweave/acgl2/creatureViews.js';
+import type { CreatureView, CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 import type { CharacterLook, CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import type * as THREE from 'three';
 
@@ -402,9 +402,9 @@ export function barberPreviewRenderer(
   // A4.8c.5 - the acgl2 creature view of the page's canvas, its look (held like the three.js build) and whether the figure on it is the look's.
   let view: CreatureView | null = null;
   let look: CharacterLook | null = null;
-  let lookSetup = 0;
-  let figureOwed = false;
+  let figure: CreatureFigure | null = null;
   let figureOk = false;
+  let retryWait = 0;
   let lookRevision = -1;
   const lookHold = new PreviewBuildHold<CharacterLook>();
   // The barber page keeps its placement pose (it never calls StartAnimation): no frames.
@@ -414,7 +414,7 @@ export function barberPreviewRenderer(
     lookHold.request(
       () => builder.buildCharacterLook(heritage, gender, info),
       (l, sync) => {
-        look = l; lookSetup = setupId; figureOwed = true;
+        look = l; figure = lookToFigure(l, setupId); figureOk = false; retryWait = 0;
         if (!sync && canvas.isConnected) render(canvas, m);
       },
       { onMiss: () => opts.onMiss?.(m) },
@@ -423,11 +423,17 @@ export function barberPreviewRenderer(
   const drawAcgl2 = (canvas: HTMLCanvasElement, m: BarberModel): boolean => {
     const views = host?.creatureViews, builder = host?.characterModelBuilder;
     if (!views || !builder) return false;
-    if (view === null || view.closed) { view = views.open('barber'); figureOwed = look !== null; figureOk = false; }
+    if (view === null || view.closed) { view = views.open('barber'); figureOk = false; retryWait = 0; }
     if (view === null) return false;
     if (lookRevision !== m.viewRevision) { lookRevision = m.viewRevision; requestLook(builder, canvas, m); }
     if (look === null) return false;
-    if (figureOwed) { figureOwed = false; figureOk = view.setFigure(lookToFigure(look, lookSetup)); }
+    // A figure the view does not hold (a new look, a reopened view, a refusal) is offered again on this redraw, as the paperdoll and examine do.
+    // The page redraws every frame while rotating: a refused figure is offered again at most once per 30 redraws (an integer counter, no allocation).
+    if (!figureOk && figure !== null) {
+      if (retryWait > 0) retryWait--;
+      else if (view.setFigure(figure)) figureOk = true;
+      else retryWait = 30;
+    }
     if (!figureOk) return false;
     view.setCamera(m.camera);
     view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
@@ -469,7 +475,7 @@ export function barberPreviewRenderer(
   render.close = (): void => {
     lookHold.cancel();
     view?.close();
-    view = null; look = null; figureOwed = false; figureOk = false; lookRevision = -1;
+    view = null; look = null; figure = null; figureOk = false; lookRevision = -1;
   };
   return render;
 }

@@ -11,6 +11,7 @@ import {
 } from '../packages/renderer/src/dreamweave/acgl2/creatureViews.ts';
 import { lookToFigure } from '../packages/renderer/src/ui/CharacterLookFigure.ts';
 import type { CharacterLook } from '../packages/renderer/src/models/CharacterModelBuilder.ts';
+import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../packages/dat-parser/src/streaming/DatMiss.js';
 import { CONTROL_MIN_BYTES_PER_FRAME, allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -90,23 +91,24 @@ describe('GameUI chargen views through acgl2', () => {
   });
   afterAll(() => restoreDomGlobals(DOM_GLOBALS, saved));
 
-  function makeUI(r: Rig, opts: { frames?: unknown[] } = {}) {
+  function makeUI(r: Rig, opts: { frames?: unknown[]; missing?: { on: boolean } } = {}) {
     domWindow.document.body.innerHTML = '';
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);
     const ui = new GameUICtor(container);
     const calls = { look: 0, model: 0 };
     const builder = {
-      buildCharacterLook: () => { calls.look++; return LOOK; },
+      buildCharacterLook: () => { calls.look++; if (opts.missing?.on) noteDatMiss(); return LOOK; },
       buildCharacterModel: () => { calls.model++; return null; },
       getSexCG: () => null,
     };
     ui.uiHost = { characterModelBuilder: builder, renderer: {}, creatureViews: r.host };
     const frames = opts.frames ?? POSE;
-    const animator = { bind() {}, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
+    const binds: unknown[] = [];
+    const animator = { bind(g: unknown) { binds.push(g); }, clear() {}, dispose() {}, start: () => true, stop: () => true, update: () => true, frames: () => frames, currentMode: 'idle', playing: false };
     ui.chargenViewAnimator = animator;
     ui.chargenSummaryAnimator = animator;
-    return { ui, calls, animator };
+    return { ui, calls, animator, binds };
   }
   const anim = { view: 'appearance' as const, idle: true, key: 'appearance:0' };
 
@@ -197,6 +199,71 @@ describe('GameUI chargen views through acgl2', () => {
   });
 
   describe('the view going away under the caller, and the teardown paths', () => {
+    it('a refused figure (a partial dress) is offered again later, at most once per 30 ticks, with no new viewport and no look rebuild', () => {
+      const r = rig();
+      r.state.complete = false;
+      const { ui, calls } = makeUI(r);
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      for (let i = 0; i < 89; i++) ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      const offers = r.log.filter((x) => x === 'create').length;
+      expect(offers).toBeGreaterThanOrEqual(3); // offered again, not once for ever
+      expect(offers).toBeLessThanOrEqual(4); // 90 ticks: the first, then one per 31
+      expect(calls.look).toBe(1);
+      expect(calls.model).toBe(90); // three.js drew every one of them
+      r.state.complete = true;
+      r.log.length = 0;
+      for (let i = 0; i < 31 && !r.log.includes('put'); i++) ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      expect(r.log).toContain('put'); // acgl2 draws it once an offer lands
+      expect(r.state.opens).toBe(1);
+    });
+
+    it('the animator binds once to an empty group when acgl2 takes the figure, and a failed pose and its recovery do not bind again', () => {
+      const r = rig();
+      const { ui, binds } = makeUI(r);
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      expect(binds).toHaveLength(1);
+      expect((binds[0] as { children: unknown[] }).children).toHaveLength(0);
+      r.state.placeOk = false;
+      ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      r.state.placeOk = true;
+      ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      ui.renderChargenModelInto(r.canvas(), false, CAM, anim);
+      expect(binds).toHaveLength(1);
+    });
+
+    it('a look still held when the session ends is dropped: the files arriving later do not bring it back', async () => {
+      const r = rig();
+      const missing = { on: true };
+      const { ui, calls } = makeUI(r, { missing });
+      ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
+      expect(ui.chargenAcgl.appearance.look).toBeNull(); // the build missed: held
+      expect(r.state.opens).toBe(1);
+      ui.endChargenSession();
+      missing.on = false;
+      noteDatMissResolved();
+      await new Promise((res) => setTimeout(res, DAT_ARRIVAL_COALESCE_MS + 50));
+      expect(ui.chargenAcgl.appearance.look).toBeNull();
+      expect(calls.look).toBe(1);
+    });
+
+    it('a barber page open at a session reset or a logoff (closeAllPanels, showCharacterSelect) gives its view back', async () => {
+      const { BarberPanel, barberPreviewRenderer } = await import('../packages/renderer/src/ui/BarberPanel.js');
+      for (const leave of ['closeAllPanels', 'showCharacterSelect'] as const) {
+        const r = rig();
+        const { ui } = makeUI(r);
+        const draw = barberPreviewRenderer({ characterModelBuilder: ui.uiHost.characterModelBuilder, renderer: {}, creatureViews: r.host } as never);
+        draw(r.canvas(), { viewRevision: 1, view: { heading: 180 }, heritage: 1, gender: 1, appearanceInfo: () => ({}), previewSetupId: 0, camera: [0, -0.65, 1.7] } as never);
+        expect(r.host.openCount).toBe(1);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const panel: any = Object.create(BarberPanel.prototype);
+        Object.assign(panel, { closed: false, tick: 0, handle: { close() {} }, deps: { renderPreview: draw, onClose: () => { ui.barberPanel = null; } } });
+        ui.barberPanel = panel;
+        ui[leave]();
+        expect(r.host.openCount, leave).toBe(0);
+        expect(ui.barberPanel).toBeNull();
+      }
+    });
+
     it('a view closed under the caller (closeAll(true), as the install does on a context restore) is reopened by the next draw, with its figure', () => {
       const r = rig();
       const { ui } = makeUI(r);
@@ -230,7 +297,7 @@ describe('GameUI chargen views through acgl2', () => {
       expect(r.host.openCount).toBe(0);
     });
 
-    it('setFigure that answers false, and setPose that answers false, are the three.js draw for that call only: the next call uses the view again, with no new viewport', () => {
+    it('a setPose that answers false is the three.js draw for that call only: the next call uses the view again, with no new viewport', () => {
       const r = rig();
       const { ui, calls } = makeUI(r);
       ui.renderChargenModelInto(r.canvas(), true, CAM, anim);
@@ -321,6 +388,23 @@ describe('the barber through acgl2', () => {
     expect(r.state.opens).toBe(2);
     expect(r.log.filter((x) => x === 'create')).toHaveLength(1);
     expect(r.log).toContain('put');
+  });
+
+  it('a refused figure is offered again later, at most once per 30 redraws', async () => {
+    const r = rig();
+    r.state.complete = false;
+    const calls = { look: 0, model: 0 };
+    const draw = await renderer(r, calls);
+    for (let i = 0; i < 90; i++) draw(r.canvas(), model());
+    const offers = r.log.filter((x) => x === 'create').length;
+    expect(offers).toBeGreaterThanOrEqual(3);
+    expect(offers).toBeLessThanOrEqual(4);
+    expect(calls.look).toBe(1);
+    r.state.complete = true;
+    r.log.length = 0;
+    for (let i = 0; i < 31 && !r.log.includes('put'); i++) draw(r.canvas(), model());
+    expect(r.log).toContain('put');
+    expect(r.state.opens).toBe(1);
   });
 
   it('a setPose that answers false is the three.js draw for that call only', async () => {

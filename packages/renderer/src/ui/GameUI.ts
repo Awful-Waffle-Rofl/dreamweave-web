@@ -355,7 +355,7 @@ import { BarberModel, BARBER_STRINGS, type BarberData, type BarberApplyResult } 
 import { BarberPanel, barberPreviewRenderer } from './BarberPanel.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
 import { lookToFigure } from './CharacterLookFigure.js';
-import type { CreatureView } from '../dreamweave/acgl2/creatureViews.js';
+import type { CreatureView, CreatureFigure } from '../dreamweave/acgl2/creatureViews.js';
 import { ChargenPrefetcher, chargenAppearanceIds } from '../models/ChargenPrefetch.js';
 import { AppearanceManager } from '../models/AppearanceManager.js';
 import {
@@ -1445,8 +1445,10 @@ export interface PlayerStateLike {
  * geometry so the fill code and the tests address one shape.
  */
 /** Which chargen 3D view a render is for, and (appearance) the Start / StopAnimation call in force. */
+/** Ticks between offers of a refused chargen figure. */
+const CHARGEN_FIGURE_RETRY_TICKS = 30;
 interface ChargenAcglSlot {
-  view: CreatureView | null; hold: PreviewBuildHold<CharacterLook>; look: CharacterLook | null; figureOwed: boolean; figureOk: boolean; bound: boolean;
+  view: CreatureView | null; hold: PreviewBuildHold<CharacterLook>; look: CharacterLook | null; figure: CreatureFigure | null; figureOk: boolean; retryWait: number; bound: boolean;
 }
 interface ChargenViewAnim { view: 'appearance' | 'summary'; idle: boolean; key: string }
 
@@ -1732,8 +1734,8 @@ export class GameUI {
    * the session. `look` is the last complete look (the figure follows it); a view that was closed or refused is asked for again by the draw's reopen rule.
    */
   private readonly chargenAcgl: Record<'appearance' | 'summary', ChargenAcglSlot> = {
-    appearance: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figureOwed: false, figureOk: false, bound: false },
-    summary: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figureOwed: false, figureOk: false, bound: false },
+    appearance: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figure: null, figureOk: false, retryWait: 0, bound: false },
+    summary: { view: null, hold: new PreviewBuildHold<CharacterLook>(), look: null, figure: null, figureOk: false, retryWait: 0, bound: false },
   };
   /** The empty group the chargen animators bind to while acgl2 draws (they pose no three.js parts then; `frames()` is what the view reads). */
   private readonly chargenAcglBindGroup = new THREE.Group();
@@ -6327,6 +6329,7 @@ export class GameUI {
     // server PopupString from the world (the Society Greeter's welcome) goes
     // with gmGamePlayUI at logoff, as UIFlow::UseNewMode destroys it.
     this.closePopupStringDialogs();
+    this.barberPanel?.close();
     // UIPersistantData::m_iidSelectedAvatar outlives the screen: the
     // gmCharacterManagementUI ctor @ 004ec8f0 restores it into
     // m_iidSelectedCharacter (:226815) before RebuildCharacterList, so the
@@ -9794,15 +9797,19 @@ export class GameUI {
     const views = this.uiHost?.creatureViews;
     if (!views) return false;
     const slot = this.chargenAcgl[anim.view];
-    if (slot.view === null || slot.view.closed) { slot.view = views.open('chargen'); slot.figureOwed = slot.look !== null; slot.figureOk = false; slot.bound = false; }
+    if (slot.view === null || slot.view.closed) { slot.view = views.open('chargen'); slot.figureOk = false; slot.retryWait = 0; slot.bound = false; }
     const view = slot.view;
     if (view === null) return false;
     if (rebuild || slot.look === null) this.requestChargenLook(builder, slot);
     if (slot.look === null) return false;
-    if (slot.figureOwed) {
-      slot.figureOwed = false;
-      slot.figureOk = view.setFigure(lookToFigure(slot.look));
-      slot.bound = false;
+    // A figure the view does not hold (a new look, a reopened view, or a refusal) is offered again on this redraw, as the paperdoll and examine do; the figure
+    // value is built once per look, so a persistent refusal costs the caller nothing per tick.
+    if (!slot.figureOk && slot.figure !== null) {
+      // This view redraws every animator frame, so a REFUSED figure is offered again at most once per CHARGEN_FIGURE_RETRY_TICKS ticks (a refusal costs the seam a create and
+      // a drop); a new look or a reopened view is offered at once. There is no signal that a refusal's cause went away, hence the counter (an integer: no allocation).
+      if (slot.retryWait > 0) slot.retryWait--;
+      else if (view.setFigure(slot.figure)) { slot.figureOk = true; slot.bound = false; }
+      else slot.retryWait = CHARGEN_FIGURE_RETRY_TICKS;
     }
     if (!slot.figureOk) return false;
     // A figure just swapped in binds the view's sequence (the animator keeps its clock); there are no three.js parts to pose.
@@ -9813,10 +9820,9 @@ export class GameUI {
     ac[0] = cam.position[0]; ac[1] = cam.position[2]; ac[2] = cam.position[1];
     view.setCamera(ac);
     view.setLight(CHARGEN_VIEW_LIGHT_DIRECTION, CHARGEN_VIEW_LIGHT_INTENSITY);
-    // A pose or a draw that answers false is the three.js draw for THIS call only; the next tick asks the view again (no state changes here, so no flipping).
-    if (view.setPose(frames !== null && frames.length > 0 ? frames : null, (cam.yaw * 180) / Math.PI) && view.draw(canvas)) return true;
-    slot.bound = false;
-    return false;
+    // A pose or a draw that answers false is the three.js draw for THIS call only; the next tick asks the view again. `bound` stays as it is: the animator's
+    // frames come from its own player, whatever group it is bound to, so a failure here needs no rebind.
+    return view.setPose(frames !== null && frames.length > 0 ? frames : null, (cam.yaw * 180) / Math.PI) && view.draw(canvas);
   }
 
   /**
@@ -9829,7 +9835,7 @@ export class GameUI {
     slot.hold.request(
       () => builder.buildCharacterLook(heritage, gender, appearance),
       (look, sync) => {
-        slot.look = look; slot.figureOwed = true;
+        slot.look = look; slot.figure = lookToFigure(look); slot.figureOk = false; slot.retryWait = 0;
         // Swapped in after the files landed: draw it in whichever view is up now.
         if (!sync) this.redrawChargenViews();
       },
@@ -9843,7 +9849,7 @@ export class GameUI {
     for (const slot of Object.values(this.chargenAcgl)) {
       slot.hold.cancel();
       slot.view?.close();
-      slot.view = null; slot.look = null; slot.figureOwed = false; slot.figureOk = false; slot.bound = false;
+      slot.view = null; slot.look = null; slot.figure = null; slot.figureOk = false; slot.bound = false;
     }
   }
 
@@ -39866,6 +39872,8 @@ export class GameUI {
 
   /** Close all open side panels. Called on Escape key. */
   closeAllPanels(): void {
+    // A4.8c.5 - the barber page holds an acgl2 view (band rows the world feed shares): a session reset gives it back (close is idempotent).
+    this.barberPanel?.close();
     if (this.inventoryVisible) this.toggleInventory();
     if (this.magicVisible) this.toggleMagicPanel();
     if (this.charPanelVisible) this.toggleCharPanel();
