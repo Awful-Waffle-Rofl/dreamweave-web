@@ -29,7 +29,7 @@ export interface ArmSpec {
   readonly noHorizon?: boolean;
   /** The M6 sky takeover (`knobs.sky`, `?acgl2sky`): true = forced on for the loop, false = forced off (the gradient and the sky pre-pass on three), absent = the page's own value (the shipped default, ON since M6 step 3). */
   readonly sky?: boolean;
-  /** The M6 lightweight sun shadow (`knobs.shadow`, `?acgl2shadow=1`): true = forced on for the loop, absent = the page's own value (the shipped default, OFF). */
+  /** The M6 lightweight sun shadow (`knobs.shadow`, `?acgl2shadow=1`): true = forced on for the loop, absent = the page's own value (the shipped default: unset, which is ON under threeOff at the High tier and OFF while three draws the frame). */
   readonly shadow?: boolean;
   /** With `sky` set: true forces the three Enhanced sky layer ports on, false forces them off (the stage arms, so they keep isolating their stage now that the layers default on), absent leaves the page's value. The ports are `knobs.skyClouds`, `skyDetail`, `skyVeil` (`?acgl2skyclouds`, `?acgl2skydetail`, `?acgl2skyveil`); all on, a High session is taken by acgl2 whole. Inert where those layers are off. */
   readonly skyLayers?: boolean;

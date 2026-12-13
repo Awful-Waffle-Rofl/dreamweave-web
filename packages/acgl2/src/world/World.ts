@@ -118,6 +118,8 @@ export interface WorldStats {
   cellsWalked: number;
   records: number;
   alphaRecords: number;
+  /** Caster records `drawShadowCasters` drew into the sun-shadow map this frame (0 on a frame that drew none: the shadow is off, or nothing is in the light box). */
+  shadowCasters: number;
 }
 
 interface BlockTerrain {
@@ -329,7 +331,7 @@ export class World {
   private profiling = false;
   get profile(): boolean { return this.profiling; }
   set profile(on: boolean) { this.profiling = on; if (!on) this.stats.cullMs = 0; }
-  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0 };
+  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0, shadowCasters: 0 };
   /** Number of times a list or pool had to grow during a frame (0 in steady state). */
   growEvents = 0;
 
@@ -1180,7 +1182,7 @@ export class World {
   cull(f: FrameInputLike): void {
     const t0 = this.profiling ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
     const st = this.stats;
-    st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0;
+    st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0; st.shadowCasters = 0;
     if (++this.frameStamp > STAMP_LIMIT) { this.stamp.fill(-1); this.frameStamp = 1; } // wrap-safe: stamps live in an Int32Array
     const stampNow = this.frameStamp;
     this.frustum.setFromViewProj(f.view, f.proj);

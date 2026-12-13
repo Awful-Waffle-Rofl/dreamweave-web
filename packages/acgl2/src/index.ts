@@ -528,6 +528,7 @@ export class Acgl2 {
     const w = this.world, sp = this.shadowPass, pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     const n = sp.build(w, map, this.frameCamera);
+    w.stats.shadowCasters = n;
     // The map is cleared here, every frame: on a frame acgl2 owns the near cascade the host's own shadow pass does not run, so nothing else clears it.
     this.cache.bindDrawFramebuffer(framebuffer);
     this.cache.viewport(0, 0, size, size);

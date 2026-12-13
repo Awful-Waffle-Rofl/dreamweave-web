@@ -1,5 +1,6 @@
 /**
- * acgl2 M6 threeOff plus the lightweight sun shadow: the real shadows frame hook (gfx/shadows) and the real acgl2 install, in a frame acgl2 draws alone (`?acgl2threeoff=1&acgl2shadow=1`).
+ * acgl2 M6 threeOff plus the lightweight sun shadow: the real shadows frame hook (gfx/shadows) and the real acgl2 install, in a frame acgl2 draws alone (`?acgl2threeoff=1`; the shadow is
+ * on by default there whenever the host's `shadows` effect is in force, the High tier's, and `?acgl2shadow=0` turns it off).
  * The hook is split: the near cascade FIT still runs and reaches acgl2's caster draw; three's pass, its caster render, its receiver and every render or compile call stay out.
  * (The knob, the record and the install step in a three frame are verify-acgl2-shadow-host.ts.)
  */
@@ -12,7 +13,8 @@ import { installShadows, installSunAim } from '../packages/renderer/src/dreamwea
 import { SH_MAP_SIZE } from '../packages/renderer/src/dreamweave/gfx/shadows/constants.ts';
 import type { GfxController, GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { ShadowFrame } from '../packages/renderer/src/dreamweave/gfx/shadows/pass.ts';
-import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
@@ -125,22 +127,23 @@ function installRig(calls: string[], search = '') {
 const nearCasterHookFn = (): (() => void) | null => nearCasterHook.fn;
 const setNearHook = (fn: (() => void) | null): void => { nearCasterHook.fn = fn; };
 
-function highController(): GfxController {
-  const effects = { ...NO_EFFECTS, shadows: true };
-  const state: GfxState = { chosen: 'high', active: 'high', effects, chosenEffects: effects };
+/** A controller whose effects in force are the real tier map's (GfxSettings `presetEffects`): `shadows` is on at High and nowhere below it. */
+function tierController(tier: GfxPreset): GfxController {
+  const effects = { ...presetEffects(tier) };
+  const state: GfxState = { chosen: tier, active: tier, effects, chosenEffects: effects };
   return { get: () => state, subscribe: () => () => undefined, setPreset: () => undefined, setEffects: () => undefined, shed: () => false, restore: () => false };
 }
 
 describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near map with it, three renders and compiles nothing', () => {
   /** The real shadows hook (the real pipeline's threeOff frame) around the install's world draw; the sun is fixed so the fit is reproducible. */
-  async function threeOffRig(search: string) {
+  async function threeOffRig(search: string, tier: GfxPreset = 'high') {
     const calls: string[] = [];
     const r = installRig(calls, search);
     r.sunLight.position.set(Math.sqrt(1 - 0.8 * 0.8) * 200, 0.8 * 200, 0);
     r.camera.position.set(10, 3, -4);
     r.camera.updateMatrixWorld(true);
     const gfx = installEnhancedGraphics({
-      sceneManager: r.host as never, controller: highController(), setShaderExtension: () => undefined,
+      sceneManager: r.host as never, controller: tierController(tier), setShaderExtension: () => undefined,
       features: [installShadows, installSunAim], env: { ...NULL_ENV, sun: () => r.sunLight },
     });
     await r.enable();
@@ -149,7 +152,8 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
       const rend = r.host.renderer!;
       // The one host object is both the acgl2 scene host and the gfx scene host (SceneManager is both).
       const h = r.host as Acgl2SceneHost & GfxSceneHost;
-      h.frameHook!(rend, () => h.worldDrawHook!(rend, h.scene, h.camera, () => undefined));
+      const world = (): void => h.worldDrawHook!(rend, h.scene, h.camera, () => undefined);
+      if (h.frameHook) h.frameHook(rend, world); else world(); // Classic installs no Enhanced frame hook at all: the world draw runs bare
     };
     return { ...r, gfx, frame };
   }
@@ -161,8 +165,8 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(threeOffOn()).toBe(true);
   });
 
-  it('with threeOff and the shadow on: zero three render/compile/shadow-map calls, the fit reaches acgl2 (its casters draw into the near map with the fitted matrix, then the receiver is set), the near-caster net hears the fit', async () => {
-    const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=1');
+  it.each(['?acgl2=1&acgl2threeoff=1', '?acgl2=1&acgl2threeoff=1&acgl2shadow=1'])('with threeOff and the shadow on (%s): zero three render/compile/shadow-map calls, the fit reaches acgl2 (its casters draw into the near map with the fitted matrix, then the receiver is set), the near-caster net hears the fit', async (search) => {
+    const r = await threeOffRig(search);
     let heard = 0;
     const prevHook = nearCasterHookFn();
     setNearHook(() => { heard++; });
@@ -200,8 +204,8 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(r.leaks).toEqual([]);
   });
 
-  it('control, the shadow knob off under threeOff: nothing is fitted or drawn, still no three call (three\'s pass must not run), and the readers see no live caster', async () => {
-    const r = await threeOffRig('?acgl2=1&acgl2threeoff=1');
+  it('control, ?acgl2shadow=0 under threeOff at High: nothing is fitted or drawn, still no three call (three\'s pass must not run), and the readers see no live caster', async () => {
+    const r = await threeOffRig('?acgl2=1&acgl2threeoff=1&acgl2shadow=0');
     sunShadowsLive.on = true; // three's own gate is on (effects carry shadows); it must not matter under threeOff
     nearCasterRecord.valid = false;
     r.frame();
@@ -211,6 +215,28 @@ describe('threeOff plus acgl2shadow: the cascade fit runs, acgl2 draws the near 
     expect(r.calls).toContain('drawOpaque');
     expect(acgl2ShadowRecord.drawn).toBe(false);
     expect(casterShadowsLive()).toBe(false);
+  });
+
+  it('gate matrix under threeOff: the shadow is drawn exactly when the tier carries the shadows effect and the knob is not 0 (no knob = on, =1 = on, =0 = off); every cell leaves three untouched', async () => {
+    const tiers: GfxPreset[] = ['classic', 'low', 'medium', 'high'];
+    const knobs: Array<[string, boolean]> = [['', true], ['&acgl2shadow=1', true], ['&acgl2shadow=0', false]];
+    for (const tier of tiers) for (const [knob, knobOn] of knobs) {
+      const r = await threeOffRig(`?acgl2=1&acgl2threeoff=1${knob}`, tier);
+      const want = presetEffects(tier).shadows && knobOn;
+      expect(presetEffects(tier).shadows, `tier ${tier}`).toBe(tier === 'high');
+      nearCasterRecord.valid = false;
+      r.frame();
+      const label = `tier ${tier} knob "${knob}"`;
+      expect(r.logs, label).toEqual([]);
+      expect(r.leaks, label).toEqual([]);
+      expect(r.calls.some((c) => c.startsWith('casters')), label).toBe(want);
+      expect(r.calls.some((c) => c.startsWith('receiver')), label).toBe(want);
+      expect(nearCasterRecord.valid, label).toBe(want);
+      expect(acgl2ShadowRecord.drawn, label).toBe(want);
+      expect(r.calls, label).toContain('drawOpaque');
+      r.inst.setEnabled(false);
+      casterExclusion.begin = null; casterExclusion.end = null; acgl2ShadowRecord.takeover = null; threeOffGate.active = null; acgl2ShadowRecord.drawn = false; nearCasterRecord.valid = false;
+    }
   });
 
   it('without threeOff the same casters-live reader is three\'s gate again', () => {
