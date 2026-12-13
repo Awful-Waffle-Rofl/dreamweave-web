@@ -171,12 +171,21 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       if (out.enabledSeen) for (const [root, v] of stamps) if (v === max) { drawnRoots++; const n = window.__acObjectBatch.shownPartsUnder(root); if (n > 0) rootsWithShown++; shownUnder += n; }
       ov = { drawnRoots, rootsWithShown, shownUnder };
     }
-    { // Pixel hash of the last frame (FNV-1a over the whole drawing buffer): arms that must not change a pixel must agree within a rep.
+    { // Pixel hashes of ONE frozen game state (FNV-1a over the whole drawing buffer). The loop above moves the game on, so a hash taken after different chunks cannot be compared; here the loop is NOT run again, only the render, so
+      // same / same2 are the determinism control (identical settings, must match) and skipOn / skipOff differ only in the object batch skip (must match if the skip changes no pixel).
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
-      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-      let hash = 0x811c9dc5 | 0;
-      for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
-      out.hash = (hash >>> 0).toString(16);
+      const shot = () => {
+        reseed(); window.requestAnimationFrame = () => 0;
+        try { sm.render(); } finally { window.requestAnimationFrame = realRaf; }
+        gl.finish(); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        let hash = 0x811c9dc5 | 0;
+        for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
+        return (hash >>> 0).toString(16);
+      };
+      const hs = { same: shot(), same2: shot(), skipOn: null, skipOff: null };
+      const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
+      if (ko && out.enabledSeen) { const keep = ko.batchSkip; try { ko.batchSkip = true; hs.skipOn = shot(); ko.batchSkip = false; hs.skipOff = shot(); } finally { ko.batchSkip = keep; } }
+      out.hash = hs;
     }
     out.info = { overlap: ov, calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
   } finally {
