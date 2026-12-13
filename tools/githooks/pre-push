@@ -4,8 +4,8 @@
 # Type-checks (`tsc -b`) only when the pushed commits touch TypeScript or
 # build config. A `tsc -b` pass on the sim queue for the pushed commit's exact
 # tree (tools/sim-tsc.sh, owner 2026-12-12) stands in for the local run, so a
-# fresh worktree with no node_modules can push without a local install. Claim / progress-only pushes skip it entirely. After the
-# cycle's own `npm run build` it is incremental and takes well under a
+# fresh worktree with no node_modules can push without a local install.
+# Claim / progress-only pushes skip it entirely. After the cycle's own `npm run build` it is incremental and takes well under a
 # second. The TEST SUITE deliberately does not run here: the old push-time
 # suite (~5 min in the cloud container) killed sessions (2026-09-12).
 # This exists because a tools/ type error sat on main for ~1 h on
@@ -161,17 +161,20 @@ fi
 
 [[ $NEEDS -eq 0 ]] && exit 0
 # Every commit that needs the type check has a sim-queue pass for its exact tree: no local run.
-SIM_OK=1
-for nsha in "${NEEDS_SHAS[@]}"; do tsc_stamped "$PWD" "$nsha" || { SIM_OK=0; break; }; done
-if [[ $SIM_OK -eq 1 ]]; then
+UNSTAMPED_TSC=()
+for nsha in "${NEEDS_SHAS[@]}"; do tsc_stamped "$PWD" "$nsha" || UNSTAMPED_TSC+=("${nsha:0:12}"); done
+if [[ ${#UNSTAMPED_TSC[@]} -eq 0 ]]; then
   echo "[pre-push] tsc -b passed on the sim queue for this tree (tools/sim-tsc.sh); no local run." >&2
   exit 0
 fi
+# No local install: never let `npx tsc` fetch the unrelated registry package "tsc" from a hook with no TTY.
+if [[ ! -x node_modules/.bin/tsc ]]; then
+  echo "BLOCKED: this checkout has no node_modules, so tsc -b cannot run here. Type-check on the sim queue (in the background):" >&2
+  for u in $(printf '%s\n' "${UNSTAMPED_TSC[@]}" | sort -u); do echo "           bash tools/sim-tsc.sh $u" >&2; done
+  echo "         then push again (or run npm ci here)." >&2
+  exit 1
+fi
 if ! npx tsc -b; then
   echo "BLOCKED: tsc -b failed — main would go red. Fix the type errors, then push." >&2
-  if [[ ! -x node_modules/.bin/tsc ]]; then
-    echo "         This checkout has no node_modules. Type-check on the sim queue instead (in the background):" >&2
-    echo "           bash tools/sim-tsc.sh ${NEEDS_SHAS[0]:0:12}     then push again" >&2
-  fi
   exit 1
 fi
