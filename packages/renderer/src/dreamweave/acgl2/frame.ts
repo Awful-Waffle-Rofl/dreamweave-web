@@ -304,10 +304,14 @@ export interface Acgl2ThreeOffDeps {
 const RAW_BG = new THREE.Color();
 const CLEAR_RGB = new Float32Array(3);
 
-/** The colour the world frame starts from: the fog colour acgl2's shaders blend toward (display-encoded bytes, as FrameInput carries them), else the scene background, else black. */
-function clearColour(input: FrameInput | null, scene: THREE.Scene, out: Float32Array): Float32Array {
-  const fog = input?.env.fog;
-  if (fog) { out[0] = fog.color[0]; out[1] = fog.color[1]; out[2] = fog.color[2]; return out; }
+/** The colour the world frame starts from: the scene's fog colour, which acgl2's shaders blend toward (read as display-encoded bytes, the way FrameInputBuilder hands it over), else the scene background, else black. */
+function clearColour(scene: THREE.Scene, out: Float32Array): Float32Array {
+  const fog = scene.fog as THREE.Fog | null;
+  if (fog && fog.isFog) {
+    fog.color.getRGB(RAW_BG, THREE.SRGBColorSpace);
+    out[0] = RAW_BG.r; out[1] = RAW_BG.g; out[2] = RAW_BG.b;
+    return out;
+  }
   const bg = scene.background;
   if (bg && (bg as THREE.Color).isColor) {
     (bg as THREE.Color).getRGB(RAW_BG, THREE.SRGBColorSpace);
@@ -368,7 +372,7 @@ export function drawAcgl2FrameThreeOff(d: Acgl2ThreeOffDeps): Acgl2FrameResult {
     renderer.info.reset();
     phase = 'clear';
     if (acgl2) input = d.input(targetIsDisplayEncoded(rt), sky);
-    clearTarget(renderer.getContext(), framebuffer, width, height, clearColour(input, scene, CLEAR_RGB));
+    clearTarget(renderer.getContext(), framebuffer, width, height, clearColour(scene, CLEAR_RGB));
     phase = null;
     if (!acgl2 || !input) { resetTo(); finished = true; return { frameMs }; }
     resetTo();
@@ -396,7 +400,7 @@ export function drawAcgl2FrameThreeOff(d: Acgl2ThreeOffDeps): Acgl2FrameResult {
   } finally {
     // A frame that died part-way is a cleared frame, not half a world (best effort: a lost context ignores GL calls; the original error is the one to surface).
     if (!finished) {
-      try { resetTo(); clearTarget(renderer.getContext(), framebuffer, width, height, clearColour(input, scene, CLEAR_RGB)); resetTo(); } catch { /* nothing more to do */ }
+      try { resetTo(); clearTarget(renderer.getContext(), framebuffer, width, height, clearColour(scene, CLEAR_RGB)); resetTo(); } catch { /* nothing more to do */ }
     }
   }
   return { frameMs };

@@ -654,6 +654,23 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     expect(r.glCalls.some((c) => c.startsWith('bindFramebuffer '))).toBe(true);
   });
 
+  it('a frame acgl2 cannot draw is cleared to the same fog colour, and to the scene background (else black) where there is no fog', async () => {
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
+    await r.enable();
+    r.state.outdoors = false;
+    const clearOf = (): number[] => {
+      r.glCalls.length = 0;
+      r.frame();
+      return r.glCalls.find((c) => c.startsWith('clearColor '))!.slice('clearColor '.length).split(',').map((v) => Math.round(Number(v) * 1000) / 1000);
+    };
+    expect(clearOf()).toEqual([0, 0, 0, 1]);
+    r.host.scene.background = new THREE.Color().setRGB(0.1, 0.2, 0.3, THREE.SRGBColorSpace);
+    expect(clearOf()).toEqual([0.1, 0.2, 0.3, 1]);
+    r.host.scene.fog = new THREE.Fog(new THREE.Color().setRGB(0.5, 0.25, 0.75, THREE.SRGBColorSpace), 10, 100);
+    expect(clearOf()).toEqual([0.5, 0.25, 0.75, 1]);
+    expect(r.renders).toEqual([]);
+  });
+
   it('keeps three\'s matrix walk: the scene and the camera are updated although three renders nothing', async () => {
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1' });
     await r.enable();
