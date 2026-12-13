@@ -125,7 +125,7 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
     const a = w.t.r.a;
     a.startSkyParticle(true, info(), matrix(20, 0, 0), null);
     const pass1 = (sky: Record<string, unknown> | undefined): number => {
-      a.beginFrame({ ...w.frameIn, ...(sky ? { sky } : {}) } as never);
+      a.beginFrame({ ...w.frameIn, sky } as never); // `sky: undefined` overrides the default sky state of `wired`
       const from = w.t.r.fake.log.length;
       const n = a.drawSky(w.target as never, 1);
       const draws = drawn(w.t.r, from);
@@ -144,7 +144,7 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
     const a = w.t.r.a;
     a.startSkyParticle(false, info(), matrix(20, 0, 0), null);
     const pass0 = (sky: Record<string, unknown> | undefined): number => {
-      a.beginFrame({ ...w.frameIn, ...(sky ? { sky } : {}) } as never);
+      a.beginFrame({ ...w.frameIn, sky } as never); // `sky: undefined` overrides the default sky state of `wired`
       const from = w.t.r.fake.log.length;
       a.drawSky(w.target as never, 0);
       return drawn(w.t.r, from);
@@ -157,14 +157,14 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
     for (const pass of [0, 1] as const) {
       const w = wired();
       const a = w.t.r.a;
-      const gl = w.t.r.fake.gl as unknown as { drawElements(...x: number[]): void };
-      (a as unknown as { sky: unknown }).sky = { hasDraws: () => true, update: () => { /* none */ }, draw: () => { gl.drawElements(4, 3, 5123, 0); return 1; } };
+      const gl = w.t.r.fake.gl as unknown as { finish(): void }; // any GL call is logged by name: `finish` marks where the sky objects drew
+      (a as unknown as { sky: unknown }).sky = { hasDraws: () => true, update: () => { /* none */ }, draw: () => { gl.finish(); return 1; } };
       a.startSkyParticle(pass === 1, info(), matrix(20, 0, 0), null);
       a.beginFrame(w.frameIn as never);
       const from = w.t.r.fake.log.length;
       a.drawSky(w.target as never, pass);
-      const names = w.t.r.fake.since(from).map((c) => c.name).filter((n) => n === 'drawElements' || n === 'drawElementsInstanced');
-      expect(names).toEqual(['drawElements', 'drawElementsInstanced']);
+      const names = w.t.r.fake.since(from).map((c) => c.name).filter((n) => n === 'finish' || n === 'drawElementsInstanced');
+      expect(names).toEqual(['finish', 'drawElementsInstanced']);
     }
   });
 
@@ -306,8 +306,8 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     w.frame(t, camera, 0, true);
     for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info(), { x: 0, y: 0, z: 0 }); w.sink(a, info(), { x: 0, y: 0, z: 0 }); }
     expect(w.carrierCount).toBe(3);
-    let now = 0;
-    const step = (): void => { now += 16; camera[0] += 0.01; w.frame(t, camera, now, true); };
+    const clock = new Float64Array(1); // a captured `let` double would box one heap number per frame in the test itself
+    const step = (): void => { clock[0] += 16; camera[0] += 0.01; w.frame(t, camera, clock[0], true); };
     for (let i = 0; i < 8; i++) step();
     const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
     console.log(`SkyWeatherEmitters.frame: ${describeAlloc(r)}`);
@@ -325,7 +325,8 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(w.carrierCount).toBe(3);
     live.clear(); // every emitter finished
     a0.removeFromParent();
-    w.frame(t, [100, 0, 0], 16, true);
+    w.frame(t, [100, 0, 0], 16, true); // the finished handles are pruned
+    w.frame(t, [100, 0, 0], 32, true); // then the unparented, handle-less carrier goes
     expect(w.carrierCount).toBe(2);
     const h = w.sink(a1, info(), { x: 0, y: 0, z: 0 });
     expect(h).not.toBeNull();
