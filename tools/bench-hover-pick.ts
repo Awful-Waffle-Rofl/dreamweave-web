@@ -205,7 +205,17 @@ if (argv.includes('--proto')) {
   variants.flatMeshProto = flatVariant(true);
 }
 variants.prefilter = () => pickWith(true);
-if (MODE === 'ab') for (const k of Object.keys(variants)) if (k !== 'stock' && k !== 'prefilter') delete variants[k];
+/** The pick as it was before it tested drawn meshes only: three's own recursive raycast, hidden subtrees included (same machine, same frame: the before/after of that change). */
+variants.threeStock = () => {
+  let best = Infinity;
+  for (const obj of som.getAllObjects().values()) {
+    if (!obj.mesh || !obj.mesh.visible) continue;
+    const h = raycaster.intersectObject(obj.mesh, true)[0];
+    if (h && h.distance < best) best = h.distance;
+  }
+  return best;
+};
+if (MODE === 'ab') for (const k of Object.keys(variants)) if (k !== 'stock' && k !== 'prefilter' && k !== 'threeStock') delete variants[k];
 
 /** a plain traversal of the whole scene (every node touched once): a cache-evicting stand-in for render */
 let touched = 0;
