@@ -158,6 +158,7 @@ function after(this: THREE.Object3D): void {
 
 /** Install the per-draw hook on one furniture mesh of `cell` (idempotent; keeps an existing own hook, chained first). */
 export function hookFurnitureMesh(mesh: THREE.Object3D, cell: THREE.Object3D): void {
+  if (hooks.has(mesh)) return; // before the hook literal below is built: this runs for every furniture mesh every frame
   installHook(mesh, { cell, root: null, state: furnitureClipState, material: null });
 }
 
@@ -168,6 +169,7 @@ export function hookFurnitureMesh(mesh: THREE.Object3D, cell: THREE.Object3D): v
  */
 export function hookObjectPart(mesh: THREE.Object3D, root: THREE.Object3D, state: { on: boolean }): void {
   // Permanent: a hooked part keeps this root binding for its life (installHook is idempotent; a part never changes object).
+  if (hooks.has(mesh)) return; // before the hook literal below is built: this runs for every part every frame
   installHook(mesh, { cell: null, root, state, material: null });
 }
 
