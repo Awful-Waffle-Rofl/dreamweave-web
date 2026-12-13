@@ -457,8 +457,7 @@ emitters in the sky cell (`CPhysicsObj::create_particle_emitter @ 0050f360`, `Ga
   the sky objects at that moment (no Enhanced sky layer, `threeSky` off, acgl2 on). `SkyWeatherEmitters.frame` runs every acgl2 frame before `beginFrame`: it writes the carriers'
   matrices from the camera and steps `particles.update(dt)`.
 - **Differences.** (1) Emitters already built when the gate flips (an Enhanced sky layer switched on) stay where they were built: acgl2's keep simulating and are drawn again when
-  the gate returns, three's keep drawing; there is no hand-off (owner ruling 2026-12-13). (2) The sky layers use the world's frame block, so the world's fog probably applies to a sky
-  particle (the particle program reads the frame block's fog like the mesh program; not probed); retail's sky cell draws with fog off unless an Environs override is up (three's sky emitters follow that switch). (3) A sky particle draws after its pass's sky objects,
+  the gate returns, three's keep drawing; there is no hand-off (owner ruling 2026-12-13). (2) Fog follows `GameSky::Draw @ 00506ff0` (`SetFFFogEnable(LScape::m_override_enabled)` around both passes): the particle program's `u_partFog.x` picks the rule, 0 the world's fog (the world layer, set on every draw so a sky layer's mode cannot leak into it), 1 no fog (a sky layer), 2 the Environs override (a sky layer while `FrameInput.sky.fogOverrideActive`: the fog depth is the camera depth x 4, as `Render::set_zfar(zfar * 4)` makes it, scaled back by the layer's 1/4). Probed against the decomp; the fragment-stage fog mix is unchanged. (3) A sky particle draws after its pass's sky objects,
   where retail interleaves objects and emitters in index order. (4) The ParticleEmitter distance rules are the world's (`ShouldDrawParticles`), measured in unscaled world units.
 
 ## Object lights (A3.4)
