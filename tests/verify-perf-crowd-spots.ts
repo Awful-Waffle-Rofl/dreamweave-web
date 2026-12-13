@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { loadScenario, parseTeleport } from '../tools/lib/perf-scenario.ts';
-import { worldToCell } from '../tools/lib/crowd-spawn.ts';
+import { selectCrowdGuids, worldToCell } from '../tools/lib/crowd-spawn.ts';
 import { groundZAt } from '../tools/lib/perf-terrain.ts';
 import { CROWD_SPOTS, CROWD_SPOT_MIN_APART_M, applyCrowdSpot, crowdSpotDistanceM, crowdSpotFromEnv, crowdSpotOfCrowdId, shiftTeleloc } from '../tools/lib/crowd-spots.ts';
 
@@ -73,6 +73,16 @@ describe('the four spots', () => {
       });
       expect({ ...m, teleport: '', population: { ...m.population, spawn: undefined, crowdId: '' } }).toEqual({ ...base, teleport: '', population: { ...base.population, spawn: undefined, crowdId: '' } });
     }
+  });
+});
+
+describe('cleanup scope', () => {
+  it('selectCrowdGuids for a spot-1 scenario ignores a creature standing at spot 0 (and the reverse)', () => {
+    const base = loadScenario('crowd-ml-n40-day'), moved = applyCrowdSpot(base, 1);
+    const at = (sp: { landblock: number; x: number; y: number }, guid: number) => ({ guid, wcid: 1008454, x: (sp.landblock >> 8) * 192 + sp.x + 3, z: (sp.landblock & 0xff) * 192 + sp.y });
+    const objs = [at(CROWD_SPOTS[0]!, 0x80000001), at(CROWD_SPOTS[1]!, 0x80000002)];
+    expect(selectCrowdGuids(objs, moved)).toEqual([0x80000002]);
+    expect(selectCrowdGuids(objs, base)).toEqual([0x80000001]);
   });
 });
 

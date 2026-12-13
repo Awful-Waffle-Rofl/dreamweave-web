@@ -12,6 +12,10 @@
  *   0x1FB5, 0x1FB9, 0x21B9 or 0x20B5; the nearest rows are 0x20B9's 19 objects around local (108, 108), about 138 m from the 0x1FB9 and 0x21B9 spots.
  *   Spot 0 is the committed scenario's own point. The ring (15 m) plus its stands (5 m) reach 20 m from a centre, so every spot sits at least 25 m inside its landblock's edge.
  *
+ * ISOLATION: spots 1 and 2 are in landblocks far from spot 0. Spot 3 is in the landblock next to spot 0's (`0x20B5` beside `0x1FB5`), 306 m away; it is kept apart from
+ * spot 0's crowd by ACE's initial object clamp (ObjectMaint.cs, 112.5 m: a client is sent only creatures within that range), which is far under 306 m. That is a property of the
+ * server, not of this table: if the clamp is ever raised past about 280 m, spot 3 needs to move.
+ *
  * The pairwise distance is at least CROWD_SPOT_MIN_APART_M; tests/verify-perf-crowd-spots.ts pins it, the heights and spot 0's coordinates.
  *
  * A moved scenario also gets its own ledger (`crowdId` + `-s<n>`): the shared ledger would otherwise be written by two jobs and a cleanup would delete the other spot's creatures.
