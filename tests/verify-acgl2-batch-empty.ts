@@ -9,7 +9,7 @@ import { applyRetailLighting } from '../packages/renderer/src/models/RetailLight
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.ts';
 import { ObjectBatchRegistry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.ts';
 import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { ARM_SPECS, armSpec, chunkTaskJs, emptyProofFailures } from '../tools/lib/acgl2-ab-lib.ts';
+import { ARM_SPECS, EMPTY_PROOF_JS, EMPTY_PROOF_SETTLE_CAP, armSpec, chunkTaskJs, emptyProofFailures } from '../tools/lib/acgl2-ab-lib.ts';
 
 const made: ObjectBatchRegistry[] = [];
 afterEach(() => { while (made.length) made.pop()!.dispose(); });
@@ -116,10 +116,11 @@ describe('acgl2batchempty knob and A/B arms', () => {
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('batchEmpty = null');
     expect(js.includes('`')).toBe(false);
     expect(() => new Function(`return ${js}`)).not.toThrow(); // the whole task, hash block included, still parses
-    // the neutrality proof runs before the skip/detach shots and carries its own noise floor
-    expect(js.indexOf('emptyCtl = ndiff')).toBeGreaterThan(0);
-    expect(js.indexOf('emptyCtl = ndiff')).toBeLessThan(js.indexOf('hs.skipOn = shot(bOn)'));
-    expect(js).toContain('Math.max(hs.emptyCtl, ndiff(bECtl2, bEOff), ndiff(bECtl3, bEOff))'); // three control pairs
+    // the neutrality proof runs before the skip/detach shots, through the settled core inlined from EMPTY_PROOF_JS
+    expect(js).toContain(EMPTY_PROOF_JS);
+    expect(js).toContain(`runEmptyProof(shot, (v) => { ko.batchEmpty = v; }, mk, w, h, ${EMPTY_PROOF_SETTLE_CAP})`);
+    expect(js.indexOf('runEmptyProof(shot')).toBeGreaterThan(0);
+    expect(js.indexOf('runEmptyProof(shot')).toBeLessThan(js.indexOf('hs.skipOn = shot(bOn)'));
   });
 });
 
@@ -132,17 +133,58 @@ describe('the empty-batch pixel proof verdict', () => {
       { rep: 0, arm: 'three', emptyDiff: null, emptyCtl: null },
       { rep: 1, arm: 'three', emptyDiff: undefined, emptyCtl: undefined },
     ]);
-    expect(ok).toEqual({ checked: 3, failures: [] });
+    expect(ok).toEqual({ checked: 3, failures: [], unsettled: 0 });
     const bad = emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 0, emptyCtl: 0 }, { rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
     expect(bad.checked).toBe(2);
     expect(bad.failures).toEqual([{ rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
     // noise alone must not fail the proof: single exact-pixel samples against the worst of three off/off pairs, plus an absolute floor of 0.001% of the frame
     const px = 1568 * 775;
-    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 3, emptyCtl: 2, pixels: px }])).toEqual({ checked: 1, failures: [] });
+    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 3, emptyCtl: 2, pixels: px }])).toEqual({ checked: 1, failures: [], unsettled: 0 });
     expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: Math.ceil(px * 1e-5), emptyCtl: 0, pixels: px }]).failures).toEqual([]);
     const real = { rep: 0, arm: 'acgl2', emptyDiff: 4000, emptyCtl: 2, pixels: px };
     expect(emptyProofFailures([real]).failures).toEqual([real]);
     // a proof that ran on one side only is not a verdict either way
-    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 9, emptyCtl: null }])).toEqual({ checked: 0, failures: [] });
+    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 9, emptyCtl: null }])).toEqual({ checked: 0, failures: [], unsettled: 0 });
+  });
+});
+
+describe('the empty-batch proof settles before it measures', () => {
+  const W = 100, H = 100;
+  const run = (script: (ctx: { on: boolean; call: number; since: number }) => number) => {
+    const runEmptyProof = new Function(`${EMPTY_PROOF_JS}; return runEmptyProof;`)() as (shot: (b: Uint8Array) => string, set: (v: boolean) => void, mk: () => Uint8Array, w: number, h: number, cap: number) => { emptyOn: string; emptyOff: string; emptyDiff: number | null; emptyCtl: number | null; emptyPixels: number; unsettled: number; shots: number };
+    const ctx = { on: false, call: 0, since: 0 };
+    // `script` returns the number of leading pixels that differ from the clean frame for this render (0 = the clean frame)
+    const shot = (buf: Uint8Array): string => { const n = script(ctx); ctx.call++; ctx.since++; buf.fill(0); for (let i = 0; i < n; i++) buf[i * 4] = 255; return `h${n}`; };
+    const res = runEmptyProof(shot, (v) => { ctx.on = v; ctx.since = 0; }, () => new Uint8Array(W * H * 4), W, H, EMPTY_PROOF_SETTLE_CAP);
+    const rec = { rep: 0, arm: 'acgl2', emptyDiff: res.emptyDiff, emptyCtl: res.emptyCtl, pixels: res.emptyPixels, unsettled: res.unsettled };
+    return { res, verdict: emptyProofFailures([rec]) };
+  };
+
+  it('a one-frame glitch, even on a measured shot, does not fail the proof', () => {
+    // the first render after the hide flips on is a glitch frame of 1300 stray pixels; every other render is the clean frame
+    const { res, verdict } = run((c) => (c.on && c.since === 0 ? 1300 : 0));
+    expect(res.emptyDiff).toBe(0);
+    expect(res.emptyCtl).toBe(0);
+    expect(res.unsettled).toBe(0);
+    expect(verdict).toEqual({ checked: 1, failures: [], unsettled: 0 });
+  });
+
+  it('a hide that changes a settled frame fails the proof', () => {
+    // with the hide on the settled frame loses 50 pixels' worth of drawing: that is a real difference, whatever the glitches around it
+    const { res, verdict } = run((c) => (c.on ? 50 : 0));
+    expect(res.emptyDiff).toBe(50);
+    expect(res.emptyCtl).toBe(0);
+    expect(verdict.checked).toBe(1);
+    expect(verdict.failures).toHaveLength(1);
+    // a glitch frame on top of the real difference changes nothing
+    expect(run((c) => (c.on ? 50 : 0) + (c.since === 0 ? 900 : 0)).verdict.failures).toHaveLength(1);
+  });
+
+  it('a frame that never settles is reported unsettled and not judged', () => {
+    const { res, verdict } = run((c) => 100 + (c.call % 2) * 400); // every render differs from the last
+    expect(res.unsettled).toBe(3);
+    expect(res.emptyDiff).toBeNull();
+    expect(res.shots).toBe(3 * EMPTY_PROOF_SETTLE_CAP);
+    expect(verdict).toEqual({ checked: 0, failures: [], unsettled: 1 });
   });
 });

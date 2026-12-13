@@ -287,25 +287,20 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
         return fnv(buf);
       };
       const mk = () => new Uint8Array(w * h * 4);
+      ${EMPTY_PROOF_JS}
       const bSame = mk(), bSame2 = mk();
       shot(bSame2); // the first render after the loop differs from the rest (state settling): discard it
-      const hs = { same: shot(bSame), same2: shot(bSame2), fxOn: null, fxOff: null, skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, diff: null, png: null };
+      const hs = { same: shot(bSame), same2: shot(bSame2), fxOn: null, fxOff: null, skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, emptyUnsettled: null, emptyShots: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
       if (ko && out.enabledSeen) {
-        const keep = ko.batchSkip, keepDetach = ko.detach, keepEmpty = ko.batchEmpty, bOn = mk(), bOff = mk(), bDet = mk(), bEOn = mk(), bEOff = mk();
+        const keep = ko.batchSkip, keepDetach = ko.detach, keepEmpty = ko.batchEmpty, bOn = mk(), bOff = mk(), bDet = mk();
         try {
-          // H13: the same frozen state with the empty-batch hide off, on, then off again. This runs BEFORE the skip and detach shots (a shot right after a detach toggle differs by a few pixels
-          // whatever batchEmpty says: roots re-hidden and re-shown carry state), and each measured shot is preceded by a discarded one at the same setting. emptyDiff counts the pixels
-          // that differ anywhere in the frame between on and off; emptyCtl the same between the two off shots (the noise floor): the hide is pixel-neutral when emptyDiff <= emptyCtl.
+          // H13: the same frozen state with the empty-batch hide off, on, then off again, each SETTLED before it is measured (EMPTY_PROOF_JS): a frame is a sample only once two
+          // consecutive shots at the setting hash alike, because a single exact-pixel shot is sometimes a one-frame glitch (about 13k scattered pixels) that has nothing to do with the knob.
+          // This runs BEFORE the skip and detach shots (a shot right after a detach toggle differs by a few pixels whatever batchEmpty says: roots re-hidden and re-shown carry state).
           ko.detach = false; ko.batchSkip = true;
-          const bECtl = mk();
-          ko.batchEmpty = false; shot(bEOff); hs.emptyOff = shot(bEOff);
-          ko.batchEmpty = true; shot(bEOn); hs.emptyOn = shot(bEOn);
-          const bECtl2 = mk(), bECtl3 = mk();
-          ko.batchEmpty = false; shot(bECtl); shot(bECtl); shot(bECtl2); shot(bECtl2); shot(bECtl3); shot(bECtl3);
-          const ndiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
-          hs.emptyDiff = ndiff(bEOn, bEOff); hs.emptyCtl = ndiff(bECtl, bEOff);
-          hs.emptyCtl = Math.max(hs.emptyCtl, ndiff(bECtl2, bEOff), ndiff(bECtl3, bEOff)); hs.emptyPixels = w * h; // the noise floor: the worst of three off/off pairs
+          const ep = runEmptyProof(shot, (v) => { ko.batchEmpty = v; }, mk, w, h, ${EMPTY_PROOF_SETTLE_CAP});
+          hs.emptyOff = ep.emptyOff; hs.emptyOn = ep.emptyOn; hs.emptyDiff = ep.emptyDiff; hs.emptyCtl = ep.emptyCtl; hs.emptyPixels = ep.emptyPixels; hs.emptyUnsettled = ep.unsettled; hs.emptyShots = ep.shots;
           ko.batchEmpty = keepEmpty;
           hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
           ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
@@ -440,27 +435,49 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
 })()`;
 }
 
+/** How many shots the empty-batch proof takes at one setting before it gives up on settling (the setting is then reported `unsettled`, not judged). */
+export const EMPTY_PROOF_SETTLE_CAP = 10;
+
+/**
+ * The page-side core of the empty-batch pixel proof, inlined into `chunkTaskJs` and run on its own by the tests with a stubbed `shot`. `shot(buf)` renders one frame into `buf` and returns its hash;
+ * `setEmpty(v)` flips the knob. Each of the three settings (off, on, off again) is SETTLED: shots repeat until two consecutive hashes match (at most `cap`), and the settled frame is the sample.
+ * A single frame is sometimes a one-frame glitch (about 1% of the pixels, scattered, also seen between settings the knob does not touch), so a single-shot compare failed on noise.
+ * A setting that does not settle in `cap` shots makes the whole proof `unsettled` (counted, diff and ctl null): that is information, never a verdict. No backticks here: the text sits inside the page task.
+ */
+export const EMPTY_PROOF_JS = `const runEmptyProof = (shot, setEmpty, mk, w, h, cap) => {
+        const settle = (buf) => { let prev = null, n = 0; while (n < cap) { const hh = shot(buf); n++; if (hh === prev) return { hash: hh, ok: true, shots: n }; prev = hh; } return { hash: prev, ok: false, shots: n }; };
+        const ndiff = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++; return n; };
+        const bOff = mk(), bOn = mk(), bCtl = mk();
+        setEmpty(false); const off = settle(bOff);
+        setEmpty(true); const on = settle(bOn);
+        setEmpty(false); const ctl = settle(bCtl);
+        const unsettled = (off.ok ? 0 : 1) + (on.ok ? 0 : 1) + (ctl.ok ? 0 : 1);
+        return { emptyOff: off.hash, emptyOn: on.hash, emptyDiff: unsettled > 0 ? null : ndiff(bOn, bOff), emptyCtl: unsettled > 0 ? null : ndiff(bCtl, bOff), emptyPixels: w * h, unsettled, shots: off.shots + on.shots + ctl.shots };
+      };`;
+
 /** What the frozen-state pixel proof of one chunk reports for the empty-batch hide (`hash.emptyDiff` / `hash.emptyCtl`); null when the chunk did not run it (the three arm). */
-export interface EmptyProofRecord { rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined; /** The frame's pixel count (w * h): the absolute floor is EMPTY_PROOF_FLOOR_FRACTION of it; absent = no floor. */ pixels?: number | null }
+export interface EmptyProofRecord { rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined; /** The frame's pixel count (w * h): the absolute floor is EMPTY_PROOF_FLOOR_FRACTION of it; absent = no floor. */ pixels?: number | null; /** How many of the three settings did not settle (0 = all did); above 0 the chunk is not judged. */ unsettled?: number | null }
 /** The absolute floor of the empty-batch proof: 0.001% of the frame's pixels (single exact-pixel samples differ by a few pixels on noise alone). */
 export const EMPTY_PROOF_FLOOR_FRACTION = 1e-5;
 
 /**
- * The empty-batch hide is pixel-neutral by construction (a draw of no instance writes no pixel), so a frame with the hide on may differ from the same frame with it off
- * by no more than frames at one setting differ from each other: `emptyDiff <= max(emptyCtl, floor)`, where `emptyCtl` is the worst of three off/off pairs and the floor is 0.001% of the
- * frame's pixels (`pixels`; none when absent). Both sides are single exact-pixel samples, so a strict compare against ONE control pair failed on noise alone. A record that breaks that is a bug to explain. Records without
- * both numbers (the three arm, an arm whose acgl2 was off) are not checked. Returns how many were checked and the ones that failed.
+ * The empty-batch hide is pixel-neutral by construction (a draw of no instance writes no pixel), so a SETTLED frame with the hide on may differ from the settled frame with it off
+ * by no more than settled frames at one setting differ from each other: `emptyDiff <= max(emptyCtl, floor)`, where `emptyCtl` is the settled off frame taken after the on frame against the first one,
+ * and the floor is 0.001% of the frame's pixels (`pixels`; none when absent). A record that breaks that is a bug to explain. A chunk where a setting did not settle (`unsettled` above 0) is counted
+ * under `unsettled` and not judged: the frame was never stable, so a mismatch proves nothing about the knob. Records without both numbers (the three arm, an arm whose acgl2 was off) are not checked.
+ * Returns how many were checked, the ones that failed and how many chunks were unsettled.
  */
-export function emptyProofFailures(records: readonly EmptyProofRecord[]): { checked: number; failures: EmptyProofRecord[] } {
-  let checked = 0;
+export function emptyProofFailures(records: readonly EmptyProofRecord[]): { checked: number; failures: EmptyProofRecord[]; unsettled: number } {
+  let checked = 0, unsettled = 0;
   const failures: EmptyProofRecord[] = [];
   for (const r of records) {
+    if (typeof r.unsettled === 'number' && r.unsettled > 0) { unsettled++; continue; }
     if (typeof r.emptyDiff !== 'number' || typeof r.emptyCtl !== 'number') continue;
     checked++;
     const floor = typeof r.pixels === 'number' ? Math.ceil(r.pixels * EMPTY_PROOF_FLOOR_FRACTION) : 0;
     if (r.emptyDiff > Math.max(r.emptyCtl, floor)) failures.push(r);
   }
-  return { checked, failures };
+  return { checked, failures, unsettled };
 }
 
 /** One measured chunk as the tool stores it. */
