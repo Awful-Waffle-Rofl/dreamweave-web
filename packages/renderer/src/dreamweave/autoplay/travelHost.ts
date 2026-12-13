@@ -44,6 +44,19 @@ export const ENTER_PORTAL_MS = 15_000;
 export const TRIP_MAX_MS = 300_000;
 /** Portals, NPCs and the like within this of the step's place are the step's (metres). */
 export const AT_PLACE_M = 15;
+/**
+ * A walk that has come no nearer its goal than this (metres, 3D) for NO_PROGRESS_MS gives up as stuck. Without it a walk to a goal on another
+ * side of a dungeon (no doorway route: the Training Academy's blacksmith room is joined to the training hall only through a portal) searched until
+ * the step's own deadline (60 s + 0.5 s per metre) and the trip's budget, 120 s, for a result of "still running".
+ */
+export const NO_PROGRESS_M = 1.5;
+export const NO_PROGRESS_MS = 40_000;
+/** A walk that fails indoors tries a portal standing this near (metres) first, then re-walks: a dungeon's rooms are often joined only by one. */
+export const HOP_PORTAL_MAX_M = 45;
+/** How many portals one walk step may hop through. */
+export const HOP_MAX = 2;
+/** A portal that leaves the place (the dungeon's own way out) is never a hop. */
+const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -87,11 +100,21 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     // answers "off the map", so say so here instead of making two doomed attempts.
     if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
     const timeoutMs = Math.max(30_000, 60_000 + (distanceM ?? 200) * 500);
+    // Progress watch: the nearest the body has come to the goal, and when it last came nearer by NO_PROGRESS_M.
+    let best = Number.POSITIVE_INFINITY;
+    let bestAt = now();
+    const noProgress = (): string | null => {
+      const m = me();
+      if (!m) return null;
+      const d = indoor ? Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z) : Math.hypot(m.x - point.x, m.y - point.y);
+      if (d < best - NO_PROGRESS_M) { best = d; bestAt = now(); }
+      return now() - bestAt > NO_PROGRESS_MS ? `no nearer the goal in ${Math.round(NO_PROGRESS_MS / 1000)} s (${d.toFixed(0)} m off, stuck)` : null;
+    };
     return api.walkTo(mapCoordsText(point), {
       within,
       timeoutMs,
       ...(indoor ? { z: point.z } : {}),
-      giveUp: () => (ctl.alive() ? null : 'the route moved on'),
+      giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
       onAwayKeepGoing: true,
     });
@@ -130,11 +153,49 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return items.find((i) => i.name.toLowerCase() === want) ?? items.find((i) => want.length >= 20 && i.name.toLowerCase().startsWith(want)) ?? null;
   }
 
+  /**
+   * An indoor walk failed (no doorway route, or no progress): the rooms of a dungeon are often joined only by a portal (the Training Academy's
+   * training hall and its blacksmith and foreman rooms: no doorway route, Central Courtyard portal between). Hop through the nearest portal
+   * that is not the place's way out and walk again; null when no portal was used, else the result of the walk after it.
+   */
+  async function walkViaPortals(a: WalkAction, ctl: ActionControl, first: string): Promise<HostResult | null> {
+    const tried = new Set<number>();
+    let last = first;
+    let used = 0;
+    for (let hop = 0; hop < HOP_MAX && ctl.alive(); hop++) {
+      const m = me();
+      if (!m) break;
+      const p = api.nearby(HOP_PORTAL_MAX_M)
+        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && !LEAVES_PLACE.test(o.name))
+        .sort((x, y) => x.dist - y.dist)[0];
+      if (!p) break;
+      tried.add(p.guid);
+      const at = objectPoint(m, p);
+      const place = { x: at.x, y: at.y, z: m.z + p.dz };
+      const got = await approach(place, true, p.dist, ctl);
+      if (got) { last = got.message; continue; }
+      if (!ctl.alive()) break;
+      const mark = api.currentSeq();
+      const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: 0 }, { point: mapCoordsText(place), usePortalDistance });
+      if (!u.ok) { last = u.message.split('\n')[0] ?? ''; continue; }
+      used++;
+      await waitArrival(ctl, mark);
+      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };
+      last = r.message.split('\n')[0] ?? '';
+    }
+    return used > 0 ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
+  }
+
   return {
     position: me,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      if (!r.ok && a.indoor && !r.attacked && !r.aggro && ctl.alive()) {
+        const hopped = await walkViaPortals(a, ctl, r.message);
+        if (hopped) return hopped;
+      }
       return { result: classifyWalk(r), message: r.message.split('\n')[0] ?? '' };
     },
 
