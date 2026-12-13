@@ -16,12 +16,13 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, makeGatePortalPoly, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, generateScenery, makeTerrainSampler, getPartPlacements, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
 import { World, PART_BUILDING, PART_SCENERY, BLOCK_SIZE } from './World.js';
 import { StaticAnimations } from './StaticAnimations.js';
+import { doorwaySide } from './PunchSides.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 
 interface V3 { x: number; y: number; z: number }
@@ -304,13 +305,10 @@ export class WorldLoader {
           // DrawPortalPolyInternal's edge guard: skip a polygon whose vertices all lie on x = +-12 or y = +-12.
           if (vs.every((v) => v.x === 12) || vs.every((v) => v.x === -12) || vs.every((v) => v.y === 12) || vs.every((v) => v.y === -12)) continue;
           const base = pos.length / 3;
-          // The doorway plane (CPolygon::make_plane from the winding, in AC coordinates) in the mesh's (x, z, y) space: the same plane, so the same side.
-          const gp = makeGatePortalPoly(vs, portalFlags[ref.portalIndex]);
           const off = idx.length;
           for (const v of vs) pos.push(v.x, v.z, v.y);
           for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
-          if (gp) sides.push(off, idx.length - off, gp.plane.nx, gp.plane.nz, gp.plane.ny, gp.plane.d, gp.requirePositive ? 1 : 0);
-          else sides.push(off, idx.length - off, 0, 0, 0, 0, 1); // no plane (a degenerate polygon): never gated
+          sides.push(...doorwaySide(vs, portalFlags[ref.portalIndex], off, idx.length - off));
         }
         if (idx.length > 0) {
           const n = pos.length / 3;

@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Acgl2, CellLib, MeshArena, ModelLib, type CellRec, type PunchRegistry } from '../packages/acgl2/src/index.js';
 import { buildCellGeometryData, retailPortalPunchDrawn, surfaceIsTextured } from '../packages/world-geom/src/index.js';
+import { punchSideOpen } from '../packages/acgl2/src/world/PunchSides.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { EnvCell } from '../packages/dat-parser/src/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '../packages/dat-parser/src/file-types/Environment.js';
@@ -76,9 +77,9 @@ const NO_DAT: DatFileSource = { getFileData: () => null, hasFile: () => false };
 
 /** A punch table that records what it is told (World's addPunchMesh / setPunchMesh). */
 class FakePunches implements PunchRegistry {
-  first: number[] = []; count: number[] = [];
-  addPunchMesh(first: number, count: number): number { this.first.push(first); this.count.push(count); return this.first.length - 1; }
-  setPunchMesh(id: number, first: number, count: number): void { this.first[id] = first; this.count[id] = count; }
+  first: number[] = []; count: number[] = []; sides: Array<ArrayLike<number> | null> = [];
+  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number { this.first.push(first); this.count.push(count); this.sides.push(sides ?? null); return this.first.length - 1; }
+  setPunchMesh(id: number, first: number, count: number, sides?: ArrayLike<number> | null): void { this.first[id] = first; this.count[id] = count; if (sides !== undefined) this.sides[id] = sides; }
 }
 
 interface Rig { a: Acgl2; lib: ModelLib; cells: CellLib; arena: MeshArena; gl: WebGL2RenderingContext; punches: FakePunches }
@@ -163,6 +164,25 @@ describe('CellLib - synthetic cell (no dats)', () => {
     const none = r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, { ...src, cellPortals: [{ polygonId: 23, otherCellId: 0x0105 }] });
     expect(none.punchCount).toBe(0);
     expect(none.punchPolygons).toBe(0);
+  });
+
+  it('the punch carries the portal\'s plane and side: flags bit 0x2 set needs the positive side, clear the negative, absent never gates; a recycled id drops them', () => {
+    const sidesOf = (v: ArrayLike<number>): number[] => Array.from(v).map((x) => x + 0); // +0 folds -0, which toEqual tells apart
+    const r = rig();
+    const withFlags = (flags: number | undefined) => ({ ...src, cellPortals: sc.cellPortals.map((p) => (p.polygonId === 20 ? { ...p, flags } : p)) });
+    // Polygon 20 is (1,0,0) (2,0,0) (2,0,2) (1,0,2): make_plane's normal is -y (AC), so the mesh-space (x, z, y) plane is (0, 0, -1) through the origin.
+    const a = r.cells.acquireBuilt(0xa9b40101, sc.cellStruct, withFlags(2));
+    expect(sidesOf(r.punches.sides[a.punchId]!)).toEqual([0, 12, 0, 0, -1, 0, 1]);
+    const b = r.cells.acquireBuilt(0xa9b40102, sc.cellStruct, withFlags(0));
+    expect(sidesOf(r.punches.sides[b.punchId]!)).toEqual([0, 12, 0, 0, -1, 0, 0]);
+    const c = r.cells.acquireBuilt(0xa9b40103, sc.cellStruct, withFlags(undefined));
+    expect(sidesOf(r.punches.sides[c.punchId]!)).toEqual([0, 12, 0, 0, 0, 0, 1]); // no flags: a zero normal, which never gates
+    const id = a.punchId;
+    r.cells.release(a);
+    expect(r.punches.sides[id]).toBeNull();
+    const d = r.cells.acquireBuilt(0xa9b40104, sc.cellStruct, withFlags(0));
+    expect(d.punchId).toBe(id); // the recycled id carries the new cell's side, not the old one's
+    expect(sidesOf(r.punches.sides[id]!)).toEqual([0, 12, 0, 0, -1, 0, 0]);
   });
 
   it('lifecycle: the last release returns the arena ranges, batch rows, surface slots and texture layers exactly to where they started', () => {
@@ -404,6 +424,36 @@ describe.skipIf(!HAS_DATS)('CellLib - real cells (needs portal.dat and cell.dat)
     expect(outside).toBeGreaterThan(10); // positive controls: the set reaches landscape portals and cells that carry a punch
     expect(withPunch).toBeGreaterThan(3);
     console.log(JSON.stringify({ outsidePortals: outside, cellsWithPunch: withPunch, rejectedByEdgeRule: rejected }));
+  }, 300_000);
+
+  it('punch side: a real doorway cell\'s outside polygon rejects an outdoor viewer and passes an indoor one (the gate the world applies, `punchSideOpen`)', () => {
+    const r = rig(portal, cellDb);
+    let polygons = 0, indoorOpen = 0, outdoorOpen = 0, ambiguous = 0;
+    for (const id of [...named(), ...holtburgIds(ids), ...sweepIds(ids).slice(0, 600)]) {
+      const ref = readRef(id);
+      if (!ref) continue;
+      const rec = r.cells.acquire(id)!;
+      const sides = rec.punchId >= 0 ? r.punches.sides[rec.punchId] : null;
+      if (sides && sides.length > 0) {
+        // The indoor viewer: the centroid of the cell's own vertices, in the punch mesh's space (AC x, z, y). The outdoor viewer: its mirror image through the polygon's plane.
+        let sx = 0, sy = 0, sz = 0, n = 0;
+        for (const v of ref.cs.vertexArray.vertices.values()) { sx += v.origin.x; sy += v.origin.z; sz += v.origin.y; n++; }
+        const c = [sx / n, sy / n, sz / n];
+        for (let k = 0; k + 6 < sides.length; k += 7) {
+          const dist = sides[k + 2] * c[0] + sides[k + 3] * c[1] + sides[k + 4] * c[2] + sides[k + 5];
+          polygons++;
+          if (Math.abs(dist) < 0.25) { ambiguous++; continue; } // the centroid is (nearly) in the plane: no indoor side to name
+          const out = [c[0] - 2 * dist * sides[k + 2], c[1] - 2 * dist * sides[k + 3], c[2] - 2 * dist * sides[k + 4]];
+          if (punchSideOpen(sides, k, c[0], c[1], c[2])) indoorOpen++;
+          if (punchSideOpen(sides, k, out[0], out[1], out[2])) outdoorOpen++;
+        }
+      }
+      r.cells.release(rec);
+    }
+    console.log(JSON.stringify({ polygons, ambiguous, indoorOpen, outdoorOpen }));
+    expect(polygons - ambiguous, 'positive control: the set reaches doorway polygons with an indoor side').toBeGreaterThan(50);
+    expect(outdoorOpen, 'an outdoor viewer opens no cell outside polygon').toBe(0);
+    expect(indoorOpen, 'an indoor viewer opens every one it can name a side for').toBe(polygons - ambiguous);
   }, 300_000);
 
   it('culling: a cell triangle is front-facing on screen exactly when its dat normal faces the viewer, through acgl2\'s frame transform; world-geom\'s own order is not', () => {

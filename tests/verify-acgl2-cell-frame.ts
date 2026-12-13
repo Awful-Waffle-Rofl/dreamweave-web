@@ -247,6 +247,24 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     expect(opaqueRecords(r).some((x) => x.part === out)).toBe(false);
   });
 
+  it('an outside-portal punch is side-gated per portal like the building punch: from the portal\'s enterable side it draws, from the back nothing is pushed', () => {
+    // The doorway (polygon 20) is on the cell-local plane y = 0 with make_plane normal -y (AC), and CAM looks at it from AC y < the plane: the positive side. Flags bit 0x2 set
+    // (portal_side 0) needs the positive side; clear (portal_side 1) the negative one; a cell source without flags punches from everywhere.
+    const punchPushes = (flags: number | undefined, cam: [number, number, number]): number => {
+      const cells = dungeon();
+      const d = cells.get(CELL_A)!;
+      cells.set(CELL_A, { ...d, source: { ...d.source, cellPortals: d.source.cellPortals.map((p) => (p.polygonId === 20 ? { ...p, flags } : p)) } });
+      const r = rig(cells);
+      r.cl.loadCell(CELL_A);
+      r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+      r.a.beginFrame(frameInput(cam));
+      return opaqueRecords(r).filter((x) => x.pipeline === PIPE_PUNCH).length;
+    };
+    expect(punchPushes(2, CAM)).toBe(1); // positive side, portal_side 0: pushed
+    expect(punchPushes(0, CAM)).toBe(0); // positive side, portal_side 1 (a back-facing portal): nothing
+    expect(punchPushes(undefined, CAM)).toBe(1); // no flags: always
+  });
+
   it('the horizon ring draws with the landscape, BEFORE the indoor view\'s depth clear (after it, through a door it would overdraw the nearer hills), and after the landscape outdoors', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);

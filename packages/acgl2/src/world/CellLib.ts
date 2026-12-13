@@ -39,6 +39,7 @@ import type { CellBakeCache } from './CellBake.js';
 import { acFrameMatrix, buildCellGeometryData, retailPortalPunchDrawn } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import type { ModelLib } from './ModelLib.js';
+import { doorwaySide } from './PunchSides.js';
 
 /** What an EnvCell supplies beyond its structure. */
 export interface CellSource {
@@ -46,7 +47,12 @@ export interface CellSource {
   surfaces: readonly number[];
   /** The cell's frame inside its landblock (AC axes). */
   position: { origin: { x: number; y: number; z: number }; orientation: { w: number; x: number; y: number; z: number } };
-  cellPortals: ReadonlyArray<{ polygonId: number; otherCellId: number }>;
+  /**
+   * `flags` (CCellPortal flags: bit 0x2 set = portal_side 0) side-gate the outside-portal punch; a source without them punches from every side. From OUTSIDE the gate
+   * never passes: every drawn outside polygon in the dats has its enterable side facing into the cell (0 of 20,638 pass for an outdoor viewer), so an outdoor
+   * viewer is opened only by the building punch (`WorldLoader.punchFor`); retail's `PView::DrawCells @ 005a4840` punches a cell's outside polygons only when `outside_view` is non-empty, which `PView::ConstructView(CEnvCell*) @ 005a57b0` fills through `GetClip @ 005a4320` with the portal's portal_side.
+   */
+  cellPortals: ReadonlyArray<{ polygonId: number; otherCellId: number; flags?: number }>;
 }
 
 export interface CellDats {
@@ -59,8 +65,9 @@ export const OUTSIDE_CELL = 0xffff;
 
 /** The punch table a drawer owns (`World`): append a range, re-point one. */
 export interface PunchRegistry {
-  addPunchMesh(first: number, count: number): number;
-  setPunchMesh(id: number, first: number, count: number): void;
+  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number;
+  /** `sides` undefined keeps the id's side data; null clears it. */
+  setPunchMesh(id: number, first: number, count: number, sides?: ArrayLike<number> | null): void;
 }
 
 export interface CellRec {
@@ -128,11 +135,11 @@ export class CellLib {
     return out;
   }
 
-  private registerPunch(first: number, count: number): number {
+  private registerPunch(first: number, count: number, sides: ArrayLike<number>): number {
     if (!this.punches) return -1;
     const id = this.freePunchIds.pop();
-    if (id === undefined) return this.punches.addPunchMesh(first, count);
-    this.punches.setPunchMesh(id, first, count);
+    if (id === undefined) return this.punches.addPunchMesh(first, count, sides);
+    this.punches.setPunchMesh(id, first, count, sides);
     return id;
   }
 
@@ -212,7 +219,7 @@ export class CellLib {
     if (punch) {
       const r = this.arena.add(punch.geom, () => ({ slot: 0, list: 'opaque' }));
       rec.punchFirst = r.firstIndex; rec.punchCount = r.indexCount;
-      rec.punchId = this.registerPunch(r.firstIndex, r.indexCount);
+      rec.punchId = this.registerPunch(r.firstIndex, r.indexCount, punch.sides);
       this.punchGeoms.set(rec, { geom: punch.geom, id: r.id });
     }
     this.cells.set(id, rec);
@@ -230,7 +237,7 @@ export class CellLib {
     const pun = this.punchGeoms.get(rec);
     if (pun) {
       this.arena.remove(pun.id); this.punchGeoms.delete(rec); rec.punchFirst = 0; rec.punchCount = 0;
-      if (rec.punchId >= 0) { this.punches!.setPunchMesh(rec.punchId, 0, 0); this.freePunchIds.push(rec.punchId); rec.punchId = -1; }
+      if (rec.punchId >= 0) { this.punches!.setPunchMesh(rec.punchId, 0, 0, null); this.freePunchIds.push(rec.punchId); rec.punchId = -1; }
     }
     rec.chain = -1; rec.mesh = -1;
   }
@@ -274,9 +281,10 @@ export class CellLib {
   }
 
   /** The outside portals' polygons as a double-sided triangle-fan mesh (cell-local, Y up), or null when none is drawn. */
-  private buildPunch(cellStruct: CellStruct, source: CellSource): { geom: MeshGeometryInput; polygons: number } | null {
+  private buildPunch(cellStruct: CellStruct, source: CellSource): { geom: MeshGeometryInput; polygons: number; sides: number[] } | null {
     const pos: number[] = [];
     const idx: number[] = [];
+    const sides: number[] = [];
     let polygons = 0;
     for (const portal of source.cellPortals) {
       if (portal.otherCellId !== OUTSIDE_CELL) continue;
@@ -291,15 +299,17 @@ export class CellLib {
       }
       if (!ok || vs.length < 3 || !retailPortalPunchDrawn(vs)) continue;
       const base = pos.length / 3;
+      const off = idx.length;
       for (const v of vs) pos.push(v.x, v.z, v.y);
       for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
+      sides.push(...doorwaySide(vs, portal.flags, off, idx.length - off));
       polygons++;
     }
     if (idx.length === 0) return null;
     const n = pos.length / 3;
     return {
       geom: { positions: Float32Array.from(pos), normals: new Float32Array(n * 3), uvs: new Float32Array(n * 2), indices: Uint32Array.from(idx), surfaceIndices: new Uint8Array(idx.length / 3) },
-      polygons,
+      polygons, sides,
     };
   }
 }

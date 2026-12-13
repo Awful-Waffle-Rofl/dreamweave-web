@@ -29,11 +29,12 @@ import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
+import { PUNCH_SIDE_STRIDE, placePunchPlanes, punchSideOpen } from './PunchSides.js';
 import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode, PORTAL_PLANE_EPSILON } from '@ac/world-geom';
+import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
@@ -138,26 +139,6 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
  */
 export interface ObjectLightPicker { pick(part: number): number }
 export const PICK_NO_ROOM = -2;
-
-/**
- * A punch's polygon planes (mesh space, 7 numbers each; see `World.addPunchMesh`) placed by a part's column-major matrix `m` (rotation and uniform scale
- * plus translation: a building is never mirrored). The world plane keeps the polygon's own side: n' = R n (renormalised), d' = -n' . (m p0) for p0 on the plane.
- */
-export function placePunchPlanes(sides: ArrayLike<number>, m: ArrayLike<number>): Float64Array {
-  const out = new Float64Array(sides.length);
-  for (let k = 0; k + 6 < sides.length; k += 7) {
-    const nx = sides[k + 2], ny = sides[k + 3], nz = sides[k + 4], d = sides[k + 5];
-    out[k] = sides[k]; out[k + 1] = sides[k + 1]; out[k + 6] = sides[k + 6];
-    let wx = m[0] * nx + m[4] * ny + m[8] * nz, wy = m[1] * nx + m[5] * ny + m[9] * nz, wz = m[2] * nx + m[6] * ny + m[10] * nz;
-    const len = Math.sqrt(wx * wx + wy * wy + wz * wz);
-    if (len < 1e-12) continue; // a zero normal: never gates (dist stays 0)
-    wx /= len; wy /= len; wz /= len;
-    const px = -d * nx, py = -d * ny, pz = -d * nz; // the plane's point nearest the origin (n is unit)
-    const qx = m[0] * px + m[4] * py + m[8] * pz + m[12], qy = m[1] * px + m[5] * py + m[9] * pz + m[13], qz = m[2] * px + m[6] * py + m[10] * pz + m[14];
-    out[k + 2] = wx; out[k + 3] = wy; out[k + 4] = wz; out[k + 5] = -(wx * qx + wy * qy + wz * qz);
-  }
-  return out;
-}
 
 export class World {
   // ------------------------------------------------------------------------------------------------------ blocks
@@ -501,7 +482,7 @@ export class World {
    * `sides` makes it a building doorway punch with retail's side gate: 7 numbers per doorway polygon, [index offset into the range, index count, nx, ny, nz, d,
    * requirePositive (0 | 1)], the polygon's plane in the mesh's own space (n . p + d, n unit; a zero normal never gates). Retail draws a portal polygon's punch
    * only when `PView::ConstructView(CBldPortal*, CPolygon*) @ 005a59a0` accepts the viewer: it returns before `D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`
-   * unless the render viewpoint is on the polygon's enterable side (portal_side 0 needs POSITIVE, else NEGATIVE; in-plane passes: epsilon 0.0002). Without
+   * unless the render viewpoint is on the polygon's enterable side (flags bit 0x2 set = portal_side 0 needs POSITIVE, clear = portal_side 1 needs NEGATIVE, from `portal_side = (~flags >> 1) & 1` in `CBldPortal::UnPack @ 0053bc40`; a viewer within 0.0002 of the plane is IN_PLANE, which retail rejects for both sides and `gateOpen` passes: a 0.4 mm band acgl2 shares with the three path). Without
    * `sides` every polygon of the range always draws (an env cell's outside-portal punch, which its cell being drawn already gates).
    */
   addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number {
@@ -668,6 +649,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
@@ -878,6 +860,7 @@ export class World {
     while (i >= 0) {
       const nx = this.nextInBlock[i];
       this.alive[i] = 0; this.partGen[i]++; this.freeParts.push(i); this.parts.release(i); this.liveParts--;
+      if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
       if (this.billCount > 0) this.dropBillboard(i);
       const r = this.partRec[i];
       if (r) { this.partRec[i] = null; this.store.releaseObject?.(r); }
@@ -1383,9 +1366,8 @@ export class World {
     const first = this.punchFirst[pun];
     if (planes === undefined) { fill.pushPre(PIPE_PUNCH, -1, i, 0, first, this.punchCount[pun]); return; }
     const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
-    for (let k = 0; k + 6 < planes.length; k += 7) {
-      const dist = planes[k + 2] * cx + planes[k + 3] * cy + planes[k + 4] * cz + planes[k + 5];
-      if (planes[k + 6] !== 0 ? dist >= -PORTAL_PLANE_EPSILON : dist <= PORTAL_PLANE_EPSILON) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
+    for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
+      if (punchSideOpen(planes, k, cx, cy, cz)) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
     }
   }
 
@@ -1470,7 +1452,7 @@ export class World {
           if (vis) {
             this.parts.setLightSetFast(i, this.partLightSet(i, isMesh, meshSet, objSet, picker));
             const pun = this.punchOf[i];
-            if (pun >= 0 && punchOn) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
+            if (pun >= 0 && punchOn) this.pushPunch(fill, i, pun);
           }
         }
         if (!vis || k >= planned) continue;
@@ -1650,7 +1632,17 @@ export class World {
   }
 
   /** Re-point a punch mesh at a new arena range (context restore: the loader re-adds its geometry). */
-  setPunchMesh(id: number, first: number, count: number): void { this.punchFirst[id] = first; this.punchCount[id] = count; }
+  /** Re-point a punch id. `sides` undefined keeps the id's side data (a context restore re-points the same polygons); null clears it (a recycled id). */
+  setPunchMesh(id: number, first: number, count: number, sides?: ArrayLike<number> | null): void {
+    this.punchFirst[id] = first; this.punchCount[id] = count;
+    if (sides !== undefined) this.punchSides[id] = sides;
+  }
+
+  /** The side data a punch id was registered with (null: its whole range always draws). */
+  punchSidesOf(id: number): ArrayLike<number> | null { return this.punchSides[id] ?? null; }
+
+  /** The world-placed planes of a part's punch (7 numbers per polygon, see `PunchSides`), or undefined when the part's punch is not side-gated. */
+  punchPlanesOf(part: number): Float64Array | undefined { return this.partPunchPlanes.get(part); }
   /** The arena range a punch id currently points at (diagnostics, tests). */
   punchRange(id: number): { first: number; count: number } { return { first: this.punchFirst[id] ?? 0, count: this.punchCount[id] ?? 0 }; }
 
