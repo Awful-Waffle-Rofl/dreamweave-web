@@ -19,6 +19,8 @@ export interface ArmSpec {
   readonly legacy: boolean;
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
+  /** `knobs.objects.detach` true (`?acgl2detach=1`): the host hides drawn objects' roots and the object batch leaves them out. */
+  readonly detach?: boolean;
   readonly what: string;
 }
 
@@ -28,6 +30,7 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
   { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -94,7 +97,7 @@ export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
 export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const s = armSpec(arm);
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, detach = ${JSON.stringify(s.detach === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -110,7 +113,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
   dbg.setAcgl2(on);
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.detach = detach; } }
   Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
@@ -139,9 +142,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
-    out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
+    const bs = window.__acObjectBatch ? window.__acObjectBatch.stats() : null;
+    out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
   } finally {
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = true; }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.detach = false; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
     Date.now = realDateNow; Math.random = realRandom; window.requestAnimationFrame = realRaf;

@@ -143,6 +143,11 @@ export interface ObjectBatchOptions {
   materialBatch?: MaterialBatchGate;
   /** Which roots are characters: their order-dependent clip-band parts draw after the clip batch instead of suspending it. */
   characters?: CharacterRule;
+  /**
+   * `?acgl2detach=1` (dreamweave/acgl2): roots another renderer draws this frame (acgl2 drew them last frame). The walk leaves them out (their instances are hidden, their
+   * parts stay registered), and `revealSkipped` puts back the ones that renderer then did not draw. Absent: every root is walked.
+   */
+  skipRoot?: (root: THREE.Object3D) => boolean;
 }
 
 export interface ObjectBatchStats {
@@ -674,11 +679,45 @@ export class ObjectBatchRegistry {
   /** True after an unrecoverable failure: the registry stays off for the page's life. */
   get isFailed(): boolean { return this.failed; }
 
+  /** The roots `opts.skipRoot` left out of this frame's walk (read by `sweep` and `revealSkipped`; cleared at the start of every walk). */
+  private readonly skipped: BatchRoot[] = [];
+  /** The same roots' meshes (`sweep` keeps their parts registered while they are left out). */
+  private readonly skippedMeshes = new Set<THREE.Object3D>();
+
+  /**
+   * After the frame's decision of the renderer that draws the skipped roots (acgl2): walk again, as `walkRoots` would have, every root skipped this frame for which `keep`
+   * answers false. A part of such a root becomes shown again before the world draw, so the frame never loses an object. Roots `keep` accepts stay out.
+   */
+  revealSkipped(keep: (root: THREE.Object3D) => boolean): void {
+    if (this.failed || this.skipped.length === 0) return;
+    const list = this.skipped;
+    let w = 0;
+    try {
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        if (r.mesh === null || keep(r.mesh)) { list[w++] = r; continue; }
+        this.skippedMeshes.delete(r.mesh);
+        this.walkOne(r);
+      }
+    } finally { list.length = w; }
+  }
+
   private walkRoots(): void {
-    const stack = this.stack, vis = this.stackVisible, ord = this.stackOrderOk;
+    const skip = this.opts.skipRoot;
+    this.skipped.length = 0;
+    this.skippedMeshes.clear();
     for (const r of this.opts.roots()) {
       const root = r.mesh;
       if (!root) continue;
+      if (skip !== undefined && skip(root)) { this.skipped.push(r); this.skippedMeshes.add(root); continue; }
+      this.walkOne(r);
+    }
+  }
+
+  private walkOne(r: BatchRoot): void {
+    const root = r.mesh!;
+    const stack = this.stack, vis = this.stackVisible, ord = this.stackOrderOk;
+    {
       let rootShown = root.visible;
       for (let p = root.parent; p && rootShown; p = p.parent) rootShown = p.visible;
       const clipped = objectClipCellOf(root) !== null;
@@ -979,7 +1018,7 @@ export class ObjectBatchRegistry {
       // DreamWeave perf (dreamweave/perf/offscreenObjects.ts): a root hidden only because it is off screen comes back when the
       // camera turns; releasing its parts would re-register every one of them in that frame. They stay registered (hidden),
       // as long as the mesh is still under that root (a part detached from it meanwhile is released as usual).
-      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES && !(e.root !== null && isOffscreenSuppressed(e.root) && isUnder(e.mesh, e.root))) {
+      if (frame - e.seen > RELEASE_AFTER_UNSEEN_FRAMES && !(e.root !== null && (isOffscreenSuppressed(e.root) || this.skippedMeshes.has(e.root)) && isUnder(e.mesh, e.root))) {
         if (e.cls !== null) this.unregister(e, true);
         else e.mesh.layers.mask = e.origMask;
         this.live.delete(e);

@@ -1693,3 +1693,40 @@ describe('the local player (A4.7b)', () => {
     });
   });
 });
+
+describe('acgl2 object feed: detach (?acgl2detach=1)', () => {
+  const withMesh = recordedCreateObjects().filter((d) => d.name !== '+TestChar').map(fromCreate).filter((o) => o.mesh && !o.wielderId);
+  it('drawables hands back the ROOT of an object the predicate accepts and the parts of every other; drewRoot names last frame\'s drawn roots', () => {
+    const [a, b] = withMesh.filter((o) => !recoloured(o));
+    const r = rig([a, b]);
+    expect(r.feed.drewRoot(a.mesh)).toBe(false); // nothing posed yet
+    r.run(2);
+    expect(r.feed.drewRoot(a.mesh)).toBe(true);
+    expect(r.feed.drewRoot(b.mesh)).toBe(true);
+    const out: THREE.Object3D[] = [];
+    r.feed.drawables(out, (root) => root === a.mesh);
+    expect(new Set(out)).toEqual(new Set([a.mesh, ...b.mesh.children]));
+    out.length = 0;
+    r.feed.drawables(out); // no predicate: the parts of both (the default path is unchanged)
+    expect(new Set(out)).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    out.length = 0;
+    a.mesh.visible = false; // a root the host hid is not listed again
+    r.feed.drawables(out, () => true);
+    expect(out).not.toContain(a.mesh);
+  });
+  it('an object acgl2 stopped drawing (its root hidden by the host) is no longer a drawn root after the next update', () => {
+    const [a] = withMesh.filter((o) => !recoloured(o));
+    const r = rig([a]);
+    r.run(1);
+    expect(r.feed.drewRoot(a.mesh)).toBe(true);
+    a.mesh.visible = false;
+    r.run(1);
+    expect(r.feed.drewRoot(a.mesh)).toBe(false);
+    a.mesh.visible = true;
+  });
+  it('the knob: off by default, `?acgl2detach=1` turns it on', () => {
+    expect(objectKnobsFromSearch('').detach).toBe(false);
+    expect(objectKnobsFromSearch('?acgl2detach=1').detach).toBe(true);
+    expect(objectKnobsFromSearch('?acgl2detach=0').detach).toBe(false);
+  });
+});
