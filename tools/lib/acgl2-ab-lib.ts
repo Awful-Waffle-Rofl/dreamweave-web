@@ -93,14 +93,31 @@ export function defaultBudgetMin(reps: number, nArms: number): number {
   return (reps * nArms * 15) / 60;
 }
 
+/** The time modes `--time` names, as the `liveTime` flag of each rep set to run: `frozen` -> [false], `live` -> [true], `both` -> [false, true]; null for anything else. */
+export function timeModesOf(arg: string): boolean[] | null {
+  return arg === 'both' ? [false, true] : arg === 'frozen' ? [false] : arg === 'live' ? [true] : null;
+}
+
+/** The wall-clock ceiling of a run that does one whole rep set per time mode: `budgetMin` is per mode, so it scales with the number of modes. */
+export function budgetForModes(budgetMin: number, nModes: number): number {
+  return budgetMin * Math.max(1, nModes);
+}
+
 /** True once a run that started `elapsedMs` ago has used up its `budgetMin` minutes (checked between chunks). */
 export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
   return elapsedMs >= budgetMin * 60_000;
 }
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
+/** Live time's step per frame (ms): 60 fps. */
+export const LIVE_FRAME_MS = 1000 / 60;
+
 export interface ChunkOptions {
-  /** Leave time alone (performance.now, Date.now keep running), so animations advance as they do in play: the default pins them, which freezes every pose. */
+  /**
+   * Live time: the page clock advances `LIVE_FRAME_MS` per frame (a synthetic clock carried across chunks in `window.__abSimEnd`, read by `performance.now`, `Date.now` and handed to the loop
+   * as its frame time), so animation steps as it does in play. FrameClock keeps its last frame time, so a loop called with a constant time (0) steps nothing whatever the clock does. Default
+   * (frozen): the clock is held still and the loop gets frame time 0, which repeats the frame exactly.
+   */
   readonly liveTime?: boolean;
   /** Also read acgl2's per-frame upload and dynamic-band counters after each measured frame (`out.samples`); the timings of such a chunk are not to be used. */
   readonly sample?: boolean;
@@ -117,7 +134,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const perf = window.performance, realNow = perf.now.bind(perf);
   const ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  const t0 = realNow(), d0 = Date.now();
+  // live: the synthetic clock never goes back across chunks (FrameClock keeps its latest time); frozen: the clock is held at its start
+  const adv = ${liveTime ? LIVE_FRAME_MS : 0};
+  const t0 = adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow(), d0 = Date.now();
+  let simNow = t0;
   let seed = 0;
   const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -134,7 +154,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (want.multidraw) inst.finishPrograms();
   }
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
-  if (!liveTime) { Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; }
+  Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
     sm.render = function () {
@@ -149,7 +169,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       reseed();
       window.requestAnimationFrame = () => 0;
       const a = realNow();
-      try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; }
+      if (adv > 0) simNow += adv;
+      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; }
       const b = realNow();
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
@@ -176,7 +197,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
     if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
-    if (!liveTime) { if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now; }
+    if (adv > 0) window.__abSimEnd = simNow;
+    if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
     Date.now = realDateNow; Math.random = realRandom; window.requestAnimationFrame = realRaf;
   }
   return out;

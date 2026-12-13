@@ -33,7 +33,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -54,8 +54,8 @@ async function main(): Promise<number> {
   const profileArms = arg('profile', '').split(',').filter(Boolean);
   const profileChunks = Number(arg('profile-chunks', '5'));
   const timeArg = arg('time', 'frozen');
-  if (!['frozen', 'live', 'both'].includes(timeArg)) { console.error('[ab] --time is frozen, live or both'); return 2; }
-  const timeModes: boolean[] = timeArg === 'both' ? [false, true] : [timeArg === 'live'];
+  const timeModes = timeModesOf(timeArg);
+  if (timeModes === null) { console.error('[ab] --time is frozen, live or both'); return 2; }
   const sampleArms = arg('sample', '').split(',').filter(Boolean);
   const sampleFrames = Number(arg('sample-frames', '100'));
   validateArms(arms);
@@ -67,7 +67,8 @@ async function main(): Promise<number> {
   if (profileArms.length > 0) validateArms(profileArms);
   if (sampleArms.length > 0) validateArms(sampleArms);
   const reps = balancedReps(reps0, arms.length);
-  const budgetMin = Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length))));
+  // one rep set per time mode: the default ceiling (and an explicit --budget-min is per mode too) scales with the number of modes
+  const budgetMin = budgetForModes(Number(arg('budget-min', String(defaultBudgetMin(reps, arms.length)))), timeModes.length);
   const log = (s: string): void => { console.error(s); };
   if (reps !== reps0) log(`[ab] --reps ${reps0} rounded up to ${reps} (a whole number of Williams squares for ${arms.length} arms)`);
   const deps = defaultDeps(log, { argv: process.argv.slice(2), attended: false });

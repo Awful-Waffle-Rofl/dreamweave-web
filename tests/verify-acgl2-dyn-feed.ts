@@ -8,6 +8,8 @@ import { PIPE_MESH_OPAQUE, type PoseFrame } from '../packages/acgl2/src/index.js
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import type { ObjectRec } from '../packages/acgl2/src/index.js';
 
+import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const CAP = 64;
 const CELL_A = (blockId(0, 0) | 0x0105) >>> 0, CELL_B = (blockId(0, 0) | 0x0106) >>> 0;
@@ -249,3 +251,20 @@ describe('H4 paddedFiling: an animating part is not re-filed while it stays insi
   });
 });
 
+
+describe('H4 host knob: ?acgl2dynfeed', () => {
+  it('reads 1 / 2 / on as the levels, anything else (absent, 0, 3, off, junk) as 0', () => {
+    const level = (q: string): number | undefined => objectKnobsFromSearch(q).dynFeed;
+    expect(level('')).toBe(0);
+    expect(level('?acgl2dynfeed=1')).toBe(1);
+    expect(level('?acgl2dynfeed=2')).toBe(2);
+    expect(level('?acgl2dynfeed=on')).toBe(1);
+    expect(level('?acgl2dynfeed=true')).toBe(1);
+    expect(level('?acgl2dynfeed= 2 ')).toBe(2);
+    expect(level('?acgl2dynfeed=0')).toBe(0);
+    expect(level('?acgl2dynfeed=3')).toBe(0);
+    expect(level('?acgl2dynfeed=off')).toBe(0);
+    expect(level('?acgl2dynfeed=')).toBe(0);
+    expect(level('?acgl2dynfeed=1x')).toBe(0);
+  });
+});
