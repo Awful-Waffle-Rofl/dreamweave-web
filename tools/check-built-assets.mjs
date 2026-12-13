@@ -74,9 +74,11 @@ export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS
  * The literals only an agent TEST build carries: the page agent API's exposure branch (main.ts `if (DW_AGENT_BUILD && exposeApi)`: the window
  * property and the dataset marker, which survive minification) and the `norender` URL param name (dreamweave/perf/noRender.ts). A player bundle
  * folds both gates to false, so the param is never read there and `?norender=1` cannot stop a player's draw loop; the literal surviving in a
- * player bundle would mean a call site stopped passing DW_AGENT_BUILD (the built-output positive control for that wiring).
+ * player bundle would mean a call site stopped passing DW_AGENT_BUILD (the built-output positive control for that wiring). `dwAgentTravel` is the route
+ * follower's agent-only surface (`__acAgent.travel`, dreamweave/autoplay/agentTravel.ts): the follower has no player entry point (owner ruling), so its
+ * marker in a player bundle means it was pulled outside the DW_AGENT_BUILD branch.
  */
-export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender'];
+export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender', 'dwAgentTravel'];
 
 /**
  * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: a page stamped

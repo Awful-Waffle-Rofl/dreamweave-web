@@ -4,9 +4,9 @@
  *
  *   { schema: 1, runId, label, startedAt, server: { guidesSha, playbookSha }, clientSha, character,
  *     guides: [ { id, repeat?, tier, mode, attempt, result, flaky, classification, ms,
- *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms } ],
+ *                 steps: [ { id, mode, pre, post, actions, stampDiff, ms, travel?, pickups? } ], fallbackSteps?,
  *                 failure: { step, reason, dumpDir } | null, firstFailure?: { step, reason, dumpDir } } ],
- *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification },
+ *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups? },
  *     aborted: { guide, reason } | null, pending: [ids not run] }
  *
  * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
@@ -36,6 +36,28 @@ export interface StampDiffEntry {
 export type AssertOutcome = 'pass' | 'fail' | 'none' | 'latched';
 export type PostOutcome = AssertOutcome | 'deferred-pass' | 'deferred-fail' | 'deferred-pending';
 
+/** One `travel` action of a step (planner `--travel`): the server `navto` plus the agent following the route. */
+export interface TravelTrace {
+  /** `arrived`: the agent walked the route. `failed`: the navto was refused or the walk failed, and the action's fallback (the Phase 1 goto) ran. */
+  outcome: 'arrived' | 'failed';
+  /** Why it failed: the navto's ERR reason (`noroute`, `otherrealm`, ...), `noreply`, or the follower's typed reason (`stuck`, `timeout`, ...); null when it arrived. */
+  reason: string | null;
+  fallbackUsed: boolean;
+  elapsedMs: number;
+}
+
+/** One `pickUp` action of a step (planner `--pickups`). */
+export interface PickupTrace {
+  /** `real`: the agent picked the item up (and the stamp it was to write, if any, appeared). `fallback`: something failed and the Phase 1 action ran. `held`: ifMissing and the item was already carried, so nothing ran. */
+  outcome: 'real' | 'fallback' | 'held';
+  /** The failure that made it a fallback (`notpresent`, `regen:nogenerator`, `pickup`, `nostamp:<name>`, ...); null for `real` and `held`. */
+  reason: string | null;
+  fallbackUsed: boolean;
+  /** The item was respawned with `regen item` on the way. */
+  regen: boolean;
+  elapsedMs: number;
+}
+
 export interface StepRecord {
   id: string;
   mode: StepMode;
@@ -48,6 +70,10 @@ export interface StepRecord {
   ms: number;
   /** Set when `pre` is `latched`: the later step that already read done. */
   latchedBy?: string;
+  /** One entry per `travel` action the step ran (absent without `--travel`). */
+  travel?: TravelTrace[];
+  /** One entry per `pickUp` action the step ran (absent without `--pickups`). */
+  pickups?: PickupTrace[];
 }
 
 export interface FailureInfo {
@@ -75,6 +101,8 @@ export interface GuideRecord {
   firstFailure?: FailureInfo;
   /** The later step that latched before its turn (an effect the planner does not model); the guide is then `wired`, never `pass`. */
   latchedBy?: string;
+  /** The steps where a travel or pickup fallback (the Phase 1 shortcut) ran, or a stuck walk was re-teleported with one; the guide is then `wired`, never `pass`. */
+  fallbackSteps?: string[];
   /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
   session?: number;
 }
@@ -88,6 +116,10 @@ export interface Totals {
   flaky: number;
   ms: number;
   byClassification: Record<Classification, number>;
+  /** Travel actions run, by outcome (`failed`: the goto fallback ran). Present only when some step ran one. */
+  travel?: { arrived: number; failed: number };
+  /** Pickup actions run: `real` picked up, `fallback` the Phase 1 action ran, `held` skipped as already carried. Present only when some step ran one. */
+  pickups?: { real: number; fallback: number; held: number };
 }
 
 /** One tab of a parallel run: the 1-based session and the character it played (`null` when the run never learned it). */
@@ -120,6 +152,10 @@ export function computeTotals(guides: readonly GuideRecord[]): Totals {
     if (g.flaky) t.flaky++;
     t.ms += g.ms;
     if (g.classification !== null) t.byClassification[g.classification]++;
+    for (const st of g.steps) {
+      for (const x of st.travel ?? []) { t.travel ??= { arrived: 0, failed: 0 }; t.travel[x.outcome]++; }
+      for (const x of st.pickups ?? []) { t.pickups ??= { real: 0, fallback: 0, held: 0 }; t.pickups[x.outcome]++; }
+    }
   }
   return t;
 }
@@ -217,6 +253,8 @@ function renderSummaryRaw(r: Report): string[] {
   if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
   const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
   if (cls.length > 0) out.push(`- not passed, by classification: ${cls.join(', ')}`);
+  if (t.travel) out.push(`- travel: ${t.travel.arrived} arrived, ${t.travel.failed} failed (the goto fallback ran)`);
+  if (t.pickups) out.push(`- pickups: ${t.pickups.real} real, ${t.pickups.fallback} fallback (the Phase 1 action ran), ${t.pickups.held} already held`);
   if (r.aborted) out.push(`- ABORTED${r.aborted.guide ? ` on ${r.aborted.guide}` : ''}: ${r.aborted.reason}`);
   if (r.pending.length > 0) out.push(`- not run (${r.pending.length}): ${r.pending.join(', ')}`);
   const bySession = r.guides.some((g) => g.session !== undefined);
@@ -236,7 +274,7 @@ function renderSummaryRaw(r: Report): string[] {
     }
   }
   const wired = r.guides.filter((g) => g.result === 'wired');
-  if (wired.length > 0) out.push('', '## Wired (held, but a shortcut stood in for a step)', '', ...wired.map((g) => `- ${recordKey(g.id, g.repeat)} (plan mode ${g.mode})`));
+  if (wired.length > 0) out.push('', '## Wired (held, but a shortcut stood in for a step)', '', ...wired.map((g) => `- ${recordKey(g.id, g.repeat)} (plan mode ${g.mode}${g.fallbackSteps && g.fallbackSteps.length > 0 ? `; fallback ran at ${g.fallbackSteps.join(', ')}` : ''})`));
   return out;
 }
 

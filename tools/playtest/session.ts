@@ -13,11 +13,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
-import { TOOL_BY_NAME } from '../ac-agent/tools.ts';
+import { parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
 import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
+import { PortBusyError } from './bundle.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
 import { acDebugSender, FileChatTail, PageConsoleChatSource, ShardControl, type ChatSource } from './shard-control.ts';
 
@@ -30,6 +31,21 @@ function portFree(port: number): Promise<boolean> {
   });
 }
 export async function freePort(from: number): Promise<number> { for (let p = from; p < from + 50; p++) if (await portFree(p)) return p; throw new Error(`no free port from ${from}`); }
+
+/**
+ * The port a single session's Vite dev server takes. `strict` (a launched browser in the shared default profile: no AC_BROWSER_PROFILE_DIR, no --attach): only `from`
+ * itself, because another port is another origin and the profile would import the 1.3-1.8 GB of game files again for it (the same rule as serveBundle's strict mode,
+ * PortBusyError). Not strict: the first free port from `from`, as before.
+ */
+export async function vitePortFor(from: number, strict: boolean, free: (port: number) => Promise<boolean> = portFree): Promise<number> {
+  if (await free(from)) return from;
+  if (strict) throw new PortBusyError(`port ${from} is already in use, so Vite cannot serve this worktree from the origin this browser profile has the game files for. Another port is another origin and would import the 1.3-1.8 GB of game files again into the shared profile: free port ${from}, or pass --port, or set AC_BROWSER_PROFILE_DIR to a folder of your own for this run (then a busy port moves to the next free one).`);
+  for (let p = from + 1; p < from + 50; p++) if (await free(p)) return p;
+  throw new Error(`no free port from ${from}`);
+}
+
+/** A busy Vite port is an error (not the next free port) when this run launches the browser in the shared default profile: no --attach, no AC_BROWSER_PROFILE_DIR. The same rule as parallel-open.ts. */
+export const strictVitePort = (attach: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean => !attach && envProfileDir(env) === undefined;
 
 export const readIdentityOf = (page: Page): Promise<BuildIdentity> => page.evaluate(IDENTITY_JS) as Promise<BuildIdentity>;
 
@@ -58,6 +74,12 @@ export function makeAgentPort(profile: string): AgentPort {
     use: (target) => tool('ac_use', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
     attack: (target) => tool('ac_attack', { target }, true),
+    travel: async (timeoutMs) => {
+      const o = await TOOL_BY_NAME.get('ac_travel')!.run({ profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)) });
+      const t = parseTravelText(o.text);
+      return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}) };
+    },
+    pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
   };
 }
@@ -264,7 +286,12 @@ export async function openPlaytestSession(o: PlaytestSessionOptions & { buildHin
     const datProblem = datLinkProblem(dat);
     if (datProblem) { console.error(datProblem); return fail(EXIT.SETUP); }
     if (expiredAt('serving Vite')) return fail(EXIT.SETUP);
-    const port = await freePort(o.port);
+    let port: number;
+    try { port = await vitePortFor(o.port, strictVitePort(o.attach)); } catch (e) {
+      if (!(e instanceof PortBusyError)) throw e;
+      console.error(e.message);
+      return fail(EXIT.SETUP);
+    }
     const vite = spawn('node', ['node_modules/.bin/vite', '--port', String(port), '--strictPort'], {
       cwd: REPO, stdio: ['ignore', 'inherit', 'inherit'],
       // ACJS_VITE_NO_RELOAD: no mid-run page reload. Its /@vite/client stand-in imports /@vite/env, so the dev `define`s (__DW_AGENT__) still reach the page.

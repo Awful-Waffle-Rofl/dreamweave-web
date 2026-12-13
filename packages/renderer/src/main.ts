@@ -152,6 +152,7 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+import { makeAgentTravel } from './dreamweave/autoplay/agentTravel.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -20902,7 +20903,10 @@ async function main() {
       // player bundle folds this branch away, and tools/check-built-assets.mjs fails the build if either marker below survives in it.
       if (DW_AGENT_BUILD && exposeApi) {
         document.documentElement.dataset.dwAgentApi = 'exposed';
-        (window as unknown as { __acAgent: unknown }).__acAgent = agentApi.surface();
+        const agentSurface = agentApi.surface();
+        // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
+        agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, log: (t) => console.log(`[AC:Agent] ${t}`) });
+        (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
     }
