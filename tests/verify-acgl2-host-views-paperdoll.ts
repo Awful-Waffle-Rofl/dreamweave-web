@@ -154,8 +154,8 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     draw();
     expect(threeDraws.n).toBe(0); // acgl2 drew it
     expect(r.viewportsMade).toBe(1);
-    expect(r.created).toHaveLength(2); // the viewport init, then the object
-    const obj = r.created[1] as Record<string, unknown>;
+    expect(r.created).toHaveLength(1); // the one object
+    const obj = r.created[0] as Record<string, unknown>;
     expect(obj.setupId).toBe(look.setupId);
     expect(obj.objScale).toBe(1.1);
     expect(obj.desc).toBe(look.desc);
@@ -192,7 +192,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     r.log.length = 0;
     draw();
     expect(r.log).toEqual(['render']);
-    expect(r.created).toHaveLength(2);
+    expect(r.created).toHaveLength(1);
     expect(r.dressed).toHaveLength(1);
     expect(el.querySelectorAll('canvas')).toHaveLength(1);
     expect(el.querySelector('canvas')).toBe(first);
@@ -207,7 +207,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     expect(r.log.slice(0, 3)).toEqual(['remove 7', 'create', expect.stringMatching(/^camera /)]);
     expect(r.dressed).toHaveLength(2);
     expect(r.dressed[1].input).toBe(look.appearance);
-    expect((r.created[2] as Record<string, unknown>).desc).toBe(look.desc);
+    expect((r.created[1] as Record<string, unknown>).desc).toBe(look.desc);
     ui.paperdollHeritage = 8;
     r.log.length = 0;
     draw();
@@ -233,7 +233,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
     ]);
     expect(LIGHT_HIGH).toEqual({ luminosity: 0.99, diffuse: 1.0 });
     expect(LIGHT_LOW).toEqual({ luminosity: 0.0, diffuse: 0.35 });
-    expect(r.created).toHaveLength(2); // the blink never rebuilt the figure
+    expect(r.created).toHaveLength(1); // the blink never rebuilt the figure
     expect(threeDraws.n).toBe(0);
     expect(ui.paperdollBlink).toBeNull();
   });
