@@ -73,3 +73,13 @@ export function callNearCasterHook(): void {
     console.error('[dw] near-caster listener failed; dropped', err);
   }
 }
+
+/**
+ * acgl2 `knobs.threeOff` (dreamweave/acgl2/install.ts): the world frame is drawn by acgl2 alone and three.js renders nothing in it. Installed by the acgl2 host (null = three
+ * draws, the default); `threeOffOn()` is read by code that exists only to serve three's draw, so it can stand down: the Enhanced frame hook (no scene target, passes or composite),
+ * the object batch's pre-draw walk, and the doorway cull's "three drew this wall once" rule. Callbacks, not state, so this stays a leaf module.
+ */
+export const threeOffGate: { active: (() => boolean) | null } = { active: null };
+
+/** Whether the frame being drawn now is one acgl2 draws alone (see `threeOffGate`). */
+export function threeOffOn(): boolean { return threeOffGate.active !== null && threeOffGate.active(); }

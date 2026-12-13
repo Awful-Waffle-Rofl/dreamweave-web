@@ -20,6 +20,7 @@ import {
 import { makeParticleMaterial } from '../packages/renderer/src/effects/ParticleSystem.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
+import { threeOffGate, threeOffOn } from '../packages/renderer/src/dreamweave/gfx/shadows/live.js';
 
 afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic: false, software: false }); vi.restoreAllMocks(); });
 
@@ -429,5 +430,75 @@ describe('Enhanced Graphics P0: SceneManager hook points', () => {
     expect(shed).toHaveBeenCalled();
     expect(dyn.ratio).toBe(start);
     expect(dyn.sheds).toBe(1);
+  });
+});
+
+describe('acgl2 threeOff (M6 step 5): the Enhanced frame hook renders nothing', () => {
+  afterEach(() => { threeOffGate.active = null; });
+
+  function lowHost() {
+    const h = host();
+    const ctrl = fakeController('classic');
+    const inst = installEnhancedGraphics({ sceneManager: h, controller: ctrl, setShaderExtension: vi.fn(), features: [] });
+    ctrl.setPreset('low', { persist: false });
+    return { h, ctrl, inst };
+  }
+
+  it('with the gate on: no scene target, no pass, no composite, no render call; the world draw runs once and the non-rendering hooks run around it', () => {
+    const { h, inst } = lowHost();
+    const order: string[] = [];
+    inst.pipeline.addFrameHook({ id: 'sky-uniforms', before: (c) => { order.push(`before threeOff=${c.threeOff}`); }, after: () => { order.push('after'); } });
+    inst.pipeline.addFrameHook({ id: 'maps', rendersWithThree: true, before: () => { order.push('maps before'); }, after: () => { order.push('maps after'); } });
+    inst.pipeline.addPass({ id: 'bloomish', order: 1, enabled: () => true, render: () => { order.push('pass'); } });
+    const r = fakeRenderer();
+    threeOffGate.active = () => true;
+    const draw = () => { order.push('draw'); };
+    h.frameHook!(asRenderer(r), draw);
+    expect(r.log).toEqual([]);
+    expect(r.info.render.frame).toBe(0); // three's own render counter never moved
+    expect(order).toEqual(['before threeOff=true', 'draw', 'after']);
+    expect(inst.pipeline.allocated).toBe(false);
+    expect(r.target).toBeNull();
+  });
+
+  it('a hook that throws in `before` stops the later hooks, the draw still runs, and every entered `after` runs', () => {
+    const { h, inst } = lowHost();
+    const order: string[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    inst.pipeline.addFrameHook({ id: 'a', before: () => { order.push('a'); throw new Error('boom'); }, after: () => { order.push('a after'); } });
+    inst.pipeline.addFrameHook({ id: 'b', before: () => { order.push('b'); }, after: () => { order.push('b after'); } });
+    threeOffGate.active = () => true;
+    h.frameHook!(asRenderer(fakeRenderer()), () => { order.push('draw'); });
+    expect(order).toEqual(['a', 'draw', 'a after']);
+  });
+
+  it('the gate off (the default) is the Enhanced frame exactly as before, and a gate that flips off returns to it', () => {
+    const { h } = lowHost();
+    const r = fakeRenderer();
+    expect(threeOffOn()).toBe(false);
+    frame(h, r);
+    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
+    threeOffGate.active = () => true;
+    expect(threeOffOn()).toBe(true);
+    r.log.length = 0;
+    frame(h, r);
+    expect(r.log).toEqual(['world:canvas']); // the test's own draw callback: the pipeline added nothing around it
+    threeOffGate.active = () => false;
+    r.log.length = 0;
+    frame(h, r);
+    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:canvas']);
+  });
+
+  it('SceneManager.render skips the object batch pre-draw walk under the gate and runs it otherwise', () => {
+    const sm = new SceneManager();
+    const calls: string[] = [];
+    sm.renderer = { domElement: { style: {} }, render: () => calls.push('render'), info: {} } as never;
+    sm.preDrawHook = () => { calls.push('batch'); };
+    sm.render();
+    expect(calls).toEqual(['batch', 'render']);
+    calls.length = 0;
+    threeOffGate.active = () => true;
+    sm.render();
+    expect(calls).toEqual(['render']);
   });
 });

@@ -9,6 +9,7 @@ import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
+import { threeOffOn } from '../dreamweave/gfx/shadows/live.js';
 
 /** Retail `Render::znear` (globals.tsv: 0.1; SetFOVRad resets it to 0.1). */
 export const RETAIL_ZNEAR = 0.1;
@@ -399,7 +400,8 @@ export class SceneManager {
     }
     this.renderSerial++;
     // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
-    if (this.preDrawHook) this.preDrawHook();
+    // acgl2 threeOff (dreamweave/acgl2): three draws nothing, and the object batch serves only three's draw, so its walk is skipped too.
+    if (this.preDrawHook && !threeOffOn()) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
     if (this.renderer) this.framePresented = true;

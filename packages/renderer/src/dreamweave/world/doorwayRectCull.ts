@@ -90,7 +90,7 @@ import { doorwayCullConfigOff, doorwayPlanesConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
-import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive, threeOffOn } from '../gfx/shadows/live.js';
 import type { CellPortalData } from '../../scene/IndoorView.js';
 import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
@@ -603,6 +603,8 @@ function markDrawn(this: THREE.Object3D): void { drawnOnce.add(this); }
  */
 export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
   if (drawnOnce.has(mesh)) return true;
+  // acgl2 threeOff: three never draws a wall, and the upload hitch this rule avoids is three's, so it must not keep every wall unculled forever.
+  if (threeOffOn()) return true;
   if (!drawHooked.has(mesh)) {
     drawHooked.add(mesh);
     const own = Object.prototype.hasOwnProperty.call(mesh, 'onAfterRender') ? mesh.onAfterRender : null;

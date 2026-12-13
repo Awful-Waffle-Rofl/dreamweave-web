@@ -14,6 +14,8 @@
  * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
  * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs both arms in `--arms`. By default only the CPU column decides;
  * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails, or when the empty-batch pixel proof does (a chunk whose `emptyDiff` exceeds its `emptyCtl`: the hide is meant to change no pixel).
+ * `--frames`: before the timed reps (frozen time, so the page is not yet spent), render ONE frozen game state with `knobs.threeOff` off and on and save both frames, a pixel diff and the counts to <runs-dir>/<label>/frames-*.png / frames.json
+ * (the threeOff pixel proof: red = a pixel more than 8/255 apart, orange = any other difference).
  * Output: <runs-dir>/<label>/uncapped.json (every chunk, frame by frame) and the markdown table on stdout.
  *
  * `--time frozen|live|both` (default frozen): `live` leaves performance.now / Date.now running in the timed reps (and the profile), so the creatures animate as they do in play; `both` runs the
@@ -94,6 +96,15 @@ async function main(): Promise<number> {
       if (profileArms.length > 0 && !session.rawPage) { log('[ab] --profile needs the Edge session (no raw page on this lane)'); return 3; }
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
+      if (process.argv.includes('--frames')) {
+        const fr = await page.evaluate(chunkTaskJs('acgl2-threeoff', warm, 1, { liveTime: false, frames: true })) as { ok: boolean; why?: string; frames?: { w: number; h: number; pixels: number; nDiff: number; nBig: number; maxd: number; meanAbs: number; withThree: string; threeOff: string; diff: string } };
+        if (!fr.ok || !fr.frames) { log(`[ab] --frames: ${fr.why ?? 'no frame proof came back'}`); return 3; }
+        const { withThree, threeOff, diff, ...counts } = fr.frames;
+        const png = (name: string, v: string): void => writeFileSync(join(dir, name), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64'));
+        png('frames-acgl2.png', withThree); png('frames-acgl2-threeoff.png', threeOff); png('frames-diff.png', diff);
+        writeFileSync(join(dir, 'frames.json'), JSON.stringify({ scenario: scenarioName, frozen: true, ...counts }, null, 1) + '\n');
+        log(`[ab] frames: ${JSON.stringify(counts)}`);
+      }
       const started = Date.now();
       const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
       let verdictExit = 0;
