@@ -7,6 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as THREE from 'three';
+import type { AppearanceData } from '../packages/renderer/src/models/AppearanceOverrides.js';
 import { createPaperdollFigureSource } from '../packages/renderer/src/ui/PaperdollFigure.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
@@ -413,7 +414,7 @@ describe('A4.8c.3 paperdoll through acgl2 creature views (happy-dom, recording f
 
 describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
   function source() {
-    const state = { setupId: 0x02000001, scale: 1.1 as number | null, drawn: lookOf(1).desc as object | null, rebuilds: 0, appearanceCalls: 0 };
+    const state = { setupId: 0x02000001, scale: 1.1 as number | null, drawn: lookOf(1).desc as unknown as AppearanceData | null, rebuilds: 0, appearanceCalls: 0 };
     const get = createPaperdollFigureSource({
       setupId: () => state.setupId,
       modelScale: () => state.scale,
@@ -447,13 +448,13 @@ describe('the paperdoll figure source (UIHost.paperdollFigure)', () => {
   it('another drawn look gets its appearance made again; no model, no look or no setup is no figure', () => {
     const { state, get } = source();
     const first = get()!.appearance;
-    state.drawn = lookOf(2).desc;
+    state.drawn = lookOf(2).desc as unknown as AppearanceData;
     expect(get()!.appearance).not.toBe(first);
     state.scale = null;
     expect(get()).toBeNull();
     state.scale = 1; state.drawn = null;
     expect(get()).toBeNull();
-    state.drawn = lookOf(2).desc; state.setupId = 0;
+    state.drawn = lookOf(2).desc as unknown as AppearanceData; state.setupId = 0;
     expect(get()).toBeNull();
   });
 });
