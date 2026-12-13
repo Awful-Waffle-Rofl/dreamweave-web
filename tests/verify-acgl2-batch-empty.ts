@@ -1,5 +1,5 @@
 /**
- * H13 (acgl2 M5): the object batch hides a class's BatchedMesh while none of its instances is shown (`hideEmpty`, `?acgl2batchempty=1`). Pinned against the real
+ * H13 (acgl2 M5): the object batch hides a class's BatchedMesh while none of its instances is shown (`hideEmpty`, `?acgl2batchempty`, default ON, `=0` turns it off). Pinned against the real
  * registry on a real scene: every root of a class skipped -> its BatchedMesh is not visible (three draws nothing for it); one root shown -> visible; a reveal puts it
  * back the SAME frame even when the gate has turned off since the sweep; the gate off leaves today's behaviour (a class with parts stays visible); the knob parses.
  */
@@ -9,7 +9,7 @@ import { applyRetailLighting } from '../packages/renderer/src/models/RetailLight
 import { markSharedMaterial } from '../packages/renderer/src/models/MaterialOwnership.ts';
 import { ObjectBatchRegistry } from '../packages/renderer/src/dreamweave/perf/objectBatch/ObjectBatchRegistry.ts';
 import { objectKnobsFromSearch } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
-import { ARM_SPECS, armSpec, chunkTaskJs } from '../tools/lib/acgl2-ab-lib.ts';
+import { ARM_SPECS, armSpec, chunkTaskJs, emptyProofFailures } from '../tools/lib/acgl2-ab-lib.ts';
 
 const made: ObjectBatchRegistry[] = [];
 afterEach(() => { while (made.length) made.pop()!.dispose(); });
@@ -119,5 +119,23 @@ describe('acgl2batchempty knob and A/B arms', () => {
     // the neutrality proof runs before the skip/detach shots and carries its own noise floor
     expect(js.indexOf('emptyCtl = ndiff')).toBeGreaterThan(0);
     expect(js.indexOf('emptyCtl = ndiff')).toBeLessThan(js.indexOf('hs.skipOn = shot(bOn)'));
+  });
+});
+
+describe('the empty-batch pixel proof verdict', () => {
+  it('passes while emptyDiff stays at or under emptyCtl, fails above it, and does not check chunks that did not run the proof', () => {
+    const ok = emptyProofFailures([
+      { rep: 0, arm: 'acgl2', emptyDiff: 0, emptyCtl: 0 },
+      { rep: 1, arm: 'acgl2', emptyDiff: 3, emptyCtl: 3 },
+      { rep: 2, arm: 'acgl2', emptyDiff: 2, emptyCtl: 9 },
+      { rep: 0, arm: 'three', emptyDiff: null, emptyCtl: null },
+      { rep: 1, arm: 'three', emptyDiff: undefined, emptyCtl: undefined },
+    ]);
+    expect(ok).toEqual({ checked: 3, failures: [] });
+    const bad = emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 0, emptyCtl: 0 }, { rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
+    expect(bad.checked).toBe(2);
+    expect(bad.failures).toEqual([{ rep: 5, arm: 'acgl2-batchempty', emptyDiff: 4, emptyCtl: 3 }]);
+    // a proof that ran on one side only is not a verdict either way
+    expect(emptyProofFailures([{ rep: 0, arm: 'acgl2', emptyDiff: 9, emptyCtl: null }])).toEqual({ checked: 0, failures: [] });
   });
 });

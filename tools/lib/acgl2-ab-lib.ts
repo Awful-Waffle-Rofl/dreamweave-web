@@ -355,6 +355,25 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
 })()`;
 }
 
+/** What the frozen-state pixel proof of one chunk reports for the empty-batch hide (`hash.emptyDiff` / `hash.emptyCtl`); null when the chunk did not run it (the three arm). */
+export interface EmptyProofRecord { rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined }
+
+/**
+ * The empty-batch hide is pixel-neutral by construction (a draw of no instance writes no pixel), so a frame with the hide on may differ from the same frame with it off
+ * by no more than two frames at one setting differ from each other: `emptyDiff <= emptyCtl`. A record that breaks that is a bug to explain, not noise. Records without
+ * both numbers (the three arm, an arm whose acgl2 was off) are not checked. Returns how many were checked and the ones that failed.
+ */
+export function emptyProofFailures(records: readonly EmptyProofRecord[]): { checked: number; failures: EmptyProofRecord[] } {
+  let checked = 0;
+  const failures: EmptyProofRecord[] = [];
+  for (const r of records) {
+    if (typeof r.emptyDiff !== 'number' || typeof r.emptyCtl !== 'number') continue;
+    checked++;
+    if (r.emptyDiff > r.emptyCtl) failures.push(r);
+  }
+  return { checked, failures };
+}
+
 /** One measured chunk as the tool stores it. */
 export interface ChunkRecord { rep: number; arm: string; cpu: number[]; total: number[] }
 

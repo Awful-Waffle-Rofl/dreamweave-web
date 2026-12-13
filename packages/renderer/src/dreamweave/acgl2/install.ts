@@ -175,7 +175,7 @@ export interface Acgl2Installation {
   skipsBatch(root: THREE.Object3D): boolean;
   /** `skipsBatch` split for the object batch's walk: the frame-level part (asked once per walk) and the per-root part (asked per root, only after the first answered true). */
   skipsBatchOpen(): boolean;
-  /** The object batch hides a class's BatchedMesh while it shows no instance (`?acgl2batchempty=1`): only while the batch skip is open, because that skip is what empties the classes. */
+  /** The object batch hides a class's BatchedMesh while it shows no instance (`?acgl2batchempty`, default ON, `=0` off): only while the batch skip is open, because that skip is what empties the classes. */
   hidesEmptyBatches(): boolean;
   skipsBatchRoot(root: THREE.Object3D): boolean;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */

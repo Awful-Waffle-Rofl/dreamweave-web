@@ -13,7 +13,7 @@
  * As a sim job (give it --budget, the tool's own ceiling does not cover a hang inside one chunk): `sim submit --class batch --no-page --budget 40m --source worktree:<abs path> --repo dreamweave-web --pull runs-acgl2 -- bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-ab-uncapped.ts ...`
  * `--verdict`: after the table, print the pass/fail cell row of `acgl2` against `three` (paired per-rep delta, one-sided 95% upper bound, k of n; rule in
  * docs/performance-budgets.md, "acgl2 measurement grid and verdict rule"). Needs both arms in `--arms`. By default only the CPU column decides;
- * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails.
+ * `--verdict-gpu` (implies `--verdict`) makes the CPU+GPU-sync column count too (`--gpu-tolerance-ms`, default 0.2). Exit 4 when the verdict fails, or when the empty-batch pixel proof does (a chunk whose `emptyDiff` exceeds its `emptyCtl`: the hide is meant to change no pixel).
  * Output: <runs-dir>/<label>/uncapped.json (every chunk, frame by frame) and the markdown table on stdout.
  *
  * `--time frozen|live|both` (default frozen): `live` leaves performance.now / Date.now running in the timed reps (and the profile), so the creatures animate as they do in play; `both` runs the
@@ -36,7 +36,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, emptyProofFailures, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -97,6 +97,7 @@ async function main(): Promise<number> {
       const started = Date.now();
       const overBudget = (): boolean => budgetSpent(Date.now() - started, budgetMin);
       let verdictExit = 0;
+      const emptyProof: Array<{ rep: number; arm: string; emptyDiff: number | null | undefined; emptyCtl: number | null | undefined }> = [];
       for (const live of timeModes) {
         const records: ChunkRecord[] = [];
         const extras: Array<{ rep: number; arm: string; acc: unknown; stats: unknown; info: unknown }> = [];
@@ -106,6 +107,7 @@ async function main(): Promise<number> {
             const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; worldParticles: number | null; acc: unknown; stats: ({ draws?: number; glCalls?: number } & Record<string, unknown>) | null; info: unknown; split: { scans: number; scanned: number; memoHits: number } | null; particles: { emitters: number; particles: number; instances: number; records: number; culled: number; dropped: number; grown: number } | null };
             if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
             const hs = (r as { hash?: { same: string; same2: string; skipOn: string | null; skipOff: string | null; detach?: string | null; emptyOn?: string | null; emptyOff?: string | null; emptyDiff?: number | null; emptyCtl?: number | null; diff?: unknown; png?: { skipOnVsOff: string; skipOnVsDetach: string } | null } }).hash;
+            emptyProof.push({ rep, arm, emptyDiff: hs?.emptyDiff, emptyCtl: hs?.emptyCtl });
             log(`[ab] pixel-hash rep ${rep} ${arm} same=${hs?.same} same2=${hs?.same2} skipOn=${hs?.skipOn} skipOff=${hs?.skipOff} detach=${hs?.detach} emptyOn=${hs?.emptyOn} emptyOff=${hs?.emptyOff} emptyDiff=${hs?.emptyDiff} emptyCtl=${hs?.emptyCtl} diff=${JSON.stringify(hs?.diff ?? null)}`);
             log(`[ab] overlap rep ${rep} ${arm} ${JSON.stringify((r.info as { overlap?: unknown } | null)?.overlap ?? null)}`);
             if (hs?.png && arm === 'acgl2') for (const [k, v] of Object.entries(hs.png)) { const d = join(runsDir, label); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `diff-${k}-rep${rep}.png`), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64')); }
@@ -183,6 +185,13 @@ async function main(): Promise<number> {
           await cdp.send('Profiler.disable').catch(() => undefined);
           await cdp.detach().catch(() => undefined);
         }
+      }
+      // The empty-batch hide must not change a pixel: emptyDiff above its own noise floor fails the run (exit 4, after the results are written).
+      const proof = emptyProofFailures(emptyProof);
+      if (proof.checked > 0) log(`[ab] empty-batch pixel proof: ${proof.checked} checked, ${proof.failures.length} with emptyDiff > emptyCtl`);
+      if (proof.failures.length > 0) {
+        for (const f of proof.failures) log(`[ab] PIXEL PROOF FAILED rep ${f.rep} ${f.arm}: emptyDiff ${f.emptyDiff} > emptyCtl ${f.emptyCtl}`);
+        verdictExit = Math.max(verdictExit, 4);
       }
       return verdictExit;
     } finally {
