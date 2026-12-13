@@ -89,6 +89,12 @@ export interface PhysicsScriptDeps {
    */
   emitterPending?: (emitterInfoId: number) => Promise<void> | null;
   /**
+   * The sky cell's emitters (a SETUP sky object's CreateParticle hook, anchors tagged `skyTracked`): an owner that draws the sky itself (acgl2, A4.5b) builds the
+   * emitter and returns a handle shaped like a ParticleSystem (`stop`, `isDone`, `isDisposed`, `object3D`, `rebindParent`, and `releaseAcgl2` which the player
+   * calls instead of SpellEffects.removeParticleSystem); null = not taken, three's own sky emitter is built. Asked once per emitter, at creation.
+   */
+  skyEmitterSink?: (anchor: THREE.Object3D, info: ParticleEmitterInfo, offset: { x: number; y: number; z: number }) => ParticleSystem | null;
+  /**
    * SoundTableHook::Execute — play `soundType` from the anchor's own
    * SoundTable (CPhysicsObj::play_sound → its sound table) at `pos`.
    * Absent → SoundTable hooks are skipped.
@@ -805,13 +811,13 @@ export class PhysicsScriptPlayer {
     }
     const systems = this.objectSystems.get(anchor);
     if (systems) {
-      for (const system of systems) this.deps.spellEffects.removeParticleSystem(system);
+      for (const system of systems) this.releaseEmitter(system);
       this.objectSystems.delete(anchor);
     }
     // The object's particle manager goes with it (~CPhysicsObj).
     const byId = this.emittersById.get(anchor);
     if (byId) {
-      for (const system of byId.values()) this.deps.spellEffects.removeParticleSystem(system);
+      for (const system of byId.values()) this.releaseEmitter(system);
       this.emittersById.delete(anchor);
     }
     const pendingById = this.pendingEmitters.get(anchor);
@@ -1081,7 +1087,13 @@ export class PhysicsScriptPlayer {
     if (!byId || !system) return;
     byId.delete(emitterId >>> 0);
     this.objectSystems.get(anchor)?.delete(system);
-    this.deps.spellEffects.removeParticleSystem(system);
+    this.releaseEmitter(system);
+  }
+
+  /** An emitter goes away: a sink's handle releases itself (its owner draws it), three's goes through SpellEffects. */
+  private releaseEmitter(system: ParticleSystem): void {
+    const own = (system as unknown as { releaseAcgl2?: () => void }).releaseAcgl2;
+    if (own) own.call(system); else this.deps.spellEffects.removeParticleSystem(system);
   }
 
   /** Whether the object's emitter table holds a live emitter under `emitterId`. */
@@ -1162,17 +1174,22 @@ export class PhysicsScriptPlayer {
       const frame = (anchor.userData.skyFrame as SkyObjectFrame | undefined)
         ?? { local: new THREE.Vector3(), cell: new THREE.Vector3() };
       const skyPass = anchor.userData.skyPass as ParticleSkyPass | undefined;
-      const frameSource = makeSkyEmitterFrameSource(anchor, frame, rawOff);
-      system = this.deps.spellEffects.spawnParticleEffect(
-        info, { x: 0, y: 0, z: 0 }, undefined, sprite, undefined, { frameSource },
-      );
-      if (system && skyPass) system.setSkyPass?.(skyPass);
-      // GameSky::Draw @ 00506ff0 draws the sky cell with D3D fog set to
-      // LScape::m_override_enabled — off unless an Environs fog is up.
-      if (system) {
-        system.setFogEnabled?.(this.skyFogOverride);
-        this.pruneSkySystems();
-        this.skySystems.add(system);
+      const taken = this.deps.skyEmitterSink?.(anchor, info, rawOff) ?? null;
+      if (taken) {
+        system = taken; // drawn by the sink's owner: three builds nothing for it (no skySystems entry: the fog override is the owner's)
+      } else {
+        const frameSource = makeSkyEmitterFrameSource(anchor, frame, rawOff);
+        system = this.deps.spellEffects.spawnParticleEffect(
+          info, { x: 0, y: 0, z: 0 }, undefined, sprite, undefined, { frameSource },
+        );
+        if (system && skyPass) system.setSkyPass?.(skyPass);
+        // GameSky::Draw @ 00506ff0 draws the sky cell with D3D fog set to
+        // LScape::m_override_enabled — off unless an Environs fog is up.
+        if (system) {
+          system.setFogEnabled?.(this.skyFogOverride);
+          this.pruneSkySystems();
+          this.skySystems.add(system);
+        }
       }
     } else {
       // Every other emitter follows its parent frame — the object or the

@@ -439,6 +439,7 @@ export class SkyboxRenderer {
         // retail's before/after_sky_cell) instead of being dropped into the
         // scene at whatever world position the anchor held at spawn time.
         anchor.userData.skyTracked = true;
+        anchor.userData.skyProps = setupProps; // the carrier's properties (afterWorld = & 1, weather = & 4, & 8): the acgl2 weather emitters rebuild its retail frame from them
         // Enhanced clear nights (dreamweave/gfx/sky/clearNights.ts) keeps retail cover on a day group with weather.
         anchor.userData.skyWeather = (setupProps & 0x4) !== 0;
         // VISUAL.night-sky-vs-retail.a — the object's physics frame

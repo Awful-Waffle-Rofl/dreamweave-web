@@ -234,11 +234,11 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
   });
 
   /** Moon B's shape: ONE arc object, two batches over two surfaces (a disc, a halo): only the halo's surface has a bright border. */
-  function buildMoon() {
+  function buildMoon(fadedSlot = 41) {
     const r = rig();
     const m = addMesh(r, [PIPE_MESH_ALPHA, PIPE_MESH_ALPHA], { slotBase: 40 }); // batch 0 = slot 40 (the disc), batch 1 = slot 41 (the halo)
     const rec = makeRec(GFX[1], [addChain(r, [m])]);
-    const haloSurface = SURF0 + 41;
+    const haloSurface = SURF0 + fadedSlot; // the surface whose texture border is bright: the halo (slot 41) in Moon B
     const lib = {
       batches: r.batches, meshes: r.meshes, chains: r.chains,
       objectFor: () => rec,
@@ -260,6 +260,12 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
     expect(observe(t, 0).fades).toEqual([0, 0]); // retail edition: neither
     t.sky.update(t.input, t.cam);
     expect(observe(t, 0).fades).toEqual([0, 1]); // and back: the flag is per draw, not left over from the last object
+  });
+
+  it('the fade flag resets between batches: a Moon B variant with the FADED surface first draws [1, 0] (the second batch must not inherit the first one\'s flag)', () => {
+    const t = buildMoon(40);
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).fades).toEqual([1, 0]);
   });
 });
 

@@ -295,7 +295,9 @@ export class Particles {
    * (`CPhysicsObj::ShouldDrawParticles @ 0050fe60` is true for an examination object, which the paperdoll, the examine view and character creation objects are).
    */
   constructor(private readonly host: ParticleHost, private readonly portal: Pick<DatFileSource, 'getFileData'>, capacity = DEFAULT_INSTANCE_CAPACITY,
-    private readonly scope: ParticleScope | null = null, seq?: { next: number }) {
+    private readonly scope: ParticleScope | null = null, seq?: { next: number },
+    /** A sky layer (`createSkyLayer`): the draw is scaled about the viewer by this factor (GameSky's frustum onto ours); 1 = the world's layer. */
+    private readonly viewScale = 1) {
     this.capacity = capacity;
     this.inst = new Float32Array(capacity * INSTANCE_FLOATS);
     this.seq = seq ?? { next: 1 };
@@ -315,6 +317,37 @@ export class Particles {
       standardPipelines: pipelines,
     };
     const layer = new Particles(host, this.portal, capacity, scope, this.seq);
+    this.layers.push(layer);
+    return layer;
+  }
+
+  /**
+   * The sky layer (weather carriers, A4.5b): the emitters of the sky's Setup objects (rain and snow script carriers). `GameSky::Draw @ 00506ff0` draws the sky cell with
+   * depth test ALWAYS and no depth write, blended per surface (`SetSurface @ 0059c4d0`: additive SRCALPHA/ONE, the rest SRCALPHA/INVSRCALPHA, so an opaque batch
+   * blends too), under `Render::zfar x 4`, which the sky objects map onto ours with `viewScale` (SKY_OBJ_SCALE): the draw is scaled about the viewer, the simulation, the
+   * distances and the billboards stay in world units. The layer shares this manager's handle sequence, models and simulation and the world's frame block;
+   * the host starts its emitters with `{ matrix }` parents (`inLandCell` false: the sky cells are env cells) and draws it from `drawSky`, not from `drawOpaque`.
+   */
+  createSkyLayer(viewScale: number, capacity: number): Particles {
+    const base = this.host;
+    let src: readonly ExecPipeline[] | null = null, table: ExecPipeline[] | null = null;
+    const skyPipelines = (): readonly ExecPipeline[] | null => {
+      const std = base.standardPipelines();
+      if (!std) return null;
+      if (table && src === std) return table;
+      const gl = base.gl;
+      const blend = { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA };
+      table = std.map((p) => ({ ...p, depthTest: false, depthWrite: false, blend: p.blend ?? blend }));
+      src = std;
+      return table;
+    };
+    const host: ParticleHost = {
+      get gl() { return base.gl; }, get cache() { return base.cache; }, get executor() { return base.executor; }, get arena() { return base.arena; },
+      get textures() { return base.textures; }, get surfaces() { return base.surfaces; }, get parts() { return base.parts; }, get ubos() { return base.ubos; },
+      get programs() { return base.programs; }, get lib() { return base.lib; }, get world() { return base.world; },
+      standardPipelines: skyPipelines,
+    };
+    const layer = new Particles(host, this.portal, capacity, null, this.seq, viewScale);
     this.layers.push(layer);
     return layer;
   }
@@ -719,7 +752,7 @@ export class Particles {
       s.quat[o] = drawQ.x; s.quat[o + 1] = drawQ.y; s.quat[o + 2] = drawQ.z; s.quat[o + 3] = drawQ.w;
     }
     // One instance run per distinct mesh.
-    const inst = this.inst, cam = viewer;
+    const inst = this.inst, cam = viewer, vs = this.viewScale;
     for (let k = 0; k < nm; k++) {
       const c = s.count[k];
       s.fill[k] = 0;
@@ -744,7 +777,7 @@ export class Particles {
       let o = s.base[k] * INSTANCE_FLOATS;
       for (let j = 0; j < m; j++) {
         const i = s.order[j];
-        inst[o] = pos[i * 3] - cam.x; inst[o + 1] = pos[i * 3 + 1] - cam.y; inst[o + 2] = pos[i * 3 + 2] - cam.z; inst[o + 3] = scl[i];
+        inst[o] = (pos[i * 3] - cam.x) * vs; inst[o + 1] = (pos[i * 3 + 1] - cam.y) * vs; inst[o + 2] = (pos[i * 3 + 2] - cam.z) * vs; inst[o + 3] = scl[i] * vs;
         inst[o + 4] = s.quat[i * 4]; inst[o + 5] = s.quat[i * 4 + 1]; inst[o + 6] = s.quat[i * 4 + 2]; inst[o + 7] = s.quat[i * 4 + 3];
         inst[o + 8] = alp[i];
         o += INSTANCE_FLOATS;
