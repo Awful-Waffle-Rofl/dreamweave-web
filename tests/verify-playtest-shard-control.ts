@@ -323,6 +323,8 @@ function fakeShard(o: { gate?: 'open' | 'closed' | 'silent'; useStampsTalk?: boo
     use: async (t) => { calls.push(`use ${t}`); if (o.useStampsTalk !== false) st.talkDone = true; return { ok: true, text: 'used' }; },
     give: async (i, t) => { calls.push(`give ${i} -> ${t}`); if (o.giveStampsReturn !== false && st.hasItem > 0) { st.returnDone = true; st.hasItem--; } return { ok: true, text: 'given' }; },
     attack: async (t) => { calls.push(`attack ${t}`); return { ok: true, text: 'dead' }; },
+    travel: async () => ({ ok: false, text: 'travel is not used by the gate' }),
+    pickUp: async () => ({ ok: false, text: 'pickUp is not used by the gate' }),
     waitChat: async () => ({ ok: true, text: '' }),
   });
   return { st, serve, agent };

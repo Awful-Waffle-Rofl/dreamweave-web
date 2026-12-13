@@ -144,7 +144,7 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
     for (const [name, text] of Object.entries(js)) writeFileSync(join(assets, name), text);
   };
   const CLEAN = 'const a=1;console.warn("x");';
-  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");';
+  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");';
 
   it('passes a player bundle: stamped off and no marker', () => {
     bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });
@@ -171,6 +171,15 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
     rmSync(join(assets, 'chunk-Zz9Zz9Zz.js'));
     bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";' });
     expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected marker norender');
+  });
+  it('dwAgentTravel (the route follower\'s agent-only literal) in a player bundle fails; a test bundle without it fails the positive control', () => {
+    bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'chunk-Zz9Zz9Zz.js': 'console.log("[dwAgentTravel] trip");' });
+    const asPlayer = findAgentSurface(dist());
+    expect(asPlayer.problems.join('\n')).toContain('dwAgentTravel');
+    expect(asPlayer.hits).toEqual([{ file: 'chunk-Zz9Zz9Zz.js', marker: 'dwAgentTravel' }]);
+    rmSync(join(assets, 'chunk-Zz9Zz9Zz.js'));
+    bundle(page('dreamweave', 'on'), { 'index-AbCd1234.js': 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");' });
+    expect(findAgentSurface(dist(), { expectAgent: true }).problems.join('\n')).toContain('expected marker dwAgentTravel');
   });
   it('never reads a .map file: a source map names the markers and is not the bundle', () => {
     bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN, 'index-AbCd1234.js.map': AGENT });

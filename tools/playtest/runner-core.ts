@@ -30,6 +30,13 @@ export interface AgentPort {
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
   attack(target: string): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
+   * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them.
+   */
+  travel(timeoutMs: number): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number }>;
+  /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
+  pickUp(item: string): Promise<{ ok: boolean; text: string }>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
 }

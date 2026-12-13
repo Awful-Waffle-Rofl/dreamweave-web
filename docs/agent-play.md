@@ -107,13 +107,26 @@ exits 2 (a stale `Content` copy next to the server executable is a possible caus
 
 **Run it** (same prerequisites as the Phase 0 gate: the TEST build, the owner's local ACE with `/test` enabled, a Developer-access character):
 `npx tsx tools/playtest/run-guides.ts --character "<name>" --playbook <file> --guide UnbiddenDoorHoltburg,FacilityHub`
-(`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--shard i/n`,
-`--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
+(`--list <file>`, `--all`, `--tier A|B|C`, `--chain tools/playtest/chains/onboarding.json`; `--repeat N --stop-on-fail`, `--optional`, `--travel`, `--pickups`, `--shard i/n`,
+`--retries`, `--guide-timeout-s` (default `min(1800, 120 + 90 * actions)`, plus 300 per travel action, at most 3600), `--step-timeout-s`, `--run-timeout-s`, `--plan-only`).
 The report goes to `verification/playtest/<utc>-<label>/` (gitignored): `report.json` (schema 1), `summary.md`, and for each failed guide a
 `<guideId>/a<attempt>-r<round>/` folder (one per attempt and round, so a retry never overwrites the first attempt) with `screenshot.png`, `chat-tail.txt` (the last 80 lines), `snapshot-stamps.txt`, `snapshot-inv.txt`, `plan.json` and `failure.txt`.
 The report is rewritten after every guide (a temp file and a rename, so a killed run leaves the last whole one). Every message, chat line and report text passes through `redactSecrets` (passwords).
 **Exit codes:** 0 at least one guide held and none failed | 1 a guide failed | 2 usage, setup, sha mismatch or an aborted batch | 3 wrong build | 4 guides were selected and none held (all skipped: nothing was verified; `summary.md` opens with a warning) | 10 preflight skip.
 
+- **Travel and pickups** (`--travel`, `--pickups`; both default off, so a plain run is exactly the Phase 1 run). `--travel`: every in-step `goto npc|step|set|loc|item`
+  becomes `/test navto <same args>` plus the agent following the route the server planned (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
+  `packages/renderer/src/dreamweave/autoplay/travelController.ts` driven through the agent runtime). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
+  hasItem leaf with a known ground source is `locate item <wcid>`, then (a generator or linked item that is not on the ground) `regen item <wcid>` ONCE and a second walk to it, then
+  the existing `ac_pick_up`; a stamp leaf also checks that its stamp appeared in the step's stamp diff (the server stamps only generator-spawned items). An `ifMissing` pickup is skipped,
+  walk and all, when `assert item <wcid> >=1` already passes. **Every failure runs the action's fallback (the exact Phase 1 action) and the step is `wired`, never `pass`**: a navto ERR
+  (`noroute`, `otherrealm`, `graphfailed`, `targetgone`, `nothere`, `navdisabled`, `stopped`), no navto reply, a follower failure (`stuck`, `timeout`, ...), a refused regen, an absent item,
+  a refused pickup, an expected stamp that did not appear. A stuck walk after a travel is re-teleported with that travel's fallback goto (once; the guide is then `wired`). Each step's
+  `report.json` record carries `travel` / `pickups` entries (`outcome`, `reason`, `fallbackUsed`, `elapsedMs`), the guide record `fallbackSteps`, and the totals `travel` /
+  `pickups` (and two lines in `summary.md`) appear only when a step ran one. The guide budget grows by 300 s per travel action (at most 3600 s). `ac_travel` and `__acAgent.travel` exist
+  in the agent TEST build only: the follower has no player entry point, and `dwAgentTravel` joins the markers `check-built-assets.mjs` and `agent-build-proof.sh` refuse in a player bundle.
+  With one session and no `--dist`, a busy `--port` fails (exit 2, the same `PortBusyError` as the served bundle) unless `AC_BROWSER_PROFILE_DIR` or `--attach` is set: another port is another
+  origin, and the shared profile would import the 1.3-1.8 GB of game files again for it.
 - **Lost server.** A command with no reply AND no ping reply, a closed gate, or a gone agent daemon aborts the batch (exit 2); `report.json` names the
   guide it was on (`aborted.guide`, not recorded) and the ones not run (`pending`). `--resume <report.json>` keeps its records and runs only what is
   missing (the playbook must be the same). A timeout on one command while the ping still answers fails that guide as `env` and the batch goes on.
@@ -163,7 +176,8 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   - `npx tsx tools/playtest/parallel-probe.ts --sessions 3 --seconds 300 --walk` opens the same sessions, walks the characters about and logs the same samples (for measuring
     what a parallel run costs; it plays no guide).
 - **Tests:** `tests/verify-playtest-executor.ts` (fake shard and agent on a fake clock: pass, wired, every classification, retry and flaky, ifMissing,
-  deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking), `tests/verify-playtest-run-guides.ts` (arguments,
+  deferred posts, unplanned latches, sha check, track refusals, resume, chains, stuck walking, travel and pickups), `tests/verify-playtest-travel-glue.ts` (the page's `travel`, the `ac_travel` text and port,
+  the flags, the strict Vite port), `tests/verify-playtest-run-guides.ts` (arguments,
   chain file, report) and `tests/verify-playtest-parallel.ts` (the split, the merged report against the serial run, logins, the DevTools port seam, the sampler, the
   daemon command, the bundle). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
 

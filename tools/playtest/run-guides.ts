@@ -4,7 +4,7 @@
  *
  * Usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file>
  *          (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)
- *          [--repeat N] [--stop-on-fail] [--optional] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
+ *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
  *          [--resume <report.json>] [--plan-only] [--allow-unknown-sha] [--label <name>] [--out <dir>]
  *          [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <vite port>] [--chat-source daemon|page] [--run-timeout-s <n>]
  *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--help]
@@ -17,7 +17,10 @@
  *   --repeat N       run the whole selection N times (flake hunting); --stop-on-fail stops at the first failed guide (a chain: at the end of the first round that did not hold).
  *   --shard i/n      this machine's share of the selection (every n-th guide from the i-th): run n sim jobs, one per shard.
  *   --retries N      full retries of a failed guide, each with fresh setup (default 1); a guide that holds on a retry is flagged flaky.
- *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions). --step-timeout-s: how long one assertion is polled (default 90).
+ *   --travel         in-step gotos become a real walk: `/test navto` plus the agent following the route (the goto stays as the fallback and runs when the walk fails;
+ *                    setup gotos stay teleports). --pickups: stamp and hasItem leaves that have a known ground source (schema 2 playbook) are picked up for real (`locate item`,
+ *                    `regen item` once, `ac_pick_up`); the Phase 1 action stays as the fallback. A step where a fallback ran makes its guide `wired`, never `pass`.
+ *   --guide-timeout-s  per-guide budget; default min(1800, 120 + 90 * actions) plus 300 per travel action, at most 3600. --step-timeout-s: how long one assertion is polled (default 90).
  *   --resume <report.json>  keep that report's guide records and run only the selected guides it lacks (use it after exit 2).
  *   --plan-only      print the plans and the coverage table and exit 0: no browser, no shard, no character needed.
  *   --allow-unknown-sha  the guides sha check is strict (a ping without guidesSha=, or with `none`, exits 2); this accepts those and only warns.
@@ -52,7 +55,7 @@ import {
 import { startSampler } from './sampler.ts';
 import { formatCoverage } from './plan-guides.ts';
 import { loadPlaybookFile, PlaybookError, type GuideTier, type Playbook } from './playbook.ts';
-import { coverageRow, planGuide, planGuides, planLines, selectGuides, type Plan, type Selection } from './planner.ts';
+import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Plan, type PlanOptions, type Selection } from './planner.ts';
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
@@ -71,6 +74,10 @@ export interface RunArgs {
   repeat: number;
   stopOnFail: boolean;
   optional: boolean;
+  /** `--travel`: in-step gotos become `navto` + agent `travel` (the goto stays as the fallback). */
+  travel: boolean;
+  /** `--pickups`: stamp and hasItem leaves with a known ground source become a real pickup (the Phase 1 action stays as the fallback). */
+  pickups: boolean;
   shard: { i: number; n: number } | null;
   retries: number;
   guideTimeoutS: number | null;
@@ -101,14 +108,14 @@ export interface RunArgs {
 
 export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
-  '         [--repeat N] [--stop-on-fail] [--optional] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
+  '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
   '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -173,6 +180,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     repeat: get('repeat') === undefined ? 1 : intFlag('repeat', get('repeat')!, 1, 100),
     stopOnFail: bools.has('stop-on-fail'),
     optional: bools.has('optional'),
+    travel: bools.has('travel'),
+    pickups: bools.has('pickups'),
     shard: null,
     retries: get('retries') === undefined ? 1 : intFlag('retries', get('retries')!, 0, 5),
     guideTimeoutS: get('guide-timeout-s') === undefined ? null : numFlag('guide-timeout-s', get('guide-timeout-s')!, 10),
@@ -214,6 +223,11 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     if (out.sessions > 1 && out.repeat < 2) throw new UsageError(`--chain with --sessions ${out.sessions} runs the whole chain on every session and splits the rounds between them: give --repeat of at least 2 (a single round cannot be shared)`);
   }
   return out;
+}
+
+/** The planner's options for a run's flags (a chain overrides includeOptional: it never plans optional steps). */
+export function planOptions(args: Pick<RunArgs, 'optional' | 'travel' | 'pickups'>): PlanOptions {
+  return { includeOptional: args.optional, ...(args.travel ? { travel: true } : {}), ...(args.pickups ? { pickups: true } : {}) };
 }
 
 /** The guide ids to run, in order: the selection, then this shard's share. `readFile` is injectable for tests. */
@@ -260,17 +274,18 @@ async function main(): Promise<number> {
     if (args.chain !== null) {
       chainSpec = loadChainFile(args.chain, pb);
       ids = chainSpec.links.map((l) => l.id);
-      plans = chainSpec.links.map((l) => planGuide(pb, l.id, { includeOptional: false }));
-    } else { ids = selectIds(args, pb); plans = planGuides(pb, ids, { includeOptional: args.optional }); }
+      plans = chainSpec.links.map((l) => planGuide(pb, l.id, { ...planOptions(args), includeOptional: false }));
+    } else { ids = selectIds(args, pb); plans = planGuides(pb, ids, planOptions(args)); }
   } catch (e) {
     console.error(e instanceof PlaybookError ? `${args.playbook}: ${e.message}` : e instanceof ChainError || e instanceof UsageError ? e.message : `cannot plan: ${(e as Error).message}`);
     return EXIT.SETUP;
   }
+  if (args.pickups && pb.schema < 2) console.error('note: --pickups has no effect on a schema 1 playbook (no carriers or items)');
   if (plans.length === 0) { console.error('the selection is empty (this shard has no guide?)'); return EXIT.SETUP; }
 
   if (args.planOnly) {
     for (const p of plans) { for (const l of planLines(p)) console.log(l); console.log(''); }
-    for (const l of formatCoverage(plans.map(coverageRow))) console.log(l);
+    for (const l of formatCoverage(plans.map((p) => coverageRowFor(p, planOptions(args))))) console.log(l);
     return EXIT.PASS;
   }
   // Parallel: never more sessions than there is work to share (guides, or the rounds of a chain).

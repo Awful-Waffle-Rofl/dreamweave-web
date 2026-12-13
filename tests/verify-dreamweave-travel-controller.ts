@@ -461,6 +461,58 @@ describe('travel controller: the Start (stale entry state, throttle, restart of 
     expect(second.out).toMatchObject({ reason: 'cancelled' });
   });
 
+  it('N1: a store change during the throttle gap does not cut it short: the Start still waits the whole START_GAP_MS', async () => {
+    const t = setup();
+    const first = track(t.controller.start(0));
+    t.store.apply(pending(0));
+    t.store.apply(cleared(NavClearReason.NoRoute, 0));
+    await t.tick();
+    expect(first.out).toMatchObject({ reason: 'noroute' });
+    const second = track(t.controller.start(0));
+    await t.tick(100);
+    t.store.apply(snap([WALK], 0, 3)); // another indicator's route lands mid-gap: wakes the wait
+    await t.tick(100);
+    t.store.apply(snap([WALK], 1, 3));
+    await t.tick(START_GAP_MS - 201);
+    expect(t.started).toEqual([0]); // 249 ms in: not yet
+    await t.tick(1);
+    expect(t.started).toEqual([0, 0]);
+    t.controller.cancel();
+    await t.tick();
+    expect(second.out).toMatchObject({ reason: 'cancelled' });
+  });
+
+  it('N2: restarting the indicator already routed, the old route ADVANCING (a different step) is not the new route either: only a Pending is', async () => {
+    const t = setup();
+    t.store.apply(snap([PORTAL, WALK], 0, 0));
+    const trip = track(t.controller.start(0));
+    await t.tick();
+    t.store.apply(snap([PORTAL, WALK], 1, 0)); // the old route moved on to its next step
+    await t.tick(500);
+    expect(t.log).toEqual([]);
+    expect(trip.out).toBeNull();
+    t.store.apply(pending(0));
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+
+  it('N2 control: starting an indicator nothing was routed for, the first route of it is the answer with no Pending needed', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0, 3)); // another indicator holds a route
+    const trip = track(t.controller.start(0));
+    await t.tick();
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.controller.cancel();
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ reason: 'cancelled' });
+  });
+
   it('restarting the indicator already routed: a re-send of the old route\'s very step is not the new route', async () => {
     const t = setup();
     t.store.apply(snap([PORTAL, WALK], 0, 0));

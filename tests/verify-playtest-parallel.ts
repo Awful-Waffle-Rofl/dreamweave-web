@@ -248,7 +248,7 @@ function passingPorts(log: string[]): ExecPorts {
   };
   return {
     control: { call, until: (verb, args) => call(verb, args), recentChat: () => [] },
-    agent: { walkTo: async () => ({ ok: true, text: 'arrived' }), use: async () => ({ ok: true, text: 'done' }), give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }) },
+    agent: { walkTo: async () => ({ ok: true, text: 'arrived' }), use: async () => ({ ok: true, text: 'done' }), give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), travel: async () => ({ ok: true, text: 'arrived' }), pickUp: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }) },
     log: (l) => log.push(l), now: () => 0, sleep: async () => undefined, dumpFailure: async () => null,
   };
 }

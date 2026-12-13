@@ -17,6 +17,11 @@
  * A server that answers neither the command nor a ping, a closed `/test` gate and a page that cannot send chat abort the whole batch (`AbortBatch`):
  * the report names the guide it was on and `--resume` runs it again.
  *
+ * Travel and pickups (planner `--travel` / `--pickups`): an agent `travel` follows the route the shard's `navto` set up (AgentPort.travel); a `pickUp` locates the
+ * item (`locate item`), respawns it once from its generator (`regen item`) when it is a generator or linked item that is not on the ground, and picks it up
+ * (AgentPort.pickUp). Whatever fails runs the action's `fallback` (the exact Phase 1 action), and a step where any fallback ran makes the guide `wired`, never
+ * `pass` (owner ruling). Each is recorded on the step (`travel`, `pickups`) and totalled in the report.
+ *
  * Soft deadlines: the guide timeout is checked between operations and cancels the shard polls; an agent tool that never returns is bounded by its own
  * tool timeout and the run deadline of the CLI, not by the guide timeout.
  */
@@ -27,7 +32,7 @@ import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction } from './planner.ts';
 import type { Action, Assertion, Plan, PlannedStep, Target } from './planner.ts';
 import { recordKey, writeFailureFiles } from './report.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, Report, StampDiffEntry, StepRecord } from './report.ts';
+import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -76,11 +81,37 @@ export interface ExecOptions {
 export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
 const PING_MS = 8000;
+/** How long a `navto` waits for its reply: the server plans the route before it answers (more than a goto's instant teleport). */
+const NAVTO_REPLY_MS = 30_000;
 
-/** `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions. */
+/** Seconds a guide's budget grows by for each `travel` action in its steps (a route can take minutes), and the ceiling that growth stops at. */
+export const TRAVEL_BUDGET_S = 300;
+export const TRAVEL_BUDGET_CAP_S = 3600;
+
+/**
+ * `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions, plus TRAVEL_BUDGET_S for every `travel` action in the
+ * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly.
+ */
 export function defaultGuideTimeoutMs(plan: Plan): number {
   const n = plan.setup.length + plan.steps.reduce((k, s) => k + s.actions.length, 0);
-  return Math.min(1800, 120 + 90 * n) * 1000;
+  const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels) * 1000;
+}
+
+type ShardAction = Extract<Action, { kind: 'shard' }>;
+type TravelAction = Extract<Action, { kind: 'agent'; op: 'travel' }>;
+type PickUpAction = Extract<Action, { kind: 'agent'; target: Target }> & { op: 'pickUp' };
+const isTravel = (a: Action): a is TravelAction => a.kind === 'agent' && a.op === 'travel';
+const isPickUp = (a: Action): a is PickUpAction => a.kind === 'agent' && a.op === 'pickUp';
+/** A `/test goto ...` shard action: the teleport a travel replaced and a stuck walk is put back with. */
+const isGotoShard = (a: Action): a is ShardAction => a.kind === 'shard' && a.verb.startsWith('goto ');
+
+/** A short token of `[a-z0-9:_-]` for a reason field in the report: free text from the server or the page never lands there verbatim. */
+const reasonToken = (s: string): string => s.toLowerCase().replace(/[^a-z0-9:_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'unknown';
+
+/** The `navto` verb of a `goto` fallback: `goto npc 12` -> `navto npc 12`. Null for anything else. */
+export function navtoOf(fallback: Action): string | null {
+  return fallback.kind === 'shard' && /^goto (?:npc|step|set|loc|item) /.test(fallback.verb) ? `navto ${fallback.verb.slice('goto '.length)}` : null;
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------- errors
@@ -219,6 +250,7 @@ interface Outcome {
   steps: StepRecord[];
   ms: number;
   latchedBy: string | null;
+  fallbackSteps: string[];
 }
 
 interface Deferred {
@@ -239,6 +271,8 @@ class Attempt implements AttemptApi {
   private readonly walkTries: number;
   private current: StepRecord | null = null;
   private inSetup = false;
+  /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
+  readonly fallbackSteps: string[] = [];
   /** Index (in plan.steps) of the latest step that read done before its turn (an effect the planner does not model), and its id. */
   private latchedUpTo = -1;
   latchedBy: string | null = null;
@@ -277,9 +311,9 @@ class Attempt implements AttemptApi {
     }
   }
 
-  private shardCall(label: string, verb: string, args: string[]): Promise<ShardResult> {
+  private shardCall(label: string, verb: string, args: string[], timeoutMs?: number): Promise<ShardResult> {
     return this.guard(label, [verb, ...args].join(' '), () => this.ports.control.call(verb, args, {
-      pendRetries: this.o.pendRetries ?? 5, pendDelayMs: this.o.pendDelayMs ?? 1500, cancelled: this.timedOut,
+      pendRetries: this.o.pendRetries ?? 5, pendDelayMs: this.o.pendDelayMs ?? 1500, cancelled: this.timedOut, ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     }));
   }
 
@@ -318,6 +352,24 @@ class Attempt implements AttemptApi {
     if (toks[0] === 'goto' && toks[1] === 'npc' && toks[2]) this.names.set(toks[2], name);
     else if (toks[0] === 'goto' && toks[1] === 'step') this.lastGotoName = name;
     else if ((toks[0] === 'give' || toks[0] === 'spawn') && toks[1]) this.names.set(toks[1], name);
+    else if ((toks[0] === 'goto' || toks[0] === 'navto' || toks[0] === 'locate') && toks[1] === 'item' && toks[2]) this.names.set(toks[2], name);
+  }
+
+  /**
+   * A shard call whose status the caller judges: the same gate check and name learning as `sh`, but an ERR is returned, not thrown. A reply that never came
+   * (an env GuideFailure from the ping check) is returned as null; a lost server (AbortBatch) and a spent guide budget still throw.
+   */
+  private async shReply(verb: string, label: string, timeoutMs?: number): Promise<ShardResult | null> {
+    const toks = verb.trim().split(/\s+/);
+    try {
+      const r = await this.shardCall(label, toks[0], toks.slice(1), timeoutMs);
+      if (r.verb === 'gate' && r.status === 'ERR') throw new AbortBatch('setup', `the /test gate closed mid-run (${describeResult(r)})`);
+      this.learnName(toks, r);
+      return r;
+    } catch (e) {
+      if (e instanceof GuideFailure && e.classification === 'env') return null;
+      throw e;
+    }
   }
 
   private nameOf(t: Target, allowGoto: boolean): string {
@@ -363,7 +415,7 @@ class Attempt implements AttemptApi {
     throw new GuideFailure(label, 'runner', `${what} did not succeed after ${this.walkTries} tries; last: ${last.slice(0, 300)}`);
   }
 
-  private async agentCall(fn: () => Promise<{ ok: boolean; text: string }>): Promise<{ ok: boolean; text: string }> {
+  private async agentCall<T extends { ok: boolean; text: string }>(fn: () => Promise<T>): Promise<T> {
     try {
       const r = await fn();
       // A tool that answers "no daemon" instead of throwing is the same loss: abort, do not fail every later guide one by one.
@@ -378,8 +430,8 @@ class Attempt implements AttemptApi {
   }
 
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
-    // travel / pickUp are planned only with the planner's travel / pickups options; the executor port for them is a later task.
-    if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} is not implemented in the executor yet`);
+    // travel / pickUp have their own procedures (doTravel, doPickUp); one reaching here is a fallback that is itself a travel or pickup, which no plan has.
+    if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} cannot run as a fallback`);
     const target = this.nameOf(a.target, true);
     const ag = this.ports.agent;
     // Snapshot stamps around the action so a step records what its agent action wrote (and a failure can say who wrote what).
@@ -415,27 +467,186 @@ class Attempt implements AttemptApi {
 
   // ---------------------------------------------------------------------------------------------------------------------------------- steps
 
-  // TODO(executor port): the stuck-walk retry below scans for a shard `goto ` before the stuck agent action. A travel plan has none (the goto is the
-  // `fallback` of the `travel` action), so it throws "no goto to retry from"; the port must also look inside `travel` fallbacks.
+  // ----------------------------------------------------------------------------------------------------------------------- travel and pickups
+
+  /** Run `a` as a plain action: the shape a `fallback` has (a shard verb; a wait or a plain agent action also work). */
+  private async runPlain(a: Action, label: string, rec: StepRecord): Promise<void> {
+    if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); return; }
+    if (a.kind === 'shard') { await this.runShard(a, label, rec); return; }
+    await this.runAgent(a, label, rec);
+  }
+
+  /** Mark the step as one where a fallback ran, then run it. `fb` absent is a plan defect. */
+  private async runFallback(fb: Action | undefined, label: string, rec: StepRecord, why: string): Promise<void> {
+    if (!this.fallbackSteps.includes(label)) this.fallbackSteps.push(label);
+    if (fb === undefined) throw new GuideFailure(label, 'runner', `${why}, and the action has no fallback to run`);
+    this.log(`step ${label}: ${why}; running the fallback ${describeAction(fb)}`);
+    await this.runPlain(fb, label, rec);
+  }
+
+  /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
+  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord): Promise<void> {
+    const t0 = this.now();
+    let reason: string | null = null;
+    let detail = '';
+    if (navto === null) { reason = 'nonavto'; detail = `no navto verb: the fallback ${describeAction(a.fallback)} has no navto twin`; }
+    else {
+      const reply = await this.shReply(navto, label, NAVTO_REPLY_MS);
+      this.note(rec, `shard ${navto} => ${reply === null ? 'no reply' : describeResult(reply)}`);
+      if (reply === null) { reason = 'noreply'; detail = `no reply to ${navto}`; }
+      else if (reply.status !== 'OK') { reason = reply.reason ?? reply.status.toLowerCase(); detail = describeResult(reply); }
+    }
+    let elapsedMs = 0;
+    if (reason === null) {
+      const r = await this.agentCall(() => this.ports.agent.travel(a.timeoutMs));
+      elapsedMs = r.elapsedMs ?? this.now() - t0;
+      if (r.ok) {
+        (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs });
+        this.note(rec, `${describeAction(a)} => arrived: ${r.text.slice(0, 160)}`);
+        return;
+      }
+      reason = r.reason !== undefined && r.reason !== null ? r.reason : 'error';
+      detail = r.text.slice(0, 200);
+    }
+    const trace: TravelTrace = { outcome: 'failed', reason: reasonToken(reason), fallbackUsed: true, elapsedMs: elapsedMs || this.now() - t0 };
+    (rec.travel ??= []).push(trace);
+    this.note(rec, `${describeAction(a)} => failed (${reason}): ${detail}`);
+    await this.runFallback(a.fallback, label, rec, `travel failed (${reason})`);
+  }
+
+  /** Walk to item `wcid` the way the plan did: `navto item` + travel (the plan's own travel action, for its budget) when the step travels, else the teleporting `goto item`. */
+  private async walkToItem(wcid: number, via: TravelAction | null, label: string, rec: StepRecord): Promise<void> {
+    const gotoItem: Action = { kind: 'shard', verb: `goto item ${wcid}` };
+    if (via !== null) await this.doTravel(`navto item ${wcid}`, { kind: 'agent', op: 'travel', timeoutMs: via.timeoutMs, fallback: gotoItem }, label, rec);
+    else await this.runPlain(gotoItem, label, rec);
+  }
+
+  /** `locate item <wcid>`: the reply (kind=live|generator|linked|plain ...), or a failure token (`locate:<reason>`) when it did not answer OK. */
+  private async locate(wcid: number, label: string): Promise<{ kind: string; nostamp: boolean } | { fail: string }> {
+    const r = await this.shReply(`locate item ${wcid}`, label);
+    if (r === null) return { fail: 'locate:noreply' };
+    if (r.status !== 'OK') return { fail: `locate:${r.reason ?? r.status.toLowerCase()}` };
+    return { kind: r.kv.kind ?? 'unknown', nostamp: r.kv.nostamp === '1' };
+  }
+
+  /**
+   * Pick up a ground item for real: locate it, respawn it once from its generator when it is a generator or linked item that is not on the ground, walk to it
+   * again after a respawn, pick it up, and (stamp leaf) check the stamp it was to write appeared. Every failure, and a pickup that wrote no expected stamp,
+   * runs the action's fallback and makes the step `wired`.
+   */
+  private async doPickUp(a: PickUpAction, via: TravelAction | null, label: string, rec: StepRecord): Promise<void> {
+    const t0 = this.now();
+    const wcid = a.target.wcid;
+    let regen = false;
+    const finish = async (outcome: PickupTrace['outcome'], reason: string | null, line: string): Promise<void> => {
+      (rec.pickups ??= []).push({ outcome, reason: reason === null ? null : reasonToken(reason), fallbackUsed: outcome === 'fallback', regen, elapsedMs: this.now() - t0 });
+      this.note(rec, `${describeAction(a)} => ${line}`);
+      if (outcome === 'fallback') await this.runFallback(a.fallback, label, rec, `pickup of ${wcid} failed (${reason})`);
+    };
+
+    let loc = await this.locate(wcid, label);
+    if ('fail' in loc) return finish('fallback', loc.fail, `fallback: ${loc.fail}`);
+    if (loc.kind !== 'live') {
+      if (loc.kind !== 'generator' && loc.kind !== 'linked') return finish('fallback', 'notpresent', `fallback: ${wcid} is not on the ground (kind=${loc.kind}) and no generator can respawn it`);
+      regen = true;
+      const rg = await this.shReply(`regen item ${wcid}`, label);
+      this.note(rec, `shard regen item ${wcid} => ${rg === null ? 'no reply' : describeResult(rg)}`);
+      if (rg === null || rg.status !== 'OK') { const why = `regen:${rg === null ? 'noreply' : rg.reason ?? rg.status.toLowerCase()}`; return finish('fallback', why, `fallback: ${why}`); }
+      loc = await this.locate(wcid, label);
+      if ('fail' in loc) return finish('fallback', loc.fail, `fallback: ${loc.fail}`);
+      if (loc.kind !== 'live') return finish('fallback', 'notpresent', `fallback: ${wcid} is still not on the ground after the respawn (kind=${loc.kind})`);
+      // The respawn put it by its generator: walk there, as the plan walked to the item.
+      await this.walkToItem(wcid, via, label, rec);
+    }
+
+    const name = this.nameOf(a.target, false);
+    const before = await this.stamps();
+    const r = await this.agentCall(() => this.ports.agent.pickUp(name));
+    const after = before === null ? null : await this.stamps();
+    const diff = before !== null && after !== null ? diffStamps(before, after) : [];
+    if (before !== null && after !== null) rec.stampDiff = mergeDiffs(rec.stampDiff, diff);
+    if (!r.ok) return finish('fallback', 'pickup', `fallback: pick up ${name}: ${r.text.slice(0, 160)}`);
+    if (a.expectStamp !== undefined) {
+      const want = a.expectStamp.toLowerCase();
+      if (!diff.some((d) => d.name.toLowerCase() === want && d.to !== null)) {
+        const why = `nostamp:${a.expectStamp}`;
+        return finish('fallback', why, `fallback: picked up ${name} but stamp ${a.expectStamp} did not appear${loc.nostamp ? ' (the server said nostamp=1: a pickup of this item does not stamp)' : ''}${before === null || after === null ? ' (no stamp snapshot to compare)' : ''}`);
+      }
+    }
+    return finish('real', null, `picked up ${name}: ${r.text.slice(0, 160)}`);
+  }
+
+  /** `navto item W` / `goto item W` shard actions, and a travel whose fallback is `goto item W`: the walk a pickup of W is preceded by. */
+  private static walksToItem(a: Action, wcid: number): boolean {
+    const verb = (v: string): boolean => v === `navto item ${wcid}` || v === `goto item ${wcid}`;
+    if (a.kind === 'shard') return verb(a.verb);
+    return isTravel(a) && a.fallback.kind === 'shard' && verb(a.fallback.verb);
+  }
+
+  /** For each `pickUp` with ifMissing: the index where its walk group starts, mapped to the pickUp's index. */
+  private heldChecks(step: PlannedStep): Map<number, number> {
+    const out = new Map<number, number>();
+    step.actions.forEach((a, p) => {
+      if (!isPickUp(a) || a.ifMissing !== true) return;
+      let s = p;
+      while (s > 0 && Attempt.walksToItem(step.actions[s - 1], a.target.wcid)) s--;
+      out.set(s, p);
+    });
+    return out;
+  }
+
+  /** At the start of a pickup's walk group: when the item is already carried, the whole group (walk and pickup) is skipped. */
+  private async skipIfHeld(step: PlannedStep, rec: StepRecord, from: number, pick: number): Promise<boolean> {
+    const a = step.actions[pick] as PickUpAction;
+    const held = await this.shardCall(step.id, 'assert', ['item', String(a.target.wcid), '>=1']);
+    if (held.status !== 'PASS') return false;
+    for (let k = from; k <= pick; k++) this.note(rec, `${describeAction(step.actions[k])} => skipped (already held)`);
+    (rec.pickups ??= []).push({ outcome: 'held', reason: null, fallbackUsed: false, regen: false, elapsedMs: 0 });
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------------------------- steps
+
   private async runActions(step: PlannedStep, rec: StepRecord): Promise<void> {
     let reteleported = false;
+    const heldAt = this.heldChecks(step);
     for (let i = 0; i < step.actions.length; i++) {
       const a = step.actions[i];
       this.checkDeadline(step.id);
+      const pick = heldAt.get(i);
+      if (pick !== undefined) {
+        heldAt.delete(i);
+        if (await this.skipIfHeld(step, rec, i, pick)) { i = pick; continue; }
+      }
       if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); continue; }
-      if (a.kind === 'shard') { await this.runShard(a, step.id, rec); continue; }
+      if (a.kind === 'shard') {
+        // A `navto` the plan put right before a `travel` is that travel's first half: its ERR is a travel failure (the fallback runs), not a step failure.
+        const nx = step.actions[i + 1];
+        if (a.verb.startsWith('navto ') && nx !== undefined && isTravel(nx)) { await this.doTravel(a.verb, nx, step.id, rec); i++; continue; }
+        await this.runShard(a, step.id, rec);
+        continue;
+      }
       try {
-        await this.runAgent(a, step.id, rec);
+        if (isTravel(a)) await this.doTravel(navtoOf(a.fallback), a, step.id, rec);
+        else if (isPickUp(a)) await this.doPickUp(a, step.actions.slice(0, i).filter(isTravel).reverse().find((b) => Attempt.walksToItem(b, a.target.wcid)) ?? null, step.id, rec);
+        else await this.runAgent(a, step.id, rec);
       } catch (e) {
         if (!(e instanceof StuckWalking)) throw e;
-        // Stuck: put the character back with the step's own goto and try the agent action once more.
-        let g = -1;
-        for (let j = i - 1; j >= 0 && g < 0; j--) { const b = step.actions[j]; if (b.kind === 'shard' && b.verb.startsWith('goto ')) g = j; }
-        if (reteleported || g < 0) throw new GuideFailure(step.id, 'runner', `stuck walking${reteleported ? ' again after a re-teleport' : ' and the step has no goto to retry from'}: ${e.message}`);
+        // Stuck: put the character back with the step's own goto (or the goto a travel carries as its fallback) and try the agent action once more.
+        let g: ShardAction | null = null;
+        let viaTravelFallback = false;
+        for (let j = i - 1; j >= 0 && g === null; j--) {
+          const b = step.actions[j];
+          if (isGotoShard(b)) g = b;
+          else if (isTravel(b) && isGotoShard(b.fallback)) { g = b.fallback; viaTravelFallback = true; }
+        }
+        if (reteleported || g === null) throw new GuideFailure(step.id, 'runner', `stuck walking${reteleported ? ' again after a re-teleport' : ' and the step has no goto to retry from'}: ${e.message}`);
         reteleported = true;
-        this.log(`step ${step.id}: stuck walking, re-teleporting with "${(step.actions[g] as { verb: string }).verb}"`);
+        this.log(`step ${step.id}: stuck walking, re-teleporting with "${g.verb}"`);
         this.note(rec, `stuck walking: re-teleport`);
-        await this.runShard(step.actions[g] as Extract<Action, { kind: 'shard' }>, step.id, rec);
+        // The goto of a travel is a Phase 1 shortcut: using it makes the step `wired` (a plain step goto is the step's own action and does not).
+        if (viaTravelFallback && !this.fallbackSteps.includes(step.id)) this.fallbackSteps.push(step.id);
+        await this.runShard(g, step.id, rec);
         await this.sleep(2000);
         i--; // the same agent action again
       }
@@ -596,9 +807,9 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
   try {
     await a.run();
-    const result: GuideResult = plan.mode === 'full' && a.latchedBy === null ? 'pass' : 'wired';
-    log(`[run] ${plan.guideId} ${result.toUpperCase()}`);
-    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy };
+    const result: GuideResult = plan.mode === 'full' && a.latchedBy === null && a.fallbackSteps.length === 0 ? 'pass' : 'wired';
+    log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}`);
+    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
   } catch (e) {
     if (e instanceof AbortBatch) throw e;
     const f = e instanceof GuideFailure
@@ -606,7 +817,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, dumpKey(plan.guideId, attempt, o.repeat), f.step, f.message) : null;
-    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy };
+    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
   }
 }
 
@@ -641,6 +852,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     if (o.repeat !== undefined && o.repeat > 1) rec.repeat = o.repeat;
     if (rec.flaky && first) rec.firstFailure = first;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
+    if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;
     return rec;
   }
 }

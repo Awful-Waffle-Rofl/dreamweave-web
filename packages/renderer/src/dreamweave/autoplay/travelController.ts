@@ -144,6 +144,8 @@ export class TravelController {
   private readonly limits: TravelLimits;
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
+  /** A Pending for this trip's indicator arrived after its Start went out (seen on the store change itself, so a Pending and the route right behind it in one tick are not merged away). */
+  private pendingSeen = false;
 
   /** The outcome of the most recent finished trip. */
   lastOutcome: TravelOutcome | null = null;
@@ -210,6 +212,8 @@ export class TravelController {
   private log(text: string): void { this.deps.log?.(`travel: ${text}`); }
 
   private onStoreChange = (): void => {
+    const now = this.deps.store.state;
+    if (now.kind === 'pending' && now.indicator === this.indicatorNow) this.pendingSeen = true;
     const f = this.inflight;
     if (f && !f.why) {
       const st = this.deps.store.state;
@@ -232,13 +236,16 @@ export class TravelController {
       } else {
         if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
         // The server drops Starts past 8 per rolling 2 s without an answer: a Start follows the previous one by START_GAP_MS at least.
-        const gap = this.lastStartAt === null ? 0 : START_GAP_MS - (this.deps.now() - this.lastStartAt);
-        if (gap > 0) {
+        // waitChange also returns on any store change, so wait in a loop until the gap has really elapsed (a route re-send during it must not cut it short).
+        for (;;) {
+          const gap = this.lastStartAt === null ? 0 : START_GAP_MS - (this.deps.now() - this.lastStartAt);
+          if (gap <= 0) break;
           await this.waitChange(gap);
           if (this.cancelled) throw this.fail('cancelled', 'cancelled');
-          entry = store.state;
         }
+        entry = store.state;
         this.lastStartAt = this.deps.now();
+        this.pendingSeen = false;
         if (!this.deps.startRoute) throw this.fail('noroute', 'no way to send a route request');
         // Not sent: the feed debounces a repeat Start while the first one is still awaiting its answer (or the send failed).
         if (!this.deps.startRoute(want ?? -1)) throw this.fail('busy', 'a Start for this indicator is still awaiting an answer');
@@ -266,6 +273,8 @@ export class TravelController {
   private async loop(mode: 'start' | 'follow', indicator: number | null, entry: NavState): Promise<never> {
     const { store, now } = this.deps;
     let sawOwn = mode === 'follow';
+    // Restarting the indicator that is already routed: a route of that indicator is then the OLD route advancing or re-sent, so only a Pending announces the new one.
+    const restartsHeld = mode === 'start' && (entry.kind === 'route' || entry.kind === 'pending') && entry.indicator === indicator;
     // The route held when the Start went out: a re-send of its very step is not the new route (a new one is announced by Pending).
     const entryKey = mode === 'start' ? stepKey(entry) : null;
     let planWaitSince: number | null = null;
@@ -279,13 +288,14 @@ export class TravelController {
         this.lastCurrent = state.current;
         this.maxCurrent = Math.max(this.maxCurrent, state.current);
       }
+      if (restartsHeld && this.pendingSeen) sawOwn = true;
       // After a Start, the held state stays the old one until the server answers; the old route's own end (Cleared, Stopped,
       // for the same indicator) arrives first and is not this trip's answer.
       let action: FollowAction;
-      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped) || (entryKey !== null && stepKey(state) === entryKey))) {
+      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped) || (entryKey !== null && stepKey(state) === entryKey) || (restartsHeld && state.kind === 'route' && state.indicator === indicator))) {
         action = { kind: 'wait', why: 'pending' };
       } else {
-        if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator) sawOwn = true;
+        if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator && (state.kind === 'pending' || !restartsHeld)) sawOwn = true;
         const key = stepKey(state);
         const last: FollowLast | null = attempt && key !== null && attempt.key === key
           ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt }
