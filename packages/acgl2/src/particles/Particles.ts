@@ -48,7 +48,7 @@ import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
 import { PART_CELL } from '../world/PartFlags.js';
-import { Frustum } from '../world/Frustum.js';
+import { Frustum, sphereVisibleIn } from '../world/Frustum.js';
 
 /** `CPhysicsObj::update_object` @ 00515d10's constants (.rdata `MAX_QUANTUM` = 0.2, `MIN_QUANTUM` = 1/30; the 0.0002 and 2.0 are immediates in the function). */
 export const PARTICLE_MAX_QUANTUM = 0.2;
@@ -267,6 +267,8 @@ export class Particles {
   /** The staging buffer may grow up to this (the world layer only; a viewport or sky layer keeps its fixed size). */
   private readonly maxCapacity: number;
   private readonly frustum = new Frustum();
+  /** The culling sphere (x, y, z, radius), written per emitter and passed to the frustum as an array, never as computed arguments. */
+  private readonly cullSphere = new Float64Array(4);
   private frustumKnown = false;
   private used = 0;
   private recCap = 256;
@@ -848,8 +850,10 @@ export class Particles {
     if (cull && hiX >= loX) {
       if (model.reach < 0) model.reach = this.reachOf(model, lib);
       const rx = (hiX - loX) * 0.5, ry = (hiY - loY) * 0.5, rz = (hiZ - loZ) * 0.5;
-      const rad = Math.sqrt(rx * rx + ry * ry + rz * rz) + maxScale * model.reach;
-      if (!this.frustum.sphereVisible((loX + hiX) * 0.5, (loY + hiY) * 0.5, (loZ + hiZ) * 0.5, rad)) {
+      const cs = this.cullSphere;
+      cs[0] = (loX + hiX) * 0.5; cs[1] = (loY + hiY) * 0.5; cs[2] = (loZ + hiZ) * 0.5;
+      cs[3] = Math.sqrt(rx * rx + ry * ry + rz * rz) + maxScale * model.reach;
+      if (!sphereVisibleIn(this.frustum, cs)) {
         this.stats.culled++;
         for (let k = 0; k < nm; k++) { s.count[k] = 0; s.fill[k] = 0; s.base[k] = -1; }
         return;

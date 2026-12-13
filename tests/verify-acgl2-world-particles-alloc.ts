@@ -16,7 +16,7 @@ import type { ParticleFrameSource } from '../packages/renderer/src/effects/Parti
 import { SpellEffects } from '../packages/renderer/src/effects/SpellEffects.js';
 import { WorldParticleAdopter } from '../packages/renderer/src/dreamweave/acgl2/worldParticles.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
-import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, frame, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
 const info = (): ParticleEmitterInfo => ({
@@ -27,7 +27,8 @@ const info = (): ParticleEmitterInfo => ({
 }) as unknown as ParticleEmitterInfo;
 
 describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate nothing once warm', () => {
-  it('4 adopted emitters (opaque and alpha batches), the adopter walked and acgl2\'s beginFrame run every frame: under the probe ceiling, with a positive control', () => {
+  // `view` is the frame's camera: none (no frustum cull), in front of the emitters (the cull test runs and keeps them), behind them (the cull test rejects every emitter).
+  for (const view of ['none', 'in view', 'all culled'] as const) it(`4 adopted emitters (opaque and alpha batches), the adopter walked and acgl2's beginFrame run every frame, frustum: ${view}: under the probe ceiling, with a positive control`, () => {
     const r = rig();
     const mesh = addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_ALPHA]);
     const rec = makeRec(HW, [addChain(r, [mesh])]);
@@ -44,12 +45,13 @@ describe('WorldParticleAdopter.frame and the layout of adopted emitters allocate
     for (let i = 0; i < 4; i++) fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, undefined, undefined, { frameSource: src });
     fx.update(1 / 60);
     const cam = new Float64Array([38, 3, 50]);
-    const f = { cameraPos: cam, degMul: 0 };
+    const fr = view === 'in view' ? frame([38, 3, 30]) : view === 'all culled' ? frame([38, 3, 90]) : null;
+    const f = fr ? { cameraPos: fr.cameraPos, view: fr.view, proj: fr.proj, degMul: 0 } : { cameraPos: cam, degMul: 0 };
     const step = (): void => { adopter.frame(p); p.beginFrame(f); };
     for (let i = 0; i < 8; i++) step();
     expect(adopter.adoptedCount).toBe(4);
     expect(p.stats.emitters).toBe(4);
-    expect(p.stats.instances).toBeGreaterThan(0);
+    if (view === 'all culled') { expect(p.stats.culled).toBe(4); expect(p.stats.instances).toBe(0); } else { expect(p.stats.culled).toBe(0); expect(p.stats.instances).toBeGreaterThan(0); }
     expect(p.stats.dropped).toBe(0);
     const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
     console.log(`WorldParticleAdopter.frame + Particles.beginFrame: ${describeAlloc(got)}`);
