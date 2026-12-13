@@ -73,7 +73,9 @@ function somWith(roots: THREE.Object3D[], states: number[] = []): ServerObjectMa
   return som;
 }
 
-const rayDown = (): THREE.Raycaster => new THREE.Raycaster(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1));
+/** A ray down -z at x, off the box diagonals (a ray through a triangle edge would count two hits per face). */
+const rayAt = (x: number): THREE.Raycaster => new THREE.Raycaster(new THREE.Vector3(x + 0.13, 0.07, 20), new THREE.Vector3(0, 0, -1));
+const rayDown = (): THREE.Raycaster => rayAt(0);
 
 /** Both pick paths the live client can run. */
 const bothPaths = (f: () => void): void => { for (const on of [false, true]) { setPickPrefilterOverride(on); f(); } };
@@ -155,7 +157,7 @@ describe('ServerObjectManager.pickAtScreenPos - only drawn meshes are found', ()
     const som = somWith([root]);
     bothPaths(() => expect(som.pickAtScreenPos(rayDown())).toBeNull());
     // control: the same ray at the drawn mesh finds the object
-    bothPaths(() => expect(som.pickAtScreenPos(new THREE.Raycaster(new THREE.Vector3(4, 0, 20), new THREE.Vector3(0, 0, -1)))?.obj.guid).toBe(OBJ));
+    bothPaths(() => expect(som.pickAtScreenPos(rayAt(4))?.obj.guid).toBe(OBJ));
   });
 
   it('the distance is the drawn level\'s, not the nearer hidden base\'s', () => {
@@ -179,7 +181,7 @@ describe('ServerObjectManager.pickAtScreenPos - only drawn meshes are found', ()
     const som = somWith([root], [PhysicsState.Hidden]);
     expect(root.visible).toBe(true);
     bothPaths(() => {
-      expect(som.pickAtScreenPos(new THREE.Raycaster(new THREE.Vector3(4, 0, 20), new THREE.Vector3(0, 0, -1)))?.obj.guid).toBe(OBJ);
+      expect(som.pickAtScreenPos(rayAt(4))?.obj.guid).toBe(OBJ);
       expect(som.pickAtScreenPos(rayDown())).toBeNull();
     });
   });
@@ -199,7 +201,7 @@ describe('ServerObjectManager.pickAtScreenPos - only drawn meshes are found', ()
     const copy = new THREE.Group(); const copyMesh = boxAt(1, 5); copyMesh.position.x = -4; copy.add(copyMesh);
     attachHeldChild(root, part, copy, 1, SWORD);
     root.updateMatrixWorld(true);
-    const atX = (x: number): THREE.Raycaster => new THREE.Raycaster(new THREE.Vector3(x, 0, 20), new THREE.Vector3(0, 0, -1));
+    const atX = rayAt;
     bothPaths(() => { expect(som.pickAtScreenPos(atX(0))?.obj.guid).toBe(SWORD); expect(som.pickAtScreenPos(atX(4))?.obj.guid).toBe(OBJ); });
     som.setPhysicsState(OBJ, PhysicsState.Hidden, 1);
     root.updateMatrixWorld(true);
@@ -241,9 +243,10 @@ describe('PickOcclusion - the player\'s own model is found by its drawn meshes o
     const target = new THREE.Group(); target.add(t.part); target.updateMatrixWorld(true);
     expect(occluderIsNearer(ray(), self, target)).toBe(true);
     expect(findsSelf(ray(), self, target)).toBe(true);
-    // a target of hidden meshes only is not hit at all: the player is alone under the ray
+    // a target of hidden meshes only is not hit at all: occluderIsNearer needs the target hit too, and the player is alone under the ray
     t.lod.visible = false;
-    expect(occluderIsNearer(ray(), self, target)).toBe(true);
+    expect(occluderIsNearer(ray(), self, target)).toBe(false);
+    expect(findsSelf(ray(), self, target)).toBe(true);
   });
 });
 
@@ -287,7 +290,7 @@ describe.skipIf(!HAS_DATS)('pick of the recorded Holtburg objects (DATs)', () =>
     placeCamera(world, { kind: 'rig', x: PARK.x, z: PARK.z, yaw: headingYaw(7, 12) }, feetY);
     for (let i = 0; i < 40; i++) { clock.advance(1000 / 60); frameStep(world, st, 1 / 60); world.sceneManager.render(); }
     world.sceneManager.scene.updateMatrixWorld(true);
-    roots = [...som.getAllObjects().values()].map((o) => o.mesh).filter((m): m is THREE.Object3D => !!m && m.visible && !isOffscreenSuppressed(m));
+    roots = [...som.getAllObjects().values()].map((o) => o.mesh).filter((m) => !!m && m.visible && !isOffscreenSuppressed(m)) as THREE.Object3D[];
     teardown = () => clock.uninstall();
   }, 240000);
 
