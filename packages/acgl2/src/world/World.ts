@@ -34,7 +34,7 @@ import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
+import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
@@ -118,6 +118,15 @@ export interface WorldStats {
   cellsWalked: number;
   records: number;
   alphaRecords: number;
+  /**
+   * Missing-content census counters (this frame, reset in `cull`, allocation-free). `waterCellsDrawn`: water-typed terrain cells (base type 0x10-0x14, full-resolution
+   * cells) of the blocks whose terrain record was listed; counted per block, not per cell frustum. `skyGradientDrawn`: 1 when `Acgl2.drawSky` drew the gradient sphere.
+   * `envCellsDrawn`: env cells the cell walk visited. `envStaticsDrawn`: stab (non-structure) parts the cell walk found inside the frustum on their first visit.
+   */
+  waterCellsDrawn: number;
+  skyGradientDrawn: number;
+  envCellsDrawn: number;
+  envStaticsDrawn: number;
 }
 
 interface BlockTerrain {
@@ -140,6 +149,19 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
 export interface ObjectLightPicker { pick(part: number): number }
 export const PICK_NO_ROOM = -2;
 
+/** Water-typed (base type 0x10-0x14) cells of a block's 9x9 terrain words: the same corner order and base-type rule `LandblockMesh` uses. Allocation-free; runs once per attached block. */
+export function countWaterCells(terrain: ArrayLike<number> | undefined): number {
+  if (!terrain || terrain.length < 81) return 0;
+  let n = 0;
+  for (let col = 0; col < 8; col++) {
+    for (let row = 0; row < 8; row++) {
+      const t = cellBaseTerrainType((terrain[col * 9 + row] >> 2) & 0x1f, (terrain[(col + 1) * 9 + row] >> 2) & 0x1f, (terrain[(col + 1) * 9 + row + 1] >> 2) & 0x1f, (terrain[col * 9 + row + 1] >> 2) & 0x1f);
+      if (t >= 0x10 && t <= 0x14) n++;
+    }
+  }
+  return n;
+}
+
 export class World {
   // ------------------------------------------------------------------------------------------------------ blocks
   readonly slotByKey = new Int16Array(65536).fill(-1);
@@ -149,6 +171,8 @@ export class World {
   readonly blockMinY = new Float32Array(MAX_BLOCKS);
   readonly blockMaxY = new Float32Array(MAX_BLOCKS);
   readonly blockHasTerrain = new Uint8Array(MAX_BLOCKS);
+  /** Per block slot: its water-typed terrain cells (0..64), counted once when the terrain is attached. */
+  private readonly blockWaterCells = new Uint8Array(MAX_BLOCKS);
   /** Highest slot in use + 1 (how many texels of the block-offset texture are live). */
   blockCount = 0;
   private readonly freeSlots: number[] = [];
@@ -329,7 +353,7 @@ export class World {
   private profiling = false;
   get profile(): boolean { return this.profiling; }
   set profile(on: boolean) { this.profiling = on; if (!on) this.stats.cullMs = 0; }
-  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0 };
+  readonly stats: WorldStats = { partsTested: 0, partsDrawn: 0, cullMs: 0, blocksDrawn: 0, cellsWalked: 0, records: 0, alphaRecords: 0, waterCellsDrawn: 0, skyGradientDrawn: 0, envCellsDrawn: 0, envStaticsDrawn: 0 };
   /** Number of times a list or pool had to grow during a frame (0 in steady state). */
   growEvents = 0;
 
@@ -404,6 +428,7 @@ export class World {
     this.dropTerrain(slot);
     this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
     this.blockHasTerrain[slot] = 1;
+    this.blockWaterCells[slot] = countWaterCells(src.terrain);
     this.lodDirty = true;
     // Height range from the full-resolution heights (the cull sphere); the LOD meshes keep the same extremes (they sample it).
     const t = src.landHeightTable;
@@ -418,6 +443,7 @@ export class World {
     for (const m of t.meshes.values()) this.arena.remove(m.rec.id);
     this.terrain[slot] = null;
     this.blockHasTerrain[slot] = 0;
+    this.blockWaterCells[slot] = 0;
     this.cellTex?.clearRow(slot);
   }
 
@@ -1181,6 +1207,7 @@ export class World {
     const t0 = this.profiling ? now() : 0; // performance.now() boxes a heap number per call: timing is opt-in so the frame stays allocation-free
     const st = this.stats;
     st.partsTested = 0; st.partsDrawn = 0; st.blocksDrawn = 0; st.cellsWalked = 0;
+    st.waterCellsDrawn = 0; st.skyGradientDrawn = 0; st.envCellsDrawn = 0; st.envStaticsDrawn = 0;
     if (++this.frameStamp > STAMP_LIMIT) { this.stamp.fill(-1); this.frameStamp = 1; } // wrap-safe: stamps live in an Int32Array
     const stampNow = this.frameStamp;
     this.frustum.setFromViewProj(f.view, f.proj);
@@ -1320,7 +1347,7 @@ export class World {
       if (!fr.sphereVisible(bx0 + 96, midY, bz0 + 96, blockR)) continue;
       st.blocksDrawn++;
       const tr = this.terrain[slot];
-      if (tr && tr.current) fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount);
+      if (tr && tr.current) { fill.pushPre(PIPE_LAND, -1, slot, 0, tr.current.rec.firstIndex, tr.current.rec.indexCount); st.waterCellsDrawn += this.blockWaterCells[slot]; }
       const cellR = Math.sqrt(2 * 12 * 12 + (halfH + OBJECT_HEIGHT_PAD) * (halfH + OBJECT_HEIGHT_PAD));
       for (let c = 0; c < CELLS_PER_BLOCK; c++) {
         let n = this.head[slot * CELLS_PER_BLOCK + c];
@@ -1432,6 +1459,7 @@ export class World {
     const meshSet = this.cellMeshLightSet;
     const picker = this.objectLights;
     const planned = fill.plannedCells;
+    st.envCellsDrawn = this.cellDrawN;
     for (let k = 0; k < this.cellDrawN; k++) {
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       for (let n = this.cellListHead(this.cellDraw[k]); n >= 0; n = this.nodeNext[n]) {
@@ -1448,6 +1476,7 @@ export class World {
           this.stamp[i] = stampNow;
           st.partsTested++;
           vis = this.visitPart(i, true);
+          if (vis && !isMesh) st.envStaticsDrawn++;
           this.reuseGen[i] = 0; // the cell walk rewrote the part's fill row (cell flag): the landscape walk must visit it again
           if (vis) {
             this.parts.setLightSetFast(i, this.partLightSet(i, isMesh, meshSet, objSet, picker));

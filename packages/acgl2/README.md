@@ -611,7 +611,7 @@ reload and no per-frame allocation: `tests/verify-acgl2-options-alloc.ts` pins b
 | Screen Brightness (`screenBrightness`) | the swap-chain gamma ramp, `RenderDeviceD3D::SetGamma @ 005a0b70`, over the whole back buffer | a CSS `brightness()` filter on the page body (`ScreenGamma.ts`) | NOT APPLICABLE: the filter sits over the canvas, whatever drew into it. |
 | Field of View (`fieldOfView`) | `SmartBox::SetDefaultFov` | the camera projection | CONSUMED with no field of its own: `FrameInput.proj` is the camera's projection. |
 | Resolution, Full Screen, Sync with Refresh Rate | display mode and present interval (`Device::ChangePresentation`) | the canvas size and the browser | NOT APPLICABLE (the target size is the host's: `DrawTarget`). |
-| Quality tiers (Classic / Low / Medium / High) and the Enhanced effects (water, shadows, haze, sky layers, post) | the tiers write the rows above (`TIER_ROWS`); the effects are DreamWeave additions | `dreamweave/gfx` | The tier rows arrive as the rows above. The effects are three's (acgl2 draws no shadows, water or post; see Host contract). Every Enhanced feature acgl2 drops, with its look, presets, code location and reinstate route: `docs/acgl2-dropped-enhanced.md`. |
+| Quality tiers (Classic / Low / Medium / High) and the Enhanced effects (water, shadows, haze, sky layers, post) | the tiers write the rows above (`TIER_ROWS`); the effects are DreamWeave additions | `dreamweave/gfx` | The tier rows arrive as the rows above. The effects are three's, except the sun shadow: acgl2 draws its own near-cascade shadow in a threeOff frame behind `?acgl2shadow=1` (default off; see Host contract). acgl2 draws no post chain and none of the Enhanced water effects, but it does draw the water terrain itself as plain terrain (`WorldStats.waterCellsDrawn` counts it). Every Enhanced feature acgl2 drops, with its look, presets, code location and reinstate route: `docs/acgl2-dropped-enhanced.md`. |
 | Chat / sound / camera / input rows | not world rendering | - | NOT APPLICABLE. |
 
 **Environment Texture Detail is a base mip level, not a re-upload.** Retail shrinks the texture (`size >> scale`) and rebuilds every texture on a change
@@ -799,7 +799,7 @@ has one (the fog grey), so the host sets `scene.background = null` for its main 
 world scene with everything else hidden. three keeps one render state, and one `lights.state.version`, per scene; hiding the world for a render
 switched the object-light carriers off and on (their owners were hidden) and bumped the version twice a frame, which made three redo
 `getParameters` / `getProgram` for every material the main pass drew. (2) The sun shadow pass leaves the ported roots out of its maps while acgl2
-draws them (`casterExclusion` in `gfx/shadows/live.ts`): acgl2 draws no shadows, so those casters could only shade the server objects three still draws.
+draws them (`casterExclusion` in `gfx/shadows/live.ts`): acgl2 draws no shadows outside the threeOff shadow takeover (`?acgl2shadow=1`), so those casters could only shade the server objects three still draws.
 `__ac.acgl2.knobs.legacyPrepass` and `.keepShadowCasters` put both back (the A/B arm `acgl2-legacy`).
 
 **The mirror.** `FrameInput.view` (f64) carries the AC -> Y-up mirror (an eye-space x reflection) and `proj` is a plain perspective; the

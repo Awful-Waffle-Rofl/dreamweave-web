@@ -471,7 +471,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.enabled && instance !== null && !contextLost && feedState === 'attached' && !handle.knobs.noPorted && (cellState === 'attached' || deps.outdoors()) && inputs.mirrored;
 
   // The sun shadow pass (gfx/shadows/pass.ts, run before the world draw) leaves the ported roots out of its maps while acgl2 draws them:
-  // acgl2 draws no shadows, so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
+  // acgl2 draws no shadows outside the threeOff shadow takeover (`?acgl2shadow=1`), so those casters could only shade the server objects three still draws, and drawing them is a large CPU cost.
   const excluded: THREE.Object3D[] = [];
   const exclusionBegin = (): void => {
     excluded.length = 0;

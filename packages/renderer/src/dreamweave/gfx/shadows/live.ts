@@ -25,7 +25,7 @@ export const cullHiddenCasters: { visible: boolean }[] = [];
 
 /**
  * Roots the caster pass leaves out of its maps. acgl2 (dreamweave/acgl2/install.ts) sets it while it draws the terrain, scenery, statics and
- * buildings in place of three: it draws no shadows, so a map of those casters would only fall on the objects three still draws, and drawing
+ * buildings in place of three: it draws no shadows outside the threeOff shadow takeover (`?acgl2shadow=1`), so a map of those casters would only fall on the objects three still draws, and drawing
  * it is the largest single CPU cost the split leaves behind. `begin` hides the roots (three's caster renderer skips an object whose
  * `visible` is false, and with it its whole subtree) and `end` shows them again; drawMaps (pass.ts) brackets BOTH cascades with them and
  * calls `end` in a `finally`, whatever throws. Null (the default) = every caster is drawn. Callbacks, not roots, so this stays a leaf module.

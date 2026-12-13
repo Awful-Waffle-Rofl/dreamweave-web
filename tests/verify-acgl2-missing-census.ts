@@ -239,7 +239,7 @@ describe('landblock names and the sky gradient', () => {
     expect(g.reason).toContain('knobs.sky');
     // The takeover residue arm drew no gradient, but a knob the tool forced on is not evidence and no gradient counter exists: not verified, never drawn.
     expect(g.statusKnobs).toBe('not-verified');
-    expect(g.reasonKnobs).toContain('no acgl2 sky-gradient counter');
+    expect(g.reasonKnobs).toContain('no world skyGradientDrawn counter');
   });
   it('other sky items are drawn when acgl2 reports draws and three drops them with acgl2 on', () => {
     const SKYOBJ = row({ rootName: 'sky_objects', chain: ['sky_objects'] });
@@ -275,7 +275,7 @@ describe('evidence that is not hollow', () => {
     a['three'] = arm('three', [WATER, STATIC], inv([]));
     const r = buildSceneReport('s', 'high', a);
     expect(r.verdicts['water'][0]).toMatchObject({ status: 'not-verified' });
-    expect(r.verdicts['water'][0].reason).toContain('no acgl2 water counter');
+    expect(r.verdicts['water'][0].reason).toContain('no world waterCellsDrawn counter');
     expect(r.verdicts['statics'][0].status).toBe('drawn');
     expect(acgl2Evidence({ category: 'water', key: 'k' }, a['threeoff']).state).toBe('unknown');
   });
@@ -525,5 +525,72 @@ describe('the committed trimmed runs', () => {
       expect(doc, f).toContain(formatSceneReport(r));
     }
     expect(doc).not.toMatch(/\/home\/|\\Users\\/);
+  });
+});
+
+describe('the world counters: water, the sky gradient, env cells and statics', () => {
+  const WATER = row({ rootName: 'water_#', chain: ['water_#'], name: 'water' });
+  const GRAD_MAIN = row({ pass: 'main', material: 'ShaderMaterial', rootName: '', name: '', chain: ['<Mesh>'], renderOrder: -100 });
+  const GRAD_PRE = row({ pass: 'other:Scene', material: 'ShaderMaterial', rootName: '', name: '', chain: ['<Mesh>'], renderOrder: -100 });
+  const setWs = (a: Record<string, MissingArmData>, ws: Record<string, number> | null): void => { for (const k of ['threeoff', 'threeoff-knobs', 'threeoff-last']) a[k].inventory!.acgl2!.worldStats = ws; };
+
+  it('water: waterCellsDrawn above 0 is drawn, 0 is absent-unexpected, a missing key is not-verified', () => {
+    const mk = (ws: Record<string, number> | null): SceneReport => {
+      const a = scene({ residue: [] });
+      a['three'] = arm('three', [WATER, STATIC], inv([]));
+      setWs(a, ws);
+      return buildSceneReport('s', 'high', a);
+    };
+    expect(mk({ waterCellsDrawn: 37 }).verdicts['water'][0]).toMatchObject({ status: 'drawn' });
+    expect(mk({ waterCellsDrawn: 37 }).verdicts['water'][0].reason).toContain('37 water-typed terrain cells');
+    expect(mk({ waterCellsDrawn: 0 }).verdicts['water'][0]).toMatchObject({ status: 'absent-unexpected' });
+    expect(mk({ partsDrawn: 40 }).verdicts['water'][0].status).toBe('not-verified');
+    expect(mk(null).verdicts['water'][0].status).toBe('not-verified');
+  });
+  it('water: a dropped Enhanced water effect stays absent-by-ruling whatever the counter says (the expected absence)', () => {
+    const MIRROR = row({ rootName: 'water_mirror', chain: ['water_mirror'], name: 'water mirror' });
+    const a = scene({ residue: [] });
+    a['three'] = arm('three', [MIRROR], inv([]));
+    setWs(a, { waterCellsDrawn: 0 });
+    const v = buildSceneReport('s', 'high', a).verdicts['water'][0];
+    expect(v.status).toBe('absent-by-ruling');
+  });
+  it('sky gradient: with the knob on, skyGradientDrawn 1 is drawn, 0 is absent-unexpected, a missing key is not-verified; a knob alone is never evidence', () => {
+    const mk = (ws: Record<string, number> | null): SceneReport['verdicts']['sky'][number] => {
+      const a = scene({ residue: [GRAD_PRE] });
+      a['three'] = arm('three', [GRAD_MAIN, STATIC, OBJ(7)], inv([obj({ guid: 7, kind: 'creature' })]));
+      for (const k of ['threeoff', 'threeoff-knobs', 'threeoff-last']) a[k] = { ...a[k], inventory: { ...a[k].inventory!, acgl2: { ...a[k].inventory!.acgl2!, knobs: { ...(a[k].inventory!.acgl2!.knobs ?? {}), sky: true }, worldStats: ws } } };
+      a['acgl2-knobs'] = { ...a['acgl2-knobs'], census: { ...a['acgl2-knobs'].census, rows: [] } };
+      return buildSceneReport('s', 'high', a).verdicts['sky'].find((v) => v.key === 'sky-gradient')!;
+    };
+    expect(mk({ skyGradientDrawn: 1 }).statusKnobs).toBe('drawn');
+    expect(mk({ skyGradientDrawn: 0 }).statusKnobs).toBe('absent-unexpected');
+    expect(mk({ skyGradientDrawn: 0 }).reasonKnobs).toContain('skyGradientDrawn 0');
+    expect(mk(null).statusKnobs).toBe('not-verified');
+  });
+  it('acgl2Evidence reads each counter and ignores a non-numeric one', () => {
+    const a = scene({ residue: [] });
+    const ev = (cat: 'water' | 'sky', key: string, ws: unknown, sky = true): string => {
+      a['threeoff'].inventory!.acgl2!.worldStats = ws;
+      a['threeoff'].inventory!.acgl2!.knobs = { sky };
+      return acgl2Evidence({ category: cat, key }, a['threeoff']).state;
+    };
+    expect(ev('water', 'k', { waterCellsDrawn: 1 })).toBe('yes');
+    expect(ev('water', 'k', { waterCellsDrawn: 0 })).toBe('no');
+    expect(ev('water', 'k', { waterCellsDrawn: 'many' })).toBe('unknown');
+    expect(ev('sky', 'sky-gradient', { skyGradientDrawn: 1 })).toBe('yes');
+    expect(ev('sky', 'sky-gradient', { skyGradientDrawn: 0 })).toBe('no');
+    expect(ev('sky', 'sky-gradient', { skyGradientDrawn: 1 }, false)).toBe('no'); // knobs.sky off: nothing draws it whatever a stale counter says
+  });
+  it('dungeon statics: env cells and statics replace the aggregate-only caution; with none of them the caution stays', () => {
+    const a = scene();
+    setWs(a, { cellsWalked: 0, blocksDrawn: 0, partsDrawn: 40, envCellsDrawn: 5, envStaticsDrawn: 9 });
+    const r = buildSceneReport('s', 'high', a);
+    expect(r.verdicts['statics'][0].status).toBe('drawn');
+    const text = r.notes.join('\n');
+    expect(text).toContain('walked 5 env cells and found 9 statics');
+    expect(text).not.toContain('caution: statics are marked drawn on the aggregate');
+    setWs(a, { cellsWalked: 0, blocksDrawn: 0, partsDrawn: 40, envCellsDrawn: 0, envStaticsDrawn: 0 });
+    expect(buildSceneReport('s', 'high', a).notes.join('\n')).toContain('caution: statics are marked drawn on the aggregate');
   });
 });

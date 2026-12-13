@@ -1,6 +1,6 @@
 /**
  * The three.js residue census: what three.js still draws, draw by draw, while acgl2 is on (and, as the reference, with acgl2 off).
- * Page task and classification: tools/lib/acgl2-three-census-lib.ts. Needs a debug build (acgl2 is installed only there), so run it
+ * Page task and classification: tools/lib/acgl2-three-census-lib.ts. Needs a debug build (`?acgl2=1` installs acgl2 in any build, but the diagnostic knobs and debug hooks this tool reads exist only in the diagnostics build with its debug tools on: `main.ts` `acgl2DiagTools`), so run it
  * through the live wrapper, which serves this worktree with Vite:
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-three-census.ts --scenario inn-a9b4 --label census-inn [--runs-dir runs-acgl2] [--arms acgl2,three] [--frames 2] [--warm 30] [--expect-zero] [--advance 16]

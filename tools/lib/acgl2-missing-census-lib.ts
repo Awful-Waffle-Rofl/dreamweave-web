@@ -351,12 +351,25 @@ export function objectItems(rows: readonly CensusRow[], frame: number, three: In
 /** What an arm's own counters say about an item's category: `yes` (a counter says acgl2 draws it), `no` (measured: it does not) or `unknown` (this tool has no counter). */
 export interface Evidence { state: 'yes' | 'no' | 'unknown'; why: string }
 
+/** A numeric counter of the acgl2 world's stats (`inventory.acgl2.worldStats`), or null when the page did not report it. */
+function worldCounter(ws: unknown, key: string): number | null {
+  if (ws === null || typeof ws !== 'object') return null;
+  const v = (ws as Record<string, unknown>)[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+function skyGradientEvidence(ws: unknown): Evidence {
+  const g = worldCounter(ws, 'skyGradientDrawn');
+  if (g === null) return { state: 'unknown', why: 'knobs.sky is on; the page reports no world skyGradientDrawn counter (a knob is not evidence)' };
+  return g > 0 ? { state: 'yes', why: 'the acgl2 world reports skyGradientDrawn 1 (the gradient sphere drew)' } : { state: 'no', why: 'knobs.sky is on but the acgl2 world reports skyGradientDrawn 0: the gradient sphere did not draw' };
+}
+
 /**
  * A positive signal that acgl2 draws an item, from counters the page itself reports. A knob the tool forced on is never evidence.
- *   statics: acgl2 `draws` and `partsDrawn` above zero (an aggregate; the report cautions when blocksDrawn and cellsWalked are both 0).
+ *   statics: acgl2 `draws` and `partsDrawn` above zero (an aggregate; the report cautions when blocksDrawn, cellsWalked, envCellsDrawn and envStaticsDrawn are all 0).
  *   particles: `acgl2.worldParticles()` (adopted emitters) above zero; no accessor = unknown.
- *   water: no acgl2 water counter exists (the water in gfxDebug.info() is three's Enhanced patch, not an acgl2 draw): unknown.
- *   sky gradient: `no` while the page's `knobs.sky` is off; once on there is no acgl2 gradient counter: unknown. Other sky items: `draws` above zero (aggregate).
+ *   water: the world's `waterCellsDrawn` (water-typed terrain cells of the listed blocks): above 0 yes, 0 no; a page whose world stats lack the key (a run saved before it existed) is unknown.
+ *   sky gradient: `no` while the page's `knobs.sky` is off; once on, the world's `skyGradientDrawn` (1 when the gradient sphere drew): 1 yes, 0 no, key absent unknown. Other sky items: `draws` above zero (aggregate).
  *   shadows: a shadow count in the debug world stats above zero; none exists: unknown (the pixel proof is the check).
  */
 export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: MissingArmData | undefined): Evidence {
@@ -367,14 +380,18 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
   const draws = Number(st['draws'] ?? 0), parts = Number(st['partsDrawn'] ?? 0);
   switch (item.category) {
     case 'statics': return draws > 0 && parts > 0 ? { state: 'yes', why: `acgl2 stats draws ${draws}, partsDrawn ${parts} (aggregate)` } : { state: 'no', why: `acgl2 stats draws ${draws}, partsDrawn ${parts}` };
-    case 'water': return { state: 'unknown', why: 'there is no acgl2 water counter (the water in gfxDebug.info() is three\'s Enhanced patch, not an acgl2 draw)' };
+    case 'water': {
+      const wc = worldCounter(inv?.worldStats, 'waterCellsDrawn');
+      if (wc === null) return { state: 'unknown', why: 'the page reports no world waterCellsDrawn counter (a run from before it existed; gfxDebug.info().water is three\'s Enhanced patch, not an acgl2 draw)' };
+      return wc > 0 ? { state: 'yes', why: `the acgl2 world lists ${wc} water-typed terrain cells this frame (waterCellsDrawn)` } : { state: 'no', why: 'the acgl2 world lists 0 water-typed terrain cells this frame (waterCellsDrawn 0)' };
+    }
     case 'particles': {
       const wp = inv?.worldParticles ?? null;
       if (wp === null) return { state: 'unknown', why: 'the page reports no acgl2.worldParticles()' };
       return wp > 0 ? { state: 'yes', why: `acgl2.worldParticles() ${wp} emitters adopted` } : { state: 'no', why: 'acgl2.worldParticles() is 0: no emitter is adopted' };
     }
     case 'sky':
-      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : { state: 'unknown', why: 'knobs.sky is on; there is no acgl2 sky-gradient counter (a knob is not evidence)' };
+      if (item.key === 'sky-gradient') return knobs['sky'] !== true ? { state: 'no', why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` } : skyGradientEvidence(inv?.worldStats);
       return draws > 0 ? { state: 'yes', why: `acgl2 draws the sky objects under threeOff (draws ${draws}, aggregate)` } : { state: 'no', why: 'acgl2 reports no draws' };
     case 'shadows': {
       const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
@@ -546,7 +563,9 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
   // Statics are judged on an aggregate (draws and partsDrawn); when the world reports no block and no cell walked, that aggregate is the only evidence.
   const ws0 = (threeoff?.inventory?.acgl2?.worldStats ?? null) as Record<string, unknown> | null;
   if (verdicts['statics'].some((v) => v.status === 'drawn') && ws0 && Number(ws0['blocksDrawn'] ?? 0) + Number(ws0['cellsWalked'] ?? 0) === 0) {
-    notes.push('caution: statics are marked drawn on the aggregate acgl2 draws / partsDrawn alone: the acgl2 world reports blocksDrawn + cellsWalked = 0 here, so no terrain block or cell walk backs them');
+    const envCells = Number(ws0['envCellsDrawn'] ?? 0), envStatics = Number(ws0['envStaticsDrawn'] ?? 0);
+    if (envCells > 0) notes.push(`statics: the acgl2 world walked ${envCells} env cells and found ${envStatics} statics in view (envCellsDrawn, envStaticsDrawn); blocksDrawn + cellsWalked = 0 is a dungeon view with no landscape`);
+    else notes.push('caution: statics are marked drawn on the aggregate acgl2 draws / partsDrawn alone: the acgl2 world reports blocksDrawn + cellsWalked = 0 here, so no terrain block or cell walk backs them');
   }
   const starsVisible = three?.inventory?.special?.['Points']?.visible ?? 0;
   const night: SceneReport['night'] = { timeOfDay, label: timeOfDay === null ? 'unknown' : (timeOfDay < 0.25 || timeOfDay > 0.75 ? 'night' : 'day'), starsVisible };

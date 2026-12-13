@@ -1,5 +1,5 @@
 /**
- * Shadow-caster classification (M6 step S1). acgl2 draws no shadows yet: this module only decides, at load / bind time, WHICH parts and batches
+ * Shadow-caster classification (M6 step S1). This module only decides, at load / bind time, WHICH parts and batches
  * would cast into the host's sun-shadow cascade maps, so the later steps (depth-only draw into the host's cascade targets, S2) read a flag instead of
  * re-deriving the rule per frame. Nothing here changes a frame.
  *
