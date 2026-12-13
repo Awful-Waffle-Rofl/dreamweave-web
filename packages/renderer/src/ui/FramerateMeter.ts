@@ -1,6 +1,9 @@
 /**
  * FramerateMeter — the retail `@framerate` FPS meter as a pure model.
  *
+ * DreamWeave edition: the DEG line is replaced by MaxFPS = 1 / mean CPU frame work over the last 20 frames, an uncapped
+ * CPU-bound estimate of what the frame could reach without the vsync cap (GPU time is not included).
+ *
  * Ported from the decompiled EoL client (reference/client-eol, build
  * ac1_sep13); full spec with decomp line numbers in
  * docs/retail-commands/framerate-meter.md.
@@ -47,6 +50,9 @@ export const FPS_STRING_TABLE = 0x23000001;
 export const FPS_STRING_ID = acStringHash('ID_SmartBox_FPS');
 /** Verbatim DAT fragments of ID_SmartBox_FPS (escapes undone) — fallback when the table isn't loaded. */
 export const FPS_TEMPLATE_FALLBACK: readonly string[] = Object.freeze(['FPS: ', '\nDEG: ', '']);
+
+/** DreamWeave edition template: FPS then MaxFPS; independent of the DAT's "\nDEG: " fragment. */
+export const DW_FPS_TEMPLATE: readonly string[] = Object.freeze(['FPS: ', '\nMaxFPS: ', '']);
 
 /** Layout 0x2100000f (gameplay screen): the 3D view element gmSmartBoxUI (class 0x10000014). */
 export const SMARTBOX_LAYOUT_ID = 0x2100000f;
@@ -101,6 +107,8 @@ export class FramerateMeter {
   private lastFlipTime = 0;
   /** SceneTool::m_FramesPerSecond. */
   private fps = 0;
+  /** DreamWeave MaxFPS: the last 20 frames' CPU work times in seconds, newest first. */
+  private readonly workSamples = new Float32Array(FPS_SAMPLE_COUNT);
   /** gmSmartBoxUI::m_pFPSDisplay != null. */
   private _shown = false;
 
@@ -117,6 +125,25 @@ export class FramerateMeter {
     this.samples.copyWithin(1, 0, FPS_SAMPLE_COUNT - 1);
     this.samples[0] = nowSeconds - this.lastFlipTime;
     this.lastFlipTime = nowSeconds;
+  }
+
+  /** DreamWeave: record one frame's CPU work time (seconds). Retail callers never call this. */
+  work(seconds: number): void {
+    this.workSamples.copyWithin(1, 0, FPS_SAMPLE_COUNT - 1);
+    this.workSamples[0] = seconds;
+  }
+
+  /** DreamWeave MaxFPS = 20 / sum of the work ring; 0 while the sum is <= F_EPSILON. */
+  get maxFps(): number {
+    let sum = 0;
+    for (let i = 0; i < FPS_SAMPLE_COUNT; i++) sum = Math.fround(sum + this.workSamples[i]);
+    return sum > FPS_SUM_EPSILON ? Math.fround(FPS_SAMPLE_COUNT / sum) : 0;
+  }
+
+  /** DreamWeave edition text, "FPS: x\nMaxFPS: y", or null while hidden. Uses DW_FPS_TEMPLATE, not the DAT. */
+  maxFpsText(): string | null {
+    if (!this._shown) return null;
+    return formatFramerateText(DW_FPS_TEMPLATE, this.fps, this.maxFps);
   }
 
   /** Render::GetFramerate — the rate as of the last frame() call (also what Render::CalcDegLevel reads). */
