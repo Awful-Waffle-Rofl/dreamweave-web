@@ -35,7 +35,7 @@ import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 const HAS_DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 
 interface GoldenModel { setupId: number; animId: number; animFrames: number; partIndex: number[]; partScale: Array<[number, number, number] | null>; frames: number[][] }
-interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number }; quats: number[][] }
+interface GoldenOmega { setupId: number; animId: number; animFrames: number; omega: { x: number; y: number; z: number } }
 interface Golden { dt: number; steps: number; times: number[]; poseBlend: boolean; models: GoldenModel[]; omegaSteps: number; omegaModels: GoldenOmega[] }
 const golden = JSON.parse(readFileSync(resolve(__dirname, 'fixtures', 'acgl2-static-anim-golden.json'), 'utf8')) as Golden;
 

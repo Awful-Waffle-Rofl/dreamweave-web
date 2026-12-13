@@ -2,7 +2,7 @@
  * A second-viewport rig for the @ac/acgl2 tests (A4.8): an Acgl2 on the fake GL with a hand-built model library (bare GfxObj ids, no dats), a
  * `ViewportHost` over it, and helpers that read what the viewport sent to the GL. Same shapes as tests/_harness/acgl2WorldRig.ts.
  */
-import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Viewport, type ModelLib, type ObjectRec, type ViewportHost, type ViewportInit } from '../../packages/acgl2/src/index.js';
+import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, Viewport, buildPickGeometry, type ModelLib, type ObjectRec, type ViewportHost, type ViewportInit } from '../../packages/acgl2/src/index.js';
 import { addChain, addMesh, makeRec, rig, type Rig } from './acgl2WorldRig.ts';
 import type { FakeCall } from './acgl2FakeGl.ts';
 
@@ -40,6 +40,8 @@ export function viewportRig(): ViewportRig {
       return rec;
     },
     objectForParts: () => null,
+    // A5.3: the library has pick geometry (as ModelLib does), so a viewport's `objects.pick` finding nothing is down to the viewport, not the library.
+    pickGeometryOf: () => buildPickGeometry({ positions: new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), indices: [0, 2, 1, 0, 3, 2] }),
   } as unknown as ModelLib;
   const host: ViewportHost = {
     gl: a.gl, cache: a.cache, executor: a.executor, world: a.world!, dyn: a.world!.dyn!, lib,

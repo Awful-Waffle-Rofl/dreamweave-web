@@ -30,8 +30,8 @@
  * (`SetOmegaHook::Execute @ 00526f30` -> `CPhysicsObj::set_omega @ 0050f6d0`), and each step the object's frame is rotated by it
  * (`Frame::grotate @ 005357a0`, called from `animate_static_object @ 00513df0` before `process_hooks`). The angle is |omega| per STEP with no
  * `* dt` (see `setSpin`), so a spin turns up to 30 |omega| radians a second (20 to 30 at typical frame rates: a step is the first `UseTime` at least 1/30 s after the last). This layer rotates the entry matrix's 3x3
- * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins by |omega| * dt radians a second instead (and
- * the other way round, as its Y-up quaternion is built without the AC handedness flip); acgl2 follows retail and the goldens say so.
+ * (the position is unchanged) and re-poses the parts. Three.js's `PhysicsScriptPlayer` spins a looping static the same way since #491;
+ * `tests/verify-acgl2-static-anim-dat.ts` pins the agreement.
  *
  * What stays on three.js (not held; `tryAdd` returns false and the loader files nothing): an animation with a hook that restyles the
  * object (TextureVelocity, TransparentPart, Luminous, Diffuse, NoDraw, ReplaceObject, Scale ...), whose effect lives on three's

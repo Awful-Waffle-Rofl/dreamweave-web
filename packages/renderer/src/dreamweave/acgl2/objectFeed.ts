@@ -98,6 +98,16 @@ export interface Acgl2ObjectTarget {
   setLuminosity(h: number, part: number, v: number): boolean;
   /** Part diffuse (A4.7; 1 = the material's own): multiplies the part's vertex light. */
   setDiffuse(h: number, part: number, d: number): boolean;
+  /** The nearest part the last frame drew under a world-space ray (A5.3: `ServerObjects.pick`), or null. The answer is the layer's reused record: read it at once. Absent: nothing is found. */
+  pick?(ray: Acgl2PickRay): { readonly handle: number; readonly distance: number } | null;
+}
+
+/** A world-space ray as the layer takes it (the three.js `Ray` shape plus the range). */
+export interface Acgl2PickRay {
+  origin: { x: number; y: number; z: number };
+  direction: { x: number; y: number; z: number };
+  near: number;
+  far: number;
 }
 
 /** The slice of the host's `ServerObject` the feed reads. */
@@ -324,6 +334,40 @@ export class Acgl2ObjectFeed {
   isDrawn(guid: number): boolean { return this.recs.get(guid)?.posed === true; }
 
   /**
+   * The guid of the world object acgl2's object `h` stands for: an object the feed created, or a held copy it attached (the item's own guid, so a hit on a
+   * held sword finds the sword). 0 when `h` is none of them. Host side only, walks the books: it runs per pick, not per frame (A5.3).
+   */
+  handleToGuid(h: number): number {
+    if (h < 0) return 0;
+    return this.guidOfHandle.get(h) ?? 0;
+  }
+
+  /**
+   * Layer handle -> guid of every object and held copy this feed has in the layer (A5.3: a pick answers a handle). Written where a handle is taken
+   * (`build`, `attachCopy`) and dropped where it is given back (`removeFrom`; `teardown` for the copies the layer frees with their holder), so a hover is one
+   * lookup, not a walk of every record. Handles carry a generation, so a freed one is never reused for another object.
+   */
+  private readonly guidOfHandle = new Map<number, number>();
+
+  private readonly pickHit = { guid: 0, distance: 0 };
+
+  /**
+   * What acgl2 answers for a pick ray (A5.3): the guid of the nearest object the last frame drew under it and the distance, or null. Only the objects this
+   * feed holds are asked about, so an object three still draws is not in the answer (`isDrawn` names the roots the host leaves to acgl2). The record is reused.
+   */
+  pick(ray: Acgl2PickRay): { readonly guid: number; readonly distance: number } | null {
+    const t = this.target;
+    if (!t || !t.pick) return null;
+    const hit = t.pick(ray);
+    if (hit === null) return null;
+    const guid = this.handleToGuid(hit.handle);
+    if (guid === 0) return null;
+    const out = this.pickHit;
+    out.guid = guid; out.distance = hit.distance;
+    return out;
+  }
+
+  /**
    * One frame, BEFORE acgl2's `beginFrame`: create what is new, rebuild what changed its look, pose what is drawn, take out what is gone. A fault in one
    * object takes that object out of acgl2 and leaves it on three (retried later); it never stops the others.
    */
@@ -481,6 +525,7 @@ export class Acgl2ObjectFeed {
       return false;
     }
     if (!this.dress(t, h, obj)) { this.removeFrom(t, h); rec.retryAt = this.frame + rec.retryDelay; rec.retryDelay = Math.min(OBJECT_REFUSED_RETRY_MAX, rec.retryDelay * 2); return false; }
+    this.guidOfHandle.set(h, obj.guid);
     rec.physicsState = stateOf(obj); rec.h = h; rec.kind = kind; rec.mesh = mesh; rec.scale = scaleOf(mesh.scale.x); rec.cellVer = -1; rec.placement = obj.placement; rec.setupId = obj.setupId;
     rec.basePalette = obj.basePalette; rec.subPalettes = obj.subPalettes; rec.textureChanges = obj.textureChanges; rec.animPartChanges = obj.animPartChanges;
     rec.retryDelay = OBJECT_REFUSED_RETRY_FRAMES;
@@ -492,11 +537,14 @@ export class Acgl2ObjectFeed {
   private teardown(rec: ObjRec): void {
     const t = this.target;
     if (t && rec.h >= 0) this.removeFrom(t, rec.h);
+    // The layer frees the held copies with their holder (ServerObjects.remove): their handles go too.
+    for (let i = 0; i < rec.held.length; i++) if (rec.held[i].h >= 0) this.guidOfHandle.delete(rec.held[i].h);
     rec.h = -1; rec.posed = false; rec.held.length = 0;
   }
 
   private removeFrom(t: Acgl2ObjectTarget, h: number): void {
     this.removes++;
+    this.guidOfHandle.delete(h);
     try { t.remove(h); } catch (err) { this.faults++; this.onError('remove', err); }
   }
 
@@ -517,6 +565,7 @@ export class Acgl2ObjectFeed {
 
   private forgetAll(): void {
     this.recs.clear();
+    this.guidOfHandle.clear();
     this.drawnRecs.length = 0;
     this.drawnN = 0;
   }
@@ -616,6 +665,7 @@ export class Acgl2ObjectFeed {
       h = t.create({ setupId: item.setupId, objScale: item.physics?.scale ?? 1, placement: place, desc: item, physicsState: stateOf(item) });
       if (h >= 0) {
         hr.h = h;
+        this.guidOfHandle.set(h, hr.guid as number);
         hr.mat.lit = null; hr.mat.t = 0;
         if (this.dress(t, h, item) && t.attach(rec.h, h, loc, place)) hr.ok = true;
       }
