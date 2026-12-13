@@ -1,0 +1,117 @@
+/**
+ * H8 `?animquantum`: a remote object's parts are recomposed at most once per 1/30 s (retail CPhysics::UseTime @ 00509950 runs update_object
+ * only after MIN_QUANTUM has accumulated), and between ticks the part nodes AND the frames the acgl2 feed reads (`posedFrames`) keep the last
+ * pose. Driven through AnimatedEntity with a stubbed MotionManager, so no dat is needed.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
+import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
+import { AnimatedEntity, POSE_MIN_QUANTUM, animQuantumEnabled, setAnimQuantum } from '../packages/renderer/src/animation/AnimatedEntity.js';
+
+afterEach(() => { setAnimQuantum(false); });
+
+function frame(x: number): Frame {
+  return { origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
+}
+
+/** An entity with one part whose pose is `pose.x` (the stubbed player's current frame), counting the sequence steps. */
+function rig() {
+  const group = new THREE.Group();
+  const part = new THREE.Object3D();
+  part.name = 'part_0';
+  group.add(part);
+  const e = new AnimatedEntity(group, {} as DatDatabase);
+  const pose = { x: 0, steps: 0 };
+  Object.assign(e.motionManager, {
+    update: () => { pose.steps++; },
+    // A fresh array of fresh frames each call, like the non-blend player: the held copy must not alias it.
+    getPartTransforms: () => [frame(pose.x)],
+  });
+  return { e, part, pose };
+}
+
+describe('animquantum: pose recompose quantum', () => {
+  it('defaults to off and reports its state', () => {
+    expect(animQuantumEnabled()).toBe(false);
+    expect(setAnimQuantum(true)).toBe(true);
+    expect(animQuantumEnabled()).toBe(true);
+  });
+
+  it('writes the first pose at once, then only once a quantum has accumulated', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    const dt = 0.01; // a 100 fps frame: 3 frames make 0.03 < 1/30, the 4th reaches it
+    pose.x = 1; e.updateQuantised(dt);
+    expect(part.position.x).toBe(1);
+    const written: number[] = [];
+    for (let i = 2; i <= 9; i++) { pose.x = i; e.updateQuantised(dt); written.push(part.position.x); }
+    // frames 2,3,4 hold pose 1; frame 5 (0.04 carried) writes pose 5; 6,7,8 hold; 9 writes 9
+    expect(written).toEqual([1, 1, 1, 5, 5, 5, 5, 9]);
+    expect(pose.steps).toBe(9); // the sequence itself still steps every frame
+  });
+
+  it('a frame of at least the quantum poses every call (a 30 Hz or slower frame loses nothing)', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    for (let i = 1; i <= 4; i++) { pose.x = i; e.updateQuantised(POSE_MIN_QUANTUM); expect(part.position.x).toBe(i); }
+  });
+
+  it('posedFrames is the held copy, not the player live frames, and does not alias the player buffer', () => {
+    const { e, pose } = rig();
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    pose.x = 2; e.updateQuantised(0.01);
+    expect(e.posedFrames()[0].origin.x).toBe(1); // a live read would say 2
+    pose.x = 3; e.updateQuantised(0.01); e.updateQuantised(0.01); e.updateQuantised(0.01); // 0.04 carried since the write: due
+    expect(e.posedFrames()[0].origin.x).toBe(3);
+  });
+
+  it('an object that drops from updateQuantised to the plain update does not leave a stale held pose', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    expect(e.posedFrames()[0].origin.x).toBe(1);
+    pose.x = 2; e.update(0.001); // the catch-all loop: nodes pose live, far below any quantum
+    expect(part.position.x).toBe(2);
+    expect(e.posedFrames()[0].origin.x).toBe(2); // equals the live frames, not the held 1
+    pose.x = 3; e.updateQuantised(0.001); // back on the quantised path: nothing held, so it poses at once
+    expect(part.position.x).toBe(3);
+  });
+
+  it('with the knob off posedFrames is the player live frames', () => {
+    const { e, pose } = rig();
+    pose.x = 7;
+    expect(e.posedFrames()[0].origin.x).toBe(7);
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    setAnimQuantum(false);
+    pose.x = 9;
+    expect(e.posedFrames()[0].origin.x).toBe(9);
+  });
+
+  it('a pose held before the knob was switched off and on again is stale and is rewritten at once', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    setAnimQuantum(false);
+    pose.x = 5; e.update(0.01); // the unquantised path poses the nodes
+    expect(part.position.x).toBe(5);
+    setAnimQuantum(true);
+    pose.x = 6; e.updateQuantised(0.005); // far below the quantum, but the held pose is from before the switch
+    expect(part.position.x).toBe(6);
+    expect(e.posedFrames()[0].origin.x).toBe(6);
+  });
+
+  it('poseCurrent refreshes the held pose and restarts the carry; refreshParts drops it', () => {
+    const { e, part, pose } = rig();
+    setAnimQuantum(true);
+    pose.x = 1; e.updateQuantised(0.01);
+    pose.x = 2; e.poseCurrent();
+    expect(part.position.x).toBe(2);
+    expect(e.posedFrames()[0].origin.x).toBe(2);
+    pose.x = 3; e.refreshParts();
+    pose.x = 4; e.updateQuantised(0.001); // nothing held after a part refresh: posed at once
+    expect(part.position.x).toBe(4);
+  });
+});

@@ -6,6 +6,26 @@ import type { SequenceMotion } from './SequenceFrame.js';
 import { setPartHost, type PartHost } from '../models/ElidedParts.js';
 
 /**
+ * H8 `?animquantum=1`: a remote object's part pose is recomposed at most once per MIN_QUANTUM (1/30 s), the way retail's
+ * `CPhysics::UseTime @ 00509950` only runs `update_object @ 00515d10` once that much time has accumulated, and its parts read
+ * `CSequence::get_curr_animframe @ 00524970` (the whole frame) from there. Between ticks the part nodes and `posedFrames()` keep the last
+ * pose, so three and the acgl2 feed see no change. The sequence itself still steps every frame (root motion, hooks and the body's step
+ * smoothing are untouched); only the recompose is quantised. Default off.
+ */
+export const POSE_MIN_QUANTUM = 1 / 30;
+let poseQuantumOn = false;
+/** Bumped by every change of the knob: an entity's held pose from before it is stale (the nodes were posed by the other path since). */
+let quantumGen = 0;
+export function setAnimQuantum(on: boolean): boolean {
+  if (poseQuantumOn !== !!on) quantumGen++;
+  poseQuantumOn = !!on;
+  return poseQuantumOn;
+}
+export function animQuantumEnabled(): boolean {
+  return poseQuantumOn;
+}
+
+/**
  * Collect a setup group's DIRECT `part_N` children, indexed by N (holes are
  * null). SetupModelRenderer adds every part straight to the root group
  * (placement frames are model-local absolute, not nested), while wielded-
@@ -62,6 +82,11 @@ export class AnimatedEntity {
   group: THREE.Group;
   readonly motionManager: MotionManager;
   private partObjects: THREE.Object3D[] = [];
+  /** The pose last written onto the parts by `updateQuantised` (copies: the player's own buffer changes on its next step), and the time carried since. */
+  private readonly held: Frame[] = [];
+  private heldLen = 0;
+  private poseCarry = 0;
+  private heldGen = 0;
 
   /**
    * ElidedParts: a dormant part that becomes a node mid-life (an emitter rides it) joins this entity's part array
@@ -104,7 +129,55 @@ export class AnimatedEntity {
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
 
+    // This write is not the held pose: an object that drops out of the quantised path (the catch-all loop's `update`) must not leave its
+    // held copy behind for `posedFrames` to hand the acgl2 feed while the nodes show something newer.
+    this.dropHeld();
     this.applyPartTransforms(transforms);
+  }
+
+  /**
+   * `update` for a remote object under `?animquantum`: the sequence steps now, the parts are recomposed only once at least POSE_MIN_QUANTUM
+   * has accumulated (the carry then restarts, as `CPhysicsObj::update_object`'s does). The first pose after a (re)bind is written at once.
+   */
+  updateQuantised(deltaTime: number, motion?: SequenceMotion): void {
+    this.motionManager.update(deltaTime, motion);
+    if (this.heldGen !== quantumGen) { this.dropHeld(); this.heldGen = quantumGen; }
+    this.poseCarry += deltaTime;
+    if (this.heldLen > 0 && this.poseCarry < POSE_MIN_QUANTUM) return;
+    this.poseCarry = 0;
+    const transforms = this.motionManager.getPartTransforms();
+    if (transforms.length === 0) return;
+    this.holdAndApply(transforms);
+  }
+
+  /**
+   * The part frames the parts were last posed with: the held copy when `updateQuantised` has posed this entity, else the player's current ones.
+   * Valid until the next pose; read, never kept.
+   */
+  posedFrames(): readonly Frame[] {
+    return this.heldLen > 0 && poseQuantumOn && this.heldGen === quantumGen ? this.held : this.motionManager.getPartTransforms();
+  }
+
+  private holdAndApply(transforms: readonly Frame[]): void {
+    const n = transforms.length;
+    const held = this.held;
+    for (let i = 0; i < n; i++) {
+      const f = transforms[i];
+      if (!f) { held[i] = f; continue; }
+      let h = held[i];
+      if (!h) { h = held[i] = { origin: { x: 0, y: 0, z: 0 }, orientation: { x: 0, y: 0, z: 0, w: 1 } } as Frame; }
+      h.origin.x = f.origin.x; h.origin.y = f.origin.y; h.origin.z = f.origin.z;
+      h.orientation.x = f.orientation.x; h.orientation.y = f.orientation.y; h.orientation.z = f.orientation.z; h.orientation.w = f.orientation.w;
+    }
+    held.length = n;
+    this.heldLen = n;
+    applyPartTransforms(this.partObjects, held);
+  }
+
+  /** Forget the held pose: the next `updateQuantised` writes one at once (a rebuilt group's parts have not been posed). */
+  private dropHeld(): void {
+    this.heldLen = 0;
+    this.poseCarry = 0;
   }
 
   /**
@@ -118,6 +191,7 @@ export class AnimatedEntity {
   poseCurrent(): void {
     const transforms = this.motionManager.getPartTransforms();
     if (transforms.length === 0) return;
+    if (this.heldLen > 0 && this.heldGen === quantumGen) { this.poseCarry = 0; this.holdAndApply(transforms); return; }
     this.applyPartTransforms(transforms);
   }
 
@@ -136,6 +210,7 @@ export class AnimatedEntity {
    * animation keeps posing the removed, disposed parts).
    */
   refreshParts(): void {
+    this.dropHeld();
     this.collectParts();
   }
 
@@ -148,6 +223,7 @@ export class AnimatedEntity {
    */
   rebind(group: THREE.Group): void {
     setPartHost(this.group, null);
+    this.dropHeld();
     this.group = group;
     this.collectParts();
     setPartHost(group, this.partHost);

@@ -114,6 +114,7 @@ import { setAnimationPrefetch, storeAnimationPrefetch } from './animation/Animat
 import { MotionManager } from './animation/MotionManager.js';
 import { AnimatedEntity } from './animation/AnimatedEntity.js';
 import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
+import { setAnimQuantum, animQuantumEnabled } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
@@ -9235,6 +9236,8 @@ async function main() {
   const urlParams = new URLSearchParams(window.location.search);
   // ?noPoseBlend: start with the keyframe pose blend off (acDebug.setPoseBlend is the live A/B).
   if (urlParams.has('noPoseBlend')) setPoseBlend(false);
+  // ?animquantum=1 (H8): remote objects' parts are recomposed at most once per 1/30 s like retail's update_object (acDebug.setAnimQuantum is the live A/B).
+  if (urlParams.get('animquantum') === '1') setAnimQuantum(true);
   const bridgeUrl = runtimeConfig.bridgeUrl;
   // RELEASE.launcher-screen + .remove-test-defaults — the launcher (world
   // picker + login, launcher/LauncherScreen.ts) collects the world and
@@ -18465,6 +18468,8 @@ async function main() {
       setDoorwayClip: (on: boolean) => { surfaceCellClipEnabled = !!on; return surfaceCellClipEnabled; },
       /** Animation A/B: blend the pose between keyframes so a planted foot stays planted under the smoothed body (default on; `?noPoseBlend` starts it off). No argument reports the state. */
       setPoseBlend: (on?: boolean) => (on === undefined ? poseBlendEnabled() : setPoseBlend(on)),
+      /** Animation A/B (H8): recompose remote objects' parts at most once per 1/30 s (default off; `?animquantum=1` starts it on). No argument reports the state. */
+      setAnimQuantum: (on?: boolean) => (on === undefined ? animQuantumEnabled() : setAnimQuantum(on)),
       /** DreamWeave perf - A/B: the doorway-rectangle wall cull (default on); re-applied at once for a direct sceneManager.render(). */
       setDoorwayRectCull: (on: boolean) => { doorwayRectCullDebugOn = !!on; applyDoorwayRectCull(); return { on: doorwayRectCullDebugOn, ...doorwayRectCull.stats }; },
       /** DreamWeave - A/B: clipped cells' furniture held to the doorway punch (default on); re-applied at once. */
