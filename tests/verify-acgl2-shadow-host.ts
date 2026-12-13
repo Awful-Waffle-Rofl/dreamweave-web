@@ -13,6 +13,7 @@ import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packag
 import { acgl2ShadowFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
+import { legacyInstall } from './_harness/acgl2LegacyInstall.ts';
 
 afterEach(() => { casterExclusion.begin = null; casterExclusion.end = null; sunShadowsLive.on = false; acgl2ShadowRecord.valid = false; acgl2ShadowRecord.target = null; acgl2ShadowRecord.takeover = null; });
 
@@ -169,7 +170,7 @@ function installRig(calls: string[], search = '') {
   const host: Acgl2SceneHost = { scene, camera, renderer: renderer as unknown as THREE.WebGLRenderer, worldDrawHook: null };
   const a = fakeAcgl2(calls);
   const inst = installAcgl2({
-    host, search, debugBag: () => ({}), hub: new Acgl2FeedHub(),
+    host, search, ...legacyInstall(search), debugBag: () => ({}), hub: new Acgl2FeedHub(),
     roots: { sky: () => [sky], ported: () => [land] },
     sources: { sun: sunLight, ambient: new THREE.AmbientLight(), objectAmbientScale: () => 1, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 },
     dats: () => FAKE_DATS, outdoors: () => true,

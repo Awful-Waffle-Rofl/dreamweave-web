@@ -155,6 +155,7 @@ import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { pageRenderer } from './dreamweave/acgl2/switch.js';
+import type { BootNoticeHandle } from './boot/BootNotice.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
 import { buildReporters } from './dreamweave/buildReporters.js';
@@ -1904,17 +1905,17 @@ async function main() {
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
-  // The renderer choice (dreamweave/acgl2/switch.ts `pageRenderer` / `rendererChoice`) is the ONE answer to "does acgl2 draw this page": asked here for the streaming check (a separate world is an
-  // AC1999 one, which is three whatever the URL says) and again below, with the booted `ac1999World`, for the page setup and the install.
+  // The renderer choice (dreamweave/acgl2/switch.ts `pageRenderer` / `rendererChoice`) is the ONE answer to "who draws the world frame": acgl2, with three off. The streaming check,
+  // the page setup and the install below all read it.
   const acgl2DiagTools = DW_DIAG_BUILD && pageDebugToolsEnabled(window.location.search);
-  const acgl2RendererFor = (ac1999World: boolean) => pageRenderer(window.location.search, acgl2DiagTools, { ac1999World, softwareGpu: dwSoftwareGpu });
+  const acgl2Renderer = pageRenderer(window.location.search, acgl2DiagTools);
   const localStreamFlags = { urlOverrides: urlOverridesEnabled(), agentBuild: DW_AGENT_BUILD };
   // Which phase runs (LOCAL_DAT_ACTIVE_PHASE; ?localPhase=1|2 overrides it in a dev or agent build, like ?localStream).
   const localStreamPhase = localDatPhaseTable(window.location.search, localStreamFlags);
   if (!streamed && localStreamApplies({
     search: window.location.search, flags: localStreamFlags,
     hostedSet: !!runtimeConfig.datSet, separateWorld, dreamweave: isDreamWeave(), sources: eraDatPlan.sources,
-    acgl2Enabled: acgl2RendererFor(separateWorld).drawsWorld,
+    acgl2Enabled: acgl2Renderer.drawsWorld,
   }, localStreamPhase)) {
     streamed = await (await import('./dreamweave/localDats/open.js')).openLocalStreamingDats({
       phase: localStreamPhase,
@@ -2762,9 +2763,9 @@ async function main() {
   // is placed after the mesh exists).
   // DreamWeave acgl2 (dreamweave/acgl2, any build, `?acgl2=1`; knobs diagnostics-only): the pooled scenery and
   // statics meshes and the portal punch groups are what acgl2 draws instead of three, so they are tracked here for its frame.
-  // M6: the renderer choice (`?renderer=acgl2|three`, `?acgl2=1|0`; default three) works in a release build too; every other `?acgl2*` knob and the acDebug hooks stay
-  // diagnostics-only (`acgl2DiagTools`): `acgl2SearchFor` hands the install nothing but the choice unless the diagnostics build has its debug tools on.
-  const { search: acgl2Search, choice: acgl2Choice, page: acgl2Page } = acgl2RendererFor(ac1999World !== null);
+  // The renderer is acgl2 with three off in every build (`acgl2Renderer`); every `?acgl2*` knob and the acDebug hooks stay diagnostics-only (`acgl2DiagTools`):
+  // `acgl2SearchFor` hands the install nothing unless the diagnostics build has its debug tools on.
+  const { search: acgl2Search, choice: acgl2Choice, page: acgl2Page } = acgl2Renderer;
   const acgl2Hub = acgl2Page ? new Acgl2FeedHub((where, err) => console.warn(`[acgl2] world feed ${where} failed`, err)) : null;
   // The server-object feed the mouse find asks (A5.3): set when acgl2 is installed below; null = three answers every pick.
   let acgl2PickFeed: Acgl2ObjectFeed | null = null;
@@ -24525,8 +24526,12 @@ async function main() {
       equipment: () => playerState.equipment.getAll(),
     }));
     acgl2Self = selfSource;
+    let acgl2FailurePlate: BootNoticeHandle | null = null;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: acgl2Search, choice: acgl2Choice, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
+      host: sceneManager, search: acgl2Search, choice: acgl2Choice,
+      // No three.js fallback: when acgl2 cannot draw the world the frame is a clear and the player gets the boot notice plate with its Reload button (a restored device takes it down again).
+      notice: (text) => { acgl2FailurePlate?.close(); acgl2FailurePlate = text === null ? null : showPatchFailureNotice(document, text); },
+      debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       // A4.4c: acgl2 draws the world emitters three simulates (`?acgl2particles=0` keeps them on three).
       worldParticles: new WorldParticleAdopter(spellEffects),
       // M6: acgl2 draws the Enhanced horizon ring three builds (`?acgl2horizon=0` keeps it on three); `__webglTexture` is the GL object three holds for the sky probe cube the haze fog samples.
