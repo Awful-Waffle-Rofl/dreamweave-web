@@ -682,6 +682,15 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     expect(r.land.matrixWorld.elements[12]).toBe(5);
     expect(r.host.camera.matrixWorld.elements).not.toEqual(camBefore);
     expect(r.renders).toEqual([]);
+    // A frame acgl2 cannot draw walks the matrices too (nothing else in it would: the FrameInput is not built there).
+    r.state.outdoors = false;
+    r.land.position.set(6, 0, 0);
+    r.host.camera.position.set(8, 9, 10);
+    const camMid = r.host.camera.matrixWorld.elements.slice();
+    r.frame();
+    expect(r.land.matrixWorld.elements[12]).toBe(6);
+    expect(r.host.camera.matrixWorld.elements).not.toEqual(camMid);
+    expect(r.renders).toEqual([]);
   });
 
   it('hides nothing from three: no hide list, the ported roots and the sky roots stay visible through the whole frame', async () => {
