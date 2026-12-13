@@ -39,6 +39,9 @@ export const BAKED_MAP_PREFIX = 'dw-sky-';
 
 export class SkyDetailAdopter {
   private target: SkyDetailTarget | null = null;
+  /** The scale last handed to `sentTo` per moon: a frame whose scale is unchanged calls nothing (a double passed to a call is boxed, so the call would allocate). */
+  private readonly scaleSent = new Map<number, number>();
+  private sentTo: SkyDetailTarget | null = null;
   /** Debug: frames taken, cumulative. */
   taken = 0;
 
@@ -72,9 +75,11 @@ export class SkyDetailAdopter {
     }
     for (let i = 0; i < t.moons.length; i++) if (t.moons[i].disc.scale.x > 1.25) effectOn = true;
     if (!effectOn) { this.release(); return 'off'; }
+    if (this.sentTo !== target) { this.scaleSent.clear(); this.sentTo = target; }
     for (let i = 0; i < t.moons.length; i++) {
       const moon = t.moons[i];
-      target.setScale(moon.gfxId, moon.disc.scale.x > 1.25 ? MOON_SCALE : 1);
+      const k = moon.disc.scale.x > 1.25 ? MOON_SCALE : 1;
+      if (this.scaleSent.get(moon.gfxId) !== k) { this.scaleSent.set(moon.gfxId, k); target.setScale(moon.gfxId, k); }
       const b = this.bakedOf(moon.disc, 'moon');
       if (b && !target.setDisc(moon.gfxId, b.spec)) { this.release(); return 'refused'; }
     }

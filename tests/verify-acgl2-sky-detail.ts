@@ -297,6 +297,21 @@ describe('SkyDetailAdopter', () => {
     expect(f.calls.filter((c) => c.startsWith('disc'))[0].split(' ')[3]).not.toBe(ids[0]);
   });
 
+  it('a moon\'s scale is sent when it changes, not every frame, and again to a new target', () => {
+    const s = threeSky();
+    s.dome.dithering = true;
+    const ad = new SkyDetailAdopter({ group: () => s.root });
+    const f = fakeTarget();
+    ad.frame(f.t); ad.frame(f.t); ad.frame(f.t);
+    expect(f.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} 1`]);
+    s.moonMesh.scale.setScalar(MOON_SCALE);
+    ad.frame(f.t); ad.frame(f.t);
+    expect(f.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} 1`, `scale ${MOON.toString(16)} ${MOON_SCALE}`]);
+    const g = fakeTarget();
+    ad.frame(g.t);
+    expect(g.calls.filter((c) => c.startsWith('scale'))).toEqual([`scale ${MOON.toString(16)} ${MOON_SCALE}`]);
+  });
+
   it('a baked image acgl2 cannot hold is a refusal (the sky goes back to three that frame), and releases the target', () => {
     const s = threeSky();
     s.dome.dithering = true;
