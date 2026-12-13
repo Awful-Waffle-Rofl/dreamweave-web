@@ -34,7 +34,7 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { SKY_OBJ_SCALE, ac1999LightCapsOf, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
@@ -548,7 +548,7 @@ export class Acgl2 {
     this.portalDat = dats.portal;
     this.viewportHostObj = null;
     mutable.particles = new Particles(this, dats.portal);
-    // The sky's weather carriers (A4.5b): two layers, before the world (index order, `before_sky_cell`) and after it (props & 1), scaled with the sky objects.
+    // The sky's weather carriers (A4.5b): two layers, before the world (`before_sky_cell`) and after it (props & 1), scaled with the sky objects.
     mutable.skyParticles = [mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY), mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY)];
     mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
     return this.loader!;
@@ -885,6 +885,9 @@ export class Acgl2 {
   /** The executor context, reused every frame; `bucketTexture` reads the CURRENT texture arrays (they are replaced on a context restore). */
   private readonly execCtx: ExecContext = { vao: null, pipelines: [], bucketTexture: (b) => (this.textures ? this.textures.texture(b) : null) };
   private frameBegun = false;
+  /** This frame's sky-particle gates (`beginFrame`): the before-world layer draws with the sky state, the after-world one under `GameSky::Draw`'s pass-1 gate (outside AND weather enabled). */
+  private skyBeforeOn = false;
+  private skyAfterOn = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
 
@@ -941,6 +944,8 @@ export class Acgl2 {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
     }
     if (f.sky) this.sky?.update(f.sky, f.cameraPos);
+    this.skyBeforeOn = f.sky !== undefined;
+    this.skyAfterOn = f.sky !== undefined && skyAfterPassDrawn(f.sky.playerOutside, f.sky.weatherEnabled);
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
@@ -1075,7 +1080,8 @@ export class Acgl2 {
     let drawn = 0;
     if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
     // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
-    const layer = this.skyParticles?.[pass];
+    // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
+    const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
     if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
     return drawn;
   }

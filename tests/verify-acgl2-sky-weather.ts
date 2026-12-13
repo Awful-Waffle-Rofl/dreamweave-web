@@ -10,11 +10,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
-import { Particles, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, particleHostOf, type ModelLib } from '../packages/acgl2/src/index.js';
+import { Particles, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, particleHostOf, type ModelLib } from '../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { addChain, addMesh, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
@@ -73,15 +74,16 @@ describe('Particles.createSkyLayer: the layout', () => {
 });
 
 describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
-  function wired() {
-    const t = setup([PIPE_MESH_OPAQUE]); // an opaque batch: the sky blends it anyway
+  const SKY_ON = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: false };
+  function wired(pipelines: number[] = [PIPE_MESH_OPAQUE], sky: Record<string, unknown> | null = SKY_ON) {
+    const t = setup(pipelines); // an opaque batch: the sky blends it anyway
     const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
     a.particles = t.p;
     a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
     const frameIn = {
       view: new Float64Array(16), proj: new Float32Array(16), cameraPos: new Float64Array([0, 0, 0]),
       env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null },
-      degMul: 0, outputSrgb: true, frameNo: 1,
+      degMul: 0, outputSrgb: true, frameNo: 1, ...(sky ? { sky } : {}),
     };
     return { t, frameIn, target: { framebuffer: null, width: 640, height: 480 } };
   }
@@ -118,6 +120,69 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
     expect([bf!.args[0], bf!.args[1]]).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA]);
   });
 
+  it('the pass-1 layer draws only while GameSky::Draw runs pass 1 (player outside AND weather enabled); the emitter keeps running and draws again when the gate returns', () => {
+    const w = wired();
+    const a = w.t.r.a;
+    a.startSkyParticle(true, info(), matrix(20, 0, 0), null);
+    const pass1 = (sky: Record<string, unknown> | undefined): number => {
+      a.beginFrame({ ...w.frameIn, ...(sky ? { sky } : {}) } as never);
+      const from = w.t.r.fake.log.length;
+      const n = a.drawSky(w.target as never, 1);
+      const draws = drawn(w.t.r, from);
+      expect(n > 0).toBe(draws > 0);
+      return draws;
+    };
+    expect(pass1({ ...SKY_ON, playerOutside: false })).toBe(0);
+    expect(pass1({ ...SKY_ON, weatherEnabled: false })).toBe(0);
+    expect(pass1({ ...SKY_ON, playerOutside: false, weatherEnabled: false })).toBe(0);
+    expect(pass1(undefined)).toBe(0); // no sky state fed
+    expect(pass1(SKY_ON)).toBe(1);
+  });
+
+  it('the pass-0 layer follows the sky state alone: it draws indoors and with weather off, not without a sky state', () => {
+    const w = wired();
+    const a = w.t.r.a;
+    a.startSkyParticle(false, info(), matrix(20, 0, 0), null);
+    const pass0 = (sky: Record<string, unknown> | undefined): number => {
+      a.beginFrame({ ...w.frameIn, ...(sky ? { sky } : {}) } as never);
+      const from = w.t.r.fake.log.length;
+      a.drawSky(w.target as never, 0);
+      return drawn(w.t.r, from);
+    };
+    expect(pass0({ ...SKY_ON, playerOutside: false, weatherEnabled: false })).toBe(1);
+    expect(pass0(undefined)).toBe(0);
+  });
+
+  it('a pass draws its sky objects first, then its particle layer (both passes)', () => {
+    for (const pass of [0, 1] as const) {
+      const w = wired();
+      const a = w.t.r.a;
+      const gl = w.t.r.fake.gl as unknown as { drawElements(...x: number[]): void };
+      (a as unknown as { sky: unknown }).sky = { hasDraws: () => true, update: () => { /* none */ }, draw: () => { gl.drawElements(4, 3, 5123, 0); return 1; } };
+      a.startSkyParticle(pass === 1, info(), matrix(20, 0, 0), null);
+      a.beginFrame(w.frameIn as never);
+      const from = w.t.r.fake.log.length;
+      a.drawSky(w.target as never, pass);
+      const names = w.t.r.fake.since(from).map((c) => c.name).filter((n) => n === 'drawElements' || n === 'drawElementsInstanced');
+      expect(names).toEqual(['drawElements', 'drawElementsInstanced']);
+    }
+  });
+
+  it('inside a layer the opaque batches draw before the alpha ones', () => {
+    const w = wired([PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE]); // the additive alpha-list batch is listed FIRST; the opaque one must still draw first
+    w.t.r.a.startSkyParticle(true, info(), matrix(20, 0, 0), null);
+    w.t.r.a.beginFrame(w.frameIn as never);
+    const gl = w.t.r.fake.gl as unknown as { ONE: number; ONE_MINUS_SRC_ALPHA: number };
+    const from = w.t.r.fake.log.length;
+    w.t.r.a.drawSky(w.target as never, 1);
+    const seq: string[] = [];
+    for (const c of w.t.r.fake.since(from)) {
+      if (c.name === 'blendFuncSeparate') seq.push(c.args[1] === gl.ONE ? 'add' : c.args[1] === gl.ONE_MINUS_SRC_ALPHA ? 'blend' : '?');
+      else if (c.name === 'drawElementsInstanced') seq.push('draw');
+    }
+    expect(seq).toEqual(['blend', 'draw', 'add', 'draw']);
+  });
+
   it('with no sky emitter drawSky costs nothing extra, and a started emitter is refused without attachDats (no layers)', () => {
     const t = setup();
     expect(t.r.a.startSkyParticle(true, info(), matrix(0, 0, 0), null)).toBe(0);
@@ -148,7 +213,7 @@ describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape:
   it('a sky layer draws with fog off (mode 1), and with the world fog\'s depth rule only under the Environs override (mode 2); the world layer keeps the world\'s (mode 0)', () => {
     expect(fogModes(false)).toEqual({ sky: [1], world: [0] });
     expect(fogModes(true)).toEqual({ sky: [2], world: [0] });
-    expect(fogModes(null).sky).toEqual([1]); // a frame with no sky state: fog off, the default of the sky pass
+    expect(fogModes(null).sky).toEqual([]); // a frame with no sky state draws no sky particles at all (the gate), so no fog rule is set
   });
   it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the depth by 4 and the fog back by 1/4 (the sky objects\' rule), mode 0 is the world\'s', () => {
     const vs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'particle')!.vertex;
@@ -166,6 +231,7 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     const t = {
       startSkyParticle: vi.fn((after: boolean, _i: unknown, m: ArrayLike<number>, offset: unknown) => { started.push({ after, matrix: m as Float64Array, offset }); live.add(next); return next++; }),
       particles: { stop: vi.fn(() => true), destroy: vi.fn((h: number) => { live.delete(h); return true; }), emitterOf: (h: number) => (live.has(h) ? {} : undefined), update: vi.fn() },
+      skyParticles: [{ update: vi.fn() }, { update: vi.fn() }],
     };
     return { t: t as unknown as SkyWeatherTarget & typeof t, started, live };
   }
@@ -210,9 +276,59 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     const { t } = target();
     w.frame(t, [0, 0, 0], 1000, true);
     w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 });
-    expect(t.particles.update).not.toHaveBeenCalled();
+    expect(t.skyParticles[0].update).not.toHaveBeenCalled();
     w.frame(t, [0, 0, 0], 1050, true);
-    expect(t.particles.update).toHaveBeenLastCalledWith(0.05);
+    expect(t.skyParticles[0].update).toHaveBeenLastCalledWith(0.05);
+    expect(t.skyParticles[1].update).toHaveBeenLastCalledWith(0.05);
+  });
+
+  it('single step owner: a frame steps each sky layer once and the main manager (the world emitters) never', () => {
+    const w = new SkyWeatherEmitters();
+    const { t } = target();
+    w.frame(t, [0, 0, 0], 1000, true);
+    w.sink(anchorOf(0x5), info(), { x: 0, y: 0, z: 0 });
+    for (let i = 1; i <= 5; i++) w.frame(t, [0, 0, 0], 1000 + i * 16, true);
+    expect(t.skyParticles[0].update).toHaveBeenCalledTimes(5);
+    expect(t.skyParticles[1].update).toHaveBeenCalledTimes(5);
+    expect(t.particles.update).not.toHaveBeenCalled();
+  });
+
+  it('frame allocates nothing per frame with carriers and handles (Map / Set iteration did: 544 B)', () => {
+    const w = new SkyWeatherEmitters();
+    const alive = {};
+    const noop = (): void => { /* none */ };
+    const t = {
+      startSkyParticle: (() => { let n = 1; return () => n++; })(),
+      particles: { stop: () => true, destroy: () => true, emitterOf: () => alive },
+      skyParticles: [{ update: noop }, { update: noop }],
+    } as unknown as SkyWeatherTarget;
+    const camera = new Float64Array([300, 10, 400]);
+    w.frame(t, camera, 0, true);
+    for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info(), { x: 0, y: 0, z: 0 }); w.sink(a, info(), { x: 0, y: 0, z: 0 }); }
+    expect(w.carrierCount).toBe(3);
+    let now = 0;
+    const step = (): void => { now += 16; camera[0] += 0.01; w.frame(t, camera, now, true); };
+    for (let i = 0; i < 8; i++) step();
+    const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`SkyWeatherEmitters.frame: ${describeAlloc(r)}`);
+    expect(r.bytesPerFrame).toBeGreaterThan(-1);
+    expect(r.bytesPerFrame).toBeLessThan(8);
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
+  }, 120_000);
+
+  it('a carrier whose anchor left the scene and whose emitters finished is dropped, and its swap-removed neighbours stay current', () => {
+    const w = new SkyWeatherEmitters();
+    const { t, live } = target();
+    w.frame(t, [0, 0, 0], 0, true);
+    const a0 = anchorOf(0), a1 = anchorOf(0x5), a2 = anchorOf(0xd);
+    for (const a of [a0, a1, a2]) w.sink(a, info(), { x: 0, y: 0, z: 0 });
+    expect(w.carrierCount).toBe(3);
+    live.clear(); // every emitter finished
+    a0.removeFromParent();
+    w.frame(t, [100, 0, 0], 16, true);
+    expect(w.carrierCount).toBe(2);
+    const h = w.sink(a1, info(), { x: 0, y: 0, z: 0 });
+    expect(h).not.toBeNull();
   });
 
   it('the handle: stop reaches acgl2, isDone follows the emitter, release destroys it', () => {
