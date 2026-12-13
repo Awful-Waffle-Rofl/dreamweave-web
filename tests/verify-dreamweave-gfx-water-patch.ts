@@ -633,6 +633,22 @@ describe('water installer: the field, the patch and the mirror wired together', 
     } finally { r.inst.uninstall(); }
   });
 
+  it('a frame step with no draw (pipeline idle: norender page, hidden tab) drains the field queue, so a block that left is not held', () => {
+    const r = wiredRig();
+    try {
+      r.ctrl.setPreset('medium');
+      const f = r.feature().field!;
+      r.inst.pipeline.idle(); // never a before: this page does not draw
+      expect([f.field.blockCount(), f.queued]).toEqual([1, 0]);
+      r.env.blocks.set(0x7e7fffff, lakeBlock());
+      r.inst.pipeline.idle();
+      expect(f.field.blockCount()).toBe(2);
+      r.env.blocks.delete(0x7e7fffff);
+      r.inst.pipeline.idle();
+      expect([f.field.blockCount(), f.queued]).toEqual([1, 0]);
+    } finally { r.inst.uninstall(); }
+  });
+
   it('the mirror writes the patch singletons: its after unbinds them to the shared dummy', () => {
     const r = wiredRig();
     try {

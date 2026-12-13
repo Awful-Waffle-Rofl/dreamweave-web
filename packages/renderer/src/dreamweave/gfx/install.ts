@@ -51,6 +51,8 @@ export interface GfxSceneHost {
   scene: THREE.Scene;
   camera: THREE.Camera;
   frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null;
+  /** The no-draw counterpart of frameHook (SceneManager.skipDraw): set and cleared with it. */
+  frameIdleHook?: (() => void) | null;
   frameShed: { shed(): boolean; restore(): boolean } | null;
 }
 
@@ -139,6 +141,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   });
   const registry = deps.registry ?? createRetailShaderRegistry();
   const hook = (renderer: THREE.WebGLRenderer, draw: () => void): void => pipeline.renderFrame(renderer, draw);
+  const idleHook = (): void => pipeline.idle();
   const fanout = new GfxEffectsFanout(env);
   const debug = new GfxDebugRegistry();
   let attached = false;
@@ -196,12 +199,14 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
         installedKey = registry.cacheKey();
         setExt(registry.extension(), installedKey);
         host.frameHook = hook;
+        host.frameIdleHook = idleHook;
       } else {
         installedKey = '';
         try {
           fanout.emit(NO_EFFECTS); // features undo their side effects first
         } finally {
           if (host.frameHook === hook) host.frameHook = null;
+          if (host.frameIdleHook === idleHook) host.frameIdleHook = null;
           setExt(null);
           registry.resetScaffold();
           pipeline.dispose();

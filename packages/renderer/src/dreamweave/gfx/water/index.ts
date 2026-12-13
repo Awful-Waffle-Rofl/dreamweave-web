@@ -189,6 +189,9 @@ export function createWaterInstaller(onCreated?: (f: WaterFeature) => void, opts
         mirror?.before(ctx);
       },
       after: () => { sky?.after(); mirror?.after(); },
+      // A step with no draw (norender page, hidden tab) still drains the field's queue at the same budget: with no draw
+      // the queued block ops (each holding its terrain block) piled up and kept unloaded blocks alive.
+      idle: () => { if (field) { if (fieldSync) drainAll(field); else field.drain(); } },
     });
 
     rt.debugSwitch(WATER_DEBUG_PROBE, (on) => patch.setProbe(on));

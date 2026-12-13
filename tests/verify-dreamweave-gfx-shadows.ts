@@ -1927,3 +1927,40 @@ describe('F2: SceneManager.render counts frames and gives the counter to renderI
     expect([sm.renderSerial, passes]).toEqual([3, 1]);
   });
 });
+
+describe('Phase 4: casters of deleted objects are pruned without a draw (norender pages, hidden tabs)', () => {
+  /** A real SceneManager with Enhanced (High) installed: the page steps through skipDraw only, it never draws. */
+  function noDrawWorld() {
+    clearNearOnly();
+    const sm = new SceneManager({ clearColor: 0x87ceeb, fogColor: 0x87ceeb, fogNear: 300, fogFar: 1800 });
+    const inst = installEnhancedGraphics({ sceneManager: sm, controller: fixedController({ ...presetEffects('high') }), setShaderExtension: () => {}, debugBag: {}, features: [installShadows] });
+    const part = () => new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat('object'));
+    const gone = new THREE.Group(); const goneParts = [part(), part()]; gone.add(...goneParts); sm.scene.add(gone);
+    const kept = new THREE.Group(); const keptPart = part(); kept.add(keptPart); sm.scene.add(kept);
+    for (const m of [...goneParts, keptPart]) flagCaster(m);
+    return { sm, inst, gone, goneParts, keptPart };
+  }
+
+  it('skipDraw steps alone drop the deleted object\'s pending casters; an attached one stays', () => {
+    const { sm, inst, gone, goneParts, keptPart } = noDrawWorld();
+    try {
+      expect(sm.frameIdleHook).not.toBeNull();
+      expect(pendingCasters.size).toBe(3);
+      sm.scene.remove(gone); // ServerObjectManager removes the object's group: the parts keep their parent
+      // Entries added since the last prune are skipped once, so the parts go at the second idle prune.
+      for (let i = 0; i < 2 * SH_PRUNE_EVERY_FRAMES; i++) sm.skipDraw();
+      expect(goneParts.some((m) => pendingCasters.has(m) || nearOnlyCasters.has(m))).toBe(false);
+      expect(pendingCasters.has(keptPart)).toBe(true);
+    } finally {
+      inst.uninstall();
+      clearNearOnly();
+    }
+  });
+
+  it('uninstall clears the idle hook with the frame hook', () => {
+    const { sm, inst } = noDrawWorld();
+    inst.uninstall();
+    clearNearOnly();
+    expect([sm.frameHook, sm.frameIdleHook]).toEqual([null, null]);
+  });
+});
