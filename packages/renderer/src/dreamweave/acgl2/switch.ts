@@ -66,7 +66,7 @@ export interface Acgl2ObjectKnobs {
    */
   batchSkip?: boolean;
   /**
-   * `?acgl2batchempty=1` (default OFF): the object batch hides a class's BatchedMesh while none of its instances is shown. With `batchSkip` on, every class whose roots acgl2 drew is
+   * `?acgl2batchempty=0` turns it off (default ON): the object batch hides a class's BatchedMesh while none of its instances is shown. With `batchSkip` on, every class whose roots acgl2 drew is
    * left with no instance, and three still ran its draw path for it (program and uniform setup) to draw nothing. No pixel changes (a draw of no instance writes none).
    */
   batchEmpty?: boolean;
@@ -103,7 +103,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
     detach: flag(detachParam),
     batchSkip: !(batchSkipParam !== null && /^(0|false|off|no)$/i.test(batchSkipParam.trim())),
-    batchEmpty: flag(batchEmptyParam),
+    batchEmpty: !(batchEmptyParam !== null && /^(0|false|off|no)$/i.test(batchEmptyParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
   };

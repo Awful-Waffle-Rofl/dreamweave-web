@@ -102,11 +102,10 @@ describe('object batch: hideEmpty', () => {
 });
 
 describe('acgl2batchempty knob and A/B arms', () => {
-  it('is off unless asked, and parses the usual spellings', () => {
-    expect(objectKnobsFromSearch('').batchEmpty).toBe(false);
+  it('is on unless turned off, and parses the usual spellings', () => {
+    expect(objectKnobsFromSearch('').batchEmpty).toBe(true);
     expect(objectKnobsFromSearch('?acgl2batchempty=1').batchEmpty).toBe(true);
-    expect(objectKnobsFromSearch('?acgl2batchempty=on').batchEmpty).toBe(true);
-    expect(objectKnobsFromSearch('?acgl2batchempty=0').batchEmpty).toBe(false);
+    for (const v of ['0', 'off', 'false', 'no']) expect(objectKnobsFromSearch(`?acgl2batchempty=${v}`).batchEmpty).toBe(false);
   });
   it('the two arms differ only in the knob, and the chunk task sets and restores it', () => {
     expect(ARM_SPECS.filter((a) => a.batchEmpty !== undefined).map((a) => `${a.name}:${a.batchEmpty}`)).toEqual(['acgl2-batchempty:true', 'acgl2-nobatchempty:false']);
