@@ -350,18 +350,29 @@ describe('acgl2 pick: the nearest drawn part under a ray', () => {
     // side only (README "Picking").
   });
 
-  it('retail rule 3: a ray all but lying in a polygon\'s plane (|dir . N| < 0.0002) does not hit it (Plane::compute_time_of_intersection @ 00538320)', () => {
+  it('retail rule 3: a ray all but lying in a polygon\'s plane does not hit it: |dir . N| < 0.0002 with retail\'s 1 / sqrt(sx^2 + sy^2 + sz^2) long direction (Plane::compute_time_of_intersection @ 00538320, GfxObjUnderSelectionRay @ 0054c740)', () => {
     const s = scene();
     const q = gfxMesh(s, [{ sides: 1, y: 0 }]);
     defineOne(s, 0x02000070, 70, [q.mi]);
-    const h = place(s, 0x02000070, 90, 1.5, 30);
+    const one = place(s, 0x02000070, 90, 1.5, 30);
+    // The same quad at scale 2 (pose matrix scaled), its plane at z = 60.
+    const two = s.so.create({ setupId: 0x02000070 });
+    expect(s.so.setPose(two, Float64Array.from([2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 90, 1.5, 60, 1]))).toBe(true);
     drawFrame(s);
-    // Along +x, crossing the quad's plane (z = 30) at x = 90, the middle of the quad: tilted 1e-5 (grazing, no hit) and 1e-3 (a hit at 10 m).
-    const tilted = (k: number): Ray => { const n = Math.hypot(1, k); return ray([80, 1.5, 30 - 10 * k], [1 / n, 0, k / n]); };
-    expect(s.so.pick(tilted(1e-5))).toBeNull();
-    const hit = s.so.pick(tilted(1e-3))!;
-    expect(hit.handle).toBe(h);
-    expect(hit.distance).toBeCloseTo(10 * Math.hypot(1, 1e-3), 6);
+    // Along +x, tilted by angle a toward +z, crossing the plane z = zc at x = 90 (the middle of the quad). |cos| between the ray and the normal = sin(a).
+    const tilted = (a: number, zc: number): Ray => ray([80, 1.5, zc - 10 * Math.tan(a)], [Math.cos(a), 0, Math.sin(a)]);
+    const cut1 = 0.0002 * Math.sqrt(3), cut2 = 0.0002 * Math.sqrt(12); // sqrt(sx^2 + sy^2 + sz^2) at scale 1 and 2
+    const at = (a: number, zc: number) => s.so.pick(tilted(Math.asin(a), zc));
+    // Unit scale: the cut sits at 0.000346 (a unit-direction cut of 0.0002 would take the 0.0003 ray).
+    expect(at(cut1 * 0.98, 30)).toBeNull();
+    expect(at(0.0003, 30)).toBeNull();
+    const hit1 = at(cut1 * 1.02, 30)!;
+    expect(hit1.handle).toBe(one);
+    expect(hit1.distance).toBeCloseTo(10 / Math.cos(Math.asin(cut1 * 1.02)), 6);
+    // Scale 2: the cut doubles, 0.000693.
+    expect(at(cut2 * 0.98, 60)).toBeNull();
+    expect(at(cut1 * 1.5, 60)).toBeNull();
+    expect(at(cut2 * 1.02, 60)!.handle).toBe(two);
   });
 
   it('allocates nothing per pick once warm (hits and misses over 20 objects); the probe sees an allocation when one is added', () => {

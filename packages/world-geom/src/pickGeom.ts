@@ -277,16 +277,21 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
 }
 
 /**
- * Retail's grazing-ray rule: `Plane::compute_time_of_intersection @ 00538320` takes no hit when |dir . N| < 0.0002, a ray all but lying in the polygon's
- * plane (three's watertight test still finds one there, at a distance set by rounding). LOC's direction is unit; retail's is 1 / |scale| long, the same for
- * the unit scales objects use.
+ * Retail's grazing-ray rule: `Plane::compute_time_of_intersection @ 00538320` takes no hit when |dir . N| < 0.0002 (N the unit plane normal), a ray all
+ * but lying in the polygon's plane (three's watertight test still finds one there, at a distance set by rounding). Retail's `dir` is NOT unit:
+ * `Render::GfxObjUnderSelectionRay @ 0054c740` rotates the world direction into the part's frame and multiplies it by 1 / sqrt(sx^2 + sy^2 + sz^2) of the
+ * part's `gfxobj_scale` (1 / root 3 at unit scale). LOC's direction is unit, so the same cut is |cos| < 0.0002 * sqrt(sx^2 + sy^2 + sz^2) = `GRAZE_CUT`,
+ * 0.000346 at unit scale, set per part from the column lengths of its world matrix.
  */
 function grazing(p: ArrayLike<number>, ia: number, ib: number, ic: number): boolean {
   const e1x = p[ib] - p[ia], e1y = p[ib + 1] - p[ia + 1], e1z = p[ib + 2] - p[ia + 2];
   const e2x = p[ic] - p[ia], e2y = p[ic + 1] - p[ia + 1], e2z = p[ic + 2] - p[ia + 2];
   const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= 0.0002 * Math.sqrt(nx * nx + ny * ny + nz * nz));
+  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= GRAZE_CUT * Math.sqrt(nx * nx + ny * ny + nz * nz));
 }
+
+/** The grazing cut of the retail-rule test in flight, on the cosine of the unit local direction (see `grazing`). */
+let GRAZE_CUT = 0;
 
 /** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
 let RETAIL_BOTH: ArrayLike<number> | null = null;
@@ -299,12 +304,15 @@ let RETAIL_BOTH: ArrayLike<number> | null = null;
  *     belongs to the first polygon hit);
  *   - sidedness is per triangle: `bothSides[t]` nonzero is hit from either side, zero from the front only (`CPolygon::polygon_hits_ray @ 005395e0` rejects a
  *     back-facing polygon only when its `sides_type` is 0). `part.side` is ignored;
- *   - a ray within 0.0002 of the triangle's plane (|dir . N|) does not hit it (`grazing`).
+ *   - a ray all but lying in the triangle's plane does not hit it (`grazing`: retail's |dir . N| < 0.0002 with its 1 / |scale| long direction).
  * The answer is written to `out[0]` (Infinity for none). Allocates nothing.
  */
 export function rayPartFirstHitBuf(ray: ArrayLike<number>, part: PickPart, bothSides: ArrayLike<number>, out: Float64Array): void {
   for (let k = 0; k < 8; k++) RAY[k] = ray[k];
   RETAIL_BOTH = bothSides;
+  // sqrt(sx^2 + sy^2 + sz^2): the sum of the squared lengths of the part's three axis columns.
+  const w = part.world;
+  GRAZE_CUT = 0.0002 * Math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[4] * w[4] + w[5] * w[5] + w[6] * w[6] + w[8] * w[8] + w[9] * w[9] + w[10] * w[10]);
   try { rayPartCore(part, -Infinity, 0); } finally { RETAIL_BOTH = null; }
   out[0] = DIST[0];
 }

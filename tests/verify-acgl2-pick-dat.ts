@@ -117,7 +117,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   // CPolygon::make_plane @ 005383d0's: the fan's summed cross products, normalised, d = -(mean of N . v). Across parts the strictly nearer hit wins.
   // It shares nothing with acgl2's pick but the drawn rows (handle, level, world matrix) and the dat: no world-geom triangles, no pickGeom arithmetic.
   interface RetailPoly { side: number; nx: number; ny: number; nz: number; d: number; v: number[]; dev: number; len: number }
-  interface Row { h: number; level: number; polys: RetailPoly[]; inv: ArrayLike<number> }
+  interface Row { h: number; part: number; level: number; polys: RetailPoly[]; inv: ArrayLike<number>; scaleNorm: number }
   interface Rules { firstInList: boolean; st2BothSides: boolean; grazing: boolean; tol: number }
   const RETAIL: Rules = { firstInList: true, st2BothSides: true, grazing: true, tol: 0 };
   /** three's rules (nearest triangle, a SidesType 2 polygon front-only, a ray in the polygon's plane still hits), for classifying where acgl2 differs from three on purpose. */
@@ -167,7 +167,11 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
         if (level < 0) continue;
         const mi = w.store.chains[w.chainOf[row]].levelMesh[level];
         if (mi < 0 || !dyn.rowWorldInto(row, m16)) continue;
-        out.push({ h, level, polys: retailPolys(store.meshes[mi].gfxId), inv: new THREE.Matrix4().fromArray(m16 as unknown as number[]).invert().toArray() });
+        // sqrt(sx^2 + sy^2 + sz^2) of the part's scale: retail's local ray direction is 1 / this long (GfxObjUnderSelectionRay @ 0054c740).
+        let ss = 0;
+        for (const c of [0, 1, 2, 4, 5, 6, 8, 9, 10]) ss += m16[c] * m16[c];
+        const rec = a.serverObjects!.recOf(h);
+        out.push({ h, part: rec ? rec.parts[k].index : -1, level, polys: retailPolys(store.meshes[mi].gfxId), inv: new THREE.Matrix4().fromArray(m16 as unknown as number[]).invert().toArray(), scaleNorm: Math.sqrt(ss) });
       }
     }
     return out;
@@ -180,12 +184,14 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     const qx = e[0] * o.x + e[4] * o.y + e[8] * o.z + e[12], qy = e[1] * o.x + e[5] * o.y + e[9] * o.z + e[13], qz = e[2] * o.x + e[6] * o.y + e[10] * o.z + e[14];
     const rx = e[0] * d.x + e[4] * d.y + e[8] * d.z, ry = e[1] * d.x + e[5] * d.y + e[9] * d.z, rz = e[2] * d.x + e[6] * d.y + e[10] * d.z;
     const ox = qx, oy = qz, oz = qy, dx = rx, dy = rz, dz = ry;
+    // Retail's direction: the rotated world direction times 1 / sqrt(sx^2 + sy^2 + sz^2), for the grazing cut only (t stays the world distance).
+    const retailLen = 1 / (Math.hypot(dx, dy, dz) * r.scaleNorm);
     let best = Infinity;
     for (const p of r.polys) {
       const dn = dx * p.nx + dy * p.ny + dz * p.nz;
       const both = p.side === 1 || (p.side === 2 && rules.st2BothSides);
       if (!both && dn > 0) continue;
-      if (rules.grazing ? Math.abs(dn) < 0.0002 : dn === 0) continue;
+      if (rules.grazing ? Math.abs(dn * retailLen) < 0.0002 : dn === 0) continue;
       const t = -(ox * p.nx + oy * p.ny + oz * p.nz + p.d) / dn;
       if (t < 0) continue;
       const px = ox + t * dx, py = oy + t * dy, pz = oz + t * dz;
@@ -244,12 +250,14 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     console.log(lines.slice(0, 12).join('\n')); // eslint-disable-line no-console
   };
   let whyCount = 0;
-  const oracle = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, rules: Rules): { h: number; t: number; level: number; slack: number } => {
-    let t = Infinity, h = -1, level = -1, slack = 0;
-    for (const r of rows) { const pt = partT(r, o, d, rules); if (pt < t) { t = pt; h = r.h; level = r.level; slack = partSlack; } }
-    return { h, t, level, slack };
+  const oracle = (rows: Row[], o: THREE.Vector3, d: THREE.Vector3, rules: Rules): { h: number; part: number; t: number; level: number; slack: number } => {
+    let t = Infinity, h = -1, part = -1, level = -1, slack = 0;
+    for (const r of rows) { const pt = partT(r, o, d, rules); if (pt < t) { t = pt; h = r.h; part = r.part; level = r.level; slack = partSlack; } }
+    return { h, part, t, level, slack };
   };
   const EPS_R = 1e-5;
+  /** The largest gap a non-planar polygon may explain (the data's largest is 1.6 mm; its slack 2.3 mm). */
+  const MAX_NONPLANAR = 0.005;
   const same = (g1: number, d1: number, g2: number, d2: number): boolean => g1 === g2 && (g1 === 0 || Math.abs(d1 - d2) <= EPS_R);
   const fmt = (g: number, d: number): string => (g ? `${g.toString(16)}@${d.toFixed(6)}` : 'none');
   /** Edge rays: acgl2 tests world-geom's fan TRIANGLES, retail the polygon, so a ray within EDGE m of a polygon edge may legitimately go either way. */
@@ -260,19 +268,20 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
    * One ray: acgl2's own answer against the retail oracle (must agree, or be an edge ray), and against three's answer `three` (guid, distance): where they
    * differ, three's rules run over the same polygons must reproduce three, so the difference is one of the two retail rules, on purpose.
    */
-  const judge = (n: Tally, diffs: string[], threeDiffs: string[], rows: Row[], o: THREE.Vector3, d: THREE.Vector3, mine: { guid: number; distance: number } | null, three: { guid: number; distance: number }, label: string): ReturnType<typeof oracle> => {
+  const judge = (n: Tally, diffs: string[], threeDiffs: string[], rows: Row[], o: THREE.Vector3, d: THREE.Vector3, mine: { guid: number; distance: number } | null, minePart: number, three: { guid: number; distance: number }, label: string): ReturnType<typeof oracle> => {
     const g = (h: number): number => (h >= 0 ? feed.handleToGuid(h) : 0);
     const r = oracle(rows, o, d, RETAIL);
     const mg = mine?.guid ?? 0, md = mine?.distance ?? 0;
     n.rays++;
     if (mine) n.answers++;
-    if (same(mg, md, g(r.h), r.t)) n.agree++;
-    else if (mine && mg === g(r.h) && r.slack > 0 && Math.abs(md - r.t) <= r.slack + EPS_R) n.nonPlanar++;
+    // The same object AND the same Setup part, at the same distance (or within the winning polygon's non-planarity, capped).
+    if (same(mg, md, g(r.h), r.t) && (mine === null || minePart === r.part)) n.agree++;
+    else if (mine && mg === g(r.h) && minePart === r.part && r.slack > 0 && Math.abs(md - r.t) <= Math.min(r.slack, MAX_NONPLANAR) + EPS_R) n.nonPlanar++;
     else {
       const wide = oracle(rows, o, d, { ...RETAIL, tol: EDGE }), narrow = oracle(rows, o, d, { ...RETAIL, tol: -EDGE });
       if (same(mg, md, g(wide.h), wide.t) || same(mg, md, g(narrow.h), narrow.t)) n.edge++;
       else {
-        diffs.push(`${label}: acgl2 ${fmt(mg, md)} vs retail ${fmt(g(r.h), r.t)}`);
+        diffs.push(`${label}: acgl2 ${fmt(mg, md)} part ${minePart} vs retail ${fmt(g(r.h), r.t)} part ${r.part}`);
         if (mine && (mg !== g(r.h)) && whyCount < 6) { whyCount++; whyMiss(rows, o, d, feed.handleOf(mg), label); }
       }
     }
@@ -341,10 +350,12 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
           drawnOnly = som.pickNearest(rc, (guid) => !feed.isDrawn(guid));
         } finally { drawnOnlyRays(false); }
         if (ref) threeHits++;
-        const mine = feed.pick({ origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity });
+        const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };
+        const mine = feed.pick(ownRay);
+        const minePart = a.serverObjects!.pick(ownRay)?.part ?? -1;
         const label = `${o.guid.toString(16)} ray (${ix},${iy})`;
         const before = n.threeAgree;
-        judge(n, diffs, threeDiffs, rows, origin, dir, mine, { guid: drawnOnly?.obj.guid ?? 0, distance: drawnOnly?.distance ?? 0 }, label);
+        judge(n, diffs, threeDiffs, rows, origin, dir, mine, minePart, { guid: drawnOnly?.obj.guid ?? 0, distance: drawnOnly?.distance ?? 0 }, label);
         // The END-TO-END find the host runs equals three's find, on the rays where acgl2 and three still agree.
         if (n.threeAgree > before) {
           endToEnd++;
@@ -361,6 +372,11 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     expect(threeHits).toBeGreaterThan(200);
     expect(n.answers).toBeGreaterThan(200);
     expect(n.edge).toBeLessThan(n.rays / 100);
+    expect(n.nonPlanar).toBeLessThan(n.rays / 50);
+    // The retail rules matter on this data (18 first-in-list and 3 grazing rays when written). No recorded ray meets a SidesType 2 polygon from behind
+    // (st2BackRays 0), so that rule rests on verify-acgl2-pick.ts's synthetic test.
+    expect(n.firstInListRays).toBeGreaterThan(0);
+    expect(n.grazingRays).toBeGreaterThan(0);
     expect(endToEnd).toBeGreaterThan(n.rays / 2);
     expect(drawnFrames).toBeGreaterThan(objects.length / 2);
     expect(hidden.length).toBeGreaterThan(0);
@@ -415,8 +431,10 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
             if (hit && hit.distance < best) { best = hit.distance; bestH = d.h; }
           }
         }
-        const mine = feed.pick({ origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity });
-        const r = judge(n, diffs, threeDiffs, rows, origin, dir, mine, { guid: bestH >= 0 ? feed.handleToGuid(bestH) : 0, distance: best }, `${o.guid.toString(16)} ray (${ix},${iy})`);
+        const ownRay = { origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity };
+        const mine = feed.pick(ownRay);
+        const minePart = a.serverObjects!.pick(ownRay)?.part ?? -1;
+        const r = judge(n, diffs, threeDiffs, rows, origin, dir, mine, minePart, { guid: bestH >= 0 ? feed.handleToGuid(bestH) : 0, distance: best }, `${o.guid.toString(16)} ray (${ix},${iy})`);
         if (r.h >= 0 && r.level > 0) degradedHits++;
       }
     }
@@ -426,6 +444,9 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     expect(threeDiffs).toEqual([]);
     expect(n.answers).toBeGreaterThan(100);
     expect(n.edge).toBeLessThan(n.rays / 100);
+    expect(n.nonPlanar).toBeLessThan(n.rays / 50);
+    expect(n.firstInListRays).toBeGreaterThan(0);
+    expect(n.grazingRays).toBeGreaterThan(0);
     expect(degradedRows).toBeGreaterThan(0);
     expect(degradedHits).toBeGreaterThan(20);
   });

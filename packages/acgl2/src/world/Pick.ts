@@ -15,7 +15,8 @@
  *   - inside a part the FIRST polygon in list order that the ray hits answers, not the nearest (`GfxObjUnderSelectionRay` breaks out of its polygon loop at
  *     the first hit), via `rayPartFirstHitBuf`;
  *   - a SidesType 1 or 2 polygon is hit from either side, a SidesType 0 polygon from the front only (`polygon_hits_ray`).
- *   - a ray lying in a polygon's plane (|dir . N| < 0.0002) does not hit it (`Plane::compute_time_of_intersection @ 00538320`).
+ *   - a ray lying in a polygon's plane does not hit it (`Plane::compute_time_of_intersection @ 00538320`: |dir . N| < 0.0002 with retail's local direction,
+ *     which is 1 / sqrt(sx^2 + sy^2 + sz^2) long, so |cos| < 0.000346 at unit scale and wider for a larger part).
  * Across parts the nearest wins; the first part wins a tie (a strict `<`, as retail's `fClosestPolygon` compare is). A held item is its own band object, so a
  * hit on it answers the ITEM's handle, never its holder's. Where this differs from three's raycast on purpose (three takes the nearest triangle and draws
  * a SidesType 2 polygon's back as a separate front-only copy): README "Picking".
