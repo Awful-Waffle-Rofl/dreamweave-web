@@ -315,11 +315,12 @@ describe('evidence that is not hollow', () => {
     b['threeoff-last'].inventory!.objects = b['threeoff-last'].inventory!.objects.map((o, i) => (i === 0 ? { ...o, drawn: false, why: 'part-state' } : o)); // the fake arms share one array: replace, never mutate
     expect(buildSceneReport('s', 'high', b).controls.failures.join(' ')).toContain('threeoff-last');
     expect(buildSceneReport('s', 'high', scene()).controls.ok).toBe(true);
-    // An object that went not-live between the arms is the world moving: a note, not a failure.
+    // An object that went not-live between the arms is the world moving: a note, not a failure. guid 30 has no three draw row and is in no batch.
     const c = scene();
-    c['three'].inventory!.objects = c['three'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false } : o)); // three did not show it
-    c['threeoff'].inventory!.objects = c['threeoff'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: false, why: 'not-live' } : o));
-    c['threeoff-last'].inventory!.objects = c['threeoff-last'].inventory!.objects.map((o, i) => (i === 1 ? { ...o, drawn: true, why: 'drawn' } : o));
+    const add = (m: Record<string, MissingArmData>, per: Record<string, ObjectInv>): void => {
+      for (const n of Object.keys(m)) m[n].inventory = { ...m[n].inventory!, objects: [...m[n].inventory!.objects, per[n] ?? per['*']], objectsTotal: m[n].inventory!.objectsTotal + 1 };
+    };
+    add(c, { '*': obj({ guid: 30, drawn: true, why: 'drawn' }), threeoff: obj({ guid: 30, drawn: false, why: 'not-live' }) });
     const rc = buildSceneReport('s', 'high', c);
     expect(rc.controls.ok).toBe(true);
     expect(rc.notes.join('\n')).toContain('went live or not-live');
@@ -363,9 +364,55 @@ describe('evidence that is not hollow', () => {
     for (const n of ['three', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) many[n].inventory = { ...many[n].inventory!, objectsTotal: 7 };
     expect(buildSceneReport('s', 'high', many).controls.failures.join(' ')).toContain('4 objects went live or not-live');
   });
+  it('the three-shown set comes from the draw rows, not the three arm drawn stamp (NEW-D)', () => {
+    const flip = (m: Record<string, MissingArmData>, guid: number): void => {
+      m['threeoff'].inventory!.objects = m['threeoff'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: false, why: 'not-live' } : o));
+      m['threeoff-last'].inventory!.objects = m['threeoff-last'].inventory!.objects.map((o) => (o.guid === guid ? { ...o, drawn: true, why: 'drawn' } : o));
+    };
+    // 1: the three arm's drawn stamp for guid 8 is false (a stale prebuild stamp) but three drew it (a row): the flip fails the controls.
+    const a = scene();
+    a['three'].inventory!.objects = a['three'].inventory!.objects.map((o) => (o.guid === 8 ? { ...o, drawn: false } : o));
+    flip(a, 8);
+    expect(buildSceneReport('s', 'high', a).controls.failures.join(' ')).toContain('flipped for object(s) three showed');
+    // 2: a stale drawn: true stamp with no draw row and no batch is not a three-shown object: the flip is only a counted live change.
+    const b = scene();
+    const add = (m: Record<string, MissingArmData>, o: ObjectInv): void => { for (const n of Object.keys(m)) m[n].inventory = { ...m[n].inventory!, objects: [...m[n].inventory!.objects, o], objectsTotal: m[n].inventory!.objectsTotal + 1 }; };
+    add(b, obj({ guid: 31, drawn: true, why: 'drawn', inBatch: false }));
+    flip(b, 31);
+    const rb = buildSceneReport('s', 'high', b);
+    expect(rb.controls.failures.join(' ')).not.toContain('three showed');
+    expect(rb.controls.ok).toBe(true);
+  });
   it('the first three-off arm gets extra warm-up frames', () => {
     expect(MISSING_ARMS.find((m) => m.name === 'threeoff')!.warmFactor).toBeGreaterThan(1);
     expect(MISSING_ARMS.find((m) => m.name === 'threeoff-last')!.warmFactor ?? 1).toBe(1);
+  });
+});
+
+describe('objects held offscreen', () => {
+  const mk = (over: Partial<ObjectInv>): SceneReport => {
+    const a = scene();
+    const objs = [obj({ guid: 7, drawn: false, why: 'not-live', kind: 'creature', ...over }), obj({ guid: 8, drawn: true }), obj({ guid: 9, drawn: true })];
+    for (const n of ['threeoff', 'threeoff-last', 'acgl2', 'acgl2-knobs', 'threeoff-knobs']) a[n].inventory = { ...a[n].inventory!, objects: objs };
+    return buildSceneReport('s', 'high', a);
+  };
+  it('a not-live decline of an offscreen-suppressed root is offscreen-held, not unexpected', () => {
+    const v = mk({ offscreen: true }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!;
+    expect(v.status).toBe('offscreen-held');
+    expect(v.reason).toContain('outside the frustum');
+  });
+  it('without the offscreen flag (old data) or with another decline reason it stays unexpected', () => {
+    expect(mk({}).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
+    expect(mk({ offscreen: true, why: 'part-state' }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
+    expect(mk({ offscreen: false }).verdicts['server-objects'].find((x) => x.key === 'guid:7')!.status).toBe('absent-unexpected');
+  });
+  it('the table has a held offscreen column', () => {
+    const md = formatSceneReport(mk({ offscreen: true }));
+    expect(md).toContain('| held offscreen |');
+    expect(md).toContain('[held offscreen:');
+  });
+  it('the inventory page task reads the offscreen suppression mark', () => {
+    expect(inventoryJs({ itemTypeCreature: 16, descFlagPlayer: 8 })).toContain('dwOffscreenSuppressed');
   });
 });
 
