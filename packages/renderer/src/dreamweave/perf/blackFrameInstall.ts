@@ -25,6 +25,7 @@
  */
 import { BlackFrameWatcher, FF, SKIP, newFrameFacts, incidentLines, type FrameFacts, type Incident, type FrameRow, type WatcherEvent, type WatcherOptions } from './blackFrameWatcher.js';
 import { PboRowSampler, type SamplerGL } from './blackFrameSampler.js';
+import { threeOffFrameCount } from '../gfx/shadows/live.js';
 import { OverlayWatcher, describeElement, type OverlayEnv } from './blackFrameOverlays.js';
 
 /** The renderer parts the wiring reads (structural: three's WebGLRenderer satisfies it). */
@@ -362,7 +363,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
   const hadSkip = Object.prototype.hasOwnProperty.call(h, 'skipDraw');
   const wrappedRender = (): void => {
     beginFrame();
-    const f0 = info.render.frame;
+    const f0 = info.render.frame, g0 = threeOffFrameCount();
     inRender = true;
     skippedInRender = false;
     try {
@@ -373,7 +374,7 @@ function start(host: BlackFrameSceneHost, renderer: BlackFrameRenderer, page: Bl
     } finally {
       inRender = false;
     }
-    if (info.render.frame !== f0) {
+    if (info.render.frame !== f0 || threeOffFrameCount() !== g0) { // a threeOff world frame never bumps three's counter: acgl2's own frame counts
       drew = true;
       skip = SKIP.none;
       wAfterDraw = canvas.width;

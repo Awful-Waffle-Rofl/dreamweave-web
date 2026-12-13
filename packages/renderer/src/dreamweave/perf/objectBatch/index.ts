@@ -6,6 +6,7 @@ import { pagePerfSwitch } from '../perfSwitch.js';
 import { ObjectBatchRegistry, type BatchRoot, type CharacterRule, type MaterialBatchGate } from './ObjectBatchRegistry.js';
 import { cutoutBatchExact, cutoutBatchOn } from '../cutoutBatch.js';
 import { ClipOrderGuard, installClipOrderGuard } from './clipOrderGuard.js';
+import { threeOffOn } from '../../gfx/shadows/live.js';
 
 export { ObjectBatchRegistry, CLIP_AFTER_BATCH_RENDER_ORDER, restoreClonedCharacterOrder, type BatchRoot, type CharacterRule, type ObjectBatchStats, type MaterialBatchGate } from './ObjectBatchRegistry.js';
 export { OBJECT_BATCH_PROXY_LAYER, enableProxyLayer, restoreProxyLayers, isProxy } from './proxyLayer.js';
@@ -55,6 +56,16 @@ export function installObjectBatch(host: ObjectBatchHost, roots: () => Iterable<
     materialBatch, characters, skipRoot, skipOpen, hideEmpty,
   });
   if (uninstallGuard) registry.onDispose(uninstallGuard);
-  host.preDrawHook = () => registry.beginFrame();
+  // Under acgl2 threeOff three draws nothing, so the batch has no job: the walk and sweep stop, and the first such frame hands every registered part back (releaseAll) so
+  // nothing stays registered for objects that go away while the knob is on; the first frame after the knob goes off walks and registers from scratch.
+  let releasedForThreeOff = false;
+  host.preDrawHook = () => {
+    if (threeOffOn()) {
+      if (!releasedForThreeOff) { releasedForThreeOff = true; registry.releaseAll(); }
+      return;
+    }
+    releasedForThreeOff = false;
+    registry.beginFrame();
+  };
   return registry;
 }

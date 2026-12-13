@@ -63,6 +63,7 @@ import * as THREE from 'three';
 import type { GfxEffects, GfxState } from './contract.js';
 import { NULL_ENV, type GfxWorldEnv } from './env.js';
 import { DW_SOURCE_RAMP, GFX_ID_PATTERN } from './uniforms.js';
+import { threeOffOn } from './shadows/live.js';
 
 /** How long the previous size's scene target is kept for reuse after a resize (ms). */
 export const REALLOC_DEBOUNCE_MS = 500;
@@ -90,11 +91,15 @@ export interface GfxFrameContext {
   readonly env: GfxWorldEnv;
   /** Counts Enhanced frames from 1 (this pipeline's own counter). */
   readonly frame: number;
+  /** acgl2 `knobs.threeOff`: this frame renders nothing with three.js (no scene target, passes or composite). A hook that would still ask three to render checks it. */
+  readonly threeOff?: boolean;
 }
 
 /** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
 export interface GfxFrameHook {
   readonly id: string;
+  /** The hook's work IS three.js rendering (shadow maps, the water mirror and sky capture): it does not run, `before` or `after`, in a frame acgl2 draws alone (`knobs.threeOff`). */
+  readonly rendersWithThree?: boolean;
   /** Before the scene target is chosen and the world is drawn (inside the frame's try). */
   before?(ctx: GfxFrameContext): void;
   /** In the frame's finally, whatever threw: undo anything `before` changed on the scene. */
@@ -305,6 +310,9 @@ export class GfxPipeline {
   /** The registered frame hooks in run order (tests, debug). */
   get frameHookIds(): string[] { return this.hooks.map((h) => h.id); }
 
+  /** The hooks flagged `rendersWithThree` (skipped in a threeOff frame), in run order (tests, debug). */
+  get threeRenderingHookIds(): string[] { return this.hooks.filter((h) => h.rendersWithThree === true).map((h) => h.id); }
+
   /**
    * Register a composite stage. Throws on a bad or duplicate id, or a uniform name that does not start
    * with `dw` or is already taken. The composite recompiles once, on the next frame. Returns its removal.
@@ -352,6 +360,7 @@ export class GfxPipeline {
    * restored whatever throws.
    */
   renderFrame(renderer: THREE.WebGLRenderer, draw: () => void): void {
+    if (threeOffOn()) { this.renderFrameThreeOff(renderer, draw); return; }
     const prevTarget = renderer.getRenderTarget();
     const prevAutoClear = renderer.autoClear;
     const prevToneMapping = renderer.toneMapping;
@@ -440,6 +449,37 @@ export class GfxPipeline {
         renderer.autoClear = prevAutoClear;
         renderer.setRenderTarget(prevTarget);
       }
+    }
+  }
+
+  /**
+   * `knobs.threeOff` (dreamweave/acgl2/install.ts): acgl2 draws the world straight to the canvas, so there is no scene target, no pass and no composite (the post effects have nothing to read),
+   * and nothing here may call `renderer.render`. What stays is every hook that feeds data acgl2 reads from the scene (the sky layers' uniforms, the horizon ring's build, the haze fog reach,
+   * the sun aim) and the world draw itself, which is acgl2's hook. A hook flagged `rendersWithThree` is skipped whole, so its `after` never undoes what its `before` never did. The pipeline's
+   * GPU targets are not touched (a frame that returns to three allocates them as before).
+   */
+  private renderFrameThreeOff(renderer: THREE.WebGLRenderer, draw: () => void): void {
+    const effects = this.getState().effects;
+    const env = this.getEnv();
+    const frameCtx: GfxFrameContext = {
+      renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo, threeOff: true,
+    };
+    const hooks = this.hooks.filter((h) => h.rendersWithThree !== true);
+    let entered = 0;
+    try {
+      for (const h of hooks) {
+        entered++;
+        try { h.before?.(frameCtx); } catch (err) { this.reportHookError(h.id, 'before', err); break; }
+      }
+      draw();
+    } finally {
+      let first: { err: unknown } | null = null;
+      for (let i = entered - 1; i >= 0; i--) {
+        try { hooks[i].after?.(frameCtx); } catch (err) { first ??= { err }; }
+      }
+      this.postStats.calls = 0;
+      this.postStats.triangles = 0;
+      if (first) throw first.err;
     }
   }
 

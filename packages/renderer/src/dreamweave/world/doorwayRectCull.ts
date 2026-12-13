@@ -90,7 +90,7 @@ import { doorwayCullConfigOff, doorwayPlanesConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { furnitureClipped, objectClipCellOf, objectPartClipped } from './furnitureClip.js';
 import { objectClipRoots } from './objectClip.js';
-import { cullHiddenCasters, sunShadowsLive } from '../gfx/shadows/live.js';
+import { cullHiddenCasters, sunShadowsLive, threeOffOn } from '../gfx/shadows/live.js';
 import type { CellPortalData } from '../../scene/IndoorView.js';
 import { DoorwayFlood, floodViewOf, rectMeetsAny, roomRectsFor, type FloodEye, type FloodGateInput, type FloodRect } from './doorwayFlood.js';
 import { DoorTracker, gateFootprint, type DoorProbe, type GateFootprint } from './doorwayDoors.js';
@@ -603,6 +603,8 @@ function markDrawn(this: THREE.Object3D): void { drawnOnce.add(this); }
  */
 export function wallDrawnOnce(mesh: THREE.Object3D): boolean {
   if (drawnOnce.has(mesh)) return true;
+  // acgl2 threeOff: three never draws a wall, and the upload hitch this rule avoids is three's, so it must not keep every wall unculled forever.
+  if (threeOffOn()) return true;
   if (!drawHooked.has(mesh)) {
     drawHooked.add(mesh);
     const own = Object.prototype.hasOwnProperty.call(mesh, 'onAfterRender') ? mesh.onAfterRender : null;
@@ -1256,7 +1258,7 @@ export class DoorwayRectCull {
           const mesh = o as THREE.Mesh;
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
-          if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
+          if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
           const sphere = furnitureWorldSphere(mesh);
           if (!sphere) { st.furnitureKeptBehind++; this.noteKeep('furniture', 'noBound', mesh, cellKey); continue; }
           const bounded = sphereNdcRect(sphere, e, rect);
@@ -1296,7 +1298,7 @@ export class DoorwayRectCull {
         if (o === root || !mesh.isMesh || !objectPartClipped(mesh)) continue;
         st.objectPartsClipped++;
         const partCell = rootCell ?? -1;
-        if (mesh.castShadow && sunShadowsLive.on && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
+        if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { this.noteKeep('part', 'skinned', mesh, partCell); continue; }
         const sphere = furnitureWorldSphere(mesh);
         if (!sphere) { st.objectPartsKeptBehind++; this.noteKeep('part', 'noBound', mesh, partCell); continue; }

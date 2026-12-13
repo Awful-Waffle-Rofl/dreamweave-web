@@ -219,12 +219,12 @@ describe('statistics', () => {
 function fakePage(opts: { loopThrows?: boolean } = {}) {
   let t = 1000;
   const calls: string[] = [];
-  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean }> = [];
+  const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean; threeOff: boolean }> = [];
   const seenTimes: number[] = [];
   const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, threeOff: false, gpuProbe: 'none', particles: true };
   const anim = { quantum: true, blend: true };
   const seenQuantum: boolean[] = [];
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
@@ -247,7 +247,7 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
       loop: (t?: number) => {
         calls.push('loop');
         loopArgs.push(t);
-        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
+        seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky, threeOff: knobs.threeOff });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
         seenQuantum.push(anim.quantum);
@@ -326,6 +326,26 @@ describe('chunk page task (against a fake page)', () => {
   it('no chunk task carries a backtick, comments included (the task is a template literal)', () => {
     for (const a of ARM_SPECS) expect(chunkTaskJs(a.name, 2, 3)).not.toContain('`');
   });
+  it('the threeoff arm: only it forces knobs.threeOff on for the loop, and the page value (off or on) is saved and put back; no other arm writes the knob', () => {
+    expect(ARM_SPECS.filter((a) => a.threeOff === true).map((a) => a.name)).toEqual(['acgl2-threeoff']);
+    expect(armSpec('acgl2-threeoff')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default' });
+    for (const pageValue of [false, true]) {
+      const f = fakePage();
+      f.knobs.threeOff = pageValue;
+      const { out } = f.run('acgl2-threeoff', 2, 3);
+      expect(out).toMatchObject({ ok: true, arm: 'acgl2-threeoff' });
+      expect(f.seenKnobs.length).toBe(5);
+      expect(f.seenKnobs.every((k) => k.threeOff === true && k.on)).toBe(true);
+      expect(f.knobs.threeOff).toBe(pageValue);
+      expect((f.win as unknown as { __acgl2ThreeOffDefault?: boolean }).__acgl2ThreeOffDefault).toBeUndefined();
+      for (const arm of ['three', 'acgl2', 'acgl2-legacy']) {
+        f.seenKnobs.length = 0;
+        f.run(arm, 1, 1);
+        expect(f.seenKnobs.every((k) => k.threeOff === pageValue)).toBe(true);
+        expect(f.knobs.threeOff).toBe(pageValue);
+      }
+    }
+  });
   it('the shadow arms: only the two noshadow arms force the shadows effect off (persist false) for the loop and put the page value back; every other arm never writes it', () => {
     expect(ARM_SPECS.filter((a) => a.noShadow === true).map((a) => a.name)).toEqual(['three-noshadow', 'acgl2-noshadow']);
     expect(ARM_SPECS.filter((a) => a.keepCasters === true).map((a) => a.name)).toEqual(['acgl2-keepcasters']);
@@ -374,7 +394,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(out).toMatchObject({ ok: true, on: true });
     expect(seen.length).toBe(3);
     expect(seen.every((k) => k.keep && !k.prepass && !k.sky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, threeOff: false });
     // the other acgl2 arms leave the casters out of three's maps
     const g = fakePage();
     const seen2: boolean[] = [];
@@ -394,7 +414,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'render').length).toBe(3); // the hash re-renders without running the game loop again
     expect(out!.hash).toMatchObject({ skipOn: null, skipOff: null }); // no object knobs on this fake page: no skip comparison
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, threeOff: false });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toMatchObject({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -420,7 +440,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, threeOff: false });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -443,7 +463,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, threeOff: false });
     expect(f.restored()).toBe(true);
     expect(String(f.win.__ac.sceneManager.render)).toContain('calls.push("render")'); // the page's own render is back
     expect(f.perf.now() - f.perf.now()).not.toBe(0);

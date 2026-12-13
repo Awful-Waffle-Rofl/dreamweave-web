@@ -399,6 +399,7 @@ export class SceneManager {
     }
     this.renderSerial++;
     // DreamWeave perf (objbatch, DreamWeave default on): the object batch reclassifies parts after the doorway cull and before any pass draws.
+    // acgl2 threeOff: the hook itself stands down (perf/objectBatch/index.ts: three draws nothing, so the batch releases its parts once and stops walking).
     if (this.preDrawHook) this.preDrawHook();
     if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
     else this.drawWorld();
