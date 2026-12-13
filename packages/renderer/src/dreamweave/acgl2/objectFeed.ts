@@ -163,7 +163,19 @@ export interface FeedPlayer {
   heldItem(guid: number): FeedObject | undefined;
 }
 
+/**
+ * Why the feed did not draw an object this frame (the first check that declined it, in the order `visitOne` runs them). `Drawn` is not a decline. Kept as plain
+ * integers so the per-frame tally is an array increment; `FEED_WHY_NAMES` names them for a probe.
+ */
+export const FeedWhy = {
+  Drawn: 0, KnobKind: 1, Recolour: 2, PartState: 3, BareTranslucent: 4, NotLive: 5, Backoff: 6, DressCap: 7, CreateRefused: 8,
+  CopiesIncomplete: 9, CellUnknown: 10, CellNotHeld: 11, NotFiled: 12, Faulted: 13,
+} as const;
+export const FEED_WHY_NAMES: readonly string[] = ['drawn', 'knob-kind', 'recolour', 'part-state', 'bare-translucent', 'not-live', 'backoff', 'dress-cap', 'create-refused', 'copies-incomplete', 'cell-unknown', 'cell-not-held', 'not-filed', 'faulted'];
+
 export interface ObjectFeedCounts {
+  /** The objects each decline reason kept on three in the last `update`, indexed by `FeedWhy` (a probe read; `FEED_WHY_NAMES` names the slots). */
+  declined: number[];
   /** Objects tracked, and how many of them acgl2 holds / drew last frame / refused. */
   tracked: number; held: number; drawn: number; refused: number;
   /** Held copies attached, and held copies acgl2 did not take (their holders stay on three). */
@@ -361,6 +373,12 @@ export class Acgl2ObjectFeed {
   private removes = 0;
   private faults = 0;
   private refusedNow = 0;
+  /** This frame's decline tally by `FeedWhy` (a per-frame integer increment; cleared at the top of `update`). */
+  private readonly declinedNow = new Uint32Array(FEED_WHY_NAMES.length);
+  /** What the last `wants` answered (`FeedWhy.Drawn` when it wanted the object). */
+  private wantWhy = 0;
+  /** The last decline reason by guid, kept only while a probe has `traceWhy` on (off: null, nothing is written). */
+  private whyByGuid: Map<number, number> | null = null;
   /** Recoloured objects dressed this frame (the cap `DRESSES_PER_FRAME` spreads a crowd's texture decodes over frames). */
   private dressesNow = 0;
   private copiesNow = 0;
@@ -399,11 +417,21 @@ export class Acgl2ObjectFeed {
     const self = this.selfRec;
     if (self && self.h >= 0) held++;
     return {
+      declined: Array.from(this.declinedNow),
       tracked: this.recs.size + (self ? 1 : 0), held, drawn: this.drawnN, refused: this.refusedNow,
       copies: this.copiesNow, copiesRefused: this.copiesRefusedNow,
       creates: this.creates, removes: this.removes, faults: this.faults,
     };
   }
+
+  /**
+   * Probe switch: while on, the feed remembers the last decline reason of every object it declines (`whyOf`). Off by default: the walk then writes nothing per object.
+   * Turning it off drops the map.
+   */
+  traceWhy(on: boolean): void { this.whyByGuid = on ? (this.whyByGuid ?? new Map<number, number>()) : null; }
+
+  /** The `FeedWhy` of the object's last decline while `traceWhy` was on (`FeedWhy.Drawn` when it was drawn, -1 when never seen). A probe read. */
+  whyOf(guid: number): number { return this.whyByGuid?.get(guid) ?? -1; }
 
   /** Whether acgl2 holds an acgl2 object for this guid (a test and debug read). */
   handleOf(guid: number): number { const s = this.selfRec; return s !== null && s.selfGuid === guid ? s.h : (this.recs.get(guid)?.h ?? -1); }
@@ -451,7 +479,7 @@ export class Acgl2ObjectFeed {
    */
   update(frameNo: number, knobs: Acgl2ObjectKnobs): void {
     this.drawnN = 0;
-    this.dressesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0;
+    this.dressesNow = 0; this.refusedNow = 0; this.copiesNow = 0; this.copiesRefusedNow = 0; this.declinedNow.fill(0);
     this.frame = frameNo;
     this.knobs = knobs;
     if (!this.target) return;
@@ -503,6 +531,7 @@ export class Acgl2ObjectFeed {
     } catch (err) {
       this.faults++;
       this.onError('object', err);
+      this.decline(FeedWhy.Faulted, guid);
       const now = this.recs.get(guid);
       if (now) { now.gen = this.gen; this.fault(now); }
     }
@@ -529,6 +558,13 @@ export class Acgl2ObjectFeed {
     }
   }
 
+  /** One object stays on three this frame for reason `why` (an integer tally; the per-guid note is written only while a probe traces). */
+  private decline(why: number, guid: number): void {
+    this.declinedNow[why]++;
+    const m = this.whyByGuid;
+    if (m !== null) m.set(guid, why);
+  }
+
   private visitOne(obj: FeedObject, guid: number, mesh: THREE.Object3D, rec0: ObjRec | undefined, self = false): void {
     let rec = rec0;
     const t = this.target!;
@@ -543,6 +579,7 @@ export class Acgl2ObjectFeed {
     const live = visible && (ps0 & HIDE_MASK) === 0;
     if (!take || !live) {
       // Not drawn by acgl2 this frame: whatever it holds is unfiled (three draws it, or nobody should).
+      this.decline(!take ? this.wantWhy : FeedWhy.NotLive, guid);
       if (rec) { rec.gen = this.gen; this.unfile(rec); }
       return;
     }
@@ -551,34 +588,35 @@ export class Acgl2ObjectFeed {
       if (self) { rec.self = true; rec.selfGuid = guid; this.selfRec = rec; } else this.recs.set(guid, rec);
     }
     if (rec.h < 0) {
-      if (this.frame < rec.retryAt) { this.refusedNow++; return; }
-      if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; return; } // later frames: the cap is per frame, not a backoff
-      if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; return; }
+      if (this.frame < rec.retryAt) { this.refusedNow++; this.decline(FeedWhy.Backoff, guid); return; }
+      if (this.dressesNow >= DRESSES_PER_FRAME && recoloured(obj)) { this.refusedNow++; this.decline(FeedWhy.DressCap, guid); return; } // later frames: the cap is per frame, not a backoff
+      if (!this.build(t, rec, obj, mesh, kind)) { this.refusedNow++; this.decline(FeedWhy.CreateRefused, guid); return; }
     }
     // The held copies first: a holder is only drawn by acgl2 when every copy on it is.
     const complete = this.syncCopies(t, rec, obj, mesh);
-    if (!complete) { this.unfile(rec); return; }
+    if (!complete) { this.decline(FeedWhy.CopiesIncomplete, guid); this.unfile(rec); return; }
     const cell = self ? this.selfCellOf() : this.cellOf(mesh);
-    if (cell === -1) { this.unfile(rec); return; } // the host says the player is indoors but names no env cell: filed outdoors it would draw in the wrong place, so three keeps it
+    if (cell === -1) { this.decline(FeedWhy.CellUnknown, guid); this.unfile(rec); return; } // the host says the player is indoors but names no env cell: filed outdoors it would draw in the wrong place, so three keeps it
     if (cell !== 0 && this.sources.cellHeld) {
       // Asked once per object per change of the hub's loaded set (or of the object's cell): the id is above 2^31, so every call boxes it.
       const ver = this.sources.cellVersion ? this.sources.cellVersion() : -1;
       if (ver < 0 || rec.cellId !== cell || rec.cellVer !== ver) { rec.cellOk = this.sources.cellHeld(cell >>> 0); rec.cellId = cell; rec.cellVer = ver; } // unsigned only on a miss: it boxes
-      if (!rec.cellOk) { this.unfile(rec); return; }
+      if (!rec.cellOk) { this.decline(FeedWhy.CellNotHeld, guid); this.unfile(rec); return; }
     }
     let nCells = 0;
     if (cell !== 0) { this.cellBuf[0] = cell; nCells = 1; }
     const ps = stateOf(obj);
     if (ps !== rec.physicsState) { rec.physicsState = ps; t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(mesh.scale.x);
-    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
+    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
-    if (!ok || !t.isFiled(rec.h)) { this.unfile(rec); return; }
+    if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }
     this.syncMaterial(t, rec.h, rec.mat, obj.lightLevels, mesh, this.partScratch);
     rec.posed = true;
     (mesh as DrawnStamped)[DRAWN_FRAME] = this.frame;
     this.drawnRecs[this.drawnN++] = rec;
+    if (this.whyByGuid !== null) this.whyByGuid.set(guid, FeedWhy.Drawn);
   }
 
   private readonly dropStale = (rec: ObjRec, guid: number): void => {
@@ -593,15 +631,20 @@ export class Acgl2ObjectFeed {
   private wants(kind: ObjectKind, obj: FeedObject, mesh: THREE.Object3D, self: boolean, rec: ObjRec | undefined): boolean {
     const k = this.knobs;
     // The local player answers to `skipSelf` (checked before it is read), not to the kind knob for other players.
+    this.wantWhy = FeedWhy.KnobKind;
     if (!self && (kind === 'player' ? k.skipPlayer : kind === 'creature' ? k.skipCreature : k.skipItem)) return false;
+    this.wantWhy = FeedWhy.Recolour;
     if (recoloured(obj) && !this.canDress(k)) return false;
+    this.wantWhy = FeedWhy.PartState;
     if (this.partState(mesh, rec !== undefined && rec.h >= 0 ? rec.memo : null, this.partScratch)) return false;
+    this.wantWhy = FeedWhy.BareTranslucent;
     // A root with no `part_N` child carries its translucency on itself (objectParts' bare-mesh fallback), which the part walk did not see.
     if (this.partScratch[1] === 0) {
       if ((obj.translucency ?? 0) > 0) return false;
       const live = mesh.userData[TRANSLUCENCY_KEY];
       if (typeof live === 'number' && live > 0) return false;
     }
+    this.wantWhy = FeedWhy.Drawn;
     return true;
   }
 

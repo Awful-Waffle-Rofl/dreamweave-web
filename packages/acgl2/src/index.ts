@@ -659,6 +659,8 @@ export class Acgl2 {
 
   /** H12 (the host default is ON, `?acgl2listfix=0` turns it off): reuse a static landscape part's visit result while the camera state is unchanged (`World.reuseStatic`). Output-identical either way. */
   setListFix(on: boolean): void { const w = this.world; if (w) w.reuseStatic = on; }
+  /** M6 (the host default is ON, `?acgl2feedfx=0` turns it off): a dynamic part larger than `MAX_DYNAMIC_RADIUS` is drawn from the wide list instead of being refused (`DynamicParts.widePartsOn`). */
+  setWideParts(on: boolean): void { const d = this.world?.dyn; if (d) d.widePartsOn = on; }
 
   /** H4: the dynamic band's pose mode. 0 = every part composed and re-filed on every change (default), 1 = `skipUnchanged`, 2 = also `paddedFiling`. A world without a band ignores it. */
   setDynFeed(level: number): void { const d = this.world?.dyn; if (d) { d.skipUnchanged = level >= 1; d.paddedFiling = level >= 2; } }

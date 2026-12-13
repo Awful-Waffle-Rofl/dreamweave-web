@@ -66,6 +66,8 @@ export interface PoseFrame {
 export const PART_DYNAMIC = 16;
 /** Parts whose bounding sphere is larger than this (metres) are refused, not filed (a bad matrix would otherwise touch thousands of cells). */
 export const MAX_DYNAMIC_RADIUS = 256;
+/** The largest sphere (metres) a WIDE part may have (`widePartsOn`): beyond this (or non-finite) a part is still refused. */
+export const MAX_WIDE_RADIUS = 1e6;
 /** The cell lists per block, as `World` files them (`h = slot * LISTS_PER_BLOCK + cell`). Pinned equal to World's by a test. */
 export const LISTS_PER_BLOCK = 64;
 /** H4 level 2: metres a part's sphere is grown by when it is filed (`paddedFiling`). */
@@ -280,6 +282,22 @@ export class DynamicParts {
     else this.frad.fill(-1);
     this.stale = true;
   }
+
+  /**
+   * M6 (`?acgl2feedfx`, host default ON): an OUTDOOR part whose sphere is larger than `MAX_DYNAMIC_RADIUS` is kept on `World`'s wide list (`dynWideAdd`: walked once per frame, drawn from the one land cell
+   * nearest the viewer that its footprint touches) instead of being refused. Off: such a part is refused (`stats.rejected`) and the object stays with the host's other renderer. The next cull re-files every
+   * posed part, so a toggle takes effect at once.
+   */
+  get widePartsOn(): boolean { return this.wideOn; }
+  set widePartsOn(on: boolean) {
+    if (on === this.wideOn) return;
+    this.wideOn = on;
+    this.stale = true;
+    // Turning it off must take effect on the next pose, not the next cull: a wide part is un-posed and off the wide list now, so the feed's pose in this very frame is refused and
+    // `isFiled` is false at once (a stale refresh skips un-posed rows, which is also why it could not hand the part back one frame later).
+    if (!on) for (let a = this.w.wideCount - 1; a >= 0; a--) { const i = this.w.wideRowAt(a); this.posedRow[i] = 0; this.unfile(i); }
+  }
+  private wideOn = false;
 
   // ===================================================================================================== objects
   /**
@@ -645,6 +663,17 @@ export class DynamicParts {
     const w = this.w;
     const rad = w.rad[i];
     let n = 0;
+    if (this.wideOn && nc === 0 && Number.isFinite(rad) && rad > MAX_DYNAMIC_RADIUS && rad <= MAX_WIDE_RADIUS && Number.isFinite(w.cx[i]) && Number.isFinite(w.cz[i])) {
+      // A wide part: filed in no cell list (see `widePartsOn`); its row is bound to the block holding its centre, else to any loaded block.
+      this.unfileLists(i);
+      w.dynWideAdd(i);
+      let wslot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
+      if (wslot < 0) wslot = w.anyActiveSlot();
+      if (wslot < 0) { this.rowSlot[i] = -1; return; }
+      if (writeRow || wslot !== this.rowSlot[i]) this.writeRow(i, wslot);
+      return;
+    }
+    w.dynWideRemove(i);
     if (Number.isFinite(rad) && rad <= MAX_DYNAMIC_RADIUS && Number.isFinite(w.cx[i]) && Number.isFinite(w.cz[i])) {
       if (nc === 0) { // outdoors: the 24 m grid. Indoors the object lives in its cells' lists only.
         const pad = this.padOn ? FILING_PAD : 0;
@@ -726,6 +755,12 @@ export class DynamicParts {
   }
 
   private unfile(i: number): void {
+    this.w.dynWideRemove(i);
+    this.unfileLists(i);
+  }
+
+  /** `unfile` for the cell lists only (a part that turns wide keeps its wide-list entry). */
+  private unfileLists(i: number): void {
     const old = this.filed[i], n = this.filedN[i];
     for (let a = 0; a < n; a++) { this.w.dynUnlink(old![a], i); this.stats.filedNodes--; }
     this.filedN[i] = 0;
@@ -838,7 +873,7 @@ export class DynamicParts {
     const x = this.slotOfHandle(h);
     if (x < 0) return false;
     const first = this.objFirst[x], n = this.objCount[x];
-    for (let k = 0; k < n; k++) if (this.filedN[first + k] > 0 || this.envN[first + k] > 0) return true;
+    for (let k = 0; k < n; k++) if (this.filedN[first + k] > 0 || this.envN[first + k] > 0 || (this.w.wideMark.length > 0 && this.w.wideMark[first + k] === 1 && this.rowSlot[first + k] >= 0)) return true;
     return false;
   }
 

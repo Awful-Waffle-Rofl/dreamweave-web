@@ -47,6 +47,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
   setListFix?(on: boolean): void;
+  /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
+  setWideParts?(on: boolean): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
@@ -365,6 +367,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.forceAllObjects = () => hub.forceObjects();
     handle.worldParticles = () => deps.worldParticles?.adoptedCount ?? 0;
     handle.debugInstance = () => instance;
+    handle.objectFeed = () => deps.objects?.feed ?? null;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     renderer.resetState(); // the loader's uploads issued raw GL
     feedState = 'attached';
@@ -466,6 +469,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     }
     // The server objects: posed into acgl2 now (before beginFrame), and only the ones it drew are hidden from three. Only with the world fed (an object acgl2
     // drew with no world loaded is filed nowhere), and a throw in the feed itself takes every object back out of acgl2 and leaves them all on three.
+    a.setWideParts?.(handle.knobs.objects.feedFx !== false); // M6: read every frame like listFix, so the A/B arm flips it live; before the object update so a part posed this frame is filed under the right mode
     a.setListFix?.(handle.knobs.objects.listFix !== false); // H12: read every frame, so the A/B arm can flip it live; independent of the object feed (static landscape parts only)
     let objectsDrawn = false;
     if (objectState === 'attached' && deps.objects && feedState === 'attached' && !handle.knobs.noPorted) {

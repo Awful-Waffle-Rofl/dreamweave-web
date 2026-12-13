@@ -37,6 +37,8 @@ export interface ArmSpec {
   readonly detach?: boolean;
   /** `knobs.objects.batchSkip` forced true or false for the arm (`?acgl2batchskip`): the object batch leaves out the roots acgl2 drew. Absent: the host's default (on). */
   readonly batchSkip?: boolean;
+  /** `knobs.objects.feedFx` forced true or false for the arm (`?acgl2feedfx`, M6): a server object part wider than the grid's cap is drawn by acgl2 (wide list). Absent: the host's default (on). */
+  readonly feedFx?: boolean;
   /** `knobs.objects.batchEmpty` forced true or false for the arm (`?acgl2batchempty`): the object batch hides a BatchedMesh class while none of its instances is shown. Absent: the host's default. */
   readonly batchEmpty?: boolean;
   /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
@@ -55,6 +57,7 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-detach', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', detach: true, what: 'the acgl2 frame with the objects it draws detached from three (root hidden, left out of the object batch): hypothesis H2' },
   { name: 'acgl2-batchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchSkip: true, what: 'the acgl2 frame with the object batch leaving out the objects acgl2 drew (no root detach): hypothesis H2b, the batch double draw' },
   { name: 'acgl2-nobatchskip', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchSkip: false, what: 'the acgl2 frame with the object batch NOT skipping what acgl2 drew (the double draw, as before the fix)' },
+  { name: 'acgl2-nofeedfx', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', feedFx: false, what: 'the acgl2 frame with the wide-part draw OFF (?acgl2feedfx=0): three keeps drawing the parts the grid cannot hold (a Sky Rift decor disc); the baseline for the default, which draws them' },
   { name: 'acgl2-batchempty', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchEmpty: true, what: 'the acgl2 frame with the object batch hiding a class whose instances are all left out (no empty BatchedMesh draw): hypothesis H13' },
   { name: 'acgl2-nobatchempty', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', batchEmpty: false, what: 'the acgl2 frame with empty BatchedMesh classes still drawn (the baseline once batchempty defaults on)' },
   { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
@@ -162,7 +165,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, noSky = ${JSON.stringify(s.noSky === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, noSky = ${JSON.stringify(s.noSky === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -192,7 +195,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; ac.acgl2.knobs.sky = !noSky; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; ac.acgl2.knobs.sky = !noSky; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -274,7 +277,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       const mk = () => new Uint8Array(w * h * 4);
       const bSame = mk(), bSame2 = mk();
       shot(bSame2); // the first render after the loop differs from the rest (state settling): discard it
-      const hs = { same: shot(bSame), same2: shot(bSame2), skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, diff: null, png: null };
+      const hs = { same: shot(bSame), same2: shot(bSame2), fxOn: null, fxOff: null, skipOn: null, skipOff: null, detach: null, emptyOn: null, emptyOff: null, emptyDiff: null, emptyCtl: null, diff: null, png: null };
       const ko = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs.objects : null;
       if (ko && out.enabledSeen) {
         const keep = ko.batchSkip, keepDetach = ko.detach, keepEmpty = ko.batchEmpty, bOn = mk(), bOff = mk(), bDet = mk(), bEOn = mk(), bEOff = mk();
@@ -293,6 +296,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
           hs.skipOn = shot(bOn); ko.batchSkip = false; hs.skipOff = shot(bOff);
           ko.batchSkip = true; ko.detach = true; hs.detach = shot(bDet);
         } finally { ko.batchSkip = keep; ko.detach = keepDetach; ko.batchEmpty = keepEmpty; }
+        // M6 (feedFx): the same frozen state with the wide-part draw ON and OFF. A flip reaches the feed one render late (the layer re-files at the next cull, the feed reads isFiled before it), so two renders settle each side first.
+        const keepFx = ko.feedFx, bFx1 = mk(), bFx0 = mk(), bTmp = mk();
+        try {
+          ko.feedFx = true; shot(bTmp); shot(bTmp); hs.fxOn = shot(bFx1);
+          ko.feedFx = false; shot(bTmp); shot(bTmp); hs.fxOff = shot(bFx0);
+        } finally { ko.feedFx = keepFx; shot(bTmp); shot(bTmp); }
         // Screen footprints of the roots acgl2 drew (newest DRAWN_FRAME stamp): each part's geometry box, through the part's local matrix and the root's world matrix, projected, as one 2D rect per root, padded by 6 px. Part matrixWorld is stale for hidden parts, so it is not used.
         const rects = [];
         const V = sm.scene.position.constructor, cam = sm.camera;
@@ -319,18 +328,20 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
         }
         const inFoot = (x, y) => { for (const r of rects) if (x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]) return true; return false; };
         const cmp = (a, b) => {
-          const mask = new Uint8Array(w * h); let n = 0, outside = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
+          const mask = new Uint8Array(w * h); let n = 0, outside = 0, big = 0, maxd = 0, sr = 0, sg = 0, sb = 0, bx0 = 1e9, by0 = 1e9, bx1 = -1, by1 = -1;
           for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
             const o = (y * w + x) * 4;
             if (a[o] !== b[o] || a[o + 1] !== b[o + 1] || a[o + 2] !== b[o + 2]) {
               mask[y * w + x] = 1; n++;
+              const dm = Math.max(Math.abs(a[o] - b[o]), Math.abs(a[o + 1] - b[o + 1]), Math.abs(a[o + 2] - b[o + 2]));
+              if (dm > maxd) maxd = dm; if (dm > 8) big++; sr += a[o] - b[o]; sg += a[o + 1] - b[o + 1]; sb += a[o + 2] - b[o + 2];
               if (!inFoot(x, y)) outside++;
               if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
             }
           }
-          return { n, outside, bbox: n ? [bx0, by0, bx1, by1] : null, mask };
+          return { n, outside, big, maxd, meanSigned: n ? [sr / n, sg / n, sb / n] : null, bbox: n ? [bx0, by0, bx1, by1] : null, mask };
         };
-        const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet);
+        const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet), dFx = cmp(bFx1, bFx0), dSame = cmp(bSame, bSame2);
         const hpng = {};
         { // M6: the horizon ring drawn by acgl2 (knob on) against by three (knob off) in the SAME frozen state, beside the same / same2 noise control (same two buffers, rendered twice with identical settings).
           // Localisation: each differing pixel is classed ring-covered (within 2 px of a pixel the three ring changes: a frame with every ring sector invisible against the knob-off frame) or not; a second pass repeats it with the Enhanced look steps off.
@@ -380,8 +391,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
           cx.putImageData(img, 0, 0);
           return c.toDataURL('image/png');
         };
-        hs.diff = { w, h, footprints: rects.length, stampedRoots: stamped.length, drawnRoots: stamped.filter((e) => e[1] === mx).length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox } };
-        hs.png = Object.assign({ skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet) }, hpng);
+        hs.diff = { w, h, footprints: rects.length, stampedRoots: stamped.length, drawnRoots: stamped.filter((e) => e[1] === mx).length, skipOnVsOff: { n: dOff.n, outside: dOff.outside, bbox: dOff.bbox }, skipOnVsDetach: { n: dDet.n, outside: dDet.outside, bbox: dDet.bbox }, fxOnVsOff: { n: dFx.n, outside: dFx.outside, big: dFx.big, maxd: dFx.maxd, meanSigned: dFx.meanSigned, bbox: dFx.bbox }, sameVsSame2: { n: dSame.n, big: dSame.big, maxd: dSame.maxd } };
+        hs.png = Object.assign({ skipOnVsOff: toPng(bOn, dOff), skipOnVsDetach: toPng(bOn, dDet), fxOnVsOff: toPng(bFx1, dFx) }, hpng);
       }
       out.hash = hs;
     }
@@ -390,7 +401,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; ac.acgl2.knobs.sky = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } if (window.__acgl2BatchEmptyDefault !== undefined) { ac.acgl2.knobs.objects.batchEmpty = window.__acgl2BatchEmptyDefault; window.__acgl2BatchEmptyDefault = undefined; } } }
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.gpuProbe = 'none'; ac.acgl2.knobs.particles = true; ac.acgl2.knobs.horizon = true; ac.acgl2.knobs.sky = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; if (window.__acgl2ListFixDefault !== undefined) { ac.acgl2.knobs.objects.listFix = window.__acgl2ListFixDefault; window.__acgl2ListFixDefault = undefined; } ac.acgl2.knobs.objects.detach = false; if (window.__acgl2BatchSkipDefault !== undefined) { ac.acgl2.knobs.objects.batchSkip = window.__acgl2BatchSkipDefault; window.__acgl2BatchSkipDefault = undefined; } if (window.__acgl2BatchEmptyDefault !== undefined) { ac.acgl2.knobs.objects.batchEmpty = window.__acgl2BatchEmptyDefault; window.__acgl2BatchEmptyDefault = undefined; } if (window.__acgl2FeedFxDefault !== undefined) { ac.acgl2.knobs.objects.feedFx = window.__acgl2FeedFxDefault; window.__acgl2FeedFxDefault = undefined; } } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

@@ -78,6 +78,8 @@ export interface Acgl2ObjectKnobs {
   dynFeed?: 0 | 1 | 2;
   /** H12 (default on; `?acgl2listfix=0`, also `off`, `false`, `no`, or false here, turns it off): a static landscape part's visit (frustum, level, CYpt) is skipped while the camera state is the last frame's (`World.reuseStatic`); the lists are the same either way (A/B arm `acgl2-listfix`; the `acgl2` arm sets it false, so it is the off baseline). */
   listFix?: boolean;
+  /** M6 (default on; `?acgl2feedfx=0`, also `off`, `false`, `no`, or false here, turns it off): a server object part whose sphere is larger than the 24 m grid can hold (a Sky Rift decor disc, ObjScale 10000) is drawn by acgl2 from the wide list; off, the feed unfiles it (acgl2 refuses the part) and three draws it (A/B arm `acgl2-nofeedfx`). */
+  feedFx?: boolean;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -91,6 +93,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const batchEmptyParam = q.get('acgl2batchempty');
   const dynFeedParam = q.get('acgl2dynfeed');
   const listFixParam = q.get('acgl2listfix');
+  const feedFxParam = q.get('acgl2feedfx');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -106,6 +109,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     batchEmpty: !(batchEmptyParam !== null && /^(0|false|off|no)$/i.test(batchEmptyParam.trim())),
     dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
     listFix: !(listFixParam !== null && /^(0|false|off|no)$/i.test(listFixParam.trim())),
+    feedFx: !(feedFxParam !== null && /^(0|false|off|no)$/i.test(feedFxParam.trim())),
   };
 }
 
@@ -142,6 +146,8 @@ export interface Acgl2Handle {
   worldParticles?(): number;
   /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
   debugInstance?(): unknown;
+  /** Debug (tools/acgl2-feed-reject-probe.ts): the host's object feed (`traceWhy`, `whyOf`, `counts.declined`), null while the host feeds no objects. A debug page only; nothing in the host reads it. */
+  objectFeed?(): unknown;
 }
 
 export interface Acgl2Knobs {
