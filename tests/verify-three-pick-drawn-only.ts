@@ -23,6 +23,7 @@ import { findsSelf, occluderIsNearer, selfHitUnderRay } from '../packages/render
 import { isOffscreenSuppressed } from '../packages/renderer/src/dreamweave/perf/offscreenObjects.js';
 import { setPickPrefilterOverride } from '../packages/renderer/src/dreamweave/perf/pickRootPrefilter.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { buildSyntheticScene, raycasterOf, raysFor } from './_harness/worldGeomPickScene.js';
 
 afterEach(() => setPickPrefilterOverride(null));
 
@@ -247,6 +248,34 @@ describe('PickOcclusion - the player\'s own model is found by its drawn meshes o
     t.lod.visible = false;
     expect(occluderIsNearer(ray(), self, target)).toBe(false);
     expect(findsSelf(ray(), self, target)).toBe(true);
+  });
+});
+
+describe('the world-geom synthetic scene: the drawn pick is three\'s raycast minus the undrawn meshes, nothing else', () => {
+  it('per root and ray, intersectDrawn equals the stock hits that lie on drawn meshes, in order; roots differ only where a mesh is undrawn', () => {
+    const scene = buildSyntheticScene();
+    const drawn = (n: THREE.Object3D, root: THREE.Object3D): boolean => { for (let o: THREE.Object3D | null = n; o; o = o === root ? null : o.parent) if (!o.visible) return false; return true; };
+    const undrawnOwners = new Set<number>();
+    for (const o of scene.objects) o.root.traverse((n) => { if (!drawn(n, o.root)) undrawnOwners.add(o.guid); });
+    expect(undrawnOwners.size).toBeGreaterThan(3); // the scene's hidden degrade levels
+    const differing = new Set<number>();
+    let rootsTested = 0, mismatches = 0;
+    for (const c of raysFor(scene)) {
+      const rc = raycasterOf(c);
+      for (const o of scene.objects) {
+        if (!o.root.visible) continue;
+        rootsTested++;
+        const stock = rc.intersectObject(o.root, true);
+        const got = intersectDrawn(rc, o.root).slice();
+        const want = stock.filter((h) => drawn(h.object, o.root));
+        if (got.length !== want.length || got.some((h, i) => h.object !== want[i].object || !Object.is(h.distance, want[i].distance))) mismatches++;
+        if (want.length !== stock.length) differing.add(o.guid);
+      }
+    }
+    expect(rootsTested).toBeGreaterThan(30000);
+    expect(mismatches).toBe(0);
+    expect(differing.size).toBeGreaterThan(3); // stock three really did hit undrawn meshes here
+    for (const g of differing) expect(undrawnOwners.has(g)).toBe(true);
   });
 });
 
