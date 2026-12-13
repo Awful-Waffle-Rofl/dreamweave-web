@@ -343,6 +343,20 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
         };
         const dOff = cmp(bOn, bOff), dDet = cmp(bOn, bDet), dFx = cmp(bFx1, bFx0), dSame = cmp(bSame, bSame2);
         const hpng = {};
+        { // M6: the sky takeover (gradient sphere and bare-clear pre-pass by acgl2, knob on) against three's (knob off) in the SAME frozen state, beside the same / same2 noise control.
+          const ks = ac.acgl2.knobs, keepS = ks.sky, bSOn = mk(), bSOff = mk();
+          try { ks.sky = true; shot(bSOn); ks.sky = false; shot(bSOff); } finally { ks.sky = keepS; }
+          let sn = 0, sbig = 0, smax = 0, sx0 = 1e9, sy0 = 1e9, sx1 = -1, sy1 = -1, nn = 0, nmax = 0;
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const o = (y * w + x) * 4;
+            const d = Math.max(Math.abs(bSOn[o] - bSOff[o]), Math.abs(bSOn[o + 1] - bSOff[o + 1]), Math.abs(bSOn[o + 2] - bSOff[o + 2]));
+            const e = Math.max(Math.abs(bSame[o] - bSame2[o]), Math.abs(bSame[o + 1] - bSame2[o + 1]), Math.abs(bSame[o + 2] - bSame2[o + 2]));
+            if (e > 0) { nn++; if (e > nmax) nmax = e; }
+            if (d === 0) continue;
+            sn++; if (d > 2) sbig++; if (d > smax) smax = d; if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y;
+          }
+          hs.sky = { onVsOff: { n: sn, over2: sbig, max: smax }, noise: { n: nn, max: nmax }, bbox: sn ? [sx0, sy0, sx1, sy1] : null, w, h };
+        }
         { // M6: the horizon ring drawn by acgl2 (knob on) against by three (knob off) in the SAME frozen state, beside the same / same2 noise control (same two buffers, rendered twice with identical settings).
           // Localisation: each differing pixel is classed ring-covered (within 2 px of a pixel the three ring changes: a frame with every ring sector invisible against the knob-off frame) or not; a second pass repeats it with the Enhanced look steps off.
           const kh = ac.acgl2.knobs, keepH = kh.horizon, gfx = ac.gfx || null;
