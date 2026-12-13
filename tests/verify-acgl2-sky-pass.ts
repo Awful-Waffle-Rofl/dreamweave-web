@@ -5,14 +5,16 @@
  * The per-object STATE (what is drawn, Emissive, rotation, position) is pinned against the three.js renderer in tests/verify-acgl2-sky-frame.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, type ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
+import { Acgl2, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_OPAQUE, SkyPass, particleHostOf, ModelLib, type SkyFrameInput } from '../packages/acgl2/src/index.js';
 import type { DayGroup } from '../packages/dat-parser/src/file-types/RegionDesc.js';
-import { fitSkyPlanarUv, skyCloudScroll, skyWrapUnit } from '@ac/world-geom';
+import { SKY_EDGE_FADE_INNER, fitSkyPlanarUv, skyCloudScroll, skyEdgeWindow, skyWrapUnit } from '@ac/world-geom';
+import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { addChain, addMesh, makeRec, rig } from './_harness/acgl2WorldRig.ts';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const GFX = [0x01000a00, 0x01000a01, 0x01000a02, 0x01000a03, 0x01000a04];
+const SURF0 = 0x08000000;
 
 function group(): DayGroup {
   const o = (gfx: number, over: Partial<DayGroup['skyObjects'][number]>): DayGroup['skyObjects'][number] => ({
@@ -48,7 +50,9 @@ function build() {
   const lib = {
     batches: r.batches, meshes: r.meshes, chains: r.chains,
     objectFor: (id: number) => recs[GFX.indexOf(id)] ?? null,
-    arcEdgeFade: (id: number) => id === GFX[1], // the sun arc's texture has a non-black border here
+    // the sun arc's one surface has a non-black border here; every batch's slot belongs to the surface 0x08000000 + slot
+    arcEdgeFadeSurfaces: (id: number) => (id === GFX[1] ? [SURF0 + 10] : []),
+    slotSurface: (slot: number) => ({ surfaceId: SURF0 + slot }),
     retainObject() { r.refs.retained++; }, releaseObject() { r.refs.released++; },
   } as unknown as ModelLib;
   const sky = new SkyPass(particleHostOf(r.a, lib), [group()]);
@@ -58,7 +62,7 @@ function build() {
   return { r, sky, input, cam, recs };
 }
 
-interface Pass { firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
+interface Pass { /** u_skyUv.w as it stood at each draw (the edge fade flag the batch was drawn with). */ fades: number[]; firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
 
 /** Run `draw(pass)` and read what the GL saw: the draws' first indices, the blend each used, the last depth test and mask, and the uniform values set. */
 function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
@@ -67,8 +71,9 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
   const from = r.fake.log.length;
   sky.draw(pass);
   const calls = r.fake.since(from);
-  const out: Pass = { firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
+  const out: Pass = { fades: [], firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
   let blend: [number, number] | null = null;
+  let fadeNow = 0;
   for (const c of calls) {
     if (c.name === 'enable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = true;
     else if (c.name === 'disable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = false;
@@ -79,8 +84,8 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
     else if (c.name === 'uniform4f') {
       const name = (c.args[0] as { name: string }).name;
       if (name === 'u_skyParams') out.params.push(c.args.slice(1) as number[]);
-      else if (name === 'u_skyUv') out.uvs.push(c.args.slice(1) as number[]);
-    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.blends.push(blend); out.draws++; }
+      else if (name === 'u_skyUv') { out.uvs.push(c.args.slice(1) as number[]); fadeNow = c.args[4] as number; }
+    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.fades.push(fadeNow); out.blends.push(blend); out.draws++; }
   }
   return out;
 }
@@ -222,9 +227,38 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
   it('follow: only the arc whose texture border is not black gets the edge fade (u_skyUv.w); without follow none does', () => {
     const t = build();
     t.sky.update({ ...t.input, follow: true }, t.cam);
-    expect(observe(t, 0).uvs.map((u) => u[3])).toEqual([0, 1, 0]); // base sky, the sun arc, the cloud layer
+    expect(observe(t, 0).fades).toEqual([0, 1, 0]); // base sky, the sun arc (its one surface), the cloud layer
     t.sky.update({ ...t.input, follow: false }, t.cam);
-    expect(observe(t, 0).uvs.map((u) => u[3])).toEqual([0, 0, 0]);
+    expect(observe(t, 0).fades).toEqual([0, 0, 0]);
+  });
+
+  /** Moon B's shape: ONE arc object, two batches over two surfaces (a disc, a halo): only the halo's surface has a bright border. */
+  function buildMoon() {
+    const r = rig();
+    const m = addMesh(r, [PIPE_MESH_ALPHA, PIPE_MESH_ALPHA], { slotBase: 40 }); // batch 0 = slot 40 (the disc), batch 1 = slot 41 (the halo)
+    const rec = makeRec(GFX[1], [addChain(r, [m])]);
+    const haloSurface = SURF0 + 41;
+    const lib = {
+      batches: r.batches, meshes: r.meshes, chains: r.chains,
+      objectFor: () => rec,
+      arcEdgeFadeSurfaces: (id: number) => (id === GFX[1] ? [haloSurface] : []),
+      slotSurface: (slot: number) => ({ surfaceId: SURF0 + slot }),
+      retainObject() { /* none */ }, releaseObject() { /* none */ },
+    } as unknown as ModelLib;
+    const moon = group();
+    moon.skyObjects = [moon.skyObjects[1]];
+    const sky = new SkyPass(particleHostOf(r.a, lib), [moon]);
+    return { r, sky, input: { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true } as SkyFrameInput, cam: new Float64Array([100, 50, 100]), recs: [rec] } as ReturnType<typeof build>;
+  }
+
+  it('the edge fade is decided per SURFACE: the halo batch of a two-surface arc (Moon B) draws with it, its disc batch without', () => {
+    const t = buildMoon();
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).fades).toEqual([0, 1]); // disc, then halo: the disc is never faded
+    t.sky.update({ ...t.input, follow: false }, t.cam);
+    expect(observe(t, 0).fades).toEqual([0, 0]); // retail edition: neither
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).fades).toEqual([0, 1]); // and back: the flag is per draw, not left over from the last object
   });
 });
 
@@ -288,8 +322,15 @@ describe('Acgl2 wiring: FrameInput.sky -> beginFrame -> drawSky -> SkyPass', () 
 });
 
 describe('SkyPass - a frame allocates nothing once warm', () => {
-  it('update allocates nothing; update + both passes stay under a regression bound, and the probe sees a positive control', () => {
+  // Both editions: the retail path (follow false) and the DreamWeave path (follow true, with a planar UV fit on the cloud layer's mesh, so the parallax and the per-batch edge fade run).
+  for (const follow of [false, true]) it(`follow ${follow}: update allocates nothing; update + both passes stay under a regression bound, and the probe sees a positive control`, () => {
     const t = build();
+    if (follow) {
+      const positions = Float32Array.from([-100, 0, -100, 100, 0, -100, 100, 0, 100, -100, 0, 100]);
+      const uvs = Float32Array.from([0.1, 0.2, 0.9, 0.2, 0.9, 0.8, 0.1, 0.8]);
+      (t.r.meshes[2] as { geom?: unknown }).geom = { positions, uvs };
+    }
+    t.input.follow = follow;
     t.r.a.beginFrame({ view: new Float64Array(16), proj: new Float32Array(16), cameraPos: t.cam, env: { sunDir: new Float32Array([0, 1, 0]), sunColor: new Float32Array([1, 1, 1]), ambient: new Float32Array([0.3, 0.3, 0.3]), objectAmbientScale: 1, fog: null }, degMul: 0, outputSrgb: true, frameNo: 1 });
     const clock = new Float64Array(1);
     const step = (): void => {
@@ -302,15 +343,82 @@ describe('SkyPass - a frame allocates nothing once warm', () => {
       // The evaluator alone (no GL): the doubles go in through the typed array, so `update` allocates nothing (the 16 B per frame the time argument cost is gone).
       const bump = (): void => { clock[0] += 0.016; t.input.timeOfDay = (t.input.timeOfDay + 0.0001) % 1; t.input.cloudUvTime = clock[0]; t.cam[0] = 100 + clock[0]; };
       const u = allocPerFrame(() => { bump(); t.sky.update(t.input, t.cam); }, { frames: 2000, warmup: 20000 });
-      console.log(`acgl2 sky update only: ${describeAlloc(u)}`);
+      console.log(`acgl2 sky update only (follow ${follow}): ${describeAlloc(u)}`);
       expect(u.bytesPerFrame).toBeGreaterThan(-1); // the probe subtracts an empty-body median, so zero reads a hair either side of 0
       expect(u.bytesPerFrame).toBeLessThan(8);
       // Update + both passes on the fake GL: what remains is the doubles the fake's shared no-op boxes at the uniform calls (about 16 B per drawn object, 4 objects).
       const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
-      console.log(`acgl2 sky frame: ${describeAlloc(r)}`);
+      console.log(`acgl2 sky frame (follow ${follow}): ${describeAlloc(r)}`);
       expect(r.bytesPerFrame).toBeGreaterThan(-1);
       expect(r.bytesPerFrame).toBeLessThan(96);
       expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
     } finally { t.r.fake.setQuiet(false); }
   }, 180_000);
+});
+
+describe('ModelLib.arcEdgeFadeSurfaces (the real method, decoder stubbed): which surfaces of a GfxObj have a visible bright border', () => {
+  const surfaceFile = (tex: number): ArrayBuffer => {
+    const d = new DataView(new ArrayBuffer(24));
+    d.setUint32(0, 0x2, true); d.setUint32(4, tex, true); d.setUint32(8, 0, true); // Base1Image, texture, no palette
+    d.setFloat32(12, 0, true); d.setFloat32(16, 0, true); d.setFloat32(20, 1, true);
+    return d.buffer;
+  };
+  /** A 8x8 image: black inside, `ring` on the outermost ring (every channel), with alpha `alpha` on the ring and 255 inside. */
+  const image = (ring: number, alpha = 255): { data: Uint8Array; width: number; height: number } => {
+    const n = 8, data = new Uint8Array(n * n * 4);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const k = (y * n + x) * 4, edge = x === 0 || y === 0 || x === n - 1 || y === n - 1;
+      data[k] = data[k + 1] = data[k + 2] = edge ? ring : 0; data[k + 3] = edge ? alpha : 255;
+    }
+    return { data, width: n, height: n };
+  };
+  const TEX = (k: number): number => 0x06000100 + k;
+  const SURF = (k: number): number => 0x08000100 + k;
+  // surface k has a texture whose ring is RINGS[k] (surface 6: a ring of 200 that is fully transparent; surface 7: no texture file; surface 8: its decode throws)
+  const RINGS = [0, 2, 3, 12, 255, 0, 200];
+  function lib(gfx: Record<number, number[]>): ModelLib {
+    const fake = createFakeGl();
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    const files = new Map<number, ArrayBuffer>();
+    for (let k = 0; k < 9; k++) if (k !== 7) files.set(SURF(k), surfaceFile(TEX(k)));
+    const m = new ModelLib({ portal: { getFileData: (id: number) => files.get(id) ?? null, hasFile: (id: number) => files.has(id) } as never }, a.arena!, a.textures!, a.surfaces!);
+    (m as unknown as { loadGfx(id: number): unknown }).loadGfx = (id: number) => (gfx[id] ? { surfaces: gfx[id] } : null);
+    (m.decoder as unknown as { getRGBA(tex: number): unknown }).getRGBA = (tex: number) => {
+      const k = tex - TEX(0);
+      if (k === 8) throw new Error('decode failed');
+      return image(RINGS[k] ?? 0, k === 6 ? 0 : 255);
+    };
+    return m;
+  }
+
+  it('a surface counts when its border (alpha > 0) is above 2: borders 0 and 2 do not, 3 and 12 do; an unreadable, undecodable or transparent border does not', () => {
+    const m = lib({ 1: [SURF(0), SURF(1), SURF(2), SURF(3), SURF(4), SURF(5), SURF(6), SURF(7), SURF(8)], 2: [0] });
+    expect(m.arcEdgeFadeSurfaces(1)).toEqual([SURF(2), SURF(3), SURF(4)]);
+    expect(m.arcEdgeFadeSurfaces(2)).toEqual([]);   // surface id 0
+    expect(m.arcEdgeFadeSurfaces(99)).toEqual([]);  // no such GfxObj
+  });
+
+  it('Moon B shape: a disc surface (border 0) and a halo surface (border 12) in ONE GfxObj fade only the halo; the same surface listed twice appears once', () => {
+    const m = lib({ 5: [SURF(0), SURF(3), SURF(3)] });
+    expect(m.arcEdgeFadeSurfaces(5)).toEqual([SURF(3)]);
+  });
+});
+
+describe('the sky fragment shader carries the edge window the JavaScript window describes', () => {
+  // The compiled sky program's source, from the exported shader module (the same string the GL compiles): the radial window's two constants and the smoothstep.
+  const frag = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'sky')!.fragment;
+  it('edgeT = clamp((2 |uv - 0.5| - INNER) / (1 - INNER), 0, 1) and the weight 1 - smoothstep(edgeT), with INNER = SKY_EDGE_FADE_INNER', () => {
+    const m = /float edgeT = clamp\(\(length\(v_uv - vec2\(0\.5\)\) \* 2\.0 - ([0-9.]+)\) \/ ([0-9.]+), 0\.0, 1\.0\);/.exec(frag);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBeCloseTo(SKY_EDGE_FADE_INNER, 12);
+    expect(Number(m![2])).toBeCloseTo(1 - SKY_EDGE_FADE_INNER, 12);
+    expect(frag).toContain('texel.rgb *= 1.0 - edgeT * edgeT * (3.0 - 2.0 * edgeT);');
+    // the formula the shader text states, evaluated, is skyEdgeWindow (the function pinned against three's skyQuadEdge.ts)
+    const inner = Number(m![1]), width = Number(m![2]);
+    for (const [x, y] of [[0, 0], [64, 64], [100, 64], [117, 64], [127, 127], [64, 5], [20, 20]]) {
+      const r = Math.hypot(x + 0.5 - 64, y + 0.5 - 64) / 64, t = Math.min(1, Math.max(0, (r - inner) / width));
+      expect(1 - t * t * (3 - 2 * t)).toBeCloseTo(skyEdgeWindow(x, y, 128, 128), 12);
+    }
+  });
 });

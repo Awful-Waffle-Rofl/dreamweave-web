@@ -60,7 +60,7 @@ export interface SkyStats {
 const BASE = 0, ALPHA = 1, ADD = 2;
 const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
 
-interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** An additive arc whose texture border is not black: the fragment stage fades it to black at the quad's edge. */ edgeFade: boolean }
+interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
 
 export class SkyPass {
   private groups: readonly DayGroup[] | null;
@@ -124,7 +124,7 @@ export class SkyPass {
     let modelled = 0;
     for (const so of g.skyObjects) {
       const gfxId = so.defaultGFXObjectId >>> 0;
-      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0, edgeFade: false };
+      let entry: SkyObject = { rec: null, mesh: -1, batchStart: 0, batchEnd: 0, fade: null };
       // Only a GfxObj (0x01) is a dome: a Setup (0x02) sky object is a script carrier (rain loops, thunder, the sky emitter), drawn by its emitters.
       if (gfxId !== 0 && (gfxId >>> 24) === 0x01) {
         const rec = lib.objectFor(gfxId, false);
@@ -134,7 +134,7 @@ export class SkyPass {
           if (mesh >= 0) {
             lib.retainObject(rec);
             const me = lib.meshes[mesh];
-            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, edgeFade: false };
+            entry = { rec, mesh, batchStart: me.batchStart, batchEnd: me.batchEnd, fade: null };
             const geom = (me as { geom?: { positions: ArrayLike<number>; uvs: ArrayLike<number> } }).geom;
             planar.push(geom ? fitSkyPlanarUv(geom.positions, geom.uvs) : null);
             planarFor.push(this.objs.length);
@@ -148,10 +148,20 @@ export class SkyPass {
     const fits: Array<SkyPlanarUv | null> = this.objs.map(() => null);
     for (let k = 0; k < planarFor.length; k++) fits[planarFor[k]] = planar[k];
     const fr = new SkyObjectsFrame(g.skyObjects, g.skyTime, drawable, fits);
-    // The DreamWeave edition fades an additive arc quad whose texture border is not black (BUG.moon-halo-square): decided once per object from the decoded texture.
+    // The DreamWeave edition fades an additive arc quad whose texture border is not black (BUG.moon-halo-square): decided once per SURFACE from the decoded texture, as three
+    // does per surface map (Moon B is one GfxObj with a disc surface and a halo surface; only the halo fades), then kept per batch.
     for (let i = 0; i < this.objs.length; i++) {
       const o = this.objs[i];
-      if (o.rec && fr.flags[i].isArc) o.edgeFade = lib.arcEdgeFade(g.skyObjects[i].defaultGFXObjectId >>> 0);
+      if (!o.rec || !fr.flags[i].isArc) continue;
+      const faded = lib.arcEdgeFadeSurfaces(g.skyObjects[i].defaultGFXObjectId >>> 0);
+      if (faded.length === 0) continue;
+      const per = new Uint8Array(o.batchEnd - o.batchStart);
+      let any = false;
+      for (let r = o.batchStart; r < o.batchEnd; r++) {
+        const bound = lib.slotSurface(lib.batches.slot[r]);
+        if (bound && faded.indexOf(bound.surfaceId) >= 0) { per[r - o.batchStart] = 1; any = true; }
+      }
+      if (any) o.fade = per;
     }
     this.frame = fr;
     this.stats.objects = g.skyObjects.length;
@@ -233,13 +243,17 @@ export class SkyPass {
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
       const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
       gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
-      gl.uniform4f(this.uUv, fr.uvX[i], fr.uvY[i], fl.isBaseSky ? 1 : 0, o.edgeFade && this.follow ? 1 : 0);
+      const uvx = fr.uvX[i], uvy = fr.uvY[i], baseF = fl.isBaseSky ? 1 : 0;
+      gl.uniform4f(this.uUv, uvx, uvy, baseF, 0);
+      let curFade = 0; // u_skyUv.w as last set: the edge fade, per batch (a disc batch and a halo batch of one object differ)
       gl.uniform1f(this.uBase, fl.isBaseSky ? 1 : 0);
       cache.note(4);
       drawn++;
       for (let r = o.batchStart; r < o.batchEnd; r++) {
         const count = lib.batches.count[r];
         if (count === 0) continue;
+        const fadeNow = o.fade !== null && this.follow && o.fade[r - o.batchStart] === 1 ? 1 : 0;
+        if (fadeNow !== curFade) { gl.uniform4f(this.uUv, uvx, uvy, baseF, fadeNow); curFade = fadeNow; }
         const p = kind === BASE ? BASE : (kind === ADD || ADDITIVE_BATCH[lib.batches.pipeline[r]] === true) ? ADD : ALPHA;
         if (p !== curPl) { h.executor.applyPipeline(pl[p]); curPl = p; }
         const bucket = lib.batches.bucket[r];

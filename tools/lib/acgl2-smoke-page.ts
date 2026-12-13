@@ -945,7 +945,7 @@ function main(): unknown {
       let fadeOn = false;
       const QG = 0x01000b01;
       const qlib = {
-        batches: qBatches, arcEdgeFade: () => fadeOn,
+        batches: qBatches, arcEdgeFadeSurfaces: () => (fadeOn ? [0x08000001] : []), slotSurface: () => ({ surfaceId: 0x08000001 }),
         meshes: [{ batchStart: 0, batchEnd: qBatches.n, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 2 }],
         chains: [{ gfxId: QG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
         objectFor: () => ({ objId: QG, parts: [{ gfxId: QG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
