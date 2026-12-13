@@ -234,6 +234,10 @@ export interface Acgl2Installation {
   /** The object batch hides a class's BatchedMesh while it shows no instance (`?acgl2batchempty`, default ON, `=0` off): only while the batch skip is open, because that skip is what empties the classes. */
   hidesEmptyBatches(): boolean;
   skipsBatchRoot(root: THREE.Object3D): boolean;
+  /** M6: three draws nothing in the world frame (`knobs.threeOff` while acgl2's hook is the scene host's world draw: the predicate `threeOffGate` / `threeOffOn()` serves). The mouse find then asks three about no object: what acgl2 did not draw is absent. False the moment acgl2 is off, so three picks again. */
+  threeDrawsNothing(): boolean;
+  /** M6: acgl2 drew the last frame to the end (set at the end of a drawn frame, cleared by a frame three drew alone, a failure and the switch). The find answers from acgl2's data only while it is true and `threeDrawsNothing`. */
+  drewFrame(): boolean;
   /** The switch: true builds acgl2 on first use and starts drawing; false returns to three exactly. Returns whether it is on afterwards. */
   setEnabled(on: boolean): boolean;
   /** Debug report (`acDebug.acgl2Info()`). */
@@ -357,7 +361,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   const portedLayers: SkyLayersPorted = { sky: false, clouds: false, skydetail: false };
   const camPos = new THREE.Vector3();
   const camArr: number[] = [0, 0, 0];
+  /** M6: acgl2 drew the last frame to the end (see `Acgl2Installation.drewFrame`). */
+  let drewLastFrame = false;
   const fail = (reason: string, err?: unknown): void => {
+    drewLastFrame = false;
     deps.skyWeather?.release();
     deps.worldParticles?.release(); // three draws every world emitter again
     deps.horizon?.release(); // and the horizon ring
@@ -534,6 +541,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   function hook(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, plain: () => void): void {
     const a = instance;
+    drewLastFrame = false; // set again below only when this frame is drawn to the end
     const threeOff = handle.knobs.threeOff === true;
     // Three draws the frame when: acgl2 is off, the context is lost, the view is not outdoors, or the camera lacks the world mirror
     // (acgl2's winding assumes it; every real camera has it, CORE.18). Under `knobs.threeOff` nothing is handed to three: the frame is a clear.
@@ -705,6 +713,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         noteThreeOffFrame();
         handle.frameMs = res.frameMs;
         copyStats(handle.stats, a.stats);
+        drewLastFrame = true;
       } catch (err) {
         if (!(err instanceof Acgl2FrameError)) throw err;
         fail(err.message, err.cause); // the frame is already cleared; the hook stays, so every frame after is a clear
@@ -730,6 +739,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       });
       handle.frameMs = res.frameMs;
       copyStats(handle.stats, a.stats);
+      drewLastFrame = true;
     } catch (err) {
       if (!(err instanceof Acgl2FrameError)) throw err;
       fail(err.message, err.cause);
@@ -739,6 +749,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   const setEnabled = (on: boolean): boolean => {
     if (disposed) return false;
+    drewLastFrame = false; // the switch flipped either way: the next drawn frame sets it again
     if (!on) {
       wanted = false;
       handle.enabled = false;
@@ -781,7 +792,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   // Context loss: three restores its own state on the same event; acgl2 rebuilds from its CPU-side records. Until then three draws.
   const canvas = host.renderer?.domElement;
-  const onLost = (): void => { contextLost = true; };
+  const onLost = (): void => { contextLost = true; drewLastFrame = false; }; // the feed's last-frame pick data is gone with the context
   const onRestored = (): void => {
     const a = instance;
     if (!a) { contextLost = false; return; }
@@ -808,6 +819,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     skipsBatch,
     skipsBatchOpen,
     hidesEmptyBatches,
+    threeDrawsNothing: threeOffActive,
+    drewFrame: () => drewLastFrame,
     skipsBatchRoot,
     setEnabled,
     info: () => ({

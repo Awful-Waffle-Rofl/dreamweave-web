@@ -51,6 +51,11 @@ function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
 }
 
 /**
+ * `threeOff` (M6, `Acgl2Installation.threeDrawsNothing()`: `knobs.threeOff` while acgl2 is on): three draws nothing in the world frame, so an object acgl2 did not draw is absent and
+ * three's raycast over objects is NOT asked, whether or not the feed is attached. acgl2's own half then answers only when `drewFrame` is true (acgl2 drew the last frame to the
+ * end): after a frame three drew alone, or a failure, the feed's last-frame pick data is stale and nothing is found. Once acgl2 is off `threeOff` is false and three picks
+ * again. The local player's own hit (`selfHitUnderRay`, main.ts) is a separate raycast over three's player model and is kept either way.
+ *
  * `ServerObjectManager.pickAtScreenPos` for a host that draws some objects with acgl2: acgl2 answers for the objects its feed drew, three for the rest.
  * With the feed detached (or drawing nothing) this is exactly `pickAtScreenPos`. When acgl2's answer wins, the returned find is a reused record: read it at once.
  * acgl2's half allocates nothing per call (three's raycast for the rest allocates as it always has).
@@ -59,11 +64,13 @@ export function acgl2FindUnderRay(
   feed: Acgl2PickFeed | null,
   objects: Acgl2PickObjects,
   raycaster: THREE.Raycaster,
+  threeOff = false,
+  drewFrame = true,
 ): { obj: ServerObject; distance: number } | null {
   const isDrawn = feed !== null && feed.attached ? drawnFilterOf(feed) : undefined;
-  const three = objects.pickNearest(raycaster, isDrawn);
+  const three = threeOff ? null : objects.pickNearest(raycaster, isDrawn);
   let hit: { obj: ServerObject; distance: number } | null = null;
-  if (feed !== null && feed.attached) {
+  if (feed !== null && feed.attached && (!threeOff || drewFrame)) {
     // The raycaster's own vectors by reference (a double copied into a reused object's field can box a heap number per store), and near / far stored only
     // when they change (in practice never: the host's raycaster keeps three's defaults).
     scratchRay.origin = raycaster.ray.origin; scratchRay.direction = raycaster.ray.direction;
