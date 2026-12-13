@@ -19,6 +19,10 @@ export interface ArmSpec {
   readonly legacy: boolean;
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
+  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--advance-ms` (a frozen clock steps nothing). */
+  readonly animQuantum?: boolean;
+  /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
+  readonly noPoseBlend?: boolean;
   readonly what: string;
 }
 
@@ -28,6 +32,8 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
   { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
   { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --advance-ms)' },
+  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -91,17 +97,20 @@ export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
 }
 
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
-export function chunkTaskJs(arm: string, warm: number, n: number): string {
+export function chunkTaskJs(arm: string, warm: number, n: number, advanceMs = 0): string {
+  if (!(advanceMs >= 0) || !Number.isFinite(advanceMs)) throw new Error(`advanceMs must be a finite number >= 0 (got ${advanceMs})`);
   const s = armSpec(arm);
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, adv = ${JSON.stringify(advanceMs)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
   const perf = window.performance, realNow = perf.now.bind(perf);
   const ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  const t0 = realNow(), d0 = Date.now();
+  // adv > 0: the page clock advances adv ms per frame (monotonic across chunks), so animation, physics and particles step; adv = 0 holds it still.
+  const t0 = adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow(), d0 = Date.now();
+  let simNow = t0;
   let seed = 0;
   const reseed = () => { seed = 0x9e3779b9; };
   const seeded = () => { seed = (seed + 0x6d2b79f5) | 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -110,8 +119,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
   dbg.setAcgl2(on);
+  const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
+  if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
+  if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
+  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(!npb);
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
-  Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true });
+  Object.defineProperty(perf, 'now', { value: () => (adv > 0 ? simNow : t0), configurable: true, writable: true });
   Date.now = () => d0; Math.random = seeded;
   try {
     sm.render = function () {
@@ -126,7 +139,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       reseed();
       window.requestAnimationFrame = () => 0;
       const a = realNow();
-      try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; }
+      if (adv > 0) simNow += adv;
+      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; }
       const b = realNow();
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
@@ -141,6 +155,9 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
+    if (adv > 0) window.__abSimEnd = simNow;
+    if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
+    if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = true; }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;

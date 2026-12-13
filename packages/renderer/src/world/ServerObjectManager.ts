@@ -63,7 +63,7 @@ import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
-import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
+import { AnimatedEntity, collectPartObjects, applyPartTransforms, animQuantumEnabled } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -1069,7 +1069,7 @@ export class ServerObjectManager {
    */
   partFramesOf(guid: number): readonly Frame[] | null {
     const a = this.animatedObjects.get(guid);
-    if (a) return a.motionManager.getPartTransforms();
+    if (a) return a.posedFrames();
     const d = this.defaultAnims.get(guid);
     return d ? d.player.getPartTransforms() : null;
   }
@@ -3482,6 +3482,8 @@ export class ServerObjectManager {
     const me = needMe ? this.localPlayerPosition?.() ?? null : null;
     const gateMe = this.activityGate ? me : null;
     const lodMe = lever > 0 ? me : null;
+    // ?animquantum (H8): a remote object's parts are recomposed at most once per 1/30 s (AnimatedEntity.updateQuantised).
+    const quantised = animQuantumEnabled();
     let inactive = 0;
     let lodFrozen = 0, lodAnimated = 0;
     for (const obj of this.objects.values()) {
@@ -3534,7 +3536,7 @@ export class ServerObjectManager {
         // the catch-all loop below does not advance it either; the body still runs (it takes no offset while Hidden).
         if ((obj.physicsState & PhysicsState.Hidden) === 0) {
           player?.takeSteps();
-          anim.update(deltaTime, motion);
+          if (quantised) anim.updateQuantised(deltaTime, motion); else anim.update(deltaTime, motion);
           if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
           offset = motion.frame;
           if (player) seqStep = { steps: player.takeSteps(), phase: player.stepPhase, epoch: player.nodeEpoch };

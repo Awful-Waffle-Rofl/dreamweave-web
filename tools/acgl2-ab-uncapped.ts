@@ -47,6 +47,9 @@ async function main(): Promise<number> {
   const arms = arg('arms', DEFAULT_ARMS.join(',')).split(',').filter(Boolean);
   const profileArms = arg('profile', '').split(',').filter(Boolean);
   const profileChunks = Number(arg('profile-chunks', '5'));
+  // H8: > 0 advances the page clock this many ms per frame so animation steps (0 = the clock held still, as before).
+  const advanceMs = Number(arg('advance-ms', '0'));
+  if (!(advanceMs >= 0) || !Number.isFinite(advanceMs)) { console.error('[ab] --advance-ms must be a number >= 0'); return 2; }
   validateArms(arms);
   const verdictGpu = process.argv.includes('--verdict-gpu');
   const verdict = verdictGpu || process.argv.includes('--verdict');
@@ -82,7 +85,7 @@ async function main(): Promise<number> {
       for (let rep = 0; rep < reps; rep++) {
         for (const arm of armOrder(rep, arms)) {
           if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null };
+          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, advanceMs)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null };
           if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
           // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
           if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
@@ -110,7 +113,7 @@ async function main(): Promise<number> {
           await cdp.send('Profiler.start');
           for (let i = 0; i < profileChunks; i++) {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent while profiling ${arm}: stopping`); return 3; }
-            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; enabledSeen: boolean | null };
+            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, advanceMs)) as { ok: boolean; why?: string; enabledSeen: boolean | null };
             if (!r.ok) { log(`[ab] profile ${arm}: ${r.why ?? 'chunk failed'}`); return 3; }
             if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] profile ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           }
