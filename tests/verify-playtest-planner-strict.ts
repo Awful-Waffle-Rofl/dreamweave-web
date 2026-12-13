@@ -25,7 +25,7 @@ function academy(mutate: (pb: Playbook) => void = () => {}): Playbook {
 }
 
 const WEAPON = 4001;
-const KIT = { strict: true, weaponWcid: WEAPON, startItems: [5084, 12710] };
+const KIT = { strict: true, weaponWcid: WEAPON };
 const lines = (s: PlannedStep): string[] => s.actions.map(describeAction);
 const byId = (p: Plan, id: string): PlannedStep => p.steps.find((s) => s.id === id)!;
 
@@ -49,15 +49,16 @@ const planS = (pb: Playbook, extra: Record<string, unknown> = {}): Plan => planG
 // ------------------------------------------------------------------------------------------------------------------------------------- tests
 
 describe('lootCap', () => {
-  it('is ceil(3 / chance), 12 without a usable chance', () => {
+  it('is 3 for a sure drop, else max(12, ceil(3 / chance)); 12 without a usable chance', () => {
     expect(lootCap(1)).toBe(3);
-    expect(lootCap(0.5)).toBe(6);
-    expect(lootCap(0.3)).toBe(10); // 3 / 0.3 is 10.000000000000002 in doubles: the epsilon keeps it 10, not 11
+    expect(lootCap(0.5)).toBe(12); // ceil(3 / 0.5) = 6, floored at 12
+    expect(lootCap(0.3)).toBe(12); // ceil(3 / 0.3) = 10 (3 / 0.3 is 10.000000000000002 in doubles), floored at 12
     expect(lootCap(0.25)).toBe(12);
+    expect(lootCap(0.2)).toBe(15);
+    expect(lootCap(0.1)).toBe(30);
     expect(lootCap(undefined)).toBe(12);
     expect(lootCap(0)).toBe(12);
     expect(lootCap(-1)).toBe(12);
-    expect(lootCap(1.5)).toBe(12);
     expect(lootCap('0.3')).toBe(12);
   });
 });
@@ -91,10 +92,10 @@ describe('strict TrainingAcademy golden plan', () => {
     ]);
   });
 
-  it('wasps (optional): fightLoot 12704 for 13089, cap ceil(3 / 0.3) = 10 (the design text says 12, the formula gives 10)', () => {
+  it('wasps (optional): fightLoot 12704 for 13089, cap 12 (30% drop: max(12, ceil(3 / 0.3)))', () => {
     const s = byId(plan, 'wasps');
     expect(s.optional).toBe(true);
-    expect(s.actions).toContainEqual({ kind: 'fightLoot', creature: 12704, item: 13089, cap: 10 });
+    expect(s.actions).toContainEqual({ kind: 'fightLoot', creature: 12704, item: 13089, cap: 12 });
     expect(lines(s).filter((l) => l.startsWith('shard'))).toEqual(['shard navto npc 12704', 'shard navto npc 30995']);
   });
 
@@ -112,6 +113,12 @@ describe('strict TrainingAcademy golden plan', () => {
     expect(pick.some((a) => (a as { fallback?: Action }).fallback !== undefined)).toBe(false);
   });
 
+  it('the items nothing sources are given in setup and listed: the Calling Stone for greet, the Bellows for bellows', () => {
+    expect(plan.setupItems).toEqual([{ wcid: 5084, name: 'Calling Stone', step: 'greet' }, { wcid: 12710, name: 'Bellows', step: 'bellows' }]);
+    expect(plan.mode).toBe('full');
+    expect(planGuide(academy(), 'TrainingAcademy', { strict: true }).setup.map(describeAction)).not.toContain(`shard give ${WEAPON}`);
+  });
+
   it('strict implies optional steps even when includeOptional is false, and records no gap note', () => {
     expect(planGuide(academy(), 'TrainingAcademy', { ...KIT, includeOptional: false }).steps[3].mode).toBe('real');
     expect(plan.notes.filter((n) => n.startsWith('strict'))).toEqual([]);
@@ -119,13 +126,12 @@ describe('strict TrainingAcademy golden plan', () => {
 });
 
 describe('strict gaps', () => {
-  it('an item with no source is a gap: partial-gap, naming the step', () => {
-    const p = planGuide(academy(), 'TrainingAcademy', { strict: true, weaponWcid: WEAPON });
+  it('an item only another npc gives is a gap when it is not held: partial-gap, naming the step', () => {
+    const p = planGuide(academy((pb) => { pb.items!['5084'] = [{ kind: 'give', source: 30991 }]; }), 'TrainingAcademy', KIT);
     expect(byId(p, 'greet').mode).toBe('gap');
-    expect(byId(p, 'bellows').mode).toBe('gap');
+    expect(byId(p, 'bellows').mode).toBe('real');
     expect(p.mode).toBe('partial-gap');
     expect(p.notes.some((n) => n.startsWith('strict gap at step greet'))).toBe(true);
-    expect(p.notes.some((n) => n.startsWith('strict gap at step bellows'))).toBe(true);
   });
 
   it('a lone gap with no real step is still partial-gap in strict, and none otherwise', () => {
@@ -133,19 +139,24 @@ describe('strict gaps', () => {
     expect(classifyGuide([{ mode: 'gap' }], false, false)).toBe('none');
   });
 
-  it('a Give writer whose item has no source: gap, no give', () => {
+  it('a Give writer whose item has no source is not a gap: setup gives it, listed in setupItems', () => {
     const pb = pbOf([step('a', { stamp: 'S' })], { writers: { s: [writer(600, 'Give', 700)] }, weenies: { '700': { type: 1, name: 'Thing' } } });
     const p = planS(pb);
-    expect(p.mode).toBe('partial-gap');
-    expect(p.steps[0]).toMatchObject({ mode: 'gap', actions: [] });
-    expect(p.steps[0].note).toContain('item 700 "Thing": no source in the playbook');
+    expect(p.mode).toBe('full');
+    expect(p.setupItems).toEqual([{ wcid: 700, name: 'Thing', step: 'a' }]);
+    expect(p.setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard give 700', 'shard goto step G a', 'shard track G']);
+    expect(lines(p.steps[0]).some((l) => l.startsWith('shard give'))).toBe(false);
+  });
+
+  it('a non-strict plan has no setupItems field', () => {
+    expect(planGuide(pbOf([step('a', { hasItem: 700 })]), 'G')).not.toHaveProperty('setupItems');
   });
 
   it('a give:<npc> source is a gap until the item is held, then not', () => {
     const items = { '700': [{ kind: 'give', source: 601 }] };
     const writers = { s: [writer(600, 'Give', 700)] };
     expect(planS(pbOf([step('a', { stamp: 'S' })], { writers, items })).steps[0].mode).toBe('gap');
-    expect(planS(pbOf([step('a', { stamp: 'S' })], { writers, items }), { startItems: [700] }).steps[0].mode).toBe('real');
+    expect(planS(pbOf([step('a', { stamp: 'S' })], { writers, items }), { weaponWcid: WEAPON }).steps[0].mode).toBe('gap');
     const earlier = pbOf([step('a', { hasItem: 700 }), step('b', { stamp: 'S' })], { writers, items: { '700': [{ kind: 'give', source: 601 }] }, requires: [{ hasItem: 700 }] });
     expect(planS(earlier).steps.map((s) => s.mode)).toEqual(['real', 'real']);
   });
@@ -167,8 +178,11 @@ describe('strict acquire', () => {
   });
 
   it('create destinations 8, 9 and 10 are corpse drops; others are not', () => {
-    for (const dest of [8, 9, 10]) expect(hasItem({ '700': [create(601, dest, 0.5)] }).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 6 });
-    expect(hasItem({ '700': [create(601, 0, 0.5)] }).steps[0].mode).toBe('gap');
+    for (const dest of [8, 9, 10]) expect(hasItem({ '700': [create(601, dest, 0.5)] }).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+    // A create into the pack (destination 0) is no corpse drop: the item has no usable source, so setup gives it.
+    const other = hasItem({ '700': [create(601, 0, 0.5)] });
+    expect(other.steps[0].actions.some((x) => x.kind === 'fightLoot')).toBe(false);
+    expect(other.setupItems).toEqual([{ wcid: 700, name: null, step: 'a' }]);
   });
 
   it('a missing chance caps at 12', () => {
@@ -203,9 +217,9 @@ describe('strict fights', () => {
     expect(p.steps[0].actions[2]).toEqual({ kind: 'fight', creature: 601, count: 1 });
   });
 
-  it('a plan that fights without a weaponWcid says so', () => {
+  it('the weapon give is planned only when weaponWcid is given', () => {
     const pb = pbOf([step('a', { kill: 601, need: 1 })]);
-    expect(planS(pb).notes.some((n) => n.includes('no weaponWcid'))).toBe(true);
+    expect(planS(pb).setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard goto step G a', 'shard track G']);
     expect(planS(pb, { weaponWcid: WEAPON }).notes).toEqual([]);
     expect(planS(pb, { weaponWcid: WEAPON }).setup.map(describeAction)).toContain(`shard give ${WEAPON}`);
   });
@@ -214,5 +228,36 @@ describe('strict fights', () => {
     const p = planGuide(pbOf([step('a', { kill: 601, need: 1 })]), 'G');
     expect(lines(p.steps[0])).toEqual(['shard kill 601']);
     expect(p.setup.map(describeAction)).toEqual(['shard reset quests G', 'shard reset inv', 'shard track G']);
+  });
+});
+
+describe('strict wrapped steps', () => {
+  /** Guide G has one wrapper step `w` over inner guide I's steps up to `i2`. */
+  function wrapped(inner: GuideStep[], o: Parameters<typeof pbOf>[1] = {}): Playbook {
+    const pb = pbOf([step('w', { manual: true }, { guide: { id: 'I', through: inner[inner.length - 1].id } })], o);
+    pb.guides.G.steps[0] = step('w', { stamp: 'WDone' }, { guide: { id: 'I', through: inner[inner.length - 1].id }, pin: { wcid: 600 } });
+    pb.guides.I = { ...guide(inner), id: 'I' };
+    return pb;
+  }
+
+  it('the partial-gap note names the wrapped sub-step and its reason', () => {
+    const pb = wrapped([step('i1', { hasItem: 700 }), step('i2', { hasItem: 701, count: 2 })], { items: { '700': [create(601, 9, 1)], '701': [create(601, 9, 1)] } });
+    const p = planS(pb);
+    expect(p.mode).toBe('partial-gap');
+    expect(p.notes).toContainEqual(expect.stringMatching(/^strict gap at step w\/i2: .*item 701.*strict plans acquire one at a time, 2 wanted/));
+    expect(p.notes.some((n) => n.includes('wraps'))).toBe(false);
+  });
+
+  it('two sub-steps that need the same item plan one acquire', () => {
+    const pb = wrapped([step('i1', { hasItem: 700 }), step('i2', { hasItem: 700 })], { items: { '700': [create(601, 9, 1)] } });
+    const acts = planS(pb).steps[0].actions;
+    expect(acts.filter((a) => a.kind === 'fightLoot')).toEqual([{ kind: 'fightLoot', creature: 601, item: 700, cap: 3 }]);
+  });
+
+  it('an allOf of two leaves that need the same item plans one acquire too', () => {
+    const pb = pbOf([step('a', { allOf: [{ hasItem: 700 }, { handIn: 700, npc: 600 }] })], { items: { '700': [create(601, 9, 1)] } });
+    const acts = planS(pb).steps[0].actions;
+    expect(acts.filter((a) => a.kind === 'fightLoot')).toHaveLength(1);
+    expect(acts.filter((a) => a.kind === 'agent' && a.op === 'give')).toHaveLength(1);
   });
 });

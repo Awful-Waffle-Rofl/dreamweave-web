@@ -40,10 +40,11 @@
  *    skipped completes (or the guide completes, `until: null`).
  *
  * Strict planning (`PlanOptions.strict`, design: strict-playtest-design step 4). A strict plan has NO shortcut after the setup: nothing is given, teleported
- * to, stamped or killed by the shard once setup is over. Setup = reset, requires, the kit (`weaponWcid`, `startItems`), ONE `goto step` to the first step,
- * `track`. Every in-step `goto` becomes `navto` + `travel` with NO fallback; a `kill` leaf or a Death writer becomes `fight`; an item a hand-in or a
+ * to, stamped or killed by the shard once setup is over. Setup = reset, requires, the kit weapon (`weaponWcid`, when given), the `setupItems`, ONE `goto step` to the
+ * first step, `track`. Every in-step `goto` becomes `navto` + `travel` with NO fallback; a `kill` leaf or a Death writer becomes `fight`; an item a hand-in or a
  * Give/Refuse writer needs, or a hasItem leaf, is ACQUIRED (see `acquire`): held already, else a create source from a creature (`fightLoot`), else a
- * placed or generated pickup, else a `give:<npc>` source that must already be in the pack, else a `gap`. A leaf that has no real path (stampCount, a
+ * placed or generated pickup, else a `give:<npc>` source that must already be in the pack (else a `gap`); an item with no source at all is given in
+ * SETUP and listed in `Plan.setupItems`. A leaf that has no real path (stampCount, a
  * stamp with no writer and no carrier) is a `gap`, never a `stamp set`. A strict plan with a gap is not run; the guide reports `partial-gap`. Strict
  * implies travel, pickups and includeOptional (a failed optional step fails the run, owner ruling).
  *
@@ -87,7 +88,7 @@ export type Action =
   | { kind: 'fight'; creature: number; count: number }
   /**
    * Strict only. Fight `creature` and loot `item` (a wcid) from its corpses until the item is held or `cap` kills have been tried. Defined once, here.
-   * `cap` is `ceil(3 / chance)` (`lootCap`), or LOOT_CAP_DEFAULT when the playbook has no chance.
+   * `cap` is `lootCap(chance)`: 3 for a sure drop, else `max(12, ceil(3 / chance))`, 12 when the playbook has no chance.
    */
   | { kind: 'fightLoot'; creature: number; item: number; cap: number }
   | { kind: 'wait'; ms: number };
@@ -125,6 +126,16 @@ export interface Plan {
   /** `assert guide <id> complete`, to run after the last step. */
   final: Assertion;
   notes: string[];
+  /** Strict only: the items setup hands over because nothing in the playbook sources them (one entry per need), and the step that needs each. */
+  setupItems?: SetupItem[];
+}
+
+/** An item a strict plan gives in SETUP because the playbook has no source for it. */
+export interface SetupItem {
+  wcid: number;
+  name: string | null;
+  /** The step that needs it (a wrapped sub-step: the wrapper step). */
+  step: string;
 }
 
 export interface PlanOptions {
@@ -138,13 +149,8 @@ export interface PlanOptions {
    * Strict plan (see the header): setup, then no shortcut. Implies `travel`, `pickups` and `includeOptional`. Default false.
    */
   strict?: boolean;
-  /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills (a skill-to-weapon table lives with the runner). Absent: the plan notes it. */
+  /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
   weaponWcid?: number;
-  /**
-   * Strict: item wcids the character really starts the guide with (a Calling Stone, say) and nothing in the playbook sources. Setup gives each, and they
-   * count as held when an item is acquired. Without it an item with no source is a `gap`.
-   */
-  startItems?: number[];
 }
 
 // -------------------------------------------------------------------------------------------------------------------------------- constants
@@ -199,12 +205,14 @@ export const LOOT_CAP_DEFAULT = 12;
 export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
 
 /**
- * Strict: the kill cap of a `fightLoot`: `ceil(3 / chance)` (three expected drops), or LOOT_CAP_DEFAULT when `chance` is absent or not in (0, 1].
- * A tiny epsilon keeps float noise from adding a kill: `3 / 0.3` is 10.000000000000002 in IEEE doubles, whose ceiling would be 11.
+ * Strict: the kill cap of a `fightLoot`. `chance >= 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
+ * absent or not a positive number. The floor of 12 keeps a spurious `notdropped` rare for a common item (30%: 0.7^12 is about 1.4%). A tiny epsilon keeps
+ * float noise from adding a kill: `3 / 0.1` style quotients such as `3 / 0.3` are 10.000000000000002 in IEEE doubles.
  */
 export function lootCap(chance: unknown): number {
-  if (typeof chance !== 'number' || !(chance > 0) || chance > 1) return LOOT_CAP_DEFAULT;
-  return Math.ceil(3 / chance - 1e-9);
+  if (typeof chance !== 'number' || !(chance > 0)) return LOOT_CAP_DEFAULT;
+  if (chance >= 1) return 3;
+  return Math.max(LOOT_CAP_DEFAULT, Math.ceil(3 / chance - 1e-9));
 }
 
 /** How long the agent follows a `navto` route before the executor gives up and runs the fallback goto. */
@@ -395,6 +403,8 @@ interface Ctx {
   latches?: (effects: Effect[]) => boolean;
   /** How many of item `wcid` the pack holds at this point of the plan (the setup and the earlier steps' effects). Strict acquisition reads it. */
   held: (wcid: number) => number;
+  /** Strict: record a leaf's effects so a LATER leaf of the same step sees what an earlier one acquired (an allOf, a wrapper's sub-steps). */
+  note: (effects: Effect[]) => void;
   opts: PlanOptions;
 }
 
@@ -406,9 +416,11 @@ interface Leaf {
   organic: boolean;
   /** What the actions leave behind (see Effect). */
   effects: Effect[];
+  /** Strict: items the setup must give for this leaf. */
+  setupItems: SetupItem[];
 }
 
-const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = []): Leaf => ({ mode, actions, notes, organic, effects });
+const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = [], setupItems: SetupItem[] = []): Leaf => ({ mode, actions, notes, organic, effects, setupItems });
 const stampEffect = (name: string, n = 1): Effect => ({ kind: 'stamp', name, n });
 
 function stampSet(name: string, n?: number): Action {
@@ -428,7 +440,7 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       if (strict) {
         const got = acquire(ctx, w.wcid);
         if (got.gap !== null) return leaf('gap', [], [got.gap]);
-        return leaf('real', [...got.actions, { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, got.held ? [] : [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }]);
+        return leaf('real', [...got.actions, { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, got.held ? [] : [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }], setupOf(got));
       }
       return leaf('real', [shard(`give ${w.wcid}`), { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }]);
     }
@@ -436,11 +448,13 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       const base = writerBase(w);
       const actions: Action[] = [];
       const effects: Effect[] = [];
+      let setupItems: SetupItem[] = [];
       if (needsItem(w) && w.itemWcid !== null) {
         if (strict) {
           const got = acquire(ctx, w.itemWcid);
           if (got.gap !== null) return leaf('gap', [], [got.gap]);
           actions.push(...got.actions, shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
+          setupItems = setupOf(got);
           if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
           else effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
         } else {
@@ -450,10 +464,12 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
       } else {
         actions.push(shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) });
       }
-      return leaf('real', actions, [], true, effects);
+      return leaf('real', actions, [], true, effects, setupItems);
     }
   }
 }
+
+const setupOf = (got: Acquired): SetupItem[] => (got.setup === undefined ? [] : [got.setup]);
 
 // ----------------------------------------------------------------------------------------------------------------------------- strict acquire
 
@@ -463,6 +479,8 @@ interface Acquired {
   held: boolean;
   /** Why the item cannot be acquired for real (the step becomes a `gap`), or null. */
   gap: string | null;
+  /** The playbook has no source for the item: setup gives it (the leaf lists it in `setupItems`). */
+  setup?: SetupItem;
 }
 
 /**
@@ -471,7 +489,7 @@ interface Acquired {
  *  2. a `create` source from a creature whose destination is 8, 9 or 10: walk to the creature, `fightLoot` (cap `lootCap(chance)`);
  *  3. a placed or generated source: walk to the item and pick it up;
  *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
- *  5. otherwise a gap.
+ *  5. no source of any usable kind: the item is given in SETUP (`setup`), so it is in the pack when the step runs.
  * More than one of an item that is not already held is a gap: `fightLoot` ends when one is held.
  */
 function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
@@ -487,7 +505,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) return { actions: [], held: false, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
-  return { actions: [], held: false, gap: `${label}: no source in the playbook` };
+  return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
 }
 
 /** Strict pickup: walk to the ground item and pick it up; no fallback. */
@@ -572,7 +590,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     const n = c.count ?? 1;
     const got = acquire(ctx, c.hasItem, n);
     if (got.gap !== null) return leaf('gap', [], [got.gap]);
-    return leaf('real', got.actions, [], true, [{ kind: 'item', wcid: c.hasItem, n, consumed: false, ifMissing: true }]);
+    return leaf('real', got.actions, [], true, [{ kind: 'item', wcid: c.hasItem, n, consumed: false, ifMissing: true }], setupOf(got));
   }
   if ('hasItem' in c) {
     if (ctx.opts.pickups && (c.count ?? 1) === 1 && hasGroundSource(ctx.pb, c.hasItem)) {
@@ -594,7 +612,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);
       if (got.gap !== null) return leaf('gap', [], [got.gap]);
-      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }]);
+      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }], setupOf(got));
     }
     return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
   }
@@ -602,14 +620,16 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('manual' in c) return leaf('skip', []);
   if ('allSteps' in c) return leaf('gap', [], ['allSteps is not a step condition']);
   if ('allOf' in c) {
-    const leaves = c.allOf.map((x) => planCondition(ctx, x));
+    // Sequential, so a later leaf sees the items an earlier one acquires (strict `acquire` reads `ctx.held`).
+    const leaves = c.allOf.map((x) => { const l = planCondition(ctx, x); ctx.note(l.effects); return l; });
     const live = leaves.filter((l) => l.mode !== 'skip');
     const actions = leaves.flatMap((l) => l.actions);
     const notes = leaves.flatMap((l) => l.notes);
     const effects = leaves.flatMap((l) => l.effects);
-    if (live.length === 0) return leaf('skip', actions, notes, true, effects);
+    const setupItems = leaves.flatMap((l) => l.setupItems);
+    if (live.length === 0) return leaf('skip', actions, notes, true, effects, setupItems);
     const worst = live.reduce((a, b) => (MODE_RANK[b.mode] < MODE_RANK[a.mode] ? b : a));
-    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects);
+    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects, setupItems);
   }
   // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode.
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
@@ -643,6 +663,8 @@ interface PlannedWithMeta {
   manual: boolean;
   /** What the step's actions leave behind (a wrapped step: its live sub-steps' together). */
   effects: Effect[];
+  /** Strict: items setup must give for this step. */
+  setupItems: SetupItem[];
 }
 
 type Latches = (effects: Effect[]) => boolean;
@@ -660,20 +682,25 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   const optional = gs.optional === true;
   const base = { id: gs.id, idx, optional };
   if (optional && !opts.includeOptional) {
-    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'optional (skipped)' }, manual: false, effects: [] };
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'optional (skipped)' }, manual: false, effects: [], setupItems: [] };
   }
   if (isManualOnly(gs.done)) {
     // The post assertion is filled in by planGuide once the next live step is known.
-    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [] };
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [], setupItems: [] };
   }
-  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, held, opts };
+  // What this step has acquired so far, on top of what the pack held when it began (see Ctx.note).
+  const local = new Map<number, number>();
+  const heldHere: Held = (wcid) => held(wcid) + (local.get(wcid) ?? 0);
+  const note = noteInto(local, heldHere);
+  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, held: heldHere, note, opts };
   const notes: string[] = [];
   let sub: PlannedStep[] | undefined;
   let mode: StepMode | null = null;
   let actions: Action[] = [];
   let effects: Effect[] = [];
+  let setupItems: SetupItem[] = [];
 
-  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, held) : null;
+  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note) : null;
   if (wrap !== null && 'sub' in wrap) {
     const live = wrap.sub.filter((s) => s.step.mode !== 'skip');
     if (live.length > 0) {
@@ -683,6 +710,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
         if (i > 0 && s.detector) actions.push({ kind: 'wait', ms: SUBSTEP_WAIT_MS });
         actions.push(...s.step.actions);
         effects.push(...s.effects);
+        setupItems.push(...s.setupItems);
       });
       notes.push(`wraps ${gs.guide!.id} through ${gs.guide!.through}`);
     } else notes.push(`wrapped guide ${gs.guide!.id} has no live step through ${gs.guide!.through}`);
@@ -692,6 +720,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     mode = l.mode;
     actions = l.actions;
     effects = l.effects;
+    setupItems = l.setupItems;
     notes.push(...l.notes);
   }
   if (opts.travel) actions = travelize(actions, opts.strict === true);
@@ -700,17 +729,34 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   if (hasAgentOp(actions, 'pickUp')) step.pickup = true;
   if (sub !== undefined) step.sub = sub;
   if (notes.length > 0) step.note = notes.join('; ');
-  return { step, manual: false, effects };
+  return { step, manual: false, effects, setupItems };
 }
 
 interface PlannedSub {
   step: PlannedStep;
   effects: Effect[];
+  setupItems: SetupItem[];
   detector: boolean;
 }
 
+/**
+ * The `Ctx.note` of one step: item effects a leaf leaves behind are added to `local` (what the step has acquired so far), a `spend` is taken off it,
+ * and an `ifMissing` effect tops the count up to `n`. Consumed items (handed away again in the same leaf) net to nothing.
+ */
+function noteInto(local: Map<number, number>, heldHere: Held): (effects: Effect[]) => void {
+  return (effects) => {
+    for (const e of effects) {
+      if (e.kind !== 'item') continue;
+      const have = heldHere(e.wcid);
+      if (e.spend) local.set(e.wcid, (local.get(e.wcid) ?? 0) - Math.min(e.n, have));
+      else if (e.consumed) continue;
+      else local.set(e.wcid, (local.get(e.wcid) ?? 0) + (e.ifMissing ? Math.max(0, e.n - have) : e.n));
+    }
+  };
+}
+
 /** The inner guide's steps up to `through`, planned as unasserted sub-steps; or why that is not possible. */
-function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches, held: Held): { sub: PlannedSub[] } | { missing: string } {
+function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches, held: Held, note: (effects: Effect[]) => void): { sub: PlannedSub[] } | { missing: string } {
   const link = wrapper.guide!;
   const inner = pb.guides[link.id];
   if (inner === undefined) return { missing: `wrapped guide ${link.id} is not in the playbook` };
@@ -723,13 +769,14 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
     const id = `${wrapper.id}/${is.id}`;
     const common = { id, idx: i, optional, pre: NO_ASSERT, post: NO_ASSERT };
     if (optional && !opts.includeOptional) {
-      sub.push({ step: { ...common, mode: 'skip', actions: [], note: 'unasserted' }, effects: [], detector: false });
+      sub.push({ step: { ...common, mode: 'skip', actions: [], note: 'unasserted' }, effects: [], setupItems: [], detector: false });
       continue;
     }
     // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
-    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, opts };
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, opts };
     const l = planCondition(ctx, is.done);
-    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, detector: hasDetector(is.done) });
+    note(l.effects);
+    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done) });
   }
   return { sub };
 }
@@ -780,23 +827,17 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
 
   const req = planRequires(guide.requires, notes);
   const setup: Action[] = [shard(`reset quests ${guide.id}`), shard('reset inv'), ...req.actions];
-  const kitEffects: Effect[] = [];
-  if (strict) {
-    // The kit: a weapon the character can use, and the items it starts the guide with. Setup is the only place a strict plan gives anything.
-    if (opts.weaponWcid !== undefined) setup.push(shard(`give ${opts.weaponWcid}`));
-    for (const w of opts.startItems ?? []) {
-      setup.push(shard(`give ${w}`));
-      kitEffects.push({ kind: 'item', wcid: w, n: 1, consumed: false });
-    }
-  }
-  if (guide.untrackOnLeave || strict) setup.push(shard(`goto step ${guide.id} ${guide.steps[0].id}`));
-  setup.push(shard(`track ${guide.id}`));
+  // Strict: a weapon the character can use, when the runner supplied one. Setup is the only place a strict plan gives anything; the items nothing in the
+  // playbook sources (`setupItems`) are added after the steps are planned, before the goto.
+  if (strict && opts.weaponWcid !== undefined) setup.push(shard(`give ${opts.weaponWcid}`));
+  const setupTail: Action[] = [];
+  if (guide.untrackOnLeave || strict) setupTail.push(shard(`goto step ${guide.id} ${guide.steps[0].id}`));
+  setupTail.push(shard(`track ${guide.id}`));
 
   // Plan the steps in order, tracking what the setup and the earlier steps leave behind, so a stamp writer whose side effects (a Refuse writer keeps
   // the item) would satisfy a later step early is passed over for another writer.
   const retained = emptyState();
   applyEffects(retained, req.effects, false);
-  applyEffects(retained, kitEffects, false);
   const held: Held = (wcid) => retained.items.get(wcid) ?? 0;
   const planned: PlannedWithMeta[] = [];
   for (let i = 0; i < guide.steps.length; i++) {
@@ -832,7 +873,7 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
     }
   };
   const seen = emptyState();
-  const sources: Array<{ from: number; source: string; effects: Effect[] }> = [{ from: 0, source: 'setup', effects: [...req.effects, ...kitEffects] }];
+  const sources: Array<{ from: number; source: string; effects: Effect[] }> = [{ from: 0, source: 'setup', effects: req.effects }];
   planned.forEach((p, i) => sources.push({ from: i + 1, source: p.step.id, effects: p.step.mode === 'skip' ? [] : p.effects }));
   for (const src of sources) {
     const after = cloneState(seen);
@@ -844,11 +885,18 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
 
   const steps = planned.map((p) => p.step);
   if (strict) {
-    for (const st of steps) if (st.mode === 'gap') notes.push(`strict gap at step ${st.id}: ${st.note ?? 'no real path'}`);
-    const fights = steps.some((st) => st.actions.some((a) => a.kind === 'fight' || a.kind === 'fightLoot'));
-    if (fights && opts.weaponWcid === undefined) notes.push('strict: the plan fights but no weaponWcid was given, so Auto Fight stops with no-weapon unless the character already wields a weapon');
+    for (const st of steps) {
+      if (st.mode !== 'gap') continue;
+      // A wrapped step's reason lives in its sub-steps: name each gap sub-step with its own note.
+      const gaps = (st.sub ?? []).filter((x) => x.mode === 'gap');
+      if (gaps.length === 0) notes.push(`strict gap at step ${st.id}: ${st.note ?? 'no real path'}`);
+      else for (const g of gaps) notes.push(`strict gap at step ${g.id}: ${(g.note ?? 'no real path').replace(/^unasserted; ?/, '')}`);
+    }
   }
-  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes };
+  const setupItems = planned.flatMap((p) => p.setupItems);
+  if (strict) for (const it of setupItems) setup.push(shard(`give ${it.wcid}`));
+  setup.push(...setupTail);
+  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes, ...(strict ? { setupItems } : {}) };
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- selection
