@@ -153,6 +153,7 @@ import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 import { makeAgentTravel } from './dreamweave/autoplay/agentTravel.js';
+import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { WorldSession } from './dreamweave/worldSession.js';
 import { frameSignals } from './dreamweave/frameSignals.js';
@@ -20906,6 +20907,25 @@ async function main() {
         const agentSurface = agentApi.surface();
         // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
         agentSurface.travel = makeAgentTravel({ api: agentApi, nav: () => navSession, log: (t) => console.log(`[AC:Agent] ${t}`) });
+        // The strict playtest's dialog policy (dreamweave/dialogPolicy.ts), also TEST surface only: the runner sets its rules once, the page answers
+        // popups and Yes/No boxes at once on the agent tick, and `dwPopupSweep` is what the runner reads after each action.
+        const dialogPolicy = createDialogPolicy({
+          dialogs: () => gameUI.agentDialogs(),
+          answer: (label, index) => gameUI.agentAnswerDialog(label, index),
+          openWindows: () => gameUI.agentOpenWindows(),
+          closeWindow: (name) => gameUI.agentCloseWindow(name),
+          modal: () => gameUI.openBlockingWindow(),
+          emit: (text) => agentApi.push('dialog', text),
+        }, DW_AGENT_BUILD);
+        if (dialogPolicy) {
+          agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
+          agentSurface.dwPopupSweep = () => dialogPolicy.sweep();
+          const prevFrameTick = agentFrameTick;
+          agentFrameTick = (mark, routineParts) => {
+            prevFrameTick?.(mark, routineParts);
+            try { dialogPolicy.tick(); } catch (e) { agentTickFault('dialog policy', e); }
+          };
+        }
         (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }

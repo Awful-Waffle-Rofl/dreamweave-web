@@ -60,6 +60,7 @@ import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from 
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp } from './runner-core.ts';
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
+import { loadDialogRules, makePopupPort } from './popups.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 
@@ -103,18 +104,24 @@ export interface RunArgs {
   /** `--render`: draw the world even with several sessions. false = the default (no-draw with more than one session). */
   render: boolean;
   samples: boolean;
+  /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
+  dialogRules: string | null;
   help: boolean;
 }
+
+/** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given (step 3's `--strict` joins it). */
+export function wantsDialogPolicy(args: Pick<RunArgs, 'dialogRules'>): boolean { return args.dialogRules !== null; }
 
 export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
   '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
   '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
+  '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
-const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
+const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
 const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
@@ -203,6 +210,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     rebuild: bools.has('rebuild'),
     render: bools.has('render'),
     samples: !bools.has('no-samples'),
+    dialogRules: get('dialog-rules') ?? null,
     help,
   };
   if (get('viewport') !== undefined) {
@@ -357,6 +365,17 @@ async function main(): Promise<number> {
         const noSend = await opened[i].session.readIdentity().then(senderProblem, (e: Error) => `could not read the page: ${e.message}`);
         if (noSend) { console.error(`${tag(specs[i].k)} cannot send /test lines: ${noSend}`); return EXIT.SETUP; }
       }
+      // Popups: the page answers them by itself once its policy is set (OK-only at once, Yes/No by these rules, else No; Book and Examine closed).
+      // Only a run that asks for it (--dialog-rules; step 3's --strict will set `wantsDialogPolicy` too): every other run is exactly as before. A page without the policy
+      // (a bundle that predates it, or a non-test build) is a warning for that session, not a setup failure.
+      const policySessions = new Set<number>();
+      if (wantsDialogPolicy(args)) {
+        let dialogRules: ReturnType<typeof loadDialogRules>;
+        try { dialogRules = args.dialogRules === null ? [] : loadDialogRules(args.dialogRules); } catch (e) { console.error((e as Error).message); return EXIT.SETUP; }
+        for (let i = 0; i < opened.length; i++) {
+          try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) { console.warn(mask(`${tag(specs[i].k)} WARNING: no dialog policy for this session, popups are not handled: ${(e as Error).message}`)); }
+        }
+      }
 
       const stamp = stampReaders(pb, plans);
       const merged = n > 1
@@ -372,7 +391,7 @@ async function main(): Promise<number> {
         const sp = specs[i];
         const { page, control, agent } = opened[i].session;
         const ports: ExecPorts = {
-          control, agent, log: (l) => console.log(n > 1 ? `${tag(sp.k)} ${l}` : l),
+          control, agent, ...(policySessions.has(i) ? { popups: makePopupPort(page) } : {}), log: (l) => console.log(n > 1 ? `${tag(sp.k)} ${l}` : l),
           dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key))(mask(step), mask(detail), chat.map(mask)),
         };
         const onProgress: NonNullable<BatchOptions['onProgress']> = merged === null
