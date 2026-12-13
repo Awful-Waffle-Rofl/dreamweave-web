@@ -140,6 +140,16 @@ try {
     results.push({ name: `twin ${c.name}: acgl2 ring vs three ring`, ok, metrics: { triangles: tris, covered: Math.round(covered * 1000) / 1000, differing: d.differing, over3: d.over3, max: d.max, meanAbs: Math.round(d.meanAbs * 1000) / 1000, threeRepeatIdentical: same(t1, t2) ? 1 : 0, acgl2RepeatIdentical: same(a1, a2) ? 1 : 0 } });
   }
 
+  // Positive control: the same frame with no ring at all differs from the twin by a large margin (the comparison above can see a missing or misplaced ring).
+  fog.near = 300; fog.far = 2600;
+  acglFrame(true);
+  const withRing = readCanvas(gl);
+  root.visible = false; acglFrame(true); // the root is hidden: the adopter takes nothing, three draws nothing
+  const noRing = readCanvas(gl);
+  root.visible = true;
+  const ctl = compare(withRing, noRing);
+  results.push({ name: 'positive control: a frame with the ring removed differs from the twin frame', ok: ctl.over3 > W * H * 0.2, metrics: { over3: ctl.over3 } });
+
   // The ring is drawn by exactly one of the two: with acgl2 adopting, three's main pass skips the root; with acgl2 not drawing it, three's own frame is restored byte for byte.
   fog.near = 300; fog.far = 2600;
   const plainBefore = threeFrame();
