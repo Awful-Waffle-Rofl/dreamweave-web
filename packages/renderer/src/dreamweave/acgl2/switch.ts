@@ -16,6 +16,28 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 }
 
 /**
+ * The draw executor's two run-merging switches (acgl2 `Executor.ts`): `coalesce` turns consecutive records of one mesh over consecutive part rows into one
+ * instanced draw, `multidraw` turns consecutive records sharing (pipeline, bucket, surface) into one WEBGL_multi_draw call and quietly falls back to the plain
+ * draw loop where the extension is missing. `?acgl2exec=` picks them: `coalesce`, `multidraw`, `both` (or a comma list of those), `off` / `none` for neither; absent or
+ * anything else keeps `ACGL2_EXEC_DEFAULT`. In a list the named switches win over `off` / `none` (`off,both` resolves to both).
+ */
+export interface Acgl2ExecSwitches {
+  coalesce: boolean;
+  multidraw: boolean;
+}
+
+export const ACGL2_EXEC_DEFAULT: Readonly<Acgl2ExecSwitches> = Object.freeze({ coalesce: false, multidraw: false });
+
+export function acgl2ExecFromSearch(search: string): Acgl2ExecSwitches {
+  const raw = new URLSearchParams(search).get('acgl2exec');
+  if (raw === null) return { ...ACGL2_EXEC_DEFAULT };
+  const words = raw.toLowerCase().split(',').map((w) => w.trim()).filter((w) => w !== '');
+  if (words.length === 0 || !words.every((w) => w === 'coalesce' || w === 'multidraw' || w === 'both' || w === 'off' || w === 'none')) return { ...ACGL2_EXEC_DEFAULT };
+  const has = (w: string): boolean => (words as string[]).includes(w);
+  return { coalesce: has('coalesce') || has('both'), multidraw: has('multidraw') || has('both') };
+}
+
+/**
  * The server-object feed's switches (objectFeed.ts). `?acgl2objects=0` (also `off`, `false`, `no`) turns the whole feed off: acgl2 draws no server object and three draws them all;
  * `?acgl2skip=creature,player,item,held,self` leaves the named kinds on three (a creature is any non-player Creature, player is every OTHER player, an item is everything else in the world, held is
  * what a creature carries, self is the local player and what it holds: A4.7b); `?acgl2recolour=0` is the kill switch for the appearance layer (A3.1): objects that carry palette or texture changes
