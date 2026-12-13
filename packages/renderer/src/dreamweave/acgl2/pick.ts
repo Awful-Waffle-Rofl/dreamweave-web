@@ -37,27 +37,38 @@ export function mergeFinds(
 }
 
 const scratchRay: Acgl2PickRay = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
+/** acgl2's answer as a find, reused (the caller reads the find at once, as `main.ts` does). */
+const acglHit: { obj: ServerObject; distance: number } = { obj: null as unknown as ServerObject, distance: 0 };
+/** The skip predicate three's raycast gets, made once per feed rather than once per pick. */
+let filterFeed: Acgl2PickFeed | null = null;
+let filterFn: ((guid: number) => boolean) | undefined;
+function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
+  if (filterFeed !== feed || filterFn === undefined) { filterFeed = feed; filterFn = (guid: number): boolean => feed.isDrawn(guid); }
+  return filterFn;
+}
 
 /**
  * `ServerObjectManager.pickAtScreenPos` for a host that draws some objects with acgl2: acgl2 answers for the objects its feed drew, three for the rest.
- * With the feed detached (or drawing nothing) this is exactly `pickAtScreenPos`.
+ * With the feed detached (or drawing nothing) this is exactly `pickAtScreenPos`. When acgl2's answer wins, the returned find is a reused record: read it at once.
+ * acgl2's half allocates nothing per call (three's raycast for the rest allocates as it always has).
  */
 export function acgl2FindUnderRay(
   feed: Acgl2PickFeed | null,
   objects: Acgl2PickObjects,
   raycaster: THREE.Raycaster,
 ): { obj: ServerObject; distance: number } | null {
-  const isDrawn = feed !== null && feed.attached ? (guid: number): boolean => feed.isDrawn(guid) : undefined;
+  const isDrawn = feed !== null && feed.attached ? drawnFilterOf(feed) : undefined;
   const three = objects.pickNearest(raycaster, isDrawn);
   let hit: { obj: ServerObject; distance: number } | null = null;
   if (feed !== null && feed.attached) {
-    const r = raycaster.ray;
-    scratchRay.origin.x = r.origin.x; scratchRay.origin.y = r.origin.y; scratchRay.origin.z = r.origin.z;
-    scratchRay.direction.x = r.direction.x; scratchRay.direction.y = r.direction.y; scratchRay.direction.z = r.direction.z;
-    scratchRay.near = raycaster.near; scratchRay.far = raycaster.far;
+    // The raycaster's own vectors by reference (a double copied into a reused object's field can box a heap number per store), and near / far stored only
+    // when they change (in practice never: the host's raycaster keeps three's defaults).
+    scratchRay.origin = raycaster.ray.origin; scratchRay.direction = raycaster.ray.direction;
+    if (scratchRay.near !== raycaster.near) scratchRay.near = raycaster.near;
+    if (scratchRay.far !== raycaster.far) scratchRay.far = raycaster.far;
     const a = feed.pick(scratchRay);
     const obj = a === null ? undefined : objects.getAllObjects().get(a.guid);
-    if (a !== null && obj !== undefined) hit = { obj, distance: a.distance };
+    if (a !== null && obj !== undefined) { acglHit.obj = obj; acglHit.distance = a.distance; hit = acglHit; }
   }
   return mergeFinds(hit, three);
 }

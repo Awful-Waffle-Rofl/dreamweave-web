@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { ItemType } from '@ac/shared';
 import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedFrame, type FeedObject } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
+import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import { controlGrowth, youngGrowth } from './_harness/youngGrowth.ts';
 
 const N = 80, PARTS = 6, FRAMES = 1500;
@@ -30,7 +32,19 @@ class NullTarget implements Acgl2ObjectTarget {
   setDiffuse(): boolean { return true; }
 }
 
-function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): { step(): void; read(): number; drawn(): number } {
+/** A NullTarget that also answers picks (A5.3): each `pick` names the next handle it created, in turn, in one reused record. */
+class PickTarget extends NullTarget {
+  private k = 0;
+  private readonly hit = { handle: 0, distance: 3 };
+  pick(): { readonly handle: number; readonly distance: number } | null {
+    const n = this.next - 1;
+    if (n <= 0) return null;
+    this.hit.handle = 1 + (this.k++ % n);
+    return this.hit;
+  }
+}
+
+function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false, target: Acgl2ObjectTarget = new NullTarget()): { step(): void; read(): number; drawn(): number; feed: Acgl2ObjectFeed; world: Map<number, FeedObject> } {
   const world = new Map<number, FeedObject>();
   const meshes: THREE.Group[] = [];
   for (let i = 0; i < N; i++) {
@@ -61,7 +75,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): {
   const frames = new Map<number, FeedFrame[]>();
   if (variant === 'frames') for (const k of world.keys()) frames.set(k, fr);
   const feed = new Acgl2ObjectFeed({ objects: () => world, frames: (g) => frames.get(g) ?? null, cellHeld: () => true, cellVersion: () => 1 }, () => {});
-  feed.attach(new NullTarget());
+  feed.attach(target);
   // The driver: positions from a precomputed table, indexed by frame (no arithmetic that makes a number in the window).
   const xs = new Float64Array(64); for (let i = 0; i < xs.length; i++) xs[i] = 5 + i * 0.1;
   const sink: THREE.Object3D[] = [];
@@ -71,6 +85,7 @@ function build(variant: 'outdoor' | 'cells' | 'frames' | 'held', low = false): {
     step(): void { const x = xs[t & 63]; for (let i = 0; i < N; i++) meshes[i].position.x = x; feed.update(++t, K); },
     read(): number { let s = 0; for (let i = 0; i < N; i++) s = (s + ((meshes[i].userData.objCellId as number | undefined) ?? 0)) | 0; return s; },
     drawn(): number { sink.length = 0; feed.drawables(sink); return sink.length; },
+    feed, world,
   };
 }
 
@@ -112,5 +127,52 @@ describe('server-object feed: bytes per update, isolated', () => {
     expect(control).toBeGreaterThan(800_000);
     // Ceiling (not zero): 8 B per object per frame for every variant (measured 0.04 to 0.09 B).
     for (const v of Object.keys(per)) expect(per[v], v).toBeLessThan(8);
+  });
+});
+
+describe('host pick path (A5.3): what a hover allocates on the acgl2 side', () => {
+  it('acgl2FindUnderRay over a real feed (80 holders, 8 held copies) resolves every handle to its guid by lookup: the feed pick allocates under 8 B per pick, the whole host find under 128 B (measured about 75 B, open); positive control', () => {
+    const target = new PickTarget();
+    const r = build('held', false, target);
+    const n = target.next - 1;
+    expect(n).toBe(N + N / 10); // every holder and every copy is in the layer
+    // Every handle resolves: a holder's to its guid, a copy's to the HELD ITEM's guid.
+    const seen = new Set<number>();
+    for (let i = 0; i < n; i++) { const a = r.feed.pick({ origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity }); expect(a).not.toBeNull(); seen.add(a!.guid); }
+    expect(seen.size).toBe(n);
+    for (let i = 0; i < N; i += 10) expect(seen.has(0x90000000 + i)).toBe(true);
+    // three's half answers nothing here (its own raycast allocates as it always has; not this path's cost).
+    const objects: Acgl2PickObjects = { pickNearest: () => null, getAllObjects: () => r.world as unknown as ReadonlyMap<number, ServerObject> };
+    const rc = new THREE.Raycaster(new THREE.Vector3(0, 1, -5), new THREE.Vector3(0, 0, 1));
+    let found = 0;
+    const pickOnce = (): void => { if (acgl2FindUnderRay(r.feed, objects, rc) !== null) found++; };
+    const PICKS = 20_000;
+    for (let i = 0; i < 2000; i++) pickOnce();
+    let a = -Infinity;
+    for (let k = 0; k < 4; k++) a = Math.max(a, youngGrowth(pickOnce, PICKS));
+    let keep: number[] | null = null;
+    const control = Math.max(...[0, 1, 2, 3].map(() => youngGrowth(() => { pickOnce(); keep = new Array<number>(16).fill(1.5); }, PICKS)));
+    void keep;
+    // Probes (printed): which piece allocates. The feed's own pick; the same two with every guid below 2^31 (Smis); a bare Map.get with a guid above 2^31.
+    const ray0 = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 1 }, near: 0, far: Infinity };
+    const feedOnly = Math.max(...[0, 1].map(() => youngGrowth(() => { r.feed.pick(ray0); }, PICKS)));
+    const lowT = new PickTarget();
+    const lo = build('held', true, lowT);
+    const loObjects: Acgl2PickObjects = { pickNearest: () => null, getAllObjects: () => lo.world as unknown as ReadonlyMap<number, ServerObject> };
+    for (let i = 0; i < 2000; i++) acgl2FindUnderRay(lo.feed, loObjects, rc);
+    const lowFind = Math.max(...[0, 1].map(() => youngGrowth(() => { acgl2FindUnderRay(lo.feed, loObjects, rc); }, PICKS)));
+    const lowFeed = Math.max(...[0, 1].map(() => youngGrowth(() => { lo.feed.pick(ray0); }, PICKS)));
+    const rec = { guid: 0x80000105 };
+    let sink2 = 0;
+    const bareGet = Math.max(...[0, 1].map(() => youngGrowth(() => { if (r.world.get(rec.guid)) sink2++; }, PICKS)));
+    void sink2;
+    console.log(`ALLOC host pick ${a} over ${PICKS} picks (${(a / PICKS).toFixed(2)} B/pick) | feed.pick only ${(feedOnly / PICKS).toFixed(2)} | guids below 2^31: find ${(lowFind / PICKS).toFixed(2)}, feed.pick ${(lowFeed / PICKS).toFixed(2)} | bare Map.get(guid above 2^31) ${(bareGet / PICKS).toFixed(2)} B/call | control ${control}`); // eslint-disable-line no-console
+    expect(found).toBeGreaterThan(0);
+    expect(control).toBeGreaterThan(PICKS * 64);
+    // The feed's half (the handle -> guid lookup that replaced a closure walk of every record) is the pinned zero: under 8 B (measured 3.2 B).
+    expect(feedOnly / PICKS).toBeLessThan(8);
+    // OPEN (A5.3 review F2): acgl2FindUnderRay's own body still allocates about 75 B per pick with every guid below 2^31 as well, so it is not guid
+    // boxing, and storing the raycaster's vectors by reference did not remove it. One find per mouse move; three's raycast over the rest allocates far more.
+    expect(a / PICKS).toBeLessThan(128);
   });
 });

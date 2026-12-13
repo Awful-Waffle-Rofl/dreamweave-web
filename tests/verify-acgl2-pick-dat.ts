@@ -60,6 +60,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
   let som: ServerObjectManager;
   let feed: Acgl2ObjectFeed;
   let objects: Array<{ guid: number; x: number; y: number; z: number }> = [];
+  let modelRenderer: { createMesh(gfxObjId: number): THREE.Group | null };
 
   beforeAll(async () => {
     const { assembleCensusWorld } = await import('../tools/lib/draw-census/world.js');
@@ -75,6 +76,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     a = new Acgl2({ gl: fake.gl, dynamicParts: RECOMMENDED_DYNAMIC_PARTS });
     expect(a.finishPrograms()).toBeNull();
     a.attachDats({ cell: cellDb, portal: portalDb as never, region });
+    modelRenderer = world.modelRenderer as unknown as typeof modelRenderer;
     som = new ServerObjectManager(world.setupModelRenderer, world.appearanceManager, world.sceneManager.scene);
     som.setPortalDb(portalDb);
     const blocks = new Set<number>();
@@ -119,15 +121,25 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     // BASE GfxObj meshes hidden beside the `lod_<n>` holder it draws (DegradeLod.attachPart), so three's raycast also hits geometry it does not draw. Retail tests
     // only what it draws (RenderDeviceD3D::DrawMesh @ 005a0860 hands the drawn CGfxObj to Render::GfxObjUnderSelectionRay @ 0054c740), as acgl2 does. The oracle
     // is therefore three's own pick with every node that has a hidden ancestor-or-self taken off the ray's layer; the full raycast is kept to count the difference.
+    // A Hidden-only root (PhysicsState 0x4000 without NoDraw 0x20): retail still draws it (`set_hidden @ 00514c60` gives only its children NoDraw) and picks it
+    // (`CPhysicsPart::Draw @ 0050d7a0` sets `check_curr_object` from the object's id alone), and acgl2's feed draws it. three on this branch still hides the root;
+    // main's #495 (`world/HiddenDraw.ts`, PHYSICS_NODRAW_MASK) makes three draw it, and reaches acgl2 through #497. Until then the oracle shows such a root
+    // the way #495 does; once #497 is merged this is a no-op (the root is already visible).
+    const hiddenOnlyRoots: THREE.Object3D[] = [];
+    for (const ob of som.getAllObjects().values()) {
+      const ps = ob.physicsState ?? 0;
+      if (ob.mesh && !ob.mesh.visible && (ps & 0x4000) !== 0 && (ps & 0x20) === 0) hiddenOnlyRoots.push(ob.mesh);
+    }
     const hidden: Array<{ node: THREE.Object3D; mask: number }> = [];
     for (const ob of som.getAllObjects().values()) {
+      const rootShown = ob.mesh !== null && hiddenOnlyRoots.includes(ob.mesh);
       ob.mesh?.traverse((n) => {
         let hid = false;
-        for (let q: THREE.Object3D | null = n; q !== null && !hid; q = q === ob.mesh ? null : q.parent) if (!q.visible) hid = true;
+        for (let q: THREE.Object3D | null = n; q !== null && !hid; q = q === ob.mesh ? null : q.parent) if (!q.visible && !(rootShown && q === ob.mesh)) hid = true;
         if (hid && n !== ob.mesh) hidden.push({ node: n, mask: n.layers.mask });
       });
     }
-    const drawnOnlyRays = (on: boolean): void => { for (const h of hidden) h.node.layers.mask = on ? 0 : h.mask; };
+    const drawnOnlyRays = (on: boolean): void => { for (const h of hidden) h.node.layers.mask = on ? 0 : h.mask; for (const r of hiddenOnlyRoots) r.visible = on; };
     const isHidden = (n: THREE.Object3D): boolean => hidden.some((h) => h.node === n);
     // One mismatched ray, both sides: every three hit on the object (its node path, hidden flags, face, sidedness, and pickGeom's arithmetic run over three's OWN
     // buffers) and, per acgl2 part, the drawn level, the mesh's GfxObj and the distance pickGeom gives over acgl2's pick geometry.
@@ -201,7 +213,8 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
           // Explained only when three's full nearest hit is on a hidden node (a mesh three does not draw).
           const first = full ? som.getAllObjects().get(full.obj.wielderId || full.obj.guid)?.mesh : undefined;
           const hit = first ? rc.intersectObject(first, true)[0] : undefined;
-          if (!full || !hit || !isHidden(hit.object)) unexplained.push(`${o.guid.toString(16)} ray (${ix},${iy}): full three ${full ? full.obj.guid.toString(16) + '@' + full.distance.toFixed(6) : 'none'} vs drawn-only ${refAll ? refAll.obj.guid.toString(16) + '@' + refAll.distance.toFixed(6) : 'none'}`);
+          const shownRoot = refAll !== null && refAll.obj.mesh !== null && hiddenOnlyRoots.includes(refAll.obj.mesh); // the drawn-only answer is a Hidden-only root (#495)
+          if (!shownRoot && (!full || !hit || !isHidden(hit.object))) unexplained.push(`${o.guid.toString(16)} ray (${ix},${iy}): full three ${full ? full.obj.guid.toString(16) + '@' + full.distance.toFixed(6) : 'none'} vs drawn-only ${refAll ? refAll.obj.guid.toString(16) + '@' + refAll.distance.toFixed(6) : 'none'}`);
         }
         // The END-TO-END find the host runs equals three's pick over what three draws.
         if ((ref?.obj.guid ?? 0) !== (merged?.obj.guid ?? 0) || Math.abs((ref?.distance ?? 0) - (merged?.distance ?? 0)) > EPS) {
@@ -218,7 +231,7 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
       }
     }
     // eslint-disable-next-line no-console
-    console.log(`[a53] rays ${rays}, three (drawn-only) hits ${threeHits}, acgl2 answered ${acglAnswers}, agree ${agreeAcgl}, frames with objects drawn ${drawnFrames}, hidden nodes ${hidden.length}, rays where three's full raycast differs (hidden-mesh hits) ${hiddenOnly}, differences ${diffs.length}`);
+    console.log(`[a53] rays ${rays}, three (drawn-only) hits ${threeHits}, acgl2 answered ${acglAnswers}, agree ${agreeAcgl}, frames with objects drawn ${drawnFrames}, hidden nodes ${hidden.length}, Hidden-only roots shown as #495 draws them ${hiddenOnlyRoots.length}, rays where three's full raycast differs (hidden-mesh hits) ${hiddenOnly}, differences ${diffs.length}`);
     for (const d of diffs.slice(0, 25)) console.log(`[a53] diff ${d}`); // eslint-disable-line no-console
     for (const d of unexplained.slice(0, 25)) console.log(`[a53] unexplained ${d}`); // eslint-disable-line no-console
     expect(diffs).toEqual([]);
@@ -231,5 +244,69 @@ describe.skipIf(!HAS_DATS)('acgl2 pick vs three.js raycast on recorded CreateObj
     // The oracle really differs from the full raycast here: the hidden base meshes exist and some rays hit one (23 of 1456 when this was written).
     expect(hidden.length).toBeGreaterThan(0);
     expect(hiddenOnly).toBeGreaterThan(0);
+  });
+
+  it('from 60 m, where parts draw at degraded levels: acgl2 equals three\'s raycast over three\'s OWN build of each drawn part\'s level GfxObj, posed where acgl2 drew it', () => {
+    // The oracle is independent of acgl2's pick geometry (ModelLib's winding swap and its undo): three's ModelRenderer builds the level's GfxObj with its own
+    // materials (FrontSide / DoubleSide per SidesType), and three's Raycaster tests it. What it shares with acgl2 is the level and the matrix of each drawn row.
+    const w = a.world!, dyn = w.dyn!;
+    const store = w.store as unknown as { meshes: Array<{ gfxId: number }> };
+    const cache = new Map<number, THREE.Group | null>();
+    const m16 = new Float64Array(16);
+    const rc = new THREE.Raycaster();
+    const dir = new THREE.Vector3();
+    const rows = { first: 0, count: 0 };
+    let rays = 0, answers = 0, agree = 0, degradedRows = 0, degradedHits = 0, frameNo = 100_000;
+    const diffs: string[] = [];
+    for (const o of objects) {
+      const cam: [number, number, number] = [o.x, o.y + 1.2, o.z - 60];
+      feed.update(++frameNo, KNOBS);
+      a.beginFrame(camera(cam));
+      a.drawOpaque(TARGET); a.drawAlpha(TARGET);
+      // This frame's drawn rows: handle, row, level, and three's mesh of that level posed at the row's matrix.
+      const drawn: Array<{ h: number; level: number; group: THREE.Group }> = [];
+      for (let x = 0; x < dyn.slotTop; x++) {
+        const h = dyn.slotHandle(x);
+        if (h < 0 || !dyn.rowsOf(h, rows)) continue;
+        for (let k = 0; k < rows.count; k++) {
+          const row = rows.first + k, level = dyn.drawnLevelAt(row);
+          if (level < 0) continue;
+          const mi = w.store.chains[w.chainOf[row]].levelMesh[level];
+          if (mi < 0 || !dyn.rowWorldInto(row, m16)) continue;
+          const gfx = store.meshes[mi].gfxId;
+          if (!cache.has(gfx)) cache.set(gfx, modelRenderer.createMesh(gfx));
+          const proto = cache.get(gfx);
+          if (!proto) continue;
+          const group = proto.clone(false);
+          for (const c of proto.children) { const m = (c as THREE.Mesh).clone(false); m.matrixAutoUpdate = false; m.matrixWorld.fromArray(m16 as unknown as number[]); group.add(m); }
+          drawn.push({ h, level, group });
+          if (level > 0) degradedRows++;
+        }
+      }
+      for (let ix = -3; ix <= 3; ix++) for (let iy = 0; iy < 4; iy++) {
+        dir.set(o.x + ix * 0.4 - cam[0], o.y + 0.2 + iy * 0.5 - cam[1], o.z - cam[2]).normalize();
+        rc.set(new THREE.Vector3(cam[0], cam[1], cam[2]), dir);
+        rays++;
+        let best = Infinity, bestH = -1, bestLevel = -1;
+        for (const d of drawn) {
+          for (const c of d.group.children) {
+            const hit = rc.intersectObject(c, false)[0];
+            if (hit && hit.distance < best) { best = hit.distance; bestH = d.h; bestLevel = d.level; }
+          }
+        }
+        const oracleGuid = bestH >= 0 ? feed.handleToGuid(bestH) : 0;
+        const mine = feed.pick({ origin: { x: cam[0], y: cam[1], z: cam[2] }, direction: { x: dir.x, y: dir.y, z: dir.z }, near: 0, far: Infinity });
+        if (mine) answers++;
+        if (bestH >= 0 && bestLevel > 0) degradedHits++;
+        if ((mine?.guid ?? 0) === oracleGuid && (mine === null || Math.abs(mine.distance - best) <= EPS)) { if (mine) agree++; }
+        else diffs.push(`${o.guid.toString(16)} ray (${ix},${iy}): acgl2 ${mine ? mine.guid.toString(16) + '@' + mine.distance.toFixed(6) : 'none'} vs three-level-build ${oracleGuid ? oracleGuid.toString(16) + '@' + best.toFixed(6) + ' level ' + bestLevel : 'none'}`);
+      }
+    }
+    console.log(`[a53] far: rays ${rays}, acgl2 answered ${answers}, agree ${agree}, degraded rows drawn ${degradedRows}, rays whose nearest hit is a degraded part ${degradedHits}, differences ${diffs.length}`); // eslint-disable-line no-console
+    for (const d of diffs.slice(0, 25)) console.log(`[a53] far diff ${d}`); // eslint-disable-line no-console
+    expect(diffs).toEqual([]);
+    expect(answers).toBeGreaterThan(100);
+    expect(degradedRows).toBeGreaterThan(0);
+    expect(degradedHits).toBeGreaterThan(20);
   });
 });

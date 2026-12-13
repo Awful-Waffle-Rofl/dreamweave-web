@@ -170,6 +170,7 @@ if (MODE === 'acgl2') {
   const names = Object.keys(arms);
   const t: Record<string, number[]> = {}; for (const k of names) t[k] = [];
   let disagree = 0, rays = 0, acglHits = 0, stockHits = 0, drawnObjects = 0, frameNo = 0;
+  const firstPickUs: number[] = [];
   for (const h of HEADINGS) {
     camAt(h);
     for (let i = 0; i < 10; i++) step();
@@ -185,6 +186,8 @@ if (MODE === 'acgl2') {
     a.drawOpaque(TARGET); a.drawAlpha(TARGET);
     drawnObjects += feed.counts.drawn;
     const g = aim();
+    // The first pick after this heading's first frame: it builds the pick geometry of every drawn mesh not picked before (ModelLib.pickGeometryOf, once per mesh).
+    { const t0 = now(); arms.acgl2Only(); firstPickUs.push(us(t0)); }
     for (let f = 0; f < FRAMES / HEADINGS.length; f++) {
       const rot = f % names.length;
       for (let j = 0; j < names.length; j++) {
@@ -200,6 +203,7 @@ if (MODE === 'acgl2') {
     log(`# heading ${h}: aimed 0x${g.toString(16)}, acgl2 drew ${feed.counts.drawn} of ${feed.counts.tracked} objects`);
   }
   log(`rays ${rays}, three found ${stockHits}, acgl2 answered ${acglHits}, merged != three ${disagree}, objects drawn by acgl2 (sum over headings) ${drawnObjects}`);
+  log(`first acgl2 pick after each heading's first frame (builds the pick geometry of newly drawn meshes), us: ${firstPickUs.map((x) => x.toFixed(0)).join(', ')}`);
   log(`ray=${RAY}, microseconds per pick (median of ${t[names[0]].length}):`);
   for (const k of names) log(`  ${k.padEnd(10)} ${median(t[k])} us  (min ${Math.min(...t[k]).toFixed(1)}, p90 ${[...t[k]].sort((x, y) => x - y)[Math.floor(t[k].length * 0.9)].toFixed(1)})`);
   process.exit(disagree === 0 ? 0 : 1);
