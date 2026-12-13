@@ -33,7 +33,7 @@ case "$rc" in
   0) tsc_stamp "$REPO" "$sha" || { echo "sim-tsc: tsc -b passed but the pass could not be recorded" >&2; exit 1; }
      echo "sim-tsc: PASS, recorded for ${sha:0:12}; the pre-push hook will take it" ;;
   21) echo "sim-tsc: the queue gave no machine in time; nothing recorded (run npx tsc -b locally, or try again)" >&2 ;;
-  124|137) echo "sim-tsc: the ${SIM_TSC_CEILING:-50m} ceiling fired; nothing recorded" >&2 ;;
+  124|137) echo "sim-tsc: timed out (the job's 20m run budget or the ${SIM_TSC_CEILING:-50m} ceiling); nothing recorded" >&2 ;;
   *) echo "sim-tsc: tsc -b did not pass on the queue (exit $rc); nothing recorded" >&2 ;;
 esac
 exit "$rc"
