@@ -43,6 +43,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly serverObjects?: Acgl2ObjectTarget | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
   setDynFeed?(level: number): void;
+  /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
+  setListFix?(on: boolean): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
   /** The second viewports (A4.8, retail's CreatureMode; optional: an older core, or one built without a dynamic band, lacks it and every CreatureMode view stays on three). */
