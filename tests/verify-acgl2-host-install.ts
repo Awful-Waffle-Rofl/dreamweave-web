@@ -744,8 +744,9 @@ describe('acgl2 threeOff (M6 step 5, ?acgl2threeoff=1): acgl2 draws the world fr
     expect((await run('sky')).calls).toEqual(['gl:clear', 'begin', 'sky0']);
     expect((await run('opaque')).calls).toEqual(['gl:clear', 'begin', 'sky0', 'opaque']);
     expect((await run('main')).calls).toEqual(['gl:clear', 'begin', 'sky0', 'opaque', 'sky1']);
-    const probed = (await run('none', 'discard')).gl.filter((c) => c === 'enable 35977' || c === 'disable 35977');
-    expect(probed.filter((c) => c.startsWith('enable')).length).toBe(2); // the sky/opaque group and the alpha pass
+    const enables = (gl: string[]) => gl.filter((c) => c.startsWith('enable ')).length; // the rig's GL has no constants, so the probe's enable is recorded by call, not by value
+    expect(enables((await run('none', 'none')).gl)).toBe(0);
+    expect(enables((await run('none', 'discard')).gl)).toBe(2); // the sky/opaque group and the alpha pass
   });
 
   it('a threeOff frame bumps the frame counter the black-frame watcher reads, drawn or cleared; a hidden / three frame does not', async () => {
