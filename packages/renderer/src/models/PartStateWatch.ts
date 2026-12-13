@@ -10,7 +10,7 @@ import type * as THREE from 'three';
  *     the renderer goes through ObjectTranslucency or PartMaterialState, which call it), or
  *   - a child was added to or removed from the node or from one of its parts (three.js fires `childadded` / `childremoved`, listened for on the node and its parts).
  *
- * A NEW writer of those flags must call `notePartState(node)` after writing, or the feed will not see the change until the structure next changes. The
+ * A NEW writer of those flags must call `notePartState(node)` after writing (any node at or below the part: every ancestor's watch is marked), or the feed will not see the change until the structure next changes. Several readers may watch one node (each has its own flags). The
  * differential tests in tests/verify-acgl2-part-watch.ts run the real writers against an unwatched feed and compare what the layer receives.
  */
 export class PartWatch {
@@ -20,6 +20,7 @@ export class PartWatch {
   struct = true;
   private readonly onChild = (): void => { this.state = true; this.struct = true; };
   private listening: THREE.Object3D[] = [];
+  private disposed = false;
 
   constructor(readonly owner: THREE.Object3D) {}
 
@@ -42,38 +43,42 @@ export class PartWatch {
 
   /** Stop listening (the reader dropped the object). Children that left the node since the last `listen` keep a listener that only sets two flags on a watch nobody reads. */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     const list = this.listening;
     for (let i = 0; i < list.length; i++) {
       list[i].removeEventListener('childadded', this.onChild);
       list[i].removeEventListener('childremoved', this.onChild);
     }
     list.length = 0;
-    if (watches.get(this.owner) === this) watches.delete(this.owner);
+    const all = watches.get(this.owner);
+    if (all !== undefined) { const i = all.indexOf(this); if (i >= 0) all.splice(i, 1); }
+    live--;
   }
 }
 
-const watches = new WeakMap<THREE.Object3D, PartWatch>();
+/** Every live watch on a node: each reader owns one (a second feed, or a second record for the same node, must not strand the first). */
+const watches = new WeakMap<THREE.Object3D, PartWatch[]>();
+/** Watches created and not disposed: while none exists a writer's note costs one comparison. */
+let live = 0;
 
-/** A fresh watch on `owner`, replacing (and disposing) any earlier one: one reader per node. */
+/** A fresh watch on `owner`, added to the ones already there. The caller disposes it. */
 export function watchPartState(owner: THREE.Object3D): PartWatch {
-  const old = watches.get(owner);
-  if (old) old.dispose();
   const w = new PartWatch(owner);
-  watches.set(owner, w);
+  const all = watches.get(owner);
+  if (all === undefined) watches.set(owner, [w]); else all.push(w);
+  live++;
   return w;
 }
 
 /**
- * A writer changed the part-state flags on `node` (a part, or one of a part's meshes): mark the watch of the node the part hangs on dirty. The part's parent is
- * the object (or the held copy's `wielded_<n>` node); a mesh's grandparent is. Both are tried, so a writer need not know which it holds.
+ * A writer changed the part-state flags on `node` (a part, one of a part's meshes, or anything deeper, such as a mesh in a level holder): mark every watch on
+ * an ancestor dirty (the object root, and a held copy's `wielded_<n>` node when the part belongs to the item). Allocates nothing.
  */
 export function notePartState(node: THREE.Object3D): void {
-  const p = node.parent;
-  if (p === null) return;
-  const a = watches.get(p);
-  if (a !== undefined) a.state = true;
-  const g = p.parent;
-  if (g === null) return;
-  const b = watches.get(g);
-  if (b !== undefined) b.state = true;
+  if (live === 0) return;
+  for (let n = node.parent; n !== null; n = n.parent) {
+    const all = watches.get(n);
+    if (all !== undefined) for (let i = 0; i < all.length; i++) all[i].state = true;
+  }
 }

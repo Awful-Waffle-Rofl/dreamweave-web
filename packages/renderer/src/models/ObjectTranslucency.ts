@@ -374,9 +374,8 @@ export function setServerTranslucency(root: THREE.Object3D, value: number): void
  */
 export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Material[] {
   const copies: THREE.Material[] = [];
-  drawAllParts(root);
+  drawAllParts(root); // also tells the acgl2 feed's watches (notePartState) of every node this traversal visits, so the deletes below need no note of their own
   root.traverse((o) => {
-    notePartState(o);
     delete o.userData[PART_TRANSLUCENCY_KEY];
     delete o.userData[PART_TRANSLUCENCY_Q_KEY];
     delete o.userData[PART_HIDDEN_KEY];

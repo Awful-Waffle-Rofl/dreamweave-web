@@ -5,7 +5,7 @@
  *
  * WHAT THE LAYER RECEIVES. Every test runs the SAME world twice: one feed with the memo (`partWatch` on) and one that walks as it did before (`partWatch: false`),
  * each over its own copy of the objects and its own recording layer. After each step the two layers' complete call logs, the objects' drawn state and the
- * `drawables` lists must be identical. The steps use the real writers (`setPartTranslucency`, `setObjectTranslucency`, `setPartMaterialValue`,
+ * `drawables` lists must be identical. A third feed (memo on) watches the SAME nodes as the first, so two readers of one node must both stay current. The steps use the real writers (`setPartTranslucency`, `setObjectTranslucency`, `setPartMaterialValue`,
  * `inheritPartTranslucency`, `drawAllParts`) and real structure changes (`add` / `remove` of parts, meshes and held copies), so a writer that forgets to tell the
  * watch shows up as a divergence. A last test counts reads of `part.userData` to show the steady frame does not walk at all.
  */
@@ -16,6 +16,8 @@ import { Acgl2ObjectFeed, type Acgl2ObjectTarget, type FeedObject } from '../pac
 import type { Acgl2ObjectKnobs } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { drawAllParts, inheritPartTranslucency, morphTranslucencyToOriginal, setObjectTranslucency, setPartTranslucency } from '../packages/renderer/src/models/ObjectTranslucency.ts';
 import { setPartMaterialValue } from '../packages/renderer/src/models/PartMaterialState.ts';
+import { notePartState, watchPartState } from '../packages/renderer/src/models/PartStateWatch.ts';
+import { transplantPartChildren } from '../packages/renderer/src/models/AppearanceOverrides.ts';
 
 const ON: Acgl2ObjectKnobs = { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true };
 const OFF: Acgl2ObjectKnobs = { ...ON, partWatch: false };
@@ -79,22 +81,29 @@ class Twin {
   readonly b = makeWorld();
   readonly la = new Layer();
   readonly lb = new Layer();
+  readonly lc = new Layer();
+  /** The knobs the first feed runs with (a test flips it between steps). */
+  knobA: Acgl2ObjectKnobs = ON;
   private readonly fa: Acgl2ObjectFeed;
   private readonly fb: Acgl2ObjectFeed;
+  private readonly fc: Acgl2ObjectFeed;
   private frame = 0;
   constructor() {
     this.fa = new Acgl2ObjectFeed({ objects: () => this.a.map, frames: () => null });
     this.fb = new Acgl2ObjectFeed({ objects: () => this.b.map, frames: () => null });
-    this.fa.attach(this.la); this.fb.attach(this.lb);
+    this.fc = new Acgl2ObjectFeed({ objects: () => this.a.map, frames: () => null });
+    this.fa.attach(this.la); this.fb.attach(this.lb); this.fc.attach(this.lc);
   }
   /** The same change to both worlds. */
   both(fn: (w: World) => void): void { fn(this.a); fn(this.b); }
   /** One frame on each, then every observable of the two must agree. */
   step(label: string): void {
     this.frame++;
-    this.fa.update(this.frame, ON);
+    this.fa.update(this.frame, this.knobA);
     this.fb.update(this.frame, OFF);
+    this.fc.update(this.frame, ON);
     expect(this.la.calls, `${label}: layer calls`).toEqual(this.lb.calls);
+    expect(this.lc.calls, `${label}: layer calls of the second reader of the same nodes`).toEqual(this.lb.calls);
     const da: THREE.Object3D[] = [], db: THREE.Object3D[] = [];
     this.fa.drawables(da); this.fb.drawables(db);
     const names = (l: THREE.Object3D[]): string[] => l.map((o) => `${o.parent?.name}/${o.name}`);
@@ -189,6 +198,51 @@ describe('the part-state memo: what the layer receives equals the unmemoised wal
     t.both((w) => { morphTranslucencyToOriginal(w.roots[2]); }); t.step('morphed');
   });
 
+  it('transplantPartChildren (the local player\'s appearance rebuild): the held copy moves to the new part, the old part goes, flags are written on the new one', () => {
+    const t = new Twin();
+    t.run(3, 'warm');
+    t.both((w) => {
+      const fresh = new THREE.Group();
+      for (let i = 0; i < 4; i++) fresh.add(partOf(i));
+      transplantPartChildren(w.roots[0], fresh);
+    });
+    t.step('transplanted');
+    expect(t.a.roots[0].children[1].children).toContain(t.a.copy); // the copy node is under the NEW part_1
+    t.both((w) => setPartTranslucency(part(w, 0, 1), 0.5)); t.step('new part faded');
+    t.both((w) => setPartTranslucency(w.swordPart, 0.5)); t.step('held part faded');
+    t.both((w) => setPartTranslucency(part(w, 0, 1), 0)); t.step('new part back');
+  });
+
+  it('a rebuilt root mesh (the object gets a new group), then a flag written on the new one', () => {
+    const t = new Twin();
+    t.run(3, 'warm');
+    t.both((w) => {
+      const g = new THREE.Group(); g.name = 'rebuilt';
+      for (let i = 0; i < 4; i++) g.add(partOf(i));
+      g.position.set(5, 1, 20);
+      (w.map.get(CREATURES[2]) as { mesh: THREE.Object3D }).mesh = g; w.roots[2] = g;
+    });
+    t.step('rebuilt');
+    t.both((w) => setPartTranslucency(part(w, 2, 0), 0.5)); t.step('flag on the rebuilt mesh');
+    t.both((w) => setObjectTranslucency(w.roots[2], 0)); t.step('cleared');
+  });
+
+  it('the knob toggled mid-run with writes in every state', () => {
+    const t = new Twin();
+    t.run(3, 'warm');
+    t.knobA = OFF;
+    t.both((w) => setPartTranslucency(part(w, 1, 0), 0.5)); t.step('knob off, flag');
+    t.knobA = ON; t.step('knob on, flag already there');
+    t.both((w) => setPartTranslucency(part(w, 1, 0), 0)); t.step('knob on, flag cleared');
+    t.knobA = OFF;
+    t.both((w) => setPartTranslucency(part(w, 2, 3), 1)); t.step('knob off, hidden part');
+    t.both((w) => setPartTranslucency(part(w, 2, 3), 0));
+    t.knobA = ON; t.step('knob on again, hidden part already cleared while off');
+    t.both((w) => { const p = part(w, 0, 2); p.add(new THREE.Mesh()); });
+    t.knobA = OFF; t.step('structure change under knob off');
+    t.knobA = ON; t.step('and back on');
+  });
+
   it('a long mixed sequence: every frame equal', () => {
     const t = new Twin();
     const writers: Array<(w: World, i: number) => void> = [
@@ -201,6 +255,42 @@ describe('the part-state memo: what the layer receives equals the unmemoised wal
       (w, i) => drawAllParts(w.roots[i % 3]),
     ];
     for (let i = 0; i < 70; i++) { t.both((w) => writers[i % writers.length](w, i)); t.step(`mixed ${i}`); if (i % 3 === 0) t.step(`mixed ${i} again`); }
+  });
+});
+
+describe('notePartState and the registry', () => {
+  it('a node at any depth below the owner marks the owner\'s watch; a sibling subtree does not', () => {
+    const owner = new THREE.Group(), other = new THREE.Group();
+    const part = new THREE.Group(), holder = new THREE.Group(), mesh = new THREE.Mesh();
+    owner.add(part); part.add(holder); holder.add(mesh);
+    const w = watchPartState(owner), wo = watchPartState(other);
+    w.state = false; wo.state = false;
+    notePartState(mesh);
+    expect(w.state).toBe(true);
+    expect(wo.state).toBe(false);
+    w.state = false; notePartState(part); expect(w.state).toBe(true);
+    // Nested owners (a holder's root, and a held copy's `wielded_<n>` node under one of its parts): a note from the item's part marks BOTH, not only the nearest.
+    const wielded = new THREE.Group(), itemPart = new THREE.Group();
+    part.add(wielded); wielded.add(itemPart);
+    const ww = watchPartState(wielded);
+    w.state = false; ww.state = false;
+    notePartState(itemPart);
+    expect([w.state, ww.state]).toEqual([true, true]);
+    ww.dispose(); w.dispose(); wo.dispose();
+  });
+
+  it('two watches on one node are both marked, and disposing one leaves the other', () => {
+    const owner = new THREE.Group(), part = new THREE.Group(); owner.add(part);
+    const w1 = watchPartState(owner), w2 = watchPartState(owner);
+    w1.state = false; w2.state = false; notePartState(part);
+    expect([w1.state, w2.state]).toEqual([true, true]);
+    w1.dispose(); w1.dispose(); // twice: harmless
+    w1.state = false; w2.state = false; notePartState(part);
+    expect(w2.state).toBe(true);
+    expect(w1.state).toBe(false); // a disposed watch is no longer in the registry
+    w2.struct = false; w2.state = false; w2.listen(); owner.add(new THREE.Group());
+    expect([w2.struct, w2.state]).toEqual([true, true]);
+    w2.dispose();
   });
 });
 
