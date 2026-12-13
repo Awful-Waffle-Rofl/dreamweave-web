@@ -257,6 +257,7 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       monster(GOLEM, 5);
       const c = controller();
       const autoplay = bridge(c);
+      await step(1000); // the first tick's own events (the world screen) land before the run starts
       const seq0 = api.currentSeq();
       await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
       await step(3000);
