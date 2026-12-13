@@ -161,12 +161,12 @@ describe('SkyGradientAdopter mirrors three\'s gradient mesh', () => {
 });
 
 describe('the sky takeover knob and the roots', () => {
-  it('?acgl2sky=1 (also on, true, yes) lets acgl2 take the gradient and the pre-pass; the default is OFF, and the handle carries it', () => {
-    expect(acgl2SkyFromSearch('')).toBe(false);
-    expect(acgl2SkyFromSearch('?acgl2sky=0')).toBe(false);
+  it('?acgl2sky=0 (also off, false, no) keeps the gradient and the pre-pass on three; the default is ON, and the handle carries it', () => {
+    expect(acgl2SkyFromSearch('')).toBe(true);
+    for (const v of ['0', 'off', 'false', 'no', 'OFF']) expect(acgl2SkyFromSearch(`?acgl2sky=${v}`)).toBe(false);
     for (const v of ['1', 'on', 'true', 'yes', 'ON']) expect(acgl2SkyFromSearch(`?acgl2sky=${v}`)).toBe(true);
-    expect(createAcgl2Handle('?acgl2sky=1').knobs.sky).toBe(true);
-    expect(createAcgl2Handle('').knobs.sky).toBe(false);
+    expect(createAcgl2Handle('?acgl2sky=0').knobs.sky).toBe(false);
+    expect(createAcgl2Handle('').knobs.sky).toBe(true);
   });
 
   it('skyThreeLeft: the Veil, or a script emitter under a sky anchor, keeps three\'s pre-pass; the retail pivots and an empty anchor do not', () => {

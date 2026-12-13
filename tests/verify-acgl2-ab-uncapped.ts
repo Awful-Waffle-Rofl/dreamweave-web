@@ -68,7 +68,15 @@ describe('arm table', () => {
     // The sky arm also forces the three Enhanced layer ports on (a High session is taken by acgl2 whole only with all of them); no other arm does, and the page's own values come back.
     expect(ARM_SPECS.filter((a) => a.skyLayers === true).map((a) => a.name)).toEqual(['acgl2-sky']);
     expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('skyLayers = true');
-    expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('skyLayers = false');
+    expect(chunkTaskJs('acgl2-nosky', 2, 3)).toContain('skyLayers = null'); // no layer opinion: the page's own (default on) values
+    // The stage arms keep isolating their stage now that the layers default on: they force the three layer knobs OFF (false, not absent), and the page's values come back after.
+    expect(ARM_SPECS.filter((a) => a.skyLayers === false).map((a) => a.name).sort()).toEqual(['opaque', 'opaque-discard', 'opaque-scissor', 'sky']);
+    for (const n of ['sky', 'opaque', 'opaque-discard', 'opaque-scissor']) {
+      const js = chunkTaskJs(n, 2, 3);
+      expect(js).toContain('skyLayers = false');
+      expect(js).toContain('kl.skyClouds = skyLayers; kl.skyDetail = skyLayers; kl.skyVeil = skyLayers;');
+      expect(js).toContain('__acgl2SkyLayersDefault');
+    }
     expect(chunkTaskJs('acgl2-sky', 2, 3)).toContain('__acgl2SkyLayersDefault');
     expect(chunkTaskJs('acgl2-sky', 2, 3)).not.toContain('`');
     // every other arm leaves the page's own value (the shipped default): it must not force the knob

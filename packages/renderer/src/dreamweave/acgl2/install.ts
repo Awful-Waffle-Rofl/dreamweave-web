@@ -157,21 +157,21 @@ export interface Acgl2InstallDeps {
   markers?: MarkerAdopter;
   /**
    * The sky gradient sphere (M6; optional): while acgl2 draws the retail sky objects (no Enhanced sky layer on) AND three has nothing else in its sky pre-pass, the gradient under them is
-   * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=1` / `knobs.sky` turns it on; default off keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
+   * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (default on; `?acgl2sky=0` / `knobs.sky` false keeps both on three, and `knobs.threeOff` forces it on). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
    */
   skyGradient?: SkyGradientAdopter;
   /**
-   * The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects while `knobs.skyClouds` is on (default off; the layer then keeps the sky on
+   * The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects while `knobs.skyClouds` is on (default on, forced on under threeOff; off, the layer keeps the sky on
    * three). A frame it cannot mirror hands the whole sky back to three. See skyCloudAdopter.ts.
    */
   skyClouds?: SkyCloudAdopter;
   /**
    * The sky detail (M6; optional): the `skydetail` Enhanced layer (the dome's B-spline sampling and dither, the baked moon and sun discs, the 1.5x moon scale), drawn by acgl2 on the sky objects while
-   * `knobs.skyDetail` is on (default off; the layer then keeps the sky on three). A frame it cannot mirror hands the whole sky back to three. See skyDetailAdopter.ts.
+   * `knobs.skyDetail` is on (default on, forced on under threeOff; off, the layer keeps the sky on three). A frame it cannot mirror hands the whole sky back to three. See skyDetailAdopter.ts.
    */
   skyDetail?: SkyDetailAdopter;
   /**
-   * The Veil (M6; optional): the `sky` Enhanced layer (the night sky), drawn by acgl2 at the retail star dome's place while `knobs.skyVeil` is on (default off; the layer then keeps the sky on
+   * The Veil (M6; optional): the `sky` Enhanced layer (the night sky), drawn by acgl2 at the retail star dome's place while `knobs.skyVeil` is on (default on, forced on under threeOff; off, the layer keeps the sky on
    * three). A frame it cannot mirror hands the whole sky back to three. See skyVeilAdopter.ts.
    */
   skyVeil?: SkyVeilAdopter;
@@ -663,10 +663,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         try { deps.markers.release(); } catch { /* the adopter forgets its books regardless */ }
       }
     }
-    // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on and the instance has the detail to hand (an older core lacks it).
-    portedLayers.clouds = deps.skyClouds !== undefined && handle.knobs.skyClouds && a.sky?.cloud != null;
-    portedLayers.sky = deps.skyVeil !== undefined && handle.knobs.skyVeil && a.sky?.veil != null;
-    portedLayers.skydetail = deps.skyDetail !== undefined && handle.knobs.skyDetail && a.sky?.detail != null && typeof a.sky.setDisc === 'function';
+    // M6: the Enhanced layers acgl2 draws itself. The `clouds` layer is acgl2's while its knob is on (the default; `?acgl2skyclouds=0` is the diagnostic opt-out) and the instance has the detail to hand (an older core lacks it).
+    // Under threeOff the knobs are forced on, as the markers' are: three has no sky pass to keep a layer in, so a layer acgl2 can draw is acgl2's.
+    portedLayers.clouds = deps.skyClouds !== undefined && (handle.knobs.skyClouds || threeOff) && a.sky?.cloud != null;
+    portedLayers.sky = deps.skyVeil !== undefined && (handle.knobs.skyVeil || threeOff) && a.sky?.veil != null;
+    portedLayers.skydetail = deps.skyDetail !== undefined && (handle.knobs.skyDetail || threeOff) && a.sky?.detail != null && typeof a.sky.setDisc === 'function';
     // threeOff: the sky objects are acgl2's whatever Enhanced layer is on (a layer acgl2 does not draw is absent), and `threeSky` has no three draw to fall back on.
     let skyPivotsNow = threeOff ? (deps.roots.skyPivots?.(ALL_LAYERS_PORTED) ?? null) : handle.knobs.threeSky ? null : (deps.roots.skyPivots?.(portedLayers) ?? null);
     if (deps.skyClouds && (cloudsAdopted || (portedLayers.clouds && skyPivotsNow !== null))) {
@@ -715,7 +716,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     // adopted last frame there is nothing to hand back, so the adopter is not called at all (a call per frame for nothing).
     if (deps.skyGradient) {
       // threeOff: there is no three pre-pass for the gradient to share, so nothing three could still draw (`skyThreeLeft`) and no legacy pre-pass to double it.
-      const take = handle.knobs.sky && skyPivotsNow !== null && (threeOff || (!handle.knobs.legacyPrepass && (deps.roots.skyThreeLeft?.(veilAdopted) ?? true) === false));
+      const take = (handle.knobs.sky || threeOff) && skyPivotsNow !== null && (threeOff || (!handle.knobs.legacyPrepass && (deps.roots.skyThreeLeft?.(veilAdopted) ?? true) === false));
       if (take || gradAdopted) {
         try {
           skyTakeover = deps.skyGradient.frame(take ? a.skyGradient ?? null : null) !== null;
