@@ -13,7 +13,6 @@ import { syncFurnitureClip } from '../packages/renderer/src/dreamweave/world/fur
 import { syncObjectClip } from '../packages/renderer/src/dreamweave/world/objectClip.js';
 
 const LB = 0xa9b4;
-const OX = 0xa9 * 192, OY = 0xb4 * 192;
 const OUT = 0xffff;
 const shared = new THREE.MeshLambertMaterial();
 
@@ -25,9 +24,9 @@ function portal(other: number, z: number, x0: number, x1: number, y0: number, y1
   return { other, plane: { nx: 0, ny: 1, nz: 0, d: -z }, requirePositive, verts: quad(z, x0, x1, y0, y1) };
 }
 
-function cellDataFor(graph: ReadonlyMap<number, readonly CellPortalView[]>): (cellId: number) => CellPortalData | null {
+function cellDataFor(graph: ReadonlyMap<number, readonly CellPortalView[]>, perBlock?: ReadonlyMap<number, ReadonlyMap<number, readonly CellPortalView[]>>): (cellId: number) => CellPortalData | null {
   return (cellId) => {
-    const portals = graph.get(cellId & 0xffff);
+    const portals = (perBlock?.get(cellId >>> 16) ?? graph).get(cellId & 0xffff);
     if (!portals) return null;
     const vertices = new Map<number, { origin: { x: number; y: number; z: number } }>();
     const polygons = new Map<number, { vertexIndices: number[] }>();
@@ -41,7 +40,7 @@ function cellDataFor(graph: ReadonlyMap<number, readonly CellPortalView[]>): (ce
     });
     return {
       cellStruct: { vertexArray: { vertices }, polygons },
-      position: { origin: { x: -OX, y: -OY, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } },
+      position: { origin: { x: -(((cellId >>> 24) & 0xff) * 192), y: -(((cellId >>> 16) & 0xff) * 192), z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } },
       outsidePortalPolygonIds: [], cellPortals,
     } as CellPortalData;
   };
@@ -148,7 +147,7 @@ const CFGS: Cfg[] = [
   { name: 'flood dry, planes dry', flood: 'dry', planes: 'dry' },
   // The first object stands in the last cell: its 'gate' ask follows the last furniture's ask of the same cell and flood result (a memo must key on the scope).
   { name: 'flood on, planes on, first object in the last cell', flood: 'on', planes: 'on', scene: { reverseObjects: true } },
-  // A dry door rule next to the live flood: the would-configuration runs its own flood, so one mesh asks two flood results for the same cell and scope (a memo must key on the result).
+  // A dry door rule next to the live flood (the would-configuration runs its own flood). This does NOT pin the memo's flood-result key: removing the key leaves it green. The two-block case below pins it.
   { name: 'flood on, planes on, door rule dry', flood: 'on', planes: 'on', doorDry: true },
   // One room, furniture only: the last ask of one update is the first ask of the next (a memo must not outlive the update).
   { name: 'one room, furniture only', flood: 'on', planes: 'on', scene: { rooms: [0x100], furnitureOnly: true } },
@@ -179,6 +178,8 @@ function runConfig(cfg: Cfg): string[] {
   return lines;
 }
 
+// Taken from the update before the M6 frame-cost change (no memo): in block A every furniture mesh of 0x103 is culled, in block B most are kept, and the hidden (0x105) and unclipped (0x102) cells are left alone.
+const TWO_BLOCKS = 'ffffffffffff000000ffffffffffff00014e k48 f43 fl9 pl0';
 const GOLDEN: Record<string, string[]> = {
   "union only": [
     "18f69bb2e4e85e1cdaa5df3ef72d26eff1f4563a18d17bccaffac7 -3821.212269 c0 f89 p0 fl0 pl0 k200",
@@ -287,4 +288,55 @@ describe('doorway cull update: old vs new on a fixed scene', () => {
       expect(got).toEqual(GOLDEN[cfg.name]);
     });
   }
+});
+
+// Two blocks that reuse the cell indexes 0x100, 0x101, 0x103 with different flood data: the last ask of block A and the first of block B name the same cell and scope but not the
+// same flood result, so a memo that keys on cell and scope alone answers B with A's rectangles. The furniture is identical in both blocks; only block B's door-room portal is wider.
+// Each block also holds a hidden cell (0x105) and a cell with no stencil clip (0x102), listed before the judged one, so those branches of the walk sit in the pin.
+const LB2 = 0xa9b5;
+
+function twoBlocks(): { reg: Map<number, DoorwayCullBlock>; meshes: THREE.Mesh[]; data: (cellId: number) => CellPortalData | null } {
+  const chain = (w: number): Map<number, CellPortalView[]> => new Map<number, CellPortalView[]>([
+    [0x100, [portal(OUT, -10, -1, 1, -2, 2, false), portal(0x101, -12, -w, w, -2 * w, 2 * w, true)]],
+    [0x101, [portal(0x100, -12, -w, w, -2 * w, 2 * w, false), portal(0x103, -13, 80, 81, -1, 1, true)]],
+    [0x103, [portal(0x101, -13, 80, 81, -1, 1, false)]],
+  ]);
+  const graphA = chain(0.3), graphB = chain(1);
+  const meshes: THREE.Mesh[] = [];
+  const reg = new Map<number, DoorwayCullBlock>();
+  for (const key of [LB, LB2]) {
+    const rnd = lcg(777); // the same furniture in both blocks: only the rooms differ
+    const cells = new Map<number, THREE.Object3D>();
+    for (const idx of [0x105, 0x102, 0x103]) {
+      const group = new THREE.Group();
+      for (let i = 0; i < 24; i++) {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), shared);
+        m.position.set((rnd() - 0.5) * 12, (rnd() - 0.5) * 6, -8 - rnd() * 8);
+        group.add(m); meshes.push(m); markWallDrawn(m);
+      }
+      group.updateMatrixWorld(true);
+      if (idx !== 0x102) setCellStencilClip(group, true);
+      if (idx === 0x105) group.visible = false;
+      cells.set(idx, group);
+    }
+    const gate = { punch: door(), cells: [0x100, 0x101, 0x103], punchComplete: true } as DoorwayCullGate & { cells: number[] };
+    reg.set(key, { meshes: cells, gates: [gate] });
+  }
+  syncFurnitureClip(true, reg);
+  return { reg, meshes, data: cellDataFor(graphA, new Map([[LB, graphA], [LB2, graphB]])) };
+}
+
+describe('doorway cull update: two blocks sharing cell indexes', () => {
+  it('judges each block against its own rooms', () => {
+    const t = twoBlocks();
+    const cull = new DoorwayRectCull();
+    cull.floodMode = 'on'; cull.planesMode = 'on';
+    cull.floodData = t.data; cull.floodGeneration = 1;
+    const camera = new THREE.PerspectiveCamera(90, 1, 0.1, 1000);
+    camera.position.set(0, 0, 0); camera.updateMatrixWorld();
+    cull.update(t.reg, camera);
+    const got = `${bits(t.meshes)} k${cull.stats.furnitureClipped} f${cull.stats.furnitureCulled} fl${cull.stats.floodCulled} pl${cull.stats.planesCulled}`;
+    cull.afterRender();
+    expect(got).toBe(TWO_BLOCKS);
+  });
 });

@@ -583,11 +583,8 @@ function syncAncestorOnce(a: SyncStamped): void {
   a[SYNCED_AT] = syncEpoch;
 }
 
-/**
- * A furniture mesh's or object part's world bounding sphere, from its matrices brought up to date now (a SHARED scratch: valid until the next call); null when it has none
- * or its radius is unusable (the caller keeps the mesh).
- */
-export function furnitureWorldSphere(mesh: THREE.Mesh, chainMemo = false): THREE.Sphere | null {
+/** `mesh`'s geometry sphere to apply its matrixWorld to; null when it has none or its radius is unusable. */
+function localSphere(mesh: THREE.Mesh): THREE.Sphere | null {
   const inst = mesh as THREE.InstancedMesh;
   let sphere: THREE.Sphere | null;
   if (inst.isInstancedMesh) {
@@ -600,7 +597,25 @@ export function furnitureWorldSphere(mesh: THREE.Mesh, chainMemo = false): THREE
     sphere = g.boundingSphere;
   }
   if (!sphere || sphere.radius < 0 || !Number.isFinite(sphere.radius)) return null;
-  if (chainMemo) syncChainOnce(mesh); else mesh.updateWorldMatrix(true, false);
+  return sphere;
+}
+
+/**
+ * A furniture mesh's or object part's world bounding sphere, from its matrices brought up to date now (a SHARED scratch: valid until the next call); null when it has none
+ * or its radius is unusable (the caller keeps the mesh). Each call brings the whole parent chain current.
+ */
+export function furnitureWorldSphere(mesh: THREE.Mesh): THREE.Sphere | null {
+  const sphere = localSphere(mesh);
+  if (!sphere) return null;
+  mesh.updateWorldMatrix(true, false);
+  return tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
+}
+
+/** `furnitureWorldSphere` for the calls inside one `update`: each ancestor is brought current once per update (`syncChainOnce`). Not exported: a caller outside an update has no epoch. */
+function furnitureWorldSphereInUpdate(mesh: THREE.Mesh): THREE.Sphere | null {
+  const sphere = localSphere(mesh);
+  if (!sphere) return null;
+  syncChainOnce(mesh);
   return tmpSphere.copy(sphere).applyMatrix4(mesh.matrixWorld);
 }
 
@@ -1312,7 +1327,7 @@ export class DoorwayRectCull {
           if (!mesh.isMesh || mesh.userData.cellGeometry || !furnitureClipped(mesh)) continue;
           st.furnitureClipped++;
           if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('furniture', 'casterKept', mesh, cellKey); continue; }
-          const sphere = furnitureWorldSphere(mesh, true);
+          const sphere = furnitureWorldSphereInUpdate(mesh);
           if (!sphere) { st.furnitureKeptBehind++; this.noteKeep('furniture', 'noBound', mesh, cellKey); continue; }
           const bounded = sphereNdcRect(sphere, e, rect);
           // Own room and the rooms sharing a cell portal with it: furniture can straddle two.
@@ -1354,7 +1369,7 @@ export class DoorwayRectCull {
         const partCell = rootCell ?? -1;
         if (mesh.castShadow && sunShadowsLive.on && !threeOffOn() && !cullCasters) { this.noteKeep('part', 'casterKept', mesh, partCell); continue; }
         if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { this.noteKeep('part', 'skinned', mesh, partCell); continue; }
-        const sphere = furnitureWorldSphere(mesh, true);
+        const sphere = furnitureWorldSphereInUpdate(mesh);
         if (!sphere) { st.objectPartsKeptBehind++; this.noteKeep('part', 'noBound', mesh, partCell); continue; }
         const bounded = sphereNdcRect(sphere, e, rect);
         // Every room the object's gate reaches (its recorded cell can lag the mesh the server moved, and a part can span more than two cells); an object with no known cell is kept
