@@ -213,7 +213,7 @@ class PartMix {
   fit(i: number): void {
     if (i < this.t.length) return;
     const n = Math.max(i + 1, this.t.length * 2);
-    const grow = (a: Float64Array): Float64Array => { const b = new Float64Array(n).fill(NaN); b.set(a); return b; };
+    const grow = (a: Float64Array<ArrayBuffer>): Float64Array<ArrayBuffer> => { const b = new Float64Array(n).fill(NaN); b.set(a); return b; };
     this.t = grow(this.t); this.l = grow(this.l); this.d = grow(this.d);
   }
   forget(): void { this.t.fill(NaN); this.l.fill(NaN); this.d.fill(NaN); }
