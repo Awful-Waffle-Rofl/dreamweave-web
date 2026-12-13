@@ -157,7 +157,9 @@ describe('acgl2 colour path is retail\'s gamma-space model', () => {
     expect(all).not.toContain('0.41666');
     expect((all.match(/pow\(/g) ?? []).length).toBe(1);
     for (const n of ['mesh', 'land']) {
-      expect(frag(n), n).toContain('retailColor(texel.rgb, v_light');
+      // The receiver (M6): the light the colour is built from goes through shadedLight, which returns v_light itself while the receiver is off.
+      expect(frag(n), n).toMatch(/retailColor\(texel\.rgb, (lit|shadedLight\(v_light\))/);
+      expect(frag(n), n).toContain('shadedLight(v_light)');
       expect(frag(n), n).not.toContain('smoothstep');
     }
   });

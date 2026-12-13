@@ -16,7 +16,7 @@ function shadowRig(): Rig {
   const st = r.w.store as { casterBits?: (c: number, ch: boolean) => number; batchCaster?: (row: number) => number };
   st.casterBits = (chain, character) => {
     const m = r.meshes[r.chains[chain].levelMesh[0]];
-    return partCasterBits(m.batchEnd - m.batchStart, (k) => CLASS_OF_SLOT[r.batches.slot[m.batchStart + k]] ?? SURF_NO_CAST, m.radius, character);
+    return partCasterBits(m.batchEnd - m.batchStart, (k: number) => CLASS_OF_SLOT[r.batches.slot[m.batchStart + k]] ?? SURF_NO_CAST, m.radius, character);
   };
   st.batchCaster = (row) => CLASS_OF_SLOT[r.batches.slot[row]] ?? SURF_NO_CAST;
   return r;
