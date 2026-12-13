@@ -16,6 +16,28 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 }
 
 /**
+ * The draw executor's two run-merging switches (acgl2 `Executor.ts`): `coalesce` turns consecutive records of one mesh over consecutive part rows into one
+ * instanced draw, `multidraw` turns consecutive records sharing (pipeline, bucket, surface) into one WEBGL_multi_draw call and quietly falls back to the plain
+ * draw loop where the extension is missing. `?acgl2exec=` picks them: `coalesce`, `multidraw`, `both` (or a comma list of those), `off` / `none` for neither; absent or
+ * anything else keeps `ACGL2_EXEC_DEFAULT`. In a list the named switches win over `off` / `none` (`off,both` resolves to both).
+ */
+export interface Acgl2ExecSwitches {
+  coalesce: boolean;
+  multidraw: boolean;
+}
+
+export const ACGL2_EXEC_DEFAULT: Readonly<Acgl2ExecSwitches> = Object.freeze({ coalesce: false, multidraw: false });
+
+export function acgl2ExecFromSearch(search: string): Acgl2ExecSwitches {
+  const raw = new URLSearchParams(search).get('acgl2exec');
+  if (raw === null) return { ...ACGL2_EXEC_DEFAULT };
+  const words = raw.toLowerCase().split(',').map((w) => w.trim()).filter((w) => w !== '');
+  if (words.length === 0 || !words.every((w) => w === 'coalesce' || w === 'multidraw' || w === 'both' || w === 'off' || w === 'none')) return { ...ACGL2_EXEC_DEFAULT };
+  const has = (w: string): boolean => (words as string[]).includes(w);
+  return { coalesce: has('coalesce') || has('both'), multidraw: has('multidraw') || has('both') };
+}
+
+/**
  * The server-object feed's switches (objectFeed.ts). `?acgl2objects=0` (also `off`, `false`, `no`) turns the whole feed off: acgl2 draws no server object and three draws them all;
  * `?acgl2skip=creature,player,item,held,self` leaves the named kinds on three (a creature is any non-player Creature, player is every OTHER player, an item is everything else in the world, held is
  * what a creature carries, self is the local player and what it holds: A4.7b); `?acgl2recolour=0` is the kill switch for the appearance layer (A3.1): objects that carry palette or texture changes
@@ -32,6 +54,12 @@ export interface Acgl2ObjectKnobs {
   recolour: boolean;
   /** The feed remembers each object's part walk until its PartWatch is dirtied (default on; `?acgl2partwatch=0`, or false here, walks every part of every object every frame, the A/B arm `acgl2-nowatch`). */
   partWatch?: boolean;
+  /**
+   * H4 (default 0 = off). `?acgl2dynfeed=1` (or 1 here): the dynamic band composes a part's matrix only when its entry matrix, animation frame or env cells changed since
+   * it was last composed (`DynamicParts.skipUnchanged`); the matrices the band holds are the same either way (A/B arm `acgl2-dynfeed`). `?acgl2dynfeed=2`: also
+   * `DynamicParts.paddedFiling` (a part that moves inside the circle it was filed with is not re-filed; A/B arm `acgl2-dynfeed2`).
+   */
+  dynFeed?: 0 | 1 | 2;
 }
 
 export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
@@ -40,6 +68,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
   const objects = q.get('acgl2objects');
   const recolourParam = q.get('acgl2recolour');
   const watchParam = q.get('acgl2partwatch');
+  const dynFeedParam = q.get('acgl2dynfeed');
   const skip = new Set((q.get('acgl2skip') ?? '').toLowerCase().split(',').map((x) => x.trim()).filter((x) => x !== ''));
   return {
     off: objects !== null && /^(0|false|off|no)$/i.test(objects.trim()),
@@ -50,6 +79,7 @@ export function objectKnobsFromSearch(search: string): Acgl2ObjectKnobs {
     skipSelf: skip.has('self'),
     recolour: !(recolourParam !== null && /^(0|false|off|no)$/i.test(recolourParam.trim())),
     partWatch: !(watchParam !== null && /^(0|false|off|no)$/i.test(watchParam.trim())),
+    dynFeed: dynFeedParam !== null && dynFeedParam.trim() === '2' ? 2 : flag(dynFeedParam) ? 1 : 0,
   };
 }
 
@@ -82,6 +112,8 @@ export interface Acgl2Handle {
   knobs: Acgl2Knobs;
   /** Debug: tell the world model to load the objects of EVERY loaded terrain block (the feed otherwise follows the object streamer). Returns the block count. */
   forceAllObjects?(): number;
+  /** Debug (the A/B tool logs it): how many world emitters acgl2 draws right now (A4.4c). 0 on a frame three drew alone and with `knobs.particles` false. */
+  worldParticles?(): number;
   /** Debug (tools/acgl2-live-lightdump.ts): the built Acgl2 instance, null before the first enable. A debug page only; nothing in the host reads it. */
   debugInstance?(): unknown;
 }
@@ -101,6 +133,14 @@ export interface Acgl2Knobs {
   threeSky: boolean;
   /** The server-object feed (A3.3): see Acgl2ObjectKnobs. */
   objects: Acgl2ObjectKnobs;
+  /** The world emitters (A4.4c): acgl2 draws the particle systems of statics, scenery, server objects and the player (default on). `?acgl2particles=0` (also `off`, `false`, `no`) keeps them on three; read every frame. */
+  particles: boolean;
+}
+
+/** `?acgl2particles=0` (also `off`, `false`, `no`) keeps the world emitters on three; anything else, or no parameter, lets acgl2 draw them. */
+export function acgl2ParticlesFromSearch(search: string): boolean {
+  const raw = new URLSearchParams(search).get('acgl2particles');
+  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
 }
 
 export const ACGL2_STAT_KEYS = ['draws', 'glCalls', 'programSwitches', 'textureBinds', 'triangles', 'partsTested', 'partsDrawn', 'cullMs', 'submitMs', 'blocksLoaded', 'blocksCapacity', 'blocksRefused', 'blocksEvicted'] as const;
@@ -113,7 +153,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: acgl2ParticlesFromSearch(search), objects: objectKnobsFromSearch(search), views: viewKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

@@ -19,7 +19,13 @@ export interface ArmSpec {
   readonly legacy: boolean;
   /** The object feed walks every part of every object every frame (`knobs.objects.partWatch` false): the frame as it was before the part-state memo. */
   readonly noWatch?: boolean;
-  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--advance-ms` (a frozen clock steps nothing). */
+  /** `knobs.objects.dynFeed` (H4): 1 = compose only parts whose inputs changed, 2 = also pad the filing. */
+  readonly dynFeed?: 1 | 2;
+  /** The world emitters stay on three (`knobs.particles` false): the frame as it was before A4.4c. */
+  readonly noParticles?: boolean;
+  /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
+  readonly exec: 'default' | 'off' | 'on';
+  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
   readonly noPoseBlend?: boolean;
@@ -28,16 +34,21 @@ export interface ArmSpec {
 
 /** Every arm the tool knows. `three` and `acgl2` are the A/B itself; the others split the acgl2 frame into stages. */
 export const ARM_SPECS: readonly ArmSpec[] = [
-  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, what: 'three.js draws the whole frame (the baseline)' },
-  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
-  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
-  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
-  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --advance-ms)' },
-  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
-  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
-  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
-  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
-  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
+  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'three.js draws the whole frame (the baseline)' },
+  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
+  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, exec: 'default', what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
+  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
+  { name: 'acgl2-dynfeed2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 2, what: 'dynfeed plus per-part filing padded by 2 m, so an animating part is not re-filed while it stays inside its filed circle (?acgl2dynfeed=2)' },
+  { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
+  { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
+  { name: 'acgl2-noparticles', on: true, stopAfter: 'none', noPorted: false, legacy: false, noParticles: true, exec: 'default', what: 'the acgl2 frame with the world emitters drawn by three (`?acgl2particles=0`: the frame as it was before A4.4c)' },
+  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --time live)' },
+  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
+  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
+  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
+  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
+  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, exec: 'default', what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
 ];
 
 export const DEFAULT_ARMS: readonly string[] = ['three', 'acgl2', 'acgl2-legacy', 'sky', 'main', 'nop'];
@@ -91,24 +102,49 @@ export function defaultBudgetMin(reps: number, nArms: number): number {
   return (reps * nArms * 15) / 60;
 }
 
+/** The time modes `--time` names, as the `liveTime` flag of each rep set to run: `frozen` -> [false], `live` -> [true], `both` -> [false, true]; null for anything else. */
+export function timeModesOf(arg: string): boolean[] | null {
+  return arg === 'both' ? [false, true] : arg === 'frozen' ? [false] : arg === 'live' ? [true] : null;
+}
+
+/** The wall-clock ceiling of a run that does one whole rep set per time mode: `budgetMin` is per mode, so it scales with the number of modes. */
+export function budgetForModes(budgetMin: number, nModes: number): number {
+  return budgetMin * Math.max(1, nModes);
+}
+
 /** True once a run that started `elapsedMs` ago has used up its `budgetMin` minutes (checked between chunks). */
 export function budgetSpent(elapsedMs: number, budgetMin: number): boolean {
   return elapsedMs >= budgetMin * 60_000;
 }
 
+/** Live time's step per frame (ms): 60 fps. */
+export const LIVE_FRAME_MS = 1000 / 60;
+
+export interface ChunkOptions {
+  /**
+   * Live time: the page clock advances `LIVE_FRAME_MS` per frame (a synthetic clock carried across chunks in `window.__abSimEnd`, read by `performance.now`, `Date.now` and handed to the loop
+   * as its frame time), so animation steps as it does in play. FrameClock keeps its last frame time, so a loop called with a constant time (0) steps nothing whatever the clock does. Default
+   * (frozen): the clock is held still and the loop gets frame time 0, which repeats the frame exactly.
+   */
+  readonly liveTime?: boolean;
+  /** Also read acgl2's per-frame upload and dynamic-band counters after each measured frame (`out.samples`); the timings of such a chunk are not to be used. */
+  readonly sample?: boolean;
+}
+
 /** The page task: one chunk = `warm` unmeasured frames then `n` measured frames with `arm` set. Evaluated in the page; returns per-frame ms arrays. */
-export function chunkTaskJs(arm: string, warm: number, n: number, advanceMs = 0): string {
-  if (!(advanceMs >= 0) || !Number.isFinite(advanceMs)) throw new Error(`advanceMs must be a finite number >= 0 (got ${advanceMs})`);
+export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOptions = {}): string {
   const s = armSpec(arm);
+  const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, adv = ${JSON.stringify(advanceMs)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
   const perf = window.performance, realNow = perf.now.bind(perf);
   const ownNow = Object.prototype.hasOwnProperty.call(perf, 'now') ? perf.now : null;
   const realDateNow = Date.now, realRandom = Math.random, realRaf = window.requestAnimationFrame;
-  // adv > 0: the page clock advances adv ms per frame (monotonic across chunks), so animation, physics and particles step; adv = 0 holds it still.
+  // live: the synthetic clock never goes back across chunks (FrameClock keeps its latest time); frozen: the clock is held at its start
+  const adv = ${liveTime ? LIVE_FRAME_MS : 0};
   const t0 = adv > 0 ? Math.max(realNow(), window.__abSimEnd || 0) : realNow(), d0 = Date.now();
   let simNow = t0;
   let seed = 0;
@@ -117,15 +153,22 @@ export function chunkTaskJs(arm: string, warm: number, n: number, advanceMs = 0)
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null };
+  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null, split: null, particles: null, samples: [], acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
   const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
   if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
   if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(!npb);
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = !noWatch; }
-  Object.defineProperty(perf, 'now', { value: () => (adv > 0 ? simNow : t0), configurable: true, writable: true });
-  Date.now = () => d0; Math.random = seeded;
+  const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+  if (inst && on) {
+    if (!window.__acgl2ExecDefault) window.__acgl2ExecDefault = { coalesce: inst.executor.options.coalesce, multidraw: inst.executor.options.multidraw };
+    const want = exec === 'on' ? { coalesce: true, multidraw: true } : exec === 'off' ? { coalesce: false, multidraw: false } : window.__acgl2ExecDefault;
+    inst.setExecutorOptions(want);
+    if (want.multidraw) inst.finishPrograms();
+  }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.particles = !noParticles; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
+  Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
+  Math.random = seeded;
   try {
     sm.render = function () {
       const c = sm.camera;
@@ -145,21 +188,36 @@ export function chunkTaskJs(arm: string, warm: number, n: number, advanceMs = 0)
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
       const c = realNow();
-      if (measure) { out.cpu.push(b - a); out.total.push(c - a); }
+      if (measure) {
+        out.cpu.push(b - a); out.total.push(c - a);
+        if (sample) {
+          const sinst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+          const u = sinst && sinst.uploadStats, d = sinst && sinst.world && sinst.world.dyn && sinst.world.dyn.stats;
+          if (u && d) out.samples.push([u.partBytes, u.partRuns, u.partFullUploads, d.posed, d.skipped, d.refiles, d.parts, d.objects]);
+        }
+        const st = ac.acgl2 && ac.acgl2.stats;
+        if (st) { const q = out.acc; q.n++; q.cullMs += st.cullMs || 0; q.submitMs += st.submitMs || 0; q.draws += st.draws || 0; q.glCalls += st.glCalls || 0; q.partsTested += st.partsTested || 0; q.partsDrawn += st.partsDrawn || 0; q.triangles += st.triangles || 0; }
+      }
     };
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
     for (let i = 0; i < ${n}; i++) one(true);
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
+    out.worldParticles = ac.acgl2 && typeof ac.acgl2.worldParticles === 'function' ? ac.acgl2.worldParticles() : null;
+    const di = on && ac.acgl2 && typeof ac.acgl2.debugInstance === 'function' ? ac.acgl2.debugInstance() : null;
+    out.split = di && di.splitStats ? { ...di.splitStats } : null;
+    const ps = di && di.particles && di.particles.stats ? di.particles.stats : null;
+    out.particles = ps ? { emitters: ps.emitters, particles: ps.particles, instances: ps.instances, records: ps.records, culled: ps.culled, dropped: ps.dropped, grown: ps.grown } : null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
-    if (adv > 0) window.__abSimEnd = simNow;
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
-    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) ac.acgl2.knobs.objects.partWatch = true; }
+    if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
+    if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; ac.acgl2.knobs.particles = true; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
+    if (adv > 0) window.__abSimEnd = simNow;
     if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now;
     Date.now = realDateNow; Math.random = realRandom; window.requestAnimationFrame = realRaf;
   }

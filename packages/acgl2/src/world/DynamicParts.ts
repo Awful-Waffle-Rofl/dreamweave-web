@@ -48,7 +48,7 @@
  * the row's texel 3 (z, w) once the row is placed: `refile` writes them with every row it writes, `PartMatrices.setFadeFast` only when they changed. The
  * flags `PART_FADED` / `PART_UNDRAWN` on `World.flags[row]` are what the draw-list fill reads. Setting them allocates nothing and touches no cell list.
  */
-import { acFrameMatrixInto } from '@ac/world-geom';
+import { acFrameMatrixInto, mul4Into } from '@ac/world-geom';
 import { diffuseOfQ, diffuseQOf, type PartMatrices } from '../gl/DataTextures.js';
 import type { ObjectRec } from './ModelLib.js';
 import { mul4 } from './Math4.js';
@@ -68,6 +68,8 @@ export const PART_DYNAMIC = 16;
 export const MAX_DYNAMIC_RADIUS = 256;
 /** The cell lists per block, as `World` files them (`h = slot * LISTS_PER_BLOCK + cell`). Pinned equal to World's by a test. */
 export const LISTS_PER_BLOCK = 64;
+/** H4 level 2: metres a part's sphere is grown by when it is filed (`paddedFiling`). */
+export const FILING_PAD = 2;
 
 /**
  * Surface slot -> replacement (slot, bucket) pairs for one object. A pair is for EVERY part of the object (`part` omitted or -1: `find(slot)` returns the
@@ -193,6 +195,20 @@ export class DynamicParts {
   private freeExt: number[];
 
   private hScratch = new Int32Array(64);
+  /**
+   * H4 `skipUnchanged` (default off): the last entry matrix each object was posed with (16 f64 per object slot) and the last animation frame each band row
+   * was composed from (7 f64: origin xyz, orientation xyzw), with a state per row (0 none, 1 rest pose, 2 a frame). They are written only while the knob is on.
+   */
+  private sigEntry: Float64Array | null = null;
+  private sigEntryOk: Uint8Array | null = null;
+  private sigFrame: Float64Array | null = null;
+  private sigState: Uint8Array | null = null;
+  private skipOn = false;
+  /** H4 level 2 (`paddedFiling`): the circle (centre x, z, radius) each outdoor part's cell lists were computed from, radius -1 = none recorded. */
+  private fcx: Float64Array | null = null;
+  private fcz: Float64Array | null = null;
+  private frad: Float64Array | null = null;
+  private padOn = false;
   private readonly scratchL = new Float64Array(16);
   private readonly scratchM = new Float64Array(16);
   private readonly origin = new Float64Array(3);
@@ -229,6 +245,42 @@ export class DynamicParts {
     this.stats = { objects: 0, parts: 0, bandCapacity: cap, bandUsed: 0, filedNodes: 0, posed: 0, skipped: 0, refiles: 0, rejected: 0, refused: 0 };
   }
 
+  /**
+   * H4 (`?acgl2dynfeed=1` in the host): `setObjectPose` composes a part only when its inputs changed. A part whose entry matrix, animation frame (or rest pose)
+   * and env cells all equal the ones it was last composed from is left alone: the matrix it would compose is bit for bit the one it already holds (the
+   * composition is a pure function of those inputs and the part's own record), so nothing is written and nothing uploads, exactly as the matrix compare
+   * `setObjectPose` always did, minus the work of composing the matrix to find that out. Off (default): every part is composed every pose, as before.
+   * Turning it on forgets the signatures (they are not kept while it is off), so a pose made while it was off can never be mistaken for the last one.
+   */
+  get skipUnchanged(): boolean { return this.skipOn; }
+  set skipUnchanged(on: boolean) {
+    if (on === this.skipOn) return;
+    this.skipOn = on;
+    if (on) {
+      if (this.sigFrame === null) {
+        this.sigEntry = new Float64Array(this.cap * 16); this.sigEntryOk = new Uint8Array(this.cap);
+        this.sigFrame = new Float64Array(this.cap * 7); this.sigState = new Uint8Array(this.cap);
+      } else { this.sigEntryOk!.fill(0); this.sigState!.fill(0); }
+    }
+  }
+
+  /**
+   * H4 level 2 (`?acgl2dynfeed=2`, needs nothing from `skipUnchanged` but is meant to run with it): an outdoor part is filed in the cell lists its bounding sphere grown by
+   * `FILING_PAD` metres touches, and a part whose sphere then moves while staying inside the circle it was filed with (an animation blending a limb, a walk of a metre) is not
+   * re-filed: the row is rewritten and nothing else (no cell set to compute, compare or relink). Every cell a part's own sphere touches is still one of the lists it is in
+   * (the filed circle contains the sphere), so the cull finds it wherever it did; it is in some lists it need not be, which costs the cull a test and nothing else (the
+   * draw-once stamp keeps a part in two lists from drawing twice). Off (default): filed in exactly the lists the sphere touches, re-filed on every change of the set.
+   * Either way the next cull re-files every posed part, so a toggle takes effect at once.
+   */
+  get paddedFiling(): boolean { return this.padOn; }
+  set paddedFiling(on: boolean) {
+    if (on === this.padOn) return;
+    this.padOn = on;
+    if (this.frad === null) { this.fcx = new Float64Array(this.cap); this.fcz = new Float64Array(this.cap); this.frad = new Float64Array(this.cap).fill(-1); }
+    else this.frad.fill(-1);
+    this.stale = true;
+  }
+
   // ===================================================================================================== objects
   /**
    * Reserve rows for every part of `rec` and make the object known (not yet filed: it draws once `setObjectPose` places it). Returns the handle,
@@ -250,6 +302,7 @@ export class DynamicParts {
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
       w.rad[i] = 0; w.invScale[i] = 1;
+      if (this.frad !== null) this.frad[i] = -1;
       w.liveParts++;
       w.store.retainObject?.(rec);
     }
@@ -371,6 +424,7 @@ export class DynamicParts {
     const rec = this.objRec[x]!, first = this.objFirst[x], n = this.objCount[x];
     const m = this.scratchM, wm = this.worldM;
     const ox = entry[12], oy = entry[13], oz = entry[14];
+    if (this.skipOn) return this.poseSkipping(x, entry, frames, cells ?? null, nc, rec, first, n, ox, oy, oz);
     for (let k = 0; k < n; k++) {
       const i = first + k, part = rec.parts[k];
       let local: ArrayLike<number> = part.local;
@@ -396,6 +450,82 @@ export class DynamicParts {
       this.refile(i, true, cells ?? null, nc);
     }
     return true;
+  }
+
+  /**
+   * `setObjectPose` with `skipUnchanged` on. The same per-part result as the loop above: a part is composed (and written when its matrix differs) unless its entry matrix,
+   * frame and env cells all equal what it was last composed from, in which case its matrix is the one it holds and the loop above would have counted it skipped.
+   * The signatures are recorded for every part that is composed, whether or not the matrix then turns out the same.
+   */
+  private poseSkipping(x: number, entry: ArrayLike<number>, frames: ArrayLike<PoseFrame | null | undefined> | null | undefined, cells: ArrayLike<number> | null, nc: number, rec: ObjectRec, first: number, n: number, ox: number, oy: number, oz: number): boolean {
+    const m = this.scratchM, wm = this.worldM, w = this.w;
+    const se = this.sigEntry!, sf = this.sigFrame!, ss = this.sigState!, eo = x * 16;
+    let entrySame = this.sigEntryOk![x] === 1;
+    for (let c = 0; c < 16; c++) {
+      const v = entry[c];
+      if (entrySame && se[eo + c] !== v) entrySame = false;
+      se[eo + c] = v;
+    }
+    this.sigEntryOk![x] = 1;
+    for (let k = 0; k < n; k++) {
+      const i = first + k, part = rec.parts[k];
+      const f = frames ? frames[part.index] : undefined;
+      const b = i * 7;
+      const state = f ? 2 : 1;
+      if (entrySame && ss[i] === state && this.posedRow[i] === 1 && (f === undefined || f === null ? true : f.origin.x === sf[b] && f.origin.y === sf[b + 1] && f.origin.z === sf[b + 2] && f.orientation.x === sf[b + 3] && f.orientation.y === sf[b + 4] && f.orientation.z === sf[b + 5] && f.orientation.w === sf[b + 6]) && this.envSame(i, cells, nc)) {
+        w.ox[i] = ox; w.oy[i] = oy; w.oz[i] = oz;
+        this.acc.skipped++;
+        continue;
+      }
+      let local: ArrayLike<number> = part.local;
+      if (f) {
+        local = acFrameMatrixInto(this.scratchL, f.origin, f.orientation, part.scale);
+        const o = f.origin, q = f.orientation;
+        sf[b] = o.x; sf[b + 1] = o.y; sf[b + 2] = o.z; sf[b + 3] = q.x; sf[b + 4] = q.y; sf[b + 5] = q.z; sf[b + 6] = q.w;
+      }
+      ss[i] = state;
+      mul4Into(m, entry, local);
+      let same = this.posedRow[i] === 1 && this.envSame(i, cells, nc);
+      const o = i * 16;
+      if (same) for (let c = 0; c < 16; c++) if (wm[o + c] !== m[c]) { same = false; break; }
+      w.ox[i] = ox; w.oy[i] = oy; w.oz[i] = oz;
+      if (same) { this.acc.skipped++; continue; }
+      for (let c = 0; c < 16; c++) wm[o + c] = m[c];
+      this.placeSphere(i, m);
+      this.posedRow[i] = 1;
+      this.acc.posed++;
+      if (this.padOn && nc === 0 && this.keepsFiling(i)) continue;
+      this.refile(i, true, cells, nc);
+    }
+    return true;
+  }
+
+  /**
+   * H4 level 2: part `i` was just placed (`placeSphere`); when its sphere is still inside the circle its outdoor lists were computed from and it stays in the same block slot,
+   * its filing stands: write the row and report true. False: the caller re-files.
+   */
+  private keepsFiling(i: number): boolean {
+    const w = this.w, fr = this.frad!;
+    const slack = fr[i] - w.rad[i];
+    if (!(slack >= 0) || !(w.rad[i] <= MAX_DYNAMIC_RADIUS) || this.envN[i] !== 0 || this.filedN[i] === 0) return false;
+    const dx = w.cx[i] - this.fcx![i], dz = w.cz[i] - this.fcz![i];
+    if (!(dx * dx + dz * dz <= slack * slack)) return false; // written so NaN fails it too
+    const slot = w.dynBlockSlotAt(w.cx[i], w.cz[i]);
+    if (slot < 0 || slot !== this.rowSlot[i]) return false;
+    this.writeRow(i, slot);
+    return true;
+  }
+
+  /** Write part `i`'s matrix row (its f64 world matrix relative to block `slot`) and its fade values, and bind it to the slot. */
+  private writeRow(i: number, slot: number): void {
+    const w = this.w;
+    const wm = this.worldM, o = i * 16, m = this.scratchL;
+    for (let c = 0; c < 16; c++) m[c] = wm[o + c];
+    const bo = this.origin, so = slot * 3;
+    bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
+    this.parts.set(i, m, bo, slot);
+    this.parts.setFadeFast(i, this.partT[i], this.partL[i], this.partD[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
+    this.rowSlot[i] = slot; w.blockOf[i] = slot;
   }
 
   /**
@@ -517,14 +647,16 @@ export class DynamicParts {
     let n = 0;
     if (Number.isFinite(rad) && rad <= MAX_DYNAMIC_RADIUS && Number.isFinite(w.cx[i]) && Number.isFinite(w.cz[i])) {
       if (nc === 0) { // outdoors: the 24 m grid. Indoors the object lives in its cells' lists only.
-        n = w.dynTouchedCells(i, this.hScratch);
+        const pad = this.padOn ? FILING_PAD : 0;
+        n = w.dynTouchedCells(i, this.hScratch, pad);
         if (n > this.hScratch.length) {
           let cap = this.hScratch.length;
           while (cap < n) cap *= 2;
           this.hScratch = new Int32Array(cap);
-          n = w.dynTouchedCells(i, this.hScratch);
+          n = w.dynTouchedCells(i, this.hScratch, pad);
         }
-      }
+        if (this.padOn) { this.fcx![i] = w.cx[i]; this.fcz![i] = w.cz[i]; this.frad![i] = rad + pad; }
+      } else if (this.padOn) this.frad![i] = -1;
     } else { this.stats.rejected++; this.posedRow[i] = 0; this.unfile(i); return; }
     const hs = this.hScratch;
     const old = this.filed[i], oldN = this.filedN[i];
@@ -574,15 +706,7 @@ export class DynamicParts {
     for (let a = 0; slot < 0 && a < this.envN[i]; a++) slot = w.slotOf(this.envFiled[i]![a]); // the first named cell whose landblock has a slot
     if (slot < 0 && n > 0) slot = hs[0] / LISTS_PER_BLOCK | 0;
     if (slot < 0) { this.rowSlot[i] = -1; return; }
-    if (writeRow || slot !== this.rowSlot[i]) {
-      const wm = this.worldM, o = i * 16, m = this.scratchL;
-      for (let c = 0; c < 16; c++) m[c] = wm[o + c];
-      const bo = this.origin, so = slot * 3;
-      bo[0] = w.blockOrigins[so]; bo[1] = w.blockOrigins[so + 1]; bo[2] = w.blockOrigins[so + 2];
-      this.parts.set(i, m, bo, slot);
-      this.parts.setFadeFast(i, this.partT[i], this.partL[i], this.partD[i]); // the first set of a row starts at the defaults: a value set before the first pose lands here
-      this.rowSlot[i] = slot; w.blockOf[i] = slot;
-    }
+    if (writeRow || slot !== this.rowSlot[i]) this.writeRow(i, slot);
   }
 
   /** True when part `i` is already filed in exactly the env cells `cells[0..nc)` (nc = 0: filed in none). */

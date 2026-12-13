@@ -34,6 +34,11 @@ export function newParentFrame(): ParentFrame {
 
 export class ParticleEmitter {
   readonly sim: ParticleEmitterSim;
+  /**
+   * An ADOPTED emitter (`Particles.adopt`, A4.4c): its simulation belongs to another renderer, which steps it (parent frame, clock, emission, outputs); acgl2 only lays its
+   * particles out and draws them. `Particles.step` never touches it, and `drawn` is the owner's word (set each frame by `Particles.setAdoptedDrawn`).
+   */
+  readonly external: boolean;
   private readonly frame = newParentFrame();
   /** Whether the last update drew (ShouldDrawParticles said yes): a degraded-out emitter's outputs are stale and nothing is laid out for it. */
   drawn = true;
@@ -46,8 +51,9 @@ export class ParticleEmitter {
    * @param offset the hook's offset (AC axes, the parent's local frame); null for a bare emitter with no parent frame (tests, not a retail case).
    * @param parent reads the parent's frame each update; required when `offset` is given.
    */
-  constructor(readonly info: ParticleEmitterParams, rng: () => number, offset: ParticleVec3 | null, private readonly parent: ParentReader | null) {
-    this.sim = new ParticleEmitterSim(info, rng, offset);
+  constructor(readonly info: ParticleEmitterParams, rng: () => number, offset: ParticleVec3 | null, private readonly parent: ParentReader | null, adopted?: ParticleEmitterSim) {
+    this.external = adopted !== undefined;
+    this.sim = adopted ?? new ParticleEmitterSim(info, rng, offset);
   }
 
   /** Read the parent: apply a frame, stop the emitter when the parent is gone. Returns the parent's state. */

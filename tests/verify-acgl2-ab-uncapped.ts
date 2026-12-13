@@ -4,8 +4,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ARM_SPECS, DEFAULT_ARMS, armOrder, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
-  type ChunkRecord,
+  ARM_SPECS, DEFAULT_ARMS, LIVE_FRAME_MS, armOrder, budgetForModes, timeModesOf, armSpec, balancedReps, budgetSpent, chunkTaskJs, defaultBudgetMin, cellVerdict, formatTable, formatVerdictTable, parseToleranceMs, mean, pairedDelta, quantile, sampleSd, summarizeArms, tCritical95, validateArms, verdictFor,
+  type ChunkOptions, type ChunkRecord,
 } from '../tools/lib/acgl2-ab-lib.ts';
 
 describe('arm table', () => {
@@ -25,20 +25,31 @@ describe('arm table', () => {
     // only the no-watch arm turns the object feed's part-state memo off, and it is acgl2 with nothing else changed; every other arm leaves the memo on
     expect(ARM_SPECS.filter((a) => a.noWatch === true).map((a) => a.name)).toEqual(['acgl2-nowatch']);
     expect(armSpec('acgl2-nowatch')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    // only the exec arms change the executor's run-merging switches; every other arm restores what the host built the instance with
+    expect(ARM_SPECS.filter((a) => a.exec !== 'default').map((a) => `${a.name}:${a.exec}`)).toEqual(['acgl2-exec:on', 'acgl2-noexec:off']);
+    expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('exec = "on"');
+    expect(chunkTaskJs('acgl2-noexec', 2, 3)).toContain('exec = "off"');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('exec = "default"');
+    // the chunk puts the host's own executor switches back when it ends, so a later arm or tool never inherits an exec arm's
+    expect(chunkTaskJs('acgl2-exec', 2, 3)).toContain('inst.setExecutorOptions(window.__acgl2ExecDefault)');
     expect(chunkTaskJs('acgl2-nowatch', 2, 3)).toContain('noWatch = true');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('noWatch = false');
-  });
-  it('the H8 anim-quantum arms are acgl2 with only the animation knobs changed; every other arm leaves them at the default', () => {
+    expect(ARM_SPECS.filter((a) => a.dynFeed !== undefined).map((a) => [a.name, a.dynFeed])).toEqual([['acgl2-dynfeed', 1], ['acgl2-dynfeed2', 2]]);
+    expect(chunkTaskJs('acgl2-dynfeed', 2, 3)).toContain('dynFeed = 1');
+    expect(chunkTaskJs('acgl2-dynfeed2', 2, 3)).toContain('dynFeed = 2');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('dynFeed = 0');
+    // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
     expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);
     expect(ARM_SPECS.filter((a) => a.noPoseBlend === true).map((a) => a.name)).toEqual(['acgl2-aq-npb']);
-    expect(armSpec('acgl2-aq')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
     expect(chunkTaskJs('acgl2-aq', 2, 3)).toContain('aq = true, npb = false');
     expect(chunkTaskJs('acgl2-aq-npb', 2, 3)).toContain('aq = true, npb = true');
     for (const a of ['three', 'acgl2']) expect(chunkTaskJs(a, 2, 3)).toContain('aq = false, npb = false');
-  });
-  it('refuses a negative or non-finite --advance-ms', () => {
-    expect(() => chunkTaskJs('acgl2', 1, 1, -1)).toThrow(/advanceMs/);
-    expect(() => chunkTaskJs('acgl2', 1, 1, Number.NaN)).toThrow(/advanceMs/);
+    expect(chunkTaskJs('acgl2', 2, 3, { liveTime: true, sample: true })).toContain('liveTime = true, sample = true');
+    // only the no-particles arm keeps the world emitters on three (A4.4c); it is acgl2 with nothing else changed
+    expect(ARM_SPECS.filter((x) => x.noParticles === true).map((x) => x.name)).toEqual(['acgl2-noparticles']);
+    expect(armSpec('acgl2-noparticles')).toMatchObject({ on: true, stopAfter: 'none', noPorted: false, legacy: false });
+    expect(chunkTaskJs('acgl2-noparticles', 2, 3)).toContain('noParticles = true');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('noParticles = false');
   });
   it('refuses an unknown arm', () => {
     expect(() => armSpec('bogus')).toThrow(/unknown arm 'bogus'/);
@@ -175,10 +186,10 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
   const calls: string[] = [];
   const seenKnobs: Array<{ stop: string; nop: boolean; on: boolean; legacy: boolean; threeSky: boolean }> = [];
   const seenTimes: number[] = [];
-  const seenFrameTimes: Array<number | undefined> = [];
+  const loopArgs: Array<number | undefined> = [];
   const seenRandoms: number[] = [];
   const perf: { now: () => number } = { now: () => (t += 3) };
-  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false };
+  const knobs = { stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true };
   const anim = { quantum: false, blend: true };
   const acgl2 = { enabled: false, knobs, stats: { draws: 7 } };
   const cam = { position: { toArray: () => [1, 2, 3], fromArray: () => undefined }, quaternion: { toArray: () => [0, 0, 0, 1], fromArray: () => undefined }, scale: { toArray: () => [1, 1, 1], fromArray: () => undefined }, updateMatrixWorld: () => undefined };
@@ -193,9 +204,9 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
     performance: perf,
     requestAnimationFrame: () => 99,
     __twin: {
-      loop: (ft?: number) => {
+      loop: (t?: number) => {
         calls.push('loop');
-        seenFrameTimes.push(ft);
+        loopArgs.push(t);
         seenKnobs.push({ stop: knobs.stopAfter, nop: knobs.noPorted, on: acgl2.enabled, legacy: knobs.keepShadowCasters && knobs.legacyPrepass, threeSky: knobs.threeSky });
         seenTimes.push(perf.now() - perf.now()); // a frozen clock reads the same twice
         seenRandoms.push(Math.random());
@@ -208,20 +219,65 @@ function fakePage(opts: { loopThrows?: boolean } = {}) {
       setAnimQuantum: (on?: boolean) => { if (on !== undefined) anim.quantum = on; return anim.quantum; },
       setPoseBlend: (on?: boolean) => { if (on !== undefined) anim.blend = on; return anim.blend; },
     },
-    __abSimEnd: undefined as number | undefined,
   };
   const origRandom = Math.random;
   const origNow = Date.now;
-  const run = (arm: string, warm: number, n: number, adv = 0): { out: Record<string, unknown> | null; error: unknown } => {
-    const js = chunkTaskJs(arm, warm, n, adv);
+  const origPerfNow = perf.now;
+  const run = (arm: string, warm: number, n: number, o: ChunkOptions = {}): { out: Record<string, unknown> | null; error: unknown } => {
+    const js = chunkTaskJs(arm, warm, n, o);
     try {
       return { out: new Function('window', `return ${js}`)(win) as Record<string, unknown>, error: null };
     } catch (error) { return { out: null, error }; }
   };
-  return { win, run, anim, seenFrameTimes, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow };
+  return { win, run, anim, loopArgs, perf, knobs, acgl2, calls, seenKnobs, seenTimes, seenRandoms, restored: () => Math.random === origRandom && Date.now === origNow && perf.now === origPerfNow };
 }
 
+describe('time modes', () => {
+  it('--time names the rep sets to run, and the wall-clock ceiling scales with how many', () => {
+    expect(timeModesOf('frozen')).toEqual([false]);
+    expect(timeModesOf('live')).toEqual([true]);
+    expect(timeModesOf('both')).toEqual([false, true]);
+    expect(timeModesOf('')).toBeNull();
+    expect(timeModesOf('Live')).toBeNull();
+    expect(budgetForModes(35, 1)).toBe(35);
+    expect(budgetForModes(35, 2)).toBe(70);
+    expect(budgetForModes(defaultBudgetMin(24, 4), 2)).toBe(2 * defaultBudgetMin(24, 4));
+  });
+});
+
 describe('chunk page task (against a fake page)', () => {
+  it('frozen time hands the loop frame time 0 every frame and holds the clock; live time hands it a nonzero frame time that rises by one step per frame, across chunks, and moves the clock with it', () => {
+    const f = fakePage();
+    f.run('acgl2', 2, 3);
+    expect(f.loopArgs).toEqual([0, 0, 0, 0, 0]);
+    expect(f.seenTimes.every((x) => x === 0)).toBe(true);
+    f.loopArgs.length = 0;
+    const live = f.run('acgl2', 2, 3, { liveTime: true });
+    expect(live.out).toMatchObject({ ok: true });
+    const a = [...f.loopArgs] as number[]; // a copy: the array is emptied for the next chunk
+    expect(a.length).toBe(5);
+    expect(a.every((x) => x > 0)).toBe(true);
+    for (let k = 1; k < a.length; k++) expect(a[k] - a[k - 1]).toBeCloseTo(LIVE_FRAME_MS, 9);
+    // the next live chunk carries on from where this one ended (FrameClock never goes back), whatever the real clock says
+    f.loopArgs.length = 0;
+    f.run('acgl2', 1, 2, { liveTime: true });
+    const b = [...f.loopArgs] as number[];
+    expect(b[0]).toBeCloseTo(a[a.length - 1] + LIVE_FRAME_MS, 9);
+    // a frozen chunk after a live one is frozen again, and the page clock and Date.now are the page's own once the chunk ends
+    f.loopArgs.length = 0;
+    f.run('acgl2', 1, 1);
+    expect(f.loopArgs).toEqual([0, 0]);
+    expect(f.restored()).toBe(true);
+  });
+  it('in live time the page clock the loop reads is the frame time it was handed', () => {
+    const f = fakePage();
+    const seen: number[] = [];
+    const inner = f.win.__twin.loop;
+    f.win.__twin.loop = (t?: number) => { inner(t); seen.push(f.perf.now() - (t as number)); };
+    f.run('acgl2', 1, 3, { liveTime: true });
+    expect(seen.length).toBe(4);
+    expect(seen.every((d) => Math.abs(d) < 1e-9)).toBe(true);
+  });
   it('is valid JS for every arm', () => {
     for (const a of ARM_SPECS) expect(() => new Function('window', `return ${chunkTaskJs(a.name, 2, 3)}`)).not.toThrow();
   });
@@ -234,7 +290,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.calls.filter((c) => c === 'loop').length).toBe(10);
     expect(f.calls.filter((c) => c === 'readPixels').length).toBe(10); // the GPU sync is real on every frame
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true });
     expect(out!.stats).toEqual({ draws: 7 });
     expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
   });
@@ -244,23 +300,11 @@ describe('chunk page task (against a fake page)', () => {
     f.run('acgl2-aq-npb', 1, 2);
     expect(f.anim).toEqual({ quantum: false, blend: true });
   });
-  it('--advance-ms hands the loop a clock that moves that much per frame, continuing across chunks; 0 keeps it frozen at 0', () => {
-    const f = fakePage();
-    f.run('acgl2', 2, 3, 10);
-    const a = f.seenFrameTimes.slice();
-    expect(a.length).toBe(5);
-    for (let i = 1; i < a.length; i++) expect(a[i]! - a[i - 1]!).toBeCloseTo(10, 9);
-    f.run('acgl2', 1, 1, 10);
-    expect(f.seenFrameTimes[5]! - a[4]!).toBeCloseTo(10, 9); // the next chunk starts where the last ended: the page's frame clock never sees time go back
-    const g = fakePage();
-    g.run('acgl2', 1, 2);
-    expect(g.seenFrameTimes.every((t) => t === 0)).toBe(true);
-  });
   it('the legacy arm sets both legacy knobs and the three-sky knob for the loop (the frame as it was before A4.5) and clears them after', () => {
     const f = fakePage();
     f.run('acgl2-legacy', 1, 2);
     expect(f.seenKnobs.every((k) => k.legacy && k.on && k.threeSky)).toBe(true);
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true });
   });
   it('the three arm turns acgl2 off', () => {
     const f = fakePage();
@@ -283,7 +327,7 @@ describe('chunk page task (against a fake page)', () => {
     const f = fakePage({ loopThrows: true });
     const r = f.run('main', 1, 1);
     expect(String(r.error)).toContain('loop boom');
-    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
+    expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false, particles: true });
     expect(f.restored()).toBe(true);
     expect(f.win.__ac.sceneManager.render).toBeUndefined();
     expect(f.perf.now() - f.perf.now()).not.toBe(0);
