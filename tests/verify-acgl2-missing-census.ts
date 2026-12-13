@@ -209,6 +209,8 @@ describe('formatting', () => {
     const md = formatSceneReport(buildSceneReport('eastham-square', 'high', scene()));
     for (const t of ['statics and landblock objects', 'server objects', 'particles', 'sky layers', 'water', 'world markers', 'nameplates', 'shadows', 'other three-side']) expect(md).toContain(t);
     expect(md).toContain('Controls: ok');
+    expect(md).toContain('| three draws |');
+    expect(md).toContain('drawn, e.g.');
   });
 });
 

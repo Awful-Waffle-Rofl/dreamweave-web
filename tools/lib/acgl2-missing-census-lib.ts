@@ -303,12 +303,12 @@ export function threeItems(rows: readonly CensusRow[], frame: number): Item[] {
  */
 export function objectItems(rows: readonly CensusRow[], frame: number, three: Inventory | null): Item[] {
   if (!three) return [];
-  const drew = new Set<number>();
-  let playerRow = false;
+  const drew = new Set<number>(), drawsOf = new Map<number, number>();
+  let playerRow = false, playerDraws = 0;
   for (const r of rows) {
     if (r.frame !== frame || r.pass === 'shadow' || r.pass.startsWith('other:')) continue;
-    if (r.guid !== null) drew.add(r.guid);
-    if (r.player) playerRow = true;
+    if (r.guid !== null) { drew.add(r.guid); drawsOf.set(r.guid, (drawsOf.get(r.guid) ?? 0) + 1); }
+    if (r.player) { playerRow = true; playerDraws++; }
   }
   const shown = (o: ObjectInv): boolean => drew.has(o.guid) || o.inBatch;
   const byGuid = new Map(three.objects.map((o) => [o.guid, o] as const));
@@ -319,9 +319,9 @@ export function objectItems(rows: readonly CensusRow[], frame: number, three: In
     const isShown = held ? (holder !== undefined && shown(holder)) || (o.hasMesh && o.rootVisible) : shown(o);
     if (!isShown) continue;
     const sub = held ? 'held item' : o.kind;
-    items.push({ category: 'server-objects', sub, key: `guid:${o.guid}`, label: o.name, wcid: o.wcid, setupId: o.setupId, count: 1 });
+    items.push({ category: 'server-objects', sub, key: `guid:${o.guid}`, label: o.name, wcid: o.wcid, setupId: o.setupId, count: Math.max(1, drawsOf.get(o.guid) ?? 0) });
   }
-  if (playerRow || three.player?.visible) items.push({ category: 'server-objects', sub: 'player', key: 'player-model', label: 'the local player model', wcid: null, setupId: null, count: 1 });
+  if (playerRow || three.player?.visible) items.push({ category: 'server-objects', sub: 'player', key: 'player-model', label: 'the local player model', wcid: null, setupId: null, count: Math.max(1, playerDraws) });
   return items;
 }
 
@@ -517,17 +517,18 @@ export function formatSceneReport(r: SceneReport): string {
   const out: string[] = [];
   out.push(`### ${r.scenario} (${r.preset})`);
   out.push('');
-  out.push('| category | three items | drawn by acgl2 | absent by ruling | absent, unexpected | unexpected with takeover knobs on |');
-  out.push('|---|---|---|---|---|---|');
-  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.items} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.unexpectedKnobs} |`);
+  out.push('| category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | unexpected with takeover knobs on |');
+  out.push('|---|---|---|---|---|---|---|');
+  for (const s of summarizeScene(r)) out.push(`| ${CATEGORY_TITLES[s.category]} | ${s.items} | ${s.draws} | ${s.drawn} | ${s.byRuling} | ${s.unexpected} | ${s.unexpectedKnobs} |`);
   out.push('');
   const sub = new Map<string, number>();
   for (const v of r.verdicts['server-objects']) { const k = `${v.sub}: ${v.status}`; sub.set(k, (sub.get(k) ?? 0) + 1); }
   if (sub.size) out.push(`Server objects by kind and status: ${[...sub].sort().map(([k, n]) => `${k} x${n}`).join(', ')}.`, '');
   for (const c of CATEGORIES) {
     const v = r.verdicts[c];
-    if (!v.some((x) => x.status !== 'drawn')) continue;
-    out.push(`- ${CATEGORY_TITLES[c]}: ${examplesOf(v, 10)}`);
+    if (v.length === 0) continue;
+    const drawn = [...new Set(v.filter((x) => x.status === 'drawn').map((x) => describeItem(x)))].slice(0, 5).join('; ');
+    out.push(`- ${CATEGORY_TITLES[c]}: drawn, e.g. ${drawn || '-'}. Not drawn: ${examplesOf(v, 10)}`);
   }
   out.push('');
   out.push(`Three draws counted in the three-off arms (must be 0): threeoff ${r.threeOffDraws.threeoff}, threeoff-knobs ${r.threeOffDraws.threeoffKnobs}. Controls: ${r.controls.ok ? 'ok' : 'FAILED - ' + r.controls.failures.join('; ')}.`);
