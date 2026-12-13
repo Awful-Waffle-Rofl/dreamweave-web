@@ -33,7 +33,7 @@ import { CasterCursor } from './PartCaster.js';
 import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
+import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode, PORTAL_PLANE_EPSILON } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
@@ -139,6 +139,26 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
 export interface ObjectLightPicker { pick(part: number): number }
 export const PICK_NO_ROOM = -2;
 
+/**
+ * A punch's polygon planes (mesh space, 7 numbers each; see `World.addPunchMesh`) placed by a part's column-major matrix `m` (rotation and uniform scale
+ * plus translation: a building is never mirrored). The world plane keeps the polygon's own side: n' = R n (renormalised), d' = -n' . (m p0) for p0 on the plane.
+ */
+export function placePunchPlanes(sides: ArrayLike<number>, m: ArrayLike<number>): Float64Array {
+  const out = new Float64Array(sides.length);
+  for (let k = 0; k + 6 < sides.length; k += 7) {
+    const nx = sides[k + 2], ny = sides[k + 3], nz = sides[k + 4], d = sides[k + 5];
+    out[k] = sides[k]; out[k + 1] = sides[k + 1]; out[k + 6] = sides[k + 6];
+    let wx = m[0] * nx + m[4] * ny + m[8] * nz, wy = m[1] * nx + m[5] * ny + m[9] * nz, wz = m[2] * nx + m[6] * ny + m[10] * nz;
+    const len = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    if (len < 1e-12) continue; // a zero normal: never gates (dist stays 0)
+    wx /= len; wy /= len; wz /= len;
+    const px = -d * nx, py = -d * ny, pz = -d * nz; // the plane's point nearest the origin (n is unit)
+    const qx = m[0] * px + m[4] * py + m[8] * pz + m[12], qy = m[1] * px + m[5] * py + m[9] * pz + m[13], qz = m[2] * px + m[6] * py + m[10] * pz + m[14];
+    out[k + 2] = wx; out[k + 3] = wy; out[k + 4] = wz; out[k + 5] = -(wx * qx + wy * qy + wz * qz);
+  }
+  return out;
+}
+
 export class World {
   // ------------------------------------------------------------------------------------------------------ blocks
   readonly slotByKey = new Int16Array(65536).fill(-1);
@@ -238,6 +258,12 @@ export class World {
 
   // ---------------------------------------------------------------------------------------------------- punch meshes
   private punchFirst: number[] = [];
+  /**
+   * Per punch id: the doorway polygons a portal side gate applies to (see `addPunchMesh`), or null/absent = the whole range always draws.
+   * `partPunchPlanes` is the same polygons placed in the world, per part (set by `addPart`): the camera tests against those.
+   */
+  private punchSides: Array<ArrayLike<number> | null> = [];
+  private partPunchPlanes = new Map<number, Float64Array>();
   private punchCount: number[] = [];
 
   // ------------------------------------------------------------------------------------------------------- frame
@@ -469,9 +495,18 @@ export class World {
     this.fill?.ensure(cap);
   }
 
-  /** Register a punch mesh (arena range, indices both windings) and get its id for `addPart`'s `punch` argument. */
-  addPunchMesh(first: number, count: number): number {
+  /**
+   * Register a punch mesh (arena range, indices both windings) and get its id for `addPart`'s `punch` argument.
+   *
+   * `sides` makes it a building doorway punch with retail's side gate: 7 numbers per doorway polygon, [index offset into the range, index count, nx, ny, nz, d,
+   * requirePositive (0 | 1)], the polygon's plane in the mesh's own space (n . p + d, n unit; a zero normal never gates). Retail draws a portal polygon's punch
+   * only when `PView::ConstructView(CBldPortal*, CPolygon*) @ 005a59a0` accepts the viewer: it returns before `D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`
+   * unless the render viewpoint is on the polygon's enterable side (portal_side 0 needs POSITIVE, else NEGATIVE; in-plane passes: epsilon 0.0002). Without
+   * `sides` every polygon of the range always draws (an env cell's outside-portal punch, which its cell being drawn already gates).
+   */
+  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number {
     this.punchFirst.push(first); this.punchCount.push(count);
+    this.punchSides.push(sides ?? null);
     return this.punchFirst.length - 1;
   }
 
@@ -594,6 +629,8 @@ export class World {
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
+    if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
+    if (punch >= 0 && this.punchSides[punch]) this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
     // A building shell part takes the building detail texture (A4.6; retail `DrawBuilding` @ 0059f2a0). Scenery, statics, creatures and cell stabs do not.
@@ -1322,7 +1359,7 @@ export class World {
             }
             if (vis) {
               const pun = this.punchOf[i];
-              if (pun >= 0) fill.pushPre(PIPE_PUNCH, -1, i, 0, this.punchFirst[pun], this.punchCount[pun]);
+              if (pun >= 0) this.pushPunch(fill, i, pun);
               if (this.flags[i] & PART_BUILDING) {
                 // A building is drawn from its owner cell only (retail's CLandCell::building), wherever it was first found.
                 if (this.ownerOf(i)) fill.setBuilding(this.ownSlot, this.ownCell, i); else fill.setBuilding(slot, c, i);
@@ -1333,6 +1370,22 @@ export class World {
           if (vis && (this.flags[i] & PART_BUILDING) === 0) fill.addToLandCell(slot, c, i);
         }
       }
+    }
+  }
+
+
+  /**
+   * Push a landscape part's punch: the whole range, or (a building doorway punch with `sides`) only the polygons whose enterable side the camera is on,
+   * the test `gateOpen` (world-geom) makes for the three path and retail's `ConstructView @ 005a59a0` makes before it draws the portal polygon.
+   */
+  private pushPunch(fill: ListFill, i: number, pun: number): void {
+    const planes = this.partPunchPlanes.get(i);
+    const first = this.punchFirst[pun];
+    if (planes === undefined) { fill.pushPre(PIPE_PUNCH, -1, i, 0, first, this.punchCount[pun]); return; }
+    const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
+    for (let k = 0; k + 6 < planes.length; k += 7) {
+      const dist = planes[k + 2] * cx + planes[k + 3] * cy + planes[k + 4] * cz + planes[k + 5];
+      if (planes[k + 6] !== 0 ? dist >= -PORTAL_PLANE_EPSILON : dist <= PORTAL_PLANE_EPSILON) fill.pushPre(PIPE_PUNCH, -1, i, 0, first + planes[k], planes[k + 1]);
     }
   }
 

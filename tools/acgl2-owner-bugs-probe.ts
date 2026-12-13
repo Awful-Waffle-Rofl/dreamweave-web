@@ -5,7 +5,7 @@
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-owner-bugs-probe.ts --scenario owner-bug-seethrough --label seethrough [--arms three,acgl2,threeoff] [--settle-ms 8000]
  *
- * Arms: `three` = acgl2 off; `acgl2` = acgl2 on with three still in the frame; `threeoff` = acgl2 on, `knobs.threeOff` and `knobs.shadow` set (the owner's
+ * Arms: `asis` = acgl2 on with every knob as the URL params set them (use --param for the knobs); `three` = acgl2 off; `acgl2` = acgl2 on with three still in the frame; `threeoff` = acgl2 on, `knobs.threeOff` and `knobs.shadow` set (the owner's
  * `?acgl2=1&acgl2threeoff=1&acgl2shadow=1`). Output: `<runs-dir>/<label>/owner-bugs-probe.json` (per arm: the acgl2 cell frame record, the host's surface cell state,
  * the doorways within 80 m of the camera, the camera) and `<arm>.png`. Exit 0, or 3 when the page has no acgl2 contract.
  */
@@ -53,11 +53,12 @@ const READ_JS = `(() => {
     camera: [cx, cy, cam.matrixWorld.elements[13]], info: d.acgl2Info ? d.acgl2Info() : null };
 })()`;
 
-type Arm = 'three' | 'acgl2' | 'threeoff';
+type Arm = 'three' | 'acgl2' | 'threeoff' | 'asis';
 const setArmJs = (arm: Arm): string => `(() => {
   const d = window.acDebug, k = window.__ac.acgl2.knobs;
   if ('${arm}' === 'three') { d.setAcgl2(false); return true; }
   d.setAcgl2(true);
+  if ('${arm}' === 'asis') return true; // acgl2 on, every knob as the page URL left it
   k.threeOff = '${arm}' === 'threeoff'; k.shadow = '${arm}' === 'threeoff';
   return true;
 })()`;
@@ -105,6 +106,7 @@ export async function main(argv: string[]): Promise<number> {
         writeFileSync(join(dir, `${arm}.png`), png(await page.evaluate(shotTask(6))));
         const rec = await page.evaluate(READ_JS) as Record<string, unknown>;
         if (extra) rec.extra = await page.evaluate(extra);
+        if (extra) console.log('[ownerbugs] extra ' + arm + ' ' + JSON.stringify(rec.extra));
         (out.arms as Record<string, unknown>)[arm] = rec;
         log(`[ownerbugs] ${arm}: shot written`);
       }

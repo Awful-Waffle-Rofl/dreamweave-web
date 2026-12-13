@@ -19,8 +19,7 @@ export const PIPE_MESH_CLIP = 1;
 export const PIPE_MESH_ALPHA = 2;
 export const PIPE_PUNCH = 3;
 export const PIPE_LAND = 4;
-/** Opaque mesh with a LEQUAL depth test. */
-export const PIPE_MESH_OPAQUE_LEQUAL = 5;
+// 5 was an opaque LEQUAL mesh pipeline for a surface redrawn at a punch's own depth; the retail punch is at the far plane (ALWAYS), so nothing draws at its depth and nothing emits it.
 /**
  * The other blend factors SetSurface can pick for a delayed (alpha-list) batch, each an alpha-list pipeline (u_pass 2, depth test, no
  * depth write): Alpha|Additive = SRCALPHA/ONE, Additive alone = ONE/ONE, InvAlpha = INVSRCALPHA/SRCALPHA, InvAlpha|Additive = INVSRCALPHA/ONE.
@@ -72,8 +71,7 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   const cell = programs.get('cell');
   const cellMulti = programs.programs.get('cellMulti');
   // Retail's Z compare is DEPTHTEST_LESS ("zfuncVal" in SetSurface @ 0059c4d0 is .data 0x820e1c = 2 = LESS, never written;
-  // MaterialFactory.surfaceMaterialState reads it the same way). A pass that must redraw at the depth it just stamped (a punch
-  // followed by the surface) needs a LEQUAL pipeline: add one to the table with `{ ...table[i], depthFunc: gl.LEQUAL }`.
+  // MaterialFactory.surfaceMaterialState reads it the same way). The punch is the one ALWAYS pass (below).
   const base = { depthTest: true, depthWrite: true, depthFunc: gl.LESS, cullBack: true, colorWrite: true, blend: null } as const;
   const out: ExecPipeline[] = [];
   out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, pass: 0 };
@@ -82,7 +80,6 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   // Retail's portal punch (DrawPortalPolyInternal @ 0059bc90): DEPTHTEST_ALWAYS with depth write on, and the program puts every vertex at the far plane (shaders/punch.ts): the terrain's depth is erased inside the doorway.
   out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS };
   out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
-  out[PIPE_MESH_OPAQUE_LEQUAL] = { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };

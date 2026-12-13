@@ -33,7 +33,8 @@ function rig(opts: { multiExt?: boolean; coalesce?: boolean; multidraw?: boolean
     { ...base, program: mesh, programMulti: meshMulti, pass: 0 },
     { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } },
     { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } },
-    { ...base, program: punch, pass: 0, colorWrite: false },
+    // The punch pipeline as makeStandardPipelines builds it: retail's DEPTHTEST_ALWAYS (DrawPortalPolyInternal @ 0059bc90), colour off, depth write on.
+    { ...base, program: punch, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS },
     { ...base, program: prog('land', false), pass: 0 },
     { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL },
   ];
@@ -148,11 +149,11 @@ describe('acgl2 Executor: state set explicitly per pipeline', () => {
     expect(after.filter((c) => c.name === 'disable' && c.args[0] === gl.SAMPLE_ALPHA_TO_COVERAGE).length).toBe(1);
   });
 
-  it('a pipeline carries its own depth func: LEQUAL on the redraw pipeline, LESS on the rest', () => {
+  it('a pipeline carries its own depth func: ALWAYS on the punch, LEQUAL on a redraw pipeline, LESS on the rest', () => {
     const r = rig();
     const gl = r.fake.gl;
     r.exec.execute(list([[3, -1, 1, 0, 0, 3], [5, 0, 1, 0, 0, 3], [0, 0, 1, 0, 0, 3]]), 3, r.ctx);
-    expect(r.fake.log.filter((c) => c.name === 'depthFunc').map((c) => c.args[0])).toEqual([gl.LESS, gl.LEQUAL, gl.LESS]);
+    expect(r.fake.log.filter((c) => c.name === 'depthFunc').map((c) => c.args[0])).toEqual([gl.ALWAYS, gl.LEQUAL, gl.LESS]);
   });
 });
 

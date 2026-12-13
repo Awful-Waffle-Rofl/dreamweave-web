@@ -717,8 +717,10 @@ Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the st
 (`D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`): DEPTHTEST_ALWAYS with depth write on and every vertex at z = 0.99999899 (the far plane),
 colour off. `PIPE_PUNCH` tests ALWAYS and `shaders/punch.ts` forces NDC z to `PUNCH_NDC_Z`, so the punch ERASES the terrain's depth inside the
 doorway and the building's cells drawn after it show through the terrain (a punch that stamped the polygon's real depth blocked every interior surface
-behind the doorway plane: the 2026-12-13 owner reports of building interiors missing from outside). `PIPE_MESH_OPAQUE_LEQUAL` stays for a redraw that must
-pass at an exact depth; every vertex shader declares `invariant gl_Position` so two programs produce the same depth.
+behind the doorway plane: the 2026-12-13 owner reports of building interiors missing from outside). A building doorway's punch is drawn only from its enterable side
+(`World.addPunchMesh` `sides`; retail's `PView::ConstructView @ 005a59a0` returns before `DrawPortalPolyInternal` for a viewer on the wrong side), so a
+back-facing portal, or a ridge between the camera and a doorway seen from behind, does not erase the terrain's depth. Every vertex shader declares
+`invariant gl_Position` so two programs produce the same depth.
 
 ## Detail textures (A4.6): buildings and env cells only
 

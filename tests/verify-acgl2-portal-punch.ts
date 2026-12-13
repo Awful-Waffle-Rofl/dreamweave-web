@@ -35,8 +35,9 @@ describe('portal punch: retail DrawPortalPolyInternal (depth ALWAYS, far plane, 
     for (const multiDraw of [false, true]) {
       const src = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw });
       const vs = src.find((s) => s.name === (multiDraw ? 'punchMulti' : 'punch'))!.vertex;
-      const m = /gl_Position\.z\s*=\s*([0-9.]+)\s*\*\s*gl_Position\.w/.exec(vs);
-      expect(m, `punch vertex (multiDraw ${multiDraw}) forces z`).not.toBeNull();
+      // The force must come AFTER `gl_Position` is assigned from the view-projection (a force above it is overwritten and the punch stays at its real depth).
+      const m = /gl_Position\s*=\s*u_viewProj[^;]*;[\s\S]*?gl_Position\.z\s*=\s*([0-9.]+)\s*\*\s*gl_Position\.w/.exec(vs);
+      expect(m, `punch vertex (multiDraw ${multiDraw}) forces z after the u_viewProj assignment`).not.toBeNull();
       expect(Number(m![1])).toBeCloseTo(PUNCH_NDC_Z, 7);
       // control: the geometry programs that depth-test against the punch do not force their z
       for (const other of src.filter((s) => ['land', 'mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name))) expect(/gl_Position\.z\s*=/.test(other.vertex), other.name).toBe(false);

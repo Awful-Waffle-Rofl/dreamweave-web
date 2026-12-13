@@ -6,7 +6,7 @@
  * reads, the texture array, the arena and the draw modes do what the fake says they do. Scenarios, in order:
  *   - opaque addressing, lighting, RETAIL's per-vertex linear fog (sampled at a quarter of the range, where smoothstep differs),
  *     screen-space fog interpolation across a triangle of varying depth, gamma-space mips, linear output
- *   - clip and alpha passes, the land program (two blocks, ambient scale fixed at 1), punch then a LEQUAL redraw at equal depth
+ *   - clip and alpha passes, the land program (two blocks, ambient scale fixed at 1), punch then a redraw of a nearer surface
  *   - the `cell` program: a triangle with a different baked colour per vertex under ambient and one dynamic point light, read back and compared with the
  *     JS mirror (shaders/cellLightMirror.ts, pinned to retail's equation by tests/verify-acgl2-cell-light.ts); a static light and an out-of-range light
  *     in the sets, and set -1, must add nothing, a part luminosity override must lift the colour, and a control proves the light changes pixels
@@ -15,7 +15,7 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, PIPE_SHADOW, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_PUNCH, PIPE_SHADOW, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -511,7 +511,6 @@ function main(): unknown {
   //    the punched pixels' earlier depth draws there, and a surface behind the punch's own plane draws too
   const punchOnly = rowsOf(PIPE_PUNCH, -1, [[0, 0]]);
   check('punch: writes no colour', draw(punchOnly), [{ part: 0, want: [0, 0, 0] }]);
-  check('punch then a LEQUAL redraw of a nearer surface: the surface draws (the punch is at the far plane)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
   check('punch then a LESS redraw of a nearer surface: the surface draws (the punch no longer blocks what is in front of the far plane)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
   {
     const nearB = meshBatch(tri(0.3)), farB = meshBatch(tri(0.7)); // ident view / proj: NDC z is the vertex z
@@ -712,10 +711,10 @@ function main(): unknown {
   });
   gl.stencilFunc(gl.ALWAYS, 0, 0xff);
 
-  // 12. the opt-in modes must not change a pixel (mesh, and punch + LEQUAL redraw)
+  // 12. the opt-in modes must not change a pixel (mesh, and punch + redraw)
   const modes: Record<string, Partial<ExecOptions>> = { plain: { coalesce: false, multidraw: false }, coalesce: { coalesce: true, multidraw: false }, multidraw: { coalesce: false, multidraw: true } };
   const sameSurface = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]]);
-  const punchRedraw = [...rowsOf(PIPE_PUNCH, -1, [[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0], [1, 0], [2, 0]])];
+  const punchRedraw = [...rowsOf(PIPE_PUNCH, -1, [[0, 0], [1, 0], [2, 0]]), ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0], [2, 0]])];
   const frames: Record<string, Uint8Array> = {};
   const pframes: Record<string, Uint8Array> = {};
   const cframes: Record<string, Uint8Array> = {};
@@ -729,7 +728,7 @@ function main(): unknown {
     sums[name] = { draws: a.stats.draws, glCalls: a.stats.glCalls };
     check(`mode ${name}: three parts, one surface`, frames[name], [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
     pframes[name] = draw(punchRedraw);
-    check(`mode ${name}: punch then LEQUAL redraw`, pframes[name], [{ part: 0, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
+    check(`mode ${name}: punch then redraw`, pframes[name], [{ part: 0, want: R.slice(0, 3) }, { part: 2, want: R.slice(0, 3) }]);
     // the cell program: parts 20, 21, 22 are consecutive with three different texel-3 metas (set A, none, set B), so coalesce makes ONE instanced run
     // (part = u_draw.x + gl_InstanceID) and multidraw one gl_DrawID run; each part must still read its own meta and the pixels must not change
     frame({ ambient: AMB });
