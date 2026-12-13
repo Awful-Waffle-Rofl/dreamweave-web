@@ -42,11 +42,13 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
   const stops: number[] = [];
   const logs: string[] = [];
   const walks: string[] = [];
+  const remaining: number[] = [];
   const nav: AgentTravelNav = { store, feed: { startNav: (i) => { starts.push(i); return o.start ? o.start(i) : true; }, stopNav: () => { stops.push(1); } } };
   const host: TravelHost = {
     position: () => ({ x: 0, y: 0, z: 0, realm: null }),
     walk: (a, ctl) => {
       walks.push(`walk@${a.step}`);
+      remaining.push(ctl.remainingMs?.() ?? Number.NaN);
       if (o.walk === 'hang') return new Promise<HostResult>((res) => { const t = setInterval(() => { if (!ctl.alive()) { clearInterval(t); res({ result: 'refused', message: 'stopped' }); } }, 50); });
       return Promise.resolve(o.walk ?? { result: 'ok', message: 'arrived' });
     },
@@ -57,7 +59,7 @@ function pageRig(o: { start?: (i: number) => boolean; walk?: HostResult | 'hang'
     api: {} as AgentApi, nav: () => current, now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
     log: (t) => logs.push(t), makeHost: () => host,
   });
-  return { store, starts, stops, logs, walks, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
+  return { store, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
 }
 
 describe('the agent TEST surface travel(indicator, opts)', () => {
@@ -126,6 +128,20 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     const out = await p;
     expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
     expect(out.detail).toContain('waiting (confirm-arrival) after step 1 walk of 1');
+  });
+
+  it('the trip budget is passed to the controller: an action is told it has no more than that left', async () => {
+    const t = pageRig({ walk: 'hang' });
+    const p = t.travel(0, { timeoutMs: 5000 });
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('pending', 0));
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.remaining).toHaveLength(1);
+    expect(t.remaining[0]!).toBeLessThanOrEqual(5000);
+    expect(t.remaining[0]!).toBeGreaterThan(3000);
+    await vi.advanceTimersByTimeAsync(6000);
+    await p;
   });
 
   it('a cancel that is not the budget keeps its own reason; the default budget is the planner\'s 120 s', async () => {

@@ -86,6 +86,12 @@ export const START_GAP_MS = 250;
 /** How often a confirm-wait looks again (the wait is also woken by every store change). */
 export const CONFIRM_POLL_MS = 250;
 
+/** What a caller says about one trip. */
+export interface TripOptions {
+  /** The caller cancels the trip this many ms after it begins: an action asks `remainingMs()` for the lesser of its own deadline and this. */
+  budgetMs?: number;
+}
+
 export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
 
 export type TravelOutcome =
@@ -150,6 +156,8 @@ export class TravelController {
   private lastStep: TravelStepInfo | null = null;
   /** Where the trip is right now, for a cancel's detail (a trip cut off by its caller's budget would otherwise say only that): the step, and what the host or the wait last said. */
   private whereNow = '';
+  /** When the caller will cancel this trip (its budget), or null when it has no such limit. */
+  private tripEndsAt: number | null = null;
   private readonly limits: TravelLimits;
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
@@ -171,13 +179,13 @@ export class TravelController {
   }
 
   /** Asks the server for a route to the indicator (0 the quest pin, 1 to 5 a pin slot) and follows it. */
-  start(indicator: number): Promise<TravelOutcome> {
-    return this.begin('start', indicator);
+  start(indicator: number, trip: TripOptions = {}): Promise<TravelOutcome> {
+    return this.begin('start', indicator, trip);
   }
 
   /** Follows the route the store holds now (one started elsewhere). Fails `noroute` when none is held. */
-  follow(): Promise<TravelOutcome> {
-    return this.begin('follow', null);
+  follow(trip: TripOptions = {}): Promise<TravelOutcome> {
+    return this.begin('follow', null, trip);
   }
 
   /** Ends the running trip with `cancelled` and asks the server to drop the route. A no-op when idle. */
@@ -188,7 +196,7 @@ export class TravelController {
     this.wake?.();
   }
 
-  private begin(mode: 'start' | 'follow', indicator: number | null): Promise<TravelOutcome> {
+  private begin(mode: 'start' | 'follow', indicator: number | null, trip: TripOptions): Promise<TravelOutcome> {
     if (this.active) {
       return Promise.resolve(this.outcome('failed', 'busy', 'a trip is already running', 0, null, 0));
     }
@@ -202,6 +210,8 @@ export class TravelController {
     this.lastCurrent = null;
     this.lastStep = null;
     this.whereNow = 'before any step';
+    // This call's own time limit (the caller cancels the trip then): never carried to the next trip.
+    this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -360,7 +370,8 @@ export class TravelController {
     this.inflight = f;
     const budget = this.timeoutFor(action);
     const endsAt = this.deps.now() + budget;
-    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => endsAt - this.deps.now() };
+    // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
+    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now() };
     const cancelDeadline = after(() => f.trip('timeout'), budget);
     const box: { r: HostResult | null } = { r: null };
     try {
@@ -401,7 +412,10 @@ export class TravelController {
     const L = this.limits;
     if (action.kind === 'walk') {
       const d = action.distanceM ?? 0;
-      return Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs + (action.indoor ? L.walkIndoorExtraMs : 0));
+      const base = Math.min(L.walkMaxMs, L.walkBaseMs + d * L.walkPerMeterMs);
+      // The indoor allowance is for a portal hop: no more of it than the caller's trip will still have after the walk's own time.
+      const tripLeft = this.tripEndsAt === null ? Number.POSITIVE_INFINITY : this.tripEndsAt - this.deps.now();
+      return base + (action.indoor ? Math.min(L.walkIndoorExtraMs, Math.max(0, tripLeft - base)) : 0);
     }
     return L.jumpStepMs;
   }

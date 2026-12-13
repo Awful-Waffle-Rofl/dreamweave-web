@@ -59,8 +59,13 @@ export const HOP_MAX = 2;
 export const HOP_MIN_LEFT_MS = 45_000;
 /** A portal on another storey than the body (metres of height apart) is not the way on. */
 export const SAME_STOREY_M = 3;
-/** The failures a portal can fix: no way on foot, or no progress. A door, stamina, a dialog or a bad step are not, and a hop is a teleport. */
-export const HOPPABLE = /^stuck |no way on foot|no nearer the goal|no doorway/i;
+/**
+ * The failures a portal can fix, by the texts walkTo gives for them (AgentApi.ts: `no way out of here on foot` 13226, `went round in circles` 12774,
+ * the cut-off note `no way on foot to there ... no doorway, stair or ramp` 14541) and this host's own `no nearer the goal`. A body standing in the
+ * only doorway (11556), a locked door whose key lies about (11417), a door, stamina, a dialog or a bad step are not, and a hop is a teleport.
+ */
+export const HOPPABLE = /no way out of here on foot|no way on foot|no nearer the goal|no doorway, stair or ramp|went round in circles/i;
+export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away/;
 /** A portal that leaves the place (the dungeon's own way out) is never a hop. */
 export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
 
@@ -168,6 +173,8 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     const tried = new Set<number>();
     const lbOf = (x: number, y: number): string => `${Math.floor(x / 192)},${Math.floor(y / 192)}`;
     const goalLb = lbOf(a.point.x, a.point.y);
+    const m0 = me();
+    const originLb = m0 ? lbOf(m0.x, m0.y) : goalLb;
     let last = first;
     let used = 0;
     let tooLate = false;
@@ -196,8 +203,9 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       used++;
       await waitArrival(ctl, mark);
       const after = me();
-      // A portal that took the body out of the goal's landblock (a way out, or deeper): no walk from there, the fallback runs.
-      if (after && lbOf(after.x, after.y) !== goalLb) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used})` };
+      // A portal that took the body out of both the landblock it set off in and the goal's (a way out, or deeper): no walk from there, the fallback
+      // runs. One that stays in either is a link of a chain (a connecting dungeon first, the goal's second).
+      if (after && lbOf(after.x, after.y) !== goalLb && lbOf(after.x, after.y) !== originLb) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used})` };
       if (!ctl.alive()) break;
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
       if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };
@@ -212,7 +220,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
-      if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && ctl.alive()) {
+      if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);
         if (hopped) return hopped;
       }

@@ -262,6 +262,50 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect((await left(5000)) - (await left(0))).toBe(indoor ? 5000 : 0);
   });
 
+  it('a trip budget from the caller caps what an action is told it has left, and the indoor allowance, and is not kept for the next trip', async () => {
+    const indoor = (WALK.cell & 0xffff) >= 0x100 || (WALK.flags & NavStepFlag.Indoor) !== 0;
+    const t = setup({ limits: { walkBaseMs: 500_000, walkPerMeterMs: 0, walkIndoorExtraMs: 60_000 } });
+    t.store.apply(snap([WALK], 0));
+    const first = track(t.controller.follow({ budgetMs: 100_000 }));
+    await t.tick(0);
+    expect(t.calls[0]!.ctl.remainingMs!()).toBe(100_000); // the step's own deadline is 500 s: the trip's 100 s is what is left
+    await t.tick(400);
+    expect(t.calls[0]!.ctl.remainingMs!()).toBe(99_600);
+    t.controller.cancel();
+    await t.tick(ABORT_GRACE_MS);
+    expect(first.out).toMatchObject({ reason: 'cancelled' });
+    // the next trip has no budget of its own: only the step's deadline
+    t.store.apply(snap([WALK], 0));
+    track(t.controller.follow());
+    await t.tick(0);
+    expect(t.calls[1]!.ctl.remainingMs!()).toBe(500_000 + (indoor ? 60_000 : 0));
+  });
+
+  it('the indoor hop allowance is cut to the time the trip has left after the walk\'s own', async () => {
+    const INDOOR_WALK: NavStep = { ...WALK, flags: WALK.flags | NavStepFlag.Indoor };
+    const indoor = true;
+    const left = async (budgetMs: number): Promise<number> => {
+      const t = setup({ limits: { walkBaseMs: 90_000, walkPerMeterMs: 0, walkIndoorExtraMs: 60_000 } });
+      t.store.apply(snap([INDOOR_WALK], 0));
+      track(t.controller.follow({ budgetMs }));
+      await t.tick(0);
+      return t.calls[0]!.ctl.remainingMs!();
+    };
+    // 90 s walk, 60 s allowance, 120 s trip: the allowance is 30 s (indoors), so the action has 120 s; an unlimited trip has 150 s
+    expect(await left(120_000)).toBe(indoor ? 120_000 : 90_000);
+    expect(await left(500_000)).toBe(indoor ? 150_000 : 90_000);
+    // the cap is the action's own deadline too: with the allowance cut it ends when the trip does, not 30 s after
+    if (indoor) {
+      const t = setup({ limits: { walkBaseMs: 90_000, walkPerMeterMs: 0, walkIndoorExtraMs: 60_000 } });
+      t.store.apply(snap([INDOOR_WALK], 0));
+      track(t.controller.follow({ budgetMs: 120_000 }));
+      await t.tick(119_000);
+      expect(t.calls[0]!.ctl.alive()).toBe(true);
+      await t.tick(2000);
+      expect(t.calls[0]!.ctl.alive()).toBe(false);
+    }
+  });
+
   it('timeout: the whole trip', async () => {
     const t = setup({ limits: { routeMs: 5000 } });
     t.store.apply(snap([PORTAL, WALK], 0));

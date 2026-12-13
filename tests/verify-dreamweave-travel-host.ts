@@ -9,7 +9,7 @@ import { parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
-import { HOP_MAX, HOP_MIN_LEFT_MS, LEAVES_PLACE, NO_PROGRESS_M, NO_PROGRESS_MS, createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
+import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, LEAVES_PLACE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_MS, createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import type { GemAction, PortalAction, RecallAction, TalkAction, WalkAction } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
@@ -312,6 +312,51 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
     const late = hostAt({ nearby: [central, second], portalOnUse: true, onUse: () => { left = HOP_MIN_LEFT_MS - 1; }, walks: [NO_ROUTE, OK, NO_ROUTE] });
     await late.host.walk(indoorWalk(), { alive: () => true, remainingMs: () => left });
     expect(uses(late)).toHaveLength(1);
+  });
+
+  it('the trip\'s time counts: no hop with 44 s left, a hop with 46 s', async () => {
+    expect(HOP_MIN_LEFT_MS).toBe(45_000);
+    const no = hostAt({ nearby: [central], portalOnUse: true, walks: [NO_ROUTE, OK] });
+    expect(await no.host.walk(indoorWalk(), { alive: () => true, remainingMs: () => 44_000 })).toMatchObject({ result: 'stuck' });
+    expect(uses(no)).toEqual([]);
+    const yes = hostAt({ nearby: [central], portalOnUse: true, walks: [NO_ROUTE, OK] });
+    expect(await yes.host.walk(indoorWalk(), { alive: () => true, remainingMs: () => 46_000 })).toMatchObject({ result: 'ok' });
+    expect(uses(yes)).toHaveLength(1);
+  });
+
+  // The real texts walkTo gives (AgentApi.ts line numbers at the time of writing).
+  const REAL: Array<[string, string, boolean]> = [
+    ['13226 no way out of here on foot', 'stuck 12.0 m short: no way out of here on foot, nor by any jump or drop your health can take. The ground you can reach is closed in (about 30 m²). Go back the way you came (ac_trace), or /lifestone if you are trapped.', true],
+    ['12774 went round in circles', 'stuck 12.0 m short: the walk went round in circles (back where it was 40 s ago, no nearer), so no walkable way', true],
+    ['14541 cut off', 'stopped 71.0 m short: no way on foot to there: no doorway, stair or ramp joins the two parts either way (the openings overhead are 6+ m up, past your 1.1 m jump)', true],
+    ['11556 a body stands in the doorway', 'stuck 9.0 m short (Drudge #7a1 stands in the doorway at 12 N (cell 0x720201F2), and its body blocks the opening: the doorway route there goes only through that doorway, no other doorway leads there, and it is not a door a walk opens). ac_appraise or ac_look at it', false],
+    ['11417 locked door, a key lies about', 'stuck 5.0 m short (the only doorway route goes through Door #701d2021, found locked). A Iron Key lies 8 m away: pick it up (ac_pick_up) and walk again, and the walk uses it on the locked door.', false],
+    ['a door that will not open', 'stopped 3.0 m short: a door that will not open', false],
+    ['stuck for another cause', 'stuck 4.0 m short (Door #12 would not open: it needs a lever)', false],
+  ];
+  it.each(REAL)('the real walkTo text %s is hoppable: %s', (_n, text, hop) => {
+    expect(HOPPABLE.test(text) && !NOT_HOPPABLE.test(text)).toBe(hop);
+  });
+
+  it('a body standing in the only doorway, or a key lying about, does not hop even when the cut-off note is appended to the same message', async () => {
+    const note = ' no way on foot to there: no doorway, stair or ramp joins the two parts either way';
+    for (const i of [3, 4]) {
+      const h = hostAt({ nearby: [central], portalOnUse: true, walks: [{ ok: false, message: REAL[i]![1] + note }, OK] });
+      expect(await h.host.walk(indoorWalk(), ALIVE)).toMatchObject({ result: 'stuck' });
+      expect(h.calls).toEqual([]);
+    }
+  });
+
+  it('a chain: a portal that stays in the landblock the walk set off in is a link, one that leaves both stops', async () => {
+    // set off in landblock x 25 (4800..4991), goal in 26 (4992..5183): +40 twice stays in the origin landblock (links of a chain), +5000 leaves both
+    const chain = host({ pos: { x: 4800, y: 9010, z: 0 }, nearby: [central, second], portalOnUse: true, portalShift: 40, walks: [NO_ROUTE, OK, NO_ROUTE, OK, OK] });
+    expect(await chain.host.walk(indoorWalk(), ALIVE)).toMatchObject({ result: 'ok' });
+    expect(uses(chain)).toHaveLength(2);
+    const away = host({ pos: { x: 4800, y: 9010, z: 0 }, nearby: [central, second], portalOnUse: true, portalShift: 5000, walks: [NO_ROUTE, OK, OK] });
+    const r = await away.host.walk(indoorWalk(), ALIVE);
+    expect(r).toMatchObject({ result: 'stuck' });
+    expect(r.message).toContain("left the goal's landblock");
+    expect(uses(away)).toHaveLength(1);
   });
 
   it('a failure a portal cannot fix never hops: a point out of range, a door', async () => {
