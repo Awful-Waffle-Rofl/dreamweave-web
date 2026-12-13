@@ -458,7 +458,6 @@ import {
 import { withoutViewerFade } from '../scene/ViewerFade.js';
 import { cloneLiveCharacter } from '../dreamweave/perf/objectBatch/ObjectBatchRegistry.js';
 import { buildPaperdollCamera, paperdollFigureRotationY, resolvePaperdollCamera, PAPERDOLL_AMBIENT, PAPERDOLL_DISTANT_LIGHT, PAPERDOLL_HEADING_DEG, PAPERDOLL_LIGHT_DIRECTION } from './PaperdollFraming.js';
-import type { CreatureView } from '../dreamweave/acgl2/creatureViews.js';
 import {
   loadPaperdollHitTestDid, paperdollItemAt, partSelectionFlipLevels, partsForSelectionMask, selectionMaskFromObject,
   type HitTestImage, type WornPlacement,
