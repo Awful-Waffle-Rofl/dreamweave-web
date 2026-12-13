@@ -13,6 +13,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 scn=$1; shift
 modes=("$@"); [ ${#modes[@]} -gt 0 ] || modes=(base gpuflags)
 port=9461
+# Edges an earlier failed start may have left (cold starts on a standard-user PC take over a minute): stop them first; a refusal (not ours) is fine.
+for old in 9462 9463 9464 9465 9466 9467; do npx tsx tools/perf-edge.ts stop --port "$old" --profile "h5m-old" >/dev/null 2>&1; done
 for mode in "${modes[@]}"; do
   case "$mode" in
     base) export PERF_EDGE_HEADED=0 PERF_EDGE_EXTRA_ARGS="" ;;
@@ -21,9 +23,9 @@ for mode in "${modes[@]}"; do
     *) echo "unknown mode $mode"; continue ;;
   esac
   port=$((port + 1))
-  npx tsx tools/perf-edge.ts --machine main --port "$port" --profile "h5m-$mode"
+  npx tsx tools/perf-edge.ts --machine main --port "$port" --profile "h5m-$mode" --wait-s 240
   rc=$?
-  if [ "$rc" != 0 ]; then echo "MODE_EXIT $mode=edge-start-$rc"; continue; fi
+  if [ "$rc" != 0 ]; then echo "MODE_EXIT $mode=edge-start-$rc"; npx tsx tools/perf-edge.ts stop --port "$port" --profile "h5m-$mode"; continue; fi
   AC_ATTACH="http://127.0.0.1:$port" H5_ORDER="three acgl2" H5_LABEL_PREFIX="h5m-$mode-" bash tools/acgl2-h5-trace.sh "$scn"
   echo "MODE_EXIT $mode=$?"
   npx tsx tools/perf-edge.ts stop --port "$port" --profile "h5m-$mode"
