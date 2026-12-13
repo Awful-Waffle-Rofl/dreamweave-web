@@ -11,6 +11,8 @@ export interface Acgl2RootSources {
   veil(): THREE.Object3D | null;
   /** The pivots of the retail sky objects, or null while three draws them (see Acgl2Roots.skyPivots). */
   skyPivots?(): readonly THREE.Object3D[] | null;
+  /** Whether the sky roots hold anything three would still draw once the retail pivots and the gradient are gone: the Veil, or a script emitter under a sky anchor (M6). Absent = unknown, three keeps its pre-pass. */
+  skyThreeLeft?(): boolean;
   /** Append every terrain pool mesh (base, then overlays) to `out`. */
   appendTerrainMeshes(out: THREE.Object3D[]): void;
   /** The pooled building meshes. */
@@ -41,6 +43,15 @@ export function createAcgl2Roots(src: Acgl2RootSources): Acgl2Roots {
       return sky;
     },
     skyPivots: src.skyPivots,
+    skyThreeLeft() {
+      if (src.veil()) return true;
+      const group = src.skyObjectsGroup();
+      if (!group) return false;
+      // A sky anchor (a script carrier: rain, snow, thunder) holds three's own emitters as children; the retail pivots are visited by acgl2.
+      const kids = group.children;
+      for (let i = 0; i < kids.length; i++) if (kids[i].userData.skyTracked === true && kids[i].children.length > 0) return true;
+      return false;
+    },
     ported() {
       ported.length = 0;
       src.appendTerrainMeshes(ported);

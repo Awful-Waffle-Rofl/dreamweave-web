@@ -26,8 +26,8 @@ describe('acgl2 shader family structure', () => {
   const multi = programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true });
 
   it('land, mesh, punch and cell always; the gl_DrawID variants only with multiDraw', () => {
-    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon']);
-    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon', 'meshMulti', 'punchMulti', 'cellMulti']);
+    expect(base.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon', 'skygrad']);
+    expect(multi.map((p) => p.name)).toEqual(['land', 'mesh', 'punch', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'meshMulti', 'punchMulti', 'cellMulti']);
     for (const p of multi) {
       expect(p.vertex.startsWith('#version 300 es')).toBe(true);
       expect(p.fragment.startsWith('#version 300 es')).toBe(true);

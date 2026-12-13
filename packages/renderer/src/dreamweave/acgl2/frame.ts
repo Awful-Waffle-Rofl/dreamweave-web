@@ -42,6 +42,11 @@ export interface Acgl2FrameDeps {
    * The FrameInput must carry `sky` (see `input`). null / omitted: three draws the sky objects in the pre-pass, as before.
    */
   acglSkyPivots?: readonly THREE.Object3D[] | null;
+  /**
+   * M6: acgl2 draws EVERYTHING the sky pre-pass held (the retail sky objects, and the gradient sphere it adopted this frame) and three has nothing left in it (no Veil, no
+   * script emitter): the pre-pass is then a bare clear (the private scene holds no children, only the background), not a render of the sky roots and the lights. Needs `acglSkyPivots`.
+   */
+  skyTakeover?: boolean;
   /** Roots acgl2 draws instead (terrain, statics, buildings, scenery, punch): hidden from three's main pass for this call only. */
   ported: readonly THREE.Object3D[];
   /** The FrameInput for this frame; `outputSrgb` is known only once the target is. `sky` is true when acgl2 draws the sky objects (`acglSkyPivots` set): the input then carries the sky state. */
@@ -177,8 +182,10 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     if (skyScene) {
       const kids = skyScene.children;
       kids.length = 0;
-      for (const child of scene.children) if ((child as THREE.Light).isLight) kids.push(child);
-      for (const o of sky) kids.push(o);
+      if (!(d.skyTakeover === true && skyPivots)) {
+        for (const child of scene.children) if ((child as THREE.Light).isLight) kids.push(child);
+        for (const o of sky) kids.push(o);
+      }
       skyScene.background = scene.background;
       skyScene.fog = scene.fog;
       skyScene.environment = scene.environment;

@@ -30,6 +30,7 @@ import { PortalTunnel } from './world/PortalTunnel.js';
 import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
+import { SkyGradient } from './sky/SkyGradient.js';
 import { CellLib } from './world/CellLib.js';
 import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLoader.js';
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
@@ -73,6 +74,7 @@ export { CellLoader, DEFAULT_STAB_POLICY, type CellData, type CellReader, type C
 export { Frustum } from './world/Frustum.js';
 export * from './particles/Particles.js';
 export { SkyPass, type SkyFrameInput, type SkyStats } from './sky/SkyPass.js';
+export { SkyGradient, GRADIENT_IDLE_FREE_FRAMES } from './sky/SkyGradient.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -358,6 +360,8 @@ export class Acgl2 {
   readonly sky: SkyPass | null = null;
   /** The horizon ring (M6): DreamWeave's distant terrain ring, handed over by the host and drawn at the end of `drawOpaque` while `horizon.active`. Null until the programs are built. */
   readonly horizon: HorizonRing | null = null;
+  /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
+  readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
   readonly skyParticles: readonly [Particles, Particles] | null = null;
   private healthState: Acgl2Health = { ok: true };
@@ -405,6 +409,11 @@ export class Acgl2 {
     (this as { horizon: HorizonRing | null }).horizon = new HorizonRing({
       gl, cache: this.cache, executor: this.executor,
       program: () => this.programs?.programs.get('horizon') ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+    (this as { skyGradient: SkyGradient | null }).skyGradient = new SkyGradient({
+      gl, cache: this.cache, executor: this.executor,
+      program: () => this.programs?.programs.get('skygrad') ?? null,
       bindFrame: () => { this.ubos?.bind(); },
     });
     this.cache.invalidate();
@@ -1095,6 +1104,9 @@ export class Acgl2 {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
     let drawn = 0;
+    // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
+    const grad = pass === 0 ? this.skyGradient : null;
+    if (grad && grad.active && grad.hasGeometry) { this.bindTarget(t); if (grad.draw(this.frameCamera) > 0) drawn++; }
     if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
     // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
     // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
@@ -1159,6 +1171,7 @@ export class Acgl2 {
     this.detail?.contextLost();
     this.particles?.contextLost();
     this.horizon?.contextLost();
+    this.skyGradient?.contextLost();
     this.world.rebuildUbos(this.ubos!);
     this.world.rebuildArena(this.arena!);
     this.loader?.rebuild(this.arena!);
@@ -1221,6 +1234,7 @@ export class Acgl2 {
     this.particles?.dispose();
     this.sky?.dispose();
     this.horizon?.dispose();
+    this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();
     this.parts?.dispose();
