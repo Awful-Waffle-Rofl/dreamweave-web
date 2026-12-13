@@ -146,13 +146,14 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       c.stop('player');
     });
 
-    it('every stop reason clears it, also when nothing was running and when the run stopped itself', async () => {
+    it('every stop reason clears it, also when nothing was running, after a refused start, and when the run stopped itself', async () => {
       const c = controller();
       // Nothing running: a stop is a no-op for the run, not for the rule (a refused start leaves one behind).
       zone = 'inside';
       await c.setRun(true, false, () => true);
       expect(c.state.fight).toBe(false);
-      expect(c.hasQuestTarget).toBe(true);
+      // The controller owns the invariant: a refused start leaves no rule behind, whoever asked.
+      expect(c.hasQuestTarget).toBe(false);
       c.stop('player');
       expect(c.hasQuestTarget).toBe(false);
       // The run stops itself: the character dies.
@@ -227,6 +228,29 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(api.routine.targetFilter).toBeNull();
       // Off again: the same answer, nothing restarted.
       expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 1 });
+    });
+
+    it('a death counts only for a creature the run went for: one the filter evaluated but nobody attacked does not', async () => {
+      const c = controller();
+      const autoplay = bridge(c);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      // The filter looks at every monster in reach; it passes this one, and no attack or cast is ever sent at it (a golem another session killed).
+      expect(probe(GOLEM)).toBe(true);
+      expect(host.sent.some((x) => x.startsWith('attack '))).toBe(false);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ ok: true, targetDied: 0 });
+      // The same creature, now fought by the run: its death counts.
+      monster(GOLEM, 5);
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      await step(3000);
+      expect(attacked(GOLEM)).toBe(true);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 1 });
+      // A creature fought by an EARLIER run (before this run started from off) is not this run's either.
+      await autoplay({ attack: true, nav: false, questTarget: ['Sparring Golem'] });
+      expect(probe(GOLEM)).toBe(true);
+      api.push('target-died', 'Sparring Golem died', GOLEM);
+      expect(await autoplay({ attack: false, nav: false })).toMatchObject({ targetDied: 0 });
     });
 
     it('a start while a run goes keeps the count; a fresh start resets it', async () => {
@@ -386,6 +410,13 @@ describe('the ac_autoplay tool and the AgentPort over it', () => {
     calls.length = 0;
     await TOOL_CALLER.run(caller, () => port.autoplay({ attack: false, nav: false }));
     expect(calls.map((c) => c.args)).toEqual([[{ attack: false, nav: false }]]);
+  });
+
+  it('makeAgentPort.autoplay: an empty questTarget is refused at the port, and no autoplay call reaches the page (an empty list would otherwise mean no filter)', async () => {
+    const r = await TOOL_CALLER.run(caller, () => makeAgentPort('p').autoplay({ attack: true, nav: false, questTarget: [] }));
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('empty');
+    expect(calls).toEqual([]);
   });
 
   it('makeAgentPort.autoplay: a refused start is ok false with the stop reason', async () => {

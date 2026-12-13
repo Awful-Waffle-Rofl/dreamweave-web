@@ -221,7 +221,11 @@ export class AutoPlayController {
         if (this.fight) { this.stop('player'); this.lastStop = null; quest(); }
         await this.navOnlyTo();
       }
-    } finally { this.inFlight--; }
+    } finally {
+      this.inFlight--;
+      // A start that was refused (a Thread zone, no patrol plan) never reached stop(): the rule belongs to a run, so nothing running means none.
+      if (!this.fight && !this.patrol && !this.running) this.questMatch = null;
+    }
   }
 
   /** Nav only: Patrol on with Fight off; the run walks the route and attacks nothing. */

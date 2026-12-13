@@ -2259,6 +2259,16 @@ export class AgentApi {
 
   /** Your attack orders by target: guid → the newest event seq when ac_attack (or a chained attack) went at it. */
   private attackOrders = new Map<number, number>();
+  /** The event seq at which each creature was last made the target of an attack or a cast (guid -> seq), newest 200: what `lastFightSeq` answers. */
+  private fightSeqs = new Map<number, number>();
+  private noteFight(guid: number): void {
+    const g = guid >>> 0;
+    this.fightSeqs.delete(g);
+    this.fightSeqs.set(g, this.seqN);
+    if (this.fightSeqs.size > 200) this.fightSeqs.delete(this.fightSeqs.keys().next().value!);
+  }
+  /** The event seq at which `guid` was last attacked or cast at by this agent (0: never, or not for the last 200 targets). The strict playtest's Auto Fight bridge counts a death only after the run went for the creature. */
+  lastFightSeq(guid: number): number { return this.fightSeqs.get(guid >>> 0) ?? 0; }
   /** The attack orders (as attackOrders) the player's own surface calls sent, not a routine's. */
   private handAttackOrders = new Map<number, number>();
   /** Inside a surface call of the player's (HAND_COMMANDS), synchronously: what it does is theirs, not a routine's. */
@@ -7982,7 +7992,7 @@ export class AgentApi {
       if (why) return { ok: false, message: `${s.name} not cast: ${why}` };
     }
     if (tg && tg !== me) this.host.select(tg);
-    if (tg) this.watchedTarget = tg;
+    if (tg) { this.watchedTarget = tg; if (tg !== me) this.noteFight(tg); }
     // Its name now: a target the bolt kills is gone by the time the outcome is written.
     const tname = tg ? this.nameOf(tg) : '';
     // A cast still winding down (the last one's motion, a use) is the client's "You're too busy!": wait it out first,
@@ -15275,6 +15285,7 @@ export class AgentApi {
       }
       const guid = g;
       this.attackTarget = guid;
+      this.noteFight(guid);
       void this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, dropLeavesFellows: true, ...(opts.drop ? { drop: true } : {}) }).then((r) => {
         if (this.attackTarget !== guid) return; // another order came meanwhile
         const o = this.host.object(guid);
@@ -15340,6 +15351,7 @@ export class AgentApi {
     // kill": #80004f35, 2026-10-18 04:26:28–04:27:30Z, his 60 s wait woke with nothing).
     const order = ++this.attackOrderN;
     this.attackOrders.set(guid, this.seqN);
+    this.noteFight(guid);
     if (this.attackOrders.size > 100) this.attackOrders.delete(this.attackOrders.keys().next().value!);
     if (this.handCalls > 0) { this.handAttackOrders.set(guid, this.seqN); if (this.handAttackOrders.size > 100) this.handAttackOrders.delete(this.handAttackOrders.keys().next().value!); }
     else this.handAttackOrders.delete(guid);

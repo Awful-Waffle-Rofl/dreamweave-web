@@ -11,7 +11,7 @@
  *
  * `questTarget` (creature names or weenie class ids) narrows what the run fights: the controller ANDs it with the engage rule for the run and drops it
  * on every stop (controller.ts QuestTargetMatch). The answer carries the controller's stop reason (`died`, `no-weapon`, `thread`, ... or `player` for
- * this tool's own off) and `targetDied`: how many fought creatures that passed both rules died since the run was started (a start while a run is already
+ * this tool's own off) and `targetDied`: how many fought creatures that passed both rules and that the run attacked or cast at died since the run was started (a start while a run is already
  * going keeps the count; the next fresh start resets it). It never throws.
  */
 import type { AutoStopReason, QuestTargetMatch } from './controller.js';
@@ -33,6 +33,8 @@ export interface AutoplayDriver {
 /** The slice of AgentApi it reads: the event ring (`target-died`, with the creature's guid). */
 export interface AutoplayEvents {
   currentSeq(): number;
+  /** The event seq at which the agent last attacked or cast at this creature (0: never); a death counts only for a creature the run went for. */
+  lastFightSeq(guid: number): number;
   eventsSince(seq: number): Array<{ seq: number; type: string; guid?: number }>;
 }
 
@@ -79,12 +81,16 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
   let engaged = new Set<number>();
   let died = new Set<number>();
   let mark = d.events.currentSeq();
+  /** The event seq when the run was last started from off: a creature fought before it is not this run's. */
+  let runStart = mark;
   let stopPoll: (() => void) | null = null;
 
   const readDeaths = (): void => {
     for (const e of d.events.eventsSince(mark)) {
       mark = Math.max(mark, e.seq);
-      if (e.type === 'target-died' && e.guid !== undefined && engaged.has(e.guid >>> 0)) died.add(e.guid >>> 0);
+      // Passed both rules AND the run went for it: the filter is consulted for every monster in reach, and a death seen nearby (another
+      // session on a shared copy, a fellow) is not this run's kill.
+      if (e.type === 'target-died' && e.guid !== undefined && engaged.has(e.guid >>> 0) && d.events.lastFightSeq(e.guid) > runStart) died.add(e.guid >>> 0);
     }
   };
   const polling = (on: boolean): void => {
@@ -119,7 +125,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       if (rule === null) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
     }
     const wasActive = c.state.fight || c.state.patrol;
-    if (!wasActive) { engaged = new Set(); died = new Set(); mark = d.events.currentSeq(); }
+    if (!wasActive) { engaged = new Set(); died = new Set(); mark = d.events.currentSeq(); runStart = mark; }
     readDeaths();
     // Every creature that reaches the controller's filter's second half has passed the engage rule; with no quest list the recorder alone is set.
     const recording: QuestTargetMatch = (guid) => {
@@ -127,7 +133,7 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
       engaged.add(guid >>> 0);
       return true;
     };
-    try { await c.setRun(attack, nav, recording); } catch (e) { return { ok: false, message: `Auto Fight on failed: ${(e as Error).message ?? String(e)}` }; }
+    try { await c.setRun(attack, nav, recording); } catch (e) { await c.setRun(false, false).catch(() => undefined); polling(false); return { ok: false, message: `Auto Fight on failed: ${(e as Error).message ?? String(e)}` }; }
     const now = c.state;
     if (!now.fight && !now.patrol) {
       // Refused or stopped while starting. A refusal that left nothing to stop (a Thread zone) still leaves the rule set: drop it.

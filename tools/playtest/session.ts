@@ -99,6 +99,8 @@ export function makeAgentPort(profile: string): AgentPort {
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
     autoplay: async (opts) => {
+      // An empty list must not reach the tool: it reads '' as "no list" and the run would fight everything the engage rule allows.
+      if (opts.questTarget !== undefined && opts.questTarget.length === 0) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
       const o = await TOOL_BY_NAME.get('ac_autoplay')!.run({
         profile, attack: opts.attack, nav: opts.nav, ...(opts.questTarget ? { quest_target: opts.questTarget.join(',') } : {}),
       });
