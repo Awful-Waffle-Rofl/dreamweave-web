@@ -4,9 +4,9 @@
  *   opaque  no blend, depth test + write                           (u_pass 0)
  *   clip    blend ONE / INV_SRC_ALPHA, alpha test, depth write     (u_pass 1; the clip list, drawn after opaque)
  *   alpha   blend SRC_ALPHA / INV_SRC_ALPHA, depth test, no write  (u_pass 2; the alpha list, drawn last)
- *   punch   colour writes off, depth test + write                  (depth-only)
+ *   punch   colour writes off, depth ALWAYS + write at the far plane (depth-only: erases the terrain's depth inside a doorway)
  *   land    like opaque, with the land program
- *   opaqueLequal  opaque with depthFunc LEQUAL (the redraw after a punch stamped the same depth)
+ *   opaqueLequal  opaque with depthFunc LEQUAL
  *   cell    like opaque, with the `cell` program (env-cell geometry; see PIPE_CELL)
  * Additive surfaces (dst ONE) are a per-surface blend: the world model adds pipelines for them in M1-5. All cull back faces
  * (the arena's winding is already acgl2's CCW-front: see the winding contract in the README); `land` too.
@@ -19,7 +19,7 @@ export const PIPE_MESH_CLIP = 1;
 export const PIPE_MESH_ALPHA = 2;
 export const PIPE_PUNCH = 3;
 export const PIPE_LAND = 4;
-/** Opaque mesh with a LEQUAL depth test: the redraw that must pass at the exact depth a PIPE_PUNCH stamped. */
+/** Opaque mesh with a LEQUAL depth test. */
 export const PIPE_MESH_OPAQUE_LEQUAL = 5;
 /**
  * The other blend factors SetSurface can pick for a delayed (alpha-list) batch, each an alpha-list pipeline (u_pass 2, depth test, no
@@ -79,7 +79,8 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_MESH_OPAQUE] = { ...base, program: mesh, programMulti: meshMulti, pass: 0 };
   out[PIPE_MESH_CLIP] = { ...base, program: mesh, programMulti: meshMulti, pass: 1, blend: { src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA } };
   out[PIPE_MESH_ALPHA] = { ...base, program: mesh, programMulti: meshMulti, pass: 2, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA } };
-  out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false };
+  // Retail's portal punch (DrawPortalPolyInternal @ 0059bc90): DEPTHTEST_ALWAYS with depth write on, and the program puts every vertex at the far plane (shaders/punch.ts): the terrain's depth is erased inside the doorway.
+  out[PIPE_PUNCH] = { ...base, program: punch, programMulti: punchMulti, pass: 0, colorWrite: false, depthFunc: gl.ALWAYS };
   out[PIPE_CELL] = { ...base, program: cell, programMulti: cellMulti, pass: 0 };
   out[PIPE_MESH_OPAQUE_LEQUAL] = { ...base, program: mesh, programMulti: meshMulti, pass: 0, depthFunc: gl.LEQUAL };
   out[PIPE_LAND] = { ...base, program: programs.get('land'), pass: 0 };

@@ -713,9 +713,12 @@ it. D3D interpolates that factor in screen space; the varying carries `vec2(f * 
 the screen-space value exactly (GLSL ES 3.00 has no `noperspective`). three.js does something else (an sRGB round trip and a
 per-fragment smoothstep): `tools/acgl2-capture-three-programs.ts` prints it, and `shaders/common.ts` says why acgl2 differs.
 
-Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. A redraw that must pass at
-the depth a punch just stamped uses `PIPE_MESH_OPAQUE_LEQUAL`; every vertex shader declares `invariant gl_Position` so the two
-programs produce the same depth.
+Depth: retail's Z compare is LESS (`zfuncVal`, SetSurface `0059c4d0`), so the standard pipelines use LESS. The portal punch is the exception
+(`D3DPolyRender::DrawPortalPolyInternal @ 0059bc90`): DEPTHTEST_ALWAYS with depth write on and every vertex at z = 0.99999899 (the far plane),
+colour off. `PIPE_PUNCH` tests ALWAYS and `shaders/punch.ts` forces NDC z to `PUNCH_NDC_Z`, so the punch ERASES the terrain's depth inside the
+doorway and the building's cells drawn after it show through the terrain (a punch that stamped the polygon's real depth blocked every interior surface
+behind the doorway plane: the 2026-12-13 owner reports of building interiors missing from outside). `PIPE_MESH_OPAQUE_LEQUAL` stays for a redraw that must
+pass at an exact depth; every vertex shader declares `invariant gl_Position` so two programs produce the same depth.
 
 ## Detail textures (A4.6): buildings and env cells only
 

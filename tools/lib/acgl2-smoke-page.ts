@@ -507,11 +507,19 @@ function main(): unknown {
     frame(); // the scenarios below expect the default frame (ambient 1)
   }
 
-  // 9. punch: colour untouched, depth stamped; a LEQUAL redraw at the SAME depth draws, a LESS redraw does not
+  // 9. punch (retail DrawPortalPolyInternal @ 0059bc90): colour untouched, depth ERASED to the far plane inside the polygon (DEPTHTEST_ALWAYS, z 0.99999899): a surface behind
+  //    the punched pixels' earlier depth draws there, and a surface behind the punch's own plane draws too
   const punchOnly = rowsOf(PIPE_PUNCH, -1, [[0, 0]]);
   check('punch: writes no colour', draw(punchOnly), [{ part: 0, want: [0, 0, 0] }]);
-  check('punch then a LEQUAL redraw at the same depth: the surface draws (invariant gl_Position)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
-  check('punch then a LESS redraw at the same depth: depth test fails, nothing draws (retail LESS)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0]])]), [{ part: 0, want: [0, 0, 0] }]);
+  check('punch then a LEQUAL redraw of a nearer surface: the surface draws (the punch is at the far plane)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE_LEQUAL, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
+  check('punch then a LESS redraw of a nearer surface: the surface draws (the punch no longer blocks what is in front of the far plane)', draw([...punchOnly, ...rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0]])]), [{ part: 0, want: R.slice(0, 3) }]);
+  {
+    const nearB = meshBatch(tri(0.3)), farB = meshBatch(tri(0.7)); // ident view / proj: NDC z is the vertex z
+    const terrain = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 1], [1, 1]], nearB); // green stand-ins for the terrain at parts 0 and 1
+    const interior = rowsOf(PIPE_MESH_OPAQUE, bucket4, [[0, 0], [1, 0]], farB); // red surfaces BEHIND the terrain (the interior of a building)
+    check('control, no punch: the terrain hides the farther interior', draw([...terrain, ...interior]), [{ part: 0, want: G.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+    check('punch over part 0 only: the interior shows through the terrain at part 0 and stays hidden at part 1 (the owner doorway bug)', draw([...terrain, ...punchOnly, ...interior]), [{ part: 0, want: R.slice(0, 3) }, { part: 1, want: G.slice(0, 3) }]);
+  }
 
   // 10. land: block-local vertices + Blocks.offset; ambient scale fixed at 1 (objectAmbientScale ignored); blocks 1 and 2 only
   {
