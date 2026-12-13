@@ -317,6 +317,11 @@ export interface Acgl2Dats extends LoaderSources {
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
 
+/** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
+export function skyDrawnThisFrame(world: { readonly landscapeDraws: boolean } | null | undefined): boolean {
+  return world ? world.landscapeDraws : true;
+}
+
 export class Acgl2 {
   readonly gl: WebGL2RenderingContext;
   readonly caps: Capabilities;
@@ -960,7 +965,8 @@ export class Acgl2 {
         w.setDrawnCellLightSet(k, np > 0 ? this.setFor(pick, np) : -1);
       }
     }
-    this.updateLights();
+    // No upload here: the cull that follows adds the per-part sets (`pickPartSet`, retail minimize_object_lighting) to the same table, so `beginFrame` uploads it once,
+    // AFTER the cull. Uploaded here, every set the cull added stayed CPU-only and the shader, reading the uploaded set count, lit those objects with the ambient alone.
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -1024,6 +1030,7 @@ export class Acgl2 {
     this.cameraKnown = true;
     this.prepareCells(f);
     w.cull(f);
+    if (w.cellFrameActive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.particles?.beginFrame(f);
@@ -1168,6 +1175,10 @@ export class Acgl2 {
   drawSky(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
+    // Retail draws the sky only from the landscape draw: `GameSky::Draw @ 00506ff0` has one caller, `LScape::draw @ 00506330` (pass 0 before the blocks, pass 1 after them),
+    // and an indoor view runs LScape::draw only for an outside view through a portal (`PView::DrawCells @ 005a4840`, `outside_view.view_count != 0`). A sealed frame
+    // (cell mode 2, `landscapeDraws` false) therefore has no sky at all: the backdrop stays the clear colour (2026-12-13: the dusk-and-rain sky showed above a sealed hub's walls).
+    if (!skyDrawnThisFrame(this.world)) return 0;
     let drawn = 0;
     // The gradient sphere (M6) is the layer under every sky object: first in pass 0, when the host adopted it for this frame (it draws nothing otherwise).
     const grad = pass === 0 ? this.skyGradient : null;
