@@ -1,8 +1,9 @@
 /**
- * H8 `?animquantum`: the consumers of the knob. AnimatedEntity's own behaviour is pinned in verify-anim-quantum.ts; this pins what
- * ServerObjectManager does with it: a remote object's step goes through `updateQuantised` when the knob is on (and `update` when off), and the
- * part frames handed to the acgl2 feed (`partFramesOf`) are the entity's `posedFrames()`, never the player's live `getPartTransforms()`.
- * The entity is a stub that records which step it was given, so nothing here reads a dat.
+ * 30 Hz limb posing (H8, default on): the consumers of the knob. AnimatedEntity's own behaviour is pinned in verify-anim-quantum.ts; this pins what
+ * ServerObjectManager does with it: every object but the local player's own character (and what that character wields) is handed to the 30 Hz
+ * path, the own character keeps posing every frame (default, `=0`, and the `all` test knob), and the part frames handed to the acgl2 feed
+ * (`partFramesOf`) are the entity's `posedFrames()`, never the player's live `getPartTransforms()`.
+ * The entities are real AnimatedEntity objects over a stubbed MotionManager, so nothing here reads a dat.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
@@ -12,7 +13,8 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { setAnimQuantum } from '../packages/renderer/src/animation/AnimatedEntity.js';
+import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
+import { AnimatedEntity, setAnimQuantum, setAnimQuantumAll, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
 
 const GROUND = 10;
 const LB = 0xa9b40017;
@@ -24,7 +26,7 @@ const SETUP = {
   spheres: [{ origin: { x: 0, y: 0, z: 0.4325 }, radius: 0.436 }, { origin: { x: 0, y: 0, z: 1.09 }, radius: 0.436 }],
 };
 
-afterEach(() => { setAnimQuantum(false); });
+afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 function rig(): ServerObjectManager {
   const t = new TerrainCollision();
@@ -45,52 +47,138 @@ function rig(): ServerObjectManager {
   return som;
 }
 
-const LIVE = [{ origin: { x: 1, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }];
-const HELD = [{ origin: { x: 2, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }];
 
-/** A remote creature at (50, 45) whose entity records which step it was given. */
-function spawn(som: ServerObjectManager, guid: number) {
+type Ent = { e: AnimatedEntity; part: THREE.Object3D; pose: { x: number; steps: number } };
+
+function frame(x: number) { return { origin: { x, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }; }
+
+/** A real entity over one part. The stubbed player reports the whole keyframe `x` and the blended pose `x + 100`. */
+function entity(): Ent {
+  const group = new THREE.Group();
+  const part = new THREE.Object3D();
+  part.name = 'part_0';
+  group.add(part);
+  const e = new AnimatedEntity(group, {} as DatDatabase);
+  const pose = { x: 0, steps: 0 };
+  // The host reads a few members the real MotionManager exposes as getters, so the whole manager is replaced (a field assignment, not Object.assign).
+  Object.defineProperty(e, 'motionManager', { value: {
+    activeMotionTable: null, currentStyleId: 0x8000003c, isPlayingAction: false, isChangingStyle: false, isDead: false,
+    setForwardMotion: () => {}, removeLinkAnimations: () => {},
+    update: () => { pose.steps++; },
+    getPartTransforms: () => [frame(pose.x + 100)],
+    getKeyframePose: () => [frame(pose.x)],
+  } });
+  return { e, part, pose };
+}
+
+/** Another creature at (50, 45) (or an item `wielderId` holds), its entity registered. */
+function spawn(som: ServerObjectManager, guid: number, wielderId = 0): Ent {
   som.createObject({
     guid, name: 'Drudge Slinker', weenieClassId: 193, itemType: 0x10, setupId: 0x020007dd, motionTableId: 0, objectDescriptionFlags: 0 as ObjectDescriptionFlag,
     position: { landblock: LB, x: 50, y: 45, z: GROUND, rw: 1, rx: 0, ry: 0, rz: 0 },
     physicsState: PhysicsState.Gravity, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
-    subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6,
+    subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0.6, wielderId,
   } as unknown as CreateObjectData);
-  const calls = { update: 0, quantised: 0 };
-  const mm = {
-    activeMotionTable: null, currentStyleId: 0x8000003c, isPlayingAction: false, isChangingStyle: false, isDead: false,
-    setForwardMotion: () => {}, removeLinkAnimations: () => {}, getPartTransforms: () => LIVE,
-  };
-  som.registerAnimatedEntity(guid, {
-    motionManager: mm,
-    update: () => { calls.update++; },
-    updateQuantised: () => { calls.quantised++; },
-    posedFrames: () => HELD,
-  } as never);
-  return calls;
+  const ent = entity();
+  som.registerAnimatedEntity(guid, ent.e);
+  return ent;
 }
 
-describe('animquantum consumers (ServerObjectManager)', () => {
-  it('knob off: a remote object steps through update, never updateQuantised', () => {
+/** The own character: registered as the local player, stepped by main.ts (LocalSequenceStep calls `update`), not by updateAnimations. */
+function own(som: ServerObjectManager): Ent {
+  const ent = entity();
+  ent.e.everyFrame = false; // an entity that was not told it is ours: registering it as the local player must put it on the every-frame pose
+  som.registerAnimatedEntity(ME, ent.e, true);
+  som.localPlayerSequenceStepped = true;
+  return ent;
+}
+
+/** `frames` frames of `dt`; the pose x is the frame number. Returns the x each part showed after each frame: the others in order, then the own character's. */
+function run(som: ServerObjectManager, others: Ent[], mine: Ent | null, frames: number, dt: number): number[][] {
+  const shown: number[][] = others.map(() => []);
+  const ownShown: number[] = [];
+  for (let i = 1; i <= frames; i++) {
+    for (const t of others) t.pose.x = i;
+    if (mine) { mine.pose.x = i; mine.e.update(dt); ownShown.push(mine.part.position.x); }
+    som.updateAnimations(dt);
+    others.forEach((t, k) => shown[k].push(t.part.position.x));
+  }
+  if (mine) shown.push(ownShown);
+  return shown;
+}
+
+describe('30 Hz limb posing consumers (ServerObjectManager)', () => {
+  const DT = 0.01; // a 100 fps frame: the 4th frame since a pose reaches 1/30 s
+  const HZ30 = [1, 1, 1, 1, 5, 5, 5, 5];
+  // The every-frame path shows the live (blended) pose, the stub's x + 100; the 30 Hz path shows the whole keyframe, x.
+  const EVERY = [101, 102, 103, 104, 105, 106, 107, 108];
+
+  it('default: another creature poses on the 30 Hz ticks only, the own character on every frame', () => {
     const som = rig();
-    const calls = spawn(som, 0x80000a01);
-    som.updateAnimations(1 / 60);
-    expect(calls).toEqual({ update: 1, quantised: 0 });
+    const other = spawn(som, 0x80000a01);
+    const mine = own(som);
+    const [shownOther, shownOwn] = run(som, [other], mine, 8, DT);
+    expect(shownOther).toEqual(HZ30);
+    expect(shownOwn).toEqual(EVERY);
+    expect(other.pose.steps).toBe(8); // the sequence itself still steps every frame
   });
 
-  it('knob on: a remote object steps through updateQuantised, never update', () => {
+  it('?animquantum=0: both pose every frame', () => {
     const som = rig();
-    const calls = spawn(som, 0x80000a02);
-    setAnimQuantum(true);
-    som.updateAnimations(1 / 60);
-    som.updateAnimations(1 / 60);
-    expect(calls).toEqual({ update: 0, quantised: 2 });
+    setAnimQuantum(false);
+    const other = spawn(som, 0x80000a02);
+    const mine = own(som);
+    const [shownOther, shownOwn] = run(som, [other], mine, 8, DT);
+    expect(shownOther).toEqual(EVERY);
+    expect(shownOwn).toEqual(EVERY);
   });
 
-  it('the part frames the acgl2 feed reads are the entity posedFrames, not the player live frames', () => {
+  it('?animquantum=all (the test knob): the own character poses on the 30 Hz ticks too', () => {
     const som = rig();
-    spawn(som, 0x80000a03);
-    expect(som.partFramesOf(0x80000a03)).toBe(HELD);
-    expect(som.partFramesOf(0x80000a03)).not.toBe(LIVE);
+    setAnimQuantumAll(true);
+    const other = spawn(som, 0x80000a03);
+    const mine = own(som);
+    const [shownOther, shownOwn] = run(som, [other], mine, 8, DT);
+    expect(shownOther).toEqual(HZ30);
+    expect(shownOwn).toEqual(HZ30);
+  });
+
+  it('what the own character wields poses every frame; what another creature wields poses at 30 Hz', () => {
+    const som = rig();
+    const mine = own(som);
+    const mineItem = spawn(som, 0x80000b01, ME);
+    const theirs = spawn(som, 0x80000b02, 0x80000a09);
+    const [shownMine, shownTheirs] = run(som, [mineItem, theirs], mine, 8, DT);
+    expect(shownMine).toEqual(EVERY);
+    expect(shownTheirs).toEqual(HZ30);
+  });
+
+  it('an item picked up by the own character mid-run switches to every-frame posing, and back to 30 Hz when it is let go', () => {
+    const som = rig();
+    const item = spawn(som, 0x80000b03);
+    const obj = som.getObject(0x80000b03)!;
+    const shown: number[] = [];
+    for (let i = 1; i <= 24; i++) {
+      if (i === 9) obj.wielderId = ME; // wielded by us from frame 9 (a ParentEvent)
+      if (i === 17) obj.wielderId = 0; // let go from frame 17
+      item.pose.x = i;
+      som.updateAnimations(DT);
+      shown.push(item.part.position.x);
+    }
+    // frames 1-8: 30 Hz ticks (keyframe x); 9-16: every frame (blended x + 100); 17-24: 30 Hz again (held pose is from a different path: rewritten at once)
+    expect(shown.slice(0, 8)).toEqual(HZ30);
+    expect(shown.slice(8, 16)).toEqual([109, 110, 111, 112, 113, 114, 115, 116]);
+    expect(shown[16]).toBe(17); // posed at once on the way back, then held
+    expect(shown.slice(16, 20)).toEqual([17, 17, 17, 17]);
+    expect(shown[20]).toBe(21);
+  });
+
+  it('the part frames the acgl2 feed reads are the entity posedFrames (the held keyframe), not the live blended frames', () => {
+    const som = rig();
+    const other = spawn(som, 0x80000a05);
+    other.pose.x = 3;
+    som.updateAnimations(DT);
+    expect(som.partFramesOf(0x80000a05)![0].origin.x).toBe(3); // the keyframe (x), not the blended 103
+    expect(som.partFramesOf(0x80000a05)).toBe(other.e.posedFrames());
   });
 });

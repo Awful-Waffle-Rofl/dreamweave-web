@@ -43,7 +43,7 @@ export interface ArmSpec {
   readonly feedFx?: boolean;
   /** `knobs.objects.batchEmpty` forced true or false for the arm (`?acgl2batchempty`): the object batch hides a BatchedMesh class while none of its instances is shown. Absent: the host's default. */
   readonly batchEmpty?: boolean;
-  /** H8: remote objects' parts are recomposed at most once per 1/30 s (`acDebug.setAnimQuantum`). Only meaningful with `--time live` (a frozen clock steps nothing). */
+  /** 30 Hz limb posing (`acDebug.setAnimQuantum`), forced for the arm. Absent: the page's value (default ON for every object but the own character). `false` is the old every-frame pose. Only meaningful with `--time live` (a frozen clock steps nothing). */
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
   readonly noPoseBlend?: boolean;
@@ -80,8 +80,7 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-nohorizon', on: true, stopAfter: 'none', noPorted: false, legacy: false, noHorizon: true, exec: 'default', what: 'the acgl2 frame with the Enhanced horizon ring drawn by three (`?acgl2horizon=0`: the frame as it was before M6)' },
   { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false: the frame as it was before the M6 sky takeover)' },
   { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, skyLayers: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
-  { name: 'acgl2-aq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, what: 'the acgl2 frame with remote parts recomposed at most once per 1/30 s (retail update_object quantum; needs --time live)' },
-  { name: 'acgl2-aq-npb', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: true, noPoseBlend: true, what: 'acgl2-aq plus the keyframe pose blend off (whole keyframes, as retail get_curr_animframe)' },
+  { name: 'acgl2-noaq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: false, what: 'the acgl2 frame with every object posed every frame (the pre-30 Hz behaviour; the plain acgl2 arm poses all but the own character at 30 Hz, retail update_object quantum; needs --time live)' },
   { name: 'three-noshadow', on: false, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'three.js draws the whole frame with the gfx shadows effect off (three minus this = the shadow price on three)' },
   { name: 'acgl2-noshadow', on: true, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'the acgl2 frame with the gfx shadows effect off (the baseline for acgl2-keepcasters)' },
   { name: 'acgl2-keepcasters', on: true, stopAfter: 'none', noPorted: false, legacy: false, keepCasters: true, exec: 'default', what: 'the acgl2 frame with `knobs.keepShadowCasters` alone: three shadow maps include the roots acgl2 draws (nothing else of acgl2-legacy changes)' },
@@ -176,7 +175,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers === true)}, aq = ${JSON.stringify(s.animQuantum === true)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, skyLayers = ${JSON.stringify(s.skyLayers === true)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -199,8 +198,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   let shadowsWas = null;
   if (noShadow && (!gfxApi || !gfxApi.get || !gfxApi.setEffects)) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
   const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
-  if (aq && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
-  if (typeof dbg.setAnimQuantum === 'function') dbg.setAnimQuantum(aq);
+  if (aq !== null && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
+  if (aq !== null) dbg.setAnimQuantum(aq);
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(!npb);
   const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
   if (inst && on) {
