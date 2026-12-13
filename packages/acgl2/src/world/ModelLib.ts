@@ -32,6 +32,7 @@ import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
 import { SURFACE_FLAG_ADDITIVE, type SurfaceRecords, type SurfaceRecord } from '../gl/DataTextures.js';
 import { buildPickGeometry, type PickGeometry } from './Pick.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, alphaPipelineFor } from '../draw/Pipelines.js';
+import { SURF_NO_CAST, hasCutoutTexels, isTranslucentOnlyType, partCasterBits, surfaceCasterClass } from './PartCaster.js';
 
 /** The world's data. `portal` is client_portal.dat, `cell` client_cell_1.dat; `region` the parsed 0x13000000 RegionDesc. */
 export interface ModelSources {
@@ -147,9 +148,9 @@ type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; i
 
 /**
  * `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). `id` is set
- * only when the layer holds a SHRUNK copy of the image (`acquire`'s `shrink`): the id it is held under, which differs from the one asked for.
+ * only when the layer holds a SHRUNK copy of the image (`acquire`'s `shrink`): the id it is held under, which differs from the one asked for. `cutouts`: the image has cut-out texels (M6 caster rule).
  */
-type Acquired = { h: LayerHandle; paletted: boolean; id?: string } | typeof REFUSED | null;
+type Acquired = { h: LayerHandle; paletted: boolean; cutouts: boolean; id?: string } | typeof REFUSED | null;
 const REFUSED = Symbol('refused');
 
 /**
@@ -207,7 +208,7 @@ export class ModelLib {
   private readonly surfaceBindings = new Map<number, Binding>();
   private readonly bindingBySlot = new Map<number, Binding>();
   /** Texture images this library holds layers for: size/wrap key and whether the image is paletted. A refused (null) acquire is never recorded. */
-  private readonly images = new Map<string, { key: { width: number; height: number; wrap: 'clamp' | 'repeat' }; paletted: boolean }>();
+  private readonly images = new Map<string, { key: { width: number; height: number; wrap: 'clamp' | 'repeat' }; paletted: boolean; cutouts: boolean | undefined }>();
   private readonly slotPipeline: number[] = [];
   private nextSlot = 0;
   private readonly freeSlots: number[] = [];
@@ -249,18 +250,21 @@ export class ModelLib {
    * Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). `REFUSED` = decoded but the arrays are
    * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
    */
-  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false): Acquired {
+  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false, scanCutouts = false): Acquired {
     const have = this.images.get(id);
     if (have) {
       const h = this.textures.acquire(id, have.key, NO_BYTES);
-      return h ? { h, paletted: have.paletted } : REFUSED;
+      if (!h) return REFUSED;
+      // Cut-out texels (shadow casters, `PartCaster.ts`) are scanned only for a Translucent-only surface, from a decode kept nowhere: an image first decoded for another surface is decoded once more.
+      if (scanCutouts && have.cutouts === undefined) { const img = decode(); have.cutouts = img ? hasCutoutTexels(img.data, img.width, img.height) : true; }
+      return { h, paletted: have.paletted, cutouts: have.cutouts ?? true };
     }
     const img = decode();
     if (!img) return null;
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
     const h = this.textures.acquire(id, key, img.data);
     if (!h) {
-      const s = shrink ? this.acquireShrunk(id, img, clamp) : REFUSED;
+      const s = shrink ? this.acquireShrunk(id, img, clamp, scanCutouts) : REFUSED;
       // Pressure is set by any refusal that reaches here, including the inner one at a shrink step: a refusal at ~1 sets it even when ~2 then succeeds, which is real pressure.
       // Only a shrink whose FIRST step found room leaves it alone, so that case does not make the next load evict idle objects.
       if (s === REFUSED) this.pressure = true;
@@ -268,23 +272,24 @@ export class ModelLib {
       return s;
     }
     const paletted = isPalettedImage(img);
-    this.images.set(id, { key, paletted });
-    return { h, paletted };
+    const cutouts = scanCutouts ? hasCutoutTexels(img.data, img.width, img.height) : undefined;
+    this.images.set(id, { key, paletted, cutouts });
+    return { h, paletted, cutouts: cutouts ?? true };
   }
 
   /**
    * The full-size image found no bucket (the byte budget is spent, or its size's bucket is at its layer limit): take a layer for a half-size copy, then a quarter,
    * up to SHRINK_STEPS_MAX. The copy is held under `<id>~<n>`, shared by every surface that shrinks the same image the same amount. REFUSED when no size fits.
    */
-  private acquireShrunk(id: string, img: RgbaImage, clamp: boolean): Acquired {
+  private acquireShrunk(id: string, img: RgbaImage, clamp: boolean, scanCutouts: boolean): Acquired {
     const paletted = isPalettedImage(img);
     let w = img.width, h = img.height;
     for (let n = 1; n <= SHRINK_STEPS_MAX; n++) {
       if (w <= 1 && h <= 1) break;
       w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
       const sid = `${id}~${n}`;
-      const r = this.acquire(sid, () => { const small = downsampleRGBA(img, n); return paletted ? markPalettedImage(small) : small; }, clamp);
-      if (r && r !== REFUSED) return { h: r.h, paletted: r.paletted, id: sid };
+      const r = this.acquire(sid, () => { const small = downsampleRGBA(img, n); return paletted ? markPalettedImage(small) : small; }, clamp, false, scanCutouts);
+      if (r && r !== REFUSED) return { h: r.h, paletted: r.paletted, cutouts: r.cutouts, id: sid };
     }
     return REFUSED;
   }
@@ -339,15 +344,16 @@ export class ModelLib {
     let baseImageId = ''; // the full-size image this binding stands for: `imageId` unless it holds a shrunk copy (`<id>~n`)
     let paletted = false;
     let degraded = false;
+    let cutouts = true; // unknown or unreadable counts as having cut-out texels (as the host's textureHasCutouts)
     let type = s ? s.type : 0;
     if (s) {
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true);
+        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true, isTranslucentOnlyType(s.type));
         if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
-        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
+        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -370,6 +376,7 @@ export class ModelLib {
     const rec = this.recordFor(s, type, layer, paletted);
     const slot = this.freeSlots.pop() ?? this.nextSlot++;
     this.surfaces.set(slot, rec);
+    this.setSlotCaster(slot, s, type, cutouts);
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
@@ -377,6 +384,39 @@ export class ModelLib {
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
+  }
+
+  /** Per surface slot: its shadow-caster class (`PartCaster.ts` SURF_*), fixed when the slot's binding is made (rewritten when a degraded one is upgraded). */
+  private slotCasterCls = new Uint8Array(256);
+
+  private setSlotCaster(slot: number, s: Surface | null, type: number, cutouts: boolean): void {
+    if (slot >= this.slotCasterCls.length) { const g = new Uint8Array(Math.max(slot + 1, this.slotCasterCls.length * 2)); g.set(this.slotCasterCls); this.slotCasterCls = g; }
+    // A clip surface's alpha test needs its texture: the surface declares one (an image or a clip map with a texture id).
+    const textured = s !== null && ((s.type & (SurfaceType.Base1Image | SurfaceType.Base1ClipMap)) !== 0) && s.origTextureId !== 0;
+    this.slotCasterCls[slot] = s === null ? SURF_NO_CAST : surfaceCasterClass(type, (type & SurfaceType.Translucent) !== 0 ? s.translucency : 0, textured, cutouts);
+  }
+
+  /** Shadow-caster class of surface slot `slot` (`PartCaster.ts` SURF_NO_CAST / SURF_OPAQUE / SURF_CLIP). */
+  slotCaster(slot: number): number { return slot < this.slotCasterCls.length ? this.slotCasterCls[slot] : SURF_NO_CAST; }
+
+  /** Shadow-caster class of batch row `row` (its surface slot's class: the base surface, whatever an ObjDesc remap draws it with). */
+  batchCaster(row: number): number { return this.slotCaster(this.batches.slot[row]); }
+
+  /** Alpha-test reference (0..1) the surface slot's clip batches are drawn with; 0 for a slot with no alpha test. */
+  slotAlphaRef(slot: number): number { return this.surfaces.tex.shadow[slot * 8 + 2] ?? 0; }
+
+  /**
+   * M6 S1: the part-level caster bits of `chain` (`PartCaster.ts partCasterBits`): read from its LEVEL-0 mesh's batches (an env cell's own mesh never casts) and that mesh's
+   * radius (the host's rule ignores every scale). `character` = a creature's or the player's part (near cascade only, any size).
+   */
+  casterBits(chain: number, character: boolean): number {
+    const c = this.chains[chain];
+    if (!c || c.dead) return 0;
+    const mi = c.levelMesh.length > 0 && c.levelMesh[0] >= 0 ? c.levelMesh[0] : c.boundsMesh;
+    const m = mi >= 0 ? this.meshes[mi] : undefined;
+    if (!m || m.dead || m.cell) return 0;
+    const first = m.batchStart;
+    return partCasterBits(m.batchEnd - first, (k) => this.batchCaster(first + k), m.radius, character);
   }
 
   /** The surface record of a surface drawn with `layer`. */
@@ -415,12 +455,13 @@ export class ModelLib {
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
-      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, flat);
+      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, flat, isTranslucentOnlyType(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) { b.degraded = false; continue; } // undecodable: final, never retried
       const old = b.imageId;
       b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
       this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
+      this.setSlotCaster(b.slot, s, s.type, r.cutouts);
       delete this.slotBucket[b.slot];
       for (const m of this.meshes) {
         if (m.dead) continue;
@@ -502,11 +543,12 @@ export class ModelLib {
     const decode = (): RgbaImage | null => {
       try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; }
     };
-    let r = this.acquire(imageId, decode, clamp);
-    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, clamp);
+    const scan = isTranslucentOnlyType(s.type);
+    let r = this.acquire(imageId, decode, clamp, scan);
+    if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, decode, clamp, scan);
     if (r === REFUSED) return OVERRIDE_REFUSED;
-    let layer: LayerHandle, held: string, paletted = false;
-    if (r) { layer = r.h; held = imageId; paletted = r.paletted; } else {
+    let layer: LayerHandle, held: string, paletted = false, ocut = true;
+    if (r) { layer = r.h; held = imageId; paletted = r.paletted; ocut = r.cutouts; } else {
       // Undecodable: the surface's solid colour for good, as surfaceBinding falls back.
       const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
       const sc = this.solidAcquire(s.colorValue ? s.colorValue & 0xffffff : unlit ? 0xffffff : 0xcccccc) ?? this.missingAcquire();
@@ -515,6 +557,7 @@ export class ModelLib {
     }
     const slot = this.freeSlots.pop() ?? this.nextSlot++;
     this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
+    this.setSlotCaster(slot, s, s.type, ocut);
     delete this.slotBucket[slot];
     const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, palette: src.paletteColors?.slice(), refs: 1 };
     this.overrides.set(key, ob);

@@ -68,6 +68,8 @@ export interface Acgl2FrameDeps {
   stopAfter?: 'none' | 'sky' | 'opaque' | 'main';
   /** GPU bisect (knobs.gpuProbe): what acgl2's sky pass 0, opaque pass and alpha pass run under (not sky pass 1). Default 'none'. */
   gpuProbe?: 'none' | 'discard' | 'scissor';
+  /** M6 sun shadow: run right after `acgl2.beginFrame` (the part rows and block offsets are this frame's), before the sky and opaque passes. Absent: no shadow work. */
+  shadow?: () => void;
 }
 
 export type Acgl2Phase = 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha';
@@ -212,6 +214,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
+    d.shadow?.();
     const probeOn = probeBegin(renderer, d.gpuProbe);
     try {
       if (skyPivots) { phase = 'drawSky'; acgl2.drawSky!(target, 0); }
