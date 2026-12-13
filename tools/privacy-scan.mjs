@@ -2,7 +2,7 @@
 /**
  * Privacy scan CLI (see tools/privacy-scan-lib.mjs for the rules). Scans what a push or a PR ADDS.
  *
- *   node tools/privacy-scan.mjs --pre-push [--upstream origin/main]    reads git's pre-push stdin
+ *   node tools/privacy-scan.mjs --pre-push [--upstream origin/main] [--remote origin]    reads git's pre-push stdin
  *   node tools/privacy-scan.mjs --base origin/main --head <sha>        a PR: merge-base(base, head)..head
  *   node tools/privacy-scan.mjs --history 200 [--rev origin/main]      noise measurement, always exits 0
  *   --layer-a-only   skip Layer B without a notice (CI: the personal file cannot exist there)
@@ -23,6 +23,14 @@
  * a git error, an unusable Layer B file or pattern, a failed refresh of origin/main, a shallow clone or a missing
  * origin/main. A failed scan is never read as clean. DREAMWEAVE_PRIVACY_NO_FETCH=1 accepts a stale or missing
  * origin/main (no refresh, no rewrite check).
+ *
+ * A NEW ref (the remote has no copy) is measured against what the remote's branches already have: the commits
+ * scanned are `git rev-list <head> --not <upstream> <the tips git ls-remote --heads <remote> reports, that exist
+ * here>` (the local remote-tracking refs only under DREAMWEAVE_PRIVACY_NO_FETCH=1; when ls-remote fails the scan
+ * falls back to the merge-base with the upstream, which reads more), and the net diff starts at the boundary
+ * commit (one a remote has) with the fewest commits up to the head. A branch cut from a long-lived remote side
+ * branch is therefore judged by its own commits, not by that branch's history, which is already public. --remote
+ * names the remote being pushed to (the hook passes git's own argument); default: the upstream's remote.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -41,19 +49,62 @@ function git(repo, args) {
   return { ok: r.status === 0, out: (r.stdout || '').trim() };
 }
 
-/** The commit a pushed ref's new content is measured against: what the remote already has. */
-function resolveBase(repo, lsha, rsha, upstream) {
+/**
+ * The commit a pushed ref's new content is measured against: what the remote already has.
+ * An existing remote ref: the merge-base with its old tip. A NEW ref: the commits to scan are exactly the ones no
+ * branch the remote has (`exclude`, see remoteExclude; nor the upstream) has, so a branch cut from a long-lived remote
+ * side branch is judged by its own commits, not by that side branch's whole history since it left main (those commits
+ * are already public). The base is then the boundary commit (on a remote) with the fewest commits up to lsha, and
+ * `exclude` carries the remote's tips into every range. No usable exclude set (null: unknown remote, ls-remote
+ * failed) or no remote copy at all falls back to the merge-base with the upstream (over-scan, never under).
+ */
+function resolveBase(repo, lsha, rsha, upstream, exclude) {
   if (rsha && rsha !== ZERO && git(repo, ['cat-file', '-e', `${rsha}^{commit}`]).ok) {
     const mb = git(repo, ['merge-base', rsha, lsha]);
-    if (mb.ok && mb.out) return { base: mb.out, note: null };
+    if (mb.ok && mb.out) return { base: mb.out, note: null, exclude: [] };
+  }
+  if (exclude) {
+    const rl = git(repo, ['rev-list', '--boundary', lsha, '--not', ...(upstream ? [upstream] : []), ...exclude]);
+    if (rl.ok) {
+      const boundary = rl.out.split('\n').filter((l) => l.startsWith('-')).map((l) => l.slice(1).trim()).filter(Boolean);
+      if (boundary.length === 0 && !rl.out) return { base: lsha, note: null, exclude, exact: true }; // every commit is already on a remote
+      let best = null;
+      for (const b of boundary) {
+        const n = Number(git(repo, ['rev-list', '--count', `${b}..${lsha}`]).out);
+        if (Number.isFinite(n) && (!best || n < best.n)) best = { b, n };
+      }
+      if (best) return { base: best.b, note: null, exclude, exact: true };
+    }
   }
   const mb = git(repo, ['merge-base', lsha, upstream]);
-  if (mb.ok && mb.out) return { base: mb.out, note: null };
+  if (mb.ok && mb.out) return { base: mb.out, note: null, exclude: [] };
   const parent = git(repo, ['rev-parse', '--verify', '-q', `${lsha}~1`]);
   return {
     base: parent.ok ? parent.out : EMPTY_TREE,
     note: `no base found for ${lsha.slice(0, 12)} (no remote copy, no ${upstream}); scanning the tip commit only`,
+    exclude: [],
   };
+}
+
+/**
+ * The revision arguments that stand for "what the remote has already": the tips `git ls-remote --heads <remote>`
+ * reports, which exist locally. The server is asked, not the local remote-tracking refs, because a branch deleted or
+ * force-pushed on the server (a purged leak) stays in a stale local `refs/remotes/<remote>/*`, and a branch cut from
+ * it would then be read as public. A tip the server has and this clone lacks is skipped (over-scan). Returns null
+ * when it cannot be known (no remote, ls-remote fails or times out): the caller then falls back to the merge-base
+ * with the upstream, which scans more. DREAMWEAVE_PRIVACY_NO_FETCH=1 is the offline mode and uses the local refs.
+ */
+function remoteExclude(repo, remote) {
+  if (!remote) return null;
+  if (NO_FETCH()) return [`--remotes=${remote}`];
+  const r = spawnSync('git', ['-C', repo, 'ls-remote', '--heads', remote], { encoding: 'utf8', timeout: 20000 });
+  if (r.status !== 0) return null;
+  const tips = new Set();
+  for (const row of (r.stdout || '').split('\n')) {
+    const sha = row.split(/\s+/)[0];
+    if (/^[0-9a-f]{40,64}$/.test(sha) && git(repo, ['cat-file', '-e', `${sha}^{commit}`]).ok) tips.add(sha);
+  }
+  return [...tips];
 }
 
 /**
@@ -125,10 +176,10 @@ function rewriteRefusal(repo, ref, head, upstream) {
     + '  or cherry-pick its commits onto a fresh branch from the new main. Pushing it as is would bring the old commits back.';
 }
 
-/** The range a scan covers: head, minus what the remote branch and the upstream already have. */
-function rangeArgs(base, head, upstream) {
+/** The range a scan covers: head, minus what the remote branch, the upstream and (a new ref) the remote's branches already have. */
+function rangeArgs(base, head, upstream, exclude = []) {
   if (base === EMPTY_TREE) return ['-n', '1', head];
-  return [head, '--not', base, ...(upstream ? [upstream] : [])];
+  return [head, '--not', base, ...(upstream ? [upstream] : []), ...exclude];
 }
 
 /**
@@ -137,8 +188,8 @@ function rangeArgs(base, head, upstream) {
  * identity on every new commit.
  * @param {(file: string, line: number|null, text: string, commit: string|null, waiver: boolean, layerAOnly?: boolean) => void} collect
  */
-function scanMetadata(repo, base, diffBase, head, upstream, identity, collect) {
-  const range = rangeArgs(base, head, upstream);
+function scanMetadata(repo, base, diffBase, head, upstream, exclude, identity, collect) {
+  const range = rangeArgs(base, head, upstream, exclude);
   for (const rec of gitOut(repo, ['log', '-z', '--format=%H%n%an <%ae>%n%cn <%ce>%n%B', ...range]).split('\0')) {
     const lines = rec.split('\n');
     const sha = (lines[0] || '').trim();
@@ -219,7 +270,7 @@ function gzCandidates(numstat) {
   return [...out];
 }
 
-async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) {
+async function scanRange(repo, base, head, layerB, { upstream, identity, ref, exclude = [], exact = false }) {
   const hits = [];
   const collect = (file, line, text, commit, waiver = true) => {
     // A UTF-16 file (PowerShell 5.1 writes one by default) reaches us as text full of NULs: scan it with them stripped too.
@@ -234,13 +285,13 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
   // the net diff below). Merge commits show no diff here; their resolution is covered by the net diff. --text
   // makes git show a file it calls binary (one NUL byte is enough) as the text it also is.
   const common = ['-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv'];
-  const gl = gitLines(repo, ['log', '-p', ...common, '--no-merges', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream)]);
+  const gl = gitLines(repo, ['log', '-p', ...common, '--no-merges', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream, exclude)]);
   await scanDiffStream(gl.lines, collect);
   await gl.done;
   // The net diff starts where the branch leaves the upstream, so what main already has (after a rebase or a
   // merge from main) is not re-read. The cost: a leak an earlier, overridden push already published is read again.
   let diffBase = base;
-  if (upstream && base !== EMPTY_TREE) {
+  if (upstream && base !== EMPTY_TREE && !exact) {
     const mb = git(repo, ['merge-base', head, upstream]);
     if (mb.ok && mb.out) diffBase = mb.out;
   }
@@ -249,7 +300,7 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
   await g.done;
   // Gzip content: each commit's own copy (a value added in one commit and removed in the next), then the net result.
   {
-    const per = gitOut(repo, ['log', '--no-merges', '--no-renames', '--numstat', '--diff-filter=AM', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream)]);
+    const per = gitOut(repo, ['log', '--no-merges', '--no-renames', '--numstat', '--diff-filter=AM', '--format=COMMIT:%H', ...rangeArgs(base, head, upstream, exclude)]);
     let sha = null;
     const chunks = new Map();
     for (const l of per.split('\n')) {
@@ -260,7 +311,7 @@ async function scanRange(repo, base, head, layerB, { upstream, identity, ref }) 
     const net = base === EMPTY_TREE ? [] : gzCandidates(gitOut(repo, ['diff', '--numstat', '--no-renames', '--diff-filter=AM', '--ignore-submodules', diffBase, head]));
     scanGzips(repo, head, net, collect, (f, t) => hits.push({ file: f, line: null, layer: 'A', commit: null, kind: 'gzip', text: t }));
   }
-  scanMetadata(repo, base, diffBase, head, upstream, identity, collect);
+  scanMetadata(repo, base, diffBase, head, upstream, exclude, identity, collect);
   if (ref) scanRefMetadata(repo, ref, head, collect);
   // The net diff repeats most of what the per-commit pass found: keep one report per file and text.
   const seen = new Set();
@@ -287,12 +338,12 @@ function report(hits) {
 }
 
 function parseArgs(argv) {
-  const o = { upstream: 'origin/main', repo: process.cwd(), rev: 'origin/main' };
+  const o = { upstream: 'origin/main', repo: process.cwd(), rev: 'origin/main', remote: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pre-push') o.prePush = true;
     else if (a === '--layer-a-only') o.layerAOnly = true;
-    else if (['--base', '--head', '--upstream', '--repo', '--history', '--rev'].includes(a)) o[a.slice(2)] = argv[++i];
+    else if (['--base', '--head', '--upstream', '--repo', '--history', '--rev', '--remote'].includes(a)) o[a.slice(2)] = argv[++i];
     else throw new Error(`unknown argument: ${a}`);
   }
   return o;
@@ -345,20 +396,24 @@ async function main() {
 
   if (o.history) { await history(o, layerB); return 0; }
 
-  /** @type {{base: string, head: string, label: string, upstream?: string, identity?: boolean, ref?: string}[]} */
+  /** @type {{base: string, head: string, label: string, upstream?: string, identity?: boolean, ref?: string, exclude?: string[], exact?: boolean}[]} */
   const ranges = [];
   const refusals = [];
   if (o.prePush) {
     refreshUpstream(o.repo, o.upstream);
     const upstream = git(o.repo, ['rev-parse', '--verify', '-q', `${o.upstream}^{commit}`]).ok ? o.upstream : undefined;
+    // The remote being pushed to (git hands its name to the hook; a URL is not one): its branches are public already.
+    const named = o.remote && git(o.repo, ['remote', 'get-url', o.remote]).ok ? o.remote : '';
+    const remote = named || (o.upstream.includes('/') ? o.upstream.split('/')[0] : '');
+    const remoteTips = remoteExclude(o.repo, remote);
     for (const row of (await readStdin()).split('\n')) {
       const [lref, lsha, , rsha] = row.trim().split(/\s+/);
       if (!lsha || lsha === ZERO) continue; // a delete pushes no content
-      const { base, note } = resolveBase(o.repo, lsha, rsha, o.upstream);
+      const { base, note, exclude, exact } = resolveBase(o.repo, lsha, rsha, o.upstream, remoteTips);
       if (note) console.error(`privacy-scan: ${note}`);
       const refusal = rewriteRefusal(o.repo, lref, lsha, o.upstream);
       if (refusal) refusals.push(refusal);
-      ranges.push({ base, head: lsha, label: lref, upstream, identity: true, ref: lref });
+      ranges.push({ base, head: lsha, label: lref, upstream, identity: true, ref: lref, exclude, exact });
     }
   } else if (o.base && o.head) {
     const mb = git(o.repo, ['merge-base', o.base, o.head]);
