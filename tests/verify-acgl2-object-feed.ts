@@ -171,7 +171,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -1717,7 +1717,7 @@ describe('acgl2 object feed: detach (?acgl2detach=1)', () => {
   it('an object acgl2 stopped drawing (its root hidden by the host) is no longer a drawn root after the next update', () => {
     const [a] = withMesh.filter((o) => !recoloured(o));
     const r = rig([a]);
-    r.run(1);
+    r.run(2);
     expect(r.feed.drewRoot(a.mesh)).toBe(true);
     a.mesh.visible = false;
     r.run(1);

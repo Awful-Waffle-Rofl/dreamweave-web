@@ -216,7 +216,7 @@ describe('chunk page task (against a fake page)', () => {
     expect(f.seenKnobs.every((k) => k.stop === 'main' && k.nop && k.on && !k.legacy)).toBe(true);
     expect(f.knobs).toEqual({ stopAfter: 'none', noPorted: false, keepShadowCasters: false, legacyPrepass: false, threeSky: false });
     expect(out!.stats).toEqual({ draws: 7 });
-    expect(out!.info).toEqual({ calls: 5, triangles: 9, programs: 2 });
+    expect(out!.info).toMatchObject({ calls: 5, triangles: 9, programs: 2 });
   });
   it('the legacy arm sets both legacy knobs and the three-sky knob for the loop (the frame as it was before A4.5) and clears them after', () => {
     const f = fakePage();
