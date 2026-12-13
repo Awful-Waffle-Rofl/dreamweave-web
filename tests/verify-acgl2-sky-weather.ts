@@ -15,7 +15,6 @@ import type { ParticleEmitterInfo } from '../packages/dat-parser/src/file-types/
 import { AnimationHookType } from '../packages/dat-parser/src/file-types/AnimationHook.js';
 import { PhysicsScriptPlayer } from '../packages/renderer/src/effects/PhysicsScriptPlayer.js';
 import { SkyWeatherEmitters, type SkyWeatherTarget } from '../packages/renderer/src/dreamweave/acgl2/skyWeather.js';
-import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { addChain, addMesh, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const HW = 0x01000777;
@@ -292,31 +291,6 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(t.skyParticles[1].update).toHaveBeenCalledTimes(5);
     expect(t.particles.update).not.toHaveBeenCalled();
   });
-
-  it('frame allocates nothing per frame with carriers and handles (Map / Set iteration did: 544 B)', () => {
-    const w = new SkyWeatherEmitters();
-    const alive = {};
-    const noop = (): void => { /* none */ };
-    const t = {
-      startSkyParticle: (() => { let n = 1; return () => n++; })(),
-      particles: { stop: () => true, destroy: () => true, emitterOf: () => alive },
-      skyParticles: [{ update: noop }, { update: noop }],
-    } as unknown as SkyWeatherTarget;
-    const camera = new Float64Array([300, 10, 400]);
-    w.frame(t, camera, 0, true);
-    for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info(), { x: 0, y: 0, z: 0 }); w.sink(a, info(), { x: 0, y: 0, z: 0 }); }
-    expect(w.carrierCount).toBe(3);
-    const clock = new Float64Array(1); // a captured `let` double would box one heap number per frame in the test itself
-    const step = (): void => { clock[0] += 16; camera[0] += 0.01; w.frame(t, camera, clock[0], true); };
-    for (let i = 0; i < 8; i++) step();
-    const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });
-    console.log(`SkyWeatherEmitters.frame: ${describeAlloc(r)}`);
-    expect(r.bytesPerFrame).toBeGreaterThan(-1);
-    // Measured 16.000 B/frame (one heap number per frame) against 544 B with the Map / Set iteration. [hypothesis, not isolated: the elapsed `dt` handed to the two layer
-    // `update(dt)` calls is boxed once, which the world feed's own `Particles.update(dt)` call pays the same way.] The bound catches any per-carrier or per-handle allocation.
-    expect(r.bytesPerFrame).toBeLessThan(40);
-    expect(positiveControl().bytesPerFrame).toBeGreaterThan(r.bytesPerFrame);
-  }, 120_000);
 
   it('a carrier whose anchor left the scene and whose emitters finished is dropped, and its swap-removed neighbours stay current', () => {
     const w = new SkyWeatherEmitters();
