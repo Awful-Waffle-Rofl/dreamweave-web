@@ -146,6 +146,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     // GL-level census (untimed, after the measured frames): every WebGL2 call of ${CENSUS_FRAMES} frames counted by name on the context itself, so three's draws (BatchedMesh, shadows,
     // multi-draw extension calls) and acgl2's are counted the same way; renderer.info only covers the last render() call.
     out.gl = (() => {
+      if (typeof gl.getExtension !== 'function') return null;
       const proto = Object.getPrototypeOf(gl), counts = {}, wrapped = [];
       let instances = 0;
       for (const name of Object.getOwnPropertyNames(proto)) {
@@ -166,6 +167,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
       let total = 0; for (const k of Object.keys(counts)) total += counts[k];
       return { frames: ${CENSUS_FRAMES}, drawCalls: draw / ${CENSUS_FRAMES}, instanced: ((counts.drawElementsInstanced || 0) + (counts.drawArraysInstanced || 0)) / ${CENSUS_FRAMES}, instances: instances / ${CENSUS_FRAMES}, multi: ((counts.multiDrawElementsWEBGL || 0) + (counts.multiDrawElementsInstancedWEBGL || 0)) / ${CENSUS_FRAMES}, glCalls: total / ${CENSUS_FRAMES}, byName: Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, v / ${CENSUS_FRAMES}])) };
     })();
+    if (out.gl === undefined) out.gl = null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
