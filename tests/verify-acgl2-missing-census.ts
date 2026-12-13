@@ -154,12 +154,18 @@ describe('buildSceneReport', () => {
     const r = buildSceneReport('s', 'high', a);
     expect(r.verdicts['statics'][0].status).toBe('absent-unexpected');
   });
-  it('shadows: unexpected while the shadow knob is off, drawn in the knobs-on variant', () => {
+  it('shadows: a forced-on knob is not evidence; a shadow count the world itself reports is', () => {
     const r = buildSceneReport('s', 'high', scene({ residue: [] }));
     const sh = r.verdicts['shadows'][0];
     expect(sh.status).toBe('absent-unexpected');
-    expect(sh.reason).toContain('knobs.shadow');
-    expect(sh.statusKnobs).toBe('drawn');
+    expect(sh.statusKnobs).toBe('absent-unexpected');
+    expect(sh.reasonKnobs).toContain('knobs.shadow is true');
+    const a = scene({ residue: [] });
+    a['threeoff-knobs'].inventory!.acgl2!.worldStats = { partsDrawn: 40, shadowCasters: 12 };
+    const r2 = buildSceneReport('s', 'high', a);
+    expect(r2.verdicts['shadows'][0].status).toBe('absent-unexpected');
+    expect(r2.verdicts['shadows'][0].statusKnobs).toBe('drawn');
+    expect(r2.verdicts['shadows'][0].reasonKnobs).toContain('shadowCasters 12');
   });
   it('a missing arm fails closed: the controls fail and nothing is marked drawn through it', () => {
     const a = scene();
@@ -244,5 +250,14 @@ describe('landblock names and the sky gradient', () => {
     expect(text).toContain('three draws by category');
     expect(text).toContain('quest-marker-warmup x1');
     expect(text).not.toContain('landblock_# x1');
+  });
+  it('cautions when three draws cells but the acgl2 world reports cellsWalked 0', () => {
+    const CELL = row({ rootName: 'envcell_#', chain: ['envcell_#'] });
+    const a = scene();
+    a['three'] = arm('three', [CELL], inv([]));
+    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 0, partsDrawn: 40 };
+    expect(buildSceneReport('s', 'high', a).notes.join('\n')).toContain('cellsWalked 0');
+    a['threeoff'].inventory!.acgl2!.worldStats = { cellsWalked: 12, partsDrawn: 40 };
+    expect(buildSceneReport('s', 'high', a).notes.join('\n')).not.toContain('cellsWalked 0');
   });
 });

@@ -342,7 +342,12 @@ export function acgl2Evidence(item: Pick<Item, 'category' | 'key'>, arm: Missing
       if (item.key === 'sky-gradient') return knobs['sky'] === true && draws > 0 ? { ok: true, why: 'knobs.sky on and acgl2 draws' } : { ok: false, why: `knobs.sky is ${String(knobs['sky'])}: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off)` };
       return draws > 0 ? { ok: true, why: `acgl2 draws the sky objects under threeOff (draws ${draws})` } : { ok: false, why: 'acgl2 reports no draws' };
     case 'particles': return knobs['particles'] === true && draws > 0 ? { ok: true, why: 'knobs.particles on and acgl2 draws' } : { ok: false, why: `knobs.particles is ${String(knobs['particles'])}` };
-    case 'shadows': return knobs['shadow'] === true && draws > 0 ? { ok: true, why: 'knobs.shadow on and acgl2 draws (a knob, not a pixel read)' } : { ok: false, why: `knobs.shadow is ${String(knobs['shadow'])}: acgl2 draws no shadow` };
+    case 'shadows': {
+      // A knob is not evidence (knobs.shadow forced on did not make the three-off frame draw one): only a shadow count the debug instance itself reports counts.
+      const ws = (inv?.worldStats ?? {}) as Record<string, unknown>;
+      const key = Object.keys(ws).find((k) => /shadow/i.test(k) && Number(ws[k]) > 0);
+      return key ? { ok: true, why: `the acgl2 world reports ${key} ${String(ws[key])}` } : { ok: false, why: `no acgl2 shadow draw is reported (knobs.shadow is ${String(knobs['shadow'])}, but the debug world stats carry no shadow count above zero)` };
+    }
     default: return { ok: false, why: 'no acgl2 counterpart is known for this category' };
   }
 }
@@ -412,8 +417,8 @@ export function buildSceneReport(scenario: string, preset: string, arms: Record<
     const rule = rulingOf(it);
     if (rule) return { status: 'absent-by-ruling', reason: `docs/acgl2-dropped-enhanced.md section ${rule.section}: ${rule.text}` };
     if (!off || !res) return { status: 'absent-unexpected', reason: 'a comparison arm is missing, so this cannot be shown drawn' };
-    if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: 'three keeps drawing it with acgl2 on: acgl2 declines it' };
     const ev = acgl2Evidence(it, off);
+    if (drawnKeys(res, frame).has(`${it.category}|${it.key}`)) return { status: 'absent-unexpected', reason: `three keeps drawing it with acgl2 on: acgl2 declines it${ev.ok ? '' : ` (${ev.why})`}` };
     return ev.ok ? { status: 'drawn', reason: `three stops drawing it with acgl2 on; ${ev.why}` } : { status: 'absent-unexpected', reason: ev.why };
   };
 
@@ -457,6 +462,9 @@ export function sceneNotes(three: MissingArmData | undefined, off: MissingArmDat
   out.push(`three draws by category (frame ${frame}): ${[...by].map(([c, e]) => `${c} ${e.draws} draws / ${e.roots.size} items`).join(', ') || 'none'}`);
   const a = off?.inventory?.acgl2;
   if (a) out.push(`acgl2 three-off report: stats ${JSON.stringify(a.stats)}; world ${JSON.stringify(a.worldStats)}`);
+  const cellDraws = (three.census.rows ?? []).filter((r) => r.frame === frame && /^envcell|^portal_punch/.test(r.rootName)).length;
+  const ws = (a?.worldStats ?? null) as Record<string, unknown> | null;
+  if (cellDraws > 0 && ws && Number(ws['cellsWalked'] ?? 0) === 0) out.push(`caution: three draws ${cellDraws} cell draws but the acgl2 world reports cellsWalked 0, so the aggregate partsDrawn is the only statics evidence here (the pixel diff is the check)`);
   const drewRoot = new Set<string>();
   let serverDrew = false;
   for (const r of three.census.rows ?? []) { if (r.frame !== frame) continue; drewRoot.add(r.rootName); if (r.guid !== null) serverDrew = true; }
