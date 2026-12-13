@@ -246,6 +246,35 @@ export class World {
   private reuseGen: Int32Array = new Int32Array(0);
   /** Parts whose visit `reuseStatic` skipped, cumulative (tests, diagnostics). */
   reuseHits = 0;
+  /**
+   * WIDE parts (M6, `?acgl2feedfx`): dynamic parts whose bounding sphere is larger than `MAX_DYNAMIC_RADIUS` (a Sky Rift decor disc at ObjScale 10000 is about 7 km across), which the 24 m
+   * grid cannot hold (one list node per touched cell). They are filed in no cell list; `cullWide` walks this list once per frame instead, tests each part's own sphere against the
+   * frustum, and files a visible part in ONE land cell: the loaded cell nearest the viewer that the part's footprint circle touches. That is the cell the retail planner would
+   * draw it at (a part held by several cells is drawn at the first in ring order, which is the viewer's own cell when the circle covers it). `wideMark[i]` is 1 for a listed row.
+   */
+  wideMark: Uint8Array = new Uint8Array(0);
+  private wideRows: Int32Array = new Int32Array(0);
+  private wideAt: Int32Array = new Int32Array(0);
+  private wideN = 0;
+  get wideCount(): number { return this.wideN; }
+  /** List dynamic row `i` as wide (no effect when it already is). */
+  dynWideAdd(i: number): void {
+    if (this.wideMark.length === 0) { this.wideMark = new Uint8Array(this.dynCap); this.wideRows = new Int32Array(this.dynCap); this.wideAt = new Int32Array(this.dynCap); }
+    if (this.wideMark[i] === 1) return;
+    this.wideMark[i] = 1; this.wideAt[i] = this.wideN; this.wideRows[this.wideN++] = i;
+  }
+  /** Take dynamic row `i` off the wide list (no effect when it is not on it). */
+  dynWideRemove(i: number): void {
+    if (this.wideMark.length === 0 || this.wideMark[i] !== 1) return;
+    const at = this.wideAt[i], last = this.wideRows[--this.wideN];
+    this.wideRows[at] = last; this.wideAt[last] = at;
+    this.wideMark[i] = 0;
+  }
+  /** Any loaded block's slot, or -1 (a wide part whose centre is over nothing loaded still needs a block to place its matrix row against). */
+  anyActiveSlot(): number { return this.activeCount > 0 ? this.activeSlots[0] : -1; }
+  /** Wide parts the last cull filed in a land cell, and ones it found visible over nothing loaded (tests, the probe). */
+  wideDrawn = 0;
+  wideNoCell = 0;
   private camGen = 1;
   private readonly camKey = new Float64Array(30);
   private viewerBX = -9999;
@@ -1151,6 +1180,8 @@ export class World {
     if (this.reuseStatic) this.noteCameraState();
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     if (this.landscapeDraws) this.cullLandscape(stampNow);
+    if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ);
+    else { this.wideDrawn = 0; this.wideNoCell = 0; }
     if (cells) this.cullCells(stampNow);
     fill.cam[0] = camX; fill.cam[1] = camZ;
     fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
@@ -1288,6 +1319,46 @@ export class World {
         }
       }
     }
+  }
+
+  /**
+   * The wide parts (see `wideMark`): each is visited once (frustum on its own sphere, retail degrade level, CYpt) and, when it draws, filed in the loaded land cell nearest the viewer
+   * that its footprint circle touches: the viewer's own cell when the circle covers it, else the circle's point nearest the viewer. A point over no loaded block draws nothing
+   * (retail files an object only in cells that exist). Allocation free: indices and doubles only.
+   */
+  private cullWide(stampNow: number, camX: number, camZ: number): void {
+    const st = this.stats, fill = this.fill;
+    let drawn = 0, none = 0;
+    for (let a = 0, n = this.wideN; a < n; a++) {
+      const i = this.wideRows[a];
+      if (this.stamp[i] === stampNow) continue;
+      this.stamp[i] = stampNow;
+      st.partsTested++;
+      if (!this.visitPart(i, false)) continue;
+      const dx = camX - this.cx[i], dz = camZ - this.cz[i], r = this.rad[i];
+      const d2 = dx * dx + dz * dz;
+      let px = camX, pz = camZ;
+      if (d2 > r * r) { const k = r / Math.sqrt(d2); px = this.cx[i] + dx * k; pz = this.cz[i] + dz * k; } // the circle's point nearest the viewer
+      let slot = this.dynBlockSlotAt(px, pz);
+      if (slot < 0) {
+        // Nothing is loaded under that point (the viewer stands over an unloaded block): the loaded block nearest the viewer whose rectangle the footprint reaches.
+        let best = Infinity;
+        for (let b = 0, nb = this.activeCount; b < nb; b++) {
+          const s = this.activeSlots[b];
+          const x0 = this.blockOrigins[s * 3], z0 = this.blockOrigins[s * 3 + 2];
+          const qx = camX < x0 ? x0 : camX > x0 + BLOCK_SIZE ? x0 + BLOCK_SIZE - 0.01 : camX, qz = camZ < z0 ? z0 : camZ > z0 + BLOCK_SIZE ? z0 + BLOCK_SIZE - 0.01 : camZ;
+          const ex = qx - this.cx[i], ez = qz - this.cz[i];
+          if (ex * ex + ez * ez > r * r) continue; // the footprint does not reach this block
+          const dv = (qx - camX) * (qx - camX) + (qz - camZ) * (qz - camZ);
+          if (dv < best) { best = dv; slot = s; px = qx; pz = qz; }
+        }
+        if (slot < 0) { none++; continue; }
+      }
+      const gx = Math.floor(px / CELL_SIZE), gz = Math.floor(pz / CELL_SIZE);
+      fill.addToLandCell(slot, (gx & 7) * 8 + (gz & 7), i);
+      drawn++;
+    }
+    this.wideDrawn = drawn; this.wideNoCell = none;
   }
 
   /** The light set a cell part is drawn with: the cell mesh's (the dynamic lights), or for an object's part the per-part pick (retail `minimize_object_lighting`), else the cell's own set. */

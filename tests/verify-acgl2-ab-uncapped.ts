@@ -48,6 +48,10 @@ describe('arm table', () => {
     expect(chunkTaskJs('acgl2-listfix', 2, 3)).toContain('listFix = true');
     expect(chunkTaskJs('acgl2-nolistfix', 2, 3)).toContain('listFix = false');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('listFix = null');
+    // M6: only the nofeedfx arm forces the wide-part draw; every other arm leaves the page's value (null) and restores it
+    expect(ARM_SPECS.filter((x) => x.feedFx !== undefined).map((x) => [x.name, x.feedFx])).toEqual([['acgl2-nofeedfx', false]]);
+    expect(chunkTaskJs('acgl2-nofeedfx', 2, 3)).toContain('feedFx = false');
+    expect(chunkTaskJs('acgl2', 2, 3)).toContain('feedFx = null');
     expect(chunkTaskJs('acgl2', 2, 3)).toContain('__acgl2ListFixDefault');
     // H8: only the two anim-quantum arms touch the animation knobs; every other arm leaves them at the default
     expect(ARM_SPECS.filter((a) => a.animQuantum === true).map((a) => a.name)).toEqual(['acgl2-aq', 'acgl2-aq-npb']);

@@ -21,7 +21,7 @@ import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -172,7 +172,7 @@ class FakeLayer implements Acgl2ObjectTarget {
 }
 const NO_POSE: Posed = { entry: [], frames: null, cells: [] };
 
-const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, dynFeed: 0, listFix: true, ...over });
+const KNOBS = (over: Partial<Acgl2ObjectKnobs> = {}): Acgl2ObjectKnobs => ({ off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, dynFeed: 0, listFix: true, feedFx: true, ...over });
 
 /** A recording `Acgl2.appearance`: what each handle was dressed with, and switches to refuse or throw. */
 class FakeDresser implements Acgl2ObjectDresser {
@@ -428,6 +428,31 @@ describe('refusals leave the object on three', () => {
     expect(r.feed.handleOf(b.guid)).toBeGreaterThan(0);
     expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
     expect(r.feed.counts.refused).toBe(0);
+  });
+
+  it('the decline tally names why each object stays on three: an unfiled pose, a refused create, a skipped kind, a hidden root; a drawn object is not a decline', () => {
+    const a = plain(0x80000001, 0x02000001, ItemType.Creature), b = plain(0x80000002, 0x02000002, ItemType.Misc), c = plain(0x80000003, 0x02000003, ItemType.Misc);
+    const r = rig([a, b, c]);
+    r.feed.traceWhy(true);
+    r.layer.refuseSetups.add(0x02000002);
+    c.mesh.visible = false; // the host hides it (a cell or offscreen rule): not a decline of acgl2's own
+    r.run(1);
+    const tally = r.feed.counts.declined;
+    expect(FEED_WHY_NAMES.length).toBe(tally.length);
+    expect(r.feed.whyOf(a.guid)).toBe(FeedWhy.Drawn);
+    expect(r.feed.whyOf(b.guid)).toBe(FeedWhy.CreateRefused);
+    expect(tally[FeedWhy.CreateRefused]).toBe(1);
+    expect(tally[FeedWhy.Drawn]).toBe(0);
+    expect(r.feed.whyOf(c.guid)).toBe(FeedWhy.NotLive);
+    expect(tally[FeedWhy.NotLive]).toBe(1);
+    r.layer.refuseSetups.delete(0x02000002);
+    c.mesh.visible = true;
+    r.layer.unfiled.add(1); // a's handle: the pose files nothing
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 1);
+    expect(r.feed.whyOf(a.guid)).toBe(FeedWhy.NotFiled);
+    expect(r.feed.counts.declined[FeedWhy.NotFiled]).toBeGreaterThanOrEqual(1);
+    r.feed.traceWhy(false);
+    expect(r.feed.whyOf(a.guid)).toBe(-1);
   });
 
   it('an object acgl2 cannot file (nothing loaded under it) stays on three until it can; an object in a cell acgl2 does not hold likewise', () => {

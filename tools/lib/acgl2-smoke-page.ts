@@ -15,7 +15,7 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -367,6 +367,36 @@ function main(): unknown {
 
   // 8. alpha pass: SRC_ALPHA / INV_SRC_ALPHA over black
   check('alpha: blends by texel alpha', draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, 3]])), [{ part: 0, want: colours[3][1].slice(0, 3).map((v) => Math.round(v * 128 / 255)) }]);
+
+  // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any
+  //     grid part. Drawn here through the alpha list's own pipeline over a mid-grey clear, at a scale that covers the whole view: the added colour is texel x light x (1 - t), the
+  //     background is kept (an alpha blend would scale it by t instead, which the control row below tells apart).
+  {
+    const GREY = 102;
+    const grey = (): void => { gl.clearColor(GREY / 255, GREY / 255, GREY / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT); };
+    const huge = translate(ORIGIN + partX[0], 0, 0); huge[0] = 4000; huge[5] = 4000; // x and y only: z stays inside the clip volume
+    frame();
+    surf(12, layers[0], { flags: 1 }); // the additive surface: red texel, fog skipped
+    const addRows = (pipe: number): number[][] => rowsOf(pipe, bucket4, [[0, 12]]);
+    const add = (t: number): number[] => [Math.round(GREY + R[0] * (1 - t)), Math.round(GREY + R[1] * (1 - t)), Math.round(GREY + R[2] * (1 - t))];
+    const blend = (t: number): number[] => [Math.round(GREY * t + R[0] * (1 - t)), Math.round(GREY * t + R[1] * (1 - t)), Math.round(GREY * t + R[2] * (1 - t))];
+    a.parts!.set(0, huge, [ORIGIN, 0, 0], 0);
+    try {
+      for (const t of [0.9, 0.97]) {
+        a.parts!.setLighting(0, { translucency: t, luminosity: -1 });
+        const got = draw(addRows(PIPE_MESH_ALPHA_ADD), grey);
+        check(`wide part: a huge additive part at translucency ${t} adds texel x (1 - t) to the background over the whole view`, got, [{ part: 0, want: add(t) }, { part: 2, want: add(t) }]);
+        checkAt(`wide part: ... and a pixel at the view corner region is covered too (t ${t})`, got, ...toPix(0.9, -0.1), add(t));
+      }
+      a.parts!.setLighting(0, { translucency: 0.9, luminosity: -1 });
+      const plainBlend = draw(addRows(PIPE_MESH_ALPHA), grey);
+      check('wide part: control - the same part through the plain alpha pipeline scales the background instead (so the additive result above is not a plain blend)', plainBlend, [{ part: 0, want: blend(0.9) }]);
+      results.push({ name: 'wide part: control - additive and plain blend differ by more than the tolerance', samples: [], ok: Math.abs(add(0.9)[0] - blend(0.9)[0]) > TOL * 3 });
+    } finally {
+      a.parts!.setLighting(0, { translucency: 0, luminosity: -1 });
+      a.parts!.set(0, translate(ORIGIN + partX[0], 0, 0), [ORIGIN, 0, 0], 0);
+    }
+  }
 
   // 8b. part fade (A4.0): the part row's texel 3 (z translucency, w luminosity), hand-derived from retail (world/PartFade.ts). Ambient 0.25 on the red surface (200, 40, 40),
   //     alpha pass over black: colour = texel * 0.25, alpha = texelAlpha (1) * (1 - surface translucency) * (1 - part translucency); the blend is SRC_ALPHA / INV_SRC_ALPHA.
