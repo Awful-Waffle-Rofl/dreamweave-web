@@ -82,8 +82,9 @@ async function main(): Promise<number> {
       for (let rep = 0; rep < reps; rep++) {
         for (const arm of armOrder(rep, arms)) {
           if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; info?: unknown };
+          const r = await page.evaluate(chunkTaskJs(arm, warm, chunk)) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; info?: unknown; hash?: string };
           if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
+          log(`[ab] pixel-hash rep ${rep} ${arm} ${r.hash}`);
           // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
           if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           records.push({ rep, arm, cpu: r.cpu, total: r.total });

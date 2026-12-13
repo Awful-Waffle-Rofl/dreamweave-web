@@ -142,6 +142,13 @@ export function chunkTaskJs(arm: string, warm: number, n: number): string {
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
     for (let i = 0; i < ${n}; i++) one(true);
+    { // Pixel hash of the last frame (FNV-1a over the whole drawing buffer): arms that must not change a pixel must agree within a rep.
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      let hash = 0x811c9dc5 | 0;
+      for (let i = 0; i < px.length; i++) { hash ^= px[i]; hash = Math.imul(hash, 0x01000193); }
+      out.hash = (hash >>> 0).toString(16);
+    }
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     out.stats = ac.acgl2 && ac.acgl2.stats ? JSON.parse(JSON.stringify(ac.acgl2.stats)) : null;
     const ri = sm.renderer.info;
