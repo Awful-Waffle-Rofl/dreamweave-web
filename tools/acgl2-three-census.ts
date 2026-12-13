@@ -7,7 +7,7 @@
  *
  * M6: every three render in a frame counts (hook-time renders, shadow pass, sky pre-pass, post quads, main pass); only the four tagged overlays
  * are exempt. The acgl2 arm prints the per-source residue and the hooks' own counters. --expect-zero fails closed (exit 1): no acgl2-on arm, fewer measured
- * frames than --frames, no draw sampled, a frame without a main pass entry, a hook that rendered what the census did not count, or any non-overlay
+ * frames than --frames, a self-test draw the page's wrapper did not see, a frame without a main pass entry, a hook that rendered what the census did not count, or any non-overlay
  * draw. --advance <ms> moves the frozen clock (and so dt) on by that much per frame instead of holding it still (default 0, frozen). A clean gate
  * means clean in the steady state that was sampled (this scene, this tier, these frames), not that no hook ever renders.
  * Crowd scenarios run through tools/crowd-spot-lock.sh like every crowd job. Output: <runs-dir>/<label>/census.json (every draw of every frame
@@ -71,7 +71,8 @@ async function main(): Promise<number> {
         const perFrame = Array.from({ length: frames }, (_, f) => residueOf(rows, f));
         console.log(`\n${scenarioName} arm ${arm}: ${formatResidue(perFrame[0])}`);
         (results[results.length - 1] as { residue?: unknown }).residue = perFrame;
-        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null });
+        evidence.push({ arm, on: spec.on, frames: r.frames ?? 0, rows, passes: r.passes ?? [], hooks: r.hooks ?? null, probeSeen: r.probeSeen === true });
+        console.log(`  self-test draw seen: ${r.probeSeen === true}; skybox cloudTime per measured frame: ${JSON.stringify(r.cloudTimes ?? [])}`);
         for (const n of hookVerdict({ passes: r.passes ?? [], hooks: r.hooks ?? null }).notes) console.log(`  hooks ${arm} ${n}`);
         await page.waitForTimeout(300);
       }

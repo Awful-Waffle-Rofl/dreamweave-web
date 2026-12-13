@@ -78,6 +78,10 @@ export interface CensusFrameResult {
   /** One entry per renderer.render() call (hook-time renders, the sky pre-pass, the main pass, post quads): the draws and triangles it made (counted per draw, not read from renderer.info, which acgl2 resets mid-frame). A draw is attributed to the INNERMOST render() it ran in, so the entries sum to the rows (a shadow draw inside the main render() counts for the main entry). */
   passes?: CensusPass[];
   /** The hooks' own report (__ac.gfxDebug.info()) before the measured frames and after each one; null snaps where the handle is not on the page. */
+  /** The instrument's self-test draw went through the wrapped renderBufferDirect and was seen (then removed from the rows). */
+  probeSeen?: boolean;
+  /** The skybox's cloudTime (seconds) after each measured frame: rises when the clock advances (--advance), constant when frozen; null where not reachable. */
+  cloudTimes?: Array<number | null>;
   hooks?: { before: HookSnap | null; frames: Array<{ frame: number; snap: HookSnap | null }> } | null;
   /** acgl2's own stats after the last frame. */
   stats?: Record<string, number> | null;
@@ -110,7 +114,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
   const cam0 = sm.camera; let pin = null;
   const hadOwnRbd = Object.prototype.hasOwnProperty.call(r, 'renderBufferDirect'), prevRbd = r.renderBufferDirect;
   const hadOwnR = Object.prototype.hasOwnProperty.call(r, 'render'), prevR = r.render;
-  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, stats: null, world: null, info: null };
+  const out = { ok: true, arm: armName, on, enabledSeen: null, frames: ${frames}, rows: [], passes: [], hooks: null, probeSeen: false, cloudTimes: [], stats: null, world: null, info: null };
   dbg.setAcgl2(on);
   Object.defineProperty(perf, 'now', { value: () => t0 + tick * adv, configurable: true, writable: true }); Date.now = () => d0 + tick * adv;
   Math.random = seeded;
@@ -147,7 +151,7 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
     const one = () => {
       reseed(); tick++;
       window.requestAnimationFrame = () => 0;
-      try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; }
+      try { T.loop(adv > 0 ? t0 + tick * adv : 0); } finally { window.requestAnimationFrame = realRaf; }
     };
     for (let i = 0; i < ${warm}; i++) one();
     const tagOf = (scene) => (scene === null || scene === undefined) ? 'shadow' : scene === sm.scene ? 'main' : 'other:' + fold(scene.name || scene.type);
@@ -170,7 +174,23 @@ export function censusTaskJs(on: boolean, arm: string, warm: number, frames: num
     };
     out.hooks = { before: hookSnap(), frames: [] };
     measuring = true;
-    for (let i = 0; i < ${frames}; i++) { frameNo = i; one(); out.hooks.frames.push({ frame: i, snap: hookSnap() }); }
+    // Self-test of the instrument: one real draw through the wrapped renderBufferDirect (a plain world mesh, scene null like a shadow draw). If the
+    // wrapper does not see it, nothing it records can be trusted, so the gate fails. The probe row and its pass entry are removed again.
+    {
+      const plain = (o) => o.isMesh && !o.isInstancedMesh && !o.isBatchedMesh && !o.isSkinnedMesh && o.geometry && o.material && !Array.isArray(o.material);
+      const st = [sm.scene]; let pm = null, guard = 0;
+      while (st.length && guard++ < 20000) { const o = st.pop(); if (o !== sm.scene && plain(o)) { pm = o; break; } for (const k of o.children || []) st.push(k); }
+      const n0 = pending.length, p0 = out.passes.length;
+      if (pm) { try { r.renderBufferDirect(sm.camera, null, pm.geometry, pm.material, pm, null); } catch (e) { /* not seen: fail closed */ } }
+      out.probeSeen = pending.length > n0;
+      pending.length = n0; out.passes.length = p0;
+    }
+    for (let i = 0; i < ${frames}; i++) {
+      frameNo = i; one();
+      out.hooks.frames.push({ frame: i, snap: hookSnap() });
+      let ct = null; try { ct = ac.skybox && typeof ac.skybox.cloudTime === 'number' ? ac.skybox.cloudTime : null; } catch (e) { ct = null; }
+      out.cloudTimes.push(ct);
+    }
     measuring = false;
     out.enabledSeen = ac.acgl2 ? ac.acgl2.enabled === true : null;
     // The roots acgl2 posed in its newest object update carry the newest stamp: those are the roots acgl2 drew this frame.
@@ -379,6 +399,8 @@ export interface ArmEvidence {
   rows: readonly CensusRow[];
   passes: readonly CensusPass[];
   hooks?: { before: HookSnap | null; frames: ReadonlyArray<{ frame: number; snap: HookSnap | null }> } | null;
+  /** The self-test draw was seen by the page's wrapper; without it an empty census proves nothing. */
+  probeSeen?: boolean;
 }
 
 /** The scene tags of render() calls that are not a hook's own: the post quad and the two named hook carriers the verdict looks for separately. */
@@ -387,7 +409,7 @@ const NOT_OTHER_HOOK = new Set(['other:Mesh', 'other:dwWaMirror.carrier', 'other
 /**
  * A hook that reports a render in a frame the census saw no matching render() in is a hollow sample. Per measured frame: the mirror reporting
  * rendered needs an other:dwWaMirror.carrier pass entry; the sky capture's faces and the haze probe's refreshes that moved need at least that many
- * other:* pass entries (a lower bound: acgl2's own sky pre-pass is an other:Scene entry too). Where __ac.gfxDebug is not on the page there is
+ * other:* pass entries (a lower bound; acgl2's own sky pre-pass, one other:Scene entry a frame, is subtracted first). Where __ac.gfxDebug is not on the page there is
  * nothing to check, and that is a note, not a failure.
  */
 export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failures: string[]; notes: string[] } {
@@ -402,7 +424,9 @@ export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failur
     if (!snap) { notes.push(`frame ${frame}: no hook report`); continue; }
     const ps = ev.passes.filter((p) => p.frame === frame);
     const mirrorPasses = ps.filter((p) => p.scene === 'other:dwWaMirror.carrier').length;
-    const otherPasses = ps.filter((p) => p.scene.startsWith('other:') && !NOT_OTHER_HOOK.has(p.scene)).length;
+    const otherAll = ps.filter((p) => p.scene.startsWith('other:') && !NOT_OTHER_HOOK.has(p.scene)).length;
+    // acgl2's own sky pre-pass is one other:Scene entry per frame; it is not a hook's render, so it is taken off the count.
+    const otherPasses = Math.max(0, otherAll - (ps.some((p) => p.scene === 'other:Scene') ? 1 : 0));
     const dFaces = (snap.sky?.faces ?? 0) - (prev?.sky?.faces ?? 0);
     const dHaze = (snap.haze?.probeRefreshes ?? 0) - (prev?.haze?.probeRefreshes ?? 0);
     notes.push(`frame ${frame}: mirror rendered=${snap.mirror?.rendered ?? '-'} reason=${snap.mirror?.reason ?? '-'} (census ${mirrorPasses} carrier renders); sky reason=${snap.sky?.reason ?? '-'} faces +${dFaces} refreshes ${snap.sky?.refreshes ?? '-'}; haze probeRefreshes +${dHaze} (census ${otherPasses} other renders)`);
@@ -414,7 +438,7 @@ export function hookVerdict(ev: Pick<ArmEvidence, 'passes' | 'hooks'>): { failur
 }
 
 /**
- * The --expect-zero verdict, fail closed: no acgl2-on arm, an on-arm that measured fewer (or other) frames than asked, no rows at all, a frame with no
+ * The --expect-zero verdict, fail closed: no acgl2-on arm, an on-arm that measured fewer (or other) frames than asked, a self-test draw the wrapper did not see (an empty census is the goal state, not a failure), a frame with no
  * main pass entry, a hook that rendered unseen, or any non-overlay draw all fail. A pass means clean in the steady state that was measured.
  */
 export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: number): { ok: boolean; failures: string[]; notes: string[] } {
@@ -425,7 +449,7 @@ export function expectZeroVerdict(arms: readonly ArmEvidence[], wantFrames: numb
   for (const a of on) {
     if (a.frames < 1) failures.push(`${a.arm}: measured ${a.frames} frames`);
     else if (a.frames !== wantFrames) failures.push(`${a.arm}: measured ${a.frames} frames, asked for ${wantFrames}`);
-    if (a.rows.length === 0) failures.push(`${a.arm}: the census recorded no draw at all (nothing was sampled)`);
+    if (a.probeSeen !== true) failures.push(`${a.arm}: the instrument's self-test draw was not seen (the renderBufferDirect wrapper is not live, so an empty census proves nothing)`);
     for (let f = 0; f < wantFrames; f++) {
       if (!a.passes.some((p) => p.frame === f && p.scene === 'main')) failures.push(`${a.arm}: frame ${f} has no main pass entry`);
       const res = residueOf(a.rows, f);
