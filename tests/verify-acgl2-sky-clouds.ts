@@ -114,6 +114,41 @@ describe('SkyPass with the cloud detail', () => {
     expect(t.sky.cloud.uploads).toBe(0);
   });
 
+  it('the noise upload resets the unpack state first: three leaves FLIP_Y and PREMULTIPLY_ALPHA set per texture, and the noise must not land flipped (review F1 of #547)', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const g = t.r.fake.gl as unknown as { UNPACK_FLIP_Y_WEBGL: number; UNPACK_PREMULTIPLY_ALPHA_WEBGL: number; UNPACK_ALIGNMENT: number; pixelStorei(p: number, v: number | boolean): void };
+    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); // what three's last texture upload leaves behind
+    const d = t.sky.cloud;
+    d.setNoise(8, noiseBytes(8)); d.active = true;
+    const from = t.r.fake.log.length;
+    t.sky.draw(0);
+    const state = new Map<number, unknown>([[g.UNPACK_FLIP_Y_WEBGL, true], [g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true]]);
+    let seen = false;
+    for (const c of t.r.fake.since(from)) {
+      if (c.name === 'pixelStorei') state.set(c.args[0] as number, c.args[1]);
+      else if (c.name === 'texImage2D') { seen = true; expect(state.get(g.UNPACK_FLIP_Y_WEBGL)).toBe(false); expect(state.get(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(false); expect(state.get(g.UNPACK_ALIGNMENT)).toBe(4); }
+    }
+    expect(seen).toBe(true);
+  });
+
+  it('a sky that never uses the detail sets neither u_skyCloud nor u_skyDome after its first draw, pass after pass, and sets them back once after a detail frame (review F4)', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const names = (from: number): string[] => t.r.fake.since(from).filter((c) => c.name === 'uniform4fv' || c.name === 'uniform1f').map((c) => (c.args[0] as { name: string }).name).filter((n) => n === 'u_skyCloud' || n === 'u_skyDome');
+    t.sky.draw(0);                                    // the first draw of a SkyPass writes both once: the program is shared and its uniforms are unknown
+    let from = t.r.fake.log.length;
+    t.sky.draw(0); t.sky.draw(1); t.sky.draw(0);
+    expect(names(from)).toEqual([]);
+    const d = t.sky.cloud;
+    d.setNoise(8, noiseBytes(8)); d.setState(1, 0, 0, 0, 1, 0); d.active = true;
+    t.sky.draw(0);
+    d.active = false;
+    from = t.r.fake.log.length;
+    t.sky.draw(0); t.sky.draw(0);
+    expect(names(from)).toEqual(['u_skyCloud']); // zeroed once, then quiet
+  });
+
   it('the noise uploads once per noise object, again after a replacement or a lost context, and is freed on dispose', () => {
     const t = build();
     t.sky.update(t.input, t.cam);

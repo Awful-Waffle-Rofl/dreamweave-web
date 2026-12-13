@@ -168,8 +168,20 @@ try {
     mat.emissive.setScalar(opts.luminosity / 100);
   };
   let sky = makeSky();
+  /** Three's own texture upload leaves FLIP_Y and PREMULTIPLY_ALPHA set on the shared context (per texture): upload a flipped, premultiplied texture, as a scene's canvas textures do. */
+  const dirtyUnpack = (): void => {
+    const c = document.createElement('canvas'); c.width = 4; c.height = 4;
+    const cx = c.getContext('2d')!; cx.fillStyle = 'rgba(200,100,50,0.5)'; cx.fillRect(0, 0, 4, 4);
+    const t = new THREE.CanvasTexture(c); t.flipY = true; t.premultiplyAlpha = true; t.generateMipmaps = false; t.minFilter = THREE.LinearFilter;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), new THREE.MeshBasicMaterial({ map: t }));
+    m.position.z = -1; m.frustumCulled = false;
+    const s2 = new THREE.Scene(); s2.add(m);
+    renderer.render(s2, camera);
+    t.dispose(); m.geometry.dispose(); (m.material as THREE.Material).dispose();
+  };
   const threeFrame = (): Uint8Array => { renderer.render(scene, camera); return readCanvas(gl); };
   /** Place the three mesh where the evaluator put the object (so both sides draw one placement), then one acgl2 frame: the clear, then the sky pass with the detail adopted (or not). */
+  let dirtied = false;
   const acglFrame = (adoptDetail: boolean): Uint8Array => {
     if (sky.stats.objects === 0 || luminosity !== lastLum) { sky.dispose(); sky = makeSky(); lastLum = luminosity; }
     renderer.resetState(); core.invalidateGlState();
@@ -177,6 +189,8 @@ try {
     sky.update(skyInput, camArr);
     const target = adoptDetail ? sky.cloud : null;
     const verdict = adopter.frame(target as never);
+    // Review F1: three's upload leaves FLIP_Y / PREMULTIPLY set, AFTER the frame block's own reset (beginFrame heals it) and before acgl2's first detail frame uploads the noise: the upload must reset the unpack state itself.
+    if (!dirtied) { dirtyUnpack(); dirtied = true; renderer.resetState(); core.invalidateGlState(); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); /* the cache heals the unpack state at its next call, so this twin cannot see a missing reset: tests/verify-acgl2-sky-clouds.ts pins it on the raw GL log */ }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(10 / 255, 20 / 255, 30 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     sky.draw(0);
     renderer.resetState();
@@ -212,8 +226,8 @@ try {
     err(c.name);
     const d = compare(f.t1, f.a1);
     const covered = d.covered / (W * H);
-    // The match: the quad fills most of the frame; nearly every pixel within 3 levels (float, edge rasterisation and the mip / bias path), the two noise controls byte identical.
-    const ok = same(f.t1, f.t2) && same(f.a1, f.a2) && covered > 0.5 && d.over3 / (W * H) < 0.005 && d.max <= 6;
+    // The match: the quad fills most of the frame; every pixel within 3 levels (measured: max 2 for the clouds, 3 for the dome; float, edge rasterisation and the mip / bias path), the two noise controls byte identical.
+    const ok = same(f.t1, f.t2) && same(f.a1, f.a2) && covered > 0.5 && d.over3 === 0 && d.max <= 3;
     // Where the residue sits: the signed mean of (acgl2 - three) and the centroid of the absolute difference (pixels from the frame centre; y down), for reading a direction or gain error.
     let sg = 0, sw = 0, sx = 0, sy = 0;
     for (let i = 0; i < W * H; i++) { const d0 = f.a1[i * 4] - f.t1[i * 4] + f.a1[i * 4 + 1] - f.t1[i * 4 + 1] + f.a1[i * 4 + 2] - f.t1[i * 4 + 2]; sg += d0; const ad = Math.abs(d0); sw += ad; sx += ad * ((i % W) - W / 2); sy += ad * (Math.floor(i / W) - H / 2); }
@@ -234,7 +248,7 @@ try {
   const released = acglFrame(false);
   setup({ ...c0, on: false }); place();
   const retail = threeFrame();
-  results.push({ name: 'with the detail released acgl2 draws the retail layer (equal to three\'s detail-off frame)', ok: compare(retail, released).over3 === 0 && compare(retail, released).max <= 6, metrics: { over3: compare(retail, released).over3, max: compare(retail, released).max } });
+  results.push({ name: 'with the detail released acgl2 draws the retail layer (equal to three\'s detail-off frame)', ok: compare(retail, released).over3 === 0 && compare(retail, released).max <= 3, metrics: { over3: compare(retail, released).over3, max: compare(retail, released).max } });
 
   // ---- the sky detail's dome (three's `skydetail` effect on the base sky box): the same twin for the dome's B-spline sampling and the output dither. Not wired to the host yet (the moons and the sun of
   //      that layer are still three's), so this proves the acgl2 shader path only: three's real dome patch (`patchSkyFragment(fs, 'dome')`) and `material.dithering` against `SkyPass.dome`.
@@ -293,10 +307,10 @@ try {
     const dOn1 = domeFrame(true), dOn2 = domeFrame(true), dOff = domeFrame(false);
     err('dome');
     const dd = compare(dOn1.t, dOn1.a), cov = dd.covered / (W * H);
-    results.push({ name: 'twin sky detail dome (B-spline sampling and output dither): acgl2 vs three', ok: same(dOn1.t, dOn2.t) && same(dOn1.a, dOn2.a) && cov > 0.5 && dd.over3 / (W * H) < 0.005 && dd.max <= 6, metrics: { covered: Math.round(cov * 1000) / 1000, differing: dd.differing, over3: dd.over3, max: dd.max, meanAbs: Math.round(dd.meanAbs * 1000) / 1000, threeRepeatIdentical: same(dOn1.t, dOn2.t) ? 1 : 0, acgl2RepeatIdentical: same(dOn1.a, dOn2.a) ? 1 : 0 } });
+    results.push({ name: 'twin sky detail dome (B-spline sampling and output dither): acgl2 vs three', ok: same(dOn1.t, dOn2.t) && same(dOn1.a, dOn2.a) && cov > 0.5 && dd.over3 === 0 && dd.max <= 3, metrics: { covered: Math.round(cov * 1000) / 1000, differing: dd.differing, over3: dd.over3, max: dd.max, meanAbs: Math.round(dd.meanAbs * 1000) / 1000, threeRepeatIdentical: same(dOn1.t, dOn2.t) ? 1 : 0, acgl2RepeatIdentical: same(dOn1.a, dOn2.a) ? 1 : 0 } });
     const dOffD = compare(dOff.t, dOff.a);
     const px = (b: Uint8Array, x: number, y: number): string => { const i = (y * W + x) * 4; return `${b[i]},${b[i + 1]},${b[i + 2]}`; };
-    results.push({ name: 'twin sky detail dome OFF on both sides (retail sampling, no dither): acgl2 vs three', note: `centre three ${px(dOff.t, 80, 60)} acgl2 ${px(dOff.a, 80, 60)}; (40,30) three ${px(dOff.t, 40, 30)} acgl2 ${px(dOff.a, 40, 30)}`, ok: dOffD.over3 / (W * H) < 0.005 && dOffD.max <= 6, metrics: { over3: dOffD.over3, max: dOffD.max, differing: dOffD.differing } });
+    results.push({ name: 'twin sky detail dome OFF on both sides (retail sampling, no dither): acgl2 vs three', note: `centre three ${px(dOff.t, 80, 60)} acgl2 ${px(dOff.a, 80, 60)}; (40,30) three ${px(dOff.t, 40, 30)} acgl2 ${px(dOff.a, 40, 30)}`, ok: dOffD.over3 === 0 && dOffD.max <= 3, metrics: { over3: dOffD.over3, max: dOffD.max, differing: dOffD.differing } });
     const dCtl = compare(dOn1.t, dOff.t), dCtlA = compare(dOn1.a, dOff.a);
     results.push({ name: 'positive control: the dome detail on differs from off (three, and acgl2)', ok: dCtl.differing > 2000 && dCtlA.differing > 2000, metrics: { threeDiffering: dCtl.differing, threeMax: dCtl.max, acgl2Differing: dCtlA.differing, acgl2Max: dCtlA.max } });
     dsky.dispose();

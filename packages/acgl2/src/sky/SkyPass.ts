@@ -84,6 +84,9 @@ export class SkyPass {
   private uCloud: WebGLUniformLocation | null = null;
   private uCloudSun: WebGLUniformLocation | null = null;
   private uDome: WebGLUniformLocation | null = null;
+  /** u_skyCloud.x / u_skyDome as last set on the located program (kept across passes and frames: a sky that never uses the detail sets neither uniform, ever). */
+  private curCloud = -1;
+  private curDome = -1;
   readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
   /** The DreamWeave cloud detail (M6, three's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
   readonly cloud = new SkyCloudDetail();
@@ -214,6 +217,7 @@ export class SkyPass {
     this.uCloudSun = gl.getUniformLocation(handle, 'u_skyCloudSun');
     this.uDome = gl.getUniformLocation(handle, 'u_skyDome');
     this.locFor = handle;
+    this.curCloud = -1; this.curDome = -1; // unknown: the program is shared, and an earlier SkyPass (or a frame before a rebuild) may have left either uniform set
   }
 
   /**
@@ -243,7 +247,6 @@ export class SkyPass {
     const cd = this.cloud;
     const detail = cd.ready(gl, cache);
     if (detail) gl.uniform4fv(this.uCloudSun, cd.sun);
-    let curCloud = -1, curDome = -1;
     for (let i = 0; i < fr.count; i++) {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];
@@ -260,9 +263,9 @@ export class SkyPass {
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
       const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
       const wantDome = this.dome.active && fl.isBaseSky ? 1 : 0;
-      if (wantDome !== curDome) { gl.uniform1f(this.uDome, wantDome); curDome = wantDome; }
+      if (wantDome !== this.curDome) { gl.uniform1f(this.uDome, wantDome); this.curDome = wantDome; }
       const wantCloud = detail && fl.isCloud && !fl.isWeather ? 1 : 0; // the layers three tags `skyCloud` (a scrolling object that is not weather)
-      if (wantCloud !== curCloud) { gl.uniform4fv(this.uCloud, wantCloud === 1 ? cd.state : ZERO4); curCloud = wantCloud; }
+      if (wantCloud === 1) { gl.uniform4fv(this.uCloud, cd.state); this.curCloud = 1; } else if (this.curCloud !== 0) { gl.uniform4fv(this.uCloud, ZERO4); this.curCloud = 0; } // -1 (unknown) and 1 both write the zero once
       gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
       const uvx = fr.uvX[i], uvy = fr.uvY[i], baseF = fl.isBaseSky ? 1 : 0;
       gl.uniform4f(this.uUv, uvx, uvy, baseF, 0);

@@ -45,6 +45,9 @@ export class SkyCloudAdopter {
   frame(target: SkyCloudTarget | null): SkyCloudVerdict {
     const group = this.source.group();
     if (!target || !group) { this.release(); return 'off'; }
+    // One state for every layer: three writes the same value into every cloud material's uniform objects each frame (dwCloudOn, the noise, the drift, the sun), so the FIRST material that is
+    // on speaks for all of them, and acgl2 applies it to every cloud layer. `u_skyCloud.x` is a per-layer flag and the fog flag (`u_skyParams.w`) is set uniformly for the pass, as three's
+    // materials share the scene fog: a build that gave two layers different cloud state would need one state per layer here.
     const mats = cloudMaterials(group);
     for (let i = 0; i < mats.length; i++) {
       const u = cloudUniformsOf(mats[i]);

@@ -49,8 +49,8 @@ export class SkyCloudDetail {
     if (!this.tex || this.dirty) {
       if (!this.tex) this.tex = gl.createTexture();
       if (!this.tex) return false;
+      cache.unpackDefaults(); // three leaves FLIP_Y / PREMULTIPLY set per texture on the shared context: the noise must not land flipped
       cache.bindTexture2D(TEX_UNIT_SKY_NOISE, this.tex);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.size, this.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.bytes);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
