@@ -139,6 +139,10 @@
       "inn-a9b4-low",
       "inn-a9b4-medium"
     ],
+    "sky-night": [
+      "eastham-square-night",
+      "inn-a9b4-night"
+    ],
     "crowd-presets": [
       "crowd-ml-n40-day-classic",
       "crowd-ml-n40-day-low",

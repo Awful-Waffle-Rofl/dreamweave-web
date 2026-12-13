@@ -118,7 +118,8 @@ describe('SkyPass with the cloud detail', () => {
     const t = build();
     t.sky.update(t.input, t.cam);
     const g = t.r.fake.gl as unknown as { UNPACK_FLIP_Y_WEBGL: number; UNPACK_PREMULTIPLY_ALPHA_WEBGL: number; UNPACK_ALIGNMENT: number; pixelStorei(p: number, v: number | boolean): void };
-    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); // what three's last texture upload leaves behind
+    t.sky.draw(0);                       // one draw first: it drains the arena, texture and surface uploads, which reset the unpack state themselves
+    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, true); g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); // what three's last texture upload leaves behind: dirtied AFTER that drain
     const d = t.sky.cloud;
     d.setNoise(8, noiseBytes(8)); d.active = true;
     const from = t.r.fake.log.length;
