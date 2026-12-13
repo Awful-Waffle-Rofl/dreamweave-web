@@ -543,7 +543,7 @@ export class ModelLib {
       if (t === undefined) { const sid = gfx.surfaces[surfIdx] ?? 0; t = surfaceIsTextured(sid ? this.readSurface(sid) : null); texturedCache.set(surfIdx, t); }
       return t;
     };
-    const idx: number[] = [], skeys: number[] = [], dbl: boolean[] = [];
+    const idx: number[] = [], skeys: number[] = [], dbl: boolean[] = [], pickBoth: boolean[] = [];
     for (let t = 0; t < tri; t++) {
       const si = g.surfaceIndices[t];
       if (building && !textured(si)) continue;
@@ -553,10 +553,11 @@ export class ModelLib {
       idx.push(g.indices[t * 3], g.indices[t * 3 + 2], g.indices[t * 3 + 1]);
       skeys.push(si * 2 + (g.clampUV[t] ? 1 : 0));
       dbl.push(g.doubleSided[t]);
+      pickBoth.push(g.pickBothSides[t]);
     }
     if (idx.length === 0) return -1;
     const geom: MeshGeometryInput = {
-      positions: g.positions, normals: g.normals, uvs: g.uvs, indices: Uint16Array.from(idx), surfaceIndices: skeys, doubleSided: dbl,
+      positions: g.positions, normals: g.normals, uvs: g.uvs, indices: Uint16Array.from(idx), surfaceIndices: skeys, doubleSided: dbl, pickBothSides: pickBoth,
     };
     const resolve = (key: number): SurfaceBinding => {
       const b = this.surfaceBinding(gfx.surfaces[key >> 1] ?? 0, (key & 1) === 1);
