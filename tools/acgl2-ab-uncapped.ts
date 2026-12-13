@@ -36,7 +36,7 @@ import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
-import { DEFAULT_ARMS, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, emptyProofFailures, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
+import { DEFAULT_ARMS, armSpec, armOrder, balancedReps, budgetForModes, budgetSpent, chunkTaskJs, timeModesOf, defaultBudgetMin, formatTable, pairedDelta, cellVerdict, emptyProofFailures, formatVerdictTable, mean, parseToleranceMs, validateArms, type ChunkRecord } from './lib/acgl2-ab-lib.ts';
 import { inclusiveMsPerFrame, selfMsPerFrame, type CpuProfile } from './lib/perf-profile-lib.ts';
 
 function arg(name: string, dflt: string): string {
@@ -112,7 +112,7 @@ async function main(): Promise<number> {
             log(`[ab] overlap rep ${rep} ${arm} ${JSON.stringify((r.info as { overlap?: unknown } | null)?.overlap ?? null)}`);
             if (hs?.png && arm === 'acgl2') for (const [k, v] of Object.entries(hs.png)) { const d = join(runsDir, label); mkdirSync(d, { recursive: true }); writeFileSync(join(d, `diff-${k}-rep${rep}.png`), Buffer.from(v.replace(/^data:image\/png;base64,/, ''), 'base64')); }
             // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
-            if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
+            if (armSpec(arm).on && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
             records.push({ rep, arm, cpu: r.cpu, total: r.total });
             extras.push({ rep, arm, acc: r.acc, stats: r.stats, info: r.info });
             log(`[ab] ${live ? 'live' : 'frozen'} rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms${r.worldParticles === null ? '' : `, world emitters adopted ${r.worldParticles}`}${r.stats ? `, draws ${r.stats.draws} glCalls ${r.stats.glCalls}` : ''}${r.split ? `, split scans ${r.split.scans} read ${r.split.scanned} memo ${r.split.memoHits}` : ''}${r.particles ? `, particles ${r.particles.instances}/${r.particles.particles} inst, ${r.particles.records} rec, culled ${r.particles.culled}, dropped ${r.particles.dropped}, grown ${r.particles.grown}` : ''}`);
@@ -160,7 +160,7 @@ async function main(): Promise<number> {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent while profiling ${arm}: stopping`); return 3; }
             const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; enabledSeen: boolean | null };
             if (!r.ok) { log(`[ab] profile ${arm}: ${r.why ?? 'chunk failed'}`); return 3; }
-            if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] profile ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
+            if (armSpec(arm).on && r.enabledSeen !== true) { log(`[ab] profile ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           }
           const { profile } = await cdp.send('Profiler.stop') as { profile: CpuProfile };
           const frames = profileChunks * (warm + chunk);

@@ -45,6 +45,11 @@ export interface ArmSpec {
   readonly animQuantum?: boolean;
   /** H8: the keyframe pose blend off (`acDebug.setPoseBlend(false)`, the page's `?noPoseBlend`). */
   readonly noPoseBlend?: boolean;
+  /** The gfx `shadows` effect forced OFF for the arm (`gfx.setEffects({ shadows: false }, { persist: false })`); the page's value is saved and put back when the chunk ends. Absent: the page's own value.
+   * The restore writes the saved value as an override instead of clearing the override, because GfxSettings has no per-key clear (GfxSettings.ts:92, 129-135); that is fine for a throwaway A/B page. */
+  readonly noShadow?: boolean;
+  /** `knobs.keepShadowCasters` alone (without the other legacy knobs): three's shadow maps keep the roots acgl2 draws. Absent: the host's default. */
+  readonly keepCasters?: boolean;
   readonly what: string;
 }
 
@@ -74,6 +79,9 @@ export const ARM_SPECS: readonly ArmSpec[] = [
   { name: 'acgl2-nosky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'the acgl2 frame with the sky gradient and the sky pre-pass forced onto three (`knobs.sky` false: the frame as it was before the M6 sky takeover)' },
   { name: 'acgl2-sky', on: true, stopAfter: 'none', noPorted: false, legacy: false, sky: true, exec: 'default', what: 'the acgl2 frame with the M6 sky takeover forced on (`?acgl2sky=1`): the gradient drawn by acgl2 and the sky pre-pass a bare clear, while acgl2 draws the sky objects' },
   { name: 'acgl2-noaq', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', animQuantum: false, what: 'the acgl2 frame with every object posed every frame (the pre-30 Hz behaviour; the plain acgl2 arm poses all but the own character at 30 Hz, retail update_object quantum; needs --time live)' },
+  { name: 'three-noshadow', on: false, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'three.js draws the whole frame with the gfx shadows effect off (three minus this = the shadow price on three)' },
+  { name: 'acgl2-noshadow', on: true, stopAfter: 'none', noPorted: false, legacy: false, noShadow: true, exec: 'default', what: 'the acgl2 frame with the gfx shadows effect off (the baseline for acgl2-keepcasters)' },
+  { name: 'acgl2-keepcasters', on: true, stopAfter: 'none', noPorted: false, legacy: false, keepCasters: true, exec: 'default', what: 'the acgl2 frame with `knobs.keepShadowCasters` alone: three shadow maps include the roots acgl2 draws (nothing else of acgl2-legacy changes)' },
   { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
   { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, sky: false, exec: 'default', what: 'plus acgl2 opaque' },
   { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
@@ -165,7 +173,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, probe = ${JSON.stringify(s.gpuProbe ?? 'none')}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, listFix = ${JSON.stringify(s.listFix ?? null)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)}, noParticles = ${JSON.stringify(s.noParticles === true)}, noHorizon = ${JSON.stringify(s.noHorizon === true)}, sky = ${JSON.stringify(s.sky === undefined ? null : s.sky)}, aq = ${JSON.stringify(s.animQuantum === undefined ? null : s.animQuantum)}, npb = ${JSON.stringify(s.noPoseBlend === true)}, detach = ${JSON.stringify(s.detach === true)}, batchSkip = ${JSON.stringify(s.batchSkip ?? null)}, batchEmpty = ${JSON.stringify(s.batchEmpty ?? null)}, feedFx = ${JSON.stringify(s.feedFx ?? null)}, noShadow = ${JSON.stringify(s.noShadow === true)}, keepCasters = ${JSON.stringify(s.keepCasters === true)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -184,6 +192,9 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const sync1 = new Uint8Array(4);
   const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, worldParticles: null, split: null, particles: null, samples: [], acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
+  const gfxApi = ac.gfx || null;
+  let shadowsWas = null;
+  if (noShadow && (!gfxApi || !gfxApi.get || !gfxApi.setEffects)) return { ok: false, why: 'no ac.gfx effect api (cannot switch shadows off)' };
   const aqWas = typeof dbg.setAnimQuantum === 'function' ? dbg.setAnimQuantum() : null, pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
   if (aq !== null && typeof dbg.setAnimQuantum !== 'function') return { ok: false, why: 'no acDebug.setAnimQuantum (build without ?animquantum support)' };
   if (aq !== null) dbg.setAnimQuantum(aq);
@@ -195,10 +206,11 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     inst.setExecutorOptions(want);
     if (want.multidraw) inst.finishPrograms();
   }
-  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (sky !== null) { if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = sky; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
+  if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy || keepCasters; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; ac.acgl2.knobs.gpuProbe = probe; ac.acgl2.knobs.particles = !noParticles; ac.acgl2.knobs.horizon = !noHorizon; if (sky !== null) { if (window.__acgl2SkyDefault === undefined) window.__acgl2SkyDefault = ac.acgl2.knobs.sky === true; ac.acgl2.knobs.sky = sky; } if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; if (listFix !== null) { window.__acgl2ListFixDefault = ac.acgl2.knobs.objects.listFix; ac.acgl2.knobs.objects.listFix = listFix; } ac.acgl2.knobs.objects.detach = detach; if (batchSkip !== null) { window.__acgl2BatchSkipDefault = ac.acgl2.knobs.objects.batchSkip; ac.acgl2.knobs.objects.batchSkip = batchSkip; } if (batchEmpty !== null) { window.__acgl2BatchEmptyDefault = ac.acgl2.knobs.objects.batchEmpty; ac.acgl2.knobs.objects.batchEmpty = batchEmpty; } if (feedFx !== null) { window.__acgl2FeedFxDefault = ac.acgl2.knobs.objects.feedFx; ac.acgl2.knobs.objects.feedFx = feedFx; } } }
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
+    if (noShadow) { shadowsWas = gfxApi.get().effects.shadows; gfxApi.setEffects({ shadows: false }, { persist: false }); }
     sm.render = function () {
       const c = sm.camera;
       if (c === cam0 && c.position && c.quaternion) {
@@ -414,6 +426,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     }
     out.info = { overlap: ov, calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null, batchedVisible: bs ? bs.batchedVisible : null, batched: bs ? bs.batched : null, acglDraws: out.stats ? out.stats.draws : null };
   } finally {
+    if (typeof shadowsWas === 'boolean') gfxApi.setEffects({ shadows: shadowsWas }, { persist: false });
     if (typeof dbg.setAnimQuantum === 'function' && aqWas !== null) dbg.setAnimQuantum(aqWas);
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);

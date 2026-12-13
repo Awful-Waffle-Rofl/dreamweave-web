@@ -153,6 +153,26 @@ describe('30 Hz limb posing consumers (ServerObjectManager)', () => {
     expect(shownTheirs).toEqual(HZ30);
   });
 
+  it('an item picked up by the own character mid-run switches to every-frame posing, and back to 30 Hz when it is let go', () => {
+    const som = rig();
+    const item = spawn(som, 0x80000b03);
+    const obj = som.getObject(0x80000b03)!;
+    const shown: number[] = [];
+    for (let i = 1; i <= 24; i++) {
+      if (i === 9) obj.wielderId = ME; // wielded by us from frame 9 (a ParentEvent)
+      if (i === 17) obj.wielderId = 0; // let go from frame 17
+      item.pose.x = i;
+      som.updateAnimations(DT);
+      shown.push(item.part.position.x);
+    }
+    // frames 1-8: 30 Hz ticks (keyframe x); 9-16: every frame (blended x + 100); 17-24: 30 Hz again (held pose is from a different path: rewritten at once)
+    expect(shown.slice(0, 8)).toEqual(HZ30);
+    expect(shown.slice(8, 16)).toEqual([109, 110, 111, 112, 113, 114, 115, 116]);
+    expect(shown[16]).toBe(17); // posed at once on the way back, then held
+    expect(shown.slice(16, 20)).toEqual([17, 17, 17, 17]);
+    expect(shown[20]).toBe(21);
+  });
+
   it('the part frames the acgl2 feed reads are the entity posedFrames (the held keyframe), not the live blended frames', () => {
     const som = rig();
     const other = spawn(som, 0x80000a05);

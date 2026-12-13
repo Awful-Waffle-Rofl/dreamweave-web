@@ -3542,8 +3542,8 @@ export class ServerObjectManager {
         // the catch-all loop below does not advance it either; the body still runs (it takes no offset while Hidden).
         if ((obj.physicsState & PhysicsState.Hidden) === 0) {
           player?.takeSteps();
-          // 30 Hz limb posing (AnimatedEntity.update -> updateQuantised): every object here is another object's, never the player's own.
-          anim.everyFrame = false;
+          // 30 Hz limb posing (AnimatedEntity.update -> updateQuantised): everything but the player's own character and what it wields.
+          anim.everyFrame = this.isOwnCharacterOrBelongsToIt(obj);
           anim.update(deltaTime, motion);
           if ((obj.itemType & ItemType.Creature) !== 0) lodAnimated++;
           offset = motion.frame;

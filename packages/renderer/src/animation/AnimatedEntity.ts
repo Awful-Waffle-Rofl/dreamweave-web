@@ -125,7 +125,8 @@ export class AnimatedEntity {
    * already posed from the sequence's current frame, so it follows the animation from then on.
    */
   private readonly partHost: PartHost = {
-    frameOf: (index) => this.motionManager.getPartTransforms()[index],
+    // The pose the nodes were last given: the held 30 Hz pose when there is one, else the live frames.
+    frameOf: (index) => this.posedFrames()[index],
     partAdded: (index, node) => { this.partObjects[index] = node; },
   };
 
