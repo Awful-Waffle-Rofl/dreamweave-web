@@ -217,6 +217,8 @@ describe('the figure', () => {
     apply(r.state);
     expect(view.setFigure({ setupId: 1, appearance: { paletteColors: [1] } })).toBe(false);
     expect(r.log).toContain('remove 7');
+    expect(r.logs).toEqual([]); // a refusal, not a fault: the views stay on
+    expect(r.state.knobs.paperdoll).toBe(true);
     expect(view.draw(r.canvas(8, 8))).toBe(false);
   });
 
