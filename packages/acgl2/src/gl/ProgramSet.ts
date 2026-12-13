@@ -10,7 +10,7 @@ import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS } from './Units.js';
-import { TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
+import { TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
   name: string;
@@ -88,6 +88,7 @@ export class ProgramSet {
       // The detail sampler: the cell programs read the ENVIRONMENT detail, the mesh programs the BUILDING detail (A4.6).
       setI('u_hazeCube', TEX_UNIT_HAZE);
       setI('u_skyNoise', TEX_UNIT_SKY_NOISE);
+      setI('u_veilCube', TEX_UNIT_SKY_VEIL);
       setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
       gl.useProgram(prev);
       this.programs.set(p.src.name, {

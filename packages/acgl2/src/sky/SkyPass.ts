@@ -33,6 +33,7 @@ import type { ObjectRec, OverrideBinding } from '../world/ModelLib.js';
 import { OVERRIDE_REFUSED } from '../world/ModelLib.js';
 import type { RgbaImage } from '@ac/world-geom';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
+import { SkyVeil } from './SkyVeil.js';
 import { SkyCloudDetail } from './SkyCloudDetail.js';
 
 /** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
@@ -103,6 +104,11 @@ export class SkyPass {
   readonly cloud = new SkyCloudDetail();
   /** The sky detail's dome (M6, three's `skydetail` effect on the base sky box: B-spline sampling and the output dither): the host sets `active`. Not yet wired to the host: the moons and the sun of that layer are still three's. */
   readonly dome = { active: false };
+  /**
+   * The Veil (M6, three's `sky` effect, the night sky): while `veil.active` the star dome object (a static-overlay object whose GfxObj is in `veil.domeGfx`) is not drawn, and the Veil's
+   * sphere and stars are drawn in its place in the object order. See SkyVeil.ts.
+   */
+  readonly veil = new SkyVeil();
   /**
    * The sky detail's moons and sun (M6, three's `skydetail` effect): while `active` a disc with a baked image (`setDisc`) draws with it, and a moon with a scale (`setScale`) draws that many
    * times larger about its disc's centroid, as three scales its sub-meshes. The host sets `active` every frame; a frame without it draws the retail discs.
@@ -325,6 +331,15 @@ export class SkyPass {
       m[4] = -cy * sz * S; m[5] = cz * S; m[6] = sy * sz * S; m[7] = 0;
       m[8] = sy * S; m[9] = 0; m[10] = cy * S; m[11] = 0;
       m[12] = fr.posX[i] + SKY_GROUP_EPS_X; m[13] = fr.posY[i]; m[14] = fr.posZ[i] + SKY_GROUP_EPS_Z; m[15] = 1;
+      // The Veil stands in for the star dome: its sphere and stars are drawn here, at the dome's place in the order, and the dome object draws nothing.
+      if (this.veil.active && fr.flags[i].isStaticOverlay && this.veil.domeGfx.indexOf(o.gfx) >= 0) {
+        if (this.veil.draw(h) > 0) {
+          drawn++; draws++;
+          cache.bindVertexArray(h.arena.vertexArray);
+          h.executor.applyPipeline(pl[BASE]); curPl = BASE; curBucket = -2; // the Veil left its own program, vertex array and blend: back to the sky program for the next object
+          continue;
+        }
+      }
       // The sky detail's moon scale: p' = c + k (p - c) about the disc centroid c in the object's own space, which is the model matrix times T(c (1 - k)) times S(k).
       if (this.detail.active && o.scale !== 1) {
         const k = o.scale, d = o.disc;
@@ -369,9 +384,10 @@ export class SkyPass {
   }
 
   /** The context was lost: the noise texture is gone (the CPU copy re-uploads at the next detail frame). */
-  contextLost(): void { this.cloud.contextLost(); }
+  contextLost(): void { this.cloud.contextLost(); this.veil.contextLost(); }
 
   dispose(): void {
+    this.veil.dispose(this.host);
     this.cloud.dispose(this.host.gl);
     this.release();
     this.group = -2;

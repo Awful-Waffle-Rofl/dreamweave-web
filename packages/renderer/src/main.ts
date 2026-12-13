@@ -214,6 +214,7 @@ import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
+import { SkyVeilAdopter } from './dreamweave/acgl2/skyVeilAdopter.js';
 import { horizonShared } from './dreamweave/gfx/horizon/index.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
@@ -24507,6 +24508,7 @@ async function main() {
       skyGradient: new SkyGradientAdopter({ mesh: () => skybox.skyObject }),
       skyClouds: new SkyCloudAdopter({ group: () => skybox.skyObjectsGroup }),
       skyDetail: new SkyDetailAdopter({ group: () => skybox.skyObjectsGroup }),
+      skyVeil: new SkyVeilAdopter({ root: () => veilRootIn(sceneManager.scene) }),
       setVisible: setVisibleQuiet,
       // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
       // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).

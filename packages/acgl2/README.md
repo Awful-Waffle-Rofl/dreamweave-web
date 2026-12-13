@@ -499,6 +499,17 @@ DreamWeave's `skydetail` effect has three parts: the dome's B-spline sampling an
 
 The knob is `?acgl2skydetail=1` (default off). Like the clouds, the layer takes the sky from three only once every Enhanced layer that is on is acgl2's (`skyDrawnByAcgl2`), so the takeover waits on the Veil port.
 
+### Sky layers: the Veil (M6)
+
+DreamWeave's `sky` effect (the Veil, the night sky) is a base gradient plus a baked 6-face glow cube on a unit sphere, and a star catalog splatted as `GL_POINTS` (additive). Three bakes it (worker, kept for the page's lifetime), builds the sphere and the points, and decides every frame whether it stands in for the retail star dome. acgl2 draws the same two shaders (`shaders/skyVeil.ts`, three's ShaderMaterials in GLSL ES 3.00) through `SkyVeil` (`sky/SkyVeil.ts`): the host (`SkyVeilAdopter`) copies the cube, the sphere and the star catalog once per object and the state (the REF-to-world matrix, the dome's opacity, the pixel ratio, the largest point size) every frame.
+
+- `SkyPass.veil.active` stands the Veil in for the star dome: the object that is a static overlay whose GfxObj is in `veil.domeGfx` draws nothing, and the sphere then the stars draw at its place in the object order (three sorts them at the dome's renderOrder and half an order later). An active Veil with no data, or any other object, draws as before.
+- Output is display-encoded and written raw (no colour-space conversion), with the view rotation only: `u_viewProj` is camera-relative, and z is forced to 0 as in three. Depth is never read or written; the sphere blends SrcAlpha / OneMinusSrcAlpha, the stars One / One.
+- The cube lives on its own texture unit (`TEX_UNIT_SKY_VEIL`) and goes up with the unpack state reset.
+- Three's debug probes (`veilProbe`, `veilProbeStars`) make the adopter refuse: the sky goes back to three for that frame.
+
+The knob is `?acgl2skyveil=1` (default off). A Veil acgl2 draws is also taken out of three's pre-pass roots (`skyThreeLeft`), so with all three layers ported (`?acgl2skydetail=1&acgl2skyclouds=1&acgl2skyveil=1`) the takeover (`skyDrawnByAcgl2`) holds at High.
+
 ### Sky weather (A4.5b)
 
 The rain and snow carriers are Setup sky objects (a placeholder part that exists to host the Setup's DefaultScript); the emitters their CreateParticle hooks build are physics-object
