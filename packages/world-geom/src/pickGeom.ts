@@ -246,10 +246,12 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
 
   const indices = part.indices;
   const triangles = indices ? Math.floor(indices.length / 3) : Math.floor(positions.length / 9);
-  const backfaceCulling = part.side === PICK_FRONT_SIDE;
-  const flip = part.side === PICK_BACK_SIDE;
+  const retail = RETAIL_BOTH;
+  let backfaceCulling = part.side === PICK_FRONT_SIDE;
+  const flip = retail === null && part.side === PICK_BACK_SIDE;
   let best = Infinity;
   for (let t = 0; t < triangles; t++) {
+    if (retail !== null) backfaceCulling = retail[t] === 0;
     const a = indices ? indices[t * 3] : t * 3, b = indices ? indices[t * 3 + 1] : t * 3 + 1, c = indices ? indices[t * 3 + 2] : t * 3 + 2;
     const ia = a * 3, ib = b * 3, ic = c * 3;
     // BackSide tests the triangle reversed, with culling on.
@@ -257,6 +259,7 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
       ? triangle(positions, ic, ib, ia, true)
       : triangle(positions, ia, ib, ic, backfaceCulling);
     if (!hit) continue;
+    if (retail !== null && grazing(positions, ia, ib, ic)) continue;
     // Vector3.applyMatrix4 of the local hit point, then the distance from the world ray origin.
     const hx = HIT[0], hy = HIT[1], hz = HIT[2];
     const w = 1 / (e[3] * hx + e[7] * hy + e[11] * hz + e[15]);
@@ -267,9 +270,52 @@ function rayPartCore(part: PickPart, gateMin: number, gateRadius: number): void 
     const distance = Math.sqrt(ex * ex + ey * ey + ez * ez);
     if (distance < near || distance > far) continue;
     if (gateMin !== -Infinity && !(distance - gateRadius >= gateMin)) continue;
+    if (retail !== null) { best = distance; break; } // retail: the first polygon in list order that the ray hits, not the nearest
     if (distance < best) best = distance;
   }
   DIST[0] = best;
+}
+
+/**
+ * Retail's grazing-ray rule: `Plane::compute_time_of_intersection @ 00538320` takes no hit when |dir . N| < 0.0002 (N the unit plane normal), a ray all
+ * but lying in the polygon's plane (three's watertight test still finds one there, at a distance set by rounding). Retail's `dir` is NOT unit:
+ * `Render::GfxObjUnderSelectionRay @ 0054c740` rotates the world direction into the part's frame and multiplies it by 1 / sqrt(sx^2 + sy^2 + sz^2) of the
+ * part's `gfxobj_scale` (1 / root 3 at unit scale). LOC's direction is unit, so the same cut is |cos| < 0.0002 * sqrt(sx^2 + sy^2 + sz^2) = `GRAZE_CUT`,
+ * 0.000346 at unit scale, set per part from the column lengths of its world matrix.
+ */
+function grazing(p: ArrayLike<number>, ia: number, ib: number, ic: number): boolean {
+  const e1x = p[ib] - p[ia], e1y = p[ib + 1] - p[ia + 1], e1z = p[ib + 2] - p[ia + 2];
+  const e2x = p[ic] - p[ia], e2y = p[ic + 1] - p[ia + 1], e2z = p[ic + 2] - p[ia + 2];
+  const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+  return !(Math.abs(nx * LOC[3] + ny * LOC[4] + nz * LOC[5]) >= GRAZE_CUT[0] * Math.sqrt(nx * nx + ny * ny + nz * nz));
+}
+
+/** The grazing cut of the retail-rule test in flight, on the cosine of the unit local direction (see `grazing`). A Float64Array slot: a double stored in a
+ * module `let` is a fresh heap number per store. */
+const GRAZE_CUT = new Float64Array(1);
+
+/** Per-triangle sidedness of the retail-rule test in flight (`rayPartFirstHitBuf`), null for three's rule. */
+let RETAIL_BOTH: ArrayLike<number> | null = null;
+
+/**
+ * The part test under RETAIL's rules, for a renderer that picks as acclient does (acgl2, A5.3b). Same ray, sphere gate, local transform, triangle arithmetic and
+ * world distance as `rayPartDistanceBuf`, with two differences:
+ *   - the FIRST triangle in index order that the ray hits answers, not the nearest: `Render::GfxObjUnderSelectionRay @ 0054c740` walks the GfxObj's polygons in
+ *     list order and stops at the first `CPolygon::polygon_hits_ray` that returns a hit (a polygon's fan triangles are consecutive, so the first triangle hit
+ *     belongs to the first polygon hit);
+ *   - sidedness is per triangle: `bothSides[t]` nonzero is hit from either side, zero from the front only (`CPolygon::polygon_hits_ray @ 005395e0` rejects a
+ *     back-facing polygon only when its `sides_type` is 0). `part.side` is ignored;
+ *   - a ray all but lying in the triangle's plane does not hit it (`grazing`: retail's |dir . N| < 0.0002 with its 1 / |scale| long direction).
+ * The answer is written to `out[0]` (Infinity for none). Allocates nothing.
+ */
+export function rayPartFirstHitBuf(ray: ArrayLike<number>, part: PickPart, bothSides: ArrayLike<number>, out: Float64Array): void {
+  for (let k = 0; k < 8; k++) RAY[k] = ray[k];
+  RETAIL_BOTH = bothSides;
+  // sqrt(sx^2 + sy^2 + sz^2): the sum of the squared lengths of the part's three axis columns.
+  const w = part.world;
+  GRAZE_CUT[0] = 0.0002 * Math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2] + w[4] * w[4] + w[5] * w[5] + w[6] * w[6] + w[8] * w[8] + w[9] * w[9] + w[10] * w[10]);
+  try { rayPartCore(part, -Infinity, 0); } finally { RETAIL_BOTH = null; }
+  out[0] = DIST[0];
 }
 
 /** The nearest hit over `parts` in the order given (the first wins a tie), or null. UI-hidden is NOT applied (see pickParts). */
