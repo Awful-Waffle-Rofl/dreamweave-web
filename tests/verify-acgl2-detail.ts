@@ -148,7 +148,7 @@ describe('acgl2 detail textures: what the programs receive', () => {
       const s = srcs.find((x) => x.name === name)!;
       return s.fragment.includes('uniform sampler2D u_detail;') || s.vertex.includes('uniform sampler2D u_detail;');
     };
-    expect(srcs.map((s) => s.name).sort()).toEqual(['cell', 'cellMulti', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'sky']);
+    expect(srcs.map((s) => s.name).sort()).toEqual(['cell', 'cellMulti', 'horizon', 'land', 'mesh', 'meshMulti', 'particle', 'punch', 'punchMulti', 'sky']);
     for (const n of ['mesh', 'meshMulti', 'cell', 'cellMulti']) expect(samplerIn(n), n).toBe(true);
     for (const n of ['land', 'punch', 'punchMulti']) expect(samplerIn(n), n).toBe(false);
     for (const s of srcs) {
