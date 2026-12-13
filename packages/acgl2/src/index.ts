@@ -33,7 +33,7 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import { ac1999LightCapsOf, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
@@ -52,7 +52,7 @@ export * from './shaders/index.js';
 export * from './draw/Executor.js';
 export * from './draw/Pipelines.js';
 export { ListFill, PART_ID_BASE, MAX_PLANNED_CELLS, type ListStats } from './world/ListFill.js';
-export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
+export { World, CELL_SIZE, BLOCK_SIZE, PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, DEFAULT_DEGRADE_DISTANCE, STAMP_LIMIT, LOD_BUILDS_PER_FRAME, type ModelStore, type WorldStats, type WorldOptions } from './world/World.js';
 export { DynamicParts, SurfaceRemap, MAX_DYNAMIC_RADIUS, PART_DYNAMIC, type PoseFrame, type DynamicStats } from './world/DynamicParts.js';
 export * from './world/Viewports.js';
 export * from './world/PortalTunnel.js';
@@ -109,6 +109,27 @@ export interface FrameInput {
   degMul: number;
   /** Render.DegradeDistance (the user's Degrade Distance slider, 0..100 m). 50 when omitted. */
   degradeDistance?: number;
+  /**
+   * `Render::object_distance_2dsq` as the host's degrade controller holds it (A5.4): the squared 2-D distance beyond which every part of an object is measured from the
+   * object's origin. Retail sets it ONLY from `Render::SetDegradeLevelInternal @ 0054c3c0` (called only by `Render::CalcDegLevel @ 0054caf0`'s auto path, from the
+   * controller's `deg_mul`), and starts it at 25.0 UNSQUARED (static initialiser `$E235 @ 007060c0`): never from the user's bias slider, which is what `degMul` becomes
+   * when Adaptive Degrade is off. Omitted: derived from `degMul` (the old behaviour; right only while Adaptive Degrade is on).
+   */
+  objectDistance2dSq?: number;
+  /** `Render::particle_distance_2dsq`, the same rule for particle emitters (startup 16.0 unsquared, `$E237 @ 007060d0`). Omitted: derived from `degMul`. */
+  particleDistance2dSq?: number;
+  /**
+   * `Render::deg_mul`, the degrade CONTROLLER's value in [-1, 1] (A5.4). `SetDegradeLevelInternal @ 0054c3c0` derives `max_static_lights` and `max_dynamic_lights` from it
+   * (the same call that sets the two distance cut-offs above), so they never follow the bias slider that `degMul` becomes when Adaptive Degrade is off; the startup caps
+   * (40 and 7, `.data 0x81ec94/98`) equal the deg_mul 0 derivation, so the controller's initial 0 is exact. Omitted: derived from `degMul`.
+   */
+  controllerDegMul?: number;
+  /**
+   * The host's light pool is the 1999 era's (`eraRules.world.lightPool === 'ac1999'`): the caps then come from `Render_SetDegradeLevelInternal` @ 0x43ffd0 (static
+   * `trunc(20 + 10 p)`, dynamic `trunc(7 + 3 p)` or `trunc(7 + 2 p)`; 20 / 7 at 0) instead of the ToD / EoR rule (40 / 7 at 0). Three picks the same way
+   * (`main.ts`, `ac1999LightCaps`). False when omitted. The host does not start acgl2 on a 1999 world today; this keeps the two in step if it ever does.
+   */
+  ac1999LightCaps?: boolean;
   /**
    * Terrain texture coordinates per 24 m cell: the merged cell size over the 512 px terrain image (TextureSamplerPrefs.landscapeMergedSize
    * / 512 on the host): 1 shows the whole image once per cell (retail Medium), 2 twice (High / Very High, the default Landscape Texture
@@ -574,6 +595,7 @@ export class Acgl2 {
   private readonly setSig = new Int32Array(MAX_LIGHT_SETS * 9);
   private readonly sealedAmbient = Float32Array.from(SEALED_CELL_AMBIENT);
   private lastDegMul = NaN;
+  private lastCapEra = false;
   private maxStatic = 40;
   private cellsDrawnN = 0;
   /** Push a rebaked cell's colours to its arena mesh (the caller's `upload` sends them). */
@@ -760,7 +782,9 @@ export class Acgl2 {
     this.cellsDrawnN = 0;
     if (!w.cellFrameActive) { w.ambientOverride = null; return; }
     w.ambientOverride = w.cellFrameMode === 2 ? this.sealedAmbient : null;
-    if (f.degMul !== this.lastDegMul) { const dl = degradeLevelDerived(f.degMul); this.lastDegMul = f.degMul; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
+    const capMul = f.controllerDegMul ?? f.degMul; // Render::deg_mul (SetDegradeLevelInternal @ 0054c3c0), not the bias slider
+    const capEra = f.ac1999LightCaps === true;
+    if (capMul !== this.lastDegMul || capEra !== this.lastCapEra) { const dl = capEra ? ac1999LightCapsOf(capMul) : degradeLevelDerived(capMul); this.lastDegMul = capMul; this.lastCapEra = capEra; this.maxStatic = dl.maxStaticLights; this.maxDynamic = Math.min(dl.maxDynamicLights, this.dynIdx.length); }
     const pool = this.staticLights;
     // The lights of server objects standing in the pool cells: STATIC ones join the pooled lights (and so the bake), the rest compete for the dynamic list.
     const os = this.objStatic, od = this.objDynamic;
@@ -921,7 +945,7 @@ export class Acgl2 {
   }
 
   /** `splitAt` >= 0: run records [0, splitAt), clear the depth buffer (retail's `Clear(4)` between the indoor view's landscape and its cells), then [splitAt, count). */
-  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false): void {
+  private runWorldList(list: Int32Array, count: number, t: DrawTarget, splitAt = -1, mixParticles = false, from = 0): void {
     const w = this.world;
     const pl = this.standardPipelines();
     if (!this.healthState.ok || !w || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) {
@@ -949,19 +973,23 @@ export class Acgl2 {
     this.lights?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = pl;
-    if (mixParticles) this.executeWithParticles(list, count, ctx, w);
-    else if (splitAt < 0) this.executor.execute(list, count, ctx);
+    if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
+    else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
     else {
       this.executor.execute(list, splitAt, ctx);
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
-      // Both lists: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth, so a
-      // land-cell emitter's ALPHA records (fire, smoke, sparks) go in before the clear as well; `drawAlpha` then leaves them out.
+      // And the alpha list: retail's `PView::DrawCells @ 005a4840` runs `LScape::draw`, flushes the alpha list (`FlushAlphaList(0.0)`), and only then clears the depth.
+      // So the landscape's own alpha entries (`World.alphaSplit`: water, glass roofs) draw here, before the clear and against the landscape's depth, with the land-cell
+      // emitters' alpha records (fire, smoke, sparks) merged into them by distance; `drawAlpha` then runs only the cells' alpha entries and the env-cell records.
       const ps = this.particles;
       const backdrop = ps !== null && ps.recordCount(0) > 0 && ps.prepareDraw(0);
-      const backdropAlpha = ps !== null && ps.recordCount(1) > 0 && ps.prepareDraw(1);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 1);
-      if (backdropAlpha) { ps!.drawRecords(1, 0, ps!.recordCount(1), 1); this.landAlphaDrawn = true; }
+      const aSplit = w.alphaSplit < w.alphaCount ? w.alphaSplit : w.alphaCount;
+      this.landAlphaDrawn = true;
+      this.alphaFrom = aSplit;
+      if (ps !== null && ps.recordCount(1) > 0) this.executeWithParticles(w.alphaList, 0, aSplit, ctx, w, 1);
+      else this.executor.execute(w.alphaList, aSplit, ctx);
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
@@ -973,6 +1001,8 @@ export class Acgl2 {
 
   /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
   private landAlphaDrawn = false;
+  /** With `landAlphaDrawn`: the first alpha record `drawAlpha` still has to run (`World.alphaSplit`; the records before it went in before the depth clear). */
+  private alphaFrom = 0;
   private readonly splitter = new ParticleSplitter();
 
   /**
@@ -982,25 +1012,26 @@ export class Acgl2 {
    * The planner's order is cell-major (cells far to near, CYpt-descending inside a cell), not monotone in CYpt, so this is an approximation of retail's order, but one
    * outlier record cannot drag a particle in front of the farther records behind it. Records of the world list are never reordered among themselves, and several
    * particle records at one split are drawn in one call.
+   * Runs the world records `[lo, count)`. `land` filters the particle records: -1 = all, 1 / 0 = only those of land-cell / env-cell emitters (the indoor view's two
+   * flushes: the landscape's before the depth clear takes `land` 1 over `[0, alphaSplit)`, the cells' after it `land` 0 over `[alphaSplit, count)`).
    */
-  private executeWithParticles(list: Int32Array, count: number, ctx: ExecContext, w: World): void {
+  private executeWithParticles(list: Int32Array, lo: number, count: number, ctx: ExecContext, w: World, land: number): void {
     const ps = this.particles;
-    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx); return; }
+    if (!ps || !ps.prepareDraw(1)) { this.executor.execute(list, count, ctx, lo); return; }
     const n = ps.recordCount(1), keys = ps.alphaKeys, wk = w.alphaKey, lands = ps.alphaLand;
-    const land = this.landAlphaDrawn ? 0 : -1; // the land-cell records already went in before the depth clear
     const sp = this.splitter;
     sp.prepare(wk, count);
-    let from = 0;
+    let from = lo;
     let r = 0;
     for (;;) {
-      while (r < n && land === 0 && lands[r] === 1) r++; // a record the filter drops takes no part in the split
+      while (r < n && land >= 0 && lands[r] !== land) r++; // a record the filter drops takes no part in the split
       if (r >= n) break;
       const at = sp.split(r, from, count, keys, wk);
       if (at > from) this.executor.execute(list, at, ctx, from);
       from = at;
       let e = r + 1;
       while (e < n) {
-        if (land === 0 && lands[e] === 1) { e++; continue; }
+        if (land >= 0 && lands[e] !== land) { e++; continue; }
         if (sp.split(e, from, count, keys, wk) !== at) break;
         e++;
       }
@@ -1036,7 +1067,7 @@ export class Acgl2 {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
-    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0);
+    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
   }
 
   /**

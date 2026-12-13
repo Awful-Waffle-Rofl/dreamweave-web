@@ -61,7 +61,9 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_COLOR_PATH}void main() {
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
-  vec4 texel = texture(u_tex, vec3(v_uv, s0.y));
+  // The sampler LOD bias like every colour sample of the mesh program: retail sets it once per scene on all 16 sampler stages (RenderDeviceD3D::BeginScene @ 0059fc80),
+  // and a particle is an ordinary part drawn through the same stages, with no sampler of its own.
+  vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * v_alpha;
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;

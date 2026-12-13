@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import type { ServerObject } from '../../world/ServerObjectManager.js';
 import { objectLightsOf } from '../../effects/ObjectLights.js';
+import { DegradeLod } from '../../models/DegradeLod.js';
 import { PART_HIDDEN_KEY, PART_TRANSLUCENCY_Q_KEY, PART_UNDRAWN_KEY } from '../../models/ObjectTranslucency.js';
 import { viewerFadeLevel } from '../../scene/ViewerFade.js';
 import type { LightingLevels } from '../../world/SelectionLighting.js';
@@ -38,7 +39,7 @@ import type { Acgl2ObjectKnobs } from './switch.js';
  *     (`CameraSet::UpdateCamera @ 00458ae0`, the player only: the local player is not fed, so that fade still runs on three);
  *   - hidden state, as retail has it (`CPhysicsObj::set_state @ 00514dd0`): a NoDraw root draws nothing (`set_nodraw @ 0050fca0` sets the object's own parts'
  *     no-draw bit), the root is unfiled. A Hidden-only root (0x4000) is still DRAWN (`set_hidden @ 00514c60` gives only its CHILDREN, the held items, NoDraw), so
- *     its held copies are taken out of acgl2 and the holder stays; three's `mesh.visible` is ignored for it (three hides it, interim).
+ *     its held copies are taken out of acgl2 and the holder stays; three's `mesh.visible` is ignored for it (since #495 three draws a Hidden-only object too, frozen, via PHYSICS_NODRAW_MASK and HiddenDraw.ts).
  *
  * WHAT IS HIDDEN: only the `part_N` nodes of an object acgl2 drew this frame, never its root. The root stays visible so its light carrier stays lit and
  * three's matrix-walk skip (HiddenSubtreeMatrixSkip, which stops at a hidden top-level node and leaves its subtree stale) never meets it: a stale
@@ -78,7 +79,8 @@ export interface FeedDesc {
 /** What the feed calls on acgl2 (`Acgl2.serverObjects` satisfies it; tests give a recording fake). */
 export interface Acgl2ObjectTarget {
   /** `physicsState`: the host's PhysicsState (LightingOn / Static decide the Setup lights acgl2 builds, #482; a layer without it ignores the field). */
-  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number }): number;
+  /** `noDegrade` (A5.4): the object's parts never degrade (the local player's own model, `DegradeLod.NO_DEGRADE_KEY`: CPhysicsPart::UpdateViewerDistance @ 0050e030). */
+  create(init: { setupId: number; objScale?: number; placement?: number; desc?: FeedDesc | null; physicsState: number; noDegrade?: boolean }): number;
   setPose(h: number, entry: ArrayLike<number>, frames?: ArrayLike<FeedFrame | null | undefined> | null, cells?: ArrayLike<number> | null, nCells?: number): boolean;
   attach(holder: number, item: number, location: number, placement?: number): boolean;
   detach(item: number): boolean;
@@ -206,7 +208,7 @@ function scaleOf(s: number): number { return s > 0 && s < Infinity ? s : 1; }
  * The PhysicsState bit that stops a root being drawn: NoDraw (0x20) only. `CPhysicsObj::set_state @ 00514dd0` sends the 0x20 edge to `set_nodraw @ 0050fca0`,
  * which sets the no-draw bit of the object's OWN parts (`CPartArray::SetNoDrawInternal @ 00518300`); the 0x4000 edge goes to `set_hidden @ 00514c60`, whose
  * hide branch calls SetNoDrawInternal only inside its loop over the object's children (disassembly: 00514ccf), freezes the object and plays script 0x76.
- * The host's `PHYSICS_HIDE_MASK` is Hidden | NoDraw (three's interim rule); the two differ on purpose and a test pins both.
+ * The host's `PHYSICS_NODRAW_MASK` is NoDraw alone too (since #495 three draws a Hidden-only object, frozen, via HiddenDraw.ts); both renderers agree.
  */
 export const HIDE_MASK = PhysicsState.NoDraw;
 
@@ -377,7 +379,7 @@ export class Acgl2ObjectFeed {
     const take = this.wants(kind, obj, mesh);
     const ps0 = stateOf(obj);
     const placed = !obj._culledByCell && !obj.lostCell && !obj.outOfWorld;
-    // Hidden-only: three hides the root (mesh.visible false) but retail draws the frozen object, so only the host's cell / world / viewer-fade reasons count.
+    // Hidden-only: retail draws the frozen object (three does too since #495), so `mesh.visible` is not read for it; only the host's cell / world / viewer-fade reasons count.
     const visible = (ps0 & PhysicsState.Hidden) !== 0 ? placed && viewerFadeLevel(mesh) < 1 : mesh.visible && placed;
     const live = visible && (ps0 & HIDE_MASK) === 0;
     if (!take || !live) {
@@ -471,7 +473,7 @@ export class Acgl2ObjectFeed {
     let h = -1;
     this.creates++;
     try {
-      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj) });
+      h = t.create({ setupId: obj.setupId, objScale: mesh.scale.x, placement: obj.placement, desc: obj, physicsState: stateOf(obj), noDegrade: mesh.userData[DegradeLod.NO_DEGRADE_KEY] === true });
     } catch (err) { this.faults++; this.onError('create', err); }
     if (h < 0) {
       rec.retryAt = this.frame + rec.retryDelay;

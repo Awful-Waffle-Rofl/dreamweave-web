@@ -132,14 +132,14 @@ describe('BUG.setstate-sequence-guard-not-enforced', () => {
     expect(obj.lastStateSequence).toBe(10);
   });
 
-  it('mesh visibility still reflects an applied (non-stale) Hidden state change', () => {
+  it('mesh visibility still reflects an applied (non-stale) NoDraw state change', () => {
     const som = makeSOM();
     const obj = baseObj(1);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     obj.mesh = { visible: true, userData: {} } as any;
     som.getAllObjects().set(obj.guid, obj);
 
-    som.setPhysicsState(obj.guid, PhysicsState.Hidden, 1);
+    som.setPhysicsState(obj.guid, PhysicsState.NoDraw, 1);
 
     expect(obj.mesh?.visible).toBe(false);
   });
@@ -152,8 +152,8 @@ describe('BUG.setstate-sequence-guard-not-enforced', () => {
     som.getAllObjects().set(obj.guid, obj);
     som.setPhysicsState(obj.guid, 0, 5);
 
-    // Stale Hidden flag from before the object's respawn arrives late.
-    som.setPhysicsState(obj.guid, PhysicsState.Hidden, 2);
+    // Stale NoDraw flag from before the object's respawn arrives late.
+    som.setPhysicsState(obj.guid, PhysicsState.NoDraw, 2);
 
     expect(obj.mesh?.visible).toBe(true);
   });

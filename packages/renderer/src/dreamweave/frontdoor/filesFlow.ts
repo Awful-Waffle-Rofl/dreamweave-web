@@ -7,6 +7,8 @@
  * Where the browser has a directory picker, "Start download" first asks for the folder to save the files in
  * (files/folderRoute.ts, the same module the first-run screen uses); "Download into this browser instead" is the
  * browser download as before.
+ * The first sign-in of the page starts the browser download by itself when the box is still ticked and the player has
+ * chosen nothing else (signedIn below; owner, 2026-12-12): ticking the box is the consent, signing in the start.
  * Progress and results become `FilesState` in the store; the views only render it.
  */
 import { DATS_LOCK_NAME } from '../files/pins.js';
@@ -126,6 +128,17 @@ export class FilesFlow {
   private restartRetrying = false;
   private restartAbandoned = false;
   private unsubPersist: (() => void) | null = null;
+  // -- the download that starts by itself at the first sign-in (signedIn) -----------
+  /** The player used a game-files control on this page: the download then never starts by itself. */
+  private touched = false;
+  /** A sign-in happened while the files were needed and the auto-start has not been decided yet. */
+  private signInPending = false;
+  /** The auto-start was decided (run or skipped): once per page. */
+  private autoDecided = false;
+  /** needed()'s folder and version check has finished: until then a bound folder may still turn up. */
+  private checked = false;
+  /** The version notice shown in the choose state's error line, the one error the auto-start does not stop for. */
+  private versionText: string | null = null;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -243,7 +256,32 @@ export class FilesFlow {
    */
   needed(): void {
     if (this.store.get().files.kind === 'ready') this.reset();
-    void this.checkBoundFolder();
+    this.checked = false;
+    void this.checkBoundFolder().catch(() => undefined).then(() => { this.checked = true; return this.maybeAutoStart(); });
+  }
+
+  /**
+   * The player signed in (frontDoor.ts, on the session's first appearance). The first sign-in of the page starts the
+   * browser download by itself when the files are needed, the consent box is ticked and the player has chosen nothing
+   * else: no files control used, no bound folder notice, no error but the version notice (owner, 2026-12-12). It is the
+   * browser download because that is the one route needing no click (a folder download opens the directory picker,
+   * which the browser allows only inside a click).
+   */
+  signedIn(): void {
+    if (this.autoDecided) return;
+    this.signInPending = true;
+    void Promise.resolve().then(() => this.maybeAutoStart()); // never inside the store update that reported the sign-in
+  }
+
+  private async maybeAutoStart(): Promise<void> {
+    if (!this.signInPending || !this.checked || this.autoDecided) return;
+    if (!this.store.get().session) { this.signInPending = false; return; } // signed out again before the check ended
+    this.autoDecided = true;
+    this.signInPending = false;
+    const f = this.store.get().files;
+    if (this.touched || this.busy || f.kind !== 'choose' || !f.consent || f.folder || f.download || f.scanning || f.archiveOffer) return;
+    if (f.error && f.error !== this.versionText) return;
+    await this.runDownload();
   }
 
   private async checkBoundFolder(): Promise<void> {
@@ -262,7 +300,7 @@ export class FilesFlow {
     const text = versionNotice(await this.deps.client().readState().catch(() => null));
     if (!text || this.busy) return;
     const f = this.store.get().files;
-    if (f.kind === 'choose' && !f.error) this.set({ ...f, error: text });
+    if (f.kind === 'choose' && !f.error) { this.versionText = text; this.set({ ...f, error: text }); }
   }
 
   private applyScreen(screen: FolderScreen): void {
@@ -278,6 +316,7 @@ export class FilesFlow {
    * thing it does (a user gesture is needed), then the folder is checked again.
    */
   allowAccess(): void {
+    this.touched = true;
     const screen = this.reconnect;
     if (!screen || this.busy) return;
     const asked = requestFolderAccess(screen, this.deps.route);
@@ -290,6 +329,7 @@ export class FilesFlow {
   markReady(): void { this.becomeReady(false); }
 
   setConsent(consent: boolean): void {
+    this.touched = true;
     const f = this.store.get().files;
     if (f.kind === 'choose') this.set({ ...f, consent });
   }
@@ -317,6 +357,7 @@ export class FilesFlow {
    * worker's own fallback.
    */
   async startDownload(mirror?: Mirror): Promise<void> {
+    this.touched = true;
     if (!this.canDownload()) return;
     const picking = pickDownloadFolder(this.deps.win ?? globalThis);
     if (!picking) { await this.runDownload(mirror); return; }
@@ -331,6 +372,7 @@ export class FilesFlow {
 
   /** "Download into this browser instead": the browser download, as before folders. Needs the consent box. */
   async startBrowserDownload(mirror?: Mirror): Promise<void> {
+    this.touched = true;
     if (this.canDownload()) await this.runDownload(mirror);
   }
 
@@ -378,6 +420,7 @@ export class FilesFlow {
    * install route (folderRoute.useFolderFiles: quickCheck, then an 'install' binding). Nothing is downloaded.
    */
   async useDownloadFolderFiles(): Promise<void> {
+    this.touched = true;
     const handle = this.downloadFolder;
     const f = this.store.get().files;
     if (!handle || this.busy || f.kind !== 'choose' || !f.download?.useFiles) return;
@@ -392,6 +435,7 @@ export class FilesFlow {
 
   /** "Choose files": the native picker, or `fallback` (open the page's file input) when the browser has none. */
   async chooseFiles(fallback: () => void): Promise<void> {
+    this.touched = true;
     if (this.busy) return;
     const files = await this.deps.pick().catch(() => null);
     if (files === null) fallback(); // no native picker
@@ -403,6 +447,7 @@ export class FilesFlow {
    * The folder is read where it is (folderRoute.bindPickedFolder), not copied; "Copy files" is the copy route.
    */
   async chooseFolder(fallback: () => void): Promise<void> {
+    this.touched = true;
     if (this.busy) return;
     const onScan = (): void => { const f = this.store.get().files; if (f.kind === 'choose') this.set({ ...f, error: null, scanning: true }); };
     const r = await (this.deps.pickFolder ?? ((o) => pickGameFolder(globalThis, o)))({ onScan }).catch((): FolderPick => ({ kind: 'failed' }));
@@ -412,6 +457,7 @@ export class FilesFlow {
 
   /** The folder input's file list (the fallback for browsers without a directory picker): read for this session only. */
   async folderListed(list: readonly File[]): Promise<void> {
+    this.touched = true;
     if (this.busy) return;
     await this.folderPicked(pickFromFolderList(list));
   }
@@ -439,6 +485,7 @@ export class FilesFlow {
   }
 
   async startLocal(files: File[]): Promise<void> {
+    this.touched = true;
     if (this.busy || this.store.get().files.kind === 'downloading') return;
     await this.runLocal(files);
   }
@@ -463,6 +510,7 @@ export class FilesFlow {
    * (GameFilesClient.forceStop; progress is kept) and the choice returns all the same.
    */
   async cancel(): Promise<void> {
+    this.touched = true;
     const f = this.store.get().files;
     if (f.kind !== 'downloading' || this.stopping || this.restarting) return;
     this.restartAbandoned = true; // a restart loop in progress must not start another attempt
@@ -486,6 +534,7 @@ export class FilesFlow {
    * route again without a new consent tick. It resumes from the kept progress.
    */
   async restartDownload(): Promise<void> {
+    this.touched = true;
     const f = this.store.get().files;
     if (f.kind !== 'downloading' || !f.stalled) return;
     await this.rerun(null);
@@ -497,6 +546,7 @@ export class FilesFlow {
    * Everything either mirror finished stays (the next run picks it up), so only the unfinished part moves.
    */
   async switchMirror(): Promise<void> {
+    this.touched = true;
     const f = this.store.get().files;
     const route = this.route;
     if (f.kind !== 'downloading' || f.source !== 'mega' || !route || route.kind === 'local') return;

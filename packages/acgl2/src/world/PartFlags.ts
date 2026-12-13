@@ -9,3 +9,10 @@ export const PART_SCENERY = 2;
 export const PART_CELL = 4;
 /** The env cell's own mesh part (one per cell, drawn with the cell program; its punch mesh, if any, is the part's `punchOf`). */
 export const PART_CELL_MESH = 8;
+/**
+ * The part belongs to an object that never degrades (A5.4): the degrade pick returns level 0 for it whatever the distance. Retail: `CPhysicsPart::UpdateViewerDistance`
+ * @ 0050e030 (and its overload @ 0050e1a0) skips `GfxObjDegradeInfo::get_degrade` when `physobj->id == player_iid` and sets `deg_level = 0`, `deg_mode = 1`, so the
+ * local player's own parts keep their full-detail mesh. Per OBJECT, not per hierarchy: an item the player holds is its own CPhysicsObj (a different id) and degrades.
+ * Bit 128 is the last of the `World.flags` Uint8Array.
+ */
+export const PART_NO_DEGRADE = 128;

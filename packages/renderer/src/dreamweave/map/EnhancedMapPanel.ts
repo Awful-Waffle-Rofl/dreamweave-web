@@ -12,6 +12,7 @@
 import { getOutsideCellId, gidToLcoord, MAP_HOUSE_ICON_MEDIA, positionIsValid, type CellPosition } from '../../ui/MapMarkers.ts';
 import { houseToMapHouse } from './mapCells.ts';
 import { MapView, type MapPin } from './MapView.ts';
+import { createMapIconSource } from './mapIcons.ts';
 import { applyMapCursor } from '../pins/pinCursor.ts';
 import { panelZ, type Cell, type MapView as MapViewState } from './mapViewModel.ts';
 import { loadWorldMapMarkers } from './worldMapMarkers.ts';
@@ -131,11 +132,16 @@ export class EnhancedMapPanel {
   private houseCell: Cell | null = null;
   private pinsLatest: readonly MapPin[] | null = null;
   private dragging = false;
-  private readonly icons = new Map<number, HTMLImageElement>();
+  private readonly iconSource: (id: number) => HTMLImageElement | null;
 
   constructor(host: EnhancedMapHost) {
     this.host = host;
     this.store = host.store ?? worldMapImage;
+    // A texture that was not resident at a draw (a streamed portal.dat) redraws the house once it arrives (mapIcons.ts).
+    this.iconSource = createMapIconSource({
+      textureUrl: (id) => this.host.textureUrl(id),
+      redraw: () => { this.view?.setHouse(this.houseCell ? { cell: this.houseCell, iconId: MAP_HOUSE_ICON_MEDIA } : null); },
+    });
   }
 
   get mapView(): MapView | null { return this.view; }
@@ -326,18 +332,9 @@ export class EnhancedMapPanel {
     }
   }
 
-  /** An icon by portal.dat id for the canvas (the house); redraws once it has loaded. */
+  /** An icon by portal.dat id for the canvas (the house); redraws once it has loaded, or once its file has arrived. */
   private icon(id: number): CanvasImageSource | null {
-    let img = this.icons.get(id);
-    if (!img) {
-      const url = this.host.textureUrl(id);
-      if (!url) return null;
-      img = new Image();
-      img.onload = () => { this.view?.setHouse(this.houseCell ? { cell: this.houseCell, iconId: MAP_HOUSE_ICON_MEDIA } : null); };
-      img.src = url;
-      this.icons.set(id, img);
-    }
-    return img.complete && img.naturalWidth > 0 ? img : null;
+    return this.iconSource(id);
   }
 
   private refreshChrome(): void {
