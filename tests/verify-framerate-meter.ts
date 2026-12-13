@@ -15,7 +15,7 @@ import {
 } from '../packages/dat-parser/src/file-types/LayoutDesc';
 import {
   FramerateMeter, formatFramerateText, framerateMeterTemplate,
-  FPS_STRING_ID, FPS_STRING_TABLE, FPS_TEMPLATE_FALLBACK, FPS_SAMPLE_COUNT,
+  FPS_STRING_ID, FPS_STRING_TABLE, FPS_TEMPLATE_FALLBACK, FPS_SAMPLE_COUNT, DW_FPS_TEMPLATE,
   SMARTBOX_LAYOUT_ID, SMARTBOX_ELEMENT_ID, FPS_ELEMENT_ID, FPS_ELEMENT_RECT, FPS_FONT_ID, FPS_TEXT_COLOR_ARGB,
 } from '../packages/renderer/src/ui/FramerateMeter';
 
@@ -106,6 +106,65 @@ describe('FramerateMeter — gmSmartBoxUI::UpdateFPSMeter text', () => {
     run(m, 0, 1 / 16, 22);
     m.setShown(true);
     expect(m.text(0.5)).toBe('<16.00|0.50>');
+  });
+});
+
+describe('FramerateMeter - DreamWeave MaxFPS', () => {
+  it('a steady 4 ms gives MaxFPS 250 as a whole number, FPS stays retail-formatted', () => {
+    const m = new FramerateMeter();
+    run(m, 0, 1 / 32, 22);
+    for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.004);
+    m.setShown(true);
+    expect(m.maxFps).toBeCloseTo(250, 2);
+    expect(m.maxFpsText()).toBe('FPS: 32.00\nMaxFPS: 250');
+    expect(DW_FPS_TEMPLATE).toEqual(['FPS: ', '\nMaxFPS: ', '']);
+  });
+
+  it('one 4 ms sample gives 250, not 5000 (divides by the samples recorded)', () => {
+    const m = new FramerateMeter();
+    m.setShown(true);
+    m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(250, 2);
+    expect(m.maxFpsText()).toBe('FPS: 0.00\nMaxFPS: 250');
+    m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(250, 2);
+  });
+
+  it('0.01 ms samples never print more than 5 digits', () => {
+    const m = new FramerateMeter();
+    m.setShown(true);
+    for (let i = 0; i < FPS_SAMPLE_COUNT; i++) m.work(0.00001);
+    expect(m.maxFpsText()).toMatch(/^FPS: [\d,.]+\nMaxFPS: \d{1,5}$/);
+    m.work(0.0003);
+    expect(m.maxFpsText()).toMatch(/\nMaxFPS: \d{1,5}$/);
+  });
+
+  it('is null while hidden', () => {
+    expect(new FramerateMeter().maxFpsText()).toBeNull();
+  });
+
+  it('retail text is unchanged and ignores work samples', () => {
+    const m = new FramerateMeter();
+    run(m, 0, 1 / 32, 22);
+    m.work(0.004);
+    m.setShown(true);
+    expect(m.text(0.5)).toBe('FPS: 32.00\nDEG: 0.50');
+  });
+
+  it('is 0 at startup and while the sum is at or below F_EPSILON', () => {
+    const m = new FramerateMeter();
+    expect(m.maxFps).toBe(0);
+    m.work(0.0001);
+    expect(m.maxFps).toBe(0);
+  });
+
+  it('keeps exactly 20 samples: an old slow frame ages out after 20 more', () => {
+    const m = new FramerateMeter();
+    m.work(1);
+    for (let i = 0; i < FPS_SAMPLE_COUNT - 1; i++) m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(20 / (1 + 19 * 0.004), 3);
+    m.work(0.004);
+    expect(m.maxFps).toBeCloseTo(250, 2);
   });
 });
 
