@@ -12,7 +12,7 @@
  *  - all buckets together hold at most `maxTotalBytes` of level-0 bytes (new bucket or growth that would pass it is refused).
  *  The budgets count LEVEL 0 only, as the renderer's textureArrayGroup.ts does (policy parity). Real memory is larger: the mip
  *  chain adds 1/3, and every layer is held twice (GPU texture plus the CPU copy of the whole chain used to rebuild on growth),
- *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 128 MiB total -> ~341 MiB).
+ *  so a full budget costs about 2 * 4/3 = 2.7x its number (48 MiB per bucket -> ~128 MiB resident, 512 MiB total -> ~1365 MiB).
  *
  * Format: 'rgba8' only. Textures are plain 8-bit RGBA sampled WITHOUT an sRGB decode, as retail's D3D9 does (see shaders/common.ts);
  * SRGB8_ALPHA8 was dropped with the three-style round trip. Wrap: 'repeat' or 'clamp' (retail's TEXADDRESS_CLAMP for unstippled surfaces).
@@ -42,9 +42,18 @@ export interface LayerHandle {
 
 /** CPU bytes (level 0) one bucket may hold, as textureArrayGroup.ts's MAX_GROUP_BYTES. */
 export const MAX_GROUP_BYTES = 48 * 1024 * 1024;
-/** CPU bytes (level 0) all buckets may hold together, as textureArrayGroup.ts's MAX_REGISTRY_ARRAY_BYTES. */
-export const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+/**
+ * CPU bytes (level 0) all buckets may hold together. 512 MiB (owner decision 2026-12-13; textureArrayGroup.ts's MAX_REGISTRY_ARRAY_BYTES is 128 MiB): a long session on 128 MiB spent the
+ * budget and left late textures flat or shrunk. `?acgl2texbudget=<MiB>` lowers it again for measurement.
+ */
+export const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 export const START_LAYERS = 16;
+/**
+ * A new bucket starts with at most this many level-0 bytes of layers (at least one layer): a 512x512 bucket opens with 2 layers, not 16. The byte budget counts a bucket's
+ * CAPACITY, not its live layers, so 16 layers reserved for one rare size held 40 of the 128 MiB idle at Eastham and left no room for the next size's bucket. A bucket grows
+ * by doubling as before, so a dense one reaches its old capacity after a few more (cheap, small) regrowths.
+ */
+export const START_BUCKET_BYTES = 2 * 1024 * 1024;
 
 /**
  * Retail builds at most this many mip levels for a texture (`ImgTex::CreateD3DTexture @ 0053edb0`: the level count is floor(log2(max side)) + 1, then
@@ -181,6 +190,8 @@ export interface TextureArraysOptions {
   maxGroupBytes?: number;
   maxTotalBytes?: number;
   startLayers?: number;
+  /** Level-0 bytes a new bucket opens with at most (default START_BUCKET_BYTES; at least one layer). */
+  startBucketBytes?: number;
   /** Default 'gamma' (retail). See FilterSpace. */
   filterSpace?: FilterSpace;
 }
@@ -192,6 +203,7 @@ export class TextureArrays {
   private readonly maxGroupBytes: number;
   private readonly maxTotalBytes: number;
   private readonly startLayers: number;
+  private readonly startBucketBytes: number;
   /** The space this array filters in (see FilterSpace). */
   readonly filterSpace: FilterSpace;
   /** EXT_texture_filter_anisotropic's TEXTURE_MAX_ANISOTROPY_EXT, or 0 when the device lacks it. */
@@ -211,6 +223,7 @@ export class TextureArrays {
     this.maxGroupBytes = opts.maxGroupBytes ?? MAX_GROUP_BYTES;
     this.maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
     this.startLayers = opts.startLayers ?? START_LAYERS;
+    this.startBucketBytes = opts.startBucketBytes ?? START_BUCKET_BYTES;
     this.filterSpace = opts.filterSpace ?? 'gamma';
     const ext = gl.getExtension('EXT_texture_filter_anisotropic') as { TEXTURE_MAX_ANISOTROPY_EXT: number; MAX_TEXTURE_MAX_ANISOTROPY_EXT: number } | null;
     this.anisoParam = ext ? ext.TEXTURE_MAX_ANISOTROPY_EXT : 0;
@@ -268,6 +281,14 @@ export class TextureArrays {
     return Math.max(0, Math.min(this.limits.maxArrayTextureLayers, Math.floor(this.maxGroupBytes / (width * height * 4))));
   }
 
+  /** The books of every array: each bucket's size, wrap, layers in use and capacity, and the level-0 bytes held against the budget (a debug report; allocates). */
+  summary(): { budgetBytes: number; heldBytes: number; buckets: Array<{ w: number; h: number; wrap: WrapMode; live: number; capacity: number; maxLayers: number }> } {
+    return {
+      budgetBytes: this.maxTotalBytes, heldBytes: this.totalBytes(),
+      buckets: this.buckets.map((b) => ({ w: b.width, h: b.height, wrap: b.wrap, live: b.live.size, capacity: b.capacity, maxLayers: b.maxLayers })),
+    };
+  }
+
   private totalBytes(): number {
     let n = 0;
     for (const b of this.buckets) n += b.capacity * b.width * b.height * 4;
@@ -282,7 +303,7 @@ export class TextureArrays {
     if (have) return have;
     const maxLayers = this.maxLayersFor(key.width, key.height);
     if (maxLayers < 1) return null;
-    const capacity = Math.min(this.startLayers, maxLayers);
+    const capacity = Math.max(1, Math.min(this.startLayers, maxLayers, Math.floor(this.startBucketBytes / (key.width * key.height * 4))));
     if (this.totalBytes() + capacity * key.width * key.height * 4 > this.maxTotalBytes) return null;
     const b: Bucket = {
       index: this.buckets.length, width: key.width, height: key.height, format, wrap, mipLevels: mipLevelCount(key.width, key.height),
@@ -320,8 +341,14 @@ export class TextureArrays {
     else {
       if (b.next >= b.capacity) {
         if (b.capacity >= b.maxLayers) return null;
-        const cap = Math.min(b.maxLayers, b.capacity * 2);
-        if (this.totalBytes() + (cap - b.capacity) * b.width * b.height * 4 > this.maxTotalBytes) return null;
+        const layerBytes = b.width * b.height * 4;
+        let cap = Math.min(b.maxLayers, b.capacity * 2);
+        if (this.totalBytes() + (cap - b.capacity) * layerBytes > this.maxTotalBytes) {
+          // The doubling does not fit, but fewer layers may: take what the budget still holds (at least one more), but leave one start bucket of headroom free, so the
+          // extension cannot spend the budget a new small bucket size would open in.
+          cap = Math.min(b.maxLayers, b.capacity + Math.floor((this.maxTotalBytes - this.totalBytes() - this.startBucketBytes) / layerBytes));
+          if (cap < b.capacity + 1) return null;
+        }
         b.capacity = cap;
         b.fullUpload = true;
       }

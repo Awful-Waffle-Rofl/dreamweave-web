@@ -16,6 +16,18 @@ export function acgl2FilterSpace(search: string): 'gamma' | 'linear' {
 }
 
 /**
+ * `?acgl2texbudget=<MiB>` caps the level-0 bytes all of acgl2's texture arrays may hold (default 512). A MEASUREMENT switch: a long session fills the arrays and a texture that no
+ * longer fits has to be drawn some other way, so the A/B tools shrink the budget to meet that case in a fresh page. A value that is not a whole number of MiB from 8 to 1024 is
+ * ignored (undefined = the default).
+ */
+export function acgl2TextureBudgetBytes(search: string): number | undefined {
+  const raw = new URLSearchParams(search).get('acgl2texbudget')?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const mib = Number(raw);
+  return mib >= 8 && mib <= 1024 ? mib * 1024 * 1024 : undefined;
+}
+
+/**
  * The draw executor's two run-merging switches (acgl2 `Executor.ts`): `coalesce` turns consecutive records of one mesh over consecutive part rows into one
  * instanced draw, `multidraw` turns consecutive records sharing (pipeline, bucket, surface) into one WEBGL_multi_draw call and quietly falls back to the plain
  * draw loop where the extension is missing. `?acgl2exec=` picks them: `coalesce`, `multidraw`, `both` (or a comma list of those), `off` / `none` for neither; absent or

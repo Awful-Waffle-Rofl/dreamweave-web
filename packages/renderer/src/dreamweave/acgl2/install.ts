@@ -15,7 +15,7 @@ import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
 import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, type Acgl2ObjectTarget, type ObjectFeedCounts } from './objectFeed.js';
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike } from './creatureViews.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, ZERO_STATS, type Acgl2Handle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -37,6 +37,9 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** Debug report only (optional: a fake has none): the world model's block and part counts. */
   readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
+  /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
+  readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
+  readonly textures?: { summary(): Acgl2TextureSummary } | null;
   /** `webglcontextrestored`: rebuild the GPU side from the CPU records; `finishPrograms()` after. */
   restoreContext(): void;
   /** The env-cell feed (M2; optional: an older core lacks it and the host keeps three drawing every cell): see cellFeed.ts Acgl2CellFeed. */
@@ -248,7 +251,14 @@ export interface Acgl2Info {
   feed: Acgl2FeedHub['counts'];
   /** The world model's own counts (blocks it holds, parts it has placed), null while not built or without the report. */
   world: { liveBlocks: number; partLimit: number } | null;
+  /** The model library's books (bindings whose texture did not fit are `degradedBindings`), null while not built or without the report. */
+  models: (Acgl2ModelStats & { degraded: Array<{ surfaceId: number; textureId: number; clamp: boolean }> }) | null;
+  /** The texture arrays' buckets and byte budget, null while not built or without the report. */
+  textureArrays: Acgl2TextureSummary | null;
 }
+
+export interface Acgl2ModelStats { meshes: number; chains: number; objects: number; idleObjects: number; bindings: number; degradedBindings: number; pressure: boolean }
+export interface Acgl2TextureSummary { budgetBytes: number; heldBytes: number; buckets: ReadonlyArray<{ w: number; h: number; wrap: string; live: number; capacity: number; maxLayers: number }> }
 
 /** The methods acgl2 must have for the host to feed it (checked by shape, since the instance is built from a dynamic import). */
 const FEED_METHODS = ['attachDats', 'loadBlock', 'unloadBlock', 'setObjectsLoaded'] as const;
@@ -371,9 +381,11 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     const renderer = host.renderer;
     if (!renderer) { fail('no WebGL renderer'); return false; }
     let a: Acgl2Instance;
+    const budget = acgl2TextureBudgetBytes(deps.search);
+    const texBudget = budget === undefined ? {} : { maxTotalBytes: budget };
     try {
       a = factory({
-        gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search) },
+        gl: renderer.getContext() as WebGL2RenderingContext, textures: { filterSpace: acgl2FilterSpace(deps.search), ...texBudget },
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: !!deps.statics,
         executor: acgl2ExecFromSearch(deps.search),
@@ -725,6 +737,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       enabled: handle.enabled, wanted, moduleLoaded: factory !== null, built: instance !== null,
       healthOk: instance ? instance.health.ok : null, failure, worldFeed: feedState, cellFeed: cellState, objectFeed: objectState, objects: deps.objects ? deps.objects.feed.counts : null, contextLost, feed: hub.counts,
       world: instance?.world ? { liveBlocks: instance.world.liveBlocks, partLimit: instance.world.partLimit } : null,
+      models: instance?.lib ? { ...instance.lib.stats, degraded: instance.lib.degradedList() } : null,
+      textureArrays: instance?.textures ? instance.textures.summary() : null,
     }),
     dispose() {
       setEnabled(false);

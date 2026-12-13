@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
-import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
+import { ACGL2_EXEC_DEFAULT, ACGL2_STAT_KEYS, acgl2ExecFromSearch, acgl2FilterSpace, acgl2Requested, acgl2TextureBudgetBytes, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { Acgl2FeedHub, fileIdOfBlockKey, landblockObserverFor, teeObjectsSignal, type Acgl2WorldFeed } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { createAcgl2Roots } from '../packages/renderer/src/dreamweave/acgl2/roots.ts';
@@ -24,6 +24,13 @@ describe('acgl2 filtering-space switch (a measurement mode, retail gamma by defa
     ['', 'gamma'], ['?acgl2=1', 'gamma'], ['?acgl2filter=gamma', 'gamma'], ['?acgl2filter=', 'gamma'], ['?acgl2filter=srgb', 'gamma'],
     ['?acgl2filter=linear', 'linear'], ['?acgl2=1&acgl2filter=LINEAR', 'linear'],
   ])('%s -> %s', (search, want) => { expect(acgl2FilterSpace(search)).toBe(want); });
+});
+
+describe('acgl2 texture budget switch (?acgl2texbudget, a measurement mode)', () => {
+  it.each([
+    ['', undefined], ['?acgl2=1', undefined], ['?acgl2texbudget=', undefined], ['?acgl2texbudget=abc', undefined], ['?acgl2texbudget=-5', undefined], ['?acgl2texbudget=7', undefined],
+    ['?acgl2texbudget=8', 8 * 1024 * 1024], ['?acgl2texbudget=48', 48 * 1024 * 1024], ['?acgl2=1&acgl2texbudget=1024', 1024 * 1024 * 1024], ['?acgl2texbudget=1025', undefined], ['?acgl2texbudget=4.5', undefined],
+  ])('%s -> %s', (search, want) => { expect(acgl2TextureBudgetBytes(search)).toBe(want); });
 });
 
 describe('acgl2 executor switches (?acgl2exec)', () => {

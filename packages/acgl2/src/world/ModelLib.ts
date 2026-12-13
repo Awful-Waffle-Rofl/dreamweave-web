@@ -25,7 +25,7 @@ import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import {
   TextureDecoder, buildGfxObjGeometry, resolveSetupParts, acFrameMatrix, surfaceDrawState, surfaceDelayList, surfaceIsTextured,
-  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, surfaceTextureSource, skyBorderMaxVisible, SKY_EDGE_BLACK_MAX, type RgbaImage, type ResolvedSetupPart,
+  surfaceBlendsAdditive, alphaTestRef, isPalettedImage, markPalettedImage, downsampleRGBA, surfaceTextureSource, skyBorderMaxVisible, SKY_EDGE_BLACK_MAX, type RgbaImage, type ResolvedSetupPart,
 } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../gl/MeshArena.js';
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
@@ -143,11 +143,21 @@ export interface ObjectRec {
 }
 
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
-type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
+type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; baseImageId: string; degraded: boolean; triedAt: number; surf: Surface | null };
 
-/** `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). */
-type Acquired = { h: LayerHandle; paletted: boolean } | typeof REFUSED | null;
+/**
+ * `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). `id` is set
+ * only when the layer holds a SHRUNK copy of the image (`acquire`'s `shrink`): the id it is held under, which differs from the one asked for.
+ */
+type Acquired = { h: LayerHandle; paletted: boolean; id?: string } | typeof REFUSED | null;
 const REFUSED = Symbol('refused');
+
+/**
+ * Halvings a surface's image may take, one at a time, when the arrays have no room for it at full size (`ModelLib.acquire`'s `shrink`): 512x512 can come down
+ * to 32x32. A texture drawn at a quarter of its size is still a texture; the alternative, a flat colour, is the bug this bounds (a conifer's canopy was one lit
+ * grey polygon once the arrays had filled). The full-size image is tried again whenever a layer is freed (`retryDegraded`).
+ */
+export const SHRINK_STEPS_MAX = 4;
 
 /**
  * A surface slot whose texture an ObjDesc changed (A3.1): its own row of the surface-record texture and the texture layer it samples. Reference counted by
@@ -208,6 +218,8 @@ export class ModelLib {
   /** Object records no live part uses, oldest first. */
   private readonly idle = new Set<ObjectRec>();
   private pressure = false;
+  /** A texture took a shrunk copy since the last `beginLoad`: the override layers in grace are the room it can upgrade into, but idle objects need not go (that is `pressure`). */
+  private reclaim = false;
   /** Override bindings (A3.1) by key, all of them: in use (refs > 0) or in grace (refs 0). */
   private readonly overrides = new Map<string, OverrideBinding>();
   /** The override bindings nobody uses, oldest first (a Map keeps insertion order; reviving one deletes and re-adds it). */
@@ -237,7 +249,7 @@ export class ModelLib {
    * Take a reference on an image's layer (decoding it only when this library holds no layer for it yet). `REFUSED` = decoded but the arrays are
    * full (never cached, sets `pressure`); null = the image cannot be decoded at all.
    */
-  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean): Acquired {
+  private acquire(id: string, decode: () => RgbaImage | null, clamp: boolean, shrink = false): Acquired {
     const have = this.images.get(id);
     if (have) {
       const h = this.textures.acquire(id, have.key, NO_BYTES);
@@ -247,10 +259,34 @@ export class ModelLib {
     if (!img) return null;
     const key = { width: img.width, height: img.height, wrap: (clamp ? 'clamp' : 'repeat') as 'clamp' | 'repeat' };
     const h = this.textures.acquire(id, key, img.data);
-    if (!h) { this.pressure = true; return REFUSED; }
+    if (!h) {
+      const s = shrink ? this.acquireShrunk(id, img, clamp) : REFUSED;
+      // Pressure is set by any refusal that reaches here, including the inner one at a shrink step: a refusal at ~1 sets it even when ~2 then succeeds, which is real pressure.
+      // Only a shrink whose FIRST step found room leaves it alone, so that case does not make the next load evict idle objects.
+      if (s === REFUSED) this.pressure = true;
+      else this.reclaim = true; // ... but the grace list is still the room it upgrades into
+      return s;
+    }
     const paletted = isPalettedImage(img);
     this.images.set(id, { key, paletted });
     return { h, paletted };
+  }
+
+  /**
+   * The full-size image found no bucket (the byte budget is spent, or its size's bucket is at its layer limit): take a layer for a half-size copy, then a quarter,
+   * up to SHRINK_STEPS_MAX. The copy is held under `<id>~<n>`, shared by every surface that shrinks the same image the same amount. REFUSED when no size fits.
+   */
+  private acquireShrunk(id: string, img: RgbaImage, clamp: boolean): Acquired {
+    const paletted = isPalettedImage(img);
+    let w = img.width, h = img.height;
+    for (let n = 1; n <= SHRINK_STEPS_MAX; n++) {
+      if (w <= 1 && h <= 1) break;
+      w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
+      const sid = `${id}~${n}`;
+      const r = this.acquire(sid, () => { const small = downsampleRGBA(img, n); return paletted ? markPalettedImage(small) : small; }, clamp);
+      if (r && r !== REFUSED) return { h: r.h, paletted: r.paletted, id: sid };
+    }
+    return REFUSED;
   }
 
   private releaseImage(id: string): void {
@@ -300,6 +336,7 @@ export class ModelLib {
     const s = surfaceId ? this.readSurface(surfaceId) : null;
     let layer: LayerHandle | null = null;
     let imageId = '';
+    let baseImageId = ''; // the full-size image this binding stands for: `imageId` unless it holds a shrunk copy (`<id>~n`)
     let paletted = false;
     let degraded = false;
     let type = s ? s.type : 0;
@@ -308,9 +345,9 @@ export class ModelLib {
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
-        if (r === REFUSED) degraded = true; // decoded, but the arrays are full: retried once a layer is freed
-        else if (r) { layer = r.h; imageId = id; paletted = r.paletted; } // null (undecodable) falls to the solid colour for good
+        const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, true);
+        if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
+        else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too; null (undecodable) falls to the solid colour for good
       }
       if (!layer) {
         const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
@@ -336,7 +373,7 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
     return b;
@@ -363,6 +400,7 @@ export class ModelLib {
    */
   private retryDegraded(): number {
     let upgraded = 0;
+    const keepReclaim = this.reclaim;
     const keep = this.pressure; // a retry refused again must not make the next load evict every idle object
     const freed = this.textures.layersFreed;
     for (const b of this.bindingBySlot.values()) {
@@ -375,11 +413,13 @@ export class ModelLib {
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) { b.degraded = false; continue; }
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp);
+      // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
+      const flat = b.imageId.startsWith('c:');
+      const r = this.acquire(id, () => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }, clamp, flat);
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
       if (!r) { b.degraded = false; continue; } // undecodable: final, never retried
       const old = b.imageId;
-      b.imageId = id; b.degraded = false;
+      b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
       this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
       delete this.slotBucket[b.slot];
       for (const m of this.meshes) {
@@ -390,6 +430,7 @@ export class ModelLib {
       upgraded++;
     }
     this.pressure = keep;
+    this.reclaim = keepReclaim;
     return upgraded;
   }
 
@@ -445,7 +486,7 @@ export class ModelLib {
     const clamp = (b.key & 1) === 1;
     const pal = src.paletteColors ? paletteHash : String(src.paletteId ?? 0);
     const plainId = `t:${src.textureId}:${pal}:${src.isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-    if (plainId === b.imageId) return null;
+    if (plainId === b.baseImageId) return null;
     // One binding per (surface, wrap, image). The palette hash is a key, not a proof: a hit is confirmed against the palette itself, and two different
     // palettes that hash alike get distinct ids (`#n`), so neither wears the other's colours.
     let key = `${b.key}|${plainId}`, imageId = plainId;
@@ -837,9 +878,10 @@ export class ModelLib {
 
   /** Call before loading a block's objects: evicts what is idle (everything idle when a texture was refused since the last call). */
   beginLoad(): void {
-    const p = this.pressure;
+    const p = this.pressure, reclaim = this.reclaim;
     this.pressure = false;
-    if (p) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
+    this.reclaim = false;
+    if (p || reclaim) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
     this.collect(p ? 0 : IDLE_OBJECT_LIMIT);
     this.retryDegraded();
   }
@@ -854,6 +896,17 @@ export class ModelLib {
     }
     c.dead = true;
     this.freeChainIdx.push(index);
+  }
+
+  /** Up to `max` bindings drawing a flat colour because their texture did not fit (a debug report; allocates): surface id, texture id and the image key it would take. */
+  degradedList(max = 16): Array<{ surfaceId: number; textureId: number; clamp: boolean }> {
+    const out: Array<{ surfaceId: number; textureId: number; clamp: boolean }> = [];
+    for (const b of this.bindingBySlot.values()) {
+      if (!b.degraded) continue;
+      out.push({ surfaceId: Math.floor(b.key / 2), textureId: b.surf ? b.surf.origTextureId : 0, clamp: (b.key & 1) === 1 });
+      if (out.length >= max) break;
+    }
+    return out;
   }
 
   get stats(): ModelLibStats {
