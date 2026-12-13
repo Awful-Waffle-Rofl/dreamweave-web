@@ -183,13 +183,13 @@ async function main(): Promise<number> {
           await cdp.send('Profiler.start');
           for (let i = 0; i < profileChunks; i++) {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent while profiling ${arm}: stopping`); return 3; }
-            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; enabledSeen: boolean | null };
+            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live, timedOnly: true })) as { ok: boolean; why?: string; enabledSeen: boolean | null };
             if (!r.ok) { log(`[ab] profile ${arm}: ${r.why ?? 'chunk failed'}`); return 3; }
             if (armSpec(arm).on && r.enabledSeen !== true) { log(`[ab] profile ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
           }
           const { profile } = await cdp.send('Profiler.stop') as { profile: CpuProfile };
           const frames = profileChunks * (warm + chunk);
-          writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}.json`), JSON.stringify({ arm, time: live ? 'live' : 'frozen', frames, self: topRows(selfMsPerFrame(profile, frames), 60), inclusive: topRows(inclusiveMsPerFrame(profile, frames), 80) }, null, 1) + '\n');
+          writeFileSync(join(dir, `profile-${arm}${live ? '-live' : ''}.json`), JSON.stringify({ arm, time: live ? 'live' : 'frozen', frames, self: topRows(selfMsPerFrame(profile, frames), 120), inclusive: topRows(inclusiveMsPerFrame(profile, frames), 300) }, null, 1) + '\n');
           log(`[ab] profile ${arm}: ${frames} frames -> ${join(dir, `profile-${arm}${live ? '-live' : ''}.json`)}`);
           {
             // Line-level self time inside the acgl2 and world-geom packages: V8 positionTicks, one tick being the mean sample gap. Lines are of the SERVED (esbuild-transformed) file.
