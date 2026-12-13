@@ -29,7 +29,7 @@ void main() {
 }
 
 export function skyGradientFragment(): string {
-  return `${GLSL_VERSION}${GLSL_PRECISION}uniform vec4 u_gradTop;
+  return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}uniform vec4 u_gradTop;
 uniform vec4 u_gradBottom;
 in vec3 v_world;
 out vec4 o_color;
