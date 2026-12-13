@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "name": "town-hub-west-rain",
+  "teleport": "@teleloc 0x00070133 [64.105 -67.114 0] 0 0 0 1",
+  "prep": [
+    "@attackable off"
+  ],
+  "heading": 180,
+  "pitch": 0,
+  "cameraDistance": 4,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.72,
+    "dayGroup": "Rainy",
+    "skyEmitters": "shown"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-13T00:00:00.000Z"
+  },
+  "notes": "The town-hub-west spot facing south under the Rainy day group at dusk with the sky emitters shown: the 2026-12-13 report saw a coloured haze over the walls of this sealed hub while its world was at dusk with rain. prep is @attackable off."
+}

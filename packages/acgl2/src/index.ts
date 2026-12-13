@@ -901,7 +901,8 @@ export class Acgl2 {
         w.setDrawnCellLightSet(k, np > 0 ? this.setFor(pick, np) : -1);
       }
     }
-    this.updateLights();
+    // No upload here: the cull that follows adds the per-part sets (`pickPartSet`, retail minimize_object_lighting) to the same table, so `beginFrame` uploads it once,
+    // AFTER the cull. Uploaded here, every set the cull added stayed CPU-only and the shader, reading the uploaded set count, lit those objects with the ambient alone.
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -964,6 +965,7 @@ export class Acgl2 {
     this.cameraKnown = true;
     this.prepareCells(f);
     w.cull(f);
+    if (w.cellFrameActive) this.updateLights(); // after the cull: the per-part object sets are added during it (see prepareCells)
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.particles?.beginFrame(f);

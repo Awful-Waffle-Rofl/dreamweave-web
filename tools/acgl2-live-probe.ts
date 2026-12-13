@@ -35,7 +35,25 @@ const WORLD_JS = `(() => {
     stashedFog: sm.savedFog ? { near: sm.savedFog.near, far: sm.savedFog.far } : null,
     camera: { near: c.near, far: c.far, fov: c.fov, aspect: c.aspect, mirrored: c.projectionMatrix.elements[0] < 0, pos: c.matrixWorld.elements.slice(12, 15) },
     canvas: [gl.drawingBufferWidth, gl.drawingBufferHeight], children: sm.scene.children.length,
-    rt: (() => { const rt = sm.renderer.getRenderTarget(); return rt ? { w: rt.width, h: rt.height, samples: rt.samples } : null; })() };
+    rt: (() => { const rt = sm.renderer.getRenderTarget(); return rt ? { w: rt.width, h: rt.height, samples: rt.samples } : null; })(),
+    acgl2World: (() => {
+      const ac = window.__ac, inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null, w = inst && inst.world;
+      if (!w) return null;
+      return { cellMode: w.cellFrameMode, cellFrameActive: w.cellFrameActive, landscapeDraws: w.landscapeDraws, drawnCells: w.drawnCellCount, wideCount: w.wideCount, wideDrawn: w.wideDrawn, wideNoCell: w.wideNoCell,
+        dynRejected: w.dyn ? w.dyn.stats.rejected : null, lightStats: inst.objectLightStats ? JSON.parse(JSON.stringify(inst.objectLightStats)) : null, staticPool: inst.staticLights ? inst.staticLights.count : null, dynN: typeof inst.dynN === 'number' ? inst.dynN : null, viewerOn: inst.viewerLightOn === undefined ? null : inst.viewerLightOn,
+        dump: (() => { const r = (a, n) => Array.from(a || []).slice(0, n).map((x) => Math.round(x * 100) / 100);
+          const sp = inst.staticLights; return { dynSel: r(inst.dynSel, inst.dynN * 4), viewerLight: r(inst.viewerLight, 8), playerPos: r(inst.playerPos, 3), cam: r(inst.frameCamera, 3), maxStatic: inst.maxStatic, maxDynamic: inst.maxDynamic,
+            ambientOverride: w.ambientOverride ? r(w.ambientOverride, 3) : null, statFirst: sp ? r(sp.data, 8 * 6) : null, statCount: sp ? sp.count : null, cellMeshLightSet: w.cellMeshLightSet,
+            threeAmbient: window.__ac.sceneManager.scene.children.filter((c) => c.isLight).map((c) => ({ t: c.type, i: c.intensity, c: c.color ? c.color.getHex() : null, d: c.distance })).slice(0, 8) }; })(), cellFrameRecord: inst.cellFrameRecord ? JSON.parse(JSON.stringify(inst.cellFrameRecord)) : null,
+        nearParts: (() => { const pp = inst.playerPos, sh = w.parts && w.parts.tex ? w.parts.tex.shadow : null, lt = inst.lightTable; if (!sh || !lt) return null;
+          const f = new Float32Array(lt.bytes.buffer), iv = new Int32Array(lt.bytes.buffer), out = [], q = (x) => Math.round(x * 100) / 100;
+          const nL = iv[0], nS = iv[1];
+          for (let i = 0; i < w.partLimit && out.length < 80; i++) { const dx = w.cx[i] - pp[0], dy = w.cy[i] - pp[1], dz = w.cz[i] - pp[2]; if (dx * dx + dy * dy + dz * dz > 144 || !(w.rad[i] > 0)) continue;
+            const o = i * 16, ls = sh[o + 13] | 0; let set = ls >= 255 ? ls - 256 : ls; const lights = [];
+            if (set >= 0 && set < nS) for (let k = 0; k < 8; k++) { const li = iv[2052 + set * 8 + k]; if (li < 0 || li >= nL) break; const b = 4 + li * 8; lights.push([li, q(f[b] + lt.camera[0]), q(f[b + 1] + lt.camera[1]), q(f[b + 2] + lt.camera[2]), q(f[b + 3]), q(f[b + 4]), q(f[b + 5]), q(f[b + 6]), f[b + 7]]); }
+            out.push({ i, c: [q(w.cx[i]), q(w.cy[i]), q(w.cz[i])], r: q(w.rad[i]), lc: [q(w.lcx[i]), q(w.lcy[i]), q(w.lcz[i])], lr: q(w.lrad[i]), fl: w.flags[i], ls, x: sh[o + 12], tr: q(sh[o + 14]), lum: q(sh[o + 15]), lights }); }
+          return { nL, nS, parts: out }; })() };
+    })() };
 })()`;
 
 const CAPTURE_CONSOLE_JS = `(() => {
@@ -89,6 +107,13 @@ export const EXPERIMENTS: readonly Experiment[] = [
   { name: 'off-nodetail', acgl2: false, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(false); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
   { name: 'on-detail', acgl2: true, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(true); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
   { name: 'on-nodetail', acgl2: true, apply: `(() => { const d = window.__ac.detailTexturing; window.__probeDetail = d.isEnabled; d.setEnabled(false); })()`, revert: `(() => { window.__ac.detailTexturing.setEnabled(window.__probeDetail); delete window.__probeDetail; })()` },
+  // The 2026-12-13 haze / dark-room report: the wide-part (Sky Rift) draw off, and the Enhanced `lights` look step off on both sides.
+  { name: 'on-nofeedfx', acgl2: true, apply: `(() => { const k = window.__ac.acgl2.knobs.objects; window.__probeFeedFx = k.feedFx; k.feedFx = false; })()`, revert: `(() => { window.__ac.acgl2.knobs.objects.feedFx = window.__probeFeedFx; delete window.__probeFeedFx; })()` },
+  { name: 'off-nolights', acgl2: false, apply: `(() => { window.__ac.gfx.setEffects({ lights: false }, { persist: false }); })()`, revert: `(() => { window.__ac.gfx.setEffects({ lights: true }, { persist: false }); })()` },
+  { name: 'on-nolights', acgl2: true, apply: `(() => { window.__ac.gfx.setEffects({ lights: false }, { persist: false }); })()`, revert: `(() => { window.__ac.gfx.setEffects({ lights: true }, { persist: false }); })()` },
+  { name: 'on-threeSky', acgl2: true, apply: `(() => { const k = window.__ac.acgl2.knobs; window.__probeK = k.threeSky; k.threeSky = true; })()`, revert: `(() => { window.__ac.acgl2.knobs.threeSky = window.__probeK; delete window.__probeK; })()` },
+  { name: 'on-noparticles', acgl2: true, apply: `(() => { const k = window.__ac.acgl2.knobs; window.__probeK = k.particles; k.particles = false; })()`, revert: `(() => { window.__ac.acgl2.knobs.particles = window.__probeK; delete window.__probeK; })()` },
+  { name: 'on-nohorizon', acgl2: true, apply: `(() => { const k = window.__ac.acgl2.knobs; window.__probeK = k.horizon; k.horizon = false; })()`, revert: `(() => { window.__ac.acgl2.knobs.horizon = window.__probeK; delete window.__probeK; })()` },
   { name: 'on-allObjects', acgl2: true, apply: `(() => window.__ac.acgl2.forceAllObjects())()`, revert: NO_OP },
 ];
 
