@@ -43,8 +43,10 @@ const acglHit: { obj: ServerObject; distance: number } = { obj: null as unknown 
 /** The skip predicate three's raycast gets, made once per feed rather than once per pick. */
 let filterFeed: Acgl2PickFeed | null = null;
 let filterFn: ((guid: number) => boolean) | undefined;
+/** The closure is made here, not in `drawnFilterOf`: a V8 function whose body defines a closure allocates its context on EVERY call, whether or not the closure runs (~40 B per pick measured). */
+function makeDrawnFilter(feed: Acgl2PickFeed): (guid: number) => boolean { return (guid: number): boolean => feed.isDrawn(guid); }
 function drawnFilterOf(feed: Acgl2PickFeed): (guid: number) => boolean {
-  if (filterFeed !== feed || filterFn === undefined) { filterFeed = feed; filterFn = (guid: number): boolean => feed.isDrawn(guid); }
+  if (filterFeed !== feed || filterFn === undefined) { filterFeed = feed; filterFn = makeDrawnFilter(feed); }
   return filterFn;
 }
 
