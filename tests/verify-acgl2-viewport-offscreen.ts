@@ -6,6 +6,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { creatureEntryInto } from '../packages/acgl2/src/index.js';
+import { imageBlend } from '../packages/acgl2/src/world/ViewportOffscreen.js';
+import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
+import { CELL_PIPELINE_OF, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
 import { ALPHA_GFX, OPAQUE_GFX, callsOf, lastFrameBlock, viewportRig } from './_harness/acgl2ViewportRig.ts';
 
 const RECT = { x: 40, y: 30, width: 200, height: 100 };
@@ -177,37 +180,102 @@ describe('OffscreenView.read', () => {
     expect(rp.args.slice(0, 6)).toEqual([0, 0, 4, 3, gl.RGBA, gl.UNSIGNED_BYTE]);
   });
 
-  it('gives the TOP row first: GL\'s bottom-up rows are reversed in the caller\'s buffer (rows of 3 pixels, 4 rows, each byte carries its row)', () => {
+  it('gives the TOP row first: GL\'s bottom-up rows are reversed in the caller\'s buffer (rows of 3 pixels, 4 rows, each byte carries its row; alpha is 255 so the un-premultiply leaves the colour alone)', () => {
     const { vp, fake, made, freed } = rig();
     const off = vp.offscreen(3, 4);
     vp.render(off.target);
     const gl = new Uint8Array(3 * 4 * 4);
-    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) gl[y * 12 + i] = y * 16 + i; // GL row y (0 = bottom)
+    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) gl[y * 12 + i] = i % 4 === 3 ? 255 : y * 16 + i; // GL row y (0 = bottom)
     fake.setOptions({ readPixelsBytes: Array.from(gl) });
     const into = new Uint8Array(3 * 4 * 4);
     expect(off.read(into)).toBe(true);
-    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) expect(into[y * 12 + i]).toBe((3 - y) * 16 + i); // the first row of `into` is GL's last
+    for (let y = 0; y < 4; y++) for (let i = 0; i < 12; i++) expect(into[y * 12 + i]).toBe(i % 4 === 3 ? 255 : (3 - y) * 16 + i); // the first row of `into` is GL's last
   });
 
   it('an odd row count keeps its middle row, a one-row target is untouched, and a buffer larger than the picture keeps its tail', () => {
     const { vp, fake, made, freed } = rig();
     const off = vp.offscreen(1, 3);
     vp.render(off.target);
-    fake.setOptions({ readPixelsBytes: [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3] });
+    fake.setOptions({ readPixelsBytes: [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255] });
     const into = new Uint8Array(16).fill(9);
     expect(off.read(into)).toBe(true);
-    expect(Array.from(into)).toEqual([3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 9, 9, 9, 9]);
+    expect(Array.from(into)).toEqual([3, 3, 3, 255, 2, 2, 2, 255, 1, 1, 1, 255, 9, 9, 9, 9]);
     const one = vp.offscreen(2, 1);
     vp.render(one.target);
-    fake.setOptions({ readPixelsBytes: [5, 6, 7, 8, 9, 10, 11, 12] });
+    fake.setOptions({ readPixelsBytes: [5, 6, 7, 255, 9, 10, 11, 255] });
     const two = new Uint8Array(8);
     one.read(two);
-    expect(Array.from(two)).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(Array.from(two)).toEqual([5, 6, 7, 255, 9, 10, 11, 255]);
   });
 
   it('refuses a buffer smaller than the picture', () => {
     const { vp } = rig();
     const off = vp.offscreen(4, 4);
     expect(() => off.read(new Uint8Array(4 * 4 * 4 - 1))).toThrow(RangeError);
+  });
+
+  it('returns false and leaves the buffer alone while the context is lost (before the restore event that rebuilds the target)', () => {
+    const { vp, fake } = rig();
+    const off = vp.offscreen(2, 2);
+    vp.render(off.target);
+    fake.setOptions({ readPixelsBytes: [7, 7, 7, 255, 7, 7, 7, 255, 7, 7, 7, 255, 7, 7, 7, 255], contextLost: true });
+    const into = new Uint8Array(16).fill(5);
+    const from = fake.log.length;
+    expect(off.read(into)).toBe(false);
+    expect(Array.from(into)).toEqual(new Array(16).fill(5));
+    expect(callsOf(fake.since(from), 'readPixels')).toHaveLength(0);
+    fake.setOptions({ contextLost: false });
+    expect(off.read(into)).toBe(true);
+    expect(into[0]).toBe(7);
+  });
+
+  it('un-premultiplies where a surface blended: the GL colour (64,32,16) at alpha 128 reads back as straight (128,64,32,128); opaque and empty pixels pass through; channels cap at 255', () => {
+    const { vp, fake } = rig();
+    const off = vp.offscreen(4, 1);
+    vp.render(off.target);
+    fake.setOptions({ readPixelsBytes: [64, 32, 16, 128, 10, 20, 30, 255, 9, 9, 9, 0, 200, 0, 1, 100] });
+    const into = new Uint8Array(16);
+    expect(off.read(into)).toBe(true);
+    expect(Array.from(into)).toEqual([128, 64, 32, 128, 10, 20, 30, 255, 9, 9, 9, 0, 255, 0, 3, 100]);
+  });
+
+  it('accepts an ImageData\'s Uint8ClampedArray (read through a view of the same memory) and fills it the same way', () => {
+    const { vp, fake } = rig();
+    const off = vp.offscreen(2, 1);
+    vp.render(off.target);
+    fake.setOptions({ readPixelsBytes: [64, 32, 16, 128, 1, 2, 3, 255] });
+    const into = new Uint8ClampedArray(8);
+    expect(off.read(into)).toBe(true);
+    expect(Array.from(into)).toEqual([128, 64, 32, 128, 1, 2, 3, 255]);
+    expect(off.read(into)).toBe(true); // the second read of the same buffer reuses the view
+    expect(Array.from(into)).toEqual([128, 64, 32, 128, 1, 2, 3, 255]);
+  });
+});
+
+const CELL_TO_MESH = new Map<number, number>([PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD].map((m) => [CELL_PIPELINE_OF[m], m]));
+
+describe('imageBlend: the alpha factors of an image target, per pipeline of the standard table', () => {
+  const programs = { get: () => ({}), programs: new Map() } as unknown as ProgramSet;
+  it('every blended pipeline: a source-alpha blend gets coverage alpha, the rest keep the colour factors (inverse-alpha is NOT modelled and keeps them)', () => {
+    const { gl } = rig();
+    const table = makeStandardPipelines(gl, programs);
+    const want = new Map<number, [number, number, number, number]>([
+      [PIPE_MESH_CLIP, [gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]],
+      [PIPE_MESH_ALPHA, [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]],
+      [PIPE_MESH_ALPHA_ADD, [gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE]],
+      [PIPE_MESH_ADD_ONE, [gl.ONE, gl.ONE, gl.ONE, gl.ONE]],
+      [PIPE_MESH_INVALPHA, [gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.SRC_ALPHA]],
+      [PIPE_MESH_INVALPHA_ADD, [gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE]],
+    ]);
+    let blended = 0;
+    table.forEach((p, i) => {
+      if (p === undefined || p.blend === null) return;
+      blended++;
+      const b = imageBlend(gl, p.blend);
+      const w = want.get(i) ?? want.get(CELL_TO_MESH.get(i) ?? -1);
+      expect(w, `pipeline ${i} has an expectation`).toBeDefined();
+      expect([b.src, b.dst, b.srcA ?? b.src, b.dstA ?? b.dst], `pipeline ${i}`).toEqual(w);
+    });
+    expect(blended).toBe(12); // six mesh blends and their six cell twins
   });
 });

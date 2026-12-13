@@ -62,7 +62,7 @@ import type { ModelLib, ObjectRec } from './ModelLib.js';
 import type { World } from './World.js';
 import type { Particles } from '../particles/Particles.js';
 import { mul4 } from './Math4.js';
-import { ViewportOffscreen, type OffscreenView, type ViewportTarget } from './ViewportOffscreen.js';
+import { ViewportOffscreen, imageBlend, type OffscreenView, type ViewportTarget } from './ViewportOffscreen.js';
 
 export type { OffscreenView, ViewportTarget } from './ViewportOffscreen.js';
 
@@ -551,7 +551,7 @@ export class Viewport {
       const gl = this.host.gl, cullNone = this.cullNone;
       this.imageTable = base.map((p) => {
         let q = cullNone ? { ...p, cullBack: false } : p;
-        if (q.blend !== null && q.blend.src === gl.SRC_ALPHA) q = { ...q, blend: { src: q.blend.src, dst: q.blend.dst, srcA: gl.ONE, dstA: q.blend.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA } };
+        if (q.blend !== null) q = { ...q, blend: imageBlend(gl, q.blend) };
         return q;
       });
       this.imageBase = base; this.imageCull = this.cullNone;

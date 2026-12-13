@@ -73,6 +73,8 @@ export interface FakeGlOptions {
   readPixelsBytes?: number[];
   /** checkFramebufferStatus result is incomplete. */
   incompleteFramebuffer?: boolean;
+  /** isContextLost() answer (default false). */
+  contextLost?: boolean;
   /** Throw from the Nth texelFetch-style draw: used to test that a self-check exception is caught. */
   throwOnDrawArrays?: boolean;
   /** Check every draw (bound element buffer in the current VAO, aligned in-range offset, current program). Default true. */
@@ -278,6 +280,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     createProgram: () => make('program'),
     createFramebuffer: () => make('framebuffer'),
     createRenderbuffer: () => make('renderbuffer'),
+    isContextLost: () => !!opts.contextLost,
     createVertexArray: () => make('vao'),
     deleteBuffer: (b) => { remove('buffer', b); buffers.delete(b as FakeObject); },
     deleteTexture: (t) => remove('texture', t),

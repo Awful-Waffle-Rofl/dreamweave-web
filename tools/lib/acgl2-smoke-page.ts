@@ -859,7 +859,7 @@ function main(): unknown {
       results.push({ name: 'viewport offscreen: figure alpha 255 and lit colour, surround alpha 0, upright, canvas untouched, cleared each frame, same colour as the three.js path', samples: sm, ok: ok1 && ok2 && sm.every((q) => q.ok), note: `three path ${three}` });
       vp.dispose();
 
-      // a translucent surface (texel alpha 128) over the transparent clear: alpha is COVERAGE (about 128), not alpha squared (about 64); the colour is premultiplied by it
+      // a translucent surface (texel alpha 128) over the transparent clear: alpha is COVERAGE (about 128), not alpha squared (about 64); GL's colour there is premultiplied by it (80, 16, 16) and `read` un-premultiplies it, so the bytes are the straight lit colour at alpha 128
       const vpA = new Viewport(host, { rect: { x: 0, y: 0, width: 8, height: 8 }, cullNone: true });
       vpA.setCamera([0, -3, 0], 0);
       vpA.setLight([0, 1, 0], 0.5);
@@ -870,7 +870,7 @@ function main(): unknown {
       vpA.render(offA.target, 0);
       g.err('viewport offscreen alpha render');
       const okA = offA.read(into);
-      const sa = [s4('translucent figure: alpha is coverage (128), colour premultiplied (lit x 0.5)', into, 24, 16, [LIT[0] / 2, LIT[1] / 2, LIT[2] / 2, 128])];
+      const sa = [s4('translucent figure: alpha is coverage (128), colour straight (the lit colour, un-premultiplied by read)', into, 24, 16, [LIT[0], LIT[1], LIT[2], 128])];
       results.push({ name: 'viewport offscreen: an alpha-blended surface over the transparent clear keeps alpha = coverage', samples: sa, ok: okA && sa.every((q) => q.ok), note: `got ${at(into, 24, 16)}` });
       vpA.dispose();
     }

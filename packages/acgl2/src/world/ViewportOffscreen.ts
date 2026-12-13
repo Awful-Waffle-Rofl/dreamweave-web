@@ -5,21 +5,35 @@
  *
  *   const off = vp.offscreen(width, height);            // the same object while the size is unchanged
  *   vp.render(off.target, timeSec);                     // draws into the target (the whole target is the viewport's rect)
- *   off.read(imageData.data's Uint8Array);              // top row first, RGBA, straight alpha, display-encoded colour: `putImageData` as it is
+ *   off.read(imageData.data);                           // top row first, RGBA, straight alpha, display-encoded colour: `putImageData` as it is (a Uint8ClampedArray is fine)
  *
  * What the target pins, so the bytes need no conversion on the CPU (the three.js path rendered into a LINEAR target and encoded sRGB on the CPU,
  * `copyRenderTargetToImageData`; acgl2's colour is retail's gamma-space product already):
  *  - colour is display-encoded whatever the viewport's `outputSrgb` says (a render into this target uses 1, the same rule as a canvas);
  *  - the colour is cleared to (0, 0, 0, 0) before the draw unless the viewport has a `clearColor`, so a pixel nothing covered reads alpha 0;
- *  - alpha is COVERAGE: an opaque surface writes 255 and an alpha-blended one accumulates `a + (1 - a) * dst.a` (separate alpha factors, see
- *    `Viewport.pipelines`), where the canvas path's plain factors would give a * a. The colour of a translucent pixel is premultiplied by its alpha
- *    (SRC_ALPHA blending over a transparent clear), which is also what the three.js path read back, so the two agree there as well.
+ *  - alpha is COVERAGE: an opaque surface writes 255 and an alpha-blended one accumulates `a + (1 - a) * dst.a` (separate alpha factors, `imageBlend`),
+ *    where the canvas path's plain factors would give a * a. Over the transparent clear the GL colour of a translucent pixel is premultiplied by its alpha
+ *    (SRC_ALPHA blending); `read` un-premultiplies it, so the bytes are STRAIGHT alpha (what `putImageData` takes) and compositing them over a background gives
+ *    `a * c + (1 - a) * bg`, retail's blend. Not modelled: inverse-alpha surfaces (see `imageBlend`).
  *
  * GL state: building the objects binds a framebuffer and renderbuffers, so the call that builds them (`offscreen`, or the first `target.framebuffer` after a
  * lost context, which `render` makes) belongs between `renderer.resetState()` and `invalidateGlState()` like `render` itself. `read` binds the READ framebuffer
  * and puts it back to the default one.
  */
 import type { GlStateCache } from '../gl/GlStateCache.js';
+
+/**
+ * The blend of a pipeline as an image target wants it (alpha is COVERAGE, see the header): a source-alpha blend writes alpha with (ONE, ONE_MINUS_SRC_ALPHA) -
+ * `a + (1 - a) * dst.a`, where the colour's own factors would give `a * a` - and an additive source-alpha one (dst ONE) saturates it (ONE, ONE). Every other
+ * blend keeps the colour factors on alpha: ONE / ONE (add) is already a sum, and ONE / ONE_MINUS_SRC_ALPHA (a clip) is already coverage.
+ * NOT MODELLED: the inverse-alpha blends (src ONE_MINUS_SRC_ALPHA: retail's InvAlpha, `PIPE_MESH_INVALPHA` and `_ADD`) weight the colour by `1 - a`, and no
+ * alpha factor turns the written alpha `a` into the coverage `1 - a`, so they keep the colour factors: their alpha is `(1 - a) * a + ...`, which is not
+ * their coverage, and a pixel only they touched reads back with that alpha. Pinned by `tests/verify-acgl2-viewport-offscreen.ts`.
+ */
+export function imageBlend(gl: WebGL2RenderingContext, b: { src: number; dst: number; srcA?: number; dstA?: number }): { src: number; dst: number; srcA?: number; dstA?: number } {
+  if (b.src !== gl.SRC_ALPHA) return b;
+  return { src: b.src, dst: b.dst, srcA: gl.ONE, dstA: b.dst === gl.ONE ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA };
+}
 
 /** Where a viewport draws: the host's framebuffer (null = the canvas). The rect is in its pixels. */
 export interface ViewportTarget {
@@ -39,10 +53,12 @@ export interface OffscreenView {
   /** Pass to `Viewport.render`. Reading `framebuffer` rebuilds the GL objects after a lost context; it throws once the target was replaced by another size or disposed. */
   readonly target: ViewportTarget;
   /**
-   * Copy the picture into `into` (at least `width * height * 4` bytes, RGBA, the TOP row first, straight alpha): the order and encoding `ImageData` wants.
-   * False, and `into` untouched, while the GL objects do not exist (a lost context, before the next render). Allocates nothing.
+   * Copy the picture into `into` (at least `width * height * 4` bytes; a `Uint8Array` or an `ImageData`'s `Uint8ClampedArray`; RGBA, the TOP row first, straight
+   * alpha): the order and encoding `ImageData` wants.
+   * False, and `into` untouched, while the GL objects do not exist or the context is lost (before the next render after a restore). Allocates nothing once the same
+   * buffer is read again (a `Uint8ClampedArray` gets one `Uint8Array` view of it the first time, kept for the next reads).
    */
-  read(into: Uint8Array): boolean;
+  read(into: Uint8Array | Uint8ClampedArray): boolean;
 }
 
 export class ViewportOffscreen implements OffscreenView {
@@ -52,6 +68,8 @@ export class ViewportOffscreen implements OffscreenView {
   private depth: WebGLRenderbuffer | null = null;
   private built = false;
   private dead = false;
+  private view: Uint8Array | null = null;
+  private viewOf: Uint8ClampedArray | null = null;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache, readonly width: number, readonly height: number) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) throw new Error(`acgl2: an offscreen target needs a positive integer size (got ${width} x ${height})`);
@@ -90,19 +108,35 @@ export class ViewportOffscreen implements OffscreenView {
     this.fb = fb; this.colour = colour; this.depth = depth; this.built = true;
   }
 
-  read(into: Uint8Array): boolean {
+  read(into: Uint8Array | Uint8ClampedArray): boolean {
     if (this.dead) throw new Error('acgl2: this offscreen target was replaced (another size) or its viewport was disposed');
     const w = this.width, h = this.height, row = w * 4;
     if (into.length < row * h) throw new RangeError(`acgl2: the read buffer holds ${into.length} bytes, ${row * h} are needed`);
-    if (!this.built) return false;
     const gl = this.gl;
+    // A lost context answers nothing (readPixels is a no-op), and `contextLost()` only runs once the context is RESTORED: between the two `built` is still true, so ask the context.
+    if (!this.built || gl.isContextLost()) return false;
+    let u8: Uint8Array;
+    if (into instanceof Uint8Array) u8 = into;
+    else { // an ImageData's Uint8ClampedArray: readPixels takes a Uint8Array, so read through a view of the same memory (kept while the caller reads the same buffer)
+      if (this.view === null || this.viewOf !== into) { this.view = new Uint8Array(into.buffer, into.byteOffset, into.byteLength); this.viewOf = into; }
+      u8 = this.view;
+    }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.fb);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, into);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, u8);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     // GL rows run bottom to top, ImageData's top to bottom: swap them in place (no scratch row, so nothing is allocated).
     for (let top = 0, bottom = h - 1; top < bottom; top++, bottom--) {
       const a = top * row, b = bottom * row;
       for (let i = 0; i < row; i++) { const t = into[a + i]; into[a + i] = into[b + i]; into[b + i] = t; }
+    }
+    // The GL colour is premultiplied by alpha where a surface blended (SRC_ALPHA over the transparent clear); ImageData is straight: divide it out (rounded, integer, in place).
+    for (let i = 0, n = row * h; i < n; i += 4) {
+      const a = into[i + 3];
+      if (a === 255 || a === 0) continue;
+      const half = a >> 1;
+      let c = ((into[i] * 255 + half) / a) | 0; into[i] = c > 255 ? 255 : c;
+      c = ((into[i + 1] * 255 + half) / a) | 0; into[i + 1] = c > 255 ? 255 : c;
+      c = ((into[i + 2] * 255 + half) / a) | 0; into[i + 2] = c > 255 ? 255 : c;
     }
     return true;
   }
