@@ -327,13 +327,14 @@ export class SceneManager {
    * render of our own between frames drew a half-set-up scene. Null when no frame comes within
    * `timeoutMs` (the world hidden: char select, portal space).
    *
-   * No frame can come while the world canvas is hidden (char select, the Disconnected screen: render() skips the draw) or
-   * `worldCovered()` says a portal-space tunnel covers it (main.ts skipWorldDraw), so those answer null at once instead of
-   * holding the caller for `timeoutMs` (under norender that is 20 s per screenshot). A capture that times out is taken
-   * back out of the queue, so a lapsed screenshot never leaves `capturePending` true (every beat would then take the draw path).
+   * `worldCovered` is passed ONLY by a norender page (main.ts), where no frame is ever drawn on its own and the wait is long (20 s):
+   * with it, a hidden world canvas (char select, the Disconnected screen: render() skips the draw) or a portal-space tunnel over the
+   * world (main.ts skipWorldDraw) answers null at once instead of holding the caller for `timeoutMs`. Without it (every other page)
+   * the capture waits as it always did: a frame may still come within the default 1500 ms. A capture that times out is taken back
+   * out of the queue in both cases, so a lapsed screenshot never leaves `capturePending` true (every beat would then take the draw path).
    */
   captureNextFrame(timeoutMs = 1500, worldCovered?: () => boolean): Promise<string | null> {
-    if (this.renderer?.domElement?.style?.visibility === 'hidden' || worldCovered?.()) return Promise.resolve(null);
+    if (worldCovered && (this.renderer?.domElement?.style?.visibility === 'hidden' || worldCovered())) return Promise.resolve(null);
     return new Promise((resolve) => {
       let done = false;
       let timer: ReturnType<typeof setTimeout> | undefined;

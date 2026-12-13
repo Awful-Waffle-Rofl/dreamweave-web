@@ -20473,7 +20473,7 @@ async function main() {
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
         // Under norender no frame is ever drawn on its own: the capture queues, the next beat draws ONE frame for it (skipWorldDraw).
-        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode), () => gameUI.worldHiddenByPortalSpace),
+        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode), noRenderMode ? () => gameUI.worldHiddenByPortalSpace : undefined),
         // The hosted connector's journal: this browser, per bridge + account + character.
         journalLoad: () => {
           try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }

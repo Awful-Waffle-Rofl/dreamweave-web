@@ -76,6 +76,7 @@ export class BackgroundTicker {
    * One beat. The worker posts every TICK_MS whatever the main thread is doing, so after a step that ran longer than TICK_MS the posts
    * it missed arrive back to back; a step per queued post would run the simulation several times in a row. A beat that arrives within
    * TICK_MS/2 of the end of an overrunning step is dropped (JS is single-threaded, so an in-flight flag cannot see it: the clock does).
+   * A step of 51-75 ms therefore runs every second post (about 10 Hz); a longer one runs about once per its own length.
    */
   private beat(): void {
     if (!this.starved) return;

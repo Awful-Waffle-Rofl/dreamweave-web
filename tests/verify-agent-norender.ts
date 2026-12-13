@@ -221,7 +221,7 @@ describe('SceneManager.captureNextFrame (the norender screenshot wait)', () => {
   it('a hidden world canvas (char select, Disconnected) answers null at once and queues nothing', async () => {
     vi.useFakeTimers();
     const sm = sceneWith('hidden');
-    expect(await answersAtOnce(sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS))).toBeNull();
+    expect(await answersAtOnce(sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS, () => false))).toBeNull();
     expect(sm.capturePending).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -231,6 +231,22 @@ describe('SceneManager.captureNextFrame (the norender screenshot wait)', () => {
     expect(await answersAtOnce(sm.captureNextFrame(NORENDER_CAPTURE_TIMEOUT_MS, () => true))).toBeNull();
     expect(sm.capturePending).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it('a player-build capture (no worldCovered, the default timeout) is unchanged: a hidden canvas or a tunnel still waits, and lapses to null at 1500 ms', async () => {
+    vi.useFakeTimers();
+    for (const visibility of ['hidden', 'visible']) {
+      const sm = sceneWith(visibility);
+      expect(await answersAtOnce(sm.captureNextFrame())).toBe('pending');
+      expect(sm.capturePending).toBe(true); // a frame could still come (a canvas shown a moment later)
+      let out: string | null | 'pending' = 'pending';
+      const p = sm.captureNextFrame();
+      void p.then((v) => { out = v; });
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(out).toBe('pending');
+      await vi.advanceTimersByTimeAsync(2);
+      expect(out).toBeNull();
+      expect(sm.capturePending).toBe(false);
+    }
   });
   it('a shown world waits for its frame; one that never comes lapses AND leaves the queue, so capturePending goes false', async () => {
     vi.useFakeTimers();
