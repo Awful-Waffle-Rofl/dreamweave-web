@@ -180,6 +180,7 @@ import { BackdropClip, backdropClipDryOn, backdropClipHook, backdropClipOn, back
 import { DoorwayRectCull, cullCastersOn, cullCastersToggle, doorCloseDryOn, doorCloseOn, doorwayCullOn, doorwayFloodDryOn, doorwayFloodOn, doorwayPlanesDryOn, doorwayPlanesOn, doorwayQueryDryOn, doorwayQueryOn, doorwayQueryProxyOn, doorwayQuerySuspendOn, runDoorwayRectCull } from './dreamweave/world/doorwayRectCull.js';
 import { DoorwayQueries, applyQuerySuspension, chooseDoorwayQueries, queryRuleForced, wireQueryResets, type QueryGL } from './dreamweave/world/doorwayQuery.js';
 import type { DoorProbe } from './dreamweave/world/doorwayDoors.js';
+import { updateWorldPoolLods } from './dreamweave/perf/poolLod.js';
 import { acgl2ShadowRecord, cullHiddenCasters, nearCasterHook, nearCasterRecord, shadowPassGate, sunShadowsLive, threeOffOn } from './dreamweave/gfx/shadows/live.js';
 import { furnitureClipOn, safeSyncFurnitureClip } from './dreamweave/world/furnitureClip.js';
 import { objectClipOn, objectClipRoots, safeSyncObjectClip } from './dreamweave/world/objectClip.js';
@@ -24116,9 +24117,8 @@ async function main() {
     // run(): apply, the callback (everything up to the end of the world draw, not re-indented to keep the diff small), then restore in a finally: a throw anywhere in between still puts the flags back.
     dungeonCellFlood.run(sceneManager.camera, () => {
     degradeLod.updateParts(datLightViewerPos, sceneManager.scene);
-    sceneryPool.updateLod(datLightViewerPos);
-    staticsPool.updateLod(datLightViewerPos);
-    buildingsPool.updateLod(datLightViewerPos);
+    // threeOff: the scenery and statics passes serve only three's instanced meshes (dreamweave/perf/poolLod.ts); the buildings pool keeps its pass (camera collision).
+    updateWorldPoolLods({ scenery: sceneryPool, statics: staticsPool, buildings: buildingsPool }, datLightViewerPos, threeOffOn());
     // CORE.17.h.g.c.c.a — the per-cell furniture pools (after the dungeon
     // stream / portal-visibility pass above, so a cell that just reappeared
     // is partitioned on the frame it shows).
