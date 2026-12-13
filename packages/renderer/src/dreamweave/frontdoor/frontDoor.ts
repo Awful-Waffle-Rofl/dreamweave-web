@@ -268,7 +268,12 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     return tok.p;
   };
   let lastView: ViewId = store.get().view;
+  let wasSignedIn = !!store.get().session;
   const unsubPlay = store.subscribe((s) => {
+    // The first sign-in of the page may start the game-files download by itself (FilesFlow.signedIn).
+    const signedIn = !!s.session;
+    if (signedIn && !wasSignedIn) files.signedIn();
+    wasSignedIn = signedIn;
     if (lossBanner && s.session?.notice !== lossBanner.text) lossBanner = null; // any other notice (or none) ends the marker
     const was = lastView;
     lastView = s.view;
