@@ -21,21 +21,25 @@ export interface ArmSpec {
   readonly noWatch?: boolean;
   /** `knobs.objects.dynFeed` (H4): 1 = compose only parts whose inputs changed, 2 = also pad the filing. */
   readonly dynFeed?: 1 | 2;
+  /** The executor's run-merging switches (`Acgl2.setExecutorOptions`): 'on' = coalesce and multidraw, 'off' = neither, 'default' = what the host built the instance with (`?acgl2exec`). */
+  readonly exec: 'default' | 'off' | 'on';
   readonly what: string;
 }
 
 /** Every arm the tool knows. `three` and `acgl2` are the A/B itself; the others split the acgl2 frame into stages. */
 export const ARM_SPECS: readonly ArmSpec[] = [
-  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, what: 'three.js draws the whole frame (the baseline)' },
-  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
-  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
-  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
-  { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
-  { name: 'acgl2-dynfeed2', on: true, stopAfter: 'none', noPorted: false, legacy: false, dynFeed: 2, what: 'dynfeed plus per-part filing padded by 2 m, so an animating part is not re-filed while it stays inside its filed circle (?acgl2dynfeed=2)' },
-  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, what: 'game loop plus the sky pre-pass only' },
-  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, what: 'plus acgl2 opaque' },
-  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, what: 'plus three main pass (everything but acgl2 alpha)' },
-  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
+  { name: 'three', on: false, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'three.js draws the whole frame (the baseline)' },
+  { name: 'acgl2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', what: 'the acgl2 frame: sky pre-pass, acgl2 opaque, three main pass, acgl2 alpha' },
+  { name: 'acgl2-legacy', on: true, stopAfter: 'none', noPorted: false, legacy: true, exec: 'default', what: 'the acgl2 frame as it was before the host-tax work (full-scene sky pre-pass, shadow maps with the ported roots in them)' },
+  { name: 'acgl2-nowatch', on: true, stopAfter: 'none', noPorted: false, legacy: false, noWatch: true, exec: 'default', what: 'the acgl2 frame with the object feed walking every part of every object each frame (no part-state memo)' },
+  { name: 'acgl2-dynfeed', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 1, what: 'the acgl2 frame with the dynamic band skipping the compose of parts whose entry, frame and cells did not change (?acgl2dynfeed=1)' },
+  { name: 'acgl2-dynfeed2', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'default', dynFeed: 2, what: 'dynfeed plus per-part filing padded by 2 m, so an animating part is not re-filed while it stays inside its filed circle (?acgl2dynfeed=2)' },
+  { name: 'acgl2-exec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'on', what: 'the acgl2 frame with the executor run-merging switches on (coalesce and multidraw)' },
+  { name: 'acgl2-noexec', on: true, stopAfter: 'none', noPorted: false, legacy: false, exec: 'off', what: 'the acgl2 frame with the executor run-merging switches off (the baseline once they default on)' },
+  { name: 'sky', on: true, stopAfter: 'sky', noPorted: false, legacy: false, exec: 'default', what: 'game loop plus the sky pre-pass only' },
+  { name: 'opaque', on: true, stopAfter: 'opaque', noPorted: false, legacy: false, exec: 'default', what: 'plus acgl2 opaque' },
+  { name: 'main', on: true, stopAfter: 'main', noPorted: false, legacy: false, exec: 'default', what: 'plus three main pass (everything but acgl2 alpha)' },
+  { name: 'nop', on: true, stopAfter: 'main', noPorted: true, legacy: false, exec: 'default', what: 'host split on, nothing ported: three draws it all (nop minus three = the split tax)' },
 ];
 
 export const DEFAULT_ARMS: readonly string[] = ['three', 'acgl2', 'acgl2-legacy', 'sky', 'main', 'nop'];
@@ -106,7 +110,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const s = armSpec(arm);
   const liveTime = opts.liveTime === true, sample = opts.sample === true;
   return `(() => {
-  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)};
+  const on = ${JSON.stringify(s.on)}, stop = ${JSON.stringify(s.stopAfter)}, nop = ${JSON.stringify(s.noPorted)}, legacy = ${JSON.stringify(s.legacy)}, noWatch = ${JSON.stringify(s.noWatch === true)}, exec = ${JSON.stringify(s.exec)}, dynFeed = ${JSON.stringify(s.dynFeed ?? 0)}, liveTime = ${JSON.stringify(liveTime)}, sample = ${JSON.stringify(sample)};
   const T = window.__twin, ac = window.__ac, dbg = window.acDebug;
   if (!T || typeof T.loop !== 'function') return { ok: false, why: 'no game loop hook' };
   const sm = ac.sceneManager, gl = sm.renderer.getContext();
@@ -120,8 +124,15 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const hadOwnRender = Object.prototype.hasOwnProperty.call(sm, 'render'), prevRender = sm.render;
   const cam0 = sm.camera; let pin = null;
   const sync1 = new Uint8Array(4);
-  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, samples: [] };
+  const out = { ok: true, on, arm: ${JSON.stringify(arm)}, cpu: [], total: [], stats: null, info: null, enabledSeen: null, samples: [], acc: { n: 0, cullMs: 0, submitMs: 0, draws: 0, glCalls: 0, partsTested: 0, partsDrawn: 0, triangles: 0 } };
   dbg.setAcgl2(on);
+  const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+  if (inst && on) {
+    if (!window.__acgl2ExecDefault) window.__acgl2ExecDefault = { coalesce: inst.executor.options.coalesce, multidraw: inst.executor.options.multidraw };
+    const want = exec === 'on' ? { coalesce: true, multidraw: true } : exec === 'off' ? { coalesce: false, multidraw: false } : window.__acgl2ExecDefault;
+    inst.setExecutorOptions(want);
+    if (want.multidraw) inst.finishPrograms();
+  }
   if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = stop; ac.acgl2.knobs.noPorted = nop; ac.acgl2.knobs.keepShadowCasters = legacy; ac.acgl2.knobs.legacyPrepass = legacy; ac.acgl2.knobs.threeSky = legacy; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = !noWatch; ac.acgl2.knobs.objects.dynFeed = dynFeed; } }
   if (!liveTime) { Object.defineProperty(perf, 'now', { value: () => t0, configurable: true, writable: true }); Date.now = () => d0; }
   Math.random = seeded;
@@ -146,10 +157,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       if (measure) {
         out.cpu.push(b - a); out.total.push(c - a);
         if (sample) {
-          const inst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
-          const u = inst && inst.uploadStats, d = inst && inst.world && inst.world.dyn && inst.world.dyn.stats;
+          const sinst = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+          const u = sinst && sinst.uploadStats, d = sinst && sinst.world && sinst.world.dyn && sinst.world.dyn.stats;
           if (u && d) out.samples.push([u.partBytes, u.partRuns, u.partFullUploads, d.posed, d.skipped, d.refiles, d.parts, d.objects]);
         }
+        const st = ac.acgl2 && ac.acgl2.stats;
+        if (st) { const q = out.acc; q.n++; q.cullMs += st.cullMs || 0; q.submitMs += st.submitMs || 0; q.draws += st.draws || 0; q.glCalls += st.glCalls || 0; q.partsTested += st.partsTested || 0; q.partsDrawn += st.partsDrawn || 0; q.triangles += st.triangles || 0; }
       }
     };
     gl.finish();
@@ -160,6 +173,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     const ri = sm.renderer.info;
     out.info = { calls: ri.render.calls, triangles: ri.render.triangles, programs: ri.programs ? ri.programs.length : null };
   } finally {
+    if (inst && window.__acgl2ExecDefault) inst.setExecutorOptions(window.__acgl2ExecDefault);
     if (ac.acgl2 && ac.acgl2.knobs) { ac.acgl2.knobs.stopAfter = 'none'; ac.acgl2.knobs.noPorted = false; ac.acgl2.knobs.keepShadowCasters = false; ac.acgl2.knobs.legacyPrepass = false; ac.acgl2.knobs.threeSky = false; if (ac.acgl2.knobs.objects) { ac.acgl2.knobs.objects.partWatch = true; ac.acgl2.knobs.objects.dynFeed = 0; } }
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (!liveTime) { if (ownNow) Object.defineProperty(perf, 'now', { value: ownNow, configurable: true, writable: true }); else delete perf.now; }

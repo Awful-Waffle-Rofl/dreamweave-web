@@ -95,19 +95,21 @@ async function main(): Promise<number> {
       let verdictExit = 0;
       for (const live of timeModes) {
         const records: ChunkRecord[] = [];
+        const extras: Array<{ rep: number; arm: string; acc: unknown; stats: unknown; info: unknown }> = [];
         for (let rep = 0; rep < reps; rep++) {
           for (const arm of armOrder(rep, arms)) {
             if (overBudget()) { log(`[ab] wall-clock budget of ${budgetMin} min spent at rep ${rep} ${arm}: stopping (no result written)`); return 3; }
-            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null };
+            const r = await page.evaluate(chunkTaskJs(arm, warm, chunk, { liveTime: live })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; enabledSeen: boolean | null; acc: unknown; stats: unknown; info: unknown };
             if (!r.ok) { log(`[ab] ${r.why ?? 'chunk failed'}`); return 3; }
             // An acgl2 arm that did not actually draw with acgl2 would silently measure three: refuse it.
             if (arm !== 'three' && r.enabledSeen !== true) { log(`[ab] arm ${arm}: acgl2 was not enabled after the chunk (it switched itself off)`); return 3; }
             records.push({ rep, arm, cpu: r.cpu, total: r.total });
+            extras.push({ rep, arm, acc: r.acc, stats: r.stats, info: r.info });
             log(`[ab] ${live ? 'live' : 'frozen'} rep ${rep} ${arm}: cpu ${mean(r.cpu).toFixed(2)} ms, total ${mean(r.total).toFixed(2)} ms`);
             await page.waitForTimeout(200);
           }
         }
-        writeFileSync(join(dir, live ? 'uncapped-live.json' : 'uncapped.json'), JSON.stringify({ scenario: scenarioName, time: live ? 'live' : 'frozen', chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records }) + '\n');
+        writeFileSync(join(dir, live ? 'uncapped-live.json' : 'uncapped.json'), JSON.stringify({ scenario: scenarioName, time: live ? 'live' : 'frozen', chunk, reps, warm, arms, at: new Date().toISOString(), chunks: records, extras }) + '\n');
         console.log(`${scenarioName} (${label}, ${live ? 'live time' : 'frozen time'}): ${reps} reps x ${chunk} frames, warm ${warm}\n\n${formatTable(records)}`);
         if (verdict) {
           const cv = cellVerdict(records, { gpu: verdictGpu, gpuToleranceMs });
