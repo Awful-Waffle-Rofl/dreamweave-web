@@ -113,6 +113,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     const out = await p;
     expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
     expect(out.detail).toContain('step 1 of 1 walk still running');
+    expect(out.detail).not.toMatch(/cancelled \(cancelled/);
   });
 
   it('a budget that cut off a trip waiting for the server to confirm a finished walk says so', async () => {
@@ -124,7 +125,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     await vi.advanceTimersByTimeAsync(6000);
     const out = await p;
     expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
-    expect(out.detail).toMatch(/waiting \(confirm-arrival\)|step 1 of 1 walk ended ok: arrived/);
+    expect(out.detail).toContain('waiting (confirm-arrival) after step 1 walk of 1');
   });
 
   it('a cancel that is not the budget keeps its own reason; the default budget is the planner\'s 120 s', async () => {
