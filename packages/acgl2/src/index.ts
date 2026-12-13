@@ -34,7 +34,8 @@ import { CellLoader, type CellLoaderStats, type CellStabs } from './world/CellLo
 import { CellBakeCache, StaticLightPool, SEALED_CELL_AMBIENT, MAX_STATIC_LIGHTS, type CellBakeResult } from './world/CellBake.js';
 import { CellLightGather, CellLightStore } from './world/CellLights.js';
 import { CellIdLookup, LightList, OBJECT_LIGHT_SLOTS, pickObjectLights } from './world/ObjectLights.js';
-import { ac1999LightCapsOf, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import { SKY_OBJ_SCALE, ac1999LightCapsOf, skyAfterPassDrawn, degradeLevelDerived, type FarLodScheme } from '@ac/world-geom';
+import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { DatFileSource } from '@ac/dat-parser/RangedDat.js';
 import { CellLayerTexture, TerrainTextures } from './world/Terrain.js';
 import { TEX_UNIT_ALPHA, TEX_UNIT_TERRAIN } from './gl/Units.js';
@@ -304,6 +305,9 @@ export interface Acgl2Dats extends LoaderSources {
  *            + clip objects); the host draws what it still owns between the two (sky, creatures, particles); `drawAlpha(target)`;
  *            renderer.resetState(); read `stats`.
  */
+/** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
+const SKY_PARTICLE_CAPACITY = 4096;
+
 export class Acgl2 {
   readonly gl: WebGL2RenderingContext;
   readonly caps: Capabilities;
@@ -350,6 +354,8 @@ export class Acgl2 {
   readonly particles: Particles | null = null;
   /** The retail sky (A4.5): `beginFrame` evaluates it from `FrameInput.sky`, `drawSky(target, 0 | 1)` draws it. Null until `attachDats`. */
   readonly sky: SkyPass | null = null;
+  /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
+  readonly skyParticles: readonly [Particles, Particles] | null = null;
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   private programsDone = false;
@@ -514,7 +520,7 @@ export class Acgl2 {
    */
   attachDats(dats: Acgl2Dats): WorldLoader {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
-    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky' | 'skyParticles']: Acgl2[K] };
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
     this.particles?.dispose();
     this.sky?.dispose();
@@ -542,6 +548,8 @@ export class Acgl2 {
     this.portalDat = dats.portal;
     this.viewportHostObj = null;
     mutable.particles = new Particles(this, dats.portal);
+    // The sky's weather carriers (A4.5b): two layers, before the world (`before_sky_cell`) and after it (props & 1), scaled with the sky objects.
+    mutable.skyParticles = [mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY), mutable.particles.createSkyLayer(SKY_OBJ_SCALE, SKY_PARTICLE_CAPACITY)];
     mutable.sky = new SkyPass(this, dats.region.skyInfo?.dayGroups ?? null);
     return this.loader!;
   }
@@ -877,6 +885,9 @@ export class Acgl2 {
   /** The executor context, reused every frame; `bucketTexture` reads the CURRENT texture arrays (they are replaced on a context restore). */
   private readonly execCtx: ExecContext = { vao: null, pipelines: [], bucketTexture: (b) => (this.textures ? this.textures.texture(b) : null) };
   private frameBegun = false;
+  /** This frame's sky-particle gates (`beginFrame`): the before-world layer draws with the sky state, the after-world one under `GameSky::Draw`'s pass-1 gate (outside AND weather enabled). */
+  private skyBeforeOn = false;
+  private skyAfterOn = false;
   private submitMs = 0;
   private lastFrame: FrameInput | null = null;
 
@@ -929,7 +940,12 @@ export class Acgl2 {
     w.cull(f);
     w.updateUniforms(f);
     this.particles?.beginFrame(f);
+    if (this.skyParticles) {
+      for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
+    }
     if (f.sky) this.sky?.update(f.sky, f.cameraPos);
+    this.skyBeforeOn = f.sky !== undefined;
+    this.skyAfterOn = f.sky !== undefined && skyAfterPassDrawn(f.sky.playerOutside, f.sky.weatherEnabled);
     this.landAlphaDrawn = false;
     this.lastFrame = f;
     this.frameBegun = true;
@@ -1060,9 +1076,25 @@ export class Acgl2 {
    */
   drawSky(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
-    if (!sky || !this.frameBegun || !sky.hasDraws(pass)) return 0;
-    this.bindTarget(t);
-    return sky.draw(pass);
+    if (!this.frameBegun) return 0;
+    let drawn = 0;
+    if (sky && sky.hasDraws(pass)) { this.bindTarget(t); drawn += sky.draw(pass); }
+    // The weather carriers' emitters of this pass, after the pass's sky objects (opaque batches, then alpha ones, all blended with depth off: see Particles.createSkyLayer).
+    // Pass 1 only while GameSky::Draw @ 00506ff0 draws it (the player outside AND weather enabled), pass 0 with a sky state; the emitters keep running either way.
+    const layer = (pass === 0 ? this.skyBeforeOn : this.skyAfterOn) ? this.skyParticles?.[pass] : undefined;
+    if (layer) { this.bindTarget(t); drawn += layer.draw(0) + layer.draw(1); }
+    return drawn;
+  }
+
+  /**
+   * Start a weather-carrier emitter (A4.5b): the sky Setup object's `CreateParticle` hook. `afterWorld` = the carrier is an after_sky_cell object (props & 1), drawn by
+   * `drawSky(t, 1)`, else by `drawSky(t, 0)`; `matrix` is the carrier's column-major world matrix, which the host keeps current every frame; `offset` is the hook's
+   * offset in AC axes. Returns the emitter handle (`particles.stop(h)` / `particles.destroy(h)`), or 0 when the emitter cannot be built (no HW GfxObj, no dats).
+   */
+  startSkyParticle(afterWorld: boolean, emitterInfo: number | ParticleEmitterInfo, matrix: ArrayLike<number>, offset: { x: number; y: number; z: number } | null): number {
+    const layer = this.skyParticles?.[afterWorld ? 1 : 0];
+    if (!layer) return 0;
+    return layer.start(emitterInfo, { matrix }, -1, offset, { inLandCell: false });
   }
 
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */

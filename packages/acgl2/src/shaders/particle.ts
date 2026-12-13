@@ -24,6 +24,9 @@ layout(location = 4) in vec4 i_posScale;
 layout(location = 5) in vec4 i_quat;
 layout(location = 6) in float i_alpha;
 ${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${vertexLight('u_ambient.w')}uniform ivec2 u_draw;
+// 0 = the world's fog (the world layer); 1 = a sky layer, fog off; 2 = a sky layer under the Environs override (the sky objects' rule: GameSky::Draw @ 00506ff0 sets
+// SetFFFogEnable(LScape::m_override_enabled); the geometry is 1/4 size about the camera, so the fog depth is scaled back by 4).
+uniform vec4 u_partFog;
 out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
@@ -37,7 +40,9 @@ void main() {
   vec3 rel = qrot(i_quat, a_pos * i_posScale.w) + i_posScale.xyz;
   vec3 n = normalize(qrot(i_quat, a_normal));
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(gl_Position.w);
+  if (u_partFog.x < 0.5) v_fog = vertexFog(gl_Position.w);
+  else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);
+  else { vec2 vf = vertexFog(gl_Position.w * 4.0); v_fog = vec2(vf.x * 0.25, gl_Position.w); }
   v_light = vertexLight(n);
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;

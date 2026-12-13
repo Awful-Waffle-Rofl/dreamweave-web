@@ -207,6 +207,7 @@ import { createSelectionApplier, createSelfSourceDeps } from './dreamweave/acgl2
 import { acgl2FindUnderRay } from './dreamweave/acgl2/pick.js';
 import { createAcgl2CellDrawables, createAcgl2Roots, createAcgl2StaticDrawables } from './dreamweave/acgl2/roots.js';
 import { skyDrawnByAcgl2, skyFrameSource } from './dreamweave/acgl2/skySource.js';
+import { SkyWeatherEmitters } from './dreamweave/acgl2/skyWeather.js';
 import { creatureWalkOn, creatureWalkOverride, creatureWalkStats, setCreatureWalkOverride } from './dreamweave/perf/creatureWalk.js';
 import { lodFastOn, lodFastOverride, lodFastStats, setLodFastOverride } from './dreamweave/perf/lodFast.js';
 import {
@@ -238,6 +239,8 @@ import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
 
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
+/** The sky's weather carriers' emitters, drawn by acgl2 while it draws the sky (A4.5b); inert until the acgl2 frame feeds it (debug builds with ?acgl2=1). */
+const acgl2SkyWeather = new SkyWeatherEmitters();
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
  * The routine engine's login boundaries (BUG.macro-runs-across-character-change), set when the agent API is on: a
@@ -10800,6 +10803,7 @@ async function main() {
       getListenerPos: soundListener,
       loadScript: loadPhysicsScript,
       resolveEmitterSprite: resolveEmitterSpriteCached,
+      skyEmitterSink: acgl2SkyWeather.sink,
       emitterPending: worldStreamingDats
         ? ((sd) => (id: number) => sd.pendingFor(() => {
           const info = loadEmitterInfo(id);
@@ -24476,7 +24480,7 @@ async function main() {
     }));
     acgl2Self = selfSource;
     const acgl2Install: Acgl2Installation = installAcgl2({
-      host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub,
+      host: sceneManager, search: window.location.search, debugBag, hub: acgl2Hub, skyWeather: acgl2SkyWeather,
       setVisible: setVisibleQuiet,
       // Sky roots: the retail sky objects plus the Enhanced Veil (a plain root added straight to the scene, depthTest off); the cloud-detail and
       // sky-detail layers work in place on the retail sky meshes. Ported roots: what acgl2 draws instead of three (see createAcgl2Roots).

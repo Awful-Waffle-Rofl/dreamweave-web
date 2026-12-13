@@ -439,9 +439,29 @@ Both renderers therefore place the sky alike in every edition, and toggling an E
 Differences, on purpose: (1) the host draws three's own transparent materials in its main pass, before pass 1; retail's go to the alpha list, after the weather sheet (everything else about
 the order is retail: `LScape::draw @ 00506330` -> `RenderDeviceD3D::DrawBlock @ 005a17c0` per block -> `GameSky::Draw(sky, 1)` -> `FlushAlphaList` in `PView::DrawCells @ 005a4840`);
 (2) the Emissive follows three's rule (the last `SetLuminosity`, else the surface's), where retail's `RenderMeshSubset` lets a surface luminosity above 0 win (documented in `skyState.ts`);
-(3) the host draws the sky here only while the Enhanced sky layers are all off (they patch three's sky meshes in place; the placement is the same either way); (4) Setup-type sky objects (script carriers: rain, snow emitters) are not drawn here, three's particle system keeps them (routing
-them to the A4.4 particles is open); (5) the evaluator keeps sticky material state, which only advances on frames that carry `FrameInput.sky`, so after a stretch with an Enhanced layer
+(3) the host draws the sky here only while the Enhanced sky layers are all off (they patch three's sky meshes in place; the placement is the same either way); (4) Setup-type sky objects (script carriers: rain, snow emitters) draw through the A4.4 particles while acgl2 draws the sky (A4.5b, below); (5) the evaluator keeps sticky material state, which only advances on frames that carry `FrameInput.sky`, so after a stretch with an Enhanced layer
 on the values re-converge at the next keyframe.
+
+### Sky weather (A4.5b)
+
+The rain and snow carriers are Setup sky objects (a placeholder part that exists to host the Setup's DefaultScript); the emitters their CreateParticle hooks build are physics-object
+emitters in the sky cell (`CPhysicsObj::create_particle_emitter @ 0050f360`, `GameSky::MakeObject @ 00506ee0`). While acgl2 draws the sky objects, acgl2 draws them too:
+- **Layers.** `Particles.createSkyLayer(viewScale, capacity)` (two of them on `Acgl2.skyParticles`: before the world, and after it for `props & 1`, the carrier's `after_sky_cell`).
+  `Acgl2.startSkyParticle(afterWorld, info, matrix, offset)` starts an emitter on a `{ matrix }` parent the host keeps current; `drawSky(t, pass)` draws the pass's sky objects, then that
+  pass's layer. The layout scales every instance's camera-relative position and size by `viewScale` (SKY_OBJ_SCALE, the sky objects' map of `Render::zfar x 4` onto ours);
+  simulation, distances and billboards stay in world units.
+- **Gate.** The after-world layer draws only while `GameSky::Draw @ 00506ff0` runs pass 1 for the objects: the player outside AND weather enabled (`skyAfterPassDrawn`, evaluated in `beginFrame` from `FrameInput.sky`); the before-world layer draws whenever a sky state is fed. A gated-off layer still simulates, so its emitters are there when the gate returns, and `StopParticle` / `DestroyParticle` work as always.
+- **State.** `GameSky::Draw @ 00506ff0`: depth test ALWAYS and no depth write; each surface blends as `SetSurface @ 0059c4d0` says (additive SRCALPHA/ONE, the rest
+  SRCALPHA/INVSRCALPHA), so an opaque or clip batch of a sky particle blends too: the layer's pipeline table is the standard one with depth off and a blend on every entry.
+- **Frame.** Retail's (`GameSky::UpdatePosition @ 00506dd0`; `skyObjectFrameRaw`): the viewer's landblock origin, or for a weather carrier (`props & 4`) the viewer's own x / z at y -120
+  (`props & 8`: the viewer's y), and a particle keeps the position it was born at. This is NOT the DreamWeave smooth follow of the sky domes: weather in acgl2 follows retail (owner
+  ruling 2026-12-13), so the always-on drifters sit at their landblock origin and jump with the viewer's landblock.
+- **Host.** Three's script player still owns the scripts (the sounds, the thunder cycle, the StopParticle / DestroyParticle hooks); only the emitter is built by acgl2, through
+  `PhysicsScriptDeps.skyEmitterSink` (`dreamweave/acgl2/skyWeather.ts`), and three builds nothing for it. The sink declines, and three builds its own emitter, unless acgl2 is drawing
+  the sky objects at that moment (no Enhanced sky layer, `threeSky` off, acgl2 on). `SkyWeatherEmitters.frame` runs every acgl2 frame before `beginFrame`: it writes the carriers'
+  matrices from the camera and steps the two sky layers (once each per frame, while a carrier exists; never the main manager, so the world's own feed is the one owner of the world emitters' step).
+- **Differences.** (1) Emitters already built when the gate flips (an Enhanced sky layer switched on) stay where they were built: acgl2's keep simulating and are drawn again when
+  the gate returns, three's keep drawing; there is no hand-off (owner ruling 2026-12-13). (2) Fog follows `GameSky::Draw @ 00506ff0` (`SetFFFogEnable(LScape::m_override_enabled)` around both passes): the particle program's `u_partFog.x` picks the rule, 0 the world's fog (the world layer, set on every draw so a sky layer's mode cannot leak into it), 1 no fog (a sky layer), 2 the Environs override (a sky layer while `FrameInput.sky.fogOverrideActive`: the fog depth is the camera depth x 4, as `Render::set_zfar(zfar * 4)` makes it, scaled back by the layer's 1/4). Probed against the decomp; the fragment-stage fog mix is unchanged. (3) A sky particle draws after its pass's sky objects (opaque batches, then alpha ones). Where retail draws a pass-0 emitter relative to the objects is NOT established: `CPhysicsObj::DrawRecursive @ 00510c90` draws only an object's own part array, an emitter's parts go to the cell list (`CPhysicsObj::AddPartToShadowCells @ 00510e00`), `GameSky::Draw` draws `after_sky_cell` explicitly, and where `before_sky_cell`'s list is drawn was not traced. (4) The ParticleEmitter distance rules are the world's (`ShouldDrawParticles`), measured in unscaled world units.
 
 ## Object lights (A3.4)
 

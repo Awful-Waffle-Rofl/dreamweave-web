@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats } from '@ac/acgl2';
 import { casterExclusion } from '../gfx/shadows/live.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi } from './frame.js';
+import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
 import { FrameInputBuilder, type FrameInputSources } from './frameInput.js';
 import { Acgl2FeedHub, type Acgl2WorldFeed } from './feed.js';
 import type { Acgl2CellFeed, Acgl2CellFeedHub, CellFrame, CellFrameSources } from './cellFeed.js';
@@ -97,6 +98,11 @@ export interface Acgl2InstallDeps {
    */
   debugBag(): Record<string, unknown>;
   roots: Acgl2Roots;
+  /**
+   * The sky weather (A4.5b; optional): the emitters of the sky's Setup carriers (rain, snow) are drawn by acgl2 while it draws the sky objects. Stepped every acgl2 frame
+   * before `beginFrame`, released with the instance. The script player's `skyEmitterSink` is its `sink`.
+   */
+  skyWeather?: SkyWeatherEmitters;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
   hub: Acgl2FeedHub;
   /** The client dats acgl2 reads its world from (the same ones three's world uses), or null while they are not available. Called once, at first build. */
@@ -248,7 +254,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.objects?.feed.detach();
     objectState = 'none';
   };
+  const camPos = new THREE.Vector3();
+  const camArr: number[] = [0, 0, 0];
   const fail = (reason: string, err?: unknown): void => {
+    deps.skyWeather?.release();
     if (failure === null) log(`[acgl2] staying on three.js: ${reason}`, err);
     failure ??= reason;
     wanted = false;
@@ -411,12 +420,16 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       if (staticsDrawn) deps.statics!.drawables(held!, hidden);
       ported = hidden;
     }
+    const skyPivotsNow = handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null);
+    if (deps.skyWeather) {
+      try { camera.getWorldPosition(camPos); deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camPos.toArray(camArr), now(), skyPivotsNow !== null); } catch (err) { log('[acgl2] sky weather threw', err); }
+    }
     try {
       const res = drawAcgl2Frame({
         renderer, scene, camera, acgl2: a,
         sky: deps.roots.sky(),
         skyScene: handle.knobs.legacyPrepass ? null : skyScene,
-        acglSkyPivots: handle.knobs.threeSky ? null : (deps.roots.skyPivots?.() ?? null),
+        acglSkyPivots: skyPivotsNow,
         // Never hide a root acgl2 is not feeding: without the world feed acgl2 draws no world and three must keep it.
         ported,
         stopAfter: handle.knobs.stopAfter,
@@ -441,6 +454,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       handle.frameMs = 0;
       copyStats(handle.stats, ZERO_STATS);
       if (host.worldDrawHook === hook) host.worldDrawHook = null;
+      deps.skyWeather?.release(); // its emitters live in the instance: they go quiet with the frames (the sink declines until acgl2 draws again)
       releaseExclusion();
       views.closeAll(true); // the views' figures take band rows the world feed shares: give them back (the next open builds them again)
       try { instance?.clearCellFrame?.(); } catch (err) { log('[acgl2] clearCellFrame threw', err); } // frames stop: its last cell frame must not outlive them
