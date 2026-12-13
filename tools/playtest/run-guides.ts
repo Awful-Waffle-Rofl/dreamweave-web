@@ -44,7 +44,7 @@ import { runLive } from '../lib/perf-preflight.ts';
 import { defaultGuideTimeoutMs, exitFor, runBatch, runChain, type BatchOptions, type BatchResult, type ExecPorts } from './executor.ts';
 import { openAllSessions, sessionTag } from './parallel-open.ts';
 import {
-  effectiveSessions, effectiveViewport, initialPending, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
+  effectiveSessions, effectiveViewport, initialPending, maskLogins, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
   sessionProfile, type SessionLogin, type Viewport, firstSha,
 } from './parallel.ts';
 import { startSampler } from './sampler.ts';
@@ -310,15 +310,15 @@ async function main(): Promise<number> {
   const viewport = effectiveViewport(args.viewport, n);
   const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character };
   const tag = (k: number): string => sessionTag(k, n);
-  const mask = (t: string): string => redactSecrets(n > 1 ? logins.reduce((acc, l) => (l.password.length >= 4 ? acc.split(l.password).join('***') : acc), t) : t);
+  const mask = (t: string): string => redactSecrets(n > 1 ? maskLogins(t, logins) : t);
 
   const body = async (): Promise<number> => {
     // `shared` holds what every session uses (the browser of a parallel run, its static server); each session has its own resources (tab, daemon).
     const shared = new SessionResources();
     const sessionRes = specs.map(() => new SessionResources());
     const sampler = args.samples ? startSampler({ file: join(runDir, 'samples.jsonl') }) : null;
-    // The report files go through the same mask as the log lines: sessions 2..N's passwords never reach disk (writeReport only redacts what looks like a secret).
-    const write = (r: Report): void => writeReport(runDir, r, undefined, mask);
+    // A parallel run's report text fields go through the same mask as the log lines (maskReportText: free text only): session passwords never reach disk. One session: unchanged.
+    const write = (r: Report): void => writeReport(runDir, r, undefined, n > 1 ? mask : null);
     const inner = async (signal: { expired: boolean }): Promise<number> => {
       const all = await openAllSessions({
         specs, character, attach: args.attach, port: args.port, viewport, dist: args.dist, rebuild: args.rebuild, chatSource: args.chatSource, command: args.command,

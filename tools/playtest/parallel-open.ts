@@ -7,7 +7,8 @@
  * once), ONE browser, one tab per session. The first session boots alone (it is the one that imports the game files); the others boot together afterwards.
  */
 import { REPO } from '../lib/game-session.ts';
-import { ensureAgentBundle, serveBundle } from './bundle.ts';
+import { envProfileDir, ProfileBusyError } from '../lib/temp-profile.ts';
+import { ensureAgentBundle, PortBusyError, serveBundle } from './bundle.ts';
 import type { SessionLogin, Viewport } from './parallel.ts';
 import { EXIT } from './runner-core.ts';
 import { openBrowserHost, openPlaytestSession, SessionResources, type BrowserHost, type PlaytestSession } from './session.ts';
@@ -25,6 +26,8 @@ export interface OpenAllOptions {
   /** Serve this built bundle (shared form with any number of sessions). */
   dist: string | null;
   rebuild: boolean;
+  /** A busy `port` is an error instead of moving to the next free one (a new origin re-imports the game files). Default: true when this run launches the browser in the shared default profile (no attach, no AC_BROWSER_PROFILE_DIR). */
+  strictPort?: boolean;
   chatSource: 'daemon' | 'page';
   command: string;
   signal?: { expired: boolean };
@@ -50,6 +53,9 @@ export interface OpenedSession { spec: SessionSpecLite; session: PlaytestSession
 
 export type OpenAllResult = { ok: true; sessions: OpenedSession[]; base: string | undefined } | { ok: false; exit: number };
 
+/** The one line a busy browser profile folder (another run's browser holds it) ends the run with. */
+export const busyLine = (e: ProfileBusyError): string => `cannot launch the browser: ${e.message}`;
+
 export const sessionTag = (k: number, n: number): string => (n > 1 ? `[s${k}]` : '');
 
 export async function openAllSessions(o: OpenAllOptions, deps: OpenAllDeps = REAL_DEPS): Promise<OpenAllResult> {
@@ -69,12 +75,20 @@ export async function openAllSessions(o: OpenAllOptions, deps: OpenAllDeps = REA
         console.error(`cannot prepare the agent test bundle: ${(e as Error).message}`);
         return { ok: false, exit: EXIT.SETUP };
       }
-      const server = await deps.serve(dir, o.port);
+      const strict = o.strictPort ?? (!o.attach && envProfileDir() === undefined);
+      let server: Awaited<ReturnType<typeof serveBundle>>;
+      try { server = await deps.serve(dir, o.port, undefined, strict); } catch (e) {
+        if (e instanceof PortBusyError) { console.error(e.message); return { ok: false, exit: EXIT.SETUP }; }
+        throw e;
+      }
       o.shared.server = server;
       base = `http://127.0.0.1:${server.port}/`;
       log(`[run] serving the agent test build on ${base} (one origin for ${n} session${n === 1 ? '' : 's'})`);
     }
-    host = await deps.openHost({ attach: o.attach, viewport: o.viewport, resources: o.shared });
+    try { host = await deps.openHost({ attach: o.attach, viewport: o.viewport, resources: o.shared }); } catch (e) {
+      if (e instanceof ProfileBusyError) { console.error(busyLine(e)); return { ok: false, exit: EXIT.SETUP }; }
+      throw e;
+    }
   }
   // Once any session fails (or the run deadline fires) no session still opening may start anything new: each checks this at its phase boundaries, the last one
   // right before it spawns its daemon. Without it a sibling still booting could start a daemon after the failure was reported and the caller had begun closing.
@@ -91,7 +105,9 @@ export async function openAllSessions(o: OpenAllOptions, deps: OpenAllDeps = REA
   };
   type Opened = { ok: true; opened: OpenedSession } | { ok: false; exit: number };
   // A session that throws counts as a failed open; any failure raises the abort flag.
-  const guarded = (sp: SessionSpecLite): Promise<Opened> => open(sp).catch((e: unknown): Opened => { console.error(mask(`${sessionTag(sp.k, n)} open failed: ${(e as Error).stack ?? e}`)); return { ok: false, exit: EXIT.SETUP }; })
+  const guarded = (sp: SessionSpecLite): Promise<Opened> => open(sp).catch((e: unknown): Opened => {
+    if (e instanceof ProfileBusyError) { console.error(busyLine(e)); return { ok: false, exit: EXIT.SETUP }; }
+    console.error(mask(`${sessionTag(sp.k, n)} open failed: ${(e as Error).stack ?? e}`)); return { ok: false, exit: EXIT.SETUP }; })
     .then((r) => { if (!r.ok) aborted = true; return r; });
   const first = await guarded(o.specs[0]);
   if (!first.ok) return first;

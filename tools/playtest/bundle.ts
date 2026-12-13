@@ -12,7 +12,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { BUILD_ENV } from '../lib/build-cache.ts';
 import { startStaticServer, type StaticServer } from '../lib/static-server.ts';
@@ -57,6 +57,9 @@ export interface BundleDeps {
   list(dir: string): Array<{ name: string; mtimeMs: number }>;
   /** A suffix no other run (or call) shares. */
   uniq(): string;
+  /** Set a folder's modification time to now (a run that reuses a build marks it in use). */
+  touch(path: string): void;
+  now(): number;
 }
 
 export const realBundleDeps: BundleDeps = {
@@ -69,6 +72,8 @@ export const realBundleDeps: BundleDeps = {
   remove: (p) => rmSync(p, { recursive: true, force: true }),
   list: (d) => { try { return readdirSync(d).map((name) => ({ name, mtimeMs: statSync(join(d, name)).mtimeMs })); } catch { return []; } },
   uniq: () => `${process.pid}-${Date.now()}`,
+  touch: (p) => { const t = new Date(); utimesSync(p, t, t); },
+  now: () => Date.now(),
 };
 
 function spawnSyncText(cmd: string, args: string[], cwd: string): string {
@@ -92,6 +97,7 @@ export async function ensureAgentBundle(o: BundleOptions, deps: BundleDeps = rea
   const final = wanted === null ? null : bundleDirFor(o.repo, wanted);
   if (final !== null && wanted !== null && canReuse({ hasIndex: deps.exists(join(final, 'index.html')), stamp: deps.read(join(final, STAMP_FILE))?.trim() ?? null, wanted, rebuild: o.rebuild })) {
     o.log(`[run] reusing the agent test build in ${final} (${wanted}); pass --rebuild to build again`);
+    try { deps.touch(final); } catch { /* the folder is serveable either way */ }
     prune(root, final, deps);
     return { dir: final, built: false };
   }
@@ -116,22 +122,33 @@ export async function ensureAgentBundle(o: BundleOptions, deps: BundleDeps = rea
   return { dir: final, built: true };
 }
 
-/** Delete all but the newest KEEP_BUILDS folders of dist/playtest, never `keep`. Never throws. */
+/** A build folder younger than this is never deleted: a run that reused it touched it when it started, and runs are shorter than a day. */
+export const PRUNE_MIN_AGE_MS = 24 * 3600_000;
+
+/** Delete the folders of dist/playtest beyond the newest KEEP_BUILDS that are also older than PRUNE_MIN_AGE_MS, never `keep`. Never throws. */
 function prune(root: string, keep: string, deps: BundleDeps): void {
   try {
     const dirs = deps.list(root).filter((d) => join(root, d.name) !== keep).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const d of dirs.slice(Math.max(0, KEEP_BUILDS - 1))) deps.remove(join(root, d.name));
+    const now = deps.now();
+    for (const d of dirs.slice(Math.max(0, KEEP_BUILDS - 1))) if (now - d.mtimeMs > PRUNE_MIN_AGE_MS) deps.remove(join(root, d.name));
   } catch { /* leftovers are harmless */ }
 }
 
-/** Serve `dir` on the first free port from `from` (it binds the port itself, so a probe-and-release race cannot hand the same port to two runs). */
-export async function serveBundle(dir: string, from: number, start: typeof startStaticServer = startStaticServer): Promise<StaticServer> {
+/** The requested port is taken and the run may not move to another (a different port is a different origin). */
+export class PortBusyError extends Error {}
+
+/**
+ * Serve `dir` on the first free port from `from` (it binds the port itself, so a probe-and-release race cannot hand the same port to two runs). `strict`: only
+ * `from` itself; a busy port throws PortBusyError, because another port is another origin and the browser profile would import the 1.3-1.8 GB of game files again for it.
+ */
+export async function serveBundle(dir: string, from: number, start: typeof startStaticServer = startStaticServer, strict = false): Promise<StaticServer> {
   let last: unknown;
-  for (let p = from; p < from + 50; p++) {
+  for (let p = from; p < (strict ? from + 1 : from + 50); p++) {
     try { return await start(p, resolve(dir)); } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
       last = e;
     }
   }
+  if (strict) throw new PortBusyError(`port ${from} is already in use, so the test bundle cannot be served from the origin this browser profile has the game files for. Another port is another origin and would import the 1.3-1.8 GB of game files again into the shared profile: free port ${from}, or pass --port, or set AC_BROWSER_PROFILE_DIR to a folder of your own for this run (then a busy port moves to the next free one).`);
   throw new Error(`no free port from ${from} for the static server: ${(last as Error | undefined)?.message ?? ''}`);
 }

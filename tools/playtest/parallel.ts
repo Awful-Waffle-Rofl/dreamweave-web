@@ -74,10 +74,10 @@ export function parseSessionLogins(env: NodeJS.ProcessEnv, n: number, character1
   return out;
 }
 
-/** Every secret of the logins (passwords of 4+ characters, plain and URL-encoded), for masking text that might carry one. */
+/** Every secret of the logins (passwords of 4+ characters, plain and URL-encoded), for masking text that might carry one. A password equal to its account name (the default) is no secret and is left alone: masking it would also hide the account name. */
 export function loginSecrets(logins: readonly SessionLogin[]): string[] {
   const out = new Set<string>();
-  for (const l of logins) if (l.password.length >= 4) { out.add(l.password); out.add(encodeURIComponent(l.password)); }
+  for (const l of logins) if (l.password.length >= 4 && l.password !== l.account) { out.add(l.password); out.add(encodeURIComponent(l.password)); }
   return [...out];
 }
 

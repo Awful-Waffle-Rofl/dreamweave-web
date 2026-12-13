@@ -249,14 +249,34 @@ export interface ReportFs {
 const REAL_FS: ReportFs = { mkdirSync, writeFileSync, renameSync };
 
 /**
- * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
- * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does).
+ * The report with `mask` applied to its free-text fields only: every step's action lines, a failure's step and reason (and a flaky guide's first one) and the
+ * abort reason. Ids, names, counts and enums are never touched, so a short or common password (`true`, `test`) cannot corrupt a field a reader parses (`--resume`).
  */
-export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS, mask: (text: string) => string = (t) => t): void {
+export function maskReportText(r: Report, mask: (text: string) => string): Report {
+  const fail = (f: FailureInfo): FailureInfo => ({ ...f, step: mask(f.step), reason: mask(f.reason) });
+  return {
+    ...r,
+    guides: r.guides.map((g) => ({
+      ...g,
+      steps: g.steps.map((st) => ({ ...st, actions: st.actions.map(mask) })),
+      failure: g.failure ? fail(g.failure) : null,
+      ...(g.firstFailure ? { firstFailure: fail(g.firstFailure) } : {}),
+    })),
+    aborted: r.aborted ? { ...r.aborted, reason: mask(r.aborted.reason) } : null,
+  };
+}
+
+/**
+ * Write report.json and summary.md into `dir` (created). Each file is written to a temp name and renamed, so a reader (or `--resume`) never sees half
+ * of one and a failed write leaves the previous file intact. Both texts pass through redactSecrets (belt and braces: the executor already does), and `mask`
+ * (a parallel run's session passwords) is applied to the free-text fields only (maskReportText), never to the serialized text.
+ */
+export function writeReport(dir: string, r: Report, fs: ReportFs = REAL_FS, mask: ((text: string) => string) | null = null): void {
   fs.mkdirSync(dir, { recursive: true });
   const put = (name: string, text: string): void => { const tmp = join(dir, `.${name}.tmp`); fs.writeFileSync(tmp, text); fs.renameSync(tmp, join(dir, name)); };
-  put('report.json', mask(redactSecrets(JSON.stringify(r, null, 2))) + '\n');
-  put('summary.md', mask(renderSummary(r).join('\n')) + '\n');
+  const m = mask === null ? r : maskReportText(r, mask);
+  put('report.json', redactSecrets(JSON.stringify(m, null, 2)) + '\n');
+  put('summary.md', renderSummary(m).join('\n') + '\n');
 }
 
 export class ReportError extends Error {}

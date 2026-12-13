@@ -9,20 +9,21 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { daemonCommand, startDaemon } from '../tools/ac-agent/client.ts';
 import { logFile } from '../tools/ac-agent/state.ts';
-import { bundleDirFor, canReuse, buildStamp, ensureAgentBundle, envFingerprint, serveBundle, STAMP_FILE, TEST_BUNDLE_ENV, type BundleDeps } from '../tools/playtest/bundle.ts';
+import { bundleDirFor, PortBusyError, canReuse, buildStamp, ensureAgentBundle, envFingerprint, serveBundle, STAMP_FILE, TEST_BUNDLE_ENV, type BundleDeps } from '../tools/playtest/bundle.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, parseDevToolsActivePort, waitForDevToolsPort, type DevToolsFs } from '../tools/playtest/devtools-port.ts';
 import { runBatch, runChain, type BatchOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
   effectiveSessions, effectiveViewport, globalRound, initialPending, loginSecrets, maskLogins, MAX_SESSIONS, mergeParts, ParallelError, ParallelReport, parseSessionLogins,
-  parseViewport, PARALLEL_VIEWPORT, resumeSlice, roundsForSession, sessionIds, sessionProfile, splitKey, type SessionPart,
+  parseViewport, PARALLEL_VIEWPORT, resumeSlice, roundsForSession, sessionIds, sessionProfile, splitKey, type SessionLogin, type SessionPart,
 } from '../tools/playtest/parallel.ts';
-import { openAllSessions, sessionTag, type OpenAllDeps, type OpenAllOptions } from '../tools/playtest/parallel-open.ts';
+import { busyLine, openAllSessions, sessionTag, type OpenAllDeps, type OpenAllOptions } from '../tools/playtest/parallel-open.ts';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
-import { buildReport, renderSummary, writeReport, type GuideRecord, type Report, type ReportHeader } from '../tools/playtest/report.ts';
+import { buildReport, parseReport, renderSummary, writeReport, type GuideRecord, type Report, type ReportHeader } from '../tools/playtest/report.ts';
 import { parseArgs, UsageError } from '../tools/playtest/run-guides.ts';
 import { loadChainFile } from '../tools/playtest/run-data.ts';
 import { buildSample, descendantsOf, parseMeminfo, parseSmapsRollup, parseStat, readTree, roleOf, startSampler, type ProcFs } from '../tools/playtest/sampler.ts';
+import { ProfileBusyError } from '../tools/lib/temp-profile.ts';
 import { playtestProfileDir, SessionResources } from '../tools/playtest/session.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 
@@ -480,10 +481,11 @@ describe('the daemon starts as node --import tsx, not npx', () => {
 
 // ------------------------------------------------------------------------------------------------------------------------------ the bundle
 
-function bundleDeps(files: Map<string, string>, o: { head?: string; diff?: string; code?: number; clash?: boolean } = {}): { deps: BundleDeps; runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }>; removed: string[]; renamed: Array<[string, string]> } {
+function bundleDeps(files: Map<string, string>, o: { head?: string; diff?: string; code?: number; clash?: boolean; dirs?: Array<{ name: string; mtimeMs: number }> } = {}): { deps: BundleDeps; runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }>; removed: string[]; renamed: Array<[string, string]>; touched: string[] } {
   const runs: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
   const removed: string[] = [];
   const renamed: Array<[string, string]> = [];
+  const touched: string[] = [];
   let u = 0;
   const deps: BundleDeps = {
     git: (args) => (args[0] === 'rev-parse' ? (o.head === undefined ? 'abc123\n' : `${o.head}\n`) : o.diff ?? ''),
@@ -497,13 +499,17 @@ function bundleDeps(files: Map<string, string>, o: { head?: string; diff?: strin
       renamed.push([a, b]);
     },
     remove: (p) => { removed.push(p); for (const k of [...files.keys()]) if (k === p || k.startsWith(`${p}/`)) files.delete(k); },
-    list: () => [],
+    list: () => o.dirs ?? [],
     uniq: () => `u${++u}`,
+    touch: (p) => { touched.push(p); },
+    now: () => NOW,
   };
-  return { deps, runs, removed, renamed };
+  return { deps, runs, removed, renamed, touched };
 }
 
 const NOLOG = (): void => undefined;
+const NOW = 1_800_000_000_000;
+const HOUR = 3600_000;
 const stampDir = (head: string, diff = ''): string => bundleDirFor('/repo', buildStamp(head, diff, envFingerprint({ ...process.env, ...TEST_BUNDLE_ENV })));
 
 describe('the bundle one static server serves', () => {
@@ -737,7 +743,7 @@ describe('the report files carry no session password', () => {
     const files = new Map<string, string>();
     const secret = fakePw('s2');
     const fs = { mkdirSync: () => undefined, writeFileSync: (p: string, t: string) => { files.set(p, t); }, renameSync: (a: string, b: string) => { files.set(b, files.get(a)!); } };
-    const rep = buildReport(header({ label: `run ${secret}` }), [rec('g')], null, []);
+    const rep = buildReport(header(), [rec('g', { failure: { step: 's', reason: `typed ${secret}`, dumpDir: null } })], { guide: null, reason: `abort ${secret}` }, []);
     expect(JSON.stringify(rep)).toContain(secret);
     writeReport('/out', rep, fs, (t) => t.split(secret).join('***'));
     expect([...files.entries()].filter(([k]) => /report\.json$|summary\.md$/.test(k)).length).toBe(2);
@@ -751,6 +757,113 @@ describe('the daemon command keeps the PATH variable under whatever case the pla
     expect(c.env.Path).toBe('/repo/node_modules/.bin:/usr/bin');
     expect(Object.keys(c.env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['Path']);
     expect(Object.keys(daemonCommand([], '/repo', '/n', {}).env)).toEqual(['PATH']);
+  });
+});
+
+describe('pruning old builds', () => {
+  const dirs = (ages: number[]): Array<{ name: string; mtimeMs: number }> => ages.map((h, i) => ({ name: `old${i}`, mtimeMs: NOW - h * HOUR }));
+
+  it('a reused build is touched (marked in use), and a folder younger than 24 h is never deleted however many there are', async () => {
+    const files = new Map<string, string>();
+    const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files).deps);
+    const again = bundleDeps(files, { dirs: dirs([1, 2, 3, 4, 5, 6]) });
+    await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, again.deps);
+    expect(again.touched).toEqual([a.dir]);
+    expect(again.removed).toEqual([]);
+  });
+
+  it('keeps the newest builds and deletes the older ones that are also over 24 h old, never the one in use', async () => {
+    const files = new Map<string, string>();
+    await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, bundleDeps(files).deps);
+    const d = bundleDeps(files, { dirs: dirs([2, 30, 40, 50, 60]) });
+    const a = await ensureAgentBundle({ repo: '/repo', dist: null, rebuild: false, log: NOLOG }, d.deps);
+    // the 3 newest others (2 h, 30 h, 40 h) stay with the one in use; 50 h and 60 h go
+    expect(d.removed).toEqual(['/repo/dist/playtest/old3', '/repo/dist/playtest/old4']);
+    expect(d.removed).not.toContain(a.dir);
+  });
+});
+
+describe('a busy port', () => {
+  const busy = (taken: Set<number>) => (async (p: number) => { if (taken.has(p)) throw Object.assign(new Error('in use'), { code: 'EADDRINUSE' }); return { port: p, close: async () => undefined }; }) as unknown as Parameters<typeof serveBundle>[2];
+
+  it('strict: a busy port throws PortBusyError naming the port and what to do, and no other port is tried', async () => {
+    const tried: number[] = [];
+    const start = (async (p: number) => { tried.push(p); throw Object.assign(new Error('in use'), { code: 'EADDRINUSE' }); }) as unknown as Parameters<typeof serveBundle>[2];
+    await expect(serveBundle('/d', 3231, start, true)).rejects.toThrow(PortBusyError);
+    await expect(serveBundle('/d', 3231, start, true)).rejects.toThrow(/port 3231 is already in use.*--port.*AC_BROWSER_PROFILE_DIR/);
+    expect(new Set(tried)).toEqual(new Set([3231]));
+  });
+
+  it('not strict, or strict with the port free: unchanged', async () => {
+    expect((await serveBundle('/d', 3231, busy(new Set([3231])))).port).toBe(3232);
+    expect((await serveBundle('/d', 3231, busy(new Set()), true)).port).toBe(3231);
+  });
+
+  it('openAllSessions passes strict by default for a launched browser in the default profile, not with AC_BROWSER_PROFILE_DIR or --attach, and reports a busy port as one clean line', async () => {
+    const seen: boolean[] = [];
+    const h = harness({});
+    const serve = (async (_d: string, _p: number, _s: unknown, strict: boolean) => { seen.push(strict); return { port: 3231, close: async () => undefined }; }) as unknown as OpenAllDeps['serve'];
+    const saved = process.env.AC_BROWSER_PROFILE_DIR;
+    try {
+      delete process.env.AC_BROWSER_PROFILE_DIR;
+      await openAllSessions(optsOf(2), { ...h.deps, serve });
+      await openAllSessions({ ...optsOf(2), attach: 'http://127.0.0.1:1' }, { ...h.deps, serve });
+      process.env.AC_BROWSER_PROFILE_DIR = '/own';
+      await openAllSessions(optsOf(2), { ...h.deps, serve });
+      await openAllSessions({ ...optsOf(2), strictPort: true }, { ...h.deps, serve });
+    } finally { if (saved === undefined) delete process.env.AC_BROWSER_PROFILE_DIR; else process.env.AC_BROWSER_PROFILE_DIR = saved; }
+    expect(seen).toEqual([true, false, false, true]);
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m: unknown) => { errs.push(String(m)); });
+    try {
+      const out = await openAllSessions({ ...optsOf(2), strictPort: true }, { ...h.deps, serve: (async () => { throw new PortBusyError('port 3231 is already in use, so'); }) as unknown as OpenAllDeps['serve'] });
+      expect(out).toEqual({ ok: false, exit: 2 });
+      expect(errs).toEqual(['port 3231 is already in use, so']);
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('a busy browser profile folder', () => {
+  it('ends the run with one clean line and the setup exit, from the host open or from a session open, never a stack', async () => {
+    const errs: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((m: unknown) => { errs.push(String(m)); });
+    const h = harness({});
+    const e = new ProfileBusyError('the browser profile folder is in use by run-guides (pid 7). One browser process per profile folder: point AC_BROWSER_PROFILE_DIR at a different folder for this session.');
+    try {
+      const a = await openAllSessions(optsOf(2), { ...h.deps, openHost: (async () => { throw e; }) as unknown as OpenAllDeps['openHost'] });
+      const b = await openAllSessions(optsOf(1), { ...h.deps, openSession: (async () => { throw e; }) as unknown as OpenAllDeps['openSession'] });
+      expect([a, b]).toEqual([{ ok: false, exit: 2 }, { ok: false, exit: 2 }]);
+      expect(errs).toEqual([busyLine(e), busyLine(e)]);
+      expect(errs[0]).toContain('AC_BROWSER_PROFILE_DIR');
+      expect(errs.join('\n')).not.toMatch(/at .*\.ts|run failed|temp profile/);
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('masking the report', () => {
+  const login = (session: number, account: string, password: string): SessionLogin => ({ session, account, [PWK]: password, character: null }) as unknown as SessionLogin;
+
+  it('a short or common password (`true`) masks free text only: the JSON stays parseable and --resume reads it back', () => {
+    const logins = [login(1, 'acct1', fakePw('one')), login(2, 'acct2', 'true')];
+    const mask = (t: string): string => maskLogins(t, logins);
+    const files = new Map<string, string>();
+    const fs = { mkdirSync: () => undefined, writeFileSync: (p: string, t: string) => { files.set(p, t); }, renameSync: (a: string, b: string) => { files.set(b, files.get(a)!); } };
+    const g = rec('g', { flaky: true, failure: { step: 'type true', reason: 'saw true in the box', dumpDir: null }, steps: [{ id: 's', mode: 'full', pre: 'pass', post: 'pass', actions: ['said true to Bob'], stampDiff: [], ms: 1 }] as never });
+    const report = buildReport(header({ label: 'true' }), [g], { guide: 'g', reason: 'true story' }, []);
+    writeReport('/out', report, fs, mask);
+    const json = files.get('/out/report.json')!;
+    const back = parseReport(json);
+    expect(back.guides[0].flaky).toBe(true);
+    expect(back.guides[0].failure).toEqual({ step: 'type ***', reason: 'saw *** in the box', dumpDir: null });
+    expect(back.guides[0].steps[0].actions).toEqual(['said *** to Bob']);
+    expect(back.aborted?.reason).toBe('*** story');
+    expect(back.label).toBe('true');
+    expect(files.get('/out/summary.md')).not.toContain('saw true');
+  });
+
+  it('a password equal to its account name is not masked (it is no secret, and masking it would hide the account)', () => {
+    expect(loginSecrets([login(2, 'simb02', 'simb02')])).toEqual([]);
+    expect(maskLogins('simb02 logged in', [login(2, 'simb02', 'simb02')])).toBe('simb02 logged in');
   });
 });
 
