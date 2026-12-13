@@ -24118,7 +24118,13 @@ async function main() {
     // SceneTool::UpdateFPSCounter runs after every flip; gmSmartBoxUI::UseTime redraws the meter each frame.
     if (framerateMeter) {
       framerateMeter.frame(now / 1000);
-      gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
+      // DreamWeave: MaxFPS (from the frame's CPU work, workStart..after the render submission) replaces the retail DEG line.
+      if (isDreamWeave()) {
+        framerateMeter.work(frameWorkMs / 1000);
+        gameUI.setFramerateText(framerateMeter.maxFpsText());
+      } else {
+        gameUI.setFramerateText(framerateMeter.text(degradeLod.bias));
+      }
     }
     updateVividTargetIndicator();
     // After the camera update and the render, so the marker does not trail the canvas by a frame.
