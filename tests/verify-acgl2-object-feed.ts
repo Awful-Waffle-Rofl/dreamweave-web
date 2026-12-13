@@ -21,7 +21,7 @@ import { PART_FADED, PART_UNDRAWN, RECOMMENDED_DYNAMIC_PARTS, fadeBitsOf, type A
 import { mirrorCameraX } from '../packages/renderer/src/scene/WorldMirror.ts';
 import { Acgl2FeedHub } from '../packages/renderer/src/dreamweave/acgl2/feed.ts';
 import {
-  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, kindOf, recoloured,
+  ACGL2_DYNAMIC_PARTS, Acgl2ObjectFeed, DRESSES_PER_FRAME, FEED_WHY_NAMES, FeedWhy, type Acgl2ObjectDresser, type FeedAppearance, OBJECT_REFUSED_RETRY_FRAMES, CHARACTER_REFUSED_RETRY_MAX, OBJECT_REFUSED_RETRY_MAX, RETRY_STORM_AFTER, kindOf, recoloured,
   type Acgl2ObjectTarget, type FeedFrame, type FeedObject, type FeedPlayer, type ObjectFeedSources,
 } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 import { HELD_REFRESH_FRAMES, SelfFeedSource, type SelfHeldVisual } from '../packages/renderer/src/dreamweave/acgl2/selfSource.ts';
@@ -32,7 +32,7 @@ import { objectKnobsFromSearch, type Acgl2ObjectKnobs } from '../packages/render
 import { installAcgl2, type Acgl2Instance, type Acgl2SceneHost } from '../packages/renderer/src/dreamweave/acgl2/install.ts';
 import { createObjectPlacement, WIELDED_PLACEMENT_KEY } from '../packages/renderer/src/models/WieldedItemVisual.ts';
 import { buildAppearanceOverrides } from '../packages/renderer/src/models/AppearanceOverrides.ts';
-import { NO_DRAW_KEY, initObjectLights } from '../packages/renderer/src/effects/ObjectLights.ts';
+import { NO_DRAW_KEY, destroyObjectLights, initObjectLights, objectLightCarrierOf, setObjectNoDraw } from '../packages/renderer/src/effects/ObjectLights.ts';
 import { shadowPassGate } from '../packages/renderer/src/dreamweave/gfx/shadows/live.ts';
 import { acgl2FindUnderRay, type Acgl2PickObjects } from '../packages/renderer/src/dreamweave/acgl2/pick.ts';
 import type { ServerObject } from '../packages/renderer/src/world/ServerObjectManager.ts';
@@ -344,9 +344,9 @@ describe('the recorded session', () => {
     expect(r.dresser.calls.some((c) => c.input?.paletteColors !== undefined)).toBe(true);
     expect(r.dresser.calls.some((c) => c.input?.perPartTextureOverrides !== undefined)).toBe(true);
   });
-  it('a dress that is refused or throws leaves that object on three (removed from acgl2, asked again on the backoff); no appearance layer means recoloured objects stay on three', () => {
-    const recol = withMesh.filter((o) => recoloured(o));
-    const a = recol[0], b = recol[1], plainOne = withMesh.find((o) => !recoloured(o))!;
+  const recolOf = (o: Fed): Fed => { (o as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }]; return o; };
+  it('a dress that is refused or throws leaves an ITEM on three (removed from acgl2, asked again on the backoff); no appearance layer means recoloured items stay on three', () => {
+    const a = recolOf(plain(0x80000401, 0x02000001, ItemType.Misc, 10)), b = recolOf(plain(0x80000402, 0x02000002, ItemType.Misc, 20)), plainOne = plain(0x80000403, 0x02000003, ItemType.Misc, 30);
     const r = rig([a, b, plainOne]);
     r.dresser.refuse = true;
     r.run(2);
@@ -364,6 +364,30 @@ describe('the recorded session', () => {
     bare.run(3);
     expect(bare.layer.live.size).toBe(1);
     expect(bare.dresser.calls.length).toBe(0);
+  });
+  it('a dress that is refused or throws leaves a CREATURE DRAWN in the model\'s own colours (zero missing), dressed again on the doubling backoff until it takes', () => {
+    const a = recolOf(plain(0x80000411, 0x02000001, ItemType.Creature, 10)), b = recolOf(plain(0x80000412, 0x02000002, ItemType.Creature, 20));
+    const r = rig([a, b]);
+    r.dresser.refuse = true;
+    r.run(2);
+    expect(r.feed.handleOf(a.guid)).toBeGreaterThan(0);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    expect(r.feed.isDrawn(b.guid)).toBe(true);
+    expect(new Set(r.parts())).toEqual(new Set([...a.mesh.children, ...b.mesh.children]));
+    const calls = r.dresser.calls.length;
+    r.run(OBJECT_REFUSED_RETRY_FRAMES - 6);
+    expect(r.dresser.calls.length).toBe(calls); // not every frame
+    r.dresser.refuse = false; r.dresser.fail = true;
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.errors.some((e) => e === 'appearance: appearance fault')).toBe(true);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
+    r.dresser.fail = false;
+    r.run(4 * OBJECT_REFUSED_RETRY_FRAMES);
+    const done = r.dresser.calls.length;
+    r.run(4 * OBJECT_REFUSED_RETRY_FRAMES);
+    expect(r.dresser.calls.length).toBe(done); // dressed: never asked again
+    expect(r.layer.creates).toBe(2); // never rebuilt
+    expect(r.feed.isDrawn(a.guid) && r.feed.isDrawn(b.guid)).toBe(true);
   });
   it('with the recolour switch every object with a mesh is created exactly once; the wielded spear is attached to its holder at ParentLocation 1 with its own scale; the holder is drawn with it', () => {
     const r = rig(objs);
@@ -551,18 +575,32 @@ describe('held copies', () => {
     expect(r.layer.attached.size).toBe(1);
   });
 
-  it('a holder with a copy acgl2 refused is NOT drawn by acgl2 (its copy hangs under three\'s part, so hiding the part would lose it): never posed, never listed to hide', () => {
+  it('a CHARACTER holding a copy acgl2 refused is still drawn (zero missing characters): the copy is left out, never the holder; an ITEM holding one stays on three', () => {
     const { holder, item } = holderWithCopy();
     const other = plain(0x80000020, 0x02000020, ItemType.Creature, 70);
     const r = rig([holder, item, other]);
     r.layer.refuseAttachSetups.add(item.setupId);
     r.run(2);
     expect(r.layer.attached.size).toBe(0);
-    expect(r.feed.isDrawn(holder.guid)).toBe(false);
-    expect(new Set(r.parts())).toEqual(new Set(other.mesh.children));
-    expect(r.layer.live.size).toBe(2); // the refused item copy was taken back out; the holder is held but unposed
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(new Set(r.parts())).toEqual(new Set([...holder.mesh.children, ...other.mesh.children]));
+    expect(r.layer.live.size).toBe(2); // the refused item copy was taken back out
     expect(r.feed.counts.copiesRefused).toBe(1);
-    expect(r.layer.posedHandles()).toEqual([r.feed.handleOf(other.guid)]);
+    expect(r.layer.posedHandles().length).toBe(2);
+    // a refused copy is not a reason to lose the holder in any of its forms: the item has no desc at all
+    r.world.delete(item.guid); r.run(2);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    // the control: the same refusal on an ITEM holder keeps it on three (hiding its part would lose the copy under it)
+    const box = plain(0x80000030, 0x02000030, ItemType.Misc, 80);
+    const boxItem = plain(0x80000031, 0x02000031, ItemType.MeleeWeapon, 0); (boxItem as { mesh: unknown }).mesh = null; (boxItem as { wielderId: number }).wielderId = box.guid;
+    (boxItem as { physics: unknown }).physics = { scale: 1 };
+    const boxCopy = new THREE.Group(); boxCopy.name = 'wielded_3'; boxCopy.userData.wieldedGuid = boxItem.guid;
+    box.mesh.getObjectByName('part_1')!.add(boxCopy);
+    const r2 = rig([box, boxItem]);
+    r2.layer.refuseAttachSetups.add(boxItem.setupId);
+    r2.run(2);
+    expect(r2.feed.isDrawn(box.guid)).toBe(false);
+    expect(r2.parts().length).toBe(0);
   });
 
   it('a copy carrying a light and a translucent item are attached and the holder drawn (M6: nothing to fall back to); only the held opt-out leaves the holder on three', () => {
@@ -650,6 +688,72 @@ describe('held copies are re-evaluated every frame', () => {
     expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(holder.mesh.getObjectByName('part_1')!.userData[NO_DRAW_KEY]).toBe(true);
   });
+  /** A held torch the way the world has it: the light hangs off a carrier at the scene root (a real ObjectLightCarrier), as the sink gives it. */
+  function torch() {
+    const { holder, item, copy, r } = attached();
+    const scene = new THREE.Scene();
+    scene.add(holder.mesh);
+    const sink = { track() { /* the pool is not under test */ }, untrack() { /* the pool is not under test */ }, lightParent: scene };
+    initObjectLights(copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, sink);
+    const carrier = objectLightCarrierOf(copy)!;
+    const part = holder.mesh.getObjectByName('part_1')!;
+    return { holder, item, copy, r, scene, sink, carrier, part };
+  }
+  it('the consumer: with the holder drawn by acgl2 the host hides the holder\'s part, and the REAL ObjectLightCarrier of the torch under it stays lit; without the mark it would go dark', () => {
+    const { holder, r, carrier, part } = torch();
+    r.run(2);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    part.visible = false; // the host\'s main-pass hide of the parts acgl2 draws
+    carrier.sync();
+    expect(carrier.visible).toBe(true);
+    // the control: the same chain with the mark taken off is exactly what ObjectLightCarrier treats as hidden
+    setObjectNoDraw(part, false);
+    carrier.sync();
+    expect(carrier.visible).toBe(false);
+  });
+  it('the NO_DRAW mark is taken back when the copy stops carrying a light, leaves, or the holder is unfiled or gone', () => {
+    const t = torch();
+    t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
+    // the light is destroyed
+    destroyObjectLights(t.copy, t.sink);
+    t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
+    // a light again, then the item leaves (the host has no desc): the copy goes, the mark goes with it
+    initObjectLights(t.copy, [{ viewerSpaceLocation: { origin: { x: 0, y: 0, z: 1 }, orientation: { w: 1, x: 0, y: 0, z: 0 } }, color: 0xffc89664, intensity: 3, falloff: 8, coneAngle: 0 } as LightInfo], false, t.sink);
+    t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
+    t.r.world.delete(t.item.guid); t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
+    t.r.world.set(t.item.guid, t.item); t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
+    // the holder is unfiled (the host culls it): three draws it again, so nothing is hidden and nothing is marked
+    t.holder.mesh.visible = false; t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
+    t.holder.mesh.visible = true; t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
+    // the holder leaves the world
+    t.r.world.delete(t.holder.guid); t.r.run(3);
+    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
+  });
+  it('the NO_DRAW mark is taken back when the host drops the copy node itself (the item is unwielded)', () => {
+    const t = torch();
+    t.r.run(2);
+    expect(t.part.userData[NO_DRAW_KEY]).toBe(true);
+    t.copy.removeFromParent();
+    t.r.run(2);
+    expect(t.r.layer.attached.size).toBe(0);
+    expect(t.part.userData[NO_DRAW_KEY]).toBeUndefined();
+  });
+  it('the NO_DRAW mark is taken back when the feed releases every object (the switch goes off) and on detach', () => {
+    for (const how of ['release', 'detach'] as const) {
+      const t = torch();
+      t.r.run(2);
+      expect(t.part.userData[NO_DRAW_KEY], how).toBe(true);
+      if (how === 'release') t.r.feed.release(); else t.r.feed.detach();
+      expect(t.part.userData[NO_DRAW_KEY], how).toBeUndefined();
+    }
+  });
   it('a recoloured held item is dressed and kept; the appearance kill switch flipped live takes it out, and back', () => {
     const { holder, item, r } = attached();
     (item as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 1, newTexture: 2 }];
@@ -669,7 +773,7 @@ describe('held copies are re-evaluated every frame', () => {
     const creates = r.layer.creates;
     r.run(20);
     expect(r.layer.creates).toBe(creates); // inside the first wait
-    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true); // the holder is a character: drawn without the copy
     r.run(OBJECT_REFUSED_RETRY_FRAMES);
     expect(r.layer.creates).toBe(creates + 1); // asked again once, not every frame
     r.run(OBJECT_REFUSED_RETRY_FRAMES - 2);
@@ -691,7 +795,7 @@ describe('held copies are re-evaluated every frame', () => {
     expect(r.layer.attached.size).toBe(1);
     r.layer.refuseAttachSetups.add(item.setupId);
     flip(); // fails again at once
-    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
     expect(untilCreate()).toBe(OBJECT_REFUSED_RETRY_FRAMES); // not 120
   });
   it('R4-2: held-copy retries count against DRESSES_PER_FRAME: six copies whose waits end on the same frame are asked three a frame', () => {
@@ -707,7 +811,7 @@ describe('held copies are re-evaluated every frame', () => {
       holders.push(holder); items.push(item);
     }
     const r = rig([...holders, ...items]);
-    r.dresser.partialAll = true;
+    r.dresser.refuse = true;
     for (let i = 3; i < 6; i++) r.world.delete(items[i].guid); // the second cohort starts later (the host has no desc for those items yet)
     r.run(60); // cohort A: attempts at frames 1 and 31 (waits 30 then 60, so the next is due at frame 91)
     expect(r.dresser.calls.length).toBe(6);
@@ -723,7 +827,7 @@ describe('held copies are re-evaluated every frame', () => {
     expect(perFrame.reduce((a, b) => a + b, 0)).toBe(6);
   });
 
-  it('R3-2: a held copy whose dress is incomplete is retried on the backoff, and the holder is drawn once it dresses', () => {
+  it('R3-2: a held copy whose dress is refused is retried on the backoff and attaches once it dresses; the holder is drawn throughout', () => {
     const holder = plain(0x80000200, 0x02000010, ItemType.Creature, 50);
     const item = plain(0x80000201, 0x02000011, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
@@ -732,13 +836,14 @@ describe('held copies are re-evaluated every frame', () => {
     const copy = new THREE.Group(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
     holder.mesh.getObjectByName('part_1')!.add(copy);
     const r = rig([holder, item]);
-    r.dresser.partialAll = true;
+    r.dresser.refuse = true;
     r.run(3);
-    expect(r.feed.isDrawn(holder.guid)).toBe(false);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.layer.attached.size).toBe(0);
     const calls = r.dresser.calls.length;
     r.run(OBJECT_REFUSED_RETRY_FRAMES - 6);
     expect(r.dresser.calls.length).toBe(calls); // not once per frame
-    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.dresser.refuse = false;
     r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
     expect(r.dresser.calls.length).toBe(calls + 1);
     expect(r.layer.attached.size).toBe(1);
@@ -869,7 +974,7 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     expect(effective(r.layer, 't', ch, 0).slice(0, 2)).toEqual([0, 1]);
   });
 
-  it('a creature refused at create is asked again within CHARACTER_REFUSED_RETRY_MAX frames; an item waits longer (positive control)', () => {
+  it('a creature refused at create is asked again within CHARACTER_REFUSED_RETRY_MAX frames (a full band frees); an item waits longer (positive control)', () => {
     const cr = plain(0x80000074, 0x02000071, ItemType.Creature, 10), it = plain(0x80000075, 0x02000072, ItemType.Misc, 20);
     const r = rig([cr, it]);
     r.layer.refuseSetups.add(0x02000071); r.layer.refuseSetups.add(0x02000072);
@@ -877,19 +982,38 @@ describe('M6: a creature in any per-part state is DRAWN by acgl2 (per-part write
     let frame = 0;
     const create = r.layer.create.bind(r.layer);
     r.layer.create = (init) => { at[init.setupId].push(frame); return create(init); };
-    for (frame = 1; frame <= 1200; frame++) r.run(1);
+    for (frame = 1; frame <= 600; frame++) r.run(1);
     const gaps = (xs: number[]): number[] => xs.slice(1).map((x, i) => x - xs[i]);
-    expect(Math.max(...gaps(at[0x02000071]))).toBe(CHARACTER_REFUSED_RETRY_MAX);
+    expect(Math.max(...gaps(at[0x02000071].slice(0, RETRY_STORM_AFTER)))).toBe(CHARACTER_REFUSED_RETRY_MAX);
     expect(Math.max(...gaps(at[0x02000072]))).toBeGreaterThan(CHARACTER_REFUSED_RETRY_MAX);
     r.layer.refuseSetups.clear();
-    r.run(CHARACTER_REFUSED_RETRY_MAX + 1);
-    expect(r.feed.isDrawn(cr.guid)).toBe(true); // a full band that frees: back within the cap
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    expect(r.feed.isDrawn(cr.guid)).toBe(true); // a band that frees: back within the (long) cap
+  });
+
+  it('a Setup the layer refuses for good (not in the dats) is not asked every 2 s forever: after RETRY_STORM_AFTER refusals the wait is OBJECT_REFUSED_RETRY_MAX, so 5000 frames cost a handful of creates (any creature, any count)', () => {
+    const crs = Array.from({ length: 5 }, (_, i) => plain(0x80000080 + i, 0x02000081, ItemType.Creature, 10 + i));
+    const r = rig(crs);
+    r.layer.refuseSetups.add(0x02000081);
+    let creates = 0;
+    const create = r.layer.create.bind(r.layer);
+    r.layer.create = (init) => { creates++; return create(init); };
+    r.run(5000);
+    // 5 creatures, each asked RETRY_STORM_AFTER times at the character wait... the shared counter trips after 8 refusals in all: then one ask per object per OBJECT_REFUSED_RETRY_MAX
+    expect(creates).toBeLessThan(RETRY_STORM_AFTER + 5 * (5000 / OBJECT_REFUSED_RETRY_MAX + 4));
+    // the control: the old behaviour (the character wait forever) would be 5 x 5000 / 120 asks
+    expect(creates).toBeLessThan(5 * 5000 / CHARACTER_REFUSED_RETRY_MAX / 2);
+    r.layer.refuseSetups.clear();
+    r.run(OBJECT_REFUSED_RETRY_MAX + 1);
+    expect(crs.every((c) => r.feed.isDrawn(c.guid))).toBe(true); // a Setup that later loads is still taken
   });
 
   it('the dress cap is a knob: six recoloured creatures are all dressed and drawn in one frame at dressCap 6, three at the default', () => {
     const mk = (): Fed[] => Array.from({ length: 6 }, (_, i) => { const o = plain(0x80000300 + i, 0x02000001 + i, ItemType.Creature, 10 + i); (o as { textureChanges: unknown }).textureChanges = [{ partIndex: 0, oldTexture: 0x05000001, newTexture: 0x05000002 }]; return o; });
     const dflt = rig(mk()); dflt.run(1);
     expect(dflt.dresser.calls.length).toBe(DRESSES_PER_FRAME);
+    expect(dflt.layer.live.size).toBe(6); // the cap spaces the dresses, it never holds a creature back
+    expect(dflt.feed.counts.declined[FeedWhy.DressCap] ?? 0).toBe(0);
     const wide = rig(mk()); wide.run(1, KNOBS({ dressCap: 6 }));
     expect(wide.dresser.calls.length).toBe(6);
     expect(wide.layer.live.size).toBe(6);
@@ -1296,7 +1420,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
-  it('N3: held copies are capped too: six holders each carrying a recoloured copy get three copies a frame, and a holder stays on three until its copy is attached', () => {
+  it('N3: held copies are capped too: six holders each carrying a recoloured copy get three copies a frame; every holder is drawn at once and a copy attaches when its turn comes', () => {
     const holders: Fed[] = [], items: Fed[] = [];
     for (let i = 0; i < 6; i++) {
       const holder = plain(0x80000160 + i, 0x02000010, ItemType.Creature, 50 + i);
@@ -1310,31 +1434,56 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     r.run(1);
     expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME);
     expect(r.layer.attached.size).toBe(DRESSES_PER_FRAME);
-    expect(holders.filter((h) => r.feed.isDrawn(h.guid)).length).toBe(DRESSES_PER_FRAME);
+    expect(holders.filter((h) => r.feed.isDrawn(h.guid)).length).toBe(6); // no creature waits for its copy
     r.run(2);
     expect(r.dresser.calls.length).toBe(6);
     expect(r.layer.attached.size).toBe(6);
     expect(holders.every((h) => r.feed.isDrawn(h.guid))).toBe(true);
   });
 
-  it('N2: a dress that returns true but is incomplete (some surfaces refused) keeps the object on three, backs off, and keeps it once the dress is complete', () => {
+  it('N2 (zero missing): a creature whose dress is incomplete (some surfaces refused for want of texture room) is DRAWN partly dressed, dressed again on a doubling wait, and left alone once complete', () => {
     const a = recol(plain(0x80000120, 0x02000001, ItemType.Creature, 10));
     const r = rig([a]);
+    r.feed.traceWhy(true);
     r.dresser.partialAll = true;
     r.run(2);
-    expect(r.feed.handleOf(a.guid)).toBe(-1);
-    expect(r.layer.live.size).toBe(0); // taken back out
-    expect(r.parts().length).toBe(0);  // three still draws it
-    const first = r.dresser.calls.length;
-    r.run(OBJECT_REFUSED_RETRY_FRAMES - 4);
-    expect(r.dresser.calls.length).toBe(first); // backoff: not asked every frame
-    r.dresser.partialAll = false; r.dresser.partial.clear();
-    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
     expect(r.feed.handleOf(a.guid)).toBeGreaterThan(0);
+    expect(r.feed.whyOf(a.guid)).toBe(FeedWhy.Drawn);
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
     expect(new Set(r.parts())).toEqual(new Set(a.mesh.children));
+    const first = r.dresser.calls.length;
+    expect(first).toBe(1);
+    r.run(OBJECT_REFUSED_RETRY_FRAMES - 4);
+    expect(r.dresser.calls.length).toBe(first); // the wait: not asked every frame
+    r.run(8);
+    expect(r.dresser.calls.length).toBe(first + 1); // dressed again, still partial: the next wait doubles
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.dresser.calls.length).toBe(first + 2); // asks at frames 31 and 61
+    r.run(OBJECT_REFUSED_RETRY_FRAMES); // frame 98: the wait doubled to 60 (next ask at 121), not 30 (which would have asked again at 91)
+    expect(r.dresser.calls.length).toBe(first + 2);
+    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.run(OBJECT_REFUSED_RETRY_FRAMES);
+    const done = r.dresser.calls.length;
+    expect(done).toBe(first + 3); // complete now
+    r.run(4 * OBJECT_REFUSED_RETRY_FRAMES);
+    expect(r.dresser.calls.length).toBe(done); // and never dressed again
+    expect(r.layer.creates).toBe(1); // never rebuilt, never unfiled
+    expect(r.feed.isDrawn(a.guid)).toBe(true);
   });
 
-  it('N2: a held copy whose dress is incomplete is not attached (the holder stays on three)', () => {
+  it('N2 (scope): an ITEM whose dress is incomplete still stays out of acgl2 and backs off (only characters are drawn partly dressed); a player is drawn partly dressed', () => {
+    const item = recol(plain(0x80000121, 0x02000001, ItemType.Misc, 10));
+    const player = recol({ ...plain(0x50000121, 0x02000002, ItemType.Creature, 20), objectDescFlags: ObjectDescriptionFlag.Player } as Fed);
+    const r = rig([item, player]);
+    r.dresser.partialAll = true;
+    r.run(2);
+    expect(r.feed.handleOf(item.guid)).toBe(-1);
+    expect(r.parts().length).toBe(PARTS); // only the player's parts
+    expect(r.feed.isDrawn(player.guid)).toBe(true);
+    expect(r.feed.isDrawn(item.guid)).toBe(false);
+  });
+
+  it('N2 (zero missing): a held copy whose dress is incomplete is attached partly dressed and the holder is drawn; the copy is dressed again until complete', () => {
     const holder = plain(0x80000130, 0x02000010, ItemType.Creature, 50);
     const item = recol(plain(0x80000131, 0x02000011, ItemType.MeleeWeapon, 0)); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
     (item as { physics: unknown }).physics = { scale: 1 };
@@ -1343,12 +1492,20 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     const r = rig([holder, item]);
     r.dresser.partialAll = true;
     r.run(3);
-    expect(r.layer.attached.size).toBe(0);
-    expect(r.feed.isDrawn(holder.guid)).toBe(false);
-    expect(r.layer.live.size).toBe(1);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
+    expect(r.feed.counts.copiesRefused).toBe(0);
+    const first = r.dresser.calls.length;
+    r.dresser.partialAll = false; r.dresser.partial.clear();
+    r.run(OBJECT_REFUSED_RETRY_FRAMES + 2);
+    expect(r.dresser.calls.length).toBe(first + 1); // dressed again, complete
+    r.run(4 * OBJECT_REFUSED_RETRY_FRAMES);
+    expect(r.dresser.calls.length).toBe(first + 1);
+    expect(r.layer.attached.size).toBe(1);
+    expect(r.feed.isDrawn(holder.guid)).toBe(true);
   });
 
-  it('N3: thirty recoloured objects arriving together are dressed DRESSES_PER_FRAME a frame, stay on three until dressed, and are all drawn by acgl2 afterwards', () => {
+  it('N3: thirty recoloured creatures arriving together are ALL drawn on the first frame (undressed ones in their own colours) and dressed DRESSES_PER_FRAME a frame afterwards', () => {
     const objs = Array.from({ length: 30 }, (_, i) => recol(plain(0x80001000 + i, 0x02000001 + (i % 5), ItemType.Creature, 10 + i)));
     const r = rig(objs);
     let last = 0, worst = 0;
@@ -1356,7 +1513,7 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     for (let f = 0; f < frames + 2; f++) {
       r.run(1);
       worst = Math.max(worst, r.dresser.calls.length - last); last = r.dresser.calls.length;
-      if (f === 0) { expect(r.layer.live.size).toBe(DRESSES_PER_FRAME); expect(r.parts().length).toBe(DRESSES_PER_FRAME * PARTS); }
+      if (f === 0) { expect(r.layer.live.size).toBe(30); expect(r.parts().length).toBe(30 * PARTS); expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME); }
     }
     expect(worst).toBe(DRESSES_PER_FRAME);
     expect(r.dresser.calls.length).toBe(30);
@@ -1365,15 +1522,17 @@ describe('review round 2: holder rescale, partial dress, dress cap, ObjDescEvent
     expect(r.errors).toEqual([]);
   });
 
-  it('N3: plain objects are not capped, and the cap is not a backoff (a deferred object is created the next frame)', () => {
+  it('N3: the dress cap is not a backoff and does not hold a creature back: every creature is created on the first frame, the cap only spaces the dresses', () => {
     const plains = Array.from({ length: 12 }, (_, i) => plain(0x80001100 + i, 0x02000001, ItemType.Creature, 10 + i));
     const rc = recol(plain(0x80001200, 0x02000002, ItemType.Creature, 99));
     const more = Array.from({ length: DRESSES_PER_FRAME }, (_, i) => recol(plain(0x80001300 + i, 0x02000003, ItemType.Creature, 120 + i)));
     const r = rig([...plains, rc, ...more]);
     r.run(1);
-    expect(r.layer.live.size).toBe(12 + DRESSES_PER_FRAME);
+    expect(r.layer.live.size).toBe(12 + 1 + DRESSES_PER_FRAME);
+    expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME);
     r.run(1);
     expect(r.layer.live.size).toBe(12 + 1 + DRESSES_PER_FRAME);
+    expect(r.dresser.calls.length).toBe(DRESSES_PER_FRAME + 1);
   });
 
   it('N5: an ObjDescEvent on a recoloured object (new arrays, new mesh) removes the old handle and dresses the new one exactly once', () => {
@@ -1668,8 +1827,17 @@ describe('the local player (A4.7b)', () => {
       expect(r.layer.creates).toBe(2);
     });
 
-    it('the held opt-out and an item the host has no desc for keep the player on three; a held torch and a translucent item do not (M6)', () => {
-      for (const how of ['skip', 'unknown'] as const) {
+    it('the held opt-out keeps the player on three; an item the host has no desc for, a held torch and a translucent item do not (M6, zero missing players)', () => {
+      {
+        const how = 'unknown';
+        const { r, w } = selfRig();
+        addCopy(w, 0x80000011);
+        w.visuals.delete(0x80000011);
+        r.run(3);
+        expect(r.feed.isDrawn(GUID), how).toBe(true); // the player is drawn, the copy it holds is left out
+        expect(r.layer.attached.size, how).toBe(0);
+      }
+      for (const how of ['skip'] as const) {
         const { r, w } = selfRig();
         const copy = addCopy(w, 0x80000011);
         if (how === 'unknown') w.visuals.delete(0x80000011);
