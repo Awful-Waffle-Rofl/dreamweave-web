@@ -319,6 +319,24 @@ describe('Acgl2 wiring: FrameInput.sky -> beginFrame -> drawSky -> SkyPass', () 
     expect(t.sky.stats.drawn[1]).toBe(1);
   });
 
+  it('a SEALED cell frame (mode 2, no landscape) draws no sky in either pass and issues no GL work; an indoor view WITH the landscape (mode 1) draws pass 0 (retail GameSky::Draw runs only inside LScape::draw)', () => {
+    const t = wired();
+    const none = { ids: new Uint32Array(0), count: 0, has: () => false };
+    const cellFrame = (mode: 0 | 1 | 2, landscape: boolean) => ({ mode, frameNo: 1, landscape, drawn: none, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 }, openGate: none, pool: none });
+    t.r.a.setCellFrame(cellFrame(2, false) as never);
+    t.r.a.beginFrame(frameIn(t, t.input) as never);
+    const from = t.r.fake.log.length;
+    expect(t.r.a.drawSky(target, 0), 'sealed: pass 0').toBe(0);
+    expect(t.r.a.drawSky(target, 1), 'sealed: pass 1').toBe(0);
+    expect(t.r.fake.since(from).length, 'sealed: no GL work').toBe(0);
+    t.r.a.setCellFrame(cellFrame(1, true) as never);
+    t.r.a.beginFrame(frameIn(t, t.input) as never);
+    expect(t.r.a.drawSky(target, 0), 'indoor view with the landscape: the sky draws').toBe(3);
+    t.r.a.clearCellFrame();
+    t.r.a.beginFrame(frameIn(t, t.input) as never);
+    expect(t.r.a.drawSky(target, 0), 'no cell frame (outdoors): the sky draws').toBe(3);
+  });
+
   it('a pass with nothing to draw (indoors: pass 1) issues no GL work at all', () => {
     const t = wired();
     t.r.a.beginFrame(frameIn(t, { ...t.input, playerOutside: false }) as never);

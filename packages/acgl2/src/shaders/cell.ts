@@ -16,7 +16,8 @@
  *                (part texel 3, y): `colour * intensity * max(0, N.L) / d` for d < falloff * 1.5, nothing beyond. Static lights in the set are
  *                SKIPPED here (they are already in the baked colour; `Render::minimize_envcell_lighting` @ 0054c170 enables dynamic lights only).
  *                Set -1 = no lights. JS mirror: `cellLightMirror.ts`, pinned against `@ac/world-geom` lightingMath by a golden test.
- *   There is no sun: `PView::DrawCells` draws cells under `useSunlightSet(0)`.
+ *   There is no sun: `PView::DrawCells` draws cells under `useSunlightSet(0)`. The one exception is an OBJECT's clip or alpha batch (u_pass 1 / 2), which retail
+ *   delays to the alpha list and draws after DrawCells restored the sun: ambient + sun, no point light (`GLSL_CELL_DELAYED_LIGHT`). JS mirror: `cellDelayedObjectLight`.
  *
  * Part texel 3 = (blockIndex, lightSet, translucency, luminosity override):
  *   y   light set index into `Lights.u_lightSets`, -1 = none
@@ -40,7 +41,21 @@ export const GLSL_CELL_AMBIENT = `vec3 cellAmbient() {
 }
 `;
 
-export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set, float dif) {
+/**
+ * The light of an OBJECT's delayed batch in a cell (its clip and alpha passes, u_pass 1 / 2): the render ambient plus the sun, no point light. Retail
+ * `D3DPolyRender::DrawMesh @ 0059d4a0` hands a clip / alpha subset to `AddMeshToAlphaList @ 0059c230`, which keeps the world matrix and the material but not
+ * the lights `minimize_object_lighting` picked; `FlushAlphaList @ 0059d2e0` draws it later with whatever lights are active then. `PView::DrawCells @ 005a4840`
+ * ends with `useSunlightSet(1)` (the sun the only active light, `Render::useSunlightSet @ 0054d450`) and `SmartBox::RenderNormalMode @ 00453aa0` flushes the
+ * list after it, so an object's leaf cards and glass in a cell take the ambient and the (frozen, in a sealed dungeon) sun, as the landscape pass's objects
+ * do (`vertexLightD` in mesh: the part diffuse scales the sun term only). The cell's own structure is not delayed while the environment detail surface is set
+ * (`RenderDeviceD3D::DrawEnvCell @ 0059f170` sets `curr_detail_surface`, which DrawMesh's delay test requires to be null), so it keeps `cellLight`.
+ */
+export const GLSL_CELL_DELAYED_LIGHT = `vec3 cellDelayedObjectLight(vec3 n, float dif) {
+  return clamp(cellAmbient() + u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * dif, 0.0, 1.0);
+}
+`;
+
+export const GLSL_CELL_LIGHT = `${GLSL_CELL_AMBIENT}${GLSL_CELL_DELAYED_LIGHT}vec3 cellLight(vec3 pos, vec3 n, vec3 baked, int set, float dif) {
   // A part flagged as an OBJECT in a cell (set >= ${LIGHT_SET_OBJECT_BASE - 1}, the stabs: furniture, torches) has no baked colour (a model's vertices are white) and reads the static lights too:
   // objects light through the hardware path, which does not skip statics (config_hardware_light @ 0059ad30). Cell geometry and objects take the same ambient (cellAmbient).
   bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
@@ -68,7 +83,8 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_uv;
 layout(location = 3) in vec4 a_color;
-${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}${GLSL_DETAIL_TILING_CELL}out vec2 v_uv;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${partFetch(p)}${surfaceFetch(p)}${GLSL_VERTEX_FOG}${GLSL_CELL_LIGHT}${GLSL_DETAIL_TILING_CELL}uniform int u_pass;
+out vec2 v_uv;
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
@@ -80,7 +96,9 @@ void main() {
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
   v_fog = vertexFog(gl_Position.w);
-  v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)), partDiffuse()); // A4.7 part diffuse
+  int lset = int(floor(g_partMeta.y + 0.5));
+  // An object's clip / alpha batch is drawn from retail's delayed list under the sun set (GLSL_CELL_DELAYED_LIGHT); everything else takes its light set. A4.7 part diffuse.
+  v_light = (u_pass != 0 && lset >= ${LIGHT_SET_OBJECT_BASE - 1}) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
   v_slot = u_draw.y;

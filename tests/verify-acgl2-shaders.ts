@@ -212,9 +212,11 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
   it('reads attribute 3 as the baked colour, the Lights block and the part meta texel, and declares no sun term', () => {
     expect(cell.vertex).toContain('layout(location = 3) in vec4 a_color;');
     expect(cell.vertex).toContain('uniform Lights {');
-    expect(cell.vertex).toContain('v_light = cellLight(rel, n, a_color.rgb, int(floor(g_partMeta.y + 0.5)), partDiffuse());');
-    expect(cell.vertex).not.toContain('u_sunColor.rgb');
-    expect(cell.vertex).not.toContain('u_sunDir.xyz');
+    expect(cell.vertex).toContain('int lset = int(floor(g_partMeta.y + 0.5));');
+    // An object's clip / alpha batch (u_pass 1 / 2) takes the delayed-list light (ambient + sun); everything else its light set, sun-free.
+    expect(cell.vertex).toContain('v_light = (u_pass != 0 && lset >= 255) ? cellDelayedObjectLight(n, partDiffuse()) : cellLight(rel, n, a_color.rgb, lset, partDiffuse());');
+    expect(cell.vertex).toContain('uniform int u_pass;');
+    expect(norm(GLSL_CELL_LIGHT.slice(GLSL_CELL_LIGHT.indexOf('vec3 cellLight(')))).not.toContain('u_sunColor');
     expect(cell.vertex).toContain('return u_ambient.rgb * u_ambient.w;'); // cellAmbient: cell geometry AND objects take the object-scaled render ambient (SetWorldAmbientLight)
     expect(cell.vertex).not.toContain('u_ambient.rgb * (obj ? u_ambient.w : 1.0)'); // the geometry-takes-the-bare-ambient form is gone
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');

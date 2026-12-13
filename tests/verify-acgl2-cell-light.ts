@@ -14,7 +14,10 @@ import {
 import { retailHardwarePointLight, retailLightRange } from '../packages/world-geom/src/lightingMath.js';
 import { validatePartMeta } from '../packages/acgl2/src/gl/DataTextures.js';
 import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
-import { cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
+import { cellDelayedObjectLight, cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
+import { GLSL_CELL_DELAYED_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
+import { vertexLight } from '../packages/acgl2/src/shaders/common.js';
+import { glslFunction } from './_harness/glslEval.ts';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc } from './_harness/allocProbe.ts';
@@ -428,5 +431,40 @@ describe('acgl2 Lights: the camera is the beginFrame camera (F5) and survives a 
     const { fake, a } = rig();
     a.restoreContext();
     expect(head(fake, a)).toEqual([0, 0]);
+  });
+});
+
+describe('cell program: an object\'s delayed (clip / alpha) batch takes the landscape pass light, ambient + sun (retail FlushAlphaList after DrawCells restored useSunlightSet(1))', () => {
+  const rnd = seeded(0x5eed);
+  const cases = Array.from({ length: 64 }, () => {
+    const n = [rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1]; const nl = Math.hypot(n[0], n[1], n[2]) || 1;
+    const d = [rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1]; const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    return { n: n.map((v) => v / nl), sunDir: d.map((v) => v / dl), amb: [rnd() * 0.5, rnd() * 0.5, rnd() * 0.5], scale: 0.5 + rnd(), sun: [rnd(), rnd(), rnd()], dif: rnd() };
+  });
+
+  it('the GLSL function equals the JS mirror (the GL smoke computes its expected pixel from the mirror)', () => {
+    for (const c of cases) {
+      const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
+      const glsl = glslFunction(GLSL_CELL_DELAYED_LIGHT, { names: { u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] }, fns: { cellAmbient: () => [ambient[0] * ambient[3], ambient[1] * ambient[3], ambient[2] * ambient[3]] } });
+      const got = glsl(c.n, c.dif) as number[];
+      const want = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
+      for (let k = 0; k < 3; k++) expect(got[k]).toBeCloseTo(want[k], 9);
+    }
+  });
+
+  it('it is the mesh program\'s landscape-pass object light (vertexLightD: ambient * Frame.ambient.w + sun * N.L * diffuse), not the cell light set', () => {
+    const src = vertexLight('u_ambient.w');
+    const meshFn = src.slice(0, src.indexOf('vec3 vertexLight(vec3 n)'));
+    let differs = 0;
+    for (const c of cases) {
+      const ambient = [c.amb[0], c.amb[1], c.amb[2], c.scale];
+      const mesh = glslFunction(meshFn, { names: { u_ambient: ambient, u_sunColor: [...c.sun, 0], u_sunDir: [...c.sunDir, 0] } })(c.n, c.dif) as number[];
+      const mine = cellDelayedObjectLight(c.n, c.amb, c.scale, c.sun, c.sunDir, c.dif);
+      for (let k = 0; k < 3; k++) expect(mine[k]).toBeCloseTo(mesh[k], 9);
+      // control: the same object read through its light set with one strong point light differs
+      const lit = cellVertexLight([0, 0, 0], c.n, [0, 0, 0], c.amb, [{ pos: [c.n[0], c.n[1], c.n[2]], col: [1, 1, 1], range: 3, isStatic: true }], [0], { scale: c.scale });
+      if (Math.abs(lit[0] - mine[0]) > 0.05) differs++;
+    }
+    expect(differs, 'control: the point-lit reading differs from the delayed one in most cases').toBeGreaterThan(32);
   });
 });

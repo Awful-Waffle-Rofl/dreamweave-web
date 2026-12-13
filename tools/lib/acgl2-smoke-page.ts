@@ -15,13 +15,13 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_CELL_CLIP, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
-import { cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
+import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
@@ -581,6 +581,20 @@ function main(): unknown {
       const noLight25 = expectCell(cellParts[5], false, undefined, o);
       check('cell: an OBJECT in a cell (light channel 256 + set) ignores the baked colour, scales the ambient and reads the STATIC light of its set', draw(objRows), [{ part: 0, want: want25 }, { part: 2, want: want26 }], `${want25} vs cell-mesh reading ${bakedWouldBe}`);
       results.push({ name: 'cell: control - the object\'s static light moves the pixel by more than the tolerance, and an object differs from the same part read as cell geometry', samples: [], ok: Math.max(...want25.map((v, i) => Math.abs(v - noLight25[i]))) > TOL * 3 && Math.max(...want25.map((v, i) => Math.abs(v - bakedWouldBe[i]))) > TOL * 3, note: `${want25} vs ${noLight25} / ${bakedWouldBe}` });
+      frame({ ambient: AMB });
+    }
+    {
+      // an OBJECT's CLIP batch in a cell (u_pass 1) is retail's delayed list, drawn after DrawCells restored the sun: ambient + sun * N.L, its light set unread.
+      // Part 25 reads set B (a static light of intensity 50) in the opaque pass, so the opaque draw of the same part saturates: the control.
+      const SUN: Rgb = [0.4, 0.3, 0.2];
+      frame({ ambient: AMB, sunColor: SUN, sunDir: [0, 0, 1] });
+      const lowA = colours[4][1].slice(0, 3);
+      const dl = cellDelayedObjectLight([0, 0, 1], AMB, 1, SUN, [0, 0, 1]);
+      const wantClip = cellShade(lowA, dl).map((v) => Math.round(v));
+      const opaqueRead = draw([[PIPE_CELL, bucket4, 25, 5, cellMesh.firstIndex, cellMesh.count]]);
+      check('cell: an OBJECT\'s clip batch (u_pass 1) takes ambient + sun (retail FlushAlphaList under useSunlightSet(1)), not its light set', draw([[PIPE_CELL_CLIP, bucket4, 25, 5, cellMesh.firstIndex, cellMesh.count]]), [{ part: 0, want: wantClip }]);
+      const opaqueGot = px(opaqueRead, ...centre(0));
+      results.push({ name: 'cell: control - the same object in the opaque pass reads its set (the static light saturates it), so the clip pixel differs by more than the tolerance', samples: [], ok: Math.max(...wantClip.map((v, i) => Math.abs(v - opaqueGot[i]))) > TOL * 3, note: `${wantClip} vs opaque ${opaqueGot}` });
       frame({ ambient: AMB });
     }
     {

@@ -50,6 +50,16 @@ export function cellVertexLight(
   return [Math.min(1, Math.max(0, sum[0])), Math.min(1, Math.max(0, sum[1])), Math.min(1, Math.max(0, sum[2]))];
 }
 
+/**
+ * `cellDelayedObjectLight`: the light of an object's clip / alpha batch in a cell (retail draws it from the delayed list under `useSunlightSet(1)`, see
+ * `GLSL_CELL_DELAYED_LIGHT` in cell.ts): clamp(ambient * ambientScale + sunColor * clamp(N.sunDir, 0, 1) * diffuse, 0, 1). No point light, no baked colour.
+ */
+export function cellDelayedObjectLight(normal: ArrayLike<number>, ambient: ArrayLike<number>, ambientScale: number, sunColor: ArrayLike<number>, sunDir: ArrayLike<number>, diffuse = 1): Rgb {
+  const ndl = Math.min(1, Math.max(0, normal[0] * sunDir[0] + normal[1] * sunDir[1] + normal[2] * sunDir[2]));
+  const c = (i: number): number => Math.min(1, Math.max(0, ambient[i] * ambientScale + sunColor[i] * ndl * diffuse));
+  return [c(0), c(1), c(2)];
+}
+
 /** The retail colour step for one fragment: texel * clamp(light + emissive), per channel (gamma space). */
 export function cellShade(texel: ArrayLike<number>, light: ArrayLike<number>, emissive = 0): Rgb {
   const c = (i: number): number => texel[i] * Math.min(1, Math.max(0, light[i] + emissive));
