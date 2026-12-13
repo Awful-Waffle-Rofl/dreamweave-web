@@ -189,12 +189,13 @@ describe('Acgl2.startSkyParticle / drawSky: which pass, in what state', () => {
 });
 
 describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape::m_override_enabled) for everything the sky pass draws', () => {
-  function fogModes(override: boolean | null): { sky: number[]; world: number[] } {
+  function fogModes(override: boolean | null): { sky: number[]; sky0: number[]; world: number[] } {
     const t = setup([PIPE_MESH_OPAQUE]);
     const a = t.r.a as unknown as { particles: Particles; skyParticles: [Particles, Particles] };
     a.particles = t.p;
     a.skyParticles = [t.p.createSkyLayer(0.25, 64), t.p.createSkyLayer(0.25, 64)];
     t.r.a.startSkyParticle(true, info(), matrix(20, 0, 0), null);
+    t.r.a.startSkyParticle(false, info(), matrix(20, 0, 0), null); // the before-world layer carries its own mode too
     t.p.start(info(), { matrix: matrix(20, 0, 0) }, -1, null, START);
     const sky = override === null ? undefined : { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: override, cloudUvTime: 0, follow: false };
     t.r.a.beginFrame({
@@ -207,11 +208,15 @@ describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape:
       draw();
       return t.r.fake.since(from).filter((c) => c.name === 'uniform4f' && (c.args[0] as { name?: string } | null)?.name === 'u_partFog').map((c) => c.args[1] as number);
     };
-    return { sky: modes(() => t.r.a.drawSky({ framebuffer: null, width: 64, height: 64 } as never, 1)), world: modes(() => t.p.draw(0)) };
+    return {
+      sky: modes(() => t.r.a.drawSky({ framebuffer: null, width: 64, height: 64 } as never, 1)),
+      sky0: modes(() => t.r.a.drawSky({ framebuffer: null, width: 64, height: 64 } as never, 0)),
+      world: modes(() => t.p.draw(0)),
+    };
   }
   it('a sky layer draws with fog off (mode 1), and with the world fog\'s depth rule only under the Environs override (mode 2); the world layer keeps the world\'s (mode 0)', () => {
-    expect(fogModes(false)).toEqual({ sky: [1], world: [0] });
-    expect(fogModes(true)).toEqual({ sky: [2], world: [0] });
+    expect(fogModes(false)).toEqual({ sky: [1], sky0: [1], world: [0] }); // both passes' layers: GameSky::Draw sets the fog switch around pass 0 and pass 1
+    expect(fogModes(true)).toEqual({ sky: [2], sky0: [2], world: [0] });
     expect(fogModes(null).sky).toEqual([]); // a frame with no sky state draws no sky particles at all (the gate), so no fog rule is set
   });
   it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the depth by 4 and the fog back by 1/4 (the sky objects\' rule), mode 0 is the world\'s', () => {
@@ -292,9 +297,9 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     expect(t.particles.update).not.toHaveBeenCalled();
   });
 
-  it('a carrier whose anchor left the scene and whose emitters finished is dropped, and its swap-removed neighbours stay current', () => {
+  it('a carrier whose anchor left the scene and whose emitters finished is dropped, and its swap-removed neighbours keep their matrices current', () => {
     const w = new SkyWeatherEmitters();
-    const { t, live } = target();
+    const { t, live, started } = target();
     w.frame(t, [0, 0, 0], 0, true);
     const a0 = anchorOf(0), a1 = anchorOf(0x5), a2 = anchorOf(0xd);
     for (const a of [a0, a1, a2]) w.sink(a, info(), { x: 0, y: 0, z: 0 });
@@ -302,10 +307,16 @@ describe('SkyWeatherEmitters: the carrier frame and the sink', () => {
     live.clear(); // every emitter finished
     a0.removeFromParent();
     w.frame(t, [100, 0, 0], 16, true); // the finished handles are pruned
-    w.frame(t, [100, 0, 0], 32, true); // then the unparented, handle-less carrier goes
+    w.frame(t, [150, 20, 410], 32, true); // then the unparented, handle-less carrier goes; a2 is swapped into its slot
     expect(w.carrierCount).toBe(2);
-    const h = w.sink(a1, info(), { x: 0, y: 0, z: 0 });
-    expect(h).not.toBeNull();
+    const at = (i: number): number[] => [started[i].matrix[12], started[i].matrix[13], started[i].matrix[14]];
+    // viewer (150, 20, 410): landblock origin (0, 0, 384); weather carriers sit under the viewer (props & 8: at the viewer's y, else -120)
+    expect(at(1)).toEqual([150, -120, 410]);
+    expect(at(2)).toEqual([150, 20, 410]);
+    w.frame(t, [160, 30, 420], 48, true);
+    expect(at(1)).toEqual([160, -120, 420]);
+    expect(at(2)).toEqual([160, 30, 420]);
+    expect(w.sink(a1, info(), { x: 0, y: 0, z: 0 })).not.toBeNull();
   });
 
   it('the handle: stop reaches acgl2, isDone follows the emitter, release destroys it', () => {
