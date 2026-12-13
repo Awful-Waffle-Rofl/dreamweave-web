@@ -32,7 +32,7 @@ Status of an item:
 
 Known limits of the join: the `other` category takes any unnamed `Mesh` full-screen quad as "post chain", because three's post passes are all a `FullScreenQuad` carrying no pass name, so it cannot cheaply be restricted to known post-composite pass names; a different full-screen draw would be ruled "by ruling" wrongly. The statics verdict is an aggregate; when the world reports no block and no cell walked (`blocksDrawn + cellsWalked = 0`), the run prints a caution (dungeon-1, below).
 
-Controls, every run, each fails the run: the instrument's self-test draw was seen in every arm; acgl2 was enabled in the five acgl2 arms; the three arm drew something; three drew NOTHING in the two three-off arms (the leak count); `objectsTotal` is equal across all arms; and no object that stayed live changed its feed verdict between the first and the last threeoff arm. An object that went live or not-live between them is the world moving (for example the local player's cell), and is printed as a note. All six runs passed (`Controls: ok`).
+Controls, every run, each fails the run: the instrument's self-test draw was seen in every arm; acgl2 was enabled in the five acgl2 arms; the three arm drew something; three drew NOTHING in the two three-off arms (the leak count); `objectsTotal` is equal across all arms; and the repeated `threeoff-last` arm matches the first `threeoff` arm: `draws` and `partsDrawn` within 5%, `worldParticles` equal, the per-item evidence the same, no feed verdict flipped for an object three showed, and at most 3 other objects going live or not-live (those are printed as a note). The first `threeoff` arm gets four times the warm-up frames, because a first run of this control showed a warm-up effect (Eastham Classic: draws 1007 and partsDrawn 604 in the first arm against 1042 and 624 in the last, and the local player not-live in the first and drawn in the last). That player flip is unexplained and correlated with arm order; it is not attributed to the player's cell or to anything else. The warm-up of the takeover arms (`acgl2-knobs`, `threeoff-knobs`) is NOT isolated: they run once, after the first `threeoff` arm, with the normal warm-up, so a warm-up effect in them is not excluded. All six runs passed (`Controls: ok`). The first pass of these runs, before the repeat-arm control was tightened and the extra warm-up added, passed an older, looser control; re-joined with the tightened control it fails Eastham Classic on the player flip alone (its draws 1007 vs 1042 and partsDrawn 604 vs 624 are 3.4% and 3.2% apart, inside the tolerance). Re-run with the four-times warm-up, Eastham Classic matches exactly (draws 1008 vs 1008, partsDrawn 604 vs 604, worldParticles 284 vs 284, no flip), so the committed data below is that second pass.
 
 ## Result
 
@@ -53,15 +53,15 @@ At Classic the three-off frame equals the acgl2 frame with three still in it pix
 Absent, unexpected (measured):
 
 1. **The sky gradient dome, under `?acgl2threeoff=1` alone (every outdoor scene, both tiers: Eastham and the Inn, Classic and High).** With `knobs.sky` at its default (off; `?acgl2sky=1` turns it on) nothing draws the gradient: three's sky pre-pass is gone and the takeover is off (`install.ts:718`, `take = handle.knobs.sky && ...`). The page's own default is the evidence here (`knobs.sky` reads false in the threeoff arm). At Classic the three-off frame equals the acgl2 frame with three in it pixel for pixel in both outdoor scenes, so in those views its absence costs no pixel, but a view with open sky shows the gap; the fix is to make the gradient unconditional under threeOff. The other sky items (sky objects, horizon ring) are drawn on the aggregate `draws` counter.
-2. **Two server objects at High in Eastham square: the Eastham building (wcid 475) and a Door (wcid 412).** Three draws them (the object batch, High only); in the threeoff arm and again in the repeated threeoff-last arm the feed declines both as `not-live` (`objectFeed.ts:672`, the host's `placed` / hidden check), yet the `acgl2` and `acgl2-knobs` arms and the `threeoff-knobs` arm draw them. So the decline follows the takeover knobs, not arm order. Hypothesis, not verified: the interior-cell visibility pass (`ServerObjectManager.updateInteriorVisibility`, `_culledByCell` from `cellDrawn`) answers differently in the three-off frame without the sky / shadow knobs. What it costs on screen is not measured here (the High pixel check cannot separate it).
+2. **Two server objects at High in Eastham square: the Eastham building (wcid 475) and a Door (wcid 412).** Three draws them (the object batch, High only); in the threeoff arm (which now gets four times the warm-up frames) and again in the repeated threeoff-last arm the feed declines both as `not-live` (`objectFeed.ts:672`, the host's `placed` / hidden check), yet the `acgl2` and `acgl2-knobs` arms and the `threeoff-knobs` arm draw them. So the decline follows the takeover knobs, not arm order or the first arm's warm-up. Hypothesis, not verified: the interior-cell visibility pass (`ServerObjectManager.updateInteriorVisibility`, `_culledByCell` from `cellDrawn`) answers differently in the three-off frame without the sky / shadow knobs. What it costs on screen is not measured here (the High pixel check cannot separate it).
 
 Not verified (the tool cannot say; none of these is counted as drawn):
 
-3. **Shadows at High (Eastham 218 shadow-map draws in 6 groups, Inn 418).** Three draws none of them in either three-off arm, and #570 has since given the three-off frame a shadow step (`Acgl2ThreeOffDeps.shadow`, `frame.ts:309-310`, called at `frame.ts:399`, installed at `install.ts:740`), gated by `knobs.shadow` (default off, `?acgl2shadow=1`). Whether acgl2 draws the shadow is NOT measurable by this tool: the debug world stats carry no shadow count (partsTested, partsDrawn, cullMs, blocksDrawn, cellsWalked, records, alphaRecords), and the tool-forced `shadow` knob is not evidence. The check that can answer it is the pixel proof with `?acgl2shadow=1` against a three-on shadow frame. Classic has no shadow draws (the effect is off at that tier).
+3. **Shadows at High (Eastham 218 shadow-map draws in 6 groups, Inn 163).** Three draws none of them in either three-off arm, and #570 has since given the three-off frame a shadow step (`Acgl2ThreeOffDeps.shadow`, `frame.ts:309-310`, called at `frame.ts:399`, installed at `install.ts:740`), gated by `knobs.shadow` (default off, `?acgl2shadow=1`). Whether acgl2 draws the shadow is NOT measurable by this tool: the debug world stats carry no shadow count (partsTested, partsDrawn, cullMs, blocksDrawn, cellsWalked, records, alphaRecords), and the tool-forced `shadow` knob is not evidence. The check that can answer it is the pixel proof with `?acgl2shadow=1` against a three-on shadow frame. Classic has no shadow draws (the effect is off at that tier).
 4. **Water**: no three water draw in any of the six views (not exercised), and there is no acgl2 water counter, so a scene with water would also land here (`gfxDebug.info().water` describes three's Enhanced water patch, not an acgl2 draw).
 5. **The sky gradient once `knobs.sky` is on**: no acgl2 gradient counter exists. The `unexpected with takeover knobs on` column is 0 because the tool-forced knob makes that verdict not-verified, not because the gradient was seen drawn.
 
-Drawn, with the evidence each rests on: statics on the aggregate `draws` / `partsDrawn` (not per object; dungeon-1 below); server objects per guid by the feed's own stamp (every object three showed in view, except the two in item 2); particles on `acgl2.worldParticles()` above zero (142 to 284 adopted emitters outdoors, 29 in dungeon-1); the post chain is by ruling. Server objects acgl2 did not draw are otherwise `not-live` (the host has them hidden, cell-culled or out of the world), and none of those is one three showed.
+Drawn, with the evidence each rests on: statics on the aggregate `draws` / `partsDrawn` (not per object; dungeon-1 below); server objects per guid by the feed's own stamp (every object three showed in view, except the two in item 2); particles on `acgl2.worldParticles()` above zero (138 to 284 adopted emitters outdoors, 29 in dungeon-1); the post chain is by ruling. Server objects acgl2 did not draw are otherwise `not-live` (the host has them hidden, cell-culled or out of the world), and none of those is one three showed.
 
 dungeon-1: the acgl2 world reports `blocksDrawn 0` and `cellsWalked 0` in both tiers while `draws` and `partsDrawn` are above zero, so "statics drawn" rests on the aggregate counters alone and the run prints a caution. The three side has one `dungeon_stream_*` static group. Treat the dungeon-1 statics verdict as unconfirmed until a per-cell counter backs it (hypothesis: the dungeon draws through a path the world stats do not count).
 
@@ -111,8 +111,8 @@ Server objects by kind and status: player: drawn x1.
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
 - three draws by category (frame 0): server-objects 45 draws / 2 items, statics 43 draws / 1 items, particles 13 draws / 1 items
-- acgl2 three-off report: stats {"draws":102,"glCalls":329,"programSwitches":2,"textureBinds":22,"triangles":2187,"partsTested":82,"partsDrawn":47,"cullMs":0,"submitMs":0,"blocksLoaded":66,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":82,"partsDrawn":47,"cullMs":0,"blocksDrawn":0,"cellsWalked":0,"records":88,"alphaRecords":0}
-- server objects with a three root (in view or not): 7, acgl2 drew 1, not drawn 6 (creature not-live x3, item not-live x3)
+- acgl2 three-off report: stats {"draws":102,"glCalls":329,"programSwitches":2,"textureBinds":22,"triangles":2191,"partsTested":82,"partsDrawn":47,"cullMs":0,"submitMs":0.09999999403953552,"blocksLoaded":66,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":82,"partsDrawn":47,"cullMs":0,"blocksDrawn":0,"cellsWalked":0,"records":88,"alphaRecords":0}
+- server objects with a three root (in view or not): 7, acgl2 drew 1, not drawn 6 (item not-live x3, creature not-live x3)
 - three scene children with visible drawables but no draw this frame (culled, empty or warmup): quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); server_* x7 (144 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
 - caution: statics are marked drawn on the aggregate acgl2 draws / partsDrawn alone: the acgl2 world reports blocksDrawn + cellsWalked = 0 here, so no terrain block or cell walk backs them
@@ -148,7 +148,7 @@ Server objects by kind and status: player: drawn x1.
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
 - three draws by category (frame 0): statics 43 draws / 1 items, server-objects 45 draws / 2 items, particles 14 draws / 1 items, other 4 draws / 1 items
-- acgl2 three-off report: stats {"draws":101,"glCalls":321,"programSwitches":2,"textureBinds":22,"triangles":2159,"partsTested":82,"partsDrawn":47,"cullMs":0.09999999403953552,"submitMs":0.09999999403953552,"blocksLoaded":496,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":82,"partsDrawn":47,"cullMs":0.09999999403953552,"blocksDrawn":0,"cellsWalked":0,"records":88,"alphaRecords":0}
+- acgl2 three-off report: stats {"draws":102,"glCalls":329,"programSwitches":2,"textureBinds":22,"triangles":2155,"partsTested":82,"partsDrawn":47,"cullMs":0.10000000894069672,"submitMs":0.20000000298023224,"blocksLoaded":496,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":82,"partsDrawn":47,"cullMs":0.10000000894069672,"blocksDrawn":0,"cellsWalked":0,"records":88,"alphaRecords":0}
 - server objects with a three root (in view or not): 7, acgl2 drew 1, not drawn 6 (creature not-live x3, item not-live x3)
 - three scene children with visible drawables but no draw this frame (culled, empty or warmup): quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); server_* x7 (144 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
@@ -162,7 +162,7 @@ Time of day: day (pinned 0.5), three star layer visible nodes 0; the night sky l
 | category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | not verified | unexpected with takeover knobs on |
 |---|---|---|---|---|---|---|---|
 | statics and landblock objects (terrain, cells, buildings, scenery) | 15 | 296 | 15 | 0 | 0 | 0 | 0 |
-| server objects (creatures, players, items, held items) | 22 | 92 | 22 | 0 | 0 | 0 | 0 |
+| server objects (creatures, players, items, held items) | 22 | 93 | 22 | 0 | 0 | 0 | 0 |
 | particles and emitters | 1 | 44 | 1 | 0 | 0 | 0 | 0 |
 | sky layers | 2 | 7 | 1 | 0 | 1 | 0 | 0 |
 | water | 0 (not exercised) | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -173,7 +173,7 @@ Time of day: day (pinned 0.5), three star layer visible nodes 0; the night sky l
 
 Server objects by kind and status: creature: drawn x5, item: drawn x16, player: drawn x1.
 
-- statics and landblock objects (terrain, cells, buildings, scenery): drawn, e.g. terrainpool; portal_punch; staticinst_#; staticinst_#_lod1; envcell_#. Not drawn: -
+- statics and landblock objects (terrain, cells, buildings, scenery): drawn, e.g. terrainpool; portal_punch; staticinst_#_lod1; staticinst_#; sceneryinst_#_lod1. Not drawn: -
 - server objects (creatures, players, items, held items): drawn, e.g. Door (wcid 412, setup 0x020019ff); Coffer (wcid 145, setup 0x0200007c); Chirurgeon (wcid 639, setup 0x02000290); Food, Garments, Books  (wcid 643, setup 0x02000290); Bowyer  (wcid 638, setup 0x02000290). Not drawn: -
 - particles and emitters: drawn, e.g. particles_#. Not drawn: -
 - sky layers: drawn, e.g. sky_objects. Not drawn: sky gradient dome (unnamed ShaderMaterial mesh, renderOrder -100) [unexpected: three keeps drawing it with acgl2 on: acgl2 declines it (knobs.sky is false: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off))]
@@ -184,13 +184,12 @@ Server objects by kind and status: creature: drawn x5, item: drawn x16, player: 
 - other three-side scene children: not exercised (no three draw in this scene), so nothing here is shown clean
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
-- control: 1 object(s) went live or not-live between the first and the last three-off arm (the world moved, not the feed): player guid 1342177281 not-live -> drawn
 - three draws by category (frame 0): sky 7 draws / 2 items, statics 296 draws / 15 items, server-objects 111 draws / 8 items, particles 44 draws / 1 items
-- acgl2 three-off report: stats {"draws":1007,"glCalls":2339,"programSwitches":9,"textureBinds":152,"triangles":20785,"partsTested":2661,"partsDrawn":604,"cullMs":0.5,"submitMs":0.09999999403953552,"blocksLoaded":121,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":2661,"partsDrawn":604,"cullMs":0.5,"blocksDrawn":43,"cellsWalked":226,"records":937,"alphaRecords":50}
-- server objects with a three root (in view or not): 63, acgl2 drew 31, not drawn 32 (item not-live x19, creature not-live x12, player not-live x1)
+- acgl2 three-off report: stats {"draws":1008,"glCalls":2338,"programSwitches":9,"textureBinds":153,"triangles":20727,"partsTested":2661,"partsDrawn":604,"cullMs":0.5,"submitMs":0.29999999701976776,"blocksLoaded":121,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":2661,"partsDrawn":604,"cullMs":0.5,"blocksDrawn":43,"cellsWalked":226,"records":938,"alphaRecords":50}
+- server objects with a three root (in view or not): 62, acgl2 drew 31, not drawn 31 (item not-live x19, creature not-live x12)
 - three scene children with visible drawables but no draw this frame (culled, empty or warmup): <Mesh> x1 (1 drawables); quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); staticinst_#_lod2 x35 (5 drawables); staticinst_#_lod3 x3 (3 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
-- three-off feed: tracked 32, held 32, drawn 32, refused 0, copies 3, copiesRefused 0, faults 0; declined {"not-live":32}
+- three-off feed: tracked 32, held 32, drawn 32, refused 0, copies 3, copiesRefused 0, faults 0; declined {"not-live":31}
 
 ### eastham-square (high)
 
@@ -199,7 +198,7 @@ Time of day: day (pinned 0.5), three star layer visible nodes 0; the night sky l
 | category | three items | three draws | drawn by acgl2 | absent by ruling | absent, unexpected | not verified | unexpected with takeover knobs on |
 |---|---|---|---|---|---|---|---|
 | statics and landblock objects (terrain, cells, buildings, scenery) | 16 | 479 | 16 | 0 | 0 | 0 | 0 |
-| server objects (creatures, players, items, held items) | 30 | 118 | 28 | 0 | 2 | 0 | 0 |
+| server objects (creatures, players, items, held items) | 27 | 109 | 25 | 0 | 2 | 0 | 0 |
 | particles and emitters | 1 | 47 | 1 | 0 | 0 | 0 | 0 |
 | sky layers | 3 | 27 | 2 | 0 | 1 | 0 | 0 |
 | water | 0 (not exercised) | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -208,10 +207,10 @@ Time of day: day (pinned 0.5), three star layer visible nodes 0; the night sky l
 | shadows | 6 | 218 | 0 | 0 | 0 | 6 | 0 |
 | other three-side scene children | 1 | 18 | 0 | 1 | 0 | 0 | 0 |
 
-Server objects by kind and status: creature: drawn x6, held item: drawn x2, item: absent-unexpected x2, item: drawn x18, player: drawn x2.
+Server objects by kind and status: creature: drawn x6, item: absent-unexpected x2, item: drawn x18, player: drawn x1.
 
 - statics and landblock objects (terrain, cells, buildings, scenery): drawn, e.g. terrainpool; portal_punch; staticinst_#; sceneryinst_#_lod2; sceneryinst_#. Not drawn: -
-- server objects (creatures, players, items, held items): drawn, e.g. <player> (wcid 4, setup 0x0200004e); Olthoi Voidclaw (wcid 1007600, setup 0x0200061c); Door (wcid 412, setup 0x020019ff); Coffer (wcid 145, setup 0x0200007c); Chirurgeon (wcid 639, setup 0x02000290). Not drawn: Eastham (wcid 475, setup 0x020006ed) [unexpected: feed decline: not-live]; Door (wcid 412, setup 0x020019ff) [unexpected: feed decline: not-live]
+- server objects (creatures, players, items, held items): drawn, e.g. Door (wcid 412, setup 0x020019ff); Coffer (wcid 145, setup 0x0200007c); Chirurgeon (wcid 639, setup 0x02000290); Food, Garments, Books  (wcid 643, setup 0x02000290); Bowyer  (wcid 638, setup 0x02000290). Not drawn: Eastham (wcid 475, setup 0x020006ed) [unexpected: feed decline: not-live]; Door (wcid 412, setup 0x020019ff) [unexpected: feed decline: not-live]
 - particles and emitters: drawn, e.g. particles_#. Not drawn: -
 - sky layers: drawn, e.g. sky_objects; dw-horizon-ring. Not drawn: sky gradient dome (unnamed ShaderMaterial mesh, renderOrder -100) [unexpected: three keeps drawing it with acgl2 on: acgl2 declines it (knobs.sky is false: nothing draws the sky gradient (three's pre-pass is gone and the takeover is off))]
 - water: not exercised (no three draw in this scene), so nothing here is shown clean
@@ -221,12 +220,12 @@ Server objects by kind and status: creature: drawn x6, held item: drawn x2, item
 - other three-side scene children: drawn, e.g. -. Not drawn: post chain full-screen draws (bloom, AO, grade, copy) [ruling: docs/acgl2-dropped-enhanced.md section 1-3: bloom, ambient occlusion and colour grade are dropped (post passes)]
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
-- three draws by category (frame 0): shadows 218 draws / 6 items, sky 27 draws / 3 items, statics 479 draws / 16 items, server-objects 126 draws / 9 items, particles 47 draws / 1 items, other 18 draws / 1 items
-- acgl2 three-off report: stats {"draws":2031,"glCalls":4449,"programSwitches":12,"textureBinds":191,"triangles":81493,"partsTested":3072,"partsDrawn":1027,"cullMs":0.7999999970197678,"submitMs":0.4000000059604645,"blocksLoaded":961,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":3072,"partsDrawn":1027,"cullMs":0.7999999970197678,"blocksDrawn":284,"cellsWalked":225,"records":1934,"alphaRecords":53}
-- server objects with a three root (in view or not): 63, acgl2 drew 40, not drawn 23 (item not-live x15, creature not-live x8)
+- three draws by category (frame 0): shadows 218 draws / 6 items, sky 27 draws / 3 items, statics 479 draws / 16 items, server-objects 117 draws / 8 items, particles 47 draws / 1 items, other 18 draws / 1 items
+- acgl2 three-off report: stats {"draws":1997,"glCalls":4374,"programSwitches":12,"textureBinds":184,"triangles":80596,"partsTested":3036,"partsDrawn":1007,"cullMs":1.2999999970197678,"submitMs":0.5,"blocksLoaded":961,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":3036,"partsDrawn":1007,"cullMs":1.2999999970197678,"blocksDrawn":284,"cellsWalked":226,"records":1902,"alphaRecords":52}
+- server objects with a three root (in view or not): 62, acgl2 drew 39, not drawn 23 (item not-live x15, creature not-live x8)
 - three scene children with visible drawables but no draw this frame (culled, empty or warmup): <Mesh> x1 (1 drawables); quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); staticinst_#_lod3 x3 (2 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
-- three-off feed: tracked 43, held 43, drawn 41, refused 0, copies 5, copiesRefused 0, faults 0; declined {"not-live":23}
+- three-off feed: tracked 42, held 42, drawn 40, refused 0, copies 3, copiesRefused 0, faults 0; declined {"not-live":23}
 
 ### inn-a9b4 (classic)
 
@@ -258,7 +257,7 @@ Server objects by kind and status: creature: drawn x1, item: drawn x1, player: d
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
 - three draws by category (frame 0): sky 7 draws / 2 items, statics 125 draws / 10 items, particles 3 draws / 1 items, server-objects 76 draws / 4 items
-- acgl2 three-off report: stats {"draws":484,"glCalls":1201,"programSwitches":7,"textureBinds":93,"triangles":10003,"partsTested":1484,"partsDrawn":228,"cullMs":0.29999999701976776,"submitMs":0,"blocksLoaded":121,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":1484,"partsDrawn":228,"cullMs":0.29999999701976776,"blocksDrawn":52,"cellsWalked":173,"records":457,"alphaRecords":12}
+- acgl2 three-off report: stats {"draws":485,"glCalls":1201,"programSwitches":7,"textureBinds":91,"triangles":10129,"partsTested":1484,"partsDrawn":228,"cullMs":0.29999999701976776,"submitMs":0.09999999403953552,"blocksLoaded":121,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":1484,"partsDrawn":228,"cullMs":0.29999999701976776,"blocksDrawn":52,"cellsWalked":173,"records":458,"alphaRecords":12}
 - server objects with a three root (in view or not): 79, acgl2 drew 46, not drawn 33 (item not-live x13, creature not-live x20)
 - three scene children with visible drawables but no draw this frame (culled, empty or warmup): <Mesh> x1 (1 drawables); quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); portal_punch x74 (2 drawables); setup_# x163 (48 drawables); staticinst_#_lod1 x77 (9 drawables); staticinst_#_lod2 x50 (11 drawables); bldginst_#_lod1 x90 (11 drawables); sceneryinst_#_lod0 x2 (2 drawables); bldginst_#_lod3 x6 (2 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
@@ -277,7 +276,7 @@ Time of day: day (pinned 0.5), three star layer visible nodes 0; the night sky l
 | water | 0 (not exercised) | 0 | 0 | 0 | 0 | 0 | 0 |
 | world markers | 0 (not exercised) | 0 | 0 | 0 | 0 | 0 | 0 |
 | nameplates and labels | 0 (not exercised) | 0 | 0 | 0 | 0 | 0 | 0 |
-| shadows | 6 | 418 | 0 | 0 | 0 | 6 | 0 |
+| shadows | 6 | 163 | 0 | 0 | 0 | 6 | 0 |
 | other three-side scene children | 1 | 18 | 0 | 1 | 0 | 0 | 0 |
 
 Server objects by kind and status: creature: drawn x1, item: drawn x1, player: drawn x1.
@@ -293,9 +292,9 @@ Server objects by kind and status: creature: drawn x1, item: drawn x1, player: d
 - other three-side scene children: drawn, e.g. -. Not drawn: post chain full-screen draws (bloom, AO, grade, copy) [ruling: docs/acgl2-dropped-enhanced.md section 1-3: bloom, ambient occlusion and colour grade are dropped (post passes)]
 
 Three draws counted in the three-off arms (must be 0): threeoff 0, threeoff-knobs 0. Controls: ok.
-- three draws by category (frame 0): shadows 418 draws / 6 items, sky 14 draws / 3 items, statics 178 draws / 11 items, particles 2 draws / 1 items, server-objects 76 draws / 4 items, other 18 draws / 1 items
-- acgl2 three-off report: stats {"draws":1324,"glCalls":2932,"programSwitches":11,"textureBinds":126,"triangles":61388,"partsTested":1747,"partsDrawn":581,"cullMs":0.3999999910593033,"submitMs":0.20000000298023224,"blocksLoaded":961,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":1747,"partsDrawn":581,"cullMs":0.3999999910593033,"blocksDrawn":311,"cellsWalked":173,"records":1268,"alphaRecords":20}
+- three draws by category (frame 0): shadows 163 draws / 6 items, sky 14 draws / 3 items, statics 178 draws / 11 items, particles 2 draws / 1 items, server-objects 76 draws / 4 items, other 18 draws / 1 items
+- acgl2 three-off report: stats {"draws":1324,"glCalls":2932,"programSwitches":11,"textureBinds":126,"triangles":61178,"partsTested":1747,"partsDrawn":581,"cullMs":0.6000000089406967,"submitMs":0.29999999701976776,"blocksLoaded":961,"blocksCapacity":2688,"blocksRefused":0,"blocksEvicted":0}; world {"partsTested":1747,"partsDrawn":581,"cullMs":0.6000000089406967,"blocksDrawn":311,"cellsWalked":173,"records":1268,"alphaRecords":20}
 - server objects with a three root (in view or not): 79, acgl2 drew 50, not drawn 29 (item not-live x10, creature not-live x19)
-- three scene children with visible drawables but no draw this frame (culled, empty or warmup): <Mesh> x1 (1 drawables); quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); setup_# x163 (48 drawables); staticinst_#_lod1 x77 (5 drawables); bldginst_#_lod1 x90 (7 drawables); bldginst_#_lod2 x72 (13 drawables); quest-marker x2 (4 drawables)
+- three scene children with visible drawables but no draw this frame (culled, empty or warmup): <Mesh> x1 (1 drawables); quest-marker-warmup x1 (2 drawables); pin-beam-warmup x1 (2 drawables); setup_# x163 (48 drawables); staticinst_#_lod1 x77 (5 drawables); staticinst_#_lod2 x50 (18 drawables); bldginst_#_lod1 x90 (7 drawables); bldginst_#_lod2 x72 (13 drawables); quest-marker x2 (4 drawables)
 - special three nodes: Sprite 1 (1 visible; e.g. <Sprite> < pin-beam-warmup)
 - three-off feed: tracked 51, held 51, drawn 51, refused 0, copies 3, copiesRefused 0, faults 0; declined {"not-live":29}
