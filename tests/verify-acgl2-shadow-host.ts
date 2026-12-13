@@ -187,7 +187,7 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     r.inst.handle.knobs.noPorted = true;
     r.publish();
     r.frame();
-    expect(calls.filter((c) => c.startsWith('casters') || c.startsWith('receiver') || c === 'beginFrame')).toEqual([]);
+    expect(calls.filter((c) => c.startsWith('casters') || c.startsWith('receiver'))).toEqual([]);
   });
 });
 

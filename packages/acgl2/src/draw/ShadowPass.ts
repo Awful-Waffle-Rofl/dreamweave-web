@@ -98,6 +98,7 @@ export class ShadowPass {
       const gl = this.gl;
       l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), sun: gl.getUniformLocation(p.handle, 'u_shSun') };
       this.locs.set(p.handle, l);
+      this.cache.note(3); // the three getUniformLocation calls
     }
     return l;
   }
