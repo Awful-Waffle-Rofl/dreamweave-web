@@ -441,8 +441,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try {
         r.setRenderTarget(rec.target as THREE.WebGLRenderTarget);
         shFb = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
-        const t = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) as unknown;
-        shTex = typeof WebGLTexture !== 'undefined' && t instanceof WebGLTexture ? t : null;
+        // A depth TEXTURE attachment (the map is sampled), not a renderbuffer: the type says which the name is.
+        const isTex = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) === gl.TEXTURE;
+        shTex = isTex ? gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) as WebGLTexture | null : null;
       } finally { r.setRenderTarget(prev); }
     }
     if (!shFb || !shTex) return;

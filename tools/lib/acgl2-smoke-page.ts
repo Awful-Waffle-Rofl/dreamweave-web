@@ -15,7 +15,7 @@
  *   - growth on a real driver: arena vertex/index buffers, a texture-array bucket and both data textures grown past their start
  */
 import {
-  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, runSelfCheck,
+  Acgl2, BatchTable, Particles, SkyPass, particleHostOf, PIPE_CELL, PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE_LEQUAL, PIPE_PUNCH, PIPE_SHADOW, runSelfCheck,
   packVertexColor, Viewport, creatureEntryInto, type ExecOptions, type ModelLib, type ObjectRec, type SurfaceRecord, type ViewportHost,
 } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
@@ -367,6 +367,57 @@ function main(): unknown {
 
   // 8. alpha pass: SRC_ALPHA / INV_SRC_ALPHA over black
   check('alpha: blends by texel alpha', draw(rowsOf(PIPE_MESH_ALPHA, bucket4, [[0, 3]])), [{ part: 0, want: colours[3][1].slice(0, 3).map((v) => Math.round(v * 128 / 255)) }]);
+
+  // 8b. M6 sun shadow, on the real GL: the depth-only caster program into a depth-texture framebuffer, then a ground triangle drawn by the mesh program with the
+  //     receiver on. Light and camera look down +z (map = rel * 0.5 + 0.5, so the light matrix is the identity); an occluder triangle at z 0.2 is drawn into the map only,
+  //     the ground at z 0.5 is drawn in colour only. The ground pixel behind the occluder loses the sun share of its light, one beside it keeps it, and with the receiver
+  //     off the two are equal (the control: a draw that ignored the map would fail the first check, one that always darkened would fail the second).
+  {
+    const sh = a.programs!.programs.get('shadow')!;
+    const dtex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, dtex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 256, 256);
+    const dfb = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dfb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dtex, 0);
+    gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const bigGround = meshBatch({ positions: new Float32Array([-3, -3, 0.5, 3, -3, 0.5, 0, 3, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 0.5, 1]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1] });
+    const occluder = meshBatch(tri(0.2));
+    a.parts!.set(40, translate(ORIGIN, 0, 0), [ORIGIN, 0, 0], 0);
+    a.parts!.set(41, translate(ORIGIN, 0, 0), [ORIGIN, 0, 0], 0);
+    const SUNF = { sunDir: [0, 0, 1], sunColor: [0.5, 0.5, 0.5], ambient: [0.3, 0.3, 0.3] };
+    frame(SUNF);
+    a.invalidateGlState(); a.cache.resetFrame();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, dfb); gl.viewport(0, 0, 256, 256); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(sh.handle);
+    gl.uniformMatrix4fv(gl.getUniformLocation(sh.handle, 'u_lightVP'), false, new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]));
+    a.invalidateGlState();
+    const casterList = new Int32Array([PIPE_SHADOW, -1, 41, 0, occluder.firstIndex, occluder.count]);
+    a.drawList(casterList, 1);
+    err('shadow: caster draw');
+    const map = new Float64Array([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0.5, 0.5, 0.5, 1]);
+    const drawGround = (on: boolean): Uint8Array => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      a.invalidateGlState(); a.cache.resetFrame();
+      a.setShadowReceiver(on ? { texture: dtex, map, sun: [0, 0, 1], strength: 1, offset: 0, bias: 0.002 } : null);
+      a.drawList(new Int32Array([PIPE_MESH_OPAQUE, bucket4, 40, 0, bigGround.firstIndex, bigGround.count]), 1, undefined, true);
+      err(`shadow: ground draw (receiver ${on ? 'on' : 'off'})`);
+      const b = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      return b;
+    };
+    const [sx, sy] = toPix(0, -0.1), [lx, ly] = toPix(0.8, -0.5);
+    const onBuf = drawGround(true), offBuf = drawGround(false);
+    const inShadow = px(onBuf, sx, sy), litBeside = px(onBuf, lx, ly), offBehind = px(offBuf, sx, sy), offBeside = px(offBuf, lx, ly);
+    const darker = inShadow[0] < litBeside[0] - TOL * 3;
+    results.push({ name: 'shadow: the framebuffer with a depth texture is complete', samples: [], ok: complete });
+    results.push({ name: 'shadow: a ground pixel behind the occluder is darker than one beside it (receiver on)', samples: [{ name: 'px', x: sx, y: sy, got: inShadow, want: litBeside, ok: darker }], ok: darker, note: `shadowed ${inShadow} lit ${litBeside}` });
+    results.push({ name: 'shadow: the pixel beside the occluder is the receiver-off pixel (only the shadowed one changes)', samples: [], ok: near(litBeside, offBeside), note: `${litBeside} vs ${offBeside}` });
+    results.push({ name: 'shadow: control - with the receiver off the pixel behind the occluder is as lit as the one beside it', samples: [], ok: near(offBehind, offBeside), note: `${offBehind} vs ${offBeside}` });
+    gl.deleteFramebuffer(dfb); gl.deleteTexture(dtex);
+  }
 
   // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any
   //     grid part. Drawn here through the alpha list's own pipeline over a mid-grey clear, at a scale that covers the whole view: the added colour is texel x light x (1 - t), the

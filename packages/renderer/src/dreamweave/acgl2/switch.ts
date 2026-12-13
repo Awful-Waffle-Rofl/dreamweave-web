@@ -189,7 +189,6 @@ export function acgl2SkyFromSearch(search: string): boolean {
   return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
-/** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */
 /** `?acgl2shadow=1` (also `on`, `true`, `yes`) turns acgl2's own sun shadow on; anything else keeps it off (default). */
 export function acgl2ShadowFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2shadow');

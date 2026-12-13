@@ -559,7 +559,7 @@ export class Acgl2 {
    * Execute a caller-built draw list (Executor.ts layout) against the arena, the data textures and the texture arrays: uploads
    * whatever is dirty, binds the data textures and the uniform buffers through the cache, then runs the list.
    */
-  drawList(list: Int32Array, recordCount: number, pipelines?: readonly ExecPipeline[]): ExecSummary {
+  drawList(list: Int32Array, recordCount: number, pipelines?: readonly ExecPipeline[], shadowed = false): ExecSummary {
     const pl = pipelines ?? this.standardPipelines();
     if (!this.healthState.ok || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos) {
       throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
@@ -574,7 +574,7 @@ export class Acgl2 {
     this.ubos.bind();
     this.lights?.bind();
     const tex = this.textures;
-    this.shadowPass?.enterOff(); // a caller's own list is never shadowed
+    if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
     try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
   }
 
