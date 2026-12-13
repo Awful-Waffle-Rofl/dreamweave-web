@@ -172,16 +172,16 @@ export interface Acgl2Knobs {
   /** The horizon ring (M6): acgl2 draws DreamWeave's distant terrain ring that three.js builds (default on). `?acgl2horizon=0` (also `off`, `false`, `no`) keeps it on three; read every frame. */
   horizon: boolean;
   /**
-   * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default on). `?acgl2sky=0`
-   * (also `off`, `false`, `no`) keeps the gradient and the pre-pass on three (the sky objects stay acgl2's: `threeSky` is the knob for those); read every frame.
+   * The sky takeover (M6): while acgl2 draws the retail sky objects, it draws the gradient sphere under them too and three's sky pre-pass shrinks to a bare clear (default OFF). `?acgl2sky=1`
+   * (also `on`, `true`, `yes`) turns it on; off keeps the gradient and the pre-pass on three (the sky objects stay acgl2's: `threeSky` is the knob for those); read every frame.
    */
   sky: boolean;
 }
 
-/** `?acgl2sky=0` (also `off`, `false`, `no`) keeps the sky gradient and the pre-pass on three; anything else, or no parameter, lets acgl2 take them. */
+/** `?acgl2sky=1` (also `on`, `true`, `yes`) lets acgl2 take the sky gradient and the pre-pass; anything else, or no parameter, keeps them on three (default OFF until the live frozen-state twin is clean, see README "Sky gradient"). */
 export function acgl2SkyFromSearch(search: string): boolean {
   const raw = new URLSearchParams(search).get('acgl2sky');
-  return !(raw !== null && /^(0|false|off|no)$/i.test(raw.trim()));
+  return raw !== null && /^(1|true|on|yes)$/i.test(raw.trim());
 }
 
 /** `?acgl2horizon=0` (also `off`, `false`, `no`) keeps the horizon ring on three; anything else, or no parameter, lets acgl2 draw it. */

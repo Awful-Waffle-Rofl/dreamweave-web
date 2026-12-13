@@ -55,7 +55,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, sky: true, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
+    expect(h.knobs).toEqual({ noPorted: false, stopAfter: 'none', keepShadowCasters: false, legacyPrepass: false, threeSky: false, gpuProbe: 'none', particles: true, horizon: true, sky: false, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, partWatch: true, detach: false, batchSkip: true, batchEmpty: true, dynFeed: 0, listFix: true, feedFx: true }, views: { paperdoll: true, examine: true, chargen: true, barber: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -891,6 +891,7 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
     const r = rig({ skyGradient: ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
     (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
     await r.enable();
+    r.inst.handle.knobs.sky = true; // default off
     r.frame();
     expect(events).toEqual(['frame target']);
     expect(r.preKids[r.preKids.length - 1]).toBe(0);
@@ -898,7 +899,7 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
 
   it('keeps three\'s pre-pass (and the gradient on three) for the knob off, a three emitter or Veil left, an unknown roots answer, and Enhanced layers (no sky pivots)', async () => {
     const cases: Array<{ name: string; opts: Parameters<typeof rig>[0]; knobOff?: boolean }> = [
-      { name: 'knob off', opts: { skyPivots: true, skyThreeLeft: false }, knobOff: true },
+      { name: 'knob off (the default)', opts: { skyPivots: true, skyThreeLeft: false }, knobOff: true },
       { name: 'three left', opts: { skyPivots: true, skyThreeLeft: true } },
       { name: 'unknown', opts: { skyPivots: true } },
       { name: 'enhanced layers', opts: { skyThreeLeft: false } },
@@ -908,7 +909,7 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
       const r = rig({ ...c.opts, skyGradient: ad, acgl2: fakeAcgl2() });
       (r.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
       await r.enable();
-      if (c.knobOff) r.inst.handle.knobs.sky = false;
+      r.inst.handle.knobs.sky = c.knobOff !== true;
       r.frame();
       expect(events, c.name).toEqual(['frame null']);
       expect(r.preKids[r.preKids.length - 1], c.name).toBeGreaterThan(0);
@@ -927,6 +928,7 @@ describe('acgl2 sky takeover on the installation: the gradient is acgl2\'s and t
     const r2 = rig({ skyGradient: t.ad, skyPivots: true, skyThreeLeft: false, acgl2: fakeAcgl2() });
     (r2.a as unknown as { skyGradient: SkyGradientTarget }).skyGradient = TARGET;
     await r2.enable();
+    r2.inst.handle.knobs.sky = true;
     r2.frame();
     expect(t.events).toEqual(['frame target', 'release']);
     expect(r2.logs.some((l) => l.includes('sky gradient threw'))).toBe(true);

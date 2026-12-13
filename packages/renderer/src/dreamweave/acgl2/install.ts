@@ -132,7 +132,7 @@ export interface Acgl2InstallDeps {
   horizon?: HorizonAdopter;
   /**
    * The sky gradient sphere (M6; optional): while acgl2 draws the retail sky objects (no Enhanced sky layer on) AND three has nothing else in its sky pre-pass, the gradient under them is
-   * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=0` / `knobs.sky` false keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
+   * DRAWN by acgl2 too and the pre-pass shrinks to a bare clear (`?acgl2sky=1` / `knobs.sky` turns it on; default off keeps both on three). Handed back to three on every frame acgl2 does not take it. See skyGradientAdopter.ts.
    */
   skyGradient?: SkyGradientAdopter;
   sources: Omit<FrameInputSources, 'scene' | 'camera'>;
