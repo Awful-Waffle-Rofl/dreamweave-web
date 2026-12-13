@@ -151,7 +151,7 @@ export class SkyPass {
     // The DreamWeave edition fades an additive arc quad whose texture border is not black (BUG.moon-halo-square): decided once per object from the decoded texture.
     for (let i = 0; i < this.objs.length; i++) {
       const o = this.objs[i];
-      if (o.rec && fr.flags[i].isArc && lib.arcEdgeFade) o.edgeFade = lib.arcEdgeFade(g.skyObjects[i].defaultGFXObjectId >>> 0);
+      if (o.rec && fr.flags[i].isArc) o.edgeFade = lib.arcEdgeFade(g.skyObjects[i].defaultGFXObjectId >>> 0);
     }
     this.frame = fr;
     this.stats.objects = g.skyObjects.length;
