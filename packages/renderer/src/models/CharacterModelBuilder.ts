@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { CharacterGenerator } from '@ac/dat-parser';
@@ -20,6 +20,18 @@ import {
 import { FACE_SUBPALETTE_RANGES, modifyPalette, subPaletteScale } from './AppearanceOverrides.js';
 import { PLACEMENT_RESTING } from './SetupModelGroup.js';
 import type { ChargenPrefetchSources } from './ChargenPrefetch.js';
+
+/** A character's look as plain data: what `CharacterModelBuilder.buildCharacterLook` returns. */
+export interface CharacterLook {
+  /** The sex's SetupModel id (an alternate setup is the caller's override). */
+  setupId: number;
+  /** Part index -> replacement GfxObj id. */
+  partChanges: Map<number, number>;
+  /** Part index -> (old SurfaceTexture id -> new SurfaceTexture id). */
+  perPartTextureOverrides: Map<number, Map<number, number>>;
+  /** The composite palette (face and clothing sub-palettes over the base), or null with no base palette. */
+  paletteColors: number[] | null;
+}
 
 /**
  * CharacterModelBuilder — creates fully-dressed character models from
@@ -150,16 +162,12 @@ export class CharacterModelBuilder {
   }
 
   /**
-   * Build a fully-dressed character model.
-   * Returns a Three.js Group positioned at the origin.
+   * The look of a heritage + gender + appearance as plain data (no three types): the setup, the part
+   * and texture changes every ObjDesc layer (base, hair, eyes, nose, mouth, clothing) merges to, and the
+   * composite palette. `buildCharacterModel` draws it; another renderer can dress its own figure from it.
+   * Null when the CharGen has no such sex. `paletteColors` is null when the base palette is missing.
    */
-  buildCharacterModel(
-    heritage: Heritage,
-    gender: Gender,
-    appearance: AppearanceInfo,
-    /** gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID — a setup other than the sex's (0 = the sex's). */
-    setupIdOverride = 0,
-  ): THREE.Group | null {
+  buildCharacterLook(heritage: Heritage, gender: Gender, appearance: AppearanceInfo): CharacterLook | null {
     const sexCG = this.getSexCG(heritage, gender);
     if (!sexCG) {
       console.warn(`[CharacterModelBuilder] No SexCG for heritage=${heritage} gender=${gender}`);
@@ -211,13 +219,30 @@ export class CharacterModelBuilder {
     // 7. Build composite palette
     const paletteColors = this.buildCompositePalette(sexCG, appearance);
 
-    // 8. Create the setup mesh with all overrides
+    return { setupId: sexCG.setupId, partChanges, perPartTextureOverrides, paletteColors };
+  }
+
+  /**
+   * Build a fully-dressed character model.
+   * Returns a Three.js Group positioned at the origin.
+   */
+  buildCharacterModel(
+    heritage: Heritage,
+    gender: Gender,
+    appearance: AppearanceInfo,
+    /** gmCG3DView::m_alternateSetupID / CharGenState::GetSetupID — a setup other than the sex's (0 = the sex's). */
+    setupIdOverride = 0,
+  ): THREE.Group | null {
+    const look = this.buildCharacterLook(heritage, gender, appearance);
+    if (!look) return null;
+
+    // Create the setup mesh with all overrides
     const group = this.setupModelRenderer.createSetupMeshWithOverrides(
-      setupIdOverride || sexCG.setupId,
+      setupIdOverride || look.setupId,
       PLACEMENT_RESTING,
-      partChanges.size > 0 ? partChanges : undefined,
-      perPartTextureOverrides.size > 0 ? perPartTextureOverrides : undefined,
-      paletteColors ?? undefined,
+      look.partChanges.size > 0 ? look.partChanges : undefined,
+      look.perPartTextureOverrides.size > 0 ? look.perPartTextureOverrides : undefined,
+      look.paletteColors ?? undefined,
     );
 
     if (group) {
