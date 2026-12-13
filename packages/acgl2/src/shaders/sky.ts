@@ -17,12 +17,60 @@
  *                `skyEdgeWindow` in world-geom: 1 inside 0.7 of the radius, smoothstep to 0 at the circle and beyond)
  *   u_skyBase    1 = the base sky: opaque output (alpha 1)
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
+ *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the three.js `clouds` effect, dreamweave/gfx/clouds/shader.ts: smooth
+ *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
+ *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
  *
  * The geometry is 1/4 size about the camera, so the fog depth is scaled back by 4 (retail draws the sky at its own size, zfar x 4).
  */
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION, encodeFunc, reencode, surfaceFetch, type ShaderParams,
 } from './common.js';
+
+/** The cloud detail's constants: the three.js `clouds` effect's (dreamweave/gfx/clouds/shader.ts), copied because this package never imports the host; tests/verify-acgl2-sky-clouds.ts pins each against the host's. */
+export const SKY_CLOUD_NOISE_FREQ = 8;
+export const SKY_CLOUD_EROSION = 0.8;
+export const SKY_CLOUD_EROSION_BIAS = 0.97;
+export const SKY_CLOUD_SCATTER_GAIN = 0.12;
+export const SKY_CLOUD_SCATTER_POWER = 12;
+const CLOUD_NOISE_FREQ = SKY_CLOUD_NOISE_FREQ, CLOUD_EROSION = SKY_CLOUD_EROSION, CLOUD_EROSION_BIAS = SKY_CLOUD_EROSION_BIAS;
+const CLOUD_SCATTER_GAIN = SKY_CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER = SKY_CLOUD_SCATTER_POWER;
+const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
+
+/**
+ * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of three's `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)`
+ * with the layer of the array texture in place of the map, the layer's own size (`textureSize`) in place of `dwCloudTexel`, and the mip bias `u_sunColor.w` in place of `acMipBias`.
+ * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
+ */
+function skyBicubicGlsl(): string {
+  return `vec3 skyToSrgb(vec3 c) {
+  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+vec4 skyBicubic(vec2 uv, float layer) {
+  vec2 gx = dFdx(uv) * exp2(u_sunColor.w);
+  vec2 gy = dFdy(uv) * exp2(u_sunColor.w);
+  vec2 size = vec2(textureSize(u_tex, 0).xy);
+  vec2 st = uv * size - 0.5;
+  vec2 i = floor(st);
+  vec2 fr = st - i;
+  vec2 f2 = fr * fr;
+  vec2 f3 = f2 * fr;
+  vec2 w0 = (-f3 + 3.0 * f2 - 3.0 * fr + 1.0) / 6.0;
+  vec2 w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
+  vec2 w2 = (-3.0 * f3 + 3.0 * f2 + 3.0 * fr + 1.0) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = w2 + w3;
+  vec2 p0 = (i - 0.5 + w1 / g0) / size;
+  vec2 p1 = (i + 1.5 + w3 / g1) / size;
+  vec4 t00 = textureGrad(u_tex, vec3(p0.x, p0.y, layer), gx, gy);
+  vec4 t10 = textureGrad(u_tex, vec3(p1.x, p0.y, layer), gx, gy);
+  vec4 t01 = textureGrad(u_tex, vec3(p0.x, p1.y, layer), gx, gy);
+  vec4 t11 = textureGrad(u_tex, vec3(p1.x, p1.y, layer), gx, gy);
+  return g0.y * (g0.x * t00 + g1.x * t10) + g1.y * (g0.x * t01 + g1.x * t11);
+}
+`;
+}
 
 export function skyVertex(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
@@ -34,6 +82,7 @@ uniform vec4 u_skyParams;
 uniform vec4 u_skyUv;
 uniform ivec2 u_draw;
 out vec2 v_uv;
+out vec3 v_rel;
 out vec3 v_light;
 out vec2 v_fog;
 flat out int v_slot;
@@ -41,6 +90,7 @@ void main() {
   vec3 rel = (u_skyModel * vec4(a_pos, 1.0)).xyz;
   vec3 n = normalize(mat3(u_skyModel) * a_normal);
   gl_Position = u_viewProj * vec4(rel, 1.0);
+  v_rel = rel;
   float depth = gl_Position.w * 4.0;
   float f = (u_skyParams.w > 0.5 && u_fogColor.w > 0.5) ? clamp((depth - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
   v_fog = vec2(f * gl_Position.w, gl_Position.w);
@@ -58,12 +108,16 @@ ${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 uniform vec4 u_skyParams;
 uniform vec4 u_skyUv;
 uniform float u_skyBase;
+uniform vec4 u_skyCloud;
+uniform vec4 u_skyCloudSun;
+uniform sampler2D u_skyNoise;
 in vec2 v_uv;
+in vec3 v_rel;
 in vec3 v_light;
 in vec2 v_fog;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${skyBicubicGlsl()}void main() {
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
@@ -72,7 +126,20 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}void main() {
     vec2 half_px = 0.5 / vec2(textureSize(u_tex, 0).xy);
     uv = clamp(uv, half_px, 1.0 - half_px);
   }
-  vec4 texel = texture(u_tex, vec3(uv, s0.y), u_sunColor.w);
+  vec4 texel;
+  float thin = 0.0;
+  if (u_skyCloud.x > 0.5) {
+    texel = skyBicubic(uv, s0.y);
+    float n = texture(u_skyNoise, v_uv * ${f(CLOUD_NOISE_FREQ)} + u_skyCloud.zw).r;
+    texel.a = clamp(texel.a - ${f(CLOUD_EROSION)} * texel.a * (1.0 - texel.a) * (2.0 * n - ${f(CLOUD_EROSION_BIAS)}), 0.0, 1.0);
+    thin = 4.0 * texel.a * (1.0 - texel.a);
+    // The forward scatter scales the LINEAR texel before the re-encode below, as three scales its linear diffuse colour (a factor applied after the encode would act about 2.2 times as hard).
+    float mu = max(dot(normalize(v_rel), u_skyCloudSun.xyz), 0.0);
+    float k = 1.0 + ${f(CLOUD_SCATTER_GAIN)} * u_skyCloud.y * thin * pow(mu, ${f(CLOUD_SCATTER_POWER)});
+${p.linearTex ? '    texel.rgb *= k;' : '    texel.rgb = skyToSrgb(acSRGBToLinear(texel.rgb) * k); // raw texels hold the sRGB code: scale the colour they stand for'}
+  } else {
+    texel = texture(u_tex, vec3(uv, s0.y), u_sunColor.w);
+  }
   if (u_skyUv.w > 0.5) {
     float edgeT = clamp((length(v_uv - vec2(0.5)) * 2.0 - 0.7) / 0.3, 0.0, 1.0);
     texel.rgb *= 1.0 - edgeT * edgeT * (3.0 - 2.0 * edgeT);

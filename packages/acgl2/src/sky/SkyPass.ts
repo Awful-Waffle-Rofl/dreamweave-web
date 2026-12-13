@@ -31,6 +31,7 @@ import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA_ADD, PIPE_MESH_INVALPHA_ADD } from '
 import type { ParticleHost } from '../particles/Particles.js';
 import type { ObjectRec } from '../world/ModelLib.js';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
+import { SkyCloudDetail } from './SkyCloudDetail.js';
 
 /** What the host passes each frame (SkyboxRenderer owns the clock, the day group and the draw-state switches). */
 export interface SkyFrameInput {
@@ -58,6 +59,7 @@ export interface SkyStats {
 }
 
 const BASE = 0, ALPHA = 1, ADD = 2;
+const ZERO4 = new Float32Array(4);
 const ADDITIVE_BATCH: Record<number, true> = { [PIPE_MESH_ALPHA_ADD]: true, [PIPE_MESH_ADD_ONE]: true, [PIPE_MESH_INVALPHA_ADD]: true };
 
 interface SkyObject { rec: ObjectRec | null; mesh: number; batchStart: number; batchEnd: number; /** Per batch (index = batch row - batchStart), 1 where the batch's SURFACE is an additive arc texture whose border is not black: the fragment stage fades it to black at the quad's edge. Null when no batch is. */ fade: Uint8Array | null }
@@ -79,7 +81,11 @@ export class SkyPass {
   private uParams: WebGLUniformLocation | null = null;
   private uUv: WebGLUniformLocation | null = null;
   private uBase: WebGLUniformLocation | null = null;
+  private uCloud: WebGLUniformLocation | null = null;
+  private uCloudSun: WebGLUniformLocation | null = null;
   readonly stats: SkyStats = { objects: 0, modelled: 0, drawn: [0, 0], draws: [0, 0] };
+  /** The DreamWeave cloud detail (M6, three's `clouds` effect): the host sets its state every frame; while `active` every cloud layer draws with it. */
+  readonly cloud = new SkyCloudDetail();
 
   constructor(private readonly host: ParticleHost, groups: readonly DayGroup[] | null) {
     this.groups = groups;
@@ -201,6 +207,8 @@ export class SkyPass {
     this.uParams = gl.getUniformLocation(handle, 'u_skyParams');
     this.uUv = gl.getUniformLocation(handle, 'u_skyUv');
     this.uBase = gl.getUniformLocation(handle, 'u_skyBase');
+    this.uCloud = gl.getUniformLocation(handle, 'u_skyCloud');
+    this.uCloudSun = gl.getUniformLocation(handle, 'u_skyCloudSun');
     this.locFor = handle;
   }
 
@@ -227,6 +235,11 @@ export class SkyPass {
     const m = this.m;
     let curPl = BASE, curBucket = -2, draws = 0, drawn = 0;
     h.executor.applyPipeline(pl[BASE]); // the program is current before any uniform is set (the three pipelines share it)
+    // The cloud detail (M6): the noise on its unit and the sun term, only while the host adopted it this frame; a layer then sets `u_skyCloud.x` per object.
+    const cd = this.cloud;
+    const detail = cd.ready(gl, cache);
+    if (detail) gl.uniform4fv(this.uCloudSun, cd.sun);
+    let curCloud = -1;
     for (let i = 0; i < fr.count; i++) {
       if (fr.visible[i] !== 1 || fr.flags[i].isForeground !== (pass === 1)) continue;
       const o = this.objs[i];
@@ -242,6 +255,8 @@ export class SkyPass {
       const fl = fr.flags[i];
       // The renderer's blend per object: the base sky opaque, an arc (sun, moon) additive, the rest alpha; a DAT additive surface adds whatever the object is.
       const kind = fl.isBaseSky ? BASE : fl.isArc ? ADD : ALPHA;
+      const wantCloud = detail && fl.isCloud && !fl.isWeather ? 1 : 0; // the layers three tags `skyCloud` (a scrolling object that is not weather)
+      if (wantCloud !== curCloud) { gl.uniform4fv(this.uCloud, wantCloud === 1 ? cd.state : ZERO4); curCloud = wantCloud; }
       gl.uniform4f(this.uParams, fr.luminosity[i], fr.diffuse[i], fr.opacity[i], this.fogOn);
       const uvx = fr.uvX[i], uvy = fr.uvY[i], baseF = fl.isBaseSky ? 1 : 0;
       gl.uniform4f(this.uUv, uvx, uvy, baseF, 0);
@@ -267,7 +282,11 @@ export class SkyPass {
     return draws;
   }
 
+  /** The context was lost: the noise texture is gone (the CPU copy re-uploads at the next detail frame). */
+  contextLost(): void { this.cloud.contextLost(); }
+
   dispose(): void {
+    this.cloud.dispose(this.host.gl);
     this.release();
     this.group = -2;
     this.pipes = null; this.pipesFor = null; this.locFor = null;
