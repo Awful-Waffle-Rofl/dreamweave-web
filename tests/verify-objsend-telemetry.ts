@@ -36,7 +36,7 @@ function table(): ObjsendObject[] {
     obj({ guid: 4, weenieClassId: 9, itemType: 0x80, mesh: { visible: true, parent: null } }), // detached
     obj({ guid: 5, weenieClassId: 9, itemType: 0x80, mesh: { visible: false, parent: scene } }), // invisible for no reason
     obj({ guid: 6, weenieClassId: 12, mesh: null, setupId: 0 }), // nothing to draw
-    obj({ guid: 7, physicsState: 0x4000, mesh: { visible: false, parent: scene } }), // server-hidden
+    obj({ guid: 7, physicsState: 0x4000, mesh: { visible: true, parent: scene } }), // Hidden-only: drawn, frozen (CPhysicsObj::set_hidden @ 00514c60 no-draws only its children)
     obj({ guid: 8, physicsState: 0x20, mesh: null }), // NoDraw
     obj({ guid: 9, _culledByCell: true, mesh: { visible: false, parent: scene } }), // its env cell not drawn
     obj({ guid: 10, worldX: 61, mesh: null }), // out of view
@@ -100,7 +100,7 @@ describe('summarizeObjects', () => {
     expect(c).toEqual({
       serverObjects: 14, placed: 10, inView: 9,
       unrendered: 4, lostCell: 1, noMesh: 1, detached: 1, invisible: 1,
-      hiddenByState: 2, culledByCell: 1,
+      hiddenByState: 1, culledByCell: 1,
       topWcids: [7, 9], topItemTypes: [0x10, 0x80],
     });
   });
@@ -134,7 +134,7 @@ describe('ObjsendReporter through the retail command system', () => {
     expect(e).toMatchObject({
       outcome: 'objsend', era: 'eor', server: 'Coldeve', trace: 'feedc0de12345678', build: 'b1', seq: 1,
       msSinceTeleport: 1234, playerCell: 'a9b40021', serverObjects: 14, placed: 10, inView: 9,
-      unrendered: 4, lostCell: 1, noMesh: 1, detached: 1, invisible: 1, hiddenByState: 2, culledByCell: 1,
+      unrendered: 4, lostCell: 1, noMesh: 1, detached: 1, invisible: 1, hiddenByState: 1, culledByCell: 1,
       topWcids: [7, 9], topItemTypes: [0x10, 0x80], released: 2, releasedInView: 1,
       pendingLoads: 3, unresolvedMisses: 1, portalSpace: false,
     });

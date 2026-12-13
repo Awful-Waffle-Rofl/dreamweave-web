@@ -29,7 +29,7 @@ import type { MeshArena, MeshRec } from '../gl/MeshArena.js';
 import { REC_INTS } from '../draw/Executor.js';
 import { PIPE_LAND, PIPE_PUNCH } from '../draw/Pipelines.js';
 import { ListFill } from './ListFill.js';
-import { PART_BUILDING, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
+import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
 import { selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
@@ -71,7 +71,7 @@ export interface ModelStore {
   collect?(): void;
 }
 
-export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH } from './PartFlags.js';
+export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
 interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number }
@@ -92,6 +92,8 @@ export interface FrameInputLike {
   degMul: number;
   /** Render.DegradeDistance (0..100 m, the user's Degrade Distance slider); 50 when omitted. */
   degradeDistance?: number;
+  /** `Render::object_distance_2dsq` from the host's controller (see `FrameInput.objectDistance2dSq`); derived from `degMul` when omitted. */
+  objectDistance2dSq?: number;
   outputSrgb: boolean;
   timeSec?: number;
   /** Terrain texture coordinates per 24 m cell (see FrameInput.landscapeTexScale); 1 when omitted. */
@@ -252,6 +254,8 @@ export class World {
   alphaKey = new Float32Array(1024);
   /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
   opaqueSplit = 0;
+  /** Split of `alphaList` at the landscape's last flush (`FLUSH_LANDSCAPE_END`), the same point as `opaqueSplit`: [0, alphaSplit) is the alpha the indoor view flushes before its depth clear (`PView::DrawCells @ 005a4840`: `LScape::draw`, `FlushAlphaList(0.0)`, `Clear(4)`), the rest the cells'. = alphaCount when there is no cell record. */
+  alphaSplit = 0;
   /** What the retail list fill counted this frame (list entries, flushes by reason, drops). Separate from `stats`, and from the host's pinned FrameStats keys. */
   get listStats(): Readonly<import('./ListFill.js').ListStats> { return this.fill.stats; }
   /** The retail plan of the last frame (tests and tools: entries, flush segments, drops). Overwritten by the next `cull`. */
@@ -1111,7 +1115,9 @@ export class World {
     }
     if (this.lodCompNext < this.lodCompN) this.runLodPlan();
     const degMul = f.degMul < -1 ? -1 : f.degMul > 1 ? 1 : f.degMul;
-    if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
+    const hostOd = f.objectDistance2dSq;
+    if (hostOd !== undefined) { this.odSq = hostOd; this.odMul = NaN; } // the host's controller value (retail never derives it from the bias slider): the derived cache below is stale after it
+    else if (degMul !== this.odMul) { this.odMul = degMul; this.odSq = World.objectDistance2dSq(degMul); } // allocates only when deg_mul changes
     const objDist2dSq = this.odSq;
     const dyn = this.dyn;
     if (dyn !== null) dyn.beginFrame();
@@ -1152,7 +1158,7 @@ export class World {
     // selectDegradeLevel (degrade.ts) with no forced level, written out here: called from this depth it is past V8's inlining budget, and a call that is not inlined boxes
     // its double arguments (a heap number each, per part per frame). `pickLevel` below still calls the shared function; a test pins the two to the same level.
     let level = 0;
-    if (deg) {
+    if (deg && (this.flags[i] & PART_NO_DEGRADE) === 0) { // PART_NO_DEGRADE: the local player's own parts stay at level 0 (CPhysicsPart::UpdateViewerDistance @ 0050e030)
       const n = deg.length, bias = fv[FV_DEG_MUL];
       const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
       const d = shifted >= 0 ? shifted : 0;
@@ -1406,7 +1412,7 @@ export class World {
   /** The degrade level of part `i` for a viewer: retail GfxObjDegradeInfo::get_degrade over `viewerDistance` times 1 / the part's Y scale. A chain without degrade info is always level 0. */
   pickLevel(i: number, camX: number, camY: number, camZ: number, degMul: number, objDist2dSq: number, degradeDistance = DEFAULT_DEGRADE_DISTANCE): number {
     const deg = this.store.chains[this.chainOf[i]].degrades;
-    if (!deg) return 0;
+    if (!deg || (this.flags[i] & PART_NO_DEGRADE) !== 0) return 0;
     return selectDegradeLevel(deg, this.viewerDistance(i, camX, camY, camZ, objDist2dSq) * this.invScale[i], degradeDistance, degMul);
   }
 

@@ -334,6 +334,76 @@ describe('acgl2 cell frame: which cells and which landscape draw, by mode', () =
     expect(outdoors.alpha.filter((n) => n.startsWith('inst')).sort()).toEqual(['inst@144', 'inst@216']); // no split: both in drawAlpha
   });
 
+  it('the indoor view flushes the LANDSCAPE alpha before the depth clear (FlushAlphaList(0.0) in PView::DrawCells), the cells\' alpha after it, land-cell particles merged into the first by distance', () => {
+    const r = rig();
+    r.cl.loadCell(CELL_A);
+    const out = addOutdoorPart(r);
+    // an OPAQUE landscape part too (the lamp model: its own chain), so the opaque list has a landscape side and the indoor view splits at all
+    const slot = r.w.ensureCellBlock(CELL_A);
+    const lampRec = r.lib.objectFor(LAMP_ID, false)!;
+    expect(r.w.addPart(slot, lampRec.parts[0].chain, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 10, 1, OZ + 10, 1]), OX + 10, 1, OZ + 10)).toBeGreaterThanOrEqual(0);
+    // the landscape cube part (and the cube statics of cell A, which share its chain) draw on the blended pipeline: alpha entries
+    const chain = r.lib.chains[r.lib.objectFor(0x02000002, false)!.parts[0].chain];
+    const row = r.lib.meshes[chain.levelMesh[0]].batchStart;
+    r.lib.batches.pipeline[row] = PIPE_MESH_ALPHA;
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 100, maxParticles: 1, initialParticles: 1, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0.5, finalTrans: 0.5, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const at = (x: number, z: number): Float64Array => new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 2, z, 1]);
+    const zero = { x: 0, y: 0, z: 0 };
+    // both land-cell emitters. The landscape part is 40.8 m from the camera: the first emitter (run at byte 0) is 45 m away, farther, the second (run at 36) 8 m, nearer.
+    expect(p.start(info, { matrix: at(OX + 12, OZ + 25) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    expect(p.start(info, { matrix: at(OX + 12, OZ - 12) }, -1, zero, { inLandCell: true })).toBeGreaterThan(0);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const alpha = alphaRecords(r);
+    const split = r.w.alphaSplit;
+    expect(alpha.slice(0, split).length).toBeGreaterThan(0);
+    expect(alpha.slice(0, split).every((x) => x.part === out)).toBe(true); // the landscape's entries
+    expect(alpha.slice(split).length).toBeGreaterThan(0);
+    expect(alpha.slice(split).every((x) => x.part !== out)).toBe(true);   // the cell's own statics
+    const names = (from: number): string[] => {
+      const o: string[] = [];
+      let off = -1;
+      for (const c of r.fake.since(from)) {
+        if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+        else if (c.name === 'drawElementsInstanced') o.push(`inst@${off}`);
+        else if (c.name === 'drawElements' || c.name === 'clear') o.push(c.name);
+      }
+      return o;
+    };
+    const f0 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const opaque = names(f0);
+    const f1 = r.fake.log.length;
+    r.a.drawAlpha(TARGET);
+    const late = names(f1);
+    const clear = opaque.indexOf('clear');
+    expect(clear).toBeGreaterThan(0);
+    // before the clear: the farther emitter (instance run at byte 0, one 36 B instance each), the landscape's alpha draw(s), the nearer emitter (36)
+    expect(opaque.slice(opaque.indexOf('inst@0'), clear)).toEqual(['inst@0', ...alpha.slice(0, split).map(() => 'drawElements'), 'inst@36']);
+    expect(opaque.slice(clear + 1).some((n) => n.startsWith('inst'))).toBe(false);
+    // drawAlpha runs only the cells' entries: no particle (both emitters went in before the clear), one draw per record or fewer when coalesced
+    expect(late.some((n) => n.startsWith('inst'))).toBe(false);
+    expect(late.filter((n) => n === 'drawElements').length).toBeGreaterThan(0);
+    expect(late.filter((n) => n === 'drawElements').length).toBeLessThanOrEqual(alpha.length - split);
+    // without the split (outdoors) the whole alpha list is drawAlpha's, as before
+    r.a.setCellFrame(cellFrame(0, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const f2 = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    expect(names(f2)).not.toContain('clear');
+    const f3 = r.fake.log.length;
+    r.a.drawAlpha(TARGET);
+    expect(names(f3).filter((n) => n.startsWith('inst'))).toEqual(['inst@0', 'inst@36']);
+  });
+
   it('particles on the split path with more than 256 records (the record arrays grew): each land-cell record draws before the clear and each env-cell record after, once', () => {
     const r = rig();
     r.cl.loadCell(CELL_A);

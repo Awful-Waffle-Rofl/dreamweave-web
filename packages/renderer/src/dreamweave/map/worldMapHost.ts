@@ -7,6 +7,7 @@ import {
   MAP_HOUSE_ICON_MEDIA, gidToLcoord, getOutsideCellId, houseMarkerPosition, positionIsValid, type CellPosition,
 } from '../../ui/MapMarkers.ts';
 import { enhancedMapActive } from './enhancedMapSetting.ts';
+import { createMapIconSource } from './mapIcons.ts';
 import { houseToMapHouse } from './mapCells.ts';
 import type { MapHouse } from './MapView.ts';
 import { WorldMapWindow, type WorldMapWindowDeps } from './WorldMapWindow.ts';
@@ -50,23 +51,17 @@ export interface WorldMapInstallDeps extends Omit<WorldMapWindowDeps, 'store' | 
 
 /** Build the window, point the image store at the configured host, and register the toggle. */
 export function installWorldMap(d: WorldMapInstallDeps): WorldMapWindow {
-  const images = new Map<number, HTMLImageElement>();
+  // A texture that was not resident at a draw (a streamed portal.dat) redraws the house once it arrives (mapIcons.ts).
+  let icons: ((id: number) => HTMLImageElement | null) | null = null;
   const win: WorldMapWindow = new WorldMapWindow({
     ...d,
     store: worldMapImage,
     loadMarkers: loadWorldMapMarkers,
-    image: (id) => {
-      let img = images.get(id);
-      if (!img) {
-        const url = d.textureUrl(id);
-        if (!url) return null;
-        img = new Image();
-        img.onload = () => { if (win.isOpen) win.setHouse(win.currentHouse); };
-        img.src = url;
-        images.set(id, img);
-      }
-      return img.complete && img.naturalWidth > 0 ? img : null;
-    },
+    image: (id) => icons?.(id) ?? null,
+  });
+  icons = createMapIconSource({
+    textureUrl: d.textureUrl,
+    redraw: () => { if (win.isOpen) win.setHouse(win.currentHouse); },
   });
   d.register(() => {
     // Closing is always allowed; opening needs the enhanced map (DreamWeave, the EoR era, the setting on).

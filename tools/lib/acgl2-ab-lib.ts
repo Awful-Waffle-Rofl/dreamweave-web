@@ -207,6 +207,8 @@ export function pairedDelta(chunks: readonly ChunkRecord[], a: string, b: string
   const byRep = new Map<number, Map<string, number>>();
   for (const c of chunks) {
     const m = byRep.get(c.rep) ?? new Map<string, number>();
+    // One run's records only: two runs both number their reps from 0, and a second (rep, arm) chunk would silently replace the first.
+    if (m.has(c.arm)) throw new Error(`duplicate chunk for rep ${c.rep} arm '${c.arm}': pairedDelta takes one run's records (renumber reps before joining runs)`);
     m.set(c.arm, mean(c[field]));
     byRep.set(c.rep, m);
   }
@@ -230,4 +232,120 @@ export function formatTable(chunks: readonly ChunkRecord[], baseline = 'three', 
     if (p.reps > 0) lines.push('', `paired per rep (${candidate} - ${baseline}) ${f === 'cpu' ? 'CPU' : 'CPU+sync'}: mean ${p.mean >= 0 ? '+' : ''}${p.mean.toFixed(2)} ms, sd ${p.sd.toFixed(2)}, ${candidate} faster in ${p.bFaster}/${p.reps} reps`);
   }
   return lines.join('\n');
+}
+
+/** One-sided 95% critical values of Student's t for 1..30 degrees of freedom (standard table). */
+const T95_ONE_SIDED = [
+  6.3138, 2.9200, 2.3534, 2.1318, 2.0150, 1.9432, 1.8946, 1.8595, 1.8331, 1.8125,
+  1.7959, 1.7823, 1.7709, 1.7613, 1.7531, 1.7459, 1.7396, 1.7341, 1.7291, 1.7247,
+  1.7207, 1.7171, 1.7139, 1.7109, 1.7081, 1.7056, 1.7033, 1.7011, 1.6991, 1.6973,
+];
+
+/**
+ * The one-sided 95% t quantile (P(T <= t) = 0.95) for `df` degrees of freedom: the table up to 30, then the Cornish-Fisher expansion
+ * around the normal quantile 1.6449 (error under 0.001 from df 31 up). NaN for df < 1.
+ */
+export function tCritical95(df: number): number {
+  if (!(df >= 1)) return NaN;
+  const d = Math.floor(df);
+  if (d <= 30) return T95_ONE_SIDED[d - 1];
+  const z = 1.6448536269514722;
+  return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
+}
+
+/** Which columns decide the verdict: `cpu` (default) only the CPU column; `cpuGpu` the CPU column AND the CPU+GPU-sync column. */
+export type VerdictRule = 'cpu' | 'cpuGpu';
+
+export interface VerdictOptions {
+  rule?: VerdictRule;
+  /** The CPU+GPU-sync column passes when its one-sided 95% upper bound is at most this many ms (default 0.2). */
+  gpuToleranceMs?: number;
+  /** The CPU column also needs B faster in at least this fraction of the reps (default 0.75, as ceil(0.75 n)). */
+  minFasterFraction?: number;
+}
+
+export const DEFAULT_GPU_TOLERANCE_MS = 0.2;
+export const DEFAULT_MIN_FASTER_FRACTION = 0.75;
+
+export interface ColumnVerdict {
+  /** The column's paired per-rep delta (B - A) in ms. */
+  reps: number;
+  mean: number;
+  sd: number;
+  /** mean + t(0.95, n-1) * sd / sqrt(n): the one-sided 95% upper bound of the true delta. NaN with fewer than 2 reps. */
+  upper95: number;
+  bFaster: number;
+  /** The k the CPU rule requires (ceil(minFasterFraction * n)); the GPU rule has no k requirement. */
+  needFaster: number;
+  /** This column's own rule: CPU = upper95 < 0 AND bFaster >= needFaster; CPU+GPU-sync = upper95 <= gpuToleranceMs. */
+  pass: boolean;
+}
+
+export interface Verdict {
+  a: string;
+  b: string;
+  rule: VerdictRule;
+  gpuToleranceMs: number;
+  cpu: ColumnVerdict;
+  cpuGpu: ColumnVerdict;
+  /** `rule` 'cpu': the CPU column's pass; 'cpuGpu': both columns' pass. Both columns are always computed and reported. */
+  pass: boolean;
+}
+
+function columnVerdict(p: PairedDelta, field: 'cpu' | 'total', gpuToleranceMs: number, minFasterFraction: number): ColumnVerdict {
+  const upper95 = p.reps >= 2 ? p.mean + tCritical95(p.reps - 1) * p.sd / Math.sqrt(p.reps) : NaN;
+  // ceil of a product that is mathematically an integer can land one high through float error (0.55 * 100 = 55.00000000000001), so round to 9 places first.
+  const needFaster = Math.ceil(Math.round(minFasterFraction * p.reps * 1e9) / 1e9);
+  const pass = field === 'cpu'
+    ? upper95 < 0 && p.bFaster >= needFaster
+    : upper95 <= gpuToleranceMs;
+  return { reps: p.reps, mean: p.mean, sd: p.sd, upper95, bFaster: p.bFaster, needFaster, pass };
+}
+
+/**
+ * The pass/fail rule for "arm B is not slower than arm A": the paired per-rep delta (B - A) of the chunk means, for BOTH the CPU column
+ * and the CPU+GPU-sync column. A column passes on its own rule (see ColumnVerdict.pass); `rule` says which columns the overall `pass`
+ * needs. Fewer than 2 paired reps never passes (no spread to bound).
+ */
+export function verdictFor(records: readonly ChunkRecord[], armA: string, armB: string, opts: VerdictOptions = {}): Verdict {
+  const rule = opts.rule ?? 'cpu';
+  const gpuToleranceMs = opts.gpuToleranceMs ?? DEFAULT_GPU_TOLERANCE_MS;
+  const frac = opts.minFasterFraction ?? DEFAULT_MIN_FASTER_FRACTION;
+  const cpu = columnVerdict(pairedDelta(records, armA, armB, 'cpu'), 'cpu', gpuToleranceMs, frac);
+  const cpuGpu = columnVerdict(pairedDelta(records, armA, armB, 'total'), 'total', gpuToleranceMs, frac);
+  return { a: armA, b: armB, rule, gpuToleranceMs, cpu, cpuGpu, pass: rule === 'cpu' ? cpu.pass : cpu.pass && cpuGpu.pass };
+}
+
+/** The per-cell verdict table (one row per scene x preset cell) the tool prints under `--verdict`. */
+export function formatVerdictTable(cells: ReadonlyArray<{ cell: string; verdict: Verdict }>): string {
+  const sign = (v: number): string => (Number.isNaN(v) ? 'n/a' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}`);
+  const lines = ['| cell | reps | CPU delta ms (mean, upper95) | B faster (need) | CPU+sync delta ms (mean, upper95) | CPU | CPU+sync | verdict |', '|---|---|---|---|---|---|---|---|'];
+  for (const { cell, verdict: v } of cells) {
+    const gpuRule = v.rule === 'cpuGpu';
+    lines.push(`| ${cell} | ${v.cpu.reps} | ${sign(v.cpu.mean)}, ${sign(v.cpu.upper95)} | ${v.cpu.bFaster}/${v.cpu.reps} (${v.cpu.needFaster}) | ${sign(v.cpuGpu.mean)}, ${sign(v.cpuGpu.upper95)} | ${v.cpu.pass ? 'pass' : 'FAIL'} | ${v.cpuGpu.pass ? 'pass' : 'FAIL'}${gpuRule ? '' : ' (not counted)'} | ${v.pass ? 'PASS' : 'FAIL'} |`);
+  }
+  if (cells.length > 0) {
+    const v = cells[0].verdict;
+    lines.push('', `delta = ${v.b} - ${v.a} per rep. Rule ${v.rule}: CPU passes when upper95 < 0 and ${v.b} is faster in at least 75% of reps${v.rule === 'cpuGpu' ? `; CPU+sync passes when upper95 <= ${v.gpuToleranceMs} ms` : ' (CPU+sync is reported, not counted)'}.`);
+  }
+  return lines.join('\n');
+}
+
+/** Parses `--gpu-tolerance-ms`: a finite number >= 0, else throws (a typo must not turn into a silent NaN that fails the GPU column with no reason). */
+export function parseToleranceMs(raw: string): number {
+  const v = raw.trim() === '' ? NaN : Number(raw);
+  if (!Number.isFinite(v) || v < 0) throw new Error(`--gpu-tolerance-ms must be a number >= 0 (got '${raw}')`);
+  return v;
+}
+
+/** Exit code of a tool run whose verdict failed (the run itself was fine). */
+export const VERDICT_FAIL_EXIT = 4;
+
+/**
+ * The decision of `tools/acgl2-ab-uncapped.ts --verdict`, pure so a test can pin it: acgl2 (B) against three (A), the CPU rule by default and
+ * CPU plus CPU+GPU-sync with `gpu`, and the exit code the tool returns (0 pass, 4 fail).
+ */
+export function cellVerdict(records: readonly ChunkRecord[], o: { gpu: boolean; gpuToleranceMs: number }): { verdict: Verdict; exitCode: 0 | 4 } {
+  const verdict = verdictFor(records, 'three', 'acgl2', { rule: o.gpu ? 'cpuGpu' : 'cpu', gpuToleranceMs: o.gpuToleranceMs });
+  return { verdict, exitCode: verdict.pass ? 0 : VERDICT_FAIL_EXIT };
 }

@@ -157,6 +157,31 @@ export function selectDegradeLevel(
 }
 
 /**
+ * `selectDegradeLevel` with no force and no disable, its three doubles read from `p` (`p[0]` distance, `p[1]` degrade distance, `p[2]` bias) instead of passed as
+ * arguments: a per-frame caller that computes the distance would otherwise box it (16 B) on every call V8 does not inline. The same arithmetic as
+ * `selectDegradeLevel` (tests/verify-acgl2-particles.ts pins the two against each other).
+ */
+export function selectDegradeLevelIn(degrades: readonly GfxObjLOD[], p: ArrayLike<number>): number {
+  const n = degrades.length;
+  if (n === 0) return 0;
+  const shifted = Math.abs(p[0]) - p[1];
+  const d = shifted >= 0 ? shifted : 0;
+  const bias = p[2];
+  if (bias >= 0) {
+    for (let i = 0; i < n; i++) {
+      const l = degrades[i];
+      if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) return i;
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const l = degrades[i];
+      if (d < (l.idealDist - l.minDist) * bias + l.idealDist) return i;
+    }
+  }
+  return n - 1;
+}
+
+/**
  * Whether a chain's levels can never be drawn by selectDegradeLevel's distance walk: the last level is INVALID
  * (the walk falls through to it) and every other level is INVALID or a zero-range level (min = ideal = max = 0),
  * whose threshold `ideal - (ideal - max) * bias` (bias >= 0) and `(ideal - min) * bias + ideal` (bias < 0) are
@@ -222,6 +247,15 @@ export function degradeLevelDerived(degMul: number): DegradeLevelDerived {
     maxStaticLights: Math.trunc(40 + 20 * p),
     maxDynamicLights: Math.trunc(7 + 2 * p),
   };
+}
+
+/**
+ * The 1999 client's light caps for a degrade level (`Render_SetDegradeLevelInternal` @ 0x43ffd0): static `trunc(20 + 10 p)`, dynamic `trunc(7 + 3 p)` (p >= 0) or
+ * `trunc(7 + 2 p)`, p the controller's deg_mul clamped to [-1, 1]. 20 / 7 at 0, 30 / 10 at +1, 10 / 5 at -1. The host's `ac1999LightCaps` (DatLightBudget) is the same rule.
+ */
+export function ac1999LightCapsOf(degMul: number): { maxStaticLights: number; maxDynamicLights: number } {
+  const p = Math.max(-1, Math.min(1, degMul));
+  return { maxStaticLights: Math.trunc(20 + 10 * p), maxDynamicLights: Math.trunc(p >= 0 ? 7 + 3 * p : 7 + 2 * p) };
 }
 
 /**

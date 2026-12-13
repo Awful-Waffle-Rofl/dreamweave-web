@@ -26,8 +26,8 @@
  *
  * Snapshot (summarizeObjects): objects placed in the world within
  * OBJSEND_VIEW_M of the player are `inView`; each in-view object is exactly
- * one of drawn, `hiddenByState` (PhysicsState Hidden / NoDraw: the server hid
- * it), `culledByCell` (its env cell is not drawn this frame: normal indoors),
+ * one of drawn, `hiddenByState` (PhysicsState NoDraw: the server hid it; a
+ * Hidden-only object is drawn, frozen, so it counts as drawn), `culledByCell` (its env cell is not drawn this frame: normal indoors),
  * or unrendered:
  *  - `lostCell`: ObjectMaint took it out of the world because its cell is not
  *    loaded (CPhysicsObj::leave_visibility; ServerObjectManager.updateObjectMaint),
@@ -63,8 +63,8 @@ export const MAX_OBJSEND_EVENTS = 10;
 /** How many of the most common wcids / ItemTypes among the unrendered are kept. */
 export const OBJSEND_TOP = 5;
 
-/** PhysicsState Hidden 0x4000 | NoDraw 0x20 (ACE PhysicsState.cs; ServerObjectManager PHYSICS_HIDE_MASK). */
-const HIDE_MASK = 0x4000 | 0x20;
+/** PhysicsState NoDraw 0x20 (ACE PhysicsState.cs; ServerObjectManager PHYSICS_NODRAW_MASK). Hidden 0x4000 alone still draws. */
+const HIDE_MASK = 0x20;
 
 /** The command word: '/objsend' or '@objsend' (any case, optional trailing commas, any arguments). */
 export function isObjsendCommand(line: string): boolean {
