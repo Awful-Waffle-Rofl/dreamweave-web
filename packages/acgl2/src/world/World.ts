@@ -257,6 +257,8 @@ export class World {
   private wideAt: Int32Array = new Int32Array(0);
   private wideN = 0;
   get wideCount(): number { return this.wideN; }
+  /** The `a`-th row on the wide list (0 <= a < wideCount); a `DynamicParts` toggle walks it. */
+  wideRowAt(a: number): number { return this.wideRows[a]; }
   /** List dynamic row `i` as wide (no effect when it already is). */
   dynWideAdd(i: number): void {
     if (this.wideMark.length === 0) { this.wideMark = new Uint8Array(this.dynCap); this.wideRows = new Int32Array(this.dynCap); this.wideAt = new Int32Array(this.dynCap); }
@@ -1341,16 +1343,18 @@ export class World {
       if (d2 > r * r) { const k = r / Math.sqrt(d2); px = this.cx[i] + dx * k; pz = this.cz[i] + dz * k; } // the circle's point nearest the viewer
       let slot = this.dynBlockSlotAt(px, pz);
       if (slot < 0) {
-        // Nothing is loaded under that point (the viewer stands over an unloaded block): the loaded block nearest the viewer whose rectangle the footprint reaches.
+        // Nothing is loaded under that point: the loaded block nearest the viewer that the footprint reaches. The reach test clamps the circle's CENTRE into the block's
+        // rectangle (the nearest rectangle point to the centre; the circle touches the block iff that is within r), and the same point picks the cell.
+        const ccx = this.cx[i], ccz = this.cz[i];
         let best = Infinity;
         for (let b = 0, nb = this.activeCount; b < nb; b++) {
           const s = this.activeSlots[b];
           const x0 = this.blockOrigins[s * 3], z0 = this.blockOrigins[s * 3 + 2];
-          const qx = camX < x0 ? x0 : camX > x0 + BLOCK_SIZE ? x0 + BLOCK_SIZE - 0.01 : camX, qz = camZ < z0 ? z0 : camZ > z0 + BLOCK_SIZE ? z0 + BLOCK_SIZE - 0.01 : camZ;
-          const ex = qx - this.cx[i], ez = qz - this.cz[i];
+          const kx = ccx < x0 ? x0 : ccx > x0 + BLOCK_SIZE ? x0 + BLOCK_SIZE - 0.01 : ccx, kz = ccz < z0 ? z0 : ccz > z0 + BLOCK_SIZE ? z0 + BLOCK_SIZE - 0.01 : ccz;
+          const ex = kx - ccx, ez = kz - ccz;
           if (ex * ex + ez * ez > r * r) continue; // the footprint does not reach this block
-          const dv = (qx - camX) * (qx - camX) + (qz - camZ) * (qz - camZ);
-          if (dv < best) { best = dv; slot = s; px = qx; pz = qz; }
+          const dv = (kx - camX) * (kx - camX) + (kz - camZ) * (kz - camZ);
+          if (dv < best) { best = dv; slot = s; px = kx; pz = kz; }
         }
         if (slot < 0) { none++; continue; }
       }

@@ -11,10 +11,10 @@ import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } fro
 
 const BIG = 7000;
 
-/** A rig with blocks (0,0) and (1,0) loaded and one wide-sized part (a one-triangle alpha mesh whose own radius is `BIG` / `scale`). */
-function wideRig(on: boolean): { r: Rig; h: number; part: number } {
+/** A rig with blocks (0,0) and (1,0) loaded (or `blocks`) and one wide-sized part (a one-triangle alpha mesh whose own radius is `BIG` / `scale`). */
+function wideRig(on: boolean, blocks: Array<[number, number]> = [[0, 0], [1, 0]]): { r: Rig; h: number; part: number } {
   const r = rig();
-  r.w.addBlock(blockId(0, 0)); r.w.addBlock(blockId(1, 0));
+  for (const [bx, by] of blocks) r.w.addBlock(blockId(bx, by));
   const c = addChain(r, [addMesh(r, [PIPE_MESH_ALPHA], { radius: 1 })]);
   const h = r.w.dyn!.addObject(makeRec(70, [c]));
   const o = { first: 0, count: 0 }; r.w.dyn!.rowsOf(h, o);
@@ -120,6 +120,49 @@ describe('wide parts', () => {
     r.w.cull(frame([100, 30, -50]));
     expect(r.w.wideDrawn).toBe(1);
     expect(alphaRecordsOf(r, part)).toBe(1);
+  });
+
+  it('a live flip off takes effect on the very next pose: no cull between, the same matrix is refused and isFiled is false', () => {
+    const { r, h, part } = wideRig(true);
+    r.w.dyn!.setObjectPose(h, matrix(100, 40, 60, BIG));
+    r.w.cull(frame([100, 30, 50]));
+    expect(r.w.dyn!.isFiled(h)).toBe(true);
+    expect(alphaRecordsOf(r, part)).toBeGreaterThan(0);
+    r.w.dyn!.widePartsOn = false;
+    expect(r.w.wideCount).toBe(0);
+    r.w.dyn!.setObjectPose(h, matrix(100, 40, 60, BIG)); // the same matrix, as the feed re-poses it each frame
+    expect(r.w.dyn!.isFiled(h)).toBe(false);
+    expect(r.w.dyn!.stats.rejected).toBeGreaterThan(0);
+    r.w.cull(frame([100, 30, 50]));
+    expect(alphaRecordsOf(r, part)).toBe(0);
+  });
+
+  it('a footprint that reaches a loaded block the viewer is not over: the circle CENTRE is clamped into the block, so a disc touching its edge draws (review F1)', () => {
+    // Only block (0,0), x and z in [0, 192), is loaded. Centre (480, 96), radius 300 (a wide part: over the 256 m cap): it reaches x 180, 12 m into the block. The viewer stands inside
+    // the circle over unloaded ground at (500, -100), so the point of the circle nearest the viewer is the viewer itself and lies over no loaded block. Clamping the VIEWER into the block
+    // instead tests (192, 0) against the circle, 303.6 m from the centre, and drops the disc; clamping the CENTRE gives (192, 96), 288 m away, inside.
+    const { r, h, part } = wideRig(true, [[0, 0]]);
+    r.w.dyn!.setObjectPose(h, matrix(480, 40, 96, 300));
+    expect(r.w.wideCount).toBe(1);
+    r.w.cull(frame([500, 30, -100]));
+    expect(r.w.wideDrawn).toBe(1);
+    expect(r.w.wideNoCell).toBe(0);
+    expect(alphaRecordsOf(r, part)).toBe(1);
+    r.w.dyn!.setObjectPose(h, matrix(500, 40, 96, 300)); // 20 m further out: it now reaches only x 200, short of the block, so nothing is loaded under it
+    r.w.cull(frame([500, 30, -100]));
+    expect(r.w.wideDrawn).toBe(0);
+    expect(r.w.wideNoCell).toBe(1);
+    expect(alphaRecordsOf(r, part)).toBe(0);
+  });
+
+  it('the viewer on either side of a block edge: the disc over it is drawn exactly once (review F5)', () => {
+    for (const x of [191.99, 192.01]) {
+      const { r, h, part } = wideRig(true);
+      r.w.dyn!.setObjectPose(h, matrix(100, 40, 150, 400));
+      r.w.cull(frame([x, 30, 100]));
+      expect(r.w.wideDrawn).toBe(1);
+      expect(alphaRecordsOf(r, part)).toBe(1);
+    }
   });
 
   it('a block freed under the part re-binds its row at the next cull; the part stays drawn', () => {

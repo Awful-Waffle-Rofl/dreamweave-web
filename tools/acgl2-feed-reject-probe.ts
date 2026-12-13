@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import { defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
+import { FEED_WHY_NAMES } from '../packages/renderer/src/dreamweave/acgl2/objectFeed.ts';
 
 function arg(name: string, dflt: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -33,7 +34,7 @@ const probeJs = (frames: number): string => `(async () => {
   feed.traceWhy(true);
   try {
     for (let i = 0; i < ${frames}; i++) await next();
-    const names = ['drawn','knob-kind','recolour','part-state','bare-translucent','not-live','backoff','dress-cap','create-refused','copies-incomplete','cell-unknown','cell-not-held','not-filed','faulted'];
+    const names = ${JSON.stringify(FEED_WHY_NAMES)};
     const all = ac.serverObjectManager.getAllObjects();
     const groups = new Map();
     for (const [guid, o] of all) {
@@ -82,7 +83,7 @@ async function main(): Promise<number> {
       console.log('| wcid | name | reason | objects |\n|---|---|---|---|');
       for (const g of groups) console.log(`| ${g.wcid} | ${g.name} | ${g.why} | ${g.n} |${g.samples ? ' ' + JSON.stringify(g.samples) : ''}`);
       console.log(`dynamic band stats: ${JSON.stringify((r as { dynStats?: unknown }).dynStats)}`);
-      console.log(`declined tally (last frame) by reason: ${(r.names ?? []).map((n, i) => `${n}=${(r.declined ?? [])[i] ?? 0}`).join(' ')}`);
+      console.log(`declined tally (last frame) by reason: ${(r.names ?? []).map((n, i) => [n, (r.declined ?? [])[i] ?? 0] as const).filter((_e, i) => i > 0).map(([n, c]) => `${n}=${c}`).join(' ')}`);
       const dir = join(runsDir, label);
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'feed-reject.json'), JSON.stringify({ scenario: scenarioName, at: new Date().toISOString(), frames, ...r }) + '\n');

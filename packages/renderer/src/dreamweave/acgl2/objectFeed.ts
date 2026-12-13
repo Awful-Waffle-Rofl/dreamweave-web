@@ -608,7 +608,7 @@ export class Acgl2ObjectFeed {
     const ps = stateOf(obj);
     if (ps !== rec.physicsState) { rec.physicsState = ps; t.setPhysicsState(rec.h, ps); }
     const sc = scaleOf(mesh.scale.x);
-    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.unfile(rec); return; } rec.scale = sc; }
+    if (sc !== rec.scale) { if (!t.setScale(rec.h, sc)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; } rec.scale = sc; }
     this.writeEntry(mesh, rec);
     const ok = t.setPose(rec.h, this.entry, self ? this.player!.frames : this.sources.frames(guid), nCells > 0 ? this.cellBuf : null, nCells);
     if (!ok || !t.isFiled(rec.h)) { this.decline(FeedWhy.NotFiled, guid); this.unfile(rec); return; }

@@ -289,7 +289,14 @@ export class DynamicParts {
    * posed part, so a toggle takes effect at once.
    */
   get widePartsOn(): boolean { return this.wideOn; }
-  set widePartsOn(on: boolean) { if (on === this.wideOn) return; this.wideOn = on; this.stale = true; }
+  set widePartsOn(on: boolean) {
+    if (on === this.wideOn) return;
+    this.wideOn = on;
+    this.stale = true;
+    // Turning it off must take effect on the next pose, not the next cull: a wide part is un-posed and off the wide list now, so the feed's pose in this very frame is refused and
+    // `isFiled` is false at once (a stale refresh skips un-posed rows, which is also why it could not hand the part back one frame later).
+    if (!on) for (let a = this.w.wideCount - 1; a >= 0; a--) { const i = this.w.wideRowAt(a); this.posedRow[i] = 0; this.unfile(i); }
+  }
   private wideOn = false;
 
   // ===================================================================================================== objects
